@@ -8,6 +8,7 @@ import type {
 import type { ProjectRecord } from '../../types/project';
 import type {
   AsrRuntimeMetricsSnapshot,
+  ModelMemorySnapshot,
   RuntimeEnvironmentStatus,
   RuntimePathStatus,
 } from '../../types/runtime';
@@ -150,6 +151,10 @@ export async function getRuntimeEnvironmentStatus(): Promise<RuntimeEnvironmentS
 
 export async function getAsrRuntimeMetrics(): Promise<AsrRuntimeMetricsSnapshot> {
   return invokeTauri(TauriCommand.app.getAsrRuntimeMetrics);
+}
+
+export async function getModelMemorySnapshot(): Promise<ModelMemorySnapshot> {
+  return invokeTauri(TauriCommand.app.getModelMemorySnapshot);
 }
 
 export async function getPathStatuses(paths: string[]): Promise<RuntimePathStatus[]> {

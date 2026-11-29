@@ -65,6 +65,8 @@ import type {
 import type { ProjectRecord } from '../../types/project';
 import type {
   AsrRuntimeMetricsSnapshot,
+  ModelMemoryPurgeResult,
+  ModelMemorySnapshot,
   RuntimeEnvironmentStatus,
   RuntimePathStatus,
 } from '../../types/runtime';
@@ -279,6 +281,10 @@ type ManualTauriCommandContractMap = {
     args: undefined;
     result: AsrRuntimeMetricsSnapshot;
   };
+  [TauriCommand.app.getModelMemorySnapshot]: {
+    args: undefined;
+    result: ModelMemorySnapshot;
+  };
   [TauriCommand.app.getPathStatuses]: {
     args: { paths: string[] };
     result: RuntimePathStatus[];
@@ -477,7 +483,7 @@ type ManualTauriCommandContractMap = {
   };
   [TauriCommand.llm.purgeLocalModelCache]: {
     args: undefined;
-    result: undefined;
+    result: ModelMemoryPurgeResult;
   };
   [TauriCommand.recognizer.prepareLive]: {
     args: { asrRequest: CoreAsrTranscriptionRequest };

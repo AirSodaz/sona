@@ -138,6 +138,7 @@ impl From<FfiDiagnosticsConfigV1> for DiagnosticsConfigInput {
             microphone_id: value.microphone_id,
             ffmpeg_enabled: false,
             ffmpeg_path: "".to_string(),
+            gpu_acceleration: "auto".to_string(),
         }
     }
 }
@@ -224,6 +225,7 @@ impl From<FfiDiagnosticsDeviceProbeV1> for DeviceProbeInput {
         Self {
             options: value.options.into_iter().map(Into::into).collect(),
             available: value.available,
+            source: None,
             error_message: value.error_message,
         }
     }
@@ -264,6 +266,13 @@ impl From<FfiAsrModelLoadMetric> for AsrModelLoadMetric {
             rss_after_mb: value.rss_after_mb,
             rss_delta_mb: value.rss_delta_mb,
             process_rss_mb: value.process_rss_mb,
+            working_set_before_mb: None,
+            working_set_after_mb: None,
+            working_set_delta_mb: None,
+            vram_before_mb: None,
+            vram_after_mb: None,
+            vram_delta_mb: None,
+            process_vram_mb: None,
         }
     }
 }
@@ -285,6 +294,7 @@ impl From<FfiAsrInferenceMetric> for AsrInferenceMetric {
             rtf: value.rtf,
             segment_count: value.segment_count.map(|count| count as usize),
             process_rss_mb: value.process_rss_mb,
+            process_vram_mb: None,
         }
     }
 }
@@ -315,7 +325,9 @@ impl From<FfiDiagnosticsInputV1> for DiagnosticsCoreInput {
             voice_typing_readiness: value.voice_typing_readiness.into(),
             runtime_environment: value.runtime_environment.into(),
             asr_runtime_metrics: value.asr_runtime_metrics.into(),
+            model_memory: Default::default(),
             live_transcription: Default::default(),
+            hardware: Default::default(),
             onboarding_ready: value.onboarding_ready,
             punctuation_required: value.punctuation_required,
         }

@@ -1,7 +1,9 @@
 use crate::models::preset_models::ModelCatalogSnapshot;
+use crate::runtime::cuda_addon::CudaAddonInspection;
 pub use crate::runtime::environment::{
     RuntimeEnvironmentStatus, RuntimePathKind, RuntimePathStatus,
 };
+use crate::runtime::model_memory::ModelMemorySnapshot;
 use crate::transcription::asr_metrics::AsrRuntimeMetricsSnapshot;
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "specta")]
@@ -133,11 +135,28 @@ pub struct DiagnosticsCoreInput {
     #[serde(default)]
     pub asr_runtime_metrics: AsrRuntimeMetricsSnapshot,
     #[serde(default)]
+    pub model_memory: ModelMemorySnapshot,
+    #[serde(default)]
     pub live_transcription: LiveTranscriptionDiagnosticsSnapshot,
+    #[serde(default)]
+    pub hardware: HardwareDiagnosticsSnapshot,
     #[serde(default)]
     pub onboarding_ready: bool,
     #[serde(default)]
     pub punctuation_required: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "specta", derive(Type))]
+#[serde(rename_all = "camelCase")]
+pub struct HardwareDiagnosticsSnapshot {
+    pub gpu_available: Option<bool>,
+    pub gpu_probe_error: Option<String>,
+    pub cuda_addon: Option<CudaAddonInspection>,
+    #[serde(default)]
+    pub os: String,
+    #[serde(default)]
+    pub arch: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -172,6 +191,8 @@ pub struct DiagnosticsConfigInput {
     pub ffmpeg_enabled: bool,
     #[serde(default)]
     pub ffmpeg_path: String,
+    #[serde(default = "default_gpu_acceleration")]
+    pub gpu_acceleration: String,
 }
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[cfg_attr(feature = "specta", derive(Type))]
@@ -221,6 +242,8 @@ pub struct PathStatusesInput {
 pub struct DeviceProbeInput {
     pub options: Vec<DeviceOptionInput>,
     pub available: bool,
+    #[serde(default)]
+    pub source: Option<String>,
     pub error_message: Option<String>,
 }
 
@@ -254,7 +277,11 @@ pub struct DiagnosticsCoreSnapshot {
     pub voice_typing_readiness: VoiceTypingReadinessInput,
     pub runtime_environment: RuntimeEnvironmentStatus,
     pub asr_runtime_metrics: AsrRuntimeMetricsSnapshot,
+    #[serde(default)]
+    pub model_memory: ModelMemorySnapshot,
     pub live_transcription: LiveTranscriptionDiagnosticsSnapshot,
+    #[serde(default)]
+    pub hardware: HardwareDiagnosticsSnapshot,
     pub onboarding_ready: bool,
     pub punctuation_required: bool,
 }
@@ -294,7 +321,9 @@ pub fn build_diagnostics_core_snapshot_at(
         voice_typing_readiness: input.voice_typing_readiness,
         runtime_environment: input.runtime_environment,
         asr_runtime_metrics: input.asr_runtime_metrics,
+        model_memory: input.model_memory,
         live_transcription: input.live_transcription,
+        hardware: input.hardware,
         onboarding_ready: input.onboarding_ready,
         punctuation_required: input.punctuation_required,
     }
@@ -302,4 +331,8 @@ pub fn build_diagnostics_core_snapshot_at(
 
 fn default_microphone_id() -> String {
     "default".to_string()
+}
+
+fn default_gpu_acceleration() -> String {
+    "auto".to_string()
 }

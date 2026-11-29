@@ -8,6 +8,7 @@ export function buildDiagnosticsTransportInput(input: DiagnosticsCoreInput): Cor
   const normalizeProbe = (probe: DiagnosticsCoreInput['microphoneProbe']) => ({
     options: probe.options.map(({ label, value }) => ({ label, value })),
     available: probe.available,
+    source: probe.source ?? null,
     errorMessage: probe.errorMessage ?? null,
   });
 
@@ -36,11 +37,21 @@ export function normalizeDiagnosticsSnapshot(
       microphoneId: snapshot.config.microphoneId ?? 'default',
       ffmpegEnabled: snapshot.config.ffmpegEnabled ?? false,
       ffmpegPath: snapshot.config.ffmpegPath ?? '',
+      gpuAcceleration: snapshot.config.gpuAcceleration ?? 'auto',
     },
     permissionState: snapshot.permissionState,
     voiceTypingReadiness: {
       state: snapshot.voiceTypingReadiness.state,
       lastErrorMessage: snapshot.voiceTypingReadiness.lastErrorMessage,
     },
+    hardware: snapshot.hardware
+      ? {
+          gpuAvailable: snapshot.hardware.gpuAvailable ?? null,
+          gpuProbeError: snapshot.hardware.gpuProbeError ?? null,
+          cudaAddon: snapshot.hardware.cudaAddon ?? null,
+          os: snapshot.hardware.os ?? '',
+          arch: snapshot.hardware.arch ?? '',
+        }
+      : undefined,
   };
 }

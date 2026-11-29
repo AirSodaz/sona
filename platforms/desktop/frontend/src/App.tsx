@@ -36,6 +36,7 @@ import { useToolsStore } from './stores/toolsStore';
 import { useTranscriptRuntimeStore } from './stores/transcriptRuntimeStore';
 import { selectCreateBoundSessionId, useTranscriptStore } from './stores/transcriptStore';
 import type { SettingsTab } from './types/settings';
+import type { ToolId } from './types/tools';
 import type { LlmProvider } from './types/transcript';
 import { logger } from './utils/logger';
 import { getSettingsPerfErrorDetail, markSettingsPerf } from './utils/settingsPerf';
@@ -79,6 +80,8 @@ function App(): React.JSX.Element | null {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [shouldPrewarmSettings, setShouldPrewarmSettings] = useState(false);
   const [isDiagnosticsOpen, setIsDiagnosticsOpen] = useState(false);
+  const [diagnosticsReturnPending, setDiagnosticsReturnPending] = useState(false);
+  const [diagnosticsScanTrigger, setDiagnosticsScanTrigger] = useState(0);
   const [isRecoveryCenterOpen, setIsRecoveryCenterOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>('general');
   const [activePanelModal, setActivePanelModal] = useState<ActivePanelModal>(null);
@@ -175,8 +178,16 @@ function App(): React.JSX.Element | null {
     setIsSettingsOpen(true);
   };
 
+  const openSettingsTabFromDiagnostics = (tab: SettingsTab) => {
+    setDiagnosticsReturnPending(true);
+    closeDiagnostics();
+    openSettingsTab(tab);
+  };
+
   const openDiagnostics = () => {
     const origin = isSettingsOpen ? 'settings' : 'standalone';
+    setDiagnosticsReturnPending(false);
+    setDiagnosticsScanTrigger((prev) => prev + 1);
     setActivePanelModal({
       kind: 'diagnostics',
       origin,
@@ -184,6 +195,15 @@ function App(): React.JSX.Element | null {
     if (origin === 'standalone') {
       setIsDiagnosticsOpen(true);
     }
+  };
+
+  const returnToDiagnosticsFromSettings = () => {
+    setDiagnosticsReturnPending(false);
+    setDiagnosticsScanTrigger((prev) => prev + 1);
+    setActivePanelModal({
+      kind: 'diagnostics',
+      origin: 'settings',
+    });
   };
 
   const closeDiagnostics = () => {
@@ -214,8 +234,17 @@ function App(): React.JSX.Element | null {
     setMode('tools');
   };
 
-  const runFirstRunSetupFromDiagnostics = () => {
+  const openToolFromDiagnostics = (toolId: ToolId) => {
+    setIsSettingsOpen(false);
+    setDiagnosticsReturnPending(false);
     setIsDiagnosticsOpen(false);
+    setActivePanelModal((current) => (current?.kind === 'diagnostics' ? null : current));
+    useToolsStore.getState().setActiveTool(toolId);
+    setMode('tools');
+  };
+
+  const runFirstRunSetupFromDiagnostics = () => {
+    closeDiagnostics();
     reopenOnboarding(diagnosticsService.getResumeOnboardingStep(), 'startup');
   };
 
@@ -266,6 +295,7 @@ function App(): React.JSX.Element | null {
             onOpenRecoveryCenter={openRecoveryCenter}
             onOpenAutomationSettings={openAutomationSettings}
             onOpenSettingsTab={openSettingsTab}
+            onOpenDiagnostics={openDiagnostics}
           />
           <IconButton
             tier="ghost"
@@ -340,10 +370,16 @@ function App(): React.JSX.Element | null {
           <SettingsModal
             isOpen={isSettingsOpen}
             prewarm={shouldPrewarmSettings && !isSettingsOpen}
-            onClose={() => setIsSettingsOpen(false)}
+            onClose={() => {
+              setIsSettingsOpen(false);
+              setDiagnosticsReturnPending(false);
+            }}
             initialTab={isSettingsOpen ? settingsInitialTab : 'general'}
             onOpenDiagnostics={openDiagnostics}
             onOpenLlmProviderDetails={openProviderDetailsFromSettings}
+            showDiagnosticsReturnBar={diagnosticsReturnPending}
+            onReturnToDiagnostics={returnToDiagnosticsFromSettings}
+            onDismissDiagnosticsReturn={() => setDiagnosticsReturnPending(false)}
           />
         </Suspense>
       ) : null}
@@ -360,8 +396,10 @@ function App(): React.JSX.Element | null {
                 : undefined
             }
             onClose={closeDiagnostics}
-            onOpenSettingsTab={openSettingsTab}
+            onOpenSettingsTab={openSettingsTabFromDiagnostics}
+            onOpenTool={openToolFromDiagnostics}
             onRunFirstRunSetup={runFirstRunSetupFromDiagnostics}
+            scanTrigger={diagnosticsScanTrigger}
           />
         </Suspense>
       ) : null}

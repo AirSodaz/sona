@@ -272,6 +272,7 @@ fn execute_inference_pass(
         rtf,
         segment_count: Some(1),
         process_rss_mb: None,
+        process_vram_mb: None,
     });
 
     Ok(())

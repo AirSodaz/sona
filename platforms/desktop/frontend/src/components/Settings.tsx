@@ -1,3 +1,4 @@
+import { ArrowLeft, RefreshCw } from 'lucide-react';
 import type React from 'react';
 import { Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -36,7 +37,7 @@ import {
 } from './settings/search/SettingsSearchSection';
 import type { SettingsSearchHit } from './settings/search/useSettingsSearch';
 import { SETTINGS_TAB_META } from './settings/settingsTabMeta';
-import { IconButton } from './ui/Button';
+import { Button, IconButton } from './ui/Button';
 
 type SettingsNavRequest = {
   requestId: number;
@@ -87,6 +88,9 @@ interface SettingsProps {
   initialTab?: SettingsTabInput;
   onOpenDiagnostics?: () => void;
   onOpenLlmProviderDetails?: (provider: LlmProvider) => void;
+  showDiagnosticsReturnBar?: boolean;
+  onReturnToDiagnostics?: () => void;
+  onDismissDiagnosticsReturn?: () => void;
 }
 
 const SettingsGeneralTab = lazy(loadSettingsGeneralTab);
@@ -316,6 +320,9 @@ export function Settings({
   initialTab,
   onOpenDiagnostics,
   onOpenLlmProviderDetails,
+  showDiagnosticsReturnBar = false,
+  onReturnToDiagnostics,
+  onDismissDiagnosticsReturn,
 }: SettingsProps): React.JSX.Element | null {
   const { t } = useTranslation();
   const modalRef = useRef<HTMLDivElement>(null);
@@ -747,8 +754,41 @@ export function Settings({
       </div>
       {/* Main Content */}
       <div className="settings-content">
-        {/* Header with close button */}
+        {/* Header with optional diagnostics return bar and close button */}
         <div className="settings-close-btn-container">
+          {showDiagnosticsReturnBar && onReturnToDiagnostics ? (
+            <div className="settings-diagnostics-return-bar" role="region">
+              <span className="settings-diagnostics-return-text">
+                {t('settings.diagnostics.return_banner_text', {
+                  defaultValue:
+                    'Opened from Diagnostics — return to re-scan after updating settings.',
+                })}
+              </span>
+              <div className="settings-diagnostics-return-actions">
+                <Button
+                  tier="secondary"
+                  size="sm"
+                  leftIcon={<ArrowLeft size={14} />}
+                  rightIcon={<RefreshCw size={13} />}
+                  onClick={onReturnToDiagnostics}
+                >
+                  {t('settings.diagnostics.return_and_rescan', {
+                    defaultValue: 'Back to Diagnostics & Re-scan',
+                  })}
+                </Button>
+                {onDismissDiagnosticsReturn ? (
+                  <IconButton
+                    tier="ghost"
+                    size="sm"
+                    icon={<XIcon />}
+                    onClick={onDismissDiagnosticsReturn}
+                    aria-label={t('common.dismiss', { defaultValue: 'Dismiss' })}
+                    tooltipPos="bottom-left"
+                  />
+                ) : null}
+              </div>
+            </div>
+          ) : null}
           <IconButton
             tier="ghost"
             size="md"

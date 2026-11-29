@@ -353,6 +353,13 @@ mod tests {
             rss_after_mb: Some(140.0),
             rss_delta_mb: Some(40.0),
             process_rss_mb: Some(160.0),
+            working_set_before_mb: None,
+            working_set_after_mb: None,
+            working_set_delta_mb: None,
+            vram_before_mb: None,
+            vram_after_mb: None,
+            vram_delta_mb: None,
+            process_vram_mb: None,
         }
     }
 
@@ -372,6 +379,7 @@ mod tests {
             rtf: Some(0.25),
             segment_count: Some(2),
             process_rss_mb: Some(180.0),
+            process_vram_mb: None,
         }
     }
 

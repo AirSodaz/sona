@@ -83,6 +83,7 @@ fn base_input() -> DiagnosticsCoreInput {
             microphone_id: "default".to_string(),
             ffmpeg_enabled: false,
             ffmpeg_path: "".to_string(),
+            gpu_acceleration: "auto".to_string(),
         },
         selected_models: SelectedModelsInput {
             live: Some(ModelSummaryInput {
@@ -117,11 +118,13 @@ fn base_input() -> DiagnosticsCoreInput {
                 value: "default".to_string(),
             }],
             available: true,
+            source: Some("native".to_string()),
             error_message: None,
         },
         system_audio_probe: DeviceProbeInput {
             options: vec![],
             available: true,
+            source: Some("native".to_string()),
             error_message: None,
         },
         voice_typing_readiness: VoiceTypingReadinessInput {
@@ -135,7 +138,9 @@ fn base_input() -> DiagnosticsCoreInput {
             builtin_audio_decoder_ready: true,
         },
         asr_runtime_metrics: AsrRuntimeMetricsSnapshot::default(),
+        model_memory: Default::default(),
         live_transcription: Default::default(),
+        hardware: Default::default(),
         onboarding_ready: true,
         punctuation_required: false,
     }
@@ -223,6 +228,13 @@ fn core_snapshot_carries_asr_metrics_without_formatting() {
             rss_after_mb: Some(512.5),
             rss_delta_mb: Some(96.25),
             process_rss_mb: Some(512.5),
+            working_set_before_mb: None,
+            working_set_after_mb: None,
+            working_set_delta_mb: None,
+            vram_before_mb: None,
+            vram_after_mb: None,
+            vram_delta_mb: None,
+            process_vram_mb: None,
         }),
         live_inference: Some(AsrInferenceMetric {
             occurred_at_ms: 2,
@@ -239,6 +251,7 @@ fn core_snapshot_carries_asr_metrics_without_formatting() {
             rtf: Some(0.026),
             segment_count: None,
             process_rss_mb: Some(520.1),
+            process_vram_mb: None,
         }),
         batch_inference: None,
     };
@@ -404,6 +417,7 @@ fn service_snapshot_preserves_the_existing_camel_case_json_contract() {
                 "microphoneId": "default",
                 "ffmpegEnabled": false,
                 "ffmpegPath": "",
+                "gpuAcceleration": "auto",
             },
             "selectedModels": {
                 "live": {"id": LIVE_MODEL_ID, "name": "Paraformer"},
@@ -423,9 +437,10 @@ fn service_snapshot_preserves_the_existing_camel_case_json_contract() {
             "microphoneProbe": {
                 "options": [{"label": "Auto", "value": "default"}],
                 "available": true,
+                "source": "native",
                 "errorMessage": null
             },
-            "systemAudioProbe": {"options": [], "available": true, "errorMessage": null},
+            "systemAudioProbe": {"options": [], "available": true, "source": "native", "errorMessage": null},
             "voiceTypingReadiness": {"state": "ready", "lastErrorMessage": null},
             "runtimeEnvironment": {
                 "ffmpegPath": "C:\\app\\ffmpeg.exe",
@@ -438,12 +453,36 @@ fn service_snapshot_preserves_the_existing_camel_case_json_contract() {
                 "liveInference": null,
                 "batchInference": null
             },
+            "modelMemory": {
+                "sampledAtMs": 0,
+                "process": {
+                    "privateCommitMb": null,
+                    "residentWorkingSetMb": null,
+                    "processVramMb": null,
+                    "processVramSharedMb": null,
+                    "vramSource": null,
+                    "vramScope": null,
+                    "deviceGlobalVramMb": null,
+                    "gpuAdapters": []
+                },
+                "trackedModelRamMb": null,
+                "trackedModelVramMb": null,
+                "hostRuntimeRamMb": null,
+                "loadedModels": []
+            },
             "liveTranscription": {
                 "activeSources": 0,
                 "activePipelines": 0,
                 "activeConsumers": 0,
                 "sharedPipelines": 0,
                 "avoidedFeedCount": 0
+            },
+            "hardware": {
+                "gpuAvailable": null,
+                "gpuProbeError": null,
+                "cudaAddon": null,
+                "os": "",
+                "arch": ""
             },
             "onboardingReady": true,
             "punctuationRequired": true

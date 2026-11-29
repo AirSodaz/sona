@@ -222,6 +222,15 @@ pub async fn get_diagnostics_core_snapshot(
 }
 
 #[tauri::command]
+pub async fn get_model_memory_snapshot()
+-> Result<sona_core::runtime::model_memory::ModelMemorySnapshot, String> {
+    let snapshot = sona_core::runtime::model_memory::ModelMemoryRegistry::global().snapshot();
+    sona_ts_bind::validate_model_memory_snapshot_for_typescript(&snapshot)
+        .map_err(|error| error.to_string())?;
+    Ok(snapshot)
+}
+
+#[tauri::command]
 pub async fn check_media_formats(paths: Vec<String>) -> Result<Vec<bool>, String> {
     crate::platform::media_detector::check_media_formats(paths).await
 }

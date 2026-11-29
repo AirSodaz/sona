@@ -2,12 +2,21 @@
   z-index: 2050;
 }
 
+.diagnostics-meta-divider {
+  color: var(--color-text-tertiary);
+}
+
+.diagnostics-meta-sanitized {
+  color: var(--color-text-tertiary);
+  font-size: 0.8rem;
+}
+
 .diagnostics-error-banner {
   margin: 18px 32px 0;
   padding: 14px 16px;
   border-radius: var(--radius-lg);
-  border: 1px solid color-mix(in srgb, #b91c1c 22%, transparent);
-  background: color-mix(in srgb, #b91c1c 10%, var(--color-bg-primary));
+  border: 1px solid var(--color-danger-border);
+  background: var(--color-danger-bg);
   color: var(--color-text-primary);
   display: flex;
   flex-direction: column;
@@ -23,74 +32,342 @@
   color: var(--color-text-muted);
 }
 
-.diagnostics-overview-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 16px;
-}
-
-.diagnostics-overview-card {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  min-height: 200px;
-  padding: 20px;
+/* Health Summary Banner & Triage Strip */
+.diagnostics-health-panel {
   border-radius: var(--radius-xl);
   border: 1px solid var(--color-border);
-  background: color-mix(in srgb, var(--color-bg-primary) 92%, #f2f6fb);
+  background: var(--color-bg-elevated);
+  overflow: hidden;
 }
 
-.diagnostics-overview-card.status-ready {
-  border-color: color-mix(in srgb, #15803d 24%, var(--color-border));
+.diagnostics-health-panel.status-ready {
+  border-color: color-mix(in srgb, var(--color-success) 30%, var(--color-border));
 }
 
-.diagnostics-overview-card.status-warning,
-.diagnostics-overview-card.status-missing {
-  border-color: color-mix(in srgb, #d97706 26%, var(--color-border));
+.diagnostics-health-panel.status-warning,
+.diagnostics-health-panel.status-missing {
+  border-color: color-mix(in srgb, var(--color-warning) 35%, var(--color-border));
 }
 
-.diagnostics-overview-card.status-failed {
-  border-color: color-mix(in srgb, #b91c1c 28%, var(--color-border));
+.diagnostics-health-panel.status-failed {
+  border-color: color-mix(in srgb, var(--color-error) 35%, var(--color-border));
 }
 
-.diagnostics-overview-top {
+.diagnostics-health-banner {
   display: flex;
-  justify-content: flex-end;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 18px 20px;
+  background: var(--color-bg-subtle);
 }
 
-.diagnostics-overview-title {
+.diagnostics-health-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  min-width: 0;
+  flex: 1;
+}
+
+.diagnostics-health-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: var(--radius-md);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: color-mix(in srgb, var(--color-info) 12%, transparent);
+  color: var(--color-info);
+}
+
+.diagnostics-health-icon.status-ready {
+  background: var(--color-success-bg);
+  color: var(--color-success);
+}
+
+.diagnostics-health-icon.status-warning,
+.diagnostics-health-icon.status-missing {
+  background: var(--color-warning-bg);
+  color: color-mix(in srgb, var(--color-warning) 80%, var(--color-text-primary));
+}
+
+.diagnostics-health-icon.status-failed {
+  background: var(--color-danger-bg);
+  color: var(--color-error);
+}
+
+.diagnostics-health-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.diagnostics-health-headline-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.diagnostics-health-headline {
+  margin: 0;
   font-size: 1.05rem;
   font-weight: 700;
   color: var(--color-text-primary);
 }
 
-.diagnostics-overview-description {
-  color: var(--color-text-muted);
-  line-height: 1.5;
-  flex: 1;
+.diagnostics-health-summary {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: 0.9rem;
+  line-height: 1.45;
 }
 
-.diagnostics-check-row {
+.diagnostics-health-counts {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 18px;
-  padding: 18px 20px;
-  background: var(--color-bg-primary);
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 4px;
 }
 
-.diagnostics-check-main {
-  min-width: 0;
+.diagnostics-count-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: var(--radius-full);
+  font-size: 0.75rem;
+  font-weight: 600;
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-elevated);
+  color: var(--color-text-secondary);
+}
+
+.diagnostics-count-pill.tone-ready {
+  border-color: var(--color-success-border);
+  background: var(--color-success-bg);
+  color: color-mix(in srgb, var(--color-success) 82%, var(--color-text-primary));
+}
+
+.diagnostics-count-pill.tone-warning {
+  border-color: var(--color-warning-border);
+  background: var(--color-warning-bg);
+  color: color-mix(in srgb, var(--color-warning) 75%, var(--color-text-primary));
+}
+
+.diagnostics-count-pill.tone-failed {
+  border-color: var(--color-danger-border);
+  background: var(--color-danger-bg);
+  color: var(--color-error);
+}
+
+.diagnostics-health-controls {
+  flex-shrink: 0;
+}
+
+.diagnostics-filter-group {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-secondary);
+  gap: 2px;
+}
+
+.diagnostics-filter-btn {
+  border: none;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: 0.82rem;
+  font-weight: 600;
+  padding: 6px 12px;
+  border-radius: calc(var(--radius-md) - 3px);
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
+}
+
+.diagnostics-filter-btn:hover {
+  color: var(--color-text-primary);
+}
+
+.diagnostics-filter-btn.is-active {
+  background: var(--color-bg-elevated);
+  color: var(--color-text-primary);
+  box-shadow: var(--apple-control-shadow-flat);
+}
+
+.diagnostics-triage-strip {
+  border-top: 1px solid var(--color-border);
+  padding: 12px 20px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: var(--color-bg-elevated);
+}
+
+.diagnostics-triage-header {
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-text-tertiary);
+}
+
+.diagnostics-triage-list {
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
-.diagnostics-check-header {
+.diagnostics-triage-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-bg-subtle);
+}
+
+.diagnostics-triage-item-copy {
   display: flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.diagnostics-triage-item-title {
+  font-weight: 600;
+  color: var(--color-text-primary);
+  font-size: 0.88rem;
+}
+
+.diagnostics-triage-item-desc {
+  color: var(--color-text-secondary);
+  font-size: 0.85rem;
+}
+
+/* Scenario Grid */
+.diagnostics-overview-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.diagnostics-overview-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 168px;
+  padding: 16px 18px;
+  border-radius: var(--radius-xl);
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-elevated);
+  transition:
+    border-color 150ms ease,
+    box-shadow 150ms ease;
+}
+
+.diagnostics-overview-card.status-ready {
+  border-color: color-mix(in srgb, var(--color-success) 26%, var(--color-border));
+}
+
+.diagnostics-overview-card.status-warning,
+.diagnostics-overview-card.status-missing {
+  border-color: color-mix(in srgb, var(--color-warning) 30%, var(--color-border));
+}
+
+.diagnostics-overview-card.status-failed {
+  border-color: color-mix(in srgb, var(--color-error) 32%, var(--color-border));
+}
+
+.diagnostics-overview-top {
+  display: flex;
+  align-items: center;
   justify-content: space-between;
+  gap: 8px;
+}
+
+.diagnostics-overview-title {
+  font-size: 0.98rem;
+  font-weight: 700;
+  color: var(--color-text-primary);
+}
+
+.diagnostics-overview-description {
+  color: var(--color-text-secondary);
+  font-size: 0.86rem;
+  line-height: 1.48;
+  flex: 1;
+}
+
+.diagnostics-overview-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.diagnostics-jump-link {
+  border: none;
+  background: transparent;
+  padding: 4px 0;
+  color: var(--color-text-secondary);
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.diagnostics-jump-link:hover {
+  color: var(--color-text-primary);
+  text-decoration: underline;
+}
+
+/* Sections & Check Rows */
+.diagnostics-section.is-highlighted .diagnostics-section-body {
+  border-color: var(--color-border-hover);
+  box-shadow: 0 0 0 3px var(--color-accent-glow);
+}
+
+.diagnostics-check-row {
+  display: flex;
+  align-items: stretch;
+  padding: 16px 20px;
+  background: var(--color-bg-elevated);
+}
+
+.diagnostics-check-main {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.diagnostics-check-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  justify-content: space-between;
+}
+
+.diagnostics-check-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.diagnostics-inline-action {
+  white-space: nowrap;
 }
 
 .diagnostics-check-title {
@@ -99,43 +376,49 @@
 }
 
 .diagnostics-check-description {
-  color: var(--color-text-muted);
+  color: var(--color-text-secondary);
+  font-size: 0.9rem;
   line-height: 1.5;
 }
 
 .diagnostics-check-meta {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 0.8rem;
-  color: var(--color-text-secondary);
+  font-size: 0.78rem;
+  color: var(--color-text-tertiary);
+  background: var(--color-bg-subtle);
+  padding: 4px 8px;
+  border-radius: var(--radius-xs);
   word-break: break-all;
+  align-self: flex-start;
 }
 
+/* Status Badge */
 .diagnostics-status-badge {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 10px;
-  border-radius: 999px;
-  font-size: 0.75rem;
+  padding: 4px 10px;
+  border-radius: var(--radius-full);
+  font-size: 0.74rem;
   font-weight: 700;
   text-transform: capitalize;
   white-space: nowrap;
 }
 
 .diagnostics-status-badge.status-ready {
-  background: color-mix(in srgb, #15803d 12%, transparent);
-  color: #15803d;
+  background: var(--color-success-bg);
+  color: color-mix(in srgb, var(--color-success) 80%, var(--color-text-primary));
 }
 
 .diagnostics-status-badge.status-warning,
 .diagnostics-status-badge.status-missing {
-  background: color-mix(in srgb, #d97706 14%, transparent);
-  color: #b45309;
+  background: var(--color-warning-bg);
+  color: color-mix(in srgb, var(--color-warning) 75%, var(--color-text-primary));
 }
 
 .diagnostics-status-badge.status-failed {
-  background: color-mix(in srgb, #b91c1c 14%, transparent);
-  color: #b91c1c;
+  background: var(--color-danger-bg);
+  color: var(--color-error);
 }
 
 .diagnostics-status-badge.status-info {
@@ -143,9 +426,119 @@
   color: var(--color-info);
 }
 
+/* Telemetry & ASR Performance Cards */
+.diagnostics-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.diagnostics-metric-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px;
+  border-radius: var(--radius-xl);
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-elevated);
+}
+
+.diagnostics-metric-card-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.diagnostics-metric-card-title {
+  font-weight: 700;
+  color: var(--color-text-primary);
+  font-size: 0.95rem;
+}
+
+.diagnostics-metric-card-subtitle {
+  color: var(--color-text-secondary);
+  font-size: 0.82rem;
+  margin-top: 2px;
+}
+
+.diagnostics-metric-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  gap: 8px;
+}
+
+.diagnostics-metric-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 9px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-bg-subtle);
+}
+
+.diagnostics-metric-tile-label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--color-text-tertiary);
+}
+
+.diagnostics-metric-tile-value {
+  font-size: 0.92rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-primary);
+}
+
+.diagnostics-metric-tile.tone-ready .diagnostics-metric-tile-value {
+  color: color-mix(in srgb, var(--color-success) 80%, var(--color-text-primary));
+}
+
+.diagnostics-metric-tile.tone-warning .diagnostics-metric-tile-value {
+  color: color-mix(in srgb, var(--color-warning) 75%, var(--color-text-primary));
+}
+
+.diagnostics-metric-empty {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-subtle);
+  color: var(--color-text-muted);
+  font-size: 0.84rem;
+}
+
+.diagnostics-empty-issues {
+  padding: 28px 20px;
+  border-radius: var(--radius-xl);
+  border: 1px dashed var(--color-border-hover);
+  background: var(--color-bg-subtle);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.diagnostics-empty-issues-title {
+  font-weight: 700;
+  color: var(--color-text-primary);
+}
+
+.diagnostics-empty-issues-desc {
+  color: var(--color-text-secondary);
+  font-size: 0.88rem;
+}
+
 @media (max-width: 980px) {
   .diagnostics-overview-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .diagnostics-health-banner {
+    flex-direction: column;
+  }
+
+  .diagnostics-metrics-grid {
+    grid-template-columns: 1fr;
   }
 }
 
@@ -154,8 +547,14 @@
     grid-template-columns: 1fr;
   }
 
-  .diagnostics-check-row {
+  .diagnostics-check-header,
+  .diagnostics-triage-item {
     flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .diagnostics-check-actions {
+    flex-wrap: wrap;
   }
 
   .diagnostics-inline-action {

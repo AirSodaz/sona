@@ -9,6 +9,7 @@ pub mod gpu;
 pub mod ipc;
 pub mod logging;
 pub mod media_detector;
+pub mod model_memory;
 pub mod network;
 pub mod paths;
 pub mod serve;

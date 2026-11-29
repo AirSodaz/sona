@@ -17,6 +17,10 @@ use sona_core::ports::punctuation::{
 };
 use sona_core::ports::vad::{VadDetectionOptions, VadEngineSet};
 use sona_core::runtime::logging::diagnostic_label;
+use sona_core::runtime::model_memory::{
+    LeaseCounter, LoadedModelGuard, ModelFamily, ModelMemoryEstimationHint, ModelMemoryRegistry,
+    RegisteredModelSpec, path_size_mb,
+};
 use sona_core::transcription::runtime::BatchTranscribePlan;
 use sona_core::transcription::segmentation::{BATCH_SEGMENTATION_SAMPLE_RATE, segment_batch_audio};
 use sona_core::transcription::transcript::{
@@ -38,9 +42,18 @@ pub struct OfflineRecognizerCacheKey {
     pub provider: Option<String>,
 }
 
-type CachedOfflineRecognizer = Option<(OfflineRecognizerCacheKey, Arc<SafeOfflineRecognizer>)>;
-type CachedPunctuation = Option<(PathBuf, Arc<dyn PunctuationModel>)>;
-type CachedAligner = Option<(PathBuf, Arc<dyn SegmentAlignerPort>)>;
+struct GuardedBatchModel<T: ?Sized> {
+    // Field order matters: drop `model` first so memory is released before `_memory_guard` unregisters.
+    model: Arc<T>,
+    _memory_guard: LoadedModelGuard,
+}
+
+type CachedOfflineRecognizer = Option<(
+    OfflineRecognizerCacheKey,
+    GuardedBatchModel<SafeOfflineRecognizer>,
+)>;
+type CachedPunctuation = Option<(PathBuf, GuardedBatchModel<dyn PunctuationModel>)>;
+type CachedAligner = Option<(PathBuf, GuardedBatchModel<dyn SegmentAlignerPort>)>;
 
 static OFFLINE_RECOGNIZER_CACHE: LazyLock<Mutex<CachedOfflineRecognizer>> =
     LazyLock::new(|| Mutex::new(None));
@@ -49,16 +62,57 @@ static PUNCTUATION_CACHE: LazyLock<Mutex<CachedPunctuation>> = LazyLock::new(|| 
 
 static ALIGNER_CACHE: LazyLock<Mutex<CachedAligner>> = LazyLock::new(|| Mutex::new(None));
 
+fn offline_model_entry_id(key: &OfflineRecognizerCacheKey, provider_label: &str) -> String {
+    let canonical_path = key
+        .model_path
+        .canonicalize()
+        .unwrap_or_else(|_| key.model_path.clone());
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut mix = |bytes: &[u8]| {
+        for &b in bytes {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    };
+    mix(&key.num_threads.to_le_bytes());
+    mix(&[u8::from(key.enable_itn)]);
+    mix(key.language.as_bytes());
+    if let Some(hotwords) = key.hotwords.as_deref() {
+        mix(hotwords.as_bytes());
+    }
+    if let Some(fc) = key.file_config.as_ref() {
+        for name in fc.file_names() {
+            mix(name.as_bytes());
+        }
+    }
+    format!(
+        "asr_batch:{}:{}:{}:{hash:016x}",
+        canonical_path.display(),
+        key.model_type,
+        provider_label
+    )
+}
+
 pub(crate) fn get_or_create_offline_recognizer(
     key: OfflineRecognizerCacheKey,
 ) -> Result<Arc<SafeOfflineRecognizer>, AsrPortError> {
+    let provider_label = key.provider.clone().unwrap_or_else(|| "cpu".to_string());
+    let model_entry_id = offline_model_entry_id(&key, &provider_label);
     let mut cache = OFFLINE_RECOGNIZER_CACHE
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    if let Some((_, recognizer)) = cache.as_ref().filter(|(cached_key, _)| cached_key == &key) {
-        return Ok(Arc::clone(recognizer));
+    if let Some((_, entry)) = cache.as_ref().filter(|(cached_key, _)| cached_key == &key) {
+        ModelMemoryRegistry::global().touch_model(&model_entry_id);
+        return Ok(Arc::clone(&entry.model));
     }
 
+    // Evict previous cached recognizer before measuring new cold load.
+    *cache = None;
+
+    let registry = ModelMemoryRegistry::global();
+    let window = registry.begin_load_window();
     let model_type = build_offline_model_config(
         &key.model_path,
         &key.model_type,
@@ -74,7 +128,48 @@ pub(crate) fn get_or_create_offline_recognizer(
         key.provider.as_deref(),
     )?);
 
-    *cache = Some((key, Arc::clone(&recognizer)));
+    let file_size_mb = path_size_mb(&key.model_path);
+    let is_gpu = !provider_label.eq_ignore_ascii_case("cpu");
+    let measured = registry.finish_load_window(
+        window,
+        &ModelMemoryEstimationHint {
+            execution_provider: provider_label.clone(),
+            uses_mmap: false,
+            file_size_mb,
+            kv_cache_estimate_mb: None,
+            gpu_offload_ratio: Some(if is_gpu { 0.8 } else { 0.0 }),
+        },
+    );
+    let guard = registry.register_model(RegisteredModelSpec {
+        id: model_entry_id,
+        family: ModelFamily::AsrBatch,
+        display_name: key
+            .model_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(&key.model_type)
+            .to_string(),
+        model_path: key.model_path.to_string_lossy().into_owned(),
+        execution_provider: provider_label,
+        uses_mmap: false,
+        file_size_mb,
+        ram_delta_mb: measured.ram_delta_mb,
+        vram_delta_mb: measured.vram_delta_mb,
+        estimated_ram_mb: measured.estimated_ram_mb,
+        estimated_vram_mb: measured.estimated_vram_mb,
+        attribution_confidence: measured.attribution_confidence,
+        active_leases: None,
+        lease_counter: Some(LeaseCounter::from_arc_refs(&recognizer)),
+        default_leases: 0,
+    });
+
+    *cache = Some((
+        key,
+        GuardedBatchModel {
+            model: Arc::clone(&recognizer),
+            _memory_guard: guard,
+        },
+    ));
     Ok(recognizer)
 }
 
@@ -88,17 +183,62 @@ pub(crate) fn get_or_create_punctuation(
     if path.as_os_str().is_empty() {
         return Ok(None);
     }
+    let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let model_id = format!("punct_batch:{}", canonical.display());
     let mut cache = PUNCTUATION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, model)) = cache
+    if let Some((_, entry)) = cache
         .as_ref()
-        .filter(|(cached_path, _)| cached_path == path)
+        .filter(|(cached_path, _)| cached_path == &canonical)
     {
-        return Ok(Some(Arc::clone(model)));
+        ModelMemoryRegistry::global().touch_model(&model_id);
+        return Ok(Some(Arc::clone(&entry.model)));
     }
-    if let Some(loaded) = load_configured_punctuation(engines, Some(path))? {
-        *cache = Some((path.to_path_buf(), Arc::clone(&loaded)));
+    *cache = None;
+    let registry = ModelMemoryRegistry::global();
+    let window = registry.begin_load_window();
+    if let Some(loaded) = load_configured_punctuation(engines, Some(&canonical))? {
+        let file_size_mb = path_size_mb(&canonical);
+        let measured = registry.finish_load_window(
+            window,
+            &ModelMemoryEstimationHint {
+                execution_provider: "cpu".to_string(),
+                uses_mmap: false,
+                file_size_mb,
+                kv_cache_estimate_mb: None,
+                gpu_offload_ratio: Some(0.0),
+            },
+        );
+        let guard = registry.register_model(RegisteredModelSpec {
+            id: model_id,
+            family: ModelFamily::Punctuation,
+            display_name: canonical
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("Punctuation")
+                .to_string(),
+            model_path: canonical.to_string_lossy().into_owned(),
+            execution_provider: "cpu".to_string(),
+            uses_mmap: false,
+            file_size_mb,
+            ram_delta_mb: measured.ram_delta_mb,
+            vram_delta_mb: measured.vram_delta_mb,
+            estimated_ram_mb: measured.estimated_ram_mb,
+            estimated_vram_mb: measured.estimated_vram_mb,
+            attribution_confidence: measured.attribution_confidence,
+            active_leases: None,
+            lease_counter: Some(LeaseCounter::from_arc_refs(&loaded)),
+            default_leases: 0,
+        });
+        *cache = Some((
+            canonical,
+            GuardedBatchModel {
+                model: Arc::clone(&loaded),
+                _memory_guard: guard,
+            },
+        ));
         Ok(Some(loaded))
     } else {
+        drop(window);
         *cache = None;
         Ok(None)
     }
@@ -114,19 +254,64 @@ pub(crate) fn get_or_create_aligner(
     if path.as_os_str().is_empty() {
         return Ok(None);
     }
+    let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let model_id = format!("aligner:{}", canonical.display());
     let mut cache = ALIGNER_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, model)) = cache
+    if let Some((_, entry)) = cache
         .as_ref()
-        .filter(|(cached_path, _)| cached_path == path)
+        .filter(|(cached_path, _)| cached_path == &canonical)
     {
-        return Ok(Some(Arc::clone(model)));
+        ModelMemoryRegistry::global().touch_model(&model_id);
+        return Ok(Some(Arc::clone(&entry.model)));
     }
-    if let Some(loaded) = load_configured_aligner(engines, Some(path))
+    *cache = None;
+    let registry = ModelMemoryRegistry::global();
+    let window = registry.begin_load_window();
+    if let Some(loaded) = load_configured_aligner(engines, Some(&canonical))
         .map_err(|err| AsrPortError::new(AsrPortErrorKind::Model, err.to_string()))?
     {
-        *cache = Some((path.to_path_buf(), Arc::clone(&loaded)));
+        let file_size_mb = path_size_mb(&canonical);
+        let measured = registry.finish_load_window(
+            window,
+            &ModelMemoryEstimationHint {
+                execution_provider: "cpu".to_string(),
+                uses_mmap: false,
+                file_size_mb,
+                kv_cache_estimate_mb: None,
+                gpu_offload_ratio: Some(0.0),
+            },
+        );
+        let guard = registry.register_model(RegisteredModelSpec {
+            id: model_id,
+            family: ModelFamily::Aligner,
+            display_name: canonical
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("Aligner")
+                .to_string(),
+            model_path: canonical.to_string_lossy().into_owned(),
+            execution_provider: "cpu".to_string(),
+            uses_mmap: false,
+            file_size_mb,
+            ram_delta_mb: measured.ram_delta_mb,
+            vram_delta_mb: measured.vram_delta_mb,
+            estimated_ram_mb: measured.estimated_ram_mb,
+            estimated_vram_mb: measured.estimated_vram_mb,
+            attribution_confidence: measured.attribution_confidence,
+            active_leases: None,
+            lease_counter: Some(LeaseCounter::from_arc_refs(&loaded)),
+            default_leases: 0,
+        });
+        *cache = Some((
+            canonical,
+            GuardedBatchModel {
+                model: Arc::clone(&loaded),
+                _memory_guard: guard,
+            },
+        ));
         Ok(Some(loaded))
     } else {
+        drop(window);
         *cache = None;
         Ok(None)
     }

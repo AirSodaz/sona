@@ -25,6 +25,7 @@ export const TauriCommand = {
     resolveEffectiveConfig: 'resolve_effective_config',
     getRuntimeEnvironmentStatus: 'get_runtime_environment_status',
     getAsrRuntimeMetrics: 'get_asr_runtime_metrics',
+    getModelMemorySnapshot: 'get_model_memory_snapshot',
     getPathStatuses: 'get_path_statuses',
     hasActiveDownloads: 'has_active_downloads',
     forceExit: 'force_exit',

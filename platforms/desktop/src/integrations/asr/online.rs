@@ -179,6 +179,7 @@ impl AsrBatchProcessor for OnlineBatchProcessor {
             rtf: None,
             segment_count: Some(segments.len()),
             process_rss_mb: None,
+            process_vram_mb: None,
         };
         set_batch_inference_metric(&state.metrics, metric.clone());
         log_inference_metric(&metric);

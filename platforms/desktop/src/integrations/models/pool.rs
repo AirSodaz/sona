@@ -11,6 +11,11 @@ use sona_core::ports::llm::{LlmPortError, LlmPortErrorKind};
 use sona_core::ports::translation::{
     TranslationEngineKind, TranslationEnginePort, TranslationPortError,
 };
+use sona_core::runtime::model_memory::{
+    EvictedModelSummary, LoadedModelGuard, ModelFamily, ModelMemoryEstimationHint,
+    ModelMemoryPurgeResult, ModelMemoryRegistry, RegisteredModelSpec, llama_execution_provider,
+    llama_gpu_offload_ratio, path_size_mb,
+};
 use sona_llama_cpp::llama_cpp_2::llama_backend::LlamaBackend;
 use sona_llama_cpp::llama_cpp_2::model::LlamaModel;
 use sona_llama_cpp::llama_cpp_2::model::params::LlamaModelParams;
@@ -42,10 +47,13 @@ impl From<&str> for ModelReleaseMode {
 }
 
 pub struct ModelEntry<T> {
+    pub id: String,
     pub instance: Arc<T>,
     pub active_leases: Arc<AtomicUsize>,
     pub last_used_at: Arc<Mutex<Instant>>,
     pub is_switched_out: Arc<AtomicBool>,
+    // Field order matters: `instance` drops before `_memory_guard` unregisters.
+    pub _memory_guard: LoadedModelGuard,
 }
 
 pub struct ModelLease<T: Send + Sync + 'static> {
@@ -262,6 +270,7 @@ impl LocalModelPool {
         })?;
 
         let cache_key = (canonical, n_gpu_layers);
+        let model_entry_id = format!("pool_llm:{}:{}", cache_key.0.display(), cache_key.1);
         let in_flight_key = format!("llama:{}:{}", cache_key.0.display(), cache_key.1);
 
         loop {
@@ -271,6 +280,7 @@ impl LocalModelPool {
                 if let Some(entry) = cache.get(&cache_key) {
                     entry.active_leases.fetch_add(1, Ordering::SeqCst);
                     entry.is_switched_out.store(false, Ordering::Relaxed);
+                    ModelMemoryRegistry::global().touch_model(&entry.id);
                     return Ok(ModelLease {
                         model: Arc::clone(&entry.instance),
                         active_leases: Arc::clone(&entry.active_leases),
@@ -324,6 +334,8 @@ impl LocalModelPool {
         // Evict idle models if capacity exceeded before loading new model
         self.evict_excess_idle_llm().await;
 
+        let registry = ModelMemoryRegistry::global();
+        let window = registry.begin_load_window();
         let path_to_load = cache_key.0.clone();
         let loaded_model = tokio::task::spawn_blocking(move || {
             let params = LlamaModelParams::default().with_n_gpu_layers(n_gpu_layers);
@@ -345,12 +357,49 @@ impl LocalModelPool {
         let active_leases = Arc::new(AtomicUsize::new(1));
         let last_used_at = Arc::new(Mutex::new(Instant::now()));
         let is_switched_out = Arc::new(AtomicBool::new(false));
+        let file_size_mb = path_size_mb(&cache_key.0);
+        let gpu_offload_ratio = llama_gpu_offload_ratio(n_gpu_layers, model_arc.n_layer());
+        let exec_provider = llama_execution_provider(n_gpu_layers);
+        let measured = registry.finish_load_window(
+            window,
+            &ModelMemoryEstimationHint {
+                execution_provider: exec_provider.to_string(),
+                uses_mmap: true,
+                file_size_mb,
+                kv_cache_estimate_mb: Some(256.0),
+                gpu_offload_ratio: Some(gpu_offload_ratio),
+            },
+        );
+        let memory_guard = registry.register_model(RegisteredModelSpec {
+            id: model_entry_id.clone(),
+            family: ModelFamily::LocalLlm,
+            display_name: cache_key
+                .0
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("Local LLM")
+                .to_string(),
+            model_path: cache_key.0.to_string_lossy().into_owned(),
+            execution_provider: exec_provider.to_string(),
+            uses_mmap: true,
+            file_size_mb,
+            ram_delta_mb: measured.ram_delta_mb,
+            vram_delta_mb: measured.vram_delta_mb,
+            estimated_ram_mb: measured.estimated_ram_mb,
+            estimated_vram_mb: measured.estimated_vram_mb,
+            attribution_confidence: measured.attribution_confidence,
+            active_leases: Some(Arc::downgrade(&active_leases)),
+            lease_counter: None,
+            default_leases: 1,
+        });
 
         let entry = Arc::new(ModelEntry {
+            id: model_entry_id,
             instance: Arc::clone(&model_arc),
             active_leases: Arc::clone(&active_leases),
             last_used_at: Arc::clone(&last_used_at),
             is_switched_out: Arc::clone(&is_switched_out),
+            _memory_guard: memory_guard,
         });
 
         {
@@ -414,6 +463,7 @@ impl LocalModelPool {
         let src = crate::integrations::translation::normalize_language_code(source_lang);
         let tgt = crate::integrations::translation::normalize_language_code(target_lang);
         let cache_key = (src.to_string(), tgt.to_string());
+        let onnx_entry_id = format!("pool_nmt:{src}->{tgt}");
 
         // Fast path: check if already loaded
         {
@@ -421,6 +471,7 @@ impl LocalModelPool {
             if let Some(entry) = cache.get(&cache_key) {
                 entry.active_leases.fetch_add(1, Ordering::SeqCst);
                 entry.is_switched_out.store(false, Ordering::Relaxed);
+                ModelMemoryRegistry::global().touch_model(&entry.id);
                 return Ok(ModelLease {
                     model: Arc::clone(&entry.instance),
                     active_leases: Arc::clone(&entry.active_leases),
@@ -441,6 +492,7 @@ impl LocalModelPool {
                 if let Some(entry) = cache.get(&cache_key) {
                     entry.active_leases.fetch_add(1, Ordering::SeqCst);
                     entry.is_switched_out.store(false, Ordering::Relaxed);
+                    ModelMemoryRegistry::global().touch_model(&entry.id);
                     return Ok(ModelLease {
                         model: Arc::clone(&entry.instance),
                         active_leases: Arc::clone(&entry.active_leases),
@@ -503,18 +555,50 @@ impl LocalModelPool {
 
         self.evict_excess_idle_onnx_sync();
 
-        let adapter = Arc::new(OnnxNmtAdapter::new(Some(model_dir), 2));
+        let registry = ModelMemoryRegistry::global();
+        let window = registry.begin_load_window();
+        let adapter = Arc::new(OnnxNmtAdapter::new(Some(model_dir.clone()), 2));
         adapter.ensure_loaded()?;
 
         let active_leases = Arc::new(AtomicUsize::new(1));
         let last_used_at = Arc::new(Mutex::new(Instant::now()));
         let is_switched_out = Arc::new(AtomicBool::new(false));
+        let file_size_mb = path_size_mb(&model_dir);
+        let measured = registry.finish_load_window(
+            window,
+            &ModelMemoryEstimationHint {
+                execution_provider: "cpu".to_string(),
+                uses_mmap: false,
+                file_size_mb,
+                kv_cache_estimate_mb: None,
+                gpu_offload_ratio: Some(0.0),
+            },
+        );
+        let memory_guard = registry.register_model(RegisteredModelSpec {
+            id: onnx_entry_id.clone(),
+            family: ModelFamily::OnnxNmt,
+            display_name: format!("ONNX NMT ({src}->{tgt})"),
+            model_path: model_dir.to_string_lossy().into_owned(),
+            execution_provider: "cpu".to_string(),
+            uses_mmap: false,
+            file_size_mb,
+            ram_delta_mb: measured.ram_delta_mb,
+            vram_delta_mb: measured.vram_delta_mb,
+            estimated_ram_mb: measured.estimated_ram_mb,
+            estimated_vram_mb: measured.estimated_vram_mb,
+            attribution_confidence: measured.attribution_confidence,
+            active_leases: Some(Arc::downgrade(&active_leases)),
+            lease_counter: None,
+            default_leases: 1,
+        });
 
         let entry = Arc::new(ModelEntry {
+            id: onnx_entry_id,
             instance: Arc::clone(&adapter),
             active_leases: Arc::clone(&active_leases),
             last_used_at: Arc::clone(&last_used_at),
             is_switched_out: Arc::clone(&is_switched_out),
+            _memory_guard: memory_guard,
         });
 
         {
@@ -562,7 +646,10 @@ impl LocalModelPool {
     // Purge & Reaper
     // ------------------------------------------------------------------------
 
-    pub async fn purge_all_idle(&self) {
+    pub async fn purge_all_idle(&self) -> ModelMemoryPurgeResult {
+        let registry = ModelMemoryRegistry::global();
+        let before = registry.sample_process_memory();
+
         let (llm_dropped, onnx_dropped) = {
             let mut llm_cache = self.llama_models.lock();
             let mut onnx_cache = self.onnx_models.lock();
@@ -591,6 +678,30 @@ impl LocalModelPool {
             (llm_dropped, onnx_dropped)
         };
 
+        let mut evicted_models: Vec<EvictedModelSummary> = Vec::new();
+        for entry in &llm_dropped {
+            evicted_models.push(registry.entry_summary_for_id(&entry.id).unwrap_or(
+                EvictedModelSummary {
+                    id: entry.id.clone(),
+                    family: ModelFamily::LocalLlm,
+                    display_name: entry.id.clone(),
+                    estimated_ram_mb: None,
+                    estimated_vram_mb: None,
+                },
+            ));
+        }
+        for entry in &onnx_dropped {
+            evicted_models.push(registry.entry_summary_for_id(&entry.id).unwrap_or(
+                EvictedModelSummary {
+                    id: entry.id.clone(),
+                    family: ModelFamily::OnnxNmt,
+                    display_name: entry.id.clone(),
+                    estimated_ram_mb: None,
+                    estimated_vram_mb: None,
+                },
+            ));
+        }
+
         if !llm_dropped.is_empty() || !onnx_dropped.is_empty() {
             tokio::task::spawn_blocking(move || {
                 drop(llm_dropped);
@@ -598,6 +709,27 @@ impl LocalModelPool {
             })
             .await
             .ok();
+        }
+
+        let ram_vals: Vec<f64> = evicted_models
+            .iter()
+            .filter_map(|m| m.estimated_ram_mb)
+            .collect();
+        let vram_vals: Vec<f64> = evicted_models
+            .iter()
+            .filter_map(|m| m.estimated_vram_mb)
+            .collect();
+        let snapshot = registry.snapshot();
+        let after = snapshot.process.clone();
+
+        ModelMemoryPurgeResult {
+            evicted_model_count: evicted_models.len(),
+            evicted_models,
+            estimated_freed_ram_mb: (!ram_vals.is_empty()).then(|| ram_vals.iter().sum::<f64>()),
+            estimated_freed_vram_mb: (!vram_vals.is_empty()).then(|| vram_vals.iter().sum::<f64>()),
+            before,
+            after,
+            snapshot,
         }
     }
 

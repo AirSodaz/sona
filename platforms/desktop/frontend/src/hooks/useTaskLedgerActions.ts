@@ -36,7 +36,8 @@ export type TaskCenterActionId =
   | 'close'
   | 'installUpdate'
   | 'relaunchUpdate'
-  | 'onboard';
+  | 'onboard'
+  | 'openDiagnostics';
 
 export interface TaskCenterAction extends NotificationAction {
   id: TaskCenterActionId;
@@ -83,6 +84,7 @@ export interface TaskCenterActionDependencies extends LedgerTaskCleanupPorts {
   relaunchToUpdate: () => Promise<void>;
   onOpenRecoveryCenter: () => void;
   onOpenAutomationSettings: () => void;
+  onOpenDiagnostics?: () => void;
   closePanel: () => void;
   onboard: {
     reopen: () => void;
@@ -105,6 +107,7 @@ export interface UseTaskLedgerActionsInput {
   t: TaskCenterTranslate;
   onOpenRecoveryCenter: () => void;
   onOpenAutomationSettings: () => void;
+  onOpenDiagnostics?: () => void;
   closePanel: () => void;
   updater: {
     installUpdate: () => Promise<void>;
@@ -195,6 +198,23 @@ function createOpenAutomationAction(deps: TaskCenterActionDependencies): TaskCen
     run: () => {
       deps.closePanel();
       deps.onOpenAutomationSettings();
+    },
+  };
+}
+
+function createOpenDiagnosticsAction(deps: TaskCenterActionDependencies): TaskCenterAction | null {
+  const onOpenDiagnostics = deps.onOpenDiagnostics;
+  if (!onOpenDiagnostics) {
+    return null;
+  }
+
+  return {
+    id: 'openDiagnostics',
+    label: deps.t('settings.diagnostics.open_button', { defaultValue: 'Open Diagnostics' }),
+    variant: 'secondary',
+    run: () => {
+      deps.closePanel();
+      onOpenDiagnostics();
     },
   };
 }
@@ -332,6 +352,16 @@ export function createTaskCenterActionRegistry(
           actions.push(createOpenAutomationAction(deps));
         }
 
+        if (
+          task.status === 'failed' &&
+          (task.kind === 'batchImport' || task.kind === 'automation')
+        ) {
+          const diagAction = createOpenDiagnosticsAction(deps);
+          if (diagAction) {
+            actions.push(diagAction);
+          }
+        }
+
         return {
           row: actions,
           close: createCloseTaskAction(deps, task),
@@ -412,6 +442,15 @@ export function createTaskCenterActionRegistry(
         }
         if (hasRuleLevelAutomationFailure) {
           actions.push(createOpenAutomationAction(deps));
+        }
+        if (
+          (kind === 'batchImport' || kind === 'automation') &&
+          tasks.some((task) => task.status === 'failed')
+        ) {
+          const diagAction = createOpenDiagnosticsAction(deps);
+          if (diagAction) {
+            actions.push(diagAction);
+          }
         }
 
         return {
@@ -503,6 +542,7 @@ export function useTaskLedgerActions({
   t,
   onOpenRecoveryCenter,
   onOpenAutomationSettings,
+  onOpenDiagnostics,
   closePanel,
   updater,
   onboard,
@@ -538,6 +578,7 @@ export function useTaskLedgerActions({
         relaunchToUpdate: updater.relaunchToUpdate,
         onOpenRecoveryCenter,
         onOpenAutomationSettings,
+        onOpenDiagnostics,
         closePanel,
         onboard,
       }),
@@ -547,6 +588,7 @@ export function useTaskLedgerActions({
       discardRecoveryItem,
       dismissAutomationNotification,
       onOpenAutomationSettings,
+      onOpenDiagnostics,
       onOpenRecoveryCenter,
       removeBatchQueueItem,
       removeTask,

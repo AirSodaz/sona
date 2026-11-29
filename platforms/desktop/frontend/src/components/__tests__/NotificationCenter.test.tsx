@@ -1161,4 +1161,31 @@ describe('NotificationCenter task center', () => {
     screen.getByText('5m ago');
     nowSpy.mockRestore();
   });
+
+  it('opens diagnostics from failed batch tasks when onOpenDiagnostics is provided', () => {
+    const onOpenDiagnostics = vi.fn();
+    taskLedgerState.tasks = [
+      makeTask({
+        id: 'batch-failed',
+        kind: 'batchImport',
+        status: 'failed',
+        title: 'broken.wav',
+        filePath: 'C:\\audio\\broken.wav',
+      }),
+    ];
+
+    render(
+      <NotificationCenter
+        onOpenRecoveryCenter={vi.fn()}
+        onOpenAutomationSettings={vi.fn()}
+        onOpenDiagnostics={onOpenDiagnostics}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Notifications' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open Diagnostics' }));
+
+    expect(onOpenDiagnostics).toHaveBeenCalledTimes(1);
+    expect(useNotificationPanelStore.getState().isOpen).toBe(false);
+  });
 });

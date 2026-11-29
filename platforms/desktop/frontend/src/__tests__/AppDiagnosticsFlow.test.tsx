@@ -30,7 +30,14 @@ vi.mock('../components/ProjectsView', () => ({ ProjectsView: () => <div>Projects
 vi.mock('../components/GlobalDialog', () => ({ GlobalDialog: () => <div>GlobalDialog</div> }));
 vi.mock('../components/ErrorDialog', () => ({ ErrorDialog: () => <div>ErrorDialog</div> }));
 vi.mock('../components/FirstRunGuide', () => ({ FirstRunGuide: () => <div>FirstRunGuide</div> }));
-vi.mock('../components/NotificationCenter', () => ({ NotificationCenter: () => null }));
+vi.mock('../components/NotificationCenter', () => ({
+  NotificationCenter: ({ onOpenDiagnostics }: any) =>
+    onOpenDiagnostics ? (
+      <button type="button" onClick={onOpenDiagnostics}>
+        Notification Open Diagnostics
+      </button>
+    ) : null,
+}));
 vi.mock('../components/OnboardingReminderBanner', () => ({
   OnboardingReminderBanner: () => <div>OnboardingReminderBanner</div>,
 }));
@@ -41,11 +48,22 @@ vi.mock('../components/Icons', () => ({
 }));
 
 vi.mock('../components/Settings', () => ({
-  Settings: ({ isOpen, initialTab, onOpenDiagnostics }: any) =>
+  Settings: ({
+    isOpen,
+    initialTab,
+    onOpenDiagnostics,
+    showDiagnosticsReturnBar,
+    onReturnToDiagnostics,
+  }: any) =>
     isOpen ? (
       <div className="settings-overlay" data-testid="settings-overlay">
         <div data-testid="settings-modal">
           <div>Settings Tab: {initialTab}</div>
+          {showDiagnosticsReturnBar ? (
+            <button type="button" onClick={onReturnToDiagnostics}>
+              Back to Diagnostics & Re-scan
+            </button>
+          ) : null}
           <button type="button" onClick={onOpenDiagnostics}>
             Open Diagnostics
           </button>
@@ -60,7 +78,14 @@ vi.mock('../components/settings/settingsLoaders', () => ({
 }));
 
 vi.mock('../components/DiagnosticsModal', () => ({
-  DiagnosticsModal: ({ isOpen, onOpenSettingsTab, origin, onBack }: any) =>
+  DiagnosticsModal: ({
+    isOpen,
+    onOpenSettingsTab,
+    onOpenTool,
+    origin,
+    onBack,
+    scanTrigger,
+  }: any) =>
     isOpen ? (
       <PanelModal
         isOpen={isOpen}
@@ -75,8 +100,12 @@ vi.mock('../components/DiagnosticsModal', () => ({
         <div data-testid="diagnostics-modal">
           <div>Diagnostics Modal</div>
           <div>Diagnostics Origin: {origin}</div>
+          <div>Scan Trigger: {scanTrigger}</div>
           <button type="button" onClick={() => onOpenSettingsTab('models')}>
             Open Model Settings
+          </button>
+          <button type="button" onClick={() => onOpenTool?.('voice_typing')}>
+            Open Voice Typing
           </button>
         </div>
       </PanelModal>
@@ -158,6 +187,11 @@ describe('App diagnostics flow', () => {
       expect(screen.queryByText('Diagnostics Modal')).toBeNull();
     });
     expect(await screen.findByText('Settings Tab: models')).toBeDefined();
+    expect(screen.getByRole('button', { name: 'Back to Diagnostics & Re-scan' })).toBeDefined();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back to Diagnostics & Re-scan' }));
+    expect(await screen.findByRole('dialog', { name: 'Diagnostics Modal' })).toBeDefined();
+    expect(screen.getByText('Scan Trigger: 2')).toBeDefined();
   });
 
   it('returns to the existing settings modal when back is pressed', async () => {
@@ -197,5 +231,71 @@ describe('App diagnostics flow', () => {
       expect(screen.queryByText('Diagnostics Modal')).toBeNull();
     });
     expect(screen.getByText('Settings Tab: general')).toBeDefined();
+  });
+
+  it('opens the Tools Voice Typing panel directly from diagnostics without detouring through settings', async () => {
+    const setMode = vi.fn();
+    mockUseTranscriptRuntimeStore.mockImplementation((selector: any) =>
+      selector({
+        mode: 'live',
+        setMode,
+      })
+    );
+    mockUseProjectStore.mockImplementation((selector: any) =>
+      selector({
+        activeProjectId: null,
+        projects: [],
+      })
+    );
+    mockUseOnboardingStore.mockImplementation((selector: any) =>
+      selector({
+        reopen: vi.fn(),
+      })
+    );
+
+    render(<App />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'header.settings' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Open Diagnostics' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Open Voice Typing' }));
+
+    await waitFor(() => {
+      expect(screen.queryByText('Diagnostics Modal')).toBeNull();
+      expect(screen.queryByTestId('settings-modal')).toBeNull();
+    });
+    expect(setMode).toHaveBeenCalledWith('tools');
+  });
+
+  it('closes standalone diagnostics when opening settings from a diagnostic action', async () => {
+    mockUseTranscriptRuntimeStore.mockImplementation((selector: any) =>
+      selector({
+        mode: 'live',
+        setMode: vi.fn(),
+      })
+    );
+    mockUseProjectStore.mockImplementation((selector: any) =>
+      selector({
+        activeProjectId: null,
+        projects: [],
+      })
+    );
+    mockUseOnboardingStore.mockImplementation((selector: any) =>
+      selector({
+        reopen: vi.fn(),
+      })
+    );
+
+    render(<App />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Notification Open Diagnostics' }));
+    expect(await screen.findByRole('dialog', { name: 'Diagnostics Modal' })).toBeDefined();
+    expect(screen.getByText('Diagnostics Origin: standalone')).toBeDefined();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open Model Settings' }));
+    await waitFor(() => {
+      expect(screen.queryByText('Diagnostics Modal')).toBeNull();
+    });
+    expect(await screen.findByText('Settings Tab: models')).toBeDefined();
+    expect(screen.getByRole('button', { name: 'Back to Diagnostics & Re-scan' })).toBeDefined();
   });
 });

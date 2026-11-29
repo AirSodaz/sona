@@ -16,6 +16,7 @@ import type {
   TranslateSegmentsRequest_Deserialize as CoreTranslateSegmentsRequest,
   LocalLlmCardsResponse,
   LocalLlmModelCard,
+  ModelMemoryPurgeResult,
 } from '../../bindings';
 import type { LlmGenerateCommandRequest } from '../../types/dashboard';
 import type {
@@ -434,6 +435,6 @@ export async function importLocalLlmFile(sourcePath: string): Promise<string> {
   return invokeTauri(TauriCommand.llm.importLocalLlmFile, { sourcePath });
 }
 
-export async function purgeLocalModelCache(): Promise<void> {
+export async function purgeLocalModelCache(): Promise<ModelMemoryPurgeResult> {
   return invokeTauri(TauriCommand.llm.purgeLocalModelCache);
 }

@@ -2,6 +2,7 @@ use crate::punctuation::Punctuation;
 use crate::recognizer::{Recognizer, SafeStream};
 use sona_core::ports::asr::TranscriptNormalizationOptions;
 use sona_core::ports::vad::{StreamingVadPort, VadEngineSet};
+use sona_core::runtime::model_memory::LoadedModelGuard;
 use sona_core::transcription::postprocess::TranscriptPostprocessor;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -16,6 +17,8 @@ pub type PunctuationCell = Arc<OnceCell<Arc<Punctuation>>>;
 pub struct RecognizerPool {
     recognizers: Arc<Mutex<HashMap<ModelConfigKey, RecognizerCell>>>,
     punctuations: Arc<Mutex<HashMap<String, PunctuationCell>>>,
+    recognizer_guards: Arc<std::sync::Mutex<HashMap<ModelConfigKey, LoadedModelGuard>>>,
+    punctuation_guards: Arc<std::sync::Mutex<HashMap<String, LoadedModelGuard>>>,
     pub(crate) vad_engines: Arc<Mutex<Option<VadEngineSet>>>,
 }
 
@@ -30,6 +33,8 @@ impl RecognizerPool {
         Self {
             recognizers: Arc::new(Mutex::new(HashMap::new())),
             punctuations: Arc::new(Mutex::new(HashMap::new())),
+            recognizer_guards: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            punctuation_guards: Arc::new(std::sync::Mutex::new(HashMap::new())),
             vad_engines: Arc::new(Mutex::new(None)),
         }
     }
@@ -38,6 +43,8 @@ impl RecognizerPool {
         Self {
             recognizers: Arc::new(Mutex::new(HashMap::new())),
             punctuations: Arc::new(Mutex::new(HashMap::new())),
+            recognizer_guards: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            punctuation_guards: Arc::new(std::sync::Mutex::new(HashMap::new())),
             vad_engines: Arc::new(Mutex::new(Some(vad_engines))),
         }
     }
@@ -93,10 +100,16 @@ impl RecognizerPool {
     pub async fn prune_all_idle(&self) {
         let mut recognizers = self.recognizers.lock().await;
         Self::prune_idle_recognizers_locked(&mut recognizers, None, None);
+        if let Ok(mut guards) = self.recognizer_guards.lock() {
+            guards.retain(|k, _| recognizers.contains_key(k));
+        }
         drop(recognizers);
 
         let mut punctuations = self.punctuations.lock().await;
         Self::prune_idle_punctuations_locked(&mut punctuations, None);
+        if let Ok(mut guards) = self.punctuation_guards.lock() {
+            guards.retain(|k, _| punctuations.contains_key(k));
+        }
         drop(punctuations);
 
         let vads = self.vad_engines.lock().await;
@@ -110,13 +123,21 @@ impl RecognizerPool {
     }
 
     pub async fn clear(&self) {
-        let mut recognizers = self.recognizers.lock().await;
-        recognizers.clear();
-        drop(recognizers);
+        {
+            let mut recognizers = self.recognizers.lock().await;
+            recognizers.clear();
+            if let Ok(mut guards) = self.recognizer_guards.lock() {
+                guards.clear();
+            }
+        }
 
-        let mut punctuations = self.punctuations.lock().await;
-        punctuations.clear();
-        drop(punctuations);
+        {
+            let mut punctuations = self.punctuations.lock().await;
+            punctuations.clear();
+            if let Ok(mut guards) = self.punctuation_guards.lock() {
+                guards.clear();
+            }
+        }
 
         let vads = self.vad_engines.lock().await;
         if let Some(ref engines) = *vads {
@@ -131,6 +152,9 @@ impl RecognizerPool {
     pub async fn prune_idle_punctuations(&self, active_path: Option<&str>) {
         let mut punctuations = self.punctuations.lock().await;
         Self::prune_idle_punctuations_locked(&mut punctuations, active_path);
+        if let Ok(mut guards) = self.punctuation_guards.lock() {
+            guards.retain(|k, _| punctuations.contains_key(k));
+        }
     }
 
     pub async fn prune_idle_vads(&self, active_path: Option<&str>) {
@@ -151,19 +175,40 @@ impl RecognizerPool {
         provider_options: Vec<Option<String>>,
         primary_provider: Option<String>,
     ) -> (RecognizerCell, bool) {
+        let (cell, is_new, _) = self
+            .recognizer_cell_and_provider_for_gpu_plan(key, provider_options, primary_provider)
+            .await;
+        (cell, is_new)
+    }
+
+    pub async fn recognizer_cell_and_provider_for_gpu_plan(
+        &self,
+        key: &ModelConfigKey,
+        provider_options: Vec<Option<String>>,
+        primary_provider: Option<String>,
+    ) -> (RecognizerCell, bool, Option<String>) {
         let mut recognizers = self.recognizers.lock().await;
         Self::prune_idle_recognizers_locked(&mut recognizers, Some(key), Some(&provider_options));
+        if let Ok(mut guards) = self.recognizer_guards.lock() {
+            guards.retain(|k, _| recognizers.contains_key(k));
+        }
 
-        let existing = provider_options
-            .into_iter()
-            .find_map(|provider| recognizers.get(&key.with_gpu_provider(provider)).cloned());
+        let existing = provider_options.into_iter().find_map(|provider| {
+            recognizers
+                .get(&key.with_gpu_provider(provider.clone()))
+                .cloned()
+                .map(|cell| (cell, provider))
+        });
 
-        if let Some(cell) = existing {
-            (cell, false)
+        if let Some((cell, matched_provider)) = existing {
+            (cell, false, matched_provider)
         } else {
             let cell = Arc::new(OnceCell::new());
-            recognizers.insert(key.with_gpu_provider(primary_provider), cell.clone());
-            (cell, true)
+            recognizers.insert(
+                key.with_gpu_provider(primary_provider.clone()),
+                cell.clone(),
+            );
+            (cell, true, primary_provider)
         }
     }
 
@@ -179,9 +224,76 @@ impl RecognizerPool {
             .insert(key.with_gpu_provider(provider), cell);
     }
 
+    pub async fn rekey_recognizer_gpu_provider(
+        &self,
+        key: &ModelConfigKey,
+        from_provider: &Option<String>,
+        to_provider: Option<String>,
+        cell: RecognizerCell,
+    ) {
+        let mut recognizers = self.recognizers.lock().await;
+        if from_provider != &to_provider {
+            let old_key = key.with_gpu_provider(from_provider.clone());
+            if recognizers
+                .get(&old_key)
+                .is_some_and(|existing| Arc::ptr_eq(existing, &cell))
+            {
+                recognizers.remove(&old_key);
+            }
+        }
+        recognizers.insert(key.with_gpu_provider(to_provider), cell);
+    }
+
+    pub async fn resolve_recognizer_gpu_provider(
+        &self,
+        key: &ModelConfigKey,
+        cell: &RecognizerCell,
+    ) -> Option<Option<String>> {
+        let recognizers = self.recognizers.lock().await;
+        recognizers.iter().find_map(|(k, existing)| {
+            (k.is_same_model_config(key) && Arc::ptr_eq(existing, cell))
+                .then(|| k.gpu_provider.clone())
+        })
+    }
+
+    pub async fn register_recognizer_memory_guard(
+        &self,
+        key: ModelConfigKey,
+        cell: &RecognizerCell,
+        guard: LoadedModelGuard,
+    ) {
+        let recognizers = self.recognizers.lock().await;
+        if recognizers
+            .get(&key)
+            .is_some_and(|existing| Arc::ptr_eq(existing, cell))
+            && let Ok(mut guards) = self.recognizer_guards.lock()
+        {
+            guards.insert(key, guard);
+        }
+    }
+
+    pub async fn register_punctuation_memory_guard(
+        &self,
+        path: String,
+        cell: &PunctuationCell,
+        guard: LoadedModelGuard,
+    ) {
+        let punctuations = self.punctuations.lock().await;
+        if punctuations
+            .get(&path)
+            .is_some_and(|existing| Arc::ptr_eq(existing, cell))
+            && let Ok(mut guards) = self.punctuation_guards.lock()
+        {
+            guards.insert(path, guard);
+        }
+    }
+
     pub async fn punctuation_cell_for_path(&self, path: String) -> PunctuationCell {
         let mut punctuations = self.punctuations.lock().await;
         Self::prune_idle_punctuations_locked(&mut punctuations, Some(&path));
+        if let Ok(mut guards) = self.punctuation_guards.lock() {
+            guards.retain(|k, _| punctuations.contains_key(k));
+        }
         punctuations
             .entry(path)
             .or_insert_with(|| Arc::new(OnceCell::new()))
@@ -798,6 +910,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn recognizer_pool_rekey_removes_stale_primary_provider_and_reports_matched_provider() {
+        let pool = RecognizerPool::new();
+        let base_key = key(None);
+
+        let (cell, is_new, matched) = pool
+            .recognizer_cell_and_provider_for_gpu_plan(
+                &base_key,
+                vec![Some("cuda".to_string()), None],
+                Some("cuda".to_string()),
+            )
+            .await;
+        assert!(is_new);
+        assert_eq!(matched.as_deref(), Some("cuda"));
+        let rec = Arc::new(Recognizer::test_dummy());
+        assert!(cell.set(rec.clone()).is_ok());
+
+        pool.rekey_recognizer_gpu_provider(
+            &base_key,
+            &Some("cuda".to_string()),
+            None,
+            cell.clone(),
+        )
+        .await;
+
+        let (reused_cell, reused_is_new, reused_matched) = pool
+            .recognizer_cell_and_provider_for_gpu_plan(
+                &base_key,
+                vec![Some("cuda".to_string()), None],
+                Some("cuda".to_string()),
+            )
+            .await;
+        assert!(!reused_is_new);
+        assert_eq!(reused_matched, None);
+        assert!(Arc::ptr_eq(&cell, &reused_cell));
+    }
+
+    #[tokio::test]
     async fn recognizer_pool_reuses_punctuation_cells_by_path() {
         let pool = RecognizerPool::new();
 
@@ -1181,5 +1330,72 @@ mod tests {
         backoff.record_decode_duration(180);
         assert_eq!(backoff.level(), BackoffLevel::Relaxed);
         assert_eq!(backoff.current_interval_ms(), Some(300));
+    }
+
+    #[tokio::test]
+    async fn recognizer_pool_resolves_rekeyed_provider_and_skips_orphaned_memory_guards() {
+        use sona_core::runtime::model_memory::{
+            AttributionConfidence, ModelFamily, ModelMemoryRegistry, NoopMemoryProbe,
+            RegisteredModelSpec,
+        };
+
+        let pool = RecognizerPool::new();
+        let base_key = key(None);
+        let (cell, _, _) = pool
+            .recognizer_cell_and_provider_for_gpu_plan(
+                &base_key,
+                vec![Some("cuda".to_string()), None],
+                Some("cuda".to_string()),
+            )
+            .await;
+        pool.rekey_recognizer_gpu_provider(
+            &base_key,
+            &Some("cuda".to_string()),
+            None,
+            cell.clone(),
+        )
+        .await;
+
+        assert_eq!(
+            pool.resolve_recognizer_gpu_provider(&base_key, &cell).await,
+            Some(None)
+        );
+
+        let registry = ModelMemoryRegistry::with_probe(Arc::new(NoopMemoryProbe));
+        let make_guard = |id: &str| {
+            registry.register_model(RegisteredModelSpec {
+                id: id.to_string(),
+                family: ModelFamily::AsrStreaming,
+                display_name: "Demo".to_string(),
+                model_path: "C:/models/demo".to_string(),
+                execution_provider: "cpu".to_string(),
+                uses_mmap: false,
+                file_size_mb: Some(10.0),
+                ram_delta_mb: None,
+                vram_delta_mb: None,
+                estimated_ram_mb: Some(10.0),
+                estimated_vram_mb: None,
+                attribution_confidence: AttributionConfidence::FileSizeFallback,
+                active_leases: None,
+                lease_counter: None,
+                default_leases: 0,
+            })
+        };
+
+        let punct_path = "C:/models/punct.onnx".to_string();
+        let punct_cell = pool.punctuation_cell_for_path(punct_path.clone()).await;
+
+        // Clear the pool before late guard registrations arrive; guards must drop instead of leaking.
+        pool.clear().await;
+        pool.register_recognizer_memory_guard(
+            base_key.with_gpu_provider(None),
+            &cell,
+            make_guard("stale-rec"),
+        )
+        .await;
+        pool.register_punctuation_memory_guard(punct_path, &punct_cell, make_guard("stale-punct"))
+            .await;
+
+        assert!(registry.snapshot().loaded_models.is_empty());
     }
 }

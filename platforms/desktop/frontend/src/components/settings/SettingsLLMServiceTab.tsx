@@ -1,7 +1,8 @@
-import { AlignLeft, Cpu, Globe, Plus, Settings2, Sparkles } from 'lucide-react';
+import { AlignLeft, Cpu, Globe, Plus, RefreshCw, Settings2, Sparkles } from 'lucide-react';
 import type React from 'react';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { formatModelFamily } from '../../services/diagnostics/metricsBuilders';
 import {
   createProviderSetting,
   getProviderDefinition,
@@ -16,9 +17,11 @@ import {
   updateCustomProvider,
   updateProviderSetting,
 } from '../../services/llm/state';
+import { getModelMemorySnapshot } from '../../services/tauri/app';
 import { purgeLocalModelCache } from '../../services/tauri/llm';
 import { useLlmAssistantConfig, useSetConfig } from '../../stores/configStore';
 import type { LlmAssistantConfig } from '../../types/config';
+import type { ModelMemoryPurgeResult, ModelMemorySnapshot } from '../../types/runtime';
 import type {
   CustomLlmProviderStrategy,
   LlmFeature,
@@ -86,6 +89,13 @@ const CUSTOM_PROVIDER_MODES: Array<{
     endpointHint: 'v1beta/models',
   },
 ];
+
+function formatOptionalMb(value: number | null | undefined, withUnit = true): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return '—';
+  }
+  return withUnit ? `${value.toFixed(1)} MB` : value.toFixed(1);
+}
 
 interface SettingsLLMServiceTabProps {
   isActive?: boolean;
@@ -294,17 +304,75 @@ export function SettingsLLMServiceTab({
 
   const [isPurging, setIsPurging] = useState(false);
   const [purgeSuccess, setPurgeSuccess] = useState(false);
+  const [memorySnapshot, setMemorySnapshot] = useState<ModelMemorySnapshot | null>(null);
+  const [isLoadingMemory, setIsLoadingMemory] = useState(false);
+  const [purgeResult, setPurgeResult] = useState<ModelMemoryPurgeResult | null>(null);
+  const purgeSuccessTimerRef = useRef<number | null>(null);
+  const memoryRequestIdRef = useRef(0);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      memoryRequestIdRef.current += 1;
+      if (purgeSuccessTimerRef.current !== null) {
+        window.clearTimeout(purgeSuccessTimerRef.current);
+      }
+    };
+  }, []);
+
+  const refreshMemorySnapshot = useCallback(async () => {
+    const requestId = ++memoryRequestIdRef.current;
+    try {
+      setIsLoadingMemory(true);
+      const snapshot = await getModelMemorySnapshot();
+      if (!isMountedRef.current || requestId !== memoryRequestIdRef.current) {
+        return;
+      }
+      setMemorySnapshot(snapshot);
+    } catch (err) {
+      if (isMountedRef.current && requestId === memoryRequestIdRef.current) {
+        logger.debug('Failed to sample model memory snapshot:', err);
+      }
+    } finally {
+      if (isMountedRef.current && requestId === memoryRequestIdRef.current) {
+        setIsLoadingMemory(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isActive) {
+      memoryRequestIdRef.current += 1;
+      return;
+    }
+    void refreshMemorySnapshot();
+  }, [isActive, refreshMemorySnapshot]);
 
   const handlePurgeCache = useCallback(async () => {
     try {
       setIsPurging(true);
-      await purgeLocalModelCache();
+      const result = await purgeLocalModelCache();
+      if (!isMountedRef.current) {
+        return;
+      }
+      memoryRequestIdRef.current += 1;
+      setPurgeResult(result);
+      if (result?.snapshot) {
+        setMemorySnapshot(result.snapshot);
+      }
       setPurgeSuccess(true);
-      setTimeout(() => setPurgeSuccess(false), 2000);
+      if (purgeSuccessTimerRef.current !== null) {
+        window.clearTimeout(purgeSuccessTimerRef.current);
+      }
+      purgeSuccessTimerRef.current = window.setTimeout(() => setPurgeSuccess(false), 2000);
     } catch (err) {
       logger.error('Failed to purge local model cache:', err);
     } finally {
-      setIsPurging(false);
+      if (isMountedRef.current) {
+        setIsPurging(false);
+      }
     }
   }, []);
 
@@ -603,6 +671,193 @@ export function SettingsLLMServiceTab({
                 ? t('settings.llm.purged_success', { defaultValue: 'Released!' })
                 : t('settings.llm.purge_now', { defaultValue: 'Purge Now' })}
           </Button>
+        </SettingsItem>
+
+        <SettingsItem
+          title={t('settings.llm.memory_snapshot_title', {
+            defaultValue: 'Resident Models & Memory Snapshot',
+          })}
+          hint={t('settings.llm.memory_snapshot_hint', {
+            defaultValue:
+              'On-demand host RAM and GPU VRAM snapshot (excludes separate WebView subprocesses). Purge only evicts idle LLM/NMT pool models.',
+          })}
+        >
+          <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '8px',
+                flexWrap: 'wrap',
+              }}
+            >
+              <div
+                style={{
+                  fontSize: '12.5px',
+                  color: 'var(--color-text-secondary)',
+                  display: 'flex',
+                  gap: '12px',
+                  flexWrap: 'wrap',
+                }}
+              >
+                <span>
+                  {t('settings.llm.memory_ram_label', { defaultValue: 'Working Set' })}:{' '}
+                  <strong>{formatOptionalMb(memorySnapshot?.process?.residentWorkingSetMb)}</strong>
+                </span>
+                {typeof memorySnapshot?.process?.privateCommitMb === 'number' &&
+                  Number.isFinite(memorySnapshot.process.privateCommitMb) && (
+                    <span>
+                      {t('settings.llm.memory_private_label', { defaultValue: 'Private Commit' })}:{' '}
+                      <strong>{formatOptionalMb(memorySnapshot.process.privateCommitMb)}</strong>
+                    </span>
+                  )}
+                <span>
+                  {t('settings.llm.memory_vram_label', { defaultValue: 'Process VRAM' })}:{' '}
+                  <strong>
+                    {typeof memorySnapshot?.process?.processVramMb === 'number' &&
+                    Number.isFinite(memorySnapshot.process.processVramMb)
+                      ? formatOptionalMb(memorySnapshot.process.processVramMb)
+                      : memorySnapshot?.process?.vramSource === 'unified_memory'
+                        ? t('settings.diagnostics.metric_unified_memory', {
+                            defaultValue: 'Unified Memory',
+                          })
+                        : '—'}
+                  </strong>
+                </span>
+              </div>
+              <Button
+                tier="ghost"
+                size="sm"
+                loading={isLoadingMemory}
+                onClick={() => void refreshMemorySnapshot()}
+              >
+                <RefreshCw size={14} />
+                {t('settings.llm.memory_refresh', { defaultValue: 'Refresh' })}
+              </Button>
+            </div>
+
+            {purgeResult && (
+              <div
+                style={{
+                  fontSize: '12px',
+                  padding: '8px 10px',
+                  borderRadius: 'var(--radius-sm)',
+                  border: '1px solid var(--color-border-subtle)',
+                  background: 'var(--color-bg-subtle)',
+                  color: 'var(--color-text-secondary)',
+                }}
+              >
+                <div style={{ fontWeight: 600, color: 'var(--color-text-primary)' }}>
+                  {purgeResult.evictedModelCount > 0
+                    ? t('settings.llm.purge_summary_evicted', {
+                        count: purgeResult.evictedModelCount,
+                        ram: formatOptionalMb(purgeResult.estimatedFreedRamMb),
+                        vram: formatOptionalMb(purgeResult.estimatedFreedVramMb),
+                        defaultValue:
+                          'Unloaded {{count}} idle LLM/NMT model(s) (est. RAM {{ram}} / VRAM {{vram}}).',
+                      })
+                    : t('settings.llm.purge_summary_none', {
+                        defaultValue: 'No idle local LLM or NMT models needed eviction.',
+                      })}
+                </div>
+                <div style={{ marginTop: '2px' }}>
+                  {Number.isFinite(purgeResult.before?.processVramMb) ||
+                  Number.isFinite(purgeResult.after?.processVramMb)
+                    ? t('settings.llm.purge_os_delta_note', {
+                        wsBefore: formatOptionalMb(purgeResult.before?.residentWorkingSetMb, false),
+                        wsAfter: formatOptionalMb(purgeResult.after?.residentWorkingSetMb, false),
+                        vramBefore: formatOptionalMb(purgeResult.before?.processVramMb, false),
+                        vramAfter: formatOptionalMb(purgeResult.after?.processVramMb, false),
+                        defaultValue:
+                          'OS observation: Working Set {{wsBefore}} → {{wsAfter}} MB, VRAM {{vramBefore}} → {{vramAfter}} MB (allocators may return arenas lazily).',
+                      })
+                    : t('settings.llm.purge_os_delta_ram_note', {
+                        wsBefore: formatOptionalMb(purgeResult.before?.residentWorkingSetMb, false),
+                        wsAfter: formatOptionalMb(purgeResult.after?.residentWorkingSetMb, false),
+                        defaultValue:
+                          'OS observation: Working Set {{wsBefore}} → {{wsAfter}} MB (allocators may return arenas lazily).',
+                      })}
+                </div>
+              </div>
+            )}
+
+            {(memorySnapshot?.loadedModels?.length ?? 0) > 0 ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                {(memorySnapshot?.loadedModels ?? []).map((entry) => {
+                  const entryRamMb = entry.estimatedRamMb ?? entry.ramDeltaMb;
+                  const entryVramMb = entry.estimatedVramMb ?? entry.vramDeltaMb;
+                  return (
+                    <div
+                      key={entry.id}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '8px',
+                        padding: '7px 10px',
+                        borderRadius: 'var(--radius-sm)',
+                        border: '1px solid var(--color-border-subtle)',
+                        background: 'var(--color-bg-subtle)',
+                        fontSize: '12px',
+                      }}
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <div
+                          style={{
+                            fontWeight: 600,
+                            color: 'var(--color-text-primary)',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {entry.displayName}
+                        </div>
+                        <div style={{ color: 'var(--color-text-tertiary)' }}>
+                          {formatModelFamily(t, entry.family)} · {entry.executionProvider} ·{' '}
+                          {entry.activeLeases > 0
+                            ? t('settings.llm.memory_lease_active', {
+                                count: entry.activeLeases,
+                                defaultValue: 'In use ({{count}})',
+                              })
+                            : t('settings.llm.memory_lease_idle', { defaultValue: 'Idle' })}
+                        </div>
+                      </div>
+                      <div
+                        style={{
+                          textAlign: 'right',
+                          whiteSpace: 'nowrap',
+                          fontVariantNumeric: 'tabular-nums',
+                        }}
+                      >
+                        <div>
+                          {t('settings.diagnostics.metric_est_ram', { defaultValue: 'Est. RAM' })}:{' '}
+                          {formatOptionalMb(entryRamMb)}
+                        </div>
+                        {typeof entryVramMb === 'number' &&
+                          Number.isFinite(entryVramMb) &&
+                          entryVramMb > 0 && (
+                            <div style={{ color: 'var(--color-text-secondary)' }}>
+                              {t('settings.diagnostics.metric_est_vram', {
+                                defaultValue: 'Est. VRAM',
+                              })}
+                              : {formatOptionalMb(entryVramMb)}
+                            </div>
+                          )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div style={{ fontSize: '12px', color: 'var(--color-text-tertiary)' }}>
+                {t('settings.llm.memory_no_loaded_models', {
+                  defaultValue: 'No tracked local models are currently loaded in memory.',
+                })}
+              </div>
+            )}
+          </div>
         </SettingsItem>
       </SettingsSection>
 

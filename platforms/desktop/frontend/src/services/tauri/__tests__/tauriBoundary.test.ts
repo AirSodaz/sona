@@ -16,6 +16,7 @@ import {
   getAsrRuntimeMetrics,
   getDiagnosticsCoreSnapshot,
   getModelCatalogSnapshot,
+  getModelMemorySnapshot,
   loadAppConfig,
   migrateAppConfig,
   openLogFolder,
@@ -686,6 +687,32 @@ describe('tauri boundary wrappers', () => {
     expect(invoke).toHaveBeenCalledWith(TauriCommand.app.getAsrRuntimeMetrics);
   });
 
+  it('app wrappers expose unified model memory snapshot', async () => {
+    const memorySnapshot = {
+      sampledAtMs: 123,
+      process: {
+        privateCommitMb: 120.5,
+        residentWorkingSetMb: 340.0,
+        processVramMb: 512.0,
+        processVramSharedMb: null,
+        vramSource: 'dxgi',
+        vramScope: 'process',
+        deviceGlobalVramMb: null,
+        gpuAdapters: [],
+      },
+      trackedModelRamMb: 200.0,
+      trackedModelVramMb: 512.0,
+      hostRuntimeRamMb: 140.0,
+      loadedModels: [],
+    };
+    vi.mocked(invoke).mockResolvedValueOnce(memorySnapshot);
+
+    const result = await getModelMemorySnapshot();
+
+    expect(result).toEqual(memorySnapshot);
+    expect(invoke).toHaveBeenCalledWith(TauriCommand.app.getModelMemorySnapshot);
+  });
+
   it('app wrappers expose the model catalog snapshot', async () => {
     const snapshot = {
       modelsDir: 'C:/models',
@@ -887,6 +914,7 @@ describe('tauri boundary wrappers', () => {
         microphoneId: 'default',
         ffmpegEnabled: false,
         ffmpegPath: '',
+        gpuAcceleration: 'auto',
       },
       selectedModels: {
         live: { id: 'live', name: 'Live Model' },
@@ -925,6 +953,13 @@ describe('tauri boundary wrappers', () => {
         liveInference: null,
         batchInference: null,
       },
+      hardware: {
+        gpuAvailable: null,
+        gpuProbeError: null,
+        cudaAddon: null,
+        os: '',
+        arch: '',
+      },
       onboardingReady: true,
       punctuationRequired: false,
     };
@@ -937,6 +972,7 @@ describe('tauri boundary wrappers', () => {
         microphoneId: 'default',
         ffmpegEnabled: false,
         ffmpegPath: '',
+        gpuAcceleration: 'auto',
       },
       permissionState: 'prompt',
       microphoneProbe: {
@@ -977,11 +1013,13 @@ describe('tauri boundary wrappers', () => {
         microphoneProbe: {
           options: [],
           available: false,
+          source: 'fallback',
           errorMessage: null,
         },
         systemAudioProbe: {
           options: [],
           available: false,
+          source: 'fallback',
           errorMessage: null,
         },
         voiceTypingReadiness: {

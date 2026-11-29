@@ -1,13 +1,15 @@
 use log::info;
 use sona_core::ports::asr::AsrRuntimeObserver;
+use sona_core::runtime::model_memory::{ModelMemoryRegistry, ProcessMemoryReading};
 use sona_core::transcription::asr_metrics::{
     AsrInferenceMetric, AsrModelLoadMetric, calculate_rtf, format_optional_count,
     format_optional_mb, format_optional_ms, format_optional_rtf, samples_to_ms,
 };
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
-use sysinfo::{ProcessesToUpdate, System};
 
-const BYTES_PER_MB: f64 = 1024.0 * 1024.0;
+const LIVE_MEMORY_SAMPLE_INTERVAL_MS: u64 = 5_000;
+static LAST_LIVE_MEMORY_SAMPLE_MS: AtomicU64 = AtomicU64::new(0);
 
 pub(super) fn current_time_millis() -> u64 {
     SystemTime::now()
@@ -16,13 +18,24 @@ pub(super) fn current_time_millis() -> u64 {
         .unwrap_or(0)
 }
 
-pub(super) fn capture_process_memory_mb() -> Option<f64> {
-    let pid = sysinfo::get_current_pid().ok()?;
-    let mut system = System::new().ok()?;
-    system.refresh_processes(ProcessesToUpdate::Some(&[pid]), false);
-    system
-        .process(pid)
-        .map(|process| process.memory() as f64 / BYTES_PER_MB)
+pub(super) fn sample_process_memory() -> ProcessMemoryReading {
+    ModelMemoryRegistry::global().sample_process_memory()
+}
+
+fn sample_live_inference_memory(now_ms: u64, is_final: bool) -> Option<ProcessMemoryReading> {
+    if is_final {
+        LAST_LIVE_MEMORY_SAMPLE_MS.store(now_ms, Ordering::Relaxed);
+        return Some(sample_process_memory());
+    }
+    let last = LAST_LIVE_MEMORY_SAMPLE_MS.load(Ordering::Relaxed);
+    if now_ms.saturating_sub(last) >= LIVE_MEMORY_SAMPLE_INTERVAL_MS
+        && LAST_LIVE_MEMORY_SAMPLE_MS
+            .compare_exchange(last, now_ms, Ordering::AcqRel, Ordering::Relaxed)
+            .is_ok()
+    {
+        return Some(sample_process_memory());
+    }
+    None
 }
 
 pub(super) fn build_live_metric(
@@ -35,8 +48,10 @@ pub(super) fn build_live_metric(
     total_ms: Option<f64>,
 ) -> AsrInferenceMetric {
     let audio_duration_ms = samples_to_ms(buffered_samples, 16_000.0);
+    let now_ms = current_time_millis();
+    let reading = sample_live_inference_memory(now_ms, is_final);
     AsrInferenceMetric {
-        occurred_at_ms: current_time_millis(),
+        occurred_at_ms: now_ms,
         source: "live".to_string(),
         instance_id: Some(instance_id.to_string()),
         stage: stage.to_string(),
@@ -49,7 +64,8 @@ pub(super) fn build_live_metric(
         total_ms,
         rtf: calculate_rtf(decode_ms, audio_duration_ms),
         segment_count: None,
-        process_rss_mb: capture_process_memory_mb(),
+        process_rss_mb: reading.as_ref().and_then(|r| r.preferred_ram_mb()),
+        process_vram_mb: reading.as_ref().and_then(|r| r.process_vram_mb),
     }
 }
 
@@ -61,7 +77,7 @@ pub(super) fn record_live_metric(observer: &dyn AsrRuntimeObserver, metric: AsrI
 pub(super) fn log_model_load_metric(metric: &AsrModelLoadMetric) {
     info!(
         target: "asr_metrics",
-        "event=asr_model_load instance_id={} model_path={:?} model_type={} recognizer_kind={} num_threads={} reused_from_pool={} load_ms={:.1} rss_before_mb={} rss_after_mb={} rss_delta_mb={} process_rss_mb={}",
+        "event=asr_model_load instance_id={} model_path={:?} model_type={} recognizer_kind={} num_threads={} reused_from_pool={} load_ms={:.1} rss_before_mb={} rss_after_mb={} rss_delta_mb={} process_rss_mb={} ws_delta_mb={} vram_delta_mb={} process_vram_mb={}",
         metric.instance_id,
         metric.model_path,
         metric.model_type,
@@ -73,13 +89,16 @@ pub(super) fn log_model_load_metric(metric: &AsrModelLoadMetric) {
         format_optional_mb(metric.rss_after_mb),
         format_optional_mb(metric.rss_delta_mb),
         format_optional_mb(metric.process_rss_mb),
+        format_optional_mb(metric.working_set_delta_mb),
+        format_optional_mb(metric.vram_delta_mb),
+        format_optional_mb(metric.process_vram_mb),
     );
 }
 
 pub(super) fn log_inference_metric(metric: &AsrInferenceMetric) {
     info!(
         target: "asr_metrics",
-        "event=asr_inference source={} instance_id={} stage={} final={} audio_duration_ms={:.1} buffered_samples={} audio_extract_ms={} decode_ms={:.1} emit_latency_ms={} total_ms={} rtf={} process_rss_mb={} segment_count={}",
+        "event=asr_inference source={} instance_id={} stage={} final={} audio_duration_ms={:.1} buffered_samples={} audio_extract_ms={} decode_ms={:.1} emit_latency_ms={} total_ms={} rtf={} process_rss_mb={} process_vram_mb={} segment_count={}",
         metric.source,
         metric.instance_id.as_deref().unwrap_or("none"),
         metric.stage,
@@ -92,6 +111,7 @@ pub(super) fn log_inference_metric(metric: &AsrInferenceMetric) {
         format_optional_ms(metric.total_ms),
         format_optional_rtf(metric.rtf),
         format_optional_mb(metric.process_rss_mb),
+        format_optional_mb(metric.process_vram_mb),
         format_optional_count(metric.segment_count),
     );
 }
