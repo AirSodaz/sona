@@ -13,13 +13,15 @@ use sona_core::ports::translation::{
 };
 use sona_core::runtime::model_memory::{
     EvictedModelSummary, LoadedModelGuard, ModelFamily, ModelMemoryEstimationHint,
-    ModelMemoryPurgeResult, ModelMemoryRegistry, RegisteredModelSpec, llama_execution_provider,
-    llama_gpu_offload_ratio, path_size_mb,
+    ModelMemoryPurgeResult, ModelMemoryRegistry, RegisteredModelSpec, path_size_mb,
 };
 use sona_llama_cpp::llama_cpp_2::llama_backend::LlamaBackend;
 use sona_llama_cpp::llama_cpp_2::model::LlamaModel;
 use sona_llama_cpp::llama_cpp_2::model::params::LlamaModelParams;
-use sona_llama_cpp::{LlamaModelHandle, LlamaModelProvider};
+use sona_llama_cpp::{
+    LlamaModelHandle, LlamaModelProvider, effective_llama_execution_provider,
+    effective_llama_gpu_offload_ratio,
+};
 use sona_translation_onnx::OnnxNmtAdapter;
 use tokio::sync::Notify;
 
@@ -358,8 +360,9 @@ impl LocalModelPool {
         let last_used_at = Arc::new(Mutex::new(Instant::now()));
         let is_switched_out = Arc::new(AtomicBool::new(false));
         let file_size_mb = path_size_mb(&cache_key.0);
-        let gpu_offload_ratio = llama_gpu_offload_ratio(n_gpu_layers, model_arc.n_layer());
-        let exec_provider = llama_execution_provider(n_gpu_layers);
+        let gpu_offload_ratio =
+            effective_llama_gpu_offload_ratio(n_gpu_layers, model_arc.n_layer());
+        let exec_provider = effective_llama_execution_provider(n_gpu_layers);
         let measured = registry.finish_load_window(
             window,
             &ModelMemoryEstimationHint {

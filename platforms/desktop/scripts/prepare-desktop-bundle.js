@@ -374,10 +374,13 @@ export function stageLlamaCppRuntimeLibraries(
   const prebuiltFiles = llamaLibDir && fs.existsSync(llamaLibDir)
     ? walkFiles(llamaLibDir)
     : [];
+  // Prefer libraries freshly built by llama-cpp-sys-2 over LLAMA_CPP_LIB_DIR
+  // fallback binaries so self-compiled GPU backends (e.g. ggml-vulkan) and
+  // matching ggml/llama/mtmd ABIs are never overwritten by prebuilt archives.
   const sourceFiles = [
+    ...prebuiltFiles,
     ...releaseFiles,
     ...buildOutputs.flatMap((directoryPath) => walkFiles(directoryPath)),
-    ...prebuiltFiles,
   ].filter((filePath) => (
     isLlamaCppDynamicLibrary(path.basename(filePath), target)
     && fs.existsSync(filePath)

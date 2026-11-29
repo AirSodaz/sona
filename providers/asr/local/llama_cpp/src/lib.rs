@@ -28,7 +28,10 @@ pub(crate) fn decode_piece_into(
 }
 
 pub use adapter::LlamaCppAdapter;
-pub use batch::{clear_all_llama_models, prune_idle_llama_models};
+pub use batch::{
+    clear_all_llama_models, effective_llama_execution_provider, effective_llama_gpu_offload_ratio,
+    gpu_backend_available, prune_idle_llama_models,
+};
 pub use llama_cpp_2;
 pub use llm::{
     LlamaCppLlmEngine, LlamaModelHandle, LlamaModelProvider, clear_all_llm_models,
@@ -36,6 +39,171 @@ pub use llm::{
 };
 pub use streaming::{LlamaCppStreamingFactory, Qwen3PseudoStreamDecoder};
 pub use translation::LlamaCppTranslationAdapter;
+
+/// Preloads llama.cpp / ggml / mtmd shared libraries on Windows before any
+/// delay-loaded FFI call when they are not located next to the executable
+/// (for example in Cargo dev/test binaries under `target/<profile>/build/...`).
+#[cfg(target_os = "windows")]
+pub(crate) fn ensure_windows_runtime_dlls() {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        const CORE_DLLS: &[&str] = &[
+            "ggml-base.dll",
+            "ggml-cpu.dll",
+            "ggml.dll",
+            "llama.dll",
+            "llama-common.dll",
+            "mtmd.dll",
+        ];
+        const LOAD_ORDER_DLLS: &[&str] = &[
+            "ggml-base.dll",
+            "ggml-cpu.dll",
+            "ggml-vulkan.dll",
+            "ggml.dll",
+            "llama.dll",
+            "llama-common.dll",
+            "mtmd.dll",
+        ];
+
+        let Ok(exe_path) = std::env::current_exe() else {
+            return;
+        };
+        if exe_path
+            .parent()
+            .is_some_and(|dir| dir_has_all_dlls(dir, CORE_DLLS))
+        {
+            return;
+        }
+
+        let candidate_dirs = collect_windows_runtime_candidate_dirs(&exe_path);
+        let Some(dll_dir) = candidate_dirs
+            .into_iter()
+            .find(|dir| dir_has_all_dlls(dir, CORE_DLLS))
+        else {
+            return;
+        };
+
+        use std::os::windows::ffi::OsStrExt;
+        const LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR: u32 = 0x0000_0100;
+        const LOAD_LIBRARY_SEARCH_DEFAULT_DIRS: u32 = 0x0000_1000;
+
+        unsafe extern "system" {
+            fn LoadLibraryExW(
+                lpLibFileName: *const u16,
+                hFile: *mut std::ffi::c_void,
+                dwFlags: u32,
+            ) -> *mut std::ffi::c_void;
+            fn LoadLibraryW(lpLibFileName: *const u16) -> *mut std::ffi::c_void;
+        }
+
+        for dll_name in LOAD_ORDER_DLLS {
+            let dll_path = dll_dir.join(dll_name);
+            if !dll_path.is_file() {
+                continue;
+            }
+            let wide: Vec<u16> = dll_path
+                .as_os_str()
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            // SAFETY: `wide` is a NUL-terminated UTF-16 path pointing to an existing DLL,
+            // loaded in topological dependency order before any delay-loaded symbol executes.
+            unsafe {
+                let handle = LoadLibraryExW(
+                    wide.as_ptr(),
+                    std::ptr::null_mut(),
+                    LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
+                );
+                if handle.is_null() {
+                    let _ = LoadLibraryW(wide.as_ptr());
+                }
+            }
+        }
+    });
+}
+
+#[cfg(target_os = "windows")]
+fn dir_has_all_dlls(dir: &std::path::Path, required: &[&str]) -> bool {
+    dir.is_dir() && required.iter().all(|name| dir.join(name).is_file())
+}
+
+#[cfg(target_os = "windows")]
+fn collect_windows_runtime_candidate_dirs(exe_path: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut candidate_dirs = Vec::new();
+    if let Some(lib_dir) = std::env::var_os("LLAMA_CPP_LIB_DIR") {
+        let path = std::path::PathBuf::from(lib_dir);
+        candidate_dirs.push(path.join("bin"));
+        candidate_dirs.push(path);
+    }
+    if let Some(profile_dir) = exe_path
+        .ancestors()
+        .find(|p| p.file_name().and_then(|n| n.to_str()) == Some("build"))
+        .and_then(|p| p.parent())
+    {
+        candidate_dirs.push(profile_dir.join("deps"));
+        candidate_dirs.push(profile_dir.to_path_buf());
+        collect_llama_sys_out_bin_dirs(&profile_dir.join("build"), &mut candidate_dirs);
+    } else if let Some(parent) = exe_path.parent() {
+        candidate_dirs.push(parent.join("deps"));
+        if let Some(grandparent) = parent.parent() {
+            candidate_dirs.push(grandparent.to_path_buf());
+        }
+    }
+    if let Some(build_time_dir) = option_env!("SONA_LLAMA_CPP_LIB_DIR") {
+        candidate_dirs.push(std::path::PathBuf::from(build_time_dir));
+    }
+    candidate_dirs
+}
+
+#[cfg(target_os = "windows")]
+fn collect_llama_sys_out_bin_dirs(
+    build_dir: &std::path::Path,
+    candidate_dirs: &mut Vec<std::path::PathBuf>,
+) {
+    let mut found: Vec<(std::time::SystemTime, std::path::PathBuf)> = Vec::new();
+    let nested_root = build_dir.join("llama-cpp-sys-2");
+    if nested_root.is_dir()
+        && let Ok(entries) = std::fs::read_dir(&nested_root)
+    {
+        for entry in entries.flatten() {
+            let bin_dir = entry.path().join("out").join("bin");
+            let anchor = bin_dir.join("llama.dll");
+            if anchor.is_file() {
+                let mtime = anchor
+                    .metadata()
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                found.push((mtime, bin_dir));
+            }
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(build_dir) {
+        for entry in entries.flatten() {
+            if entry
+                .file_name()
+                .to_str()
+                .is_some_and(|n| n.starts_with("llama-cpp-sys-2-"))
+            {
+                let bin_dir = entry.path().join("out").join("bin");
+                let anchor = bin_dir.join("llama.dll");
+                if anchor.is_file() {
+                    let mtime = anchor
+                        .metadata()
+                        .ok()
+                        .and_then(|m| m.modified().ok())
+                        .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                    found.push((mtime, bin_dir));
+                }
+            }
+        }
+    }
+    found.sort_by_key(|a| std::cmp::Reverse(a.0));
+    candidate_dirs.extend(found.into_iter().map(|(_, dir)| dir));
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn ensure_windows_runtime_dlls() {}
 
 #[cfg(test)]
 mod tests {
@@ -52,5 +220,22 @@ mod tests {
         // Each call replaces the previous piece instead of appending to it.
         decode_piece_into(&mut decoder, b"ok", &mut piece);
         assert_eq!(piece, "ok");
+    }
+
+    #[test]
+    fn runtime_backend_initializes_without_missing_dll() {
+        crate::batch::get_llama_backend().expect("llama backend should initialize");
+        let _ = crate::batch::gpu_backend_available();
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_runtime_candidate_dirs_resolve_cargo_nested_build_layout() {
+        let exe_path = std::path::PathBuf::from(
+            r"D:\workspace\target\debug\build\sona\abc123\out\tauri_appsona_lib.exe",
+        );
+        let dirs = super::collect_windows_runtime_candidate_dirs(&exe_path);
+        assert!(dirs.contains(&std::path::PathBuf::from(r"D:\workspace\target\debug\deps")));
+        assert!(dirs.contains(&std::path::PathBuf::from(r"D:\workspace\target\debug")));
     }
 }

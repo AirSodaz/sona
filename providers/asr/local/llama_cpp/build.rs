@@ -1,0 +1,241 @@
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-env-changed=LLAMA_CPP_LIB_DIR");
+    println!("cargo:rerun-if-env-changed=LLAMA_BUILD_SHARED_LIBS");
+    println!("cargo:rerun-if-env-changed=LLAMA_ENABLE_VULKAN");
+
+    if env::var("LLAMA_BUILD_SHARED_LIBS").as_deref() == Ok("0") {
+        return;
+    }
+
+    let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    if target_os == "android" && env::var_os("LLAMA_CPP_LIB_DIR").is_none() {
+        return;
+    }
+
+    let Ok(out_dir) = env::var("OUT_DIR") else {
+        return;
+    };
+    let out_path = PathBuf::from(out_dir);
+    let Some(profile_dir) = resolve_profile_dir(&out_path) else {
+        return;
+    };
+
+    let Some(source_dir) = find_llama_runtime_dir(&profile_dir, &target_os) else {
+        return;
+    };
+
+    println!(
+        "cargo:rustc-env=SONA_LLAMA_CPP_LIB_DIR={}",
+        source_dir.display()
+    );
+
+    let deps_dir = profile_dir.join("deps");
+    let _ = fs::create_dir_all(&deps_dir);
+
+    copy_llama_runtime_libs(&source_dir, &profile_dir, &target_os);
+    copy_llama_runtime_libs(&source_dir, &deps_dir, &target_os);
+
+    let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+    if target_os == "windows" && target_env == "msvc" {
+        println!("cargo:rustc-link-arg=delayimp.lib");
+        println!("cargo:rustc-link-arg=/IGNORE:4199");
+        println!("cargo:rustc-link-arg=/DELAYLOAD:llama.dll");
+        println!("cargo:rustc-link-arg=/DELAYLOAD:llama-common.dll");
+        println!("cargo:rustc-link-arg=/DELAYLOAD:ggml.dll");
+        println!("cargo:rustc-link-arg=/DELAYLOAD:ggml-base.dll");
+        println!("cargo:rustc-link-arg=/DELAYLOAD:ggml-cpu.dll");
+        println!("cargo:rustc-link-arg=/DELAYLOAD:mtmd.dll");
+    }
+}
+
+fn resolve_profile_dir(out_path: &Path) -> Option<PathBuf> {
+    out_path
+        .ancestors()
+        .find(|p| p.file_name().and_then(|n| n.to_str()) == Some("build"))
+        .and_then(|p| p.parent())
+        .map(Path::to_path_buf)
+        .or_else(|| out_path.ancestors().nth(3).map(Path::to_path_buf))
+}
+
+fn find_llama_runtime_dir(profile_dir: &Path, target_os: &str) -> Option<PathBuf> {
+    if let Ok(explicit_dir) = env::var("LLAMA_CPP_LIB_DIR") {
+        let explicit_path = PathBuf::from(explicit_dir);
+        for candidate in [
+            explicit_path.clone(),
+            explicit_path.join("bin"),
+            explicit_path.join("lib"),
+        ] {
+            if find_anchor_library(&candidate, target_os).is_some() {
+                return Some(candidate);
+            }
+        }
+    }
+
+    let build_dir = profile_dir.join("build");
+    if !build_dir.is_dir() {
+        return None;
+    }
+
+    let mut out_dirs = Vec::new();
+    let nested_root = build_dir.join("llama-cpp-sys-2");
+    if nested_root.is_dir()
+        && let Ok(entries) = fs::read_dir(&nested_root)
+    {
+        for entry in entries.flatten() {
+            let out_dir = entry.path().join("out");
+            if out_dir.is_dir() {
+                out_dirs.push(out_dir);
+            }
+        }
+    }
+
+    if let Ok(entries) = fs::read_dir(&build_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if name
+                .to_str()
+                .is_some_and(|n| n.starts_with("llama-cpp-sys-2-"))
+            {
+                let out_dir = entry.path().join("out");
+                if out_dir.is_dir() {
+                    out_dirs.push(out_dir);
+                }
+            }
+        }
+    }
+
+    let want_vulkan = cfg!(feature = "vulkan");
+    let mut best: Option<(bool, SystemTime, PathBuf)> = None;
+
+    for out_dir in out_dirs {
+        let subdirs = match target_os {
+            "windows" => [out_dir.join("bin"), out_dir.join("lib"), out_dir],
+            _ => [out_dir.join("lib"), out_dir.join("lib64"), out_dir],
+        };
+        for dir in subdirs {
+            let Some(anchor_mtime) = find_anchor_library(&dir, target_os) else {
+                continue;
+            };
+            let has_vulkan = dir_has_vulkan_backend(&dir, target_os);
+            let vulkan_matches = has_vulkan == want_vulkan;
+
+            let replace = match &best {
+                None => true,
+                Some((best_match, best_mtime, _)) => {
+                    (vulkan_matches && !best_match)
+                        || (vulkan_matches == *best_match && anchor_mtime > *best_mtime)
+                }
+            };
+            if replace {
+                best = Some((vulkan_matches, anchor_mtime, dir));
+            }
+        }
+    }
+
+    best.map(|(_, _, dir)| dir)
+}
+
+fn find_anchor_library(dir: &Path, target_os: &str) -> Option<SystemTime> {
+    if !dir.is_dir() {
+        return None;
+    }
+    let candidates: &[&str] = match target_os {
+        "windows" => &["llama.dll", "libllama.dll"],
+        "macos" => &["libllama.dylib"],
+        _ => &["libllama.so"],
+    };
+    for name in candidates {
+        let path = dir.join(name);
+        if path.is_file() {
+            return path
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .or(Some(SystemTime::UNIX_EPOCH));
+        }
+    }
+    None
+}
+
+fn dir_has_vulkan_backend(dir: &Path, target_os: &str) -> bool {
+    let candidates: &[&str] = match target_os {
+        "windows" => &["ggml-vulkan.dll", "libggml-vulkan.dll"],
+        "macos" => &["libggml-vulkan.dylib"],
+        _ => &["libggml-vulkan.so"],
+    };
+    candidates.iter().any(|name| dir.join(name).is_file())
+}
+
+fn is_llama_runtime_lib(file_name: &str, target_os: &str) -> bool {
+    let lower = file_name.to_ascii_lowercase();
+    match target_os {
+        "windows" => {
+            lower.ends_with(".dll")
+                && (lower.starts_with("llama")
+                    || lower.starts_with("ggml")
+                    || lower.starts_with("mtmd")
+                    || lower.starts_with("libllama")
+                    || lower.starts_with("libggml")
+                    || lower.starts_with("libmtmd"))
+        }
+        "macos" => {
+            (lower.ends_with(".dylib") || lower.contains(".dylib."))
+                && (lower.starts_with("libllama")
+                    || lower.starts_with("libggml")
+                    || lower.starts_with("libmtmd"))
+        }
+        _ => {
+            (lower.ends_with(".so") || lower.contains(".so."))
+                && (lower.starts_with("libllama")
+                    || lower.starts_with("libggml")
+                    || lower.starts_with("libmtmd"))
+        }
+    }
+}
+
+fn copy_llama_runtime_libs(src_dir: &Path, dst_dir: &Path, target_os: &str) {
+    if src_dir == dst_dir {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(src_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !is_llama_runtime_lib(file_name, target_os) {
+            continue;
+        }
+        let dst = dst_dir.join(file_name);
+        if should_copy(&path, &dst) {
+            let _ = fs::copy(&path, &dst);
+        }
+    }
+}
+
+fn should_copy(src: &Path, dst: &Path) -> bool {
+    let Ok(dst_meta) = fs::metadata(dst) else {
+        return true;
+    };
+    let Ok(src_meta) = fs::metadata(src) else {
+        return false;
+    };
+    if src_meta.len() != dst_meta.len() {
+        return true;
+    }
+    match (src_meta.modified(), dst_meta.modified()) {
+        (Ok(src_time), Ok(dst_time)) => src_time > dst_time,
+        _ => true,
+    }
+}

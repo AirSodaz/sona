@@ -196,6 +196,7 @@ impl PseudoStreamDecoder for Qwen3PseudoStreamDecoder {
         audio_samples: &[f32],
         stage: DecodeStage,
     ) -> Result<Option<PseudoStreamDecodeResult>, AsrPortError> {
+        crate::ensure_windows_runtime_dlls();
         if audio_samples.len() < 800 {
             return Ok(None);
         }

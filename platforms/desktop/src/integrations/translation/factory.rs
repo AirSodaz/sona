@@ -158,7 +158,12 @@ impl TranslationEngineFactory {
                         Some(models_dir.to_path_buf()),
                         Some(Arc::clone(&services.local_model_pool)
                             as Arc<dyn sona_llama_cpp::LlamaModelProvider>),
-                    ),
+                    )
+                    .with_gpu_acceleration_provider(Some(
+                        crate::integrations::llm::gpu_acceleration_provider(
+                            services.config.clone(),
+                        ),
+                    )),
                 );
                 let adapter = Arc::new(
                     sona_llama_cpp::translation::LlamaCppTranslationAdapter::new(
