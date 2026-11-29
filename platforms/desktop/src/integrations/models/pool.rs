@@ -396,6 +396,7 @@ impl LocalModelPool {
             estimated_vram_mb: measured.estimated_vram_mb,
             attribution_confidence: measured.attribution_confidence,
             active_leases: Some(Arc::downgrade(&active_leases)),
+            lease_counter: None,
             default_leases: 1,
         });
 
@@ -498,6 +499,7 @@ impl LocalModelPool {
                 if let Some(entry) = cache.get(&cache_key) {
                     entry.active_leases.fetch_add(1, Ordering::SeqCst);
                     entry.is_switched_out.store(false, Ordering::Relaxed);
+                    ModelMemoryRegistry::global().touch_model(&entry.id);
                     return Ok(ModelLease {
                         model: Arc::clone(&entry.instance),
                         active_leases: Arc::clone(&entry.active_leases),
@@ -593,6 +595,7 @@ impl LocalModelPool {
             estimated_vram_mb: measured.estimated_vram_mb,
             attribution_confidence: measured.attribution_confidence,
             active_leases: Some(Arc::downgrade(&active_leases)),
+            lease_counter: None,
             default_leases: 1,
         });
 

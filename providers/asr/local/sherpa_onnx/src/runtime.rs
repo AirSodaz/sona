@@ -173,22 +173,37 @@ impl RecognizerPool {
         provider_options: Vec<Option<String>>,
         primary_provider: Option<String>,
     ) -> (RecognizerCell, bool) {
+        let (cell, is_new, _) = self
+            .recognizer_cell_and_provider_for_gpu_plan(key, provider_options, primary_provider)
+            .await;
+        (cell, is_new)
+    }
+
+    pub async fn recognizer_cell_and_provider_for_gpu_plan(
+        &self,
+        key: &ModelConfigKey,
+        provider_options: Vec<Option<String>>,
+        primary_provider: Option<String>,
+    ) -> (RecognizerCell, bool, Option<String>) {
         let mut recognizers = self.recognizers.lock().await;
         Self::prune_idle_recognizers_locked(&mut recognizers, Some(key), Some(&provider_options));
         if let Ok(mut guards) = self.recognizer_guards.lock() {
             guards.retain(|k, _| recognizers.contains_key(k));
         }
 
-        let existing = provider_options
-            .into_iter()
-            .find_map(|provider| recognizers.get(&key.with_gpu_provider(provider)).cloned());
+        let existing = provider_options.into_iter().find_map(|provider| {
+            recognizers
+                .get(&key.with_gpu_provider(provider.clone()))
+                .cloned()
+                .map(|cell| (cell, provider))
+        });
 
-        if let Some(cell) = existing {
-            (cell, false)
+        if let Some((cell, matched_provider)) = existing {
+            (cell, false, matched_provider)
         } else {
             let cell = Arc::new(OnceCell::new());
-            recognizers.insert(key.with_gpu_provider(primary_provider), cell.clone());
-            (cell, true)
+            recognizers.insert(key.with_gpu_provider(primary_provider.clone()), cell.clone());
+            (cell, true, primary_provider)
         }
     }
 
@@ -202,6 +217,26 @@ impl RecognizerPool {
             .lock()
             .await
             .insert(key.with_gpu_provider(provider), cell);
+    }
+
+    pub async fn rekey_recognizer_gpu_provider(
+        &self,
+        key: &ModelConfigKey,
+        from_provider: &Option<String>,
+        to_provider: Option<String>,
+        cell: RecognizerCell,
+    ) {
+        let mut recognizers = self.recognizers.lock().await;
+        if from_provider != &to_provider {
+            let old_key = key.with_gpu_provider(from_provider.clone());
+            if recognizers
+                .get(&old_key)
+                .is_some_and(|existing| Arc::ptr_eq(existing, &cell))
+            {
+                recognizers.remove(&old_key);
+            }
+        }
+        recognizers.insert(key.with_gpu_provider(to_provider), cell);
     }
 
     pub fn register_recognizer_memory_guard(
@@ -839,6 +874,38 @@ mod tests {
 
         assert!(!fallback_is_new);
         assert!(Arc::ptr_eq(&cell, &fallback_cell));
+    }
+
+    #[tokio::test]
+    async fn recognizer_pool_rekey_removes_stale_primary_provider_and_reports_matched_provider() {
+        let pool = RecognizerPool::new();
+        let base_key = key(None);
+
+        let (cell, is_new, matched) = pool
+            .recognizer_cell_and_provider_for_gpu_plan(
+                &base_key,
+                vec![Some("cuda".to_string()), None],
+                Some("cuda".to_string()),
+            )
+            .await;
+        assert!(is_new);
+        assert_eq!(matched.as_deref(), Some("cuda"));
+        let rec = Arc::new(Recognizer::test_dummy());
+        assert!(cell.set(rec.clone()).is_ok());
+
+        pool.rekey_recognizer_gpu_provider(&base_key, &Some("cuda".to_string()), None, cell.clone())
+            .await;
+
+        let (reused_cell, reused_is_new, reused_matched) = pool
+            .recognizer_cell_and_provider_for_gpu_plan(
+                &base_key,
+                vec![Some("cuda".to_string()), None],
+                Some("cuda".to_string()),
+            )
+            .await;
+        assert!(!reused_is_new);
+        assert_eq!(reused_matched, None);
+        assert!(Arc::ptr_eq(&cell, &reused_cell));
     }
 
     #[tokio::test]

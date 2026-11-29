@@ -30,7 +30,14 @@ vi.mock('../components/ProjectsView', () => ({ ProjectsView: () => <div>Projects
 vi.mock('../components/GlobalDialog', () => ({ GlobalDialog: () => <div>GlobalDialog</div> }));
 vi.mock('../components/ErrorDialog', () => ({ ErrorDialog: () => <div>ErrorDialog</div> }));
 vi.mock('../components/FirstRunGuide', () => ({ FirstRunGuide: () => <div>FirstRunGuide</div> }));
-vi.mock('../components/NotificationCenter', () => ({ NotificationCenter: () => null }));
+vi.mock('../components/NotificationCenter', () => ({
+  NotificationCenter: ({ onOpenDiagnostics }: any) =>
+    onOpenDiagnostics ? (
+      <button type="button" onClick={onOpenDiagnostics}>
+        Notification Open Diagnostics
+      </button>
+    ) : null,
+}));
 vi.mock('../components/OnboardingReminderBanner', () => ({
   OnboardingReminderBanner: () => <div>OnboardingReminderBanner</div>,
 }));
@@ -257,5 +264,38 @@ describe('App diagnostics flow', () => {
       expect(screen.queryByTestId('settings-modal')).toBeNull();
     });
     expect(setMode).toHaveBeenCalledWith('tools');
+  });
+
+  it('closes standalone diagnostics when opening settings from a diagnostic action', async () => {
+    mockUseTranscriptRuntimeStore.mockImplementation((selector: any) =>
+      selector({
+        mode: 'live',
+        setMode: vi.fn(),
+      })
+    );
+    mockUseProjectStore.mockImplementation((selector: any) =>
+      selector({
+        activeProjectId: null,
+        projects: [],
+      })
+    );
+    mockUseOnboardingStore.mockImplementation((selector: any) =>
+      selector({
+        reopen: vi.fn(),
+      })
+    );
+
+    render(<App />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Notification Open Diagnostics' }));
+    expect(await screen.findByRole('dialog', { name: 'Diagnostics Modal' })).toBeDefined();
+    expect(screen.getByText('Diagnostics Origin: standalone')).toBeDefined();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open Model Settings' }));
+    await waitFor(() => {
+      expect(screen.queryByText('Diagnostics Modal')).toBeNull();
+    });
+    expect(await screen.findByText('Settings Tab: models')).toBeDefined();
+    expect(screen.getByRole('button', { name: 'Back to Diagnostics & Re-scan' })).toBeDefined();
   });
 });

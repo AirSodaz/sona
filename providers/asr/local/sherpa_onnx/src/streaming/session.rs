@@ -6,7 +6,8 @@ use super::telemetry::{
     build_live_metric, current_time_millis, log_model_load_metric, record_live_metric,
 };
 use sona_core::runtime::model_memory::{
-    ModelFamily, ModelMemoryEstimationHint, ModelMemoryRegistry, RegisteredModelSpec, path_size_mb,
+    LeaseCounter, ModelFamily, ModelMemoryEstimationHint, ModelMemoryRegistry, RegisteredModelSpec,
+    path_size_mb,
 };
 use crate::gpu::{is_int8_model, resolve_gpu_acceleration_plan};
 use crate::punctuation::{Punctuation, load_punctuation};
@@ -199,7 +200,8 @@ pub async fn resolve_punctuation(
             estimated_vram_mb: measured.estimated_vram_mb,
             attribution_confidence: measured.attribution_confidence,
             active_leases: None,
-            default_leases: 1,
+            lease_counter: Some(LeaseCounter::from_arc_refs(&model)),
+            default_leases: 0,
         });
         pool.register_punctuation_memory_guard(p_path, guard);
     } else {
@@ -234,8 +236,8 @@ async fn load_streaming_resources(
     let load_started = Instant::now();
     let registry = ModelMemoryRegistry::global();
     let primary_provider = gpu_plan.provider_options().first().cloned().flatten();
-    let (cell, is_new) = recognizer_pool
-        .recognizer_cell_for_gpu_plan(
+    let (cell, is_new, matched_provider) = recognizer_pool
+        .recognizer_cell_and_provider_for_gpu_plan(
             &config_key,
             gpu_plan.provider_options(),
             primary_provider.clone(),
@@ -243,7 +245,7 @@ async fn load_streaming_resources(
         .await;
     let reused_from_pool = !is_new && cell.initialized();
     let mut cold_window = None;
-    let mut resolved_provider = primary_provider.clone();
+    let mut resolved_provider = matched_provider;
     let mut cold_loaded = false;
     let recognizer = cell
         .get_or_try_init(|| async {
@@ -276,7 +278,12 @@ async fn load_streaming_resources(
             let recognizer = Arc::new(create_result.recognizer);
             if actual_provider != primary_provider {
                 recognizer_pool
-                    .register_recognizer_gpu_provider(&config_key, actual_provider, cell.clone())
+                    .rekey_recognizer_gpu_provider(
+                        &config_key,
+                        &primary_provider,
+                        actual_provider,
+                        cell.clone(),
+                    )
                     .await;
             }
             Ok::<Arc<Recognizer>, AsrPortError>(recognizer)
@@ -338,7 +345,8 @@ async fn load_streaming_resources(
             estimated_vram_mb: measured.estimated_vram_mb,
             attribution_confidence: measured.attribution_confidence,
             active_leases: None,
-            default_leases: 1,
+            lease_counter: Some(LeaseCounter::from_arc_refs(&recognizer)),
+            default_leases: 0,
         });
         recognizer_pool
             .register_recognizer_memory_guard(config_key.with_gpu_provider(resolved_provider), guard);

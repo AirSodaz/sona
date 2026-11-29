@@ -59,7 +59,7 @@ pub(crate) fn snapshot_metrics(metrics_store: &AsrMetricsStore) -> AsrRuntimeMet
 pub(crate) fn log_inference_metric(metric: &AsrInferenceMetric) {
     info!(
         target: "asr_metrics",
-        "event=asr_inference source={} instance_id={} stage={} final={} audio_duration_ms={:.1} buffered_samples={} audio_extract_ms={} decode_ms={:.1} emit_latency_ms={} total_ms={} rtf={} process_rss_mb={} segment_count={}",
+        "event=asr_inference source={} instance_id={} stage={} final={} audio_duration_ms={:.1} buffered_samples={} audio_extract_ms={} decode_ms={:.1} emit_latency_ms={} total_ms={} rtf={} process_rss_mb={} process_vram_mb={} segment_count={}",
         metric.source,
         metric.instance_id.as_deref().unwrap_or("none"),
         metric.stage,
@@ -72,6 +72,7 @@ pub(crate) fn log_inference_metric(metric: &AsrInferenceMetric) {
         format_optional_ms(metric.total_ms),
         format_optional_rtf(metric.rtf),
         format_optional_mb(metric.process_rss_mb),
+        format_optional_mb(metric.process_vram_mb),
         format_optional_count(metric.segment_count),
     );
 }

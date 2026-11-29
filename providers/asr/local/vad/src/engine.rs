@@ -11,7 +11,7 @@ use sona_core::ports::vad::{
     SpeechSpan, StreamingVadPort, VadDetectionOptions, VadEngineKind, VadEnginePort,
 };
 use sona_core::runtime::model_memory::{
-    LoadedModelGuard, ModelFamily, ModelMemoryEstimationHint, ModelMemoryRegistry,
+    LeaseCounter, LoadedModelGuard, ModelFamily, ModelMemoryEstimationHint, ModelMemoryRegistry,
     RegisteredModelSpec, path_size_mb,
 };
 use std::collections::HashMap;
@@ -160,7 +160,8 @@ pub(crate) fn get_or_create_session(path: &Path) -> Result<Arc<Mutex<Session>>, 
         estimated_vram_mb: measured.estimated_vram_mb,
         attribution_confidence: measured.attribution_confidence,
         active_leases: None,
-        default_leases: 1,
+        lease_counter: Some(LeaseCounter::from_arc_refs(&session_arc)),
+        default_leases: 0,
     });
     cache.insert(
         canonical,

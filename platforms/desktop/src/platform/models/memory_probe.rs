@@ -129,16 +129,24 @@ pub(crate) fn parse_linux_drm_fdinfo<'a>(
     (total_bytes > 0).then(|| total_bytes as f64 / BYTES_PER_MB)
 }
 
+#[inline]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn should_fallback_to_nvml(process_vram_mb: Option<f64>) -> bool {
+    process_vram_mb.is_none_or(|v| !v.is_finite() || v <= 0.0)
+}
+
 #[cfg(target_os = "windows")]
 fn sample_desktop_process_memory() -> ProcessMemoryReading {
     let (private_commit_mb, resident_working_set_mb) = sample_windows_ram();
     let (mut process_vram_mb, process_vram_shared_mb, mut vram_source, mut vram_scope, mut gpu_adapters) =
         sample_windows_dxgi_vram();
 
-    // Supplement with NVML if available and non-WDDM-masked (filters out u64::MAX).
-    if let Some(nvml_adapters) = sample_nvml_process_vram() {
+    // Only query NVML when DXGI has no positive process VRAM reading (e.g. headless/TCC GPUs).
+    if should_fallback_to_nvml(process_vram_mb)
+        && let Some(nvml_adapters) = sample_nvml_process_vram()
+    {
         let nvml_total_mb: f64 = nvml_adapters.iter().map(|a| a.dedicated_used_mb).sum();
-        if process_vram_mb.is_none() && nvml_total_mb > 0.0 {
+        if nvml_total_mb > 0.0 {
             process_vram_mb = Some(nvml_total_mb);
             vram_source = Some("nvml".to_string());
             vram_scope = Some(MemoryScope::Process);
@@ -659,6 +667,14 @@ mod tests {
         assert_eq!(filter_nvml_used_bytes(u64::MAX), None);
         assert_eq!(filter_nvml_used_bytes(0), None);
         assert_eq!(filter_nvml_used_bytes(512 * 1024 * 1024), Some(512 * 1024 * 1024));
+    }
+
+    #[test]
+    fn nvml_fallback_runs_only_when_dxgi_vram_missing_or_zero() {
+        assert!(should_fallback_to_nvml(None));
+        assert!(should_fallback_to_nvml(Some(0.0)));
+        assert!(should_fallback_to_nvml(Some(f64::NAN)));
+        assert!(!should_fallback_to_nvml(Some(128.0)));
     }
 
     #[test]

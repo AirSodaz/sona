@@ -55,11 +55,15 @@ function batchImportOverviewAction(
 ): DiagnosticAction | undefined {
   if (
     checks.model.batchModelCheck.status !== 'ready' ||
-    checks.model.punctuationCheck.status === 'warning' ||
-    checks.hardware.cudaAddonCheck?.status === 'failed' ||
-    checks.hardware.cudaAddonCheck?.status === 'missing'
+    checks.model.punctuationCheck.status === 'warning'
   ) {
     return openModelSettingsAction(t);
+  }
+  if (checks.runtime.builtinDecoderCheck.status !== 'ready') {
+    return checks.runtime.builtinDecoderCheck.action ?? openInputDeviceAction(t);
+  }
+  if (checks.runtime.ffmpegCheck.status === 'warning') {
+    return checks.runtime.ffmpegCheck.action ?? openInputDeviceAction(t);
   }
   return undefined;
 }
@@ -120,7 +124,12 @@ export function buildOverviewCards(
         checks.runtime.builtinDecoderCheck.status,
         checks.runtime.ffmpegCheck.status === 'info' ? 'ready' : checks.runtime.ffmpegCheck.status,
       ],
-      'models',
+      checks.model.batchModelCheck.status === 'ready' &&
+        checks.model.punctuationCheck.status !== 'warning' &&
+        (checks.runtime.builtinDecoderCheck.status !== 'ready' ||
+          checks.runtime.ffmpegCheck.status === 'warning')
+        ? 'runtime-environment'
+        : 'models',
       batchImportOverviewAction(t, checks)
     ),
     overviewCard(

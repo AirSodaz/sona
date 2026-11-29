@@ -2,6 +2,7 @@ import { AlignLeft, Cpu, Globe, Plus, RefreshCw, Settings2, Sparkles } from 'luc
 import type React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { formatModelFamily } from '../../services/diagnostics/metricsBuilders';
 import {
   createProviderSetting,
   getProviderDefinition,
@@ -306,6 +307,15 @@ export function SettingsLLMServiceTab({
   const [memorySnapshot, setMemorySnapshot] = useState<ModelMemorySnapshot | null>(null);
   const [isLoadingMemory, setIsLoadingMemory] = useState(false);
   const [purgeResult, setPurgeResult] = useState<ModelMemoryPurgeResult | null>(null);
+  const purgeSuccessTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (purgeSuccessTimerRef.current !== null) {
+        window.clearTimeout(purgeSuccessTimerRef.current);
+      }
+    };
+  }, []);
 
   const refreshMemorySnapshot = useCallback(async () => {
     try {
@@ -335,7 +345,10 @@ export function SettingsLLMServiceTab({
         setMemorySnapshot(result.snapshot);
       }
       setPurgeSuccess(true);
-      setTimeout(() => setPurgeSuccess(false), 2000);
+      if (purgeSuccessTimerRef.current !== null) {
+        window.clearTimeout(purgeSuccessTimerRef.current);
+      }
+      purgeSuccessTimerRef.current = window.setTimeout(() => setPurgeSuccess(false), 2000);
     } catch (err) {
       logger.error('Failed to purge local model cache:', err);
     } finally {
@@ -771,7 +784,7 @@ export function SettingsLLMServiceTab({
                         {entry.displayName}
                       </div>
                       <div style={{ color: 'var(--color-text-tertiary)' }}>
-                        {entry.family} · {entry.executionProvider} ·{' '}
+                        {formatModelFamily(t, entry.family)} · {entry.executionProvider} ·{' '}
                         {entry.activeLeases > 0
                           ? t('settings.llm.memory_lease_active', {
                               count: entry.activeLeases,

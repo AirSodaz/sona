@@ -641,5 +641,33 @@ describe('diagnosticsService', () => {
         expect.objectContaining({ id: 'vram', value: '1024.0 MB' }),
       ])
     );
+
+    const markdown = formatDiagnosticsMarkdown(snapshot, { version: '0.10.5', channel: 'dev' });
+    expect(markdown).toContain('RTX 4070: 1024.0 MB');
+    expect(sanitizeDiagnosticPath('C:/Users/alice/AppData/Local/sona')).toBe(
+      'C:/Users/<USER>/AppData/Local/sona'
+    );
+  });
+
+  it('aligns batch-import overview action and target section with built-in decoder warnings', async () => {
+    const base = makeCoreSnapshot();
+    mocks.invoke.mockResolvedValueOnce({
+      ...base,
+      runtimeEnvironment: {
+        ...base.runtimeEnvironment,
+        builtinAudioDecoderReady: false,
+      },
+    });
+
+    const snapshot = await diagnosticsService.collectSnapshot(t);
+    const batchOverview = snapshot.overview.find((card) => card.id === 'batch-import');
+    expect(batchOverview?.status).toBe('warning');
+    expect(batchOverview?.targetSectionId).toBe('runtime-environment');
+    expect(batchOverview?.action).toEqual(
+      expect.objectContaining({
+        kind: 'open_settings',
+        settingsTab: 'microphone',
+      })
+    );
   });
 });

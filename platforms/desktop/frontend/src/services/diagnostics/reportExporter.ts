@@ -33,7 +33,7 @@ export function sanitizeDiagnosticPath(value: string): string {
   }
 
   return value
-    .replace(/([A-Za-z]:\\Users\\)([^\\/\r\n]+)/gi, '$1<USER>')
+    .replace(/([A-Za-z]:[\\/]+Users[\\/]+)([^\\/\r\n]+)/gi, '$1<USER>')
     .replace(/(\/Users\/)([^/\r\n]+)/g, '$1<USER>')
     .replace(/(\/home\/)([^/\r\n]+)/g, '$1<USER>');
 }
@@ -160,7 +160,8 @@ export function formatDiagnosticsMarkdown(
         card.tiles.length > 0
           ? card.tiles.map((tile) => `${tile.label}: ${tile.value}`).join(' | ')
           : card.subtitle;
-      lines.push(`- **${card.title}** [${card.status}]: ${tileSummary}`);
+      const metaSuffix = card.meta ? ` (\`${card.meta}\`)` : '';
+      lines.push(`- **${card.title}** [${card.status}]: ${tileSummary}${metaSuffix}`);
     }
   }
 

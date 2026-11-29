@@ -33,7 +33,7 @@ function formatRtf(value: number | null | undefined): string {
   return Number.isFinite(value) ? (value as number).toFixed(2) : '—';
 }
 
-function formatModelFamily(t: Translate, family: ModelFamily): string {
+export function formatModelFamily(t: Translate, family: ModelFamily): string {
   switch (family) {
     case 'asr_streaming':
       return tr(t, 'settings.diagnostics.model_family_asr_streaming', 'Live ASR');

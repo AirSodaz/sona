@@ -191,6 +191,47 @@ pub struct LoadMeasurementWindow {
     start_load_epoch: u64,
     start_unload_epoch: u64,
     overlap_at_start: bool,
+    in_flight_loads: Weak<AtomicUsize>,
+    completed: bool,
+}
+
+impl Drop for LoadMeasurementWindow {
+    fn drop(&mut self) {
+        if !self.completed
+            && let Some(counter) = self.in_flight_loads.upgrade()
+        {
+            counter.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct LeaseCounter(Arc<dyn Fn() -> usize + Send + Sync>);
+
+impl LeaseCounter {
+    pub fn from_atomic(counter: &Arc<AtomicUsize>) -> Self {
+        let weak = Arc::downgrade(counter);
+        Self(Arc::new(move || {
+            weak.upgrade()
+                .map(|c| c.load(Ordering::Relaxed))
+                .unwrap_or(0)
+        }))
+    }
+
+    pub fn from_arc_refs<T: Send + Sync + ?Sized + 'static>(arc: &Arc<T>) -> Self {
+        let weak = Arc::downgrade(arc);
+        Self(Arc::new(move || weak.strong_count().saturating_sub(1)))
+    }
+
+    pub fn current(&self) -> usize {
+        (self.0)()
+    }
+}
+
+impl std::fmt::Debug for LeaseCounter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LeaseCounter(..)")
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -231,6 +272,7 @@ pub struct RegisteredModelSpec {
     pub estimated_vram_mb: Option<f64>,
     pub attribution_confidence: AttributionConfidence,
     pub active_leases: Option<Weak<AtomicUsize>>,
+    pub lease_counter: Option<LeaseCounter>,
     pub default_leases: usize,
 }
 
@@ -269,7 +311,7 @@ impl Drop for LoadedModelGuard {
 
 pub struct ModelMemoryRegistry {
     probe: RwLock<Arc<dyn MemoryProbePort>>,
-    in_flight_loads: AtomicUsize,
+    in_flight_loads: Arc<AtomicUsize>,
     load_epoch: AtomicU64,
     unload_epoch: AtomicU64,
     next_entry_handle: AtomicU64,
@@ -283,7 +325,7 @@ impl Default for ModelMemoryRegistry {
     fn default() -> Self {
         Self {
             probe: RwLock::new(Arc::new(NoopMemoryProbe)),
-            in_flight_loads: AtomicUsize::new(0),
+            in_flight_loads: Arc::new(AtomicUsize::new(0)),
             load_epoch: AtomicU64::new(0),
             unload_epoch: AtomicU64::new(0),
             next_entry_handle: AtomicU64::new(1),
@@ -330,16 +372,19 @@ impl ModelMemoryRegistry {
             start_load_epoch,
             start_unload_epoch,
             overlap_at_start,
+            in_flight_loads: Arc::downgrade(&self.in_flight_loads),
+            completed: false,
         }
     }
 
     /// Completes a lock-free load measurement window and calibrates RAM/VRAM attribution.
     pub fn finish_load_window(
         &self,
-        window: LoadMeasurementWindow,
+        mut window: LoadMeasurementWindow,
         hint: &ModelMemoryEstimationHint,
     ) -> CompletedLoadMeasurement {
         let after = self.sample_process_memory();
+        window.completed = true;
         let prev_in_flight = self.in_flight_loads.fetch_sub(1, Ordering::AcqRel);
         let end_load_epoch = self.load_epoch.load(Ordering::Acquire);
         let end_unload_epoch = self.unload_epoch.load(Ordering::Acquire);
@@ -349,7 +394,7 @@ impl ModelMemoryRegistry {
             || end_load_epoch != window.start_load_epoch
             || end_unload_epoch != window.start_unload_epoch;
 
-        calibrate_load_measurement(window.before, after, had_concurrent_activity, hint)
+        calibrate_load_measurement(window.before.clone(), after, had_concurrent_activity, hint)
     }
 
     pub fn register_model(self: &Arc<Self>, spec: RegisteredModelSpec) -> LoadedModelGuard {
@@ -414,10 +459,17 @@ impl ModelMemoryRegistry {
                     .map(|record| {
                         let active_leases = record
                             .spec
-                            .active_leases
+                            .lease_counter
                             .as_ref()
-                            .and_then(|weak| weak.upgrade())
-                            .map(|count| count.load(Ordering::Relaxed))
+                            .map(LeaseCounter::current)
+                            .or_else(|| {
+                                record
+                                    .spec
+                                    .active_leases
+                                    .as_ref()
+                                    .and_then(|weak| weak.upgrade())
+                                    .map(|count| count.load(Ordering::Relaxed))
+                            })
                             .unwrap_or(record.spec.default_leases);
                         LoadedModelMemoryEntry {
                             id: record.spec.id.clone(),
@@ -441,7 +493,11 @@ impl ModelMemoryRegistry {
             })
             .unwrap_or_default();
 
-        loaded_models.sort_by(|a, b| a.loaded_at_ms.cmp(&b.loaded_at_ms));
+        loaded_models.sort_by(|a, b| {
+            a.loaded_at_ms
+                .cmp(&b.loaded_at_ms)
+                .then_with(|| a.id.cmp(&b.id))
+        });
 
         let ram_estimates: Vec<f64> = loaded_models
             .iter()
@@ -724,6 +780,7 @@ mod tests {
             estimated_vram_mb: measured.estimated_vram_mb,
             attribution_confidence: measured.attribution_confidence,
             active_leases: Some(Arc::downgrade(&leases)),
+            lease_counter: None,
             default_leases: 0,
         });
 
@@ -862,5 +919,74 @@ mod tests {
         assert_eq!(measured.ram_delta_mb, Some(2500.0));
         assert_eq!(measured.estimated_ram_mb, Some(2500.0));
         assert_eq!(measured.attribution_confidence, AttributionConfidence::ExactDelta);
+    }
+
+    #[test]
+    fn dropped_load_window_releases_in_flight_count_for_subsequent_loads() {
+        let registry = ModelMemoryRegistry::with_probe(Arc::new(SequenceProbe::new(vec![
+            ProcessMemoryReading {
+                private_commit_mb: Some(100.0),
+                resident_working_set_mb: Some(100.0),
+                ..Default::default()
+            },
+            ProcessMemoryReading {
+                private_commit_mb: Some(100.0),
+                resident_working_set_mb: Some(100.0),
+                ..Default::default()
+            },
+            ProcessMemoryReading {
+                private_commit_mb: Some(250.0),
+                resident_working_set_mb: Some(250.0),
+                ..Default::default()
+            },
+        ])));
+
+        let failed_window = registry.begin_load_window();
+        drop(failed_window);
+
+        let next_window = registry.begin_load_window();
+        let measured = registry.finish_load_window(
+            next_window,
+            &ModelMemoryEstimationHint {
+                execution_provider: "cpu".to_string(),
+                uses_mmap: false,
+                file_size_mb: Some(140.0),
+                kv_cache_estimate_mb: None,
+                gpu_offload_ratio: Some(0.0),
+            },
+        );
+
+        assert!(!measured.had_concurrent_activity);
+        assert_eq!(measured.ram_delta_mb, Some(150.0));
+        assert_eq!(measured.attribution_confidence, AttributionConfidence::ExactDelta);
+    }
+
+    #[test]
+    fn arc_ref_lease_counter_reflects_live_and_idle_states() {
+        let registry = ModelMemoryRegistry::with_probe(Arc::new(NoopMemoryProbe));
+        let cached = Arc::new(42usize);
+        let _guard = registry.register_model(RegisteredModelSpec {
+            id: "vad:test".to_string(),
+            family: ModelFamily::Vad,
+            display_name: "silero_vad.onnx".to_string(),
+            model_path: "models/silero_vad.onnx".to_string(),
+            execution_provider: "cpu".to_string(),
+            uses_mmap: false,
+            file_size_mb: Some(2.0),
+            ram_delta_mb: Some(10.0),
+            vram_delta_mb: None,
+            estimated_ram_mb: Some(10.0),
+            estimated_vram_mb: None,
+            attribution_confidence: AttributionConfidence::ExactDelta,
+            active_leases: None,
+            lease_counter: Some(LeaseCounter::from_arc_refs(&cached)),
+            default_leases: 0,
+        });
+
+        assert_eq!(registry.snapshot().loaded_models[0].active_leases, 0);
+        let active = Arc::clone(&cached);
+        assert_eq!(registry.snapshot().loaded_models[0].active_leases, 1);
+        drop(active);
+        assert_eq!(registry.snapshot().loaded_models[0].active_leases, 0);
     }
 }

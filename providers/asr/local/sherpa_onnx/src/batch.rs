@@ -18,7 +18,7 @@ use sona_core::ports::punctuation::{
 use sona_core::ports::vad::{VadDetectionOptions, VadEngineSet};
 use sona_core::runtime::logging::diagnostic_label;
 use sona_core::runtime::model_memory::{
-    LoadedModelGuard, ModelFamily, ModelMemoryEstimationHint, ModelMemoryRegistry,
+    LeaseCounter, LoadedModelGuard, ModelFamily, ModelMemoryEstimationHint, ModelMemoryRegistry,
     RegisteredModelSpec, path_size_mb,
 };
 use sona_core::transcription::runtime::BatchTranscribePlan;
@@ -132,7 +132,8 @@ pub(crate) fn get_or_create_offline_recognizer(
         estimated_vram_mb: measured.estimated_vram_mb,
         attribution_confidence: measured.attribution_confidence,
         active_leases: None,
-        default_leases: 1,
+        lease_counter: Some(LeaseCounter::from_arc_refs(&recognizer)),
+        default_leases: 0,
     });
 
     *cache = Some((
@@ -196,7 +197,8 @@ pub(crate) fn get_or_create_punctuation(
             estimated_vram_mb: measured.estimated_vram_mb,
             attribution_confidence: measured.attribution_confidence,
             active_leases: None,
-            default_leases: 1,
+            lease_counter: Some(LeaseCounter::from_arc_refs(&loaded)),
+            default_leases: 0,
         });
         *cache = Some((
             path.to_path_buf(),
@@ -207,6 +209,7 @@ pub(crate) fn get_or_create_punctuation(
         ));
         Ok(Some(loaded))
     } else {
+        drop(window);
         *cache = None;
         Ok(None)
     }
@@ -265,7 +268,8 @@ pub(crate) fn get_or_create_aligner(
             estimated_vram_mb: measured.estimated_vram_mb,
             attribution_confidence: measured.attribution_confidence,
             active_leases: None,
-            default_leases: 1,
+            lease_counter: Some(LeaseCounter::from_arc_refs(&loaded)),
+            default_leases: 0,
         });
         *cache = Some((
             path.to_path_buf(),
@@ -276,6 +280,7 @@ pub(crate) fn get_or_create_aligner(
         ));
         Ok(Some(loaded))
     } else {
+        drop(window);
         *cache = None;
         Ok(None)
     }

@@ -180,7 +180,7 @@ function App(): React.JSX.Element | null {
 
   const openSettingsTabFromDiagnostics = (tab: SettingsTab) => {
     setDiagnosticsReturnPending(true);
-    setIsDiagnosticsOpen(false);
+    closeDiagnostics();
     openSettingsTab(tab);
   };
 
@@ -244,7 +244,7 @@ function App(): React.JSX.Element | null {
   };
 
   const runFirstRunSetupFromDiagnostics = () => {
-    setIsDiagnosticsOpen(false);
+    closeDiagnostics();
     reopenOnboarding(diagnosticsService.getResumeOnboardingStep(), 'startup');
   };
 

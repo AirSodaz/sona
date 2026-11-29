@@ -6,7 +6,7 @@ use sherpa_onnx::{
 };
 use sona_core::ports::asr::{AsrPortError, AsrPortErrorKind};
 use sona_core::runtime::model_memory::{
-    LoadedModelGuard, ModelFamily, ModelMemoryEstimationHint, ModelMemoryRegistry,
+    LeaseCounter, LoadedModelGuard, ModelFamily, ModelMemoryEstimationHint, ModelMemoryRegistry,
     RegisteredModelSpec, path_size_mb,
 };
 use std::collections::HashMap;
@@ -93,7 +93,8 @@ pub fn preload_speaker_embedding_extractor(
         estimated_vram_mb: measured.estimated_vram_mb,
         attribution_confidence: measured.attribution_confidence,
         active_leases: None,
-        default_leases: 1,
+        lease_counter: Some(LeaseCounter::from_arc_refs(&safe_extractor)),
+        default_leases: 0,
     });
     cache.insert(
         key,
