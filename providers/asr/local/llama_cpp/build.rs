@@ -7,7 +7,6 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=LLAMA_CPP_LIB_DIR");
     println!("cargo:rerun-if-env-changed=LLAMA_BUILD_SHARED_LIBS");
-    println!("cargo:rerun-if-env-changed=LLAMA_ENABLE_VULKAN");
 
     if env::var("LLAMA_BUILD_SHARED_LIBS").as_deref() == Ok("0") {
         return;
@@ -120,7 +119,8 @@ fn find_compiled_llama_runtime_dir(profile_dir: &Path, target_os: &str) -> Optio
         }
     }
 
-    let want_vulkan = cfg!(feature = "vulkan");
+    let want_vulkan = cfg!(feature = "vulkan") && target_os != "macos";
+    let want_metal = cfg!(feature = "metal") && target_os == "macos";
     let mut best: Option<(bool, SystemTime, PathBuf)> = None;
 
     for out_dir in out_dirs {
@@ -133,17 +133,24 @@ fn find_compiled_llama_runtime_dir(profile_dir: &Path, target_os: &str) -> Optio
                 continue;
             };
             let has_vulkan = dir_has_vulkan_backend(&dir, target_os);
-            let vulkan_matches = has_vulkan == want_vulkan;
+            let has_metal = dir_has_metal_backend(&dir, target_os);
+            let backend_matches = if want_vulkan {
+                has_vulkan
+            } else if want_metal {
+                has_metal
+            } else {
+                !has_vulkan && !has_metal
+            };
 
             let replace = match &best {
                 None => true,
                 Some((best_match, best_mtime, _)) => {
-                    (vulkan_matches && !best_match)
-                        || (vulkan_matches == *best_match && anchor_mtime > *best_mtime)
+                    (backend_matches && !best_match)
+                        || (backend_matches == *best_match && anchor_mtime > *best_mtime)
                 }
             };
             if replace {
-                best = Some((vulkan_matches, anchor_mtime, dir));
+                best = Some((backend_matches, anchor_mtime, dir));
             }
         }
     }
@@ -182,6 +189,10 @@ fn dir_has_vulkan_backend(dir: &Path, target_os: &str) -> bool {
     candidates.iter().any(|name| dir.join(name).is_file())
 }
 
+fn dir_has_metal_backend(dir: &Path, target_os: &str) -> bool {
+    target_os == "macos" && dir.join("libggml-metal.dylib").is_file()
+}
+
 fn is_llama_runtime_lib(file_name: &str, target_os: &str) -> bool {
     let lower = file_name.to_ascii_lowercase();
     match target_os {
@@ -215,15 +226,23 @@ fn copy_llama_runtime_libs(src_dir: &Path, dst_dir: &Path, target_os: &str) {
     }
     let src_has_vulkan = dir_has_vulkan_backend(src_dir, target_os);
     let dst_had_vulkan = dir_has_vulkan_backend(dst_dir, target_os);
-    let backend_switched = src_has_vulkan != dst_had_vulkan;
+    let src_has_metal = dir_has_metal_backend(src_dir, target_os);
+    let dst_had_metal = dir_has_metal_backend(dst_dir, target_os);
+    let backend_switched = (src_has_vulkan != dst_had_vulkan) || (src_has_metal != dst_had_metal);
 
-    if !src_has_vulkan && let Ok(dst_entries) = fs::read_dir(dst_dir) {
+    if (!src_has_vulkan || !src_has_metal)
+        && let Ok(dst_entries) = fs::read_dir(dst_dir)
+    {
         for entry in dst_entries.flatten() {
             let path = entry.path();
             let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            if is_vulkan_backend_lib(file_name, target_os) {
+            let stale_vulkan =
+                !src_has_vulkan && is_gpu_backend_lib(file_name, target_os, "ggml-vulkan");
+            let stale_metal =
+                !src_has_metal && is_gpu_backend_lib(file_name, target_os, "ggml-metal");
+            if stale_vulkan || stale_metal {
                 let _ = fs::remove_file(&path);
             }
         }
@@ -253,12 +272,13 @@ fn copy_llama_runtime_libs(src_dir: &Path, dst_dir: &Path, target_os: &str) {
     }
 }
 
-fn is_vulkan_backend_lib(file_name: &str, target_os: &str) -> bool {
+fn is_gpu_backend_lib(file_name: &str, target_os: &str, prefix: &str) -> bool {
     let lower = file_name.to_ascii_lowercase();
+    let lib_prefix = format!("lib{prefix}");
     match target_os {
-        "windows" => lower == "ggml-vulkan.dll" || lower == "libggml-vulkan.dll",
-        "macos" => lower.starts_with("libggml-vulkan") && lower.contains(".dylib"),
-        _ => lower.starts_with("libggml-vulkan") && lower.contains(".so"),
+        "windows" => lower == format!("{prefix}.dll") || lower == format!("{lib_prefix}.dll"),
+        "macos" => lower.starts_with(&lib_prefix) && lower.contains(".dylib"),
+        _ => lower.starts_with(&lib_prefix) && lower.contains(".so"),
     }
 }
 

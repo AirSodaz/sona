@@ -128,26 +128,37 @@ fn dir_has_all_dlls(dir: &std::path::Path, required: &[&str]) -> bool {
 }
 
 #[cfg(target_os = "windows")]
+fn find_cargo_build_profile_dir(exe_path: &std::path::Path) -> Option<std::path::PathBuf> {
+    exe_path.ancestors().skip(1).find_map(|ancestor| {
+        if ancestor.file_name().and_then(|n| n.to_str()) != Some("build") {
+            return None;
+        }
+        let profile_dir = ancestor.parent()?;
+        let is_profile_dir = profile_dir.join("deps").is_dir()
+            || profile_dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|name| matches!(name, "debug" | "release"));
+        is_profile_dir.then(|| profile_dir.to_path_buf())
+    })
+}
+
+#[cfg(target_os = "windows")]
 fn collect_windows_runtime_candidate_dirs(exe_path: &std::path::Path) -> Vec<std::path::PathBuf> {
     let mut candidate_dirs = Vec::new();
-    if let Some(profile_dir) = exe_path
-        .ancestors()
-        .find(|p| p.file_name().and_then(|n| n.to_str()) == Some("build"))
-        .and_then(|p| p.parent())
-    {
+    let parent = exe_path.parent();
+    if parent.and_then(|p| p.file_name()).and_then(|n| n.to_str()) == Some("deps") {
+        if let Some(profile_dir) = parent.and_then(|p| p.parent()) {
+            candidate_dirs.push(profile_dir.to_path_buf());
+            collect_llama_sys_out_bin_dirs(&profile_dir.join("build"), &mut candidate_dirs);
+        }
+    } else if let Some(profile_dir) = find_cargo_build_profile_dir(exe_path) {
         candidate_dirs.push(profile_dir.join("deps"));
         candidate_dirs.push(profile_dir.to_path_buf());
         collect_llama_sys_out_bin_dirs(&profile_dir.join("build"), &mut candidate_dirs);
-    } else if let Some(parent) = exe_path.parent() {
-        if parent.file_name().and_then(|n| n.to_str()) == Some("deps") {
-            if let Some(profile_dir) = parent.parent() {
-                candidate_dirs.push(profile_dir.to_path_buf());
-                collect_llama_sys_out_bin_dirs(&profile_dir.join("build"), &mut candidate_dirs);
-            }
-        } else {
-            candidate_dirs.push(parent.join("deps"));
-            collect_llama_sys_out_bin_dirs(&parent.join("build"), &mut candidate_dirs);
-        }
+    } else if let Some(parent) = parent {
+        candidate_dirs.push(parent.join("deps"));
+        collect_llama_sys_out_bin_dirs(&parent.join("build"), &mut candidate_dirs);
     }
     if let Some(build_time_dir) = option_env!("SONA_LLAMA_CPP_LIB_DIR") {
         candidate_dirs.push(std::path::PathBuf::from(build_time_dir));
@@ -250,5 +261,23 @@ mod tests {
         assert!(!deps_dirs.contains(&std::path::PathBuf::from(
             r"D:\workspace\target\debug\deps\deps"
         )));
+
+        let repo_in_build_deps =
+            std::path::PathBuf::from(r"D:\build\sona\target\debug\deps\sona_core-abc123.exe");
+        let repo_in_build_deps_dirs =
+            super::collect_windows_runtime_candidate_dirs(&repo_in_build_deps);
+        assert!(
+            repo_in_build_deps_dirs
+                .contains(&std::path::PathBuf::from(r"D:\build\sona\target\debug"))
+        );
+        assert!(!repo_in_build_deps_dirs.contains(&std::path::PathBuf::from(r"D:\deps")));
+
+        let repo_in_build_bin = std::path::PathBuf::from(r"D:\build\sona\target\debug\sona.exe");
+        let repo_in_build_bin_dirs =
+            super::collect_windows_runtime_candidate_dirs(&repo_in_build_bin);
+        assert!(repo_in_build_bin_dirs.contains(&std::path::PathBuf::from(
+            r"D:\build\sona\target\debug\deps"
+        )));
+        assert!(!repo_in_build_bin_dirs.contains(&std::path::PathBuf::from(r"D:\deps")));
     }
 }

@@ -1047,7 +1047,11 @@ pub(crate) fn parse_gpu_offload(
     value: Option<&str>,
     default_when_unset: GpuOffload,
 ) -> Result<GpuOffload, String> {
-    match value.map(str::trim).filter(|value| !value.is_empty()) {
+    let normalized = value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_ascii_lowercase);
+    match normalized.as_deref() {
         None => Ok(default_when_unset),
         Some("cpu") => Ok(GpuOffload::Disabled),
         Some("auto") => Ok(GpuOffload::Auto),
@@ -2325,6 +2329,18 @@ mod tests {
         assert_eq!(
             super::parse_gpu_offload(Some("vulkan"), GpuOffload::Auto).unwrap(),
             GpuOffload::Enabled
+        );
+        assert_eq!(
+            super::parse_gpu_offload(Some("AUTO"), GpuOffload::Disabled).unwrap(),
+            GpuOffload::Auto
+        );
+        assert_eq!(
+            super::parse_gpu_offload(Some(" Vulkan "), GpuOffload::Disabled).unwrap(),
+            GpuOffload::Enabled
+        );
+        assert_eq!(
+            super::parse_gpu_offload(Some(" Cpu "), GpuOffload::Auto).unwrap(),
+            GpuOffload::Disabled
         );
         assert_eq!(
             super::resolve_effective_gpu_offload(GpuOffload::Disabled),

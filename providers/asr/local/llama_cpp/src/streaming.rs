@@ -24,9 +24,9 @@ use sona_core::transcription::pseudo_streaming::{
 
 use crate::batch::{
     GpuOffload, MAX_GENERATED_TOKENS, MODEL_TYPE_CONFUCIUS4_R2T2, MODEL_TYPE_QWEN3_ASR, N_BATCH,
-    QWEN3_ASR_HOTWORDS_MAX_CHARS, backend, gpu_backend_available, init_inference,
-    normalize_hotwords, parse_qwen3_asr_output, parse_qwen3_asr_partial_output, qwen3_asr_language,
-    qwen3_asr_prompt, resolve_auto_gpu_offload, resolve_gpu_offload, resolve_required_model_file,
+    QWEN3_ASR_HOTWORDS_MAX_CHARS, backend, init_inference, normalize_hotwords,
+    parse_qwen3_asr_output, parse_qwen3_asr_partial_output, qwen3_asr_language, qwen3_asr_prompt,
+    resolve_effective_gpu_offload, resolve_gpu_offload, resolve_required_model_file,
 };
 
 const MAX_PARTIAL_GENERATED_TOKENS: usize = 256;
@@ -125,11 +125,7 @@ pub(crate) fn validate_streaming_request(
         QWEN3_ASR_HOTWORDS_MAX_CHARS,
     );
 
-    let gpu_requested = resolve_gpu_offload(gpu_acceleration.as_deref())?;
-    let gpu_offload = match gpu_requested {
-        GpuOffload::Auto => resolve_auto_gpu_offload(gpu_backend_available()),
-        other => other,
-    };
+    let gpu_offload = resolve_gpu_offload(gpu_acceleration.as_deref())?;
 
     let model_dir = Path::new(&model_path);
     let config = file_config.as_ref().as_ref().cloned().unwrap_or_default();
@@ -357,10 +353,11 @@ impl StreamingAsrFactoryPort for LlamaCppStreamingFactory {
     async fn prepare(&self, spec: &StreamingInferenceSpec) -> Result<(), AsrPortError> {
         let request = spec.engine_request();
         let validated = validate_streaming_request(&request)?;
-        let enable_gpu = validated.gpu_offload == GpuOffload::Enabled;
 
         tokio::task::spawn_blocking(move || {
             let backend = backend()?;
+            let (n_gpu_layers, _) = resolve_effective_gpu_offload(validated.gpu_offload);
+            let enable_gpu = n_gpu_layers > 0;
             let _ = init_inference(
                 backend,
                 &validated.model_file,
@@ -386,13 +383,14 @@ impl StreamingAsrFactoryPort for LlamaCppStreamingFactory {
     ) -> Result<Arc<dyn AsrStreamingSession>, AsrPortError> {
         let request = spec.engine_request();
         let validated = validate_streaming_request(&request)?;
-        let enable_gpu = validated.gpu_offload == GpuOffload::Enabled;
         let vad_engines = self.vad_engines.clone();
         let punct_engines = self.punct_engines.clone();
         let pipeline_id = pipeline_id.to_string();
 
         tokio::task::spawn_blocking(move || {
             let backend = backend()?;
+            let (n_gpu_layers, _) = resolve_effective_gpu_offload(validated.gpu_offload);
+            let enable_gpu = n_gpu_layers > 0;
             let (model, mtmd) = init_inference(
                 backend,
                 &validated.model_file,
@@ -526,6 +524,7 @@ mod tests {
         assert_eq!(validated.vad_buffer, 0.5);
         assert_eq!(validated.model_file, dir.join("model.gguf"));
         assert_eq!(validated.mmproj_file, dir.join("mmproj.gguf"));
+        assert_eq!(validated.gpu_offload, GpuOffload::Auto);
         assert_eq!(validated.enable_partial_decoding, None);
         let _ = std::fs::remove_dir_all(dir);
     }
