@@ -76,9 +76,13 @@ pub async fn describe_llm_model(
 }
 
 #[tauri::command]
-pub async fn purge_local_model_cache(services: State<'_, DesktopServices>) -> Result<(), String> {
-    services.local_model_pool.purge_all_idle().await;
-    Ok(())
+pub async fn purge_local_model_cache(
+    services: State<'_, DesktopServices>,
+) -> Result<sona_core::runtime::model_memory::ModelMemoryPurgeResult, String> {
+    let result = services.local_model_pool.purge_all_idle().await;
+    sona_ts_bind::validate_model_memory_purge_result_for_typescript(&result)
+        .map_err(|error| error.to_string())?;
+    Ok(result)
 }
 
 #[tauri::command]

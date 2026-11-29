@@ -57,6 +57,7 @@ pub async fn get_diagnostics_core_snapshot_with_paths(
 ) -> Result<DiagnosticsCoreSnapshot, String> {
     validate_diagnostics_input(&input)?;
     input.asr_runtime_metrics = asr.metrics_snapshot().await;
+    input.model_memory = sona_core::runtime::model_memory::ModelMemoryRegistry::global().snapshot();
     let live = asr.live_coordinator().metrics().await;
     input.live_transcription = LiveTranscriptionDiagnosticsSnapshot {
         active_sources: live.active_sources,
@@ -184,6 +185,13 @@ mod tests {
                 rss_after_mb: None,
                 rss_delta_mb: None,
                 process_rss_mb: None,
+                working_set_before_mb: None,
+                working_set_after_mb: None,
+                working_set_delta_mb: None,
+                vram_before_mb: None,
+                vram_after_mb: None,
+                vram_delta_mb: None,
+                process_vram_mb: None,
             });
         input
     }

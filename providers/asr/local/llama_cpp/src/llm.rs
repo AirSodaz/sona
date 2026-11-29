@@ -18,6 +18,10 @@ use sona_core::ports::llm::{
     LlmCompletionPort, LlmModelDiscoveryPort, LlmModelMetadataPort, LlmPortError, LlmPortErrorKind,
     LlmStreamingPort,
 };
+use sona_core::runtime::model_memory::{
+    LoadedModelGuard, ModelFamily, ModelMemoryEstimationHint, ModelMemoryRegistry,
+    RegisteredModelSpec, path_size_mb,
+};
 
 use crate::batch::{get_llama_backend, gpu_backend_available};
 
@@ -28,12 +32,16 @@ pub const DEFAULT_LOCAL_LLM_MAX_OUTPUT_TOKENS: usize = 4096;
 const N_BATCH: usize = 512;
 const GPU_OFFLOAD_ALL_LAYERS: u32 = u32::MAX;
 type ModelCacheKey = (PathBuf, u32);
-static LLM_MODEL_CACHE: LazyLock<Mutex<HashMap<ModelCacheKey, Arc<LlamaModel>>>> =
+struct GuardedLlmModel {
+    model: Arc<LlamaModel>,
+    _memory_guard: LoadedModelGuard,
+}
+static LLM_MODEL_CACHE: LazyLock<Mutex<HashMap<ModelCacheKey, GuardedLlmModel>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 pub fn prune_idle_llm_models() {
     if let Ok(mut cache) = LLM_MODEL_CACHE.lock() {
-        cache.retain(|_, model| Arc::strong_count(model) > 1);
+        cache.retain(|_, entry| Arc::strong_count(&entry.model) > 1);
     }
 }
 
@@ -565,6 +573,7 @@ fn load_cached_model(
     })?;
 
     let cache_key = (canonical, n_gpu_layers);
+    let model_entry_id = format!("llama_llm:{}:{}", cache_key.0.display(), cache_key.1);
     let mut cache = LLM_MODEL_CACHE.lock().map_err(|_| {
         LlmPortError::new(
             LlmPortErrorKind::Unavailable,
@@ -572,13 +581,16 @@ fn load_cached_model(
         )
     })?;
 
-    if let Some(model) = cache.get(&cache_key) {
-        return Ok(Arc::clone(model));
+    if let Some(entry) = cache.get(&cache_key) {
+        ModelMemoryRegistry::global().touch_model(&model_entry_id);
+        return Ok(Arc::clone(&entry.model));
     }
 
     // Evict unused models
-    cache.retain(|k, model| k == &cache_key || Arc::strong_count(model) > 1);
+    cache.retain(|k, entry| k == &cache_key || Arc::strong_count(&entry.model) > 1);
 
+    let registry = ModelMemoryRegistry::global();
+    let window = registry.begin_load_window();
     let params = LlamaModelParams::default().with_n_gpu_layers(n_gpu_layers);
     let model = Arc::new(
         LlamaModel::load_from_file(backend, &cache_key.0, &params).map_err(|error| {
@@ -591,8 +603,56 @@ fn load_cached_model(
             )
         })?,
     );
+    let file_size_mb = path_size_mb(&cache_key.0);
+    let gpu_offload_ratio = if n_gpu_layers > 0 { 1.0 } else { 0.0 };
+    let exec_provider = if n_gpu_layers > 0 {
+        if cfg!(target_os = "macos") {
+            "metal"
+        } else {
+            "gpu"
+        }
+    } else {
+        "cpu"
+    };
+    let measured = registry.finish_load_window(
+        window,
+        &ModelMemoryEstimationHint {
+            execution_provider: exec_provider.to_string(),
+            uses_mmap: true,
+            file_size_mb,
+            kv_cache_estimate_mb: Some(256.0),
+            gpu_offload_ratio: Some(gpu_offload_ratio),
+        },
+    );
+    let guard = registry.register_model(RegisteredModelSpec {
+        id: model_entry_id,
+        family: ModelFamily::LocalLlm,
+        display_name: cache_key
+            .0
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("Local LLM")
+            .to_string(),
+        model_path: cache_key.0.to_string_lossy().into_owned(),
+        execution_provider: exec_provider.to_string(),
+        uses_mmap: true,
+        file_size_mb,
+        ram_delta_mb: measured.ram_delta_mb,
+        vram_delta_mb: measured.vram_delta_mb,
+        estimated_ram_mb: measured.estimated_ram_mb,
+        estimated_vram_mb: measured.estimated_vram_mb,
+        attribution_confidence: measured.attribution_confidence,
+        active_leases: None,
+        default_leases: 1,
+    });
 
-    cache.insert(cache_key, Arc::clone(&model));
+    cache.insert(
+        cache_key,
+        GuardedLlmModel {
+            model: Arc::clone(&model),
+            _memory_guard: guard,
+        },
+    );
     Ok(model)
 }
 

@@ -10,11 +10,20 @@ use sona_core::ports::asr::{AsrPortError, AsrPortErrorKind};
 use sona_core::ports::vad::{
     SpeechSpan, StreamingVadPort, VadDetectionOptions, VadEngineKind, VadEnginePort,
 };
+use sona_core::runtime::model_memory::{
+    LoadedModelGuard, ModelFamily, ModelMemoryEstimationHint, ModelMemoryRegistry,
+    RegisteredModelSpec, path_size_mb,
+};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
-static SESSION_CACHE: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<Session>>>>> =
+struct GuardedVadSession {
+    session: Arc<Mutex<Session>>,
+    _memory_guard: LoadedModelGuard,
+}
+
+static SESSION_CACHE: LazyLock<Mutex<HashMap<PathBuf, GuardedVadSession>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static ORT_DYLIB_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
 
@@ -44,13 +53,13 @@ pub fn prune_idle_sessions(active_path: Option<&Path>) {
     let active_canonical = active_path
         .map(|p| resolve_model_onnx_path(p).unwrap_or_else(|_| p.to_path_buf()))
         .map(|p| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()));
-    cache.retain(|path, session| {
+    cache.retain(|path, entry| {
         if let Some(ref active) = active_canonical
             && path == active
         {
             return true;
         }
-        Arc::strong_count(session) > 1
+        Arc::strong_count(&entry.session) > 1
     });
 }
 
@@ -80,14 +89,18 @@ pub fn cached_session_count_matching<F: Fn(&Path) -> bool>(predicate: F) -> usiz
 
 pub(crate) fn get_or_create_session(path: &Path) -> Result<Arc<Mutex<Session>>, AsrPortError> {
     let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let model_id = format!("vad:{}", canonical.display());
     {
         let cache = SESSION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(session) = cache.get(&canonical) {
-            return Ok(session.clone());
+        if let Some(entry) = cache.get(&canonical) {
+            ModelMemoryRegistry::global().touch_model(&model_id);
+            return Ok(entry.session.clone());
         }
     }
 
     ensure_ort_initialized()?;
+    let registry = ModelMemoryRegistry::global();
+    let window = registry.begin_load_window();
     let session = Session::builder()
         .map_err(|e| AsrPortError::new(AsrPortErrorKind::Model, e.to_string()))?
         .with_optimization_level(GraphOptimizationLevel::Level3)
@@ -104,8 +117,59 @@ pub(crate) fn get_or_create_session(path: &Path) -> Result<Arc<Mutex<Session>>, 
 
     let session_arc = Arc::new(Mutex::new(session));
     let mut cache = SESSION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    let entry = cache.entry(canonical).or_insert(session_arc);
-    Ok(entry.clone())
+    if let Some(existing) = cache.get(&canonical) {
+        let _ = registry.finish_load_window(
+            window,
+            &ModelMemoryEstimationHint {
+                execution_provider: "cpu".to_string(),
+                uses_mmap: false,
+                file_size_mb: None,
+                kv_cache_estimate_mb: None,
+                gpu_offload_ratio: Some(0.0),
+            },
+        );
+        return Ok(existing.session.clone());
+    }
+
+    let file_size_mb = path_size_mb(&canonical);
+    let measured = registry.finish_load_window(
+        window,
+        &ModelMemoryEstimationHint {
+            execution_provider: "cpu".to_string(),
+            uses_mmap: false,
+            file_size_mb,
+            kv_cache_estimate_mb: None,
+            gpu_offload_ratio: Some(0.0),
+        },
+    );
+    let guard = registry.register_model(RegisteredModelSpec {
+        id: model_id,
+        family: ModelFamily::Vad,
+        display_name: canonical
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("VAD")
+            .to_string(),
+        model_path: canonical.to_string_lossy().into_owned(),
+        execution_provider: "cpu".to_string(),
+        uses_mmap: false,
+        file_size_mb,
+        ram_delta_mb: measured.ram_delta_mb,
+        vram_delta_mb: measured.vram_delta_mb,
+        estimated_ram_mb: measured.estimated_ram_mb,
+        estimated_vram_mb: measured.estimated_vram_mb,
+        attribution_confidence: measured.attribution_confidence,
+        active_leases: None,
+        default_leases: 1,
+    });
+    cache.insert(
+        canonical,
+        GuardedVadSession {
+            session: session_arc.clone(),
+            _memory_guard: guard,
+        },
+    );
+    Ok(session_arc)
 }
 
 /// Silero VAD engine running on native ONNX Runtime.

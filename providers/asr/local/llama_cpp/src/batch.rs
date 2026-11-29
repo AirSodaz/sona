@@ -27,6 +27,10 @@ use sona_core::ports::punctuation::{
 };
 use sona_core::ports::vad::{VadDetectionOptions, VadEngineSet};
 use sona_core::runtime::logging::diagnostic_label;
+use sona_core::runtime::model_memory::{
+    LoadedModelGuard, ModelFamily, ModelMemoryEstimationHint, ModelMemoryRegistry,
+    RegisteredModelSpec, path_size_mb,
+};
 use sona_core::transcription::runtime::BatchTranscribePlan;
 use sona_core::transcription::segmentation::{
     AudioSegment, BATCH_SEGMENTATION_SAMPLE_RATE, segment_batch_audio,
@@ -44,10 +48,15 @@ pub(crate) const MAX_GENERATED_TOKENS: usize = 4096;
 /// stays negligible against audio and generation tokens.
 pub(crate) const QWEN3_ASR_HOTWORDS_MAX_CHARS: usize = 2048;
 
+struct GuardedLlamaModel {
+    model: Arc<LlamaModel>,
+    _memory_guard: LoadedModelGuard,
+}
+
 static BACKEND: OnceLock<Result<LlamaBackend, String>> = OnceLock::new();
 /// Cache key: canonical model path plus the resolved GPU layer count.
 type ModelCacheKey = (PathBuf, u32);
-static MODEL_CACHE: OnceLock<Mutex<HashMap<ModelCacheKey, Arc<LlamaModel>>>> = OnceLock::new();
+static MODEL_CACHE: OnceLock<Mutex<HashMap<ModelCacheKey, GuardedLlamaModel>>> = OnceLock::new();
 
 #[derive(Clone, Default)]
 pub struct LlamaBatchAsrAdapter {
@@ -1143,6 +1152,7 @@ fn load_model(
     // The layer count participates in the key so switching between CPU and
     // GPU runs never reuses a model loaded for the other mode.
     let cache_key = (canonical_path, n_gpu_layers);
+    let model_entry_id = format!("llama_asr:{}:{}", cache_key.0.display(), cache_key.1);
     let cache = MODEL_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let mut cache = cache.lock().map_err(|_| {
         AsrPortError::new(
@@ -1150,18 +1160,21 @@ fn load_model(
             "llama.cpp model cache lock was poisoned.",
         )
     })?;
-    if let Some(model) = cache.get(&cache_key) {
-        return Ok(Arc::clone(model));
+    if let Some(entry) = cache.get(&cache_key) {
+        ModelMemoryRegistry::global().touch_model(&model_entry_id);
+        return Ok(Arc::clone(&entry.model));
     }
 
     // Evict idle models that do not match the requested cache_key before loading a new one.
-    cache.retain(|k, model| {
+    cache.retain(|k, entry| {
         if k == &cache_key {
             return true;
         }
-        Arc::strong_count(model) > 1
+        Arc::strong_count(&entry.model) > 1
     });
 
+    let registry = ModelMemoryRegistry::global();
+    let window = registry.begin_load_window();
     // An explicit count is required: `LlamaModelParams::default()` carries
     // n_gpu_layers=-1, which auto-offloads as soon as any GPU backend is
     // registered — silently ignoring an explicit 'cpu' request.
@@ -1177,7 +1190,55 @@ fn load_model(
             )
         })?,
     );
-    cache.insert(cache_key, Arc::clone(&model));
+    let file_size_mb = path_size_mb(&cache_key.0);
+    let gpu_offload_ratio = if n_gpu_layers > 0 { 1.0 } else { 0.0 };
+    let exec_provider = if n_gpu_layers > 0 {
+        if cfg!(target_os = "macos") {
+            "metal"
+        } else {
+            "gpu"
+        }
+    } else {
+        "cpu"
+    };
+    let measured = registry.finish_load_window(
+        window,
+        &ModelMemoryEstimationHint {
+            execution_provider: exec_provider.to_string(),
+            uses_mmap: true,
+            file_size_mb,
+            kv_cache_estimate_mb: Some(128.0),
+            gpu_offload_ratio: Some(gpu_offload_ratio),
+        },
+    );
+    let guard = registry.register_model(RegisteredModelSpec {
+        id: model_entry_id,
+        family: ModelFamily::AsrBatch,
+        display_name: cache_key
+            .0
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("Llama ASR")
+            .to_string(),
+        model_path: cache_key.0.to_string_lossy().into_owned(),
+        execution_provider: exec_provider.to_string(),
+        uses_mmap: true,
+        file_size_mb,
+        ram_delta_mb: measured.ram_delta_mb,
+        vram_delta_mb: measured.vram_delta_mb,
+        estimated_ram_mb: measured.estimated_ram_mb,
+        estimated_vram_mb: measured.estimated_vram_mb,
+        attribution_confidence: measured.attribution_confidence,
+        active_leases: None,
+        default_leases: 1,
+    });
+    cache.insert(
+        cache_key,
+        GuardedLlamaModel {
+            model: Arc::clone(&model),
+            _memory_guard: guard,
+        },
+    );
     Ok(model)
 }
 
@@ -1186,7 +1247,7 @@ pub fn prune_idle_llama_models() {
     if let Some(cache) = MODEL_CACHE.get()
         && let Ok(mut cache) = cache.lock()
     {
-        cache.retain(|_, model| Arc::strong_count(model) > 1);
+        cache.retain(|_, entry| Arc::strong_count(&entry.model) > 1);
     }
 }
 

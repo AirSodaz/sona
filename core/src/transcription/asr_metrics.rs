@@ -46,6 +46,48 @@ pub struct AsrModelLoadMetric {
         specta(type = Option<specta_typescript::Number>)
     )]
     pub process_rss_mb: Option<f64>,
+    #[cfg_attr(
+        feature = "specta",
+        specta(type = Option<specta_typescript::Number>)
+    )]
+    #[serde(default)]
+    pub working_set_before_mb: Option<f64>,
+    #[cfg_attr(
+        feature = "specta",
+        specta(type = Option<specta_typescript::Number>)
+    )]
+    #[serde(default)]
+    pub working_set_after_mb: Option<f64>,
+    #[cfg_attr(
+        feature = "specta",
+        specta(type = Option<specta_typescript::Number>)
+    )]
+    #[serde(default)]
+    pub working_set_delta_mb: Option<f64>,
+    #[cfg_attr(
+        feature = "specta",
+        specta(type = Option<specta_typescript::Number>)
+    )]
+    #[serde(default)]
+    pub vram_before_mb: Option<f64>,
+    #[cfg_attr(
+        feature = "specta",
+        specta(type = Option<specta_typescript::Number>)
+    )]
+    #[serde(default)]
+    pub vram_after_mb: Option<f64>,
+    #[cfg_attr(
+        feature = "specta",
+        specta(type = Option<specta_typescript::Number>)
+    )]
+    #[serde(default)]
+    pub vram_delta_mb: Option<f64>,
+    #[cfg_attr(
+        feature = "specta",
+        specta(type = Option<specta_typescript::Number>)
+    )]
+    #[serde(default)]
+    pub process_vram_mb: Option<f64>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -94,6 +136,12 @@ pub struct AsrInferenceMetric {
         specta(type = Option<specta_typescript::Number>)
     )]
     pub process_rss_mb: Option<f64>,
+    #[cfg_attr(
+        feature = "specta",
+        specta(type = Option<specta_typescript::Number>)
+    )]
+    #[serde(default)]
+    pub process_vram_mb: Option<f64>,
 }
 
 pub fn duration_to_ms(duration: Duration) -> f64 {

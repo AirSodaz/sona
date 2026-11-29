@@ -116,6 +116,10 @@ pub use sona_core::runtime::diagnostics::{
 pub use sona_core::runtime::environment::{
     RuntimeEnvironmentStatus, RuntimePathKind, RuntimePathStatus,
 };
+pub use sona_core::runtime::model_memory::{
+    AttributionConfidence, EvictedModelSummary, GpuAdapterMemoryReading, LoadedModelMemoryEntry,
+    MemoryScope, ModelFamily, ModelMemoryPurgeResult, ModelMemorySnapshot, ProcessMemoryReading,
+};
 pub use sona_core::storage_usage::{
     AudioUsageCategory, DatabaseUsageCategory, FileUsageCategory, SQLiteIndexUsageEntry,
     SQLiteUsageSummary, StorageUsageCategories, StorageUsageSnapshot,
@@ -280,14 +284,16 @@ pub fn validate_diagnostics_input_for_typescript(
     input: &DiagnosticsCoreInput,
 ) -> Result<(), TypescriptBindingError> {
     validate_typescript_safe_integers(input)?;
-    validate_asr_runtime_metric_numbers("$.asrRuntimeMetrics", &input.asr_runtime_metrics)
+    validate_asr_runtime_metric_numbers("$.asrRuntimeMetrics", &input.asr_runtime_metrics)?;
+    validate_model_memory_snapshot_numbers("$.modelMemory", &input.model_memory)
 }
 
 pub fn validate_diagnostics_snapshot_for_typescript(
     snapshot: &DiagnosticsCoreSnapshot,
 ) -> Result<(), TypescriptBindingError> {
     validate_typescript_safe_integers(snapshot)?;
-    validate_asr_runtime_metric_numbers("$.asrRuntimeMetrics", &snapshot.asr_runtime_metrics)
+    validate_asr_runtime_metric_numbers("$.asrRuntimeMetrics", &snapshot.asr_runtime_metrics)?;
+    validate_model_memory_snapshot_numbers("$.modelMemory", &snapshot.model_memory)
 }
 
 pub fn validate_asr_runtime_metrics_for_typescript(
@@ -295,6 +301,43 @@ pub fn validate_asr_runtime_metrics_for_typescript(
 ) -> Result<(), TypescriptBindingError> {
     validate_typescript_safe_integers(metrics)?;
     validate_asr_runtime_metric_numbers("$", metrics)
+}
+
+pub fn validate_model_memory_snapshot_for_typescript(
+    snapshot: &ModelMemorySnapshot,
+) -> Result<(), TypescriptBindingError> {
+    validate_typescript_safe_integers(snapshot)?;
+    validate_model_memory_snapshot_numbers("$", snapshot)
+}
+
+pub fn validate_model_memory_purge_result_for_typescript(
+    result: &ModelMemoryPurgeResult,
+) -> Result<(), TypescriptBindingError> {
+    validate_typescript_safe_integers(result)?;
+    for (index, item) in result.evicted_models.iter().enumerate() {
+        for (field, value) in [
+            ("estimatedRamMb", item.estimated_ram_mb),
+            ("estimatedVramMb", item.estimated_vram_mb),
+        ] {
+            if let Some(value) = value {
+                validate_finite_typescript_number(
+                    &format!("$.evictedModels[{index}].{field}"),
+                    value,
+                )?;
+            }
+        }
+    }
+    for (field, value) in [
+        ("estimatedFreedRamMb", result.estimated_freed_ram_mb),
+        ("estimatedFreedVramMb", result.estimated_freed_vram_mb),
+    ] {
+        if let Some(value) = value {
+            validate_finite_typescript_number(&format!("$.{field}"), value)?;
+        }
+    }
+    validate_process_memory_reading_numbers("$.before", &result.before)?;
+    validate_process_memory_reading_numbers("$.after", &result.after)?;
+    validate_model_memory_snapshot_numbers("$.snapshot", &result.snapshot)
 }
 
 pub fn validate_storage_usage_snapshot_for_typescript(
@@ -355,6 +398,70 @@ fn validate_task_ledger_record_numbers(
     validate_finite_typescript_number(&format!("{path}.progress"), record.progress)
 }
 
+fn validate_process_memory_reading_numbers(
+    path: &str,
+    reading: &ProcessMemoryReading,
+) -> Result<(), TypescriptBindingError> {
+    for (field, value) in [
+        ("privateCommitMb", reading.private_commit_mb),
+        ("residentWorkingSetMb", reading.resident_working_set_mb),
+        ("processVramMb", reading.process_vram_mb),
+        ("processVramSharedMb", reading.process_vram_shared_mb),
+        ("deviceGlobalVramMb", reading.device_global_vram_mb),
+    ] {
+        if let Some(value) = value {
+            validate_finite_typescript_number(&format!("{path}.{field}"), value)?;
+        }
+    }
+    for (index, adapter) in reading.gpu_adapters.iter().enumerate() {
+        let adapter_path = format!("{path}.gpuAdapters[{index}]");
+        validate_finite_typescript_number(
+            &format!("{adapter_path}.dedicatedUsedMb"),
+            adapter.dedicated_used_mb,
+        )?;
+        for (field, value) in [
+            ("sharedUsedMb", adapter.shared_used_mb),
+            ("budgetMb", adapter.budget_mb),
+        ] {
+            if let Some(value) = value {
+                validate_finite_typescript_number(&format!("{adapter_path}.{field}"), value)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_model_memory_snapshot_numbers(
+    path: &str,
+    snapshot: &ModelMemorySnapshot,
+) -> Result<(), TypescriptBindingError> {
+    validate_process_memory_reading_numbers(&format!("{path}.process"), &snapshot.process)?;
+    for (field, value) in [
+        ("trackedModelRamMb", snapshot.tracked_model_ram_mb),
+        ("trackedModelVramMb", snapshot.tracked_model_vram_mb),
+        ("hostRuntimeRamMb", snapshot.host_runtime_ram_mb),
+    ] {
+        if let Some(value) = value {
+            validate_finite_typescript_number(&format!("{path}.{field}"), value)?;
+        }
+    }
+    for (index, entry) in snapshot.loaded_models.iter().enumerate() {
+        let entry_path = format!("{path}.loadedModels[{index}]");
+        for (field, value) in [
+            ("fileSizeMb", entry.file_size_mb),
+            ("ramDeltaMb", entry.ram_delta_mb),
+            ("vramDeltaMb", entry.vram_delta_mb),
+            ("estimatedRamMb", entry.estimated_ram_mb),
+            ("estimatedVramMb", entry.estimated_vram_mb),
+        ] {
+            if let Some(value) = value {
+                validate_finite_typescript_number(&format!("{entry_path}.{field}"), value)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_asr_runtime_metric_numbers(
     path: &str,
     metrics: &AsrRuntimeMetricsSnapshot,
@@ -367,6 +474,13 @@ fn validate_asr_runtime_metric_numbers(
             ("rssAfterMb", metric.rss_after_mb),
             ("rssDeltaMb", metric.rss_delta_mb),
             ("processRssMb", metric.process_rss_mb),
+            ("workingSetBeforeMb", metric.working_set_before_mb),
+            ("workingSetAfterMb", metric.working_set_after_mb),
+            ("workingSetDeltaMb", metric.working_set_delta_mb),
+            ("vramBeforeMb", metric.vram_before_mb),
+            ("vramAfterMb", metric.vram_after_mb),
+            ("vramDeltaMb", metric.vram_delta_mb),
+            ("processVramMb", metric.process_vram_mb),
         ] {
             if let Some(value) = value {
                 validate_finite_typescript_number(&format!("{metric_path}.{field}"), value)?;
@@ -393,6 +507,7 @@ fn validate_asr_runtime_metric_numbers(
             ("totalMs", metric.total_ms),
             ("rtf", metric.rtf),
             ("processRssMb", metric.process_rss_mb),
+            ("processVramMb", metric.process_vram_mb),
         ] {
             if let Some(value) = value {
                 validate_finite_typescript_number(&format!("{metric_path}.{field}"), value)?;
@@ -634,6 +749,15 @@ pub fn desktop_types() -> specta::Types {
         .register::<AsrRuntimeMetricsSnapshot>()
         .register::<AsrModelLoadMetric>()
         .register::<AsrInferenceMetric>()
+        .register::<MemoryScope>()
+        .register::<AttributionConfidence>()
+        .register::<ModelFamily>()
+        .register::<GpuAdapterMemoryReading>()
+        .register::<ProcessMemoryReading>()
+        .register::<LoadedModelMemoryEntry>()
+        .register::<ModelMemorySnapshot>()
+        .register::<EvictedModelSummary>()
+        .register::<ModelMemoryPurgeResult>()
         .register::<StorageUsageSnapshot>()
         .register::<StorageUsageCategories>()
         .register::<AudioUsageCategory>()
@@ -893,6 +1017,15 @@ const EXPORTED_CORE_TYPE_NAMES: &[&str] = &[
     "AsrRuntimeMetricsSnapshot",
     "AsrModelLoadMetric",
     "AsrInferenceMetric",
+    "MemoryScope",
+    "AttributionConfidence",
+    "ModelFamily",
+    "GpuAdapterMemoryReading",
+    "ProcessMemoryReading",
+    "LoadedModelMemoryEntry",
+    "ModelMemorySnapshot",
+    "EvictedModelSummary",
+    "ModelMemoryPurgeResult",
     "StorageUsageSnapshot",
     "StorageUsageCategories",
     "AudioUsageCategory",
@@ -1170,6 +1303,15 @@ mod tests {
             "AsrRuntimeMetricsSnapshot",
             "AsrModelLoadMetric",
             "AsrInferenceMetric",
+            "MemoryScope",
+            "AttributionConfidence",
+            "ModelFamily",
+            "GpuAdapterMemoryReading",
+            "ProcessMemoryReading",
+            "LoadedModelMemoryEntry",
+            "ModelMemorySnapshot",
+            "EvictedModelSummary",
+            "ModelMemoryPurgeResult",
             "StorageUsageSnapshot",
             "StorageUsageCategories",
             "AudioUsageCategory",
@@ -1618,6 +1760,13 @@ mod tests {
                 rss_after_mb: None,
                 rss_delta_mb: None,
                 process_rss_mb: None,
+                working_set_before_mb: None,
+                working_set_after_mb: None,
+                working_set_delta_mb: None,
+                vram_before_mb: None,
+                vram_after_mb: None,
+                vram_delta_mb: None,
+                process_vram_mb: None,
             });
 
         let error = validate_diagnostics_input_for_typescript(&input).unwrap_err();
@@ -1690,6 +1839,15 @@ mod tests {
         assert_specta_type::<sona_core::transcription::asr_metrics::AsrRuntimeMetricsSnapshot>();
         assert_specta_type::<sona_core::transcription::asr_metrics::AsrModelLoadMetric>();
         assert_specta_type::<sona_core::transcription::asr_metrics::AsrInferenceMetric>();
+        assert_specta_type::<sona_core::runtime::model_memory::MemoryScope>();
+        assert_specta_type::<sona_core::runtime::model_memory::AttributionConfidence>();
+        assert_specta_type::<sona_core::runtime::model_memory::ModelFamily>();
+        assert_specta_type::<sona_core::runtime::model_memory::GpuAdapterMemoryReading>();
+        assert_specta_type::<sona_core::runtime::model_memory::ProcessMemoryReading>();
+        assert_specta_type::<sona_core::runtime::model_memory::LoadedModelMemoryEntry>();
+        assert_specta_type::<sona_core::runtime::model_memory::ModelMemorySnapshot>();
+        assert_specta_type::<sona_core::runtime::model_memory::EvictedModelSummary>();
+        assert_specta_type::<sona_core::runtime::model_memory::ModelMemoryPurgeResult>();
         assert_specta_type::<sona_core::ports::asr::AsrEngine>();
         assert_specta_type::<sona_core::ports::asr::AsrMode>();
         assert_specta_type::<sona_core::ports::asr::BatchSegmentationMode>();

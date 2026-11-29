@@ -3,8 +3,10 @@ use super::inference::{
     observe_streaming_transcript_update, run_offline_inference, synthesize_durations,
 };
 use super::telemetry::{
-    build_live_metric, capture_process_memory_mb, current_time_millis, log_model_load_metric,
-    record_live_metric,
+    build_live_metric, current_time_millis, log_model_load_metric, record_live_metric,
+};
+use sona_core::runtime::model_memory::{
+    ModelFamily, ModelMemoryEstimationHint, ModelMemoryRegistry, RegisteredModelSpec, path_size_mb,
 };
 use crate::gpu::{is_int8_model, resolve_gpu_acceleration_plan};
 use crate::punctuation::{Punctuation, load_punctuation};
@@ -152,14 +154,59 @@ pub async fn resolve_punctuation(
         return None;
     }
     let cell = pool.punctuation_cell_for_path(p_path.clone()).await;
-    cell.get_or_try_init(|| async {
-        load_punctuation(Some(p_path.clone()))
-            .map(Arc::new)
-            .ok_or_else(|| "Failed to load punctuation model".to_string())
-    })
-    .await
-    .ok()
-    .cloned()
+    let mut cold_loaded = false;
+    let mut window = None;
+    let model = cell
+        .get_or_try_init(|| async {
+            cold_loaded = true;
+            window = Some(ModelMemoryRegistry::global().begin_load_window());
+            load_punctuation(Some(p_path.clone()))
+                .map(Arc::new)
+                .ok_or_else(|| "Failed to load punctuation model".to_string())
+        })
+        .await
+        .ok()
+        .cloned()?;
+
+    let model_id = format!("punct:{p_path}");
+    if cold_loaded && let Some(window) = window {
+        let file_size_mb = path_size_mb(Path::new(&p_path));
+        let measured = ModelMemoryRegistry::global().finish_load_window(
+            window,
+            &ModelMemoryEstimationHint {
+                execution_provider: "cpu".to_string(),
+                uses_mmap: false,
+                file_size_mb,
+                kv_cache_estimate_mb: None,
+                gpu_offload_ratio: Some(0.0),
+            },
+        );
+        let guard = ModelMemoryRegistry::global().register_model(RegisteredModelSpec {
+            id: model_id,
+            family: ModelFamily::Punctuation,
+            display_name: Path::new(&p_path)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("Punctuation")
+                .to_string(),
+            model_path: p_path.clone(),
+            execution_provider: "cpu".to_string(),
+            uses_mmap: false,
+            file_size_mb,
+            ram_delta_mb: measured.ram_delta_mb,
+            vram_delta_mb: measured.vram_delta_mb,
+            estimated_ram_mb: measured.estimated_ram_mb,
+            estimated_vram_mb: measured.estimated_vram_mb,
+            attribution_confidence: measured.attribution_confidence,
+            active_leases: None,
+            default_leases: 1,
+        });
+        pool.register_punctuation_memory_guard(p_path, guard);
+    } else {
+        ModelMemoryRegistry::global().touch_model(&model_id);
+    }
+
+    Some(model)
 }
 
 struct LocalStreamingResources {
@@ -185,7 +232,7 @@ async fn load_streaming_resources(
         None,
     );
     let load_started = Instant::now();
-    let rss_before_mb = capture_process_memory_mb();
+    let registry = ModelMemoryRegistry::global();
     let primary_provider = gpu_plan.provider_options().first().cloned().flatten();
     let (cell, is_new) = recognizer_pool
         .recognizer_cell_for_gpu_plan(
@@ -195,8 +242,13 @@ async fn load_streaming_resources(
         )
         .await;
     let reused_from_pool = !is_new && cell.initialized();
+    let mut cold_window = None;
+    let mut resolved_provider = primary_provider.clone();
+    let mut cold_loaded = false;
     let recognizer = cell
         .get_or_try_init(|| async {
+            cold_loaded = true;
+            cold_window = Some(registry.begin_load_window());
             info!("[Streaming ASR] loading pooled local recognizer");
             let config_type = build_model_config(
                 Path::new(&request.model_path),
@@ -220,6 +272,7 @@ async fn load_streaming_resources(
                 );
             }
             let actual_provider = create_result.provider.clone();
+            resolved_provider = actual_provider.clone();
             let recognizer = Arc::new(create_result.recognizer);
             if actual_provider != primary_provider {
                 recognizer_pool
@@ -231,9 +284,102 @@ async fn load_streaming_resources(
         .await?
         .clone();
 
+    if cold_loaded {
+        // Warmup faults in mmap weights / runtime buffers before post-load sampling.
+        crate::recognizer::warmup_recognizer_dry_run(&recognizer);
+    }
+
+    let provider_label = resolved_provider.clone().unwrap_or_else(|| "cpu".to_string());
+    let model_entry_id = format!(
+        "asr_streaming:{}:{}:{}",
+        request.model_path, request.model_type, provider_label
+    );
+
+    let (
+        rss_before_mb,
+        rss_after_mb,
+        rss_delta_mb,
+        process_rss_mb,
+        ws_before_mb,
+        ws_after_mb,
+        ws_delta_mb,
+        vram_before_mb,
+        vram_after_mb,
+        vram_delta_mb,
+        process_vram_mb,
+    ) = if let Some(window) = cold_window {
+        let file_size_mb = path_size_mb(Path::new(&request.model_path));
+        let is_gpu = !provider_label.eq_ignore_ascii_case("cpu");
+        let measured = registry.finish_load_window(
+            window,
+            &ModelMemoryEstimationHint {
+                execution_provider: provider_label.clone(),
+                uses_mmap: false,
+                file_size_mb,
+                kv_cache_estimate_mb: None,
+                gpu_offload_ratio: Some(if is_gpu { 0.8 } else { 0.0 }),
+            },
+        );
+        let guard = registry.register_model(RegisteredModelSpec {
+            id: model_entry_id,
+            family: ModelFamily::AsrStreaming,
+            display_name: Path::new(&request.model_path)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(&request.model_type)
+                .to_string(),
+            model_path: request.model_path.clone(),
+            execution_provider: provider_label,
+            uses_mmap: false,
+            file_size_mb,
+            ram_delta_mb: measured.ram_delta_mb,
+            vram_delta_mb: measured.vram_delta_mb,
+            estimated_ram_mb: measured.estimated_ram_mb,
+            estimated_vram_mb: measured.estimated_vram_mb,
+            attribution_confidence: measured.attribution_confidence,
+            active_leases: None,
+            default_leases: 1,
+        });
+        recognizer_pool
+            .register_recognizer_memory_guard(config_key.with_gpu_provider(resolved_provider), guard);
+
+        (
+            measured.before.preferred_ram_mb(),
+            measured.after.preferred_ram_mb(),
+            calculate_rss_delta_mb(
+                measured.before.preferred_ram_mb(),
+                measured.after.preferred_ram_mb(),
+                reused_from_pool,
+            ),
+            measured.after.preferred_ram_mb(),
+            measured.before.resident_working_set_mb,
+            measured.after.resident_working_set_mb,
+            measured.working_set_delta_mb,
+            measured.before.process_vram_mb,
+            measured.after.process_vram_mb,
+            measured.vram_delta_mb,
+            measured.after.process_vram_mb,
+        )
+    } else {
+        registry.touch_model(&model_entry_id);
+        let snap = registry.sample_process_memory();
+        (
+            snap.preferred_ram_mb(),
+            snap.preferred_ram_mb(),
+            None,
+            snap.preferred_ram_mb(),
+            snap.resident_working_set_mb,
+            snap.resident_working_set_mb,
+            None,
+            snap.process_vram_mb,
+            snap.process_vram_mb,
+            None,
+            snap.process_vram_mb,
+        )
+    };
+
     if let Some(observer) = observer {
         let load_ms = duration_to_ms(load_started.elapsed());
-        let rss_after_mb = capture_process_memory_mb();
         let metric = AsrModelLoadMetric {
             occurred_at_ms: current_time_millis(),
             instance_id: request.instance_id.clone(),
@@ -245,8 +391,15 @@ async fn load_streaming_resources(
             load_ms,
             rss_before_mb,
             rss_after_mb,
-            rss_delta_mb: calculate_rss_delta_mb(rss_before_mb, rss_after_mb, reused_from_pool),
-            process_rss_mb: rss_after_mb,
+            rss_delta_mb,
+            process_rss_mb,
+            working_set_before_mb: ws_before_mb,
+            working_set_after_mb: ws_after_mb,
+            working_set_delta_mb: ws_delta_mb,
+            vram_before_mb,
+            vram_after_mb,
+            vram_delta_mb,
+            process_vram_mb,
         };
         observer.on_model_load(&metric);
         log_model_load_metric(&metric);
@@ -271,7 +424,7 @@ pub async fn prepare_streaming_resources(
     recognizer_pool: RecognizerPool,
     request: &LocalSherpaStreamingRequest,
 ) -> Result<(), AsrPortError> {
-    let resources = load_streaming_resources(&recognizer_pool, request, None).await?;
+    let _resources = load_streaming_resources(&recognizer_pool, request, None).await?;
 
     if let Some(model_path) = request
         .speaker_processing
@@ -282,8 +435,6 @@ pub async fn prepare_streaming_resources(
     {
         let _ = crate::speaker::preload_speaker_embedding_extractor(&model_path);
     }
-
-    crate::recognizer::warmup_recognizer_dry_run(&resources.recognizer);
 
     Ok(())
 }

@@ -115,6 +115,7 @@ pub fn get_handlers() -> impl Fn(tauri::ipc::Invoke) -> bool {
         crate::commands::system::get_model_catalog_snapshot,
         crate::commands::system::resolve_model_catalog_selected_ids_command,
         crate::commands::system::get_diagnostics_core_snapshot,
+        crate::commands::system::get_model_memory_snapshot,
         crate::commands::system::check_gpu_availability,
         crate::commands::system::force_exit,
         crate::commands::downloads::has_active_downloads,

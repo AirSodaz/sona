@@ -5,6 +5,10 @@ use sherpa_onnx::{
     SpeakerEmbeddingExtractor, SpeakerEmbeddingExtractorConfig,
 };
 use sona_core::ports::asr::{AsrPortError, AsrPortErrorKind};
+use sona_core::runtime::model_memory::{
+    LoadedModelGuard, ModelFamily, ModelMemoryEstimationHint, ModelMemoryRegistry,
+    RegisteredModelSpec, path_size_mb,
+};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -14,7 +18,12 @@ pub struct SafeSpeakerEmbeddingExtractor(pub(crate) SpeakerEmbeddingExtractor);
 unsafe impl Send for SafeSpeakerEmbeddingExtractor {}
 unsafe impl Sync for SafeSpeakerEmbeddingExtractor {}
 
-static EXTRACTOR_CACHE: LazyLock<Mutex<HashMap<PathBuf, Arc<SafeSpeakerEmbeddingExtractor>>>> =
+struct GuardedExtractor {
+    extractor: Arc<SafeSpeakerEmbeddingExtractor>,
+    _memory_guard: LoadedModelGuard,
+}
+
+static EXTRACTOR_CACHE: LazyLock<Mutex<HashMap<PathBuf, GuardedExtractor>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -34,10 +43,13 @@ pub fn preload_speaker_embedding_extractor(
     crate::ensure_windows_runtime_dlls();
     let key = embedding_model.to_path_buf();
     let mut cache = EXTRACTOR_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(extractor) = cache.get(&key) {
-        return Ok(Arc::clone(extractor));
+    if let Some(entry) = cache.get(&key) {
+        ModelMemoryRegistry::global().touch_model(&format!("speaker:{}", key.display()));
+        return Ok(Arc::clone(&entry.extractor));
     }
 
+    let registry = ModelMemoryRegistry::global();
+    let window = registry.begin_load_window();
     let extractor = SpeakerEmbeddingExtractor::create(&SpeakerEmbeddingExtractorConfig {
         model: Some(embedding_model.to_string_lossy().into_owned()),
         num_threads: 1,
@@ -52,7 +64,44 @@ pub fn preload_speaker_embedding_extractor(
     })?;
 
     let safe_extractor = Arc::new(SafeSpeakerEmbeddingExtractor(extractor));
-    cache.insert(key, Arc::clone(&safe_extractor));
+    let file_size_mb = path_size_mb(embedding_model);
+    let measured = registry.finish_load_window(
+        window,
+        &ModelMemoryEstimationHint {
+            execution_provider: "cpu".to_string(),
+            uses_mmap: false,
+            file_size_mb,
+            kv_cache_estimate_mb: None,
+            gpu_offload_ratio: Some(0.0),
+        },
+    );
+    let guard = registry.register_model(RegisteredModelSpec {
+        id: format!("speaker:{}", key.display()),
+        family: ModelFamily::Speaker,
+        display_name: embedding_model
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("Speaker Embedding")
+            .to_string(),
+        model_path: embedding_model.to_string_lossy().into_owned(),
+        execution_provider: "cpu".to_string(),
+        uses_mmap: false,
+        file_size_mb,
+        ram_delta_mb: measured.ram_delta_mb,
+        vram_delta_mb: measured.vram_delta_mb,
+        estimated_ram_mb: measured.estimated_ram_mb,
+        estimated_vram_mb: measured.estimated_vram_mb,
+        attribution_confidence: measured.attribution_confidence,
+        active_leases: None,
+        default_leases: 1,
+    });
+    cache.insert(
+        key,
+        GuardedExtractor {
+            extractor: Arc::clone(&safe_extractor),
+            _memory_guard: guard,
+        },
+    );
     Ok(safe_extractor)
 }
 

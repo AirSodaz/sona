@@ -243,6 +243,9 @@ impl DesktopServicesBuilder {
 
         let audio = self.audio.unwrap_or_else(|| Arc::new(AudioState::new()));
         let asr = self.asr.unwrap_or_else(|| Arc::new(AsrState::new()));
+        sona_core::runtime::model_memory::ModelMemoryRegistry::global().install_probe(
+            Arc::new(crate::platform::models::memory_probe::DesktopMemoryProbe::new()),
+        );
         let downloads = self
             .downloads
             .unwrap_or_else(|| Arc::new(DownloadState::new()));

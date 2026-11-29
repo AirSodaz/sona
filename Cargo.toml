@@ -120,7 +120,6 @@ specta-serde = "0.0.15"
 specta-typescript = "0.0.15"
 strum = { version = "0.28", features = ["derive"] }
 symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "aac", "isomp4", "flac", "wav", "vorbis", "ogg", "pcm", "mkv", "adpcm", "alac"] }
-sysinfo = { version = "0.40.3", default-features = false, features = ["system"] }
 tar = "0.4"
 tempfile = "3"
 thiserror = "2.0.21"

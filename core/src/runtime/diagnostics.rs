@@ -3,6 +3,7 @@ use crate::runtime::cuda_addon::CudaAddonInspection;
 pub use crate::runtime::environment::{
     RuntimeEnvironmentStatus, RuntimePathKind, RuntimePathStatus,
 };
+use crate::runtime::model_memory::ModelMemorySnapshot;
 use crate::transcription::asr_metrics::AsrRuntimeMetricsSnapshot;
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "specta")]
@@ -133,6 +134,8 @@ pub struct DiagnosticsCoreInput {
     pub runtime_environment: RuntimeEnvironmentStatus,
     #[serde(default)]
     pub asr_runtime_metrics: AsrRuntimeMetricsSnapshot,
+    #[serde(default)]
+    pub model_memory: ModelMemorySnapshot,
     #[serde(default)]
     pub live_transcription: LiveTranscriptionDiagnosticsSnapshot,
     #[serde(default)]
@@ -274,6 +277,8 @@ pub struct DiagnosticsCoreSnapshot {
     pub voice_typing_readiness: VoiceTypingReadinessInput,
     pub runtime_environment: RuntimeEnvironmentStatus,
     pub asr_runtime_metrics: AsrRuntimeMetricsSnapshot,
+    #[serde(default)]
+    pub model_memory: ModelMemorySnapshot,
     pub live_transcription: LiveTranscriptionDiagnosticsSnapshot,
     #[serde(default)]
     pub hardware: HardwareDiagnosticsSnapshot,
@@ -316,6 +321,7 @@ pub fn build_diagnostics_core_snapshot_at(
         voice_typing_readiness: input.voice_typing_readiness,
         runtime_environment: input.runtime_environment,
         asr_runtime_metrics: input.asr_runtime_metrics,
+        model_memory: input.model_memory,
         live_transcription: input.live_transcription,
         hardware: input.hardware,
         onboarding_ready: input.onboarding_ready,

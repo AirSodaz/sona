@@ -2,6 +2,7 @@ use crate::punctuation::Punctuation;
 use crate::recognizer::{Recognizer, SafeStream};
 use sona_core::ports::asr::TranscriptNormalizationOptions;
 use sona_core::ports::vad::{StreamingVadPort, VadEngineSet};
+use sona_core::runtime::model_memory::LoadedModelGuard;
 use sona_core::transcription::postprocess::TranscriptPostprocessor;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -16,6 +17,8 @@ pub type PunctuationCell = Arc<OnceCell<Arc<Punctuation>>>;
 pub struct RecognizerPool {
     recognizers: Arc<Mutex<HashMap<ModelConfigKey, RecognizerCell>>>,
     punctuations: Arc<Mutex<HashMap<String, PunctuationCell>>>,
+    recognizer_guards: Arc<std::sync::Mutex<HashMap<ModelConfigKey, LoadedModelGuard>>>,
+    punctuation_guards: Arc<std::sync::Mutex<HashMap<String, LoadedModelGuard>>>,
     pub(crate) vad_engines: Arc<Mutex<Option<VadEngineSet>>>,
 }
 
@@ -30,6 +33,8 @@ impl RecognizerPool {
         Self {
             recognizers: Arc::new(Mutex::new(HashMap::new())),
             punctuations: Arc::new(Mutex::new(HashMap::new())),
+            recognizer_guards: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            punctuation_guards: Arc::new(std::sync::Mutex::new(HashMap::new())),
             vad_engines: Arc::new(Mutex::new(None)),
         }
     }
@@ -38,6 +43,8 @@ impl RecognizerPool {
         Self {
             recognizers: Arc::new(Mutex::new(HashMap::new())),
             punctuations: Arc::new(Mutex::new(HashMap::new())),
+            recognizer_guards: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            punctuation_guards: Arc::new(std::sync::Mutex::new(HashMap::new())),
             vad_engines: Arc::new(Mutex::new(Some(vad_engines))),
         }
     }
@@ -93,10 +100,16 @@ impl RecognizerPool {
     pub async fn prune_all_idle(&self) {
         let mut recognizers = self.recognizers.lock().await;
         Self::prune_idle_recognizers_locked(&mut recognizers, None, None);
+        if let Ok(mut guards) = self.recognizer_guards.lock() {
+            guards.retain(|k, _| recognizers.contains_key(k));
+        }
         drop(recognizers);
 
         let mut punctuations = self.punctuations.lock().await;
         Self::prune_idle_punctuations_locked(&mut punctuations, None);
+        if let Ok(mut guards) = self.punctuation_guards.lock() {
+            guards.retain(|k, _| punctuations.contains_key(k));
+        }
         drop(punctuations);
 
         let vads = self.vad_engines.lock().await;
@@ -113,10 +126,16 @@ impl RecognizerPool {
         let mut recognizers = self.recognizers.lock().await;
         recognizers.clear();
         drop(recognizers);
+        if let Ok(mut guards) = self.recognizer_guards.lock() {
+            guards.clear();
+        }
 
         let mut punctuations = self.punctuations.lock().await;
         punctuations.clear();
         drop(punctuations);
+        if let Ok(mut guards) = self.punctuation_guards.lock() {
+            guards.clear();
+        }
 
         let vads = self.vad_engines.lock().await;
         if let Some(ref engines) = *vads {
@@ -131,6 +150,9 @@ impl RecognizerPool {
     pub async fn prune_idle_punctuations(&self, active_path: Option<&str>) {
         let mut punctuations = self.punctuations.lock().await;
         Self::prune_idle_punctuations_locked(&mut punctuations, active_path);
+        if let Ok(mut guards) = self.punctuation_guards.lock() {
+            guards.retain(|k, _| punctuations.contains_key(k));
+        }
     }
 
     pub async fn prune_idle_vads(&self, active_path: Option<&str>) {
@@ -153,6 +175,9 @@ impl RecognizerPool {
     ) -> (RecognizerCell, bool) {
         let mut recognizers = self.recognizers.lock().await;
         Self::prune_idle_recognizers_locked(&mut recognizers, Some(key), Some(&provider_options));
+        if let Ok(mut guards) = self.recognizer_guards.lock() {
+            guards.retain(|k, _| recognizers.contains_key(k));
+        }
 
         let existing = provider_options
             .into_iter()
@@ -179,9 +204,28 @@ impl RecognizerPool {
             .insert(key.with_gpu_provider(provider), cell);
     }
 
+    pub fn register_recognizer_memory_guard(
+        &self,
+        key: ModelConfigKey,
+        guard: LoadedModelGuard,
+    ) {
+        if let Ok(mut guards) = self.recognizer_guards.lock() {
+            guards.insert(key, guard);
+        }
+    }
+
+    pub fn register_punctuation_memory_guard(&self, path: String, guard: LoadedModelGuard) {
+        if let Ok(mut guards) = self.punctuation_guards.lock() {
+            guards.insert(path, guard);
+        }
+    }
+
     pub async fn punctuation_cell_for_path(&self, path: String) -> PunctuationCell {
         let mut punctuations = self.punctuations.lock().await;
         Self::prune_idle_punctuations_locked(&mut punctuations, Some(&path));
+        if let Ok(mut guards) = self.punctuation_guards.lock() {
+            guards.retain(|k, _| punctuations.contains_key(k));
+        }
         punctuations
             .entry(path)
             .or_insert_with(|| Arc::new(OnceCell::new()))

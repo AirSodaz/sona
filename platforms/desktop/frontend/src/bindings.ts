@@ -484,6 +484,7 @@ export type AsrInferenceMetric_Deserialize = {
 	rtf?: number | null,
 	segmentCount?: number | null,
 	processRssMb?: number | null,
+	processVramMb?: number | null,
 };
 
 export type AsrInferenceMetric_Serialize = {
@@ -501,6 +502,7 @@ export type AsrInferenceMetric_Serialize = {
 	rtf: number | null,
 	segmentCount: number | null,
 	processRssMb: number | null,
+	processVramMb: number | null,
 };
 
 export type AsrMode = AsrMode_Serialize | AsrMode_Deserialize;
@@ -524,6 +526,13 @@ export type AsrModelLoadMetric_Deserialize = {
 	rssAfterMb?: number | null,
 	rssDeltaMb?: number | null,
 	processRssMb?: number | null,
+	workingSetBeforeMb?: number | null,
+	workingSetAfterMb?: number | null,
+	workingSetDeltaMb?: number | null,
+	vramBeforeMb?: number | null,
+	vramAfterMb?: number | null,
+	vramDeltaMb?: number | null,
+	processVramMb?: number | null,
 };
 
 export type AsrModelLoadMetric_Serialize = {
@@ -539,6 +548,13 @@ export type AsrModelLoadMetric_Serialize = {
 	rssAfterMb: number | null,
 	rssDeltaMb: number | null,
 	processRssMb: number | null,
+	workingSetBeforeMb: number | null,
+	workingSetAfterMb: number | null,
+	workingSetDeltaMb: number | null,
+	vramBeforeMb: number | null,
+	vramAfterMb: number | null,
+	vramDeltaMb: number | null,
+	processVramMb: number | null,
 };
 
 export type AsrRuntimeMetricsSnapshot = AsrRuntimeMetricsSnapshot_Serialize | AsrRuntimeMetricsSnapshot_Deserialize;
@@ -576,6 +592,8 @@ export type AsrTranscriptionRequest_Serialize = {
 	hotwords: string | null,
 	speakerProcessing: SpeakerProcessingConfig_Serialize | null,
 } & AsrEngineConfig_Serialize;
+
+export type AttributionConfidence = "exact_delta" | "calibrated_estimate" | "file_size_fallback";
 
 export type AudioUsageCategory = {
 	bytes: number,
@@ -1131,6 +1149,7 @@ export type DiagnosticsCoreInput_Deserialize = {
 	voiceTypingReadiness: VoiceTypingReadinessInput_Deserialize,
 	runtimeEnvironment?: RuntimeEnvironmentStatus_Deserialize,
 	asrRuntimeMetrics?: AsrRuntimeMetricsSnapshot_Deserialize,
+	modelMemory?: ModelMemorySnapshot_Deserialize,
 	liveTranscription?: LiveTranscriptionDiagnosticsSnapshot,
 	hardware?: HardwareDiagnosticsSnapshot_Deserialize,
 	onboardingReady?: boolean,
@@ -1148,6 +1167,7 @@ export type DiagnosticsCoreInput_Serialize = {
 	voiceTypingReadiness: VoiceTypingReadinessInput_Serialize,
 	runtimeEnvironment: RuntimeEnvironmentStatus_Serialize,
 	asrRuntimeMetrics: AsrRuntimeMetricsSnapshot_Serialize,
+	modelMemory: ModelMemorySnapshot_Serialize,
 	liveTranscription: LiveTranscriptionDiagnosticsSnapshot,
 	hardware: HardwareDiagnosticsSnapshot_Serialize,
 	onboardingReady: boolean,
@@ -1168,6 +1188,7 @@ export type DiagnosticsCoreSnapshot_Deserialize = {
 	voiceTypingReadiness: VoiceTypingReadinessInput_Deserialize,
 	runtimeEnvironment: RuntimeEnvironmentStatus_Deserialize,
 	asrRuntimeMetrics: AsrRuntimeMetricsSnapshot_Deserialize,
+	modelMemory?: ModelMemorySnapshot_Deserialize,
 	liveTranscription: LiveTranscriptionDiagnosticsSnapshot,
 	hardware?: HardwareDiagnosticsSnapshot_Deserialize,
 	onboardingReady: boolean,
@@ -1186,6 +1207,7 @@ export type DiagnosticsCoreSnapshot_Serialize = {
 	voiceTypingReadiness: VoiceTypingReadinessInput_Serialize,
 	runtimeEnvironment: RuntimeEnvironmentStatus_Serialize,
 	asrRuntimeMetrics: AsrRuntimeMetricsSnapshot_Serialize,
+	modelMemory: ModelMemorySnapshot_Serialize,
 	liveTranscription: LiveTranscriptionDiagnosticsSnapshot,
 	hardware: HardwareDiagnosticsSnapshot_Serialize,
 	onboardingReady: boolean,
@@ -1232,6 +1254,24 @@ export type EffectivePipelineSnapshot_Serialize = {
 	exportFileNamePrefix: string | null,
 };
 
+export type EvictedModelSummary = EvictedModelSummary_Serialize | EvictedModelSummary_Deserialize;
+
+export type EvictedModelSummary_Deserialize = {
+	id: string,
+	family: ModelFamily,
+	displayName: string,
+	estimatedRamMb?: number | null,
+	estimatedVramMb?: number | null,
+};
+
+export type EvictedModelSummary_Serialize = {
+	id: string,
+	family: ModelFamily,
+	displayName: string,
+	estimatedRamMb: number | null,
+	estimatedVramMb: number | null,
+};
+
 /**  Supported transcript export formats for every Sona frontend. */
 export type ExportFormat = "json" | "txt" | "srt" | "vtt" | "md";
 
@@ -1271,6 +1311,24 @@ export type GpuAcceleration = GpuAcceleration_Serialize | GpuAcceleration_Deseri
 export type GpuAcceleration_Deserialize = "auto" | "directml" | "cpu" | "vulkan" | "metal" | "coreml" | "cuda";
 
 export type GpuAcceleration_Serialize = "auto" | "cpu" | "vulkan" | "metal" | "cuda";
+
+export type GpuAdapterMemoryReading = GpuAdapterMemoryReading_Serialize | GpuAdapterMemoryReading_Deserialize;
+
+export type GpuAdapterMemoryReading_Deserialize = {
+	name: string,
+	dedicatedUsedMb: number | null,
+	sharedUsedMb?: number | null,
+	budgetMb?: number | null,
+	source: string,
+};
+
+export type GpuAdapterMemoryReading_Serialize = {
+	name: string,
+	dedicatedUsedMb: number | null,
+	sharedUsedMb: number | null,
+	budgetMb: number | null,
+	source: string,
+};
 
 export type HardwareDiagnosticsSnapshot = HardwareDiagnosticsSnapshot_Serialize | HardwareDiagnosticsSnapshot_Deserialize;
 
@@ -2069,6 +2127,44 @@ export type LlmUsageEventPayload_Serialize = {
 	usage: TokenUsage_Serialize | null,
 };
 
+export type LoadedModelMemoryEntry = LoadedModelMemoryEntry_Serialize | LoadedModelMemoryEntry_Deserialize;
+
+export type LoadedModelMemoryEntry_Deserialize = {
+	id: string,
+	family: ModelFamily,
+	displayName: string,
+	modelPath: string,
+	executionProvider: string,
+	usesMmap: boolean,
+	fileSizeMb?: number | null,
+	ramDeltaMb?: number | null,
+	vramDeltaMb?: number | null,
+	estimatedRamMb?: number | null,
+	estimatedVramMb?: number | null,
+	attributionConfidence: AttributionConfidence,
+	activeLeases: number,
+	loadedAtMs: number,
+	lastUsedAtMs: number,
+};
+
+export type LoadedModelMemoryEntry_Serialize = {
+	id: string,
+	family: ModelFamily,
+	displayName: string,
+	modelPath: string,
+	executionProvider: string,
+	usesMmap: boolean,
+	fileSizeMb: number | null,
+	ramDeltaMb: number | null,
+	vramDeltaMb: number | null,
+	estimatedRamMb: number | null,
+	estimatedVramMb: number | null,
+	attributionConfidence: AttributionConfidence,
+	activeLeases: number,
+	loadedAtMs: number,
+	lastUsedAtMs: number,
+};
+
 export type LocalAsrEngine = "sherpa-onnx" | "llama-cpp";
 
 export type LocalLlmCardsResponse = LocalLlmCardsResponse_Serialize | LocalLlmCardsResponse_Deserialize;
@@ -2226,6 +2322,8 @@ export type MediaServerProfile_Serialize = {
 };
 
 export type MediaServerType = "emby" | "jellyfin";
+
+export type MemoryScope = "process" | "device_global";
 
 export type ModelCatalogGroup = ModelCatalogGroup_Serialize | ModelCatalogGroup_Deserialize;
 
@@ -2411,6 +2509,8 @@ export type ModelDependencyRequest = {
 
 export type ModelEngine = "sherpa-onnx" | "llama-cpp" | "onnx-nmt";
 
+export type ModelFamily = "asr_streaming" | "asr_batch" | "local_llm" | "onnx_nmt" | "vad" | "punctuation" | "aligner" | "speaker";
+
 export type ModelFileConfig = ModelFileConfig_Serialize | ModelFileConfig_Deserialize;
 
 export type ModelFileConfig_Deserialize = {
@@ -2453,6 +2553,56 @@ export type ModelFileConfig_Serialize = {
 	sourceSpm: string | null,
 	targetSpm: string | null,
 	vocab: string | null,
+};
+
+export type ModelMemoryPurgeResult = ModelMemoryPurgeResult_Serialize | ModelMemoryPurgeResult_Deserialize;
+
+export type ModelMemoryPurgeResult_Deserialize = {
+	evictedModelCount: number,
+	evictedModels?: EvictedModelSummary_Deserialize[],
+	estimatedFreedRamMb?: number | null,
+	estimatedFreedVramMb?: number | null,
+	before?: ProcessMemoryReading_Deserialize,
+	after?: ProcessMemoryReading_Deserialize,
+	snapshot?: ModelMemorySnapshot_Deserialize,
+};
+
+export type ModelMemoryPurgeResult_Serialize = {
+	evictedModelCount: number,
+	evictedModels: EvictedModelSummary_Serialize[],
+	estimatedFreedRamMb: number | null,
+	estimatedFreedVramMb: number | null,
+	before: ProcessMemoryReading_Serialize,
+	after: ProcessMemoryReading_Serialize,
+	snapshot: ModelMemorySnapshot_Serialize,
+};
+
+export type ModelMemorySnapshot = ModelMemorySnapshot_Serialize | ModelMemorySnapshot_Deserialize;
+
+export type ModelMemorySnapshot_Deserialize = {
+	sampledAtMs: number,
+	process?: ProcessMemoryReading_Deserialize,
+	trackedModelRamMb?: number | null,
+	trackedModelVramMb?: number | null,
+	/**
+	 *  Resident RAM minus tracked model estimates: reflects host Rust runtime, audio buffers,
+	 *  and native allocator arena baseline (excludes separate WebView renderer subprocesses).
+	 */
+	hostRuntimeRamMb?: number | null,
+	loadedModels?: LoadedModelMemoryEntry_Deserialize[],
+};
+
+export type ModelMemorySnapshot_Serialize = {
+	sampledAtMs: number,
+	process: ProcessMemoryReading_Serialize,
+	trackedModelRamMb: number | null,
+	trackedModelVramMb: number | null,
+	/**
+	 *  Resident RAM minus tracked model estimates: reflects host Rust runtime, audio buffers,
+	 *  and native allocator arena baseline (excludes separate WebView renderer subprocesses).
+	 */
+	hostRuntimeRamMb: number | null,
+	loadedModels: LoadedModelMemoryEntry_Serialize[],
 };
 
 export type ModelRuleInput = {
@@ -2775,6 +2925,62 @@ export type PresetModelArtifact_Serialize = {
 	sha256: string | null,
 	/**  Exact byte size when known; archives publish without one. */
 	sizeBytes: number | null,
+};
+
+export type ProcessMemoryReading = ProcessMemoryReading_Serialize | ProcessMemoryReading_Deserialize;
+
+export type ProcessMemoryReading_Deserialize = {
+	/**
+	 *  Process private anonymous commit (e.g. Windows `PrivateUsage`, Linux `Private_Dirty`).
+	 *  Does not include file-backed `mmap` model weights.
+	 */
+	privateCommitMb?: number | null,
+	/**
+	 *  Process resident working set / physical footprint (e.g. Windows `WorkingSetSize`,
+	 *  macOS `ri_phys_footprint`, Linux `Pss`/`Rss`). Includes `mmap` model weights when faulted in.
+	 */
+	residentWorkingSetMb?: number | null,
+	/**
+	 *  Process-scoped dedicated GPU VRAM (DXGI hardware adapters sum, valid NVML PID, or Linux
+	 *  `fdinfo` deduplicated by `drm-client-id`). `None` on macOS unified memory or when unavailable.
+	 */
+	processVramMb?: number | null,
+	processVramSharedMb?: number | null,
+	vramSource?: string | null,
+	vramScope?: MemoryScope | null,
+	/**
+	 *  Device-global VRAM fallback (e.g. Linux `/sys/class/drm/card*\/device/mem_info_vram_used`).
+	 *  Never mixed into `process_vram_mb` or model delta attribution.
+	 */
+	deviceGlobalVramMb?: number | null,
+	gpuAdapters?: GpuAdapterMemoryReading_Deserialize[],
+};
+
+export type ProcessMemoryReading_Serialize = {
+	/**
+	 *  Process private anonymous commit (e.g. Windows `PrivateUsage`, Linux `Private_Dirty`).
+	 *  Does not include file-backed `mmap` model weights.
+	 */
+	privateCommitMb: number | null,
+	/**
+	 *  Process resident working set / physical footprint (e.g. Windows `WorkingSetSize`,
+	 *  macOS `ri_phys_footprint`, Linux `Pss`/`Rss`). Includes `mmap` model weights when faulted in.
+	 */
+	residentWorkingSetMb: number | null,
+	/**
+	 *  Process-scoped dedicated GPU VRAM (DXGI hardware adapters sum, valid NVML PID, or Linux
+	 *  `fdinfo` deduplicated by `drm-client-id`). `None` on macOS unified memory or when unavailable.
+	 */
+	processVramMb: number | null,
+	processVramSharedMb: number | null,
+	vramSource: string | null,
+	vramScope: MemoryScope | null,
+	/**
+	 *  Device-global VRAM fallback (e.g. Linux `/sys/class/drm/card*\/device/mem_info_vram_used`).
+	 *  Never mixed into `process_vram_mb` or model delta attribution.
+	 */
+	deviceGlobalVramMb: number | null,
+	gpuAdapters: GpuAdapterMemoryReading_Serialize[],
 };
 
 export type ProjectCreateInput = ProjectCreateInput_Serialize | ProjectCreateInput_Deserialize;

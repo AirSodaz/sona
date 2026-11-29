@@ -570,4 +570,76 @@ describe('diagnosticsService', () => {
       'FFmpeg is not installed (optional). Built-in decoder is active.'
     );
   });
+
+  it('builds host process memory overview and per-model cards when modelMemory is populated', async () => {
+    mocks.invoke.mockResolvedValueOnce({
+      ...makeCoreSnapshot(),
+      modelMemory: {
+        sampledAtMs: 1000,
+        process: {
+          privateCommitMb: 180.0,
+          residentWorkingSetMb: 920.0,
+          processVramMb: 1024.0,
+          processVramSharedMb: 64.0,
+          vramSource: 'dxgi',
+          vramScope: 'process',
+          deviceGlobalVramMb: null,
+          gpuAdapters: [
+            {
+              name: 'RTX 4070',
+              dedicatedUsedMb: 1024.0,
+              sharedUsedMb: 64.0,
+              budgetMb: 12288.0,
+              source: 'dxgi',
+            },
+          ],
+        },
+        trackedModelRamMb: 700.0,
+        trackedModelVramMb: 1024.0,
+        hostRuntimeRamMb: 220.0,
+        loadedModels: [
+          {
+            id: 'pool_llm:model.gguf:99',
+            family: 'local_llm',
+            displayName: 'Qwen3.5-4B-Q4_K_M.gguf',
+            modelPath: 'C:\\models\\Qwen3.5-4B-Q4_K_M.gguf',
+            executionProvider: 'gpu',
+            usesMmap: true,
+            fileSizeMb: 2400.0,
+            ramDeltaMb: 700.0,
+            vramDeltaMb: 1024.0,
+            estimatedRamMb: 700.0,
+            estimatedVramMb: 1024.0,
+            attributionConfidence: 'exact_delta',
+            activeLeases: 1,
+            loadedAtMs: 900,
+            lastUsedAtMs: 950,
+          },
+        ],
+      },
+    });
+
+    const snapshot = await diagnosticsService.collectSnapshot(t);
+    const processCard = snapshot.metricCards.find((card) => card.id === 'process-memory-overview');
+    const llmCard = snapshot.metricCards.find(
+      (card) => card.id === 'loaded-model-pool_llm:model.gguf:99'
+    );
+
+    expect(processCard?.status).toBe('ready');
+    expect(processCard?.tiles).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: 'working-set', value: '920.0 MB' }),
+        expect.objectContaining({ id: 'private-commit', value: '180.0 MB' }),
+        expect.objectContaining({ id: 'process-vram', value: '1024.0 MB' }),
+        expect.objectContaining({ id: 'loaded-models', value: '1' }),
+      ])
+    );
+    expect(llmCard?.title).toBe('Qwen3.5-4B-Q4_K_M.gguf');
+    expect(llmCard?.tiles).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: 'ram', value: '700.0 MB' }),
+        expect.objectContaining({ id: 'vram', value: '1024.0 MB' }),
+      ])
+    );
+  });
 });

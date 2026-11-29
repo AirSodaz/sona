@@ -155,6 +155,7 @@ impl AsrBatchProcessor for LocalAsrBatchProcessor {
         let transcriber =
             sona_application::local_asr::LocalBatchTranscriberRouter::new(state.registry.clone());
 
+        let batch_started = std::time::Instant::now();
         let transcribe_fut = transcriber.transcribe_with_observer(plan, observer.clone());
 
         let result = if let Some((_id, mut rx, guard)) = cancel_registration {
@@ -206,6 +207,33 @@ impl AsrBatchProcessor for LocalAsrBatchProcessor {
         let normalized =
             super::transcript::apply_timeline_normalization(segments, normalization_options);
         let output = postprocessor.process_segments(normalized);
+        let elapsed_ms = super::metrics::duration_to_ms(batch_started.elapsed());
+        let audio_duration_ms = output
+            .iter()
+            .map(|segment| segment.end)
+            .fold(0.0_f64, f64::max)
+            * 1000.0;
+        let memory_reading =
+            sona_core::runtime::model_memory::ModelMemoryRegistry::global().sample_process_memory();
+        let batch_metric = super::metrics::AsrInferenceMetric {
+            occurred_at_ms: super::metrics::current_time_millis(),
+            source: "batch".to_string(),
+            instance_id: request.instance_id.clone(),
+            stage: "local_batch".to_string(),
+            is_final: true,
+            audio_duration_ms,
+            buffered_samples: 0,
+            audio_extract_ms: None,
+            decode_ms: elapsed_ms,
+            emit_latency_ms: None,
+            total_ms: Some(elapsed_ms),
+            rtf: sona_core::transcription::asr_metrics::calculate_rtf(elapsed_ms, audio_duration_ms),
+            segment_count: Some(output.len()),
+            process_rss_mb: memory_reading.preferred_ram_mb(),
+            process_vram_mb: memory_reading.process_vram_mb,
+        };
+        state.record_batch_inference_metric(batch_metric.clone()).await;
+        super::metrics::log_inference_metric(&batch_metric);
         log::info!(
             "[BatchASR] complete instance_id={} raw_segments={} output_segments={} last_end_s={:.3}",
             diagnostic_label(observer.diagnostic_id()),
