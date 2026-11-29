@@ -146,6 +146,30 @@ impl LocalSherpaSession {
     }
 }
 
+fn streaming_model_entry_id(key: &ModelConfigKey, provider_label: &str) -> String {
+    // Include all ModelConfigKey dimensions so distinct active variants (e.g. different hotwords
+    // or ITN flags) never collide in ModelMemoryRegistry or UI keys.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut mix = |bytes: &[u8]| {
+        for &b in bytes {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    };
+    mix(&key.num_threads.to_le_bytes());
+    mix(&[u8::from(key.enable_itn)]);
+    mix(key.language.as_bytes());
+    if let Some(hotwords) = key.hotwords.as_deref() {
+        mix(hotwords.as_bytes());
+    }
+    format!(
+        "asr_streaming:{}:{}:{}:{hash:016x}",
+        key.model_path, key.model_type, provider_label
+    )
+}
+
 pub async fn resolve_punctuation(
     pool: &RecognizerPool,
     punctuation_model: Option<String>,
@@ -203,7 +227,8 @@ pub async fn resolve_punctuation(
             lease_counter: Some(LeaseCounter::from_arc_refs(&model)),
             default_leases: 0,
         });
-        pool.register_punctuation_memory_guard(p_path, guard);
+        pool.register_punctuation_memory_guard(p_path, &cell, guard)
+            .await;
     } else {
         ModelMemoryRegistry::global().touch_model(&model_id);
     }
@@ -236,14 +261,13 @@ async fn load_streaming_resources(
     let load_started = Instant::now();
     let registry = ModelMemoryRegistry::global();
     let primary_provider = gpu_plan.provider_options().first().cloned().flatten();
-    let (cell, is_new, matched_provider) = recognizer_pool
+    let (cell, _is_new, matched_provider) = recognizer_pool
         .recognizer_cell_and_provider_for_gpu_plan(
             &config_key,
             gpu_plan.provider_options(),
             primary_provider.clone(),
         )
         .await;
-    let reused_from_pool = !is_new && cell.initialized();
     let mut cold_window = None;
     let mut resolved_provider = matched_provider;
     let mut cold_loaded = false;
@@ -291,16 +315,20 @@ async fn load_streaming_resources(
         .await?
         .clone();
 
+    let reused_from_pool = !cold_loaded;
     if cold_loaded {
         // Warmup faults in mmap weights / runtime buffers before post-load sampling.
         crate::recognizer::warmup_recognizer_dry_run(&recognizer);
+    } else {
+        // Concurrent waiters that skipped `get_or_try_init` must read the final rekeyed provider.
+        resolved_provider = recognizer_pool
+            .resolve_recognizer_gpu_provider(&config_key, &cell)
+            .await
+            .unwrap_or(resolved_provider);
     }
 
     let provider_label = resolved_provider.clone().unwrap_or_else(|| "cpu".to_string());
-    let model_entry_id = format!(
-        "asr_streaming:{}:{}:{}",
-        request.model_path, request.model_type, provider_label
-    );
+    let model_entry_id = streaming_model_entry_id(&config_key, &provider_label);
 
     let (
         rss_before_mb,
@@ -349,7 +377,12 @@ async fn load_streaming_resources(
             default_leases: 0,
         });
         recognizer_pool
-            .register_recognizer_memory_guard(config_key.with_gpu_provider(resolved_provider), guard);
+            .register_recognizer_memory_guard(
+                config_key.with_gpu_provider(resolved_provider),
+                &cell,
+                guard,
+            )
+            .await;
 
         (
             measured.before.preferred_ram_mb(),

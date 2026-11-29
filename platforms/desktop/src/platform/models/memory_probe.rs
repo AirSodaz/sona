@@ -26,12 +26,14 @@ pub(crate) fn filter_nvml_used_bytes(used_gpu_memory: u64) -> Option<u64> {
 }
 
 #[derive(Debug, Default, PartialEq)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) struct ParsedLinuxMemInfo {
     pub private_commit_mb: Option<f64>,
     pub resident_working_set_mb: Option<f64>,
 }
 
 /// Parses `/proc/self/smaps_rollup` for `Private_Dirty`, `Pss`, and `Rss` (values in kB).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn parse_linux_smaps_rollup(content: &str) -> ParsedLinuxMemInfo {
     let mut private_dirty_kb: Option<u64> = None;
     let mut pss_kb: Option<u64> = None;
@@ -60,6 +62,7 @@ pub(crate) fn parse_linux_smaps_rollup(content: &str) -> ParsedLinuxMemInfo {
 }
 
 /// Parses `/proc/self/statm` (`size resident shared ...` in pages).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn parse_linux_statm(content: &str, page_size_bytes: u64) -> Option<f64> {
     let resident_pages = content.split_whitespace().nth(1)?.parse::<u64>().ok()?;
     Some((resident_pages.saturating_mul(page_size_bytes)) as f64 / BYTES_PER_MB)

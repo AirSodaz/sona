@@ -140,6 +140,10 @@ export function DiagnosticsModal({
   const [reportFeedback, setReportFeedback] = useState<'copied' | 'exported' | null>(null);
   const feedbackTimerRef = useRef<number | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
+  const scanRequestIdRef = useRef(0);
+  const isMountedRef = useRef(true);
+  const tRef = useRef(t);
+  tRef.current = t;
 
   const getStatusLabel = useCallback(
     (status: DiagnosticStatus): string =>
@@ -160,7 +164,10 @@ export function DiagnosticsModal({
   }, []);
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
+      scanRequestIdRef.current += 1;
       if (feedbackTimerRef.current !== null) {
         window.clearTimeout(feedbackTimerRef.current);
       }
@@ -171,26 +178,39 @@ export function DiagnosticsModal({
   }, []);
 
   const loadSnapshot = useCallback(async () => {
+    const requestId = ++scanRequestIdRef.current;
     setIsLoading(true);
     setLoadError(null);
     try {
-      const nextSnapshot = await diagnosticsService.collectSnapshot(t);
+      const nextSnapshot = await diagnosticsService.collectSnapshot(tRef.current);
+      if (!isMountedRef.current || requestId !== scanRequestIdRef.current) {
+        return;
+      }
       setSnapshot(nextSnapshot);
     } catch (error) {
+      if (!isMountedRef.current || requestId !== scanRequestIdRef.current) {
+        return;
+      }
       setLoadError(normalizeError(error).message);
     } finally {
-      setIsLoading(false);
+      if (isMountedRef.current && requestId === scanRequestIdRef.current) {
+        setIsLoading(false);
+      }
     }
-  }, [t]);
+  }, []);
 
   useEffect(() => {
     if (!isOpen) {
+      scanRequestIdRef.current += 1;
       return;
     }
 
     const triggerVersion = scanTrigger;
     queueMicrotask(() => {
       void triggerVersion;
+      if (!isMountedRef.current) {
+        return;
+      }
       void loadSnapshot();
     });
   }, [isOpen, loadSnapshot, scanTrigger]);

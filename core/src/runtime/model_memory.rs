@@ -623,25 +623,17 @@ fn calibrate_load_measurement(
 
     let needs_separate_vram =
         offload_ratio > 0.0 && !hint.execution_provider.eq_ignore_ascii_case("metal");
-    let attribution_confidence = if !had_concurrent_activity && ram_exact && (!needs_separate_vram || vram_exact) {
-        AttributionConfidence::ExactDelta
-    } else if raw_ram_delta_mb.is_some()
-        || raw_vram_delta_mb.is_some()
-        || estimated_ram_mb.is_some()
-        || estimated_vram_mb.is_some()
-    {
-        if estimated_ram_mb.is_some() || estimated_vram_mb.is_some() {
-            if raw_ram_delta_mb.is_some() || raw_vram_delta_mb.is_some() {
-                AttributionConfidence::CalibratedEstimate
-            } else {
-                AttributionConfidence::FileSizeFallback
-            }
+    let has_usable_delta = clean_ram_delta.is_some()
+        || clean_vram_delta.is_some()
+        || (had_concurrent_activity && (raw_ram_delta_mb.is_some() || raw_vram_delta_mb.is_some()));
+    let attribution_confidence =
+        if !had_concurrent_activity && ram_exact && (!needs_separate_vram || vram_exact) {
+            AttributionConfidence::ExactDelta
+        } else if (estimated_ram_mb.is_some() || estimated_vram_mb.is_some()) && has_usable_delta {
+            AttributionConfidence::CalibratedEstimate
         } else {
             AttributionConfidence::FileSizeFallback
-        }
-    } else {
-        AttributionConfidence::FileSizeFallback
-    };
+        };
 
     CompletedLoadMeasurement {
         before,
@@ -988,5 +980,39 @@ mod tests {
         assert_eq!(registry.snapshot().loaded_models[0].active_leases, 1);
         drop(active);
         assert_eq!(registry.snapshot().loaded_models[0].active_leases, 0);
+    }
+
+    #[test]
+    fn non_positive_serial_delta_falls_back_to_file_size_confidence() {
+        let registry = ModelMemoryRegistry::with_probe(Arc::new(SequenceProbe::new(vec![
+            ProcessMemoryReading {
+                private_commit_mb: Some(200.0),
+                resident_working_set_mb: Some(240.0),
+                ..Default::default()
+            },
+            ProcessMemoryReading {
+                private_commit_mb: Some(198.0),
+                resident_working_set_mb: Some(238.0),
+                ..Default::default()
+            },
+        ])));
+
+        let w = registry.begin_load_window();
+        let measured = registry.finish_load_window(
+            w,
+            &ModelMemoryEstimationHint {
+                execution_provider: "cpu".to_string(),
+                uses_mmap: false,
+                file_size_mb: Some(150.0),
+                kv_cache_estimate_mb: None,
+                gpu_offload_ratio: Some(0.0),
+            },
+        );
+
+        assert_eq!(measured.estimated_ram_mb, Some(150.0));
+        assert_eq!(
+            measured.attribution_confidence,
+            AttributionConfidence::FileSizeFallback
+        );
     }
 }

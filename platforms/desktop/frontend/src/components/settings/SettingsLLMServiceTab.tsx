@@ -308,9 +308,14 @@ export function SettingsLLMServiceTab({
   const [isLoadingMemory, setIsLoadingMemory] = useState(false);
   const [purgeResult, setPurgeResult] = useState<ModelMemoryPurgeResult | null>(null);
   const purgeSuccessTimerRef = useRef<number | null>(null);
+  const memoryRequestIdRef = useRef(0);
+  const isMountedRef = useRef(true);
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
+      memoryRequestIdRef.current += 1;
       if (purgeSuccessTimerRef.current !== null) {
         window.clearTimeout(purgeSuccessTimerRef.current);
       }
@@ -318,19 +323,28 @@ export function SettingsLLMServiceTab({
   }, []);
 
   const refreshMemorySnapshot = useCallback(async () => {
+    const requestId = ++memoryRequestIdRef.current;
     try {
       setIsLoadingMemory(true);
       const snapshot = await getModelMemorySnapshot();
+      if (!isMountedRef.current || requestId !== memoryRequestIdRef.current) {
+        return;
+      }
       setMemorySnapshot(snapshot);
     } catch (err) {
-      logger.debug('Failed to sample model memory snapshot:', err);
+      if (isMountedRef.current && requestId === memoryRequestIdRef.current) {
+        logger.debug('Failed to sample model memory snapshot:', err);
+      }
     } finally {
-      setIsLoadingMemory(false);
+      if (isMountedRef.current && requestId === memoryRequestIdRef.current) {
+        setIsLoadingMemory(false);
+      }
     }
   }, []);
 
   useEffect(() => {
     if (!isActive) {
+      memoryRequestIdRef.current += 1;
       return;
     }
     void refreshMemorySnapshot();
@@ -340,6 +354,10 @@ export function SettingsLLMServiceTab({
     try {
       setIsPurging(true);
       const result = await purgeLocalModelCache();
+      if (!isMountedRef.current) {
+        return;
+      }
+      memoryRequestIdRef.current += 1;
       setPurgeResult(result);
       if (result?.snapshot) {
         setMemorySnapshot(result.snapshot);
@@ -352,7 +370,9 @@ export function SettingsLLMServiceTab({
     } catch (err) {
       logger.error('Failed to purge local model cache:', err);
     } finally {
-      setIsPurging(false);
+      if (isMountedRef.current) {
+        setIsPurging(false);
+      }
     }
   }, []);
 

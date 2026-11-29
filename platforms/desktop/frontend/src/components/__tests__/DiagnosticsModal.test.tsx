@@ -330,4 +330,67 @@ describe('DiagnosticsModal', () => {
       expect(mocks.collectSnapshot.mock.calls.length).toBeGreaterThan(callCountBeforeAction);
     });
   });
+
+  it('ignores stale diagnostics responses when a newer refresh resolves first', async () => {
+    let resolveFirst!: (value: typeof snapshot) => void;
+    let resolveSecond!: (value: typeof snapshot) => void;
+    const firstPromise = new Promise<typeof snapshot>((resolve) => {
+      resolveFirst = resolve;
+    });
+    const secondPromise = new Promise<typeof snapshot>((resolve) => {
+      resolveSecond = resolve;
+    });
+
+    mocks.collectSnapshot.mockReset();
+    mocks.collectSnapshot.mockReturnValueOnce(firstPromise).mockReturnValueOnce(secondPromise);
+
+    const { rerender } = render(
+      <DiagnosticsModal
+        isOpen={true}
+        onClose={vi.fn()}
+        onOpenSettingsTab={vi.fn()}
+        onRunFirstRunSetup={vi.fn()}
+        scanTrigger={0}
+      />
+    );
+
+    await waitFor(() => {
+      expect(mocks.collectSnapshot).toHaveBeenCalledTimes(1);
+    });
+
+    rerender(
+      <DiagnosticsModal
+        isOpen={true}
+        onClose={vi.fn()}
+        onOpenSettingsTab={vi.fn()}
+        onRunFirstRunSetup={vi.fn()}
+        scanTrigger={1}
+      />
+    );
+    await waitFor(() => {
+      expect(mocks.collectSnapshot).toHaveBeenCalledTimes(2);
+    });
+
+    resolveSecond({
+      ...snapshot,
+      healthSummary: {
+        ...snapshot.healthSummary,
+        headline: 'Fresh scan result',
+      },
+    });
+    expect(await screen.findByText('Fresh scan result')).toBeDefined();
+
+    resolveFirst({
+      ...snapshot,
+      healthSummary: {
+        ...snapshot.healthSummary,
+        headline: 'Stale scan result',
+      },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('Fresh scan result')).toBeDefined();
+      expect(screen.queryByText('Stale scan result')).toBeNull();
+    });
+  });
 });
