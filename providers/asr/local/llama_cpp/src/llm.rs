@@ -25,7 +25,7 @@ use sona_core::runtime::model_memory::{
 
 use crate::batch::{
     effective_llama_execution_provider, effective_llama_gpu_offload_ratio, get_llama_backend,
-    gpu_backend_available, resolve_gpu_offload_layers,
+    resolve_gpu_offload_layers_with_probe,
 };
 
 pub const DEFAULT_LOCAL_LLM_MODEL: &str = "Qwen/Qwen3.5-4B";
@@ -181,37 +181,67 @@ impl LlamaCppLlmEngine {
         self.models_dir.as_deref()
     }
 
-    fn resolve_n_gpu_layers(&self) -> Result<u32, LlmPortError> {
-        let configured = self.gpu_acceleration_provider.as_ref().and_then(|f| f());
-        let n_gpu_layers = resolve_gpu_offload_layers(configured.as_deref(), true)
-            .map_err(|error| LlmPortError::new(LlmPortErrorKind::InvalidRequest, error))?;
+    fn resolve_n_gpu_layers_with_provider(
+        provider: Option<&GpuAccelerationProvider>,
+    ) -> Result<u32, LlmPortError> {
+        let configured = provider.and_then(|f| f());
+        let (n_gpu_layers, gpu_active) =
+            resolve_gpu_offload_layers_with_probe(configured.as_deref(), true)
+                .map_err(|error| LlmPortError::new(LlmPortErrorKind::InvalidRequest, error))?;
         log::info!(
-            "[LocalLLM] GPU offload resolution configured={:?} n_gpu_layers={} gpu_backend_available={}",
+            "[LocalLLM] GPU offload resolution configured={:?} n_gpu_layers={} gpu_active={}",
             configured,
             n_gpu_layers,
-            gpu_backend_available()
+            gpu_active
         );
         Ok(n_gpu_layers)
+    }
+
+    #[cfg(test)]
+    fn resolve_n_gpu_layers(&self) -> Result<u32, LlmPortError> {
+        Self::resolve_n_gpu_layers_with_provider(self.gpu_acceleration_provider.as_ref())
     }
 
     async fn acquire_model_for_path(
         &self,
         model_path: &Path,
     ) -> Result<(&'static LlamaBackend, LlamaModelHandle), LlmPortError> {
-        let backend = get_llama_backend().map_err(|error| {
+        let gpu_provider = self.gpu_acceleration_provider.clone();
+        let (backend, n_gpu_layers) = tokio::task::spawn_blocking(move || {
+            let backend = get_llama_backend().map_err(|error| {
+                LlmPortError::new(
+                    LlmPortErrorKind::Unavailable,
+                    format!("Failed to initialize llama.cpp backend: {error}"),
+                )
+            })?;
+            let n_gpu_layers = Self::resolve_n_gpu_layers_with_provider(gpu_provider.as_ref())?;
+            Ok::<_, LlmPortError>((backend, n_gpu_layers))
+        })
+        .await
+        .map_err(|error| {
             LlmPortError::new(
                 LlmPortErrorKind::Unavailable,
-                format!("Failed to initialize llama.cpp backend: {error}"),
+                format!("Failed to initialize llama.cpp runtime: {error}"),
             )
-        })?;
-        let n_gpu_layers = self.resolve_n_gpu_layers()?;
+        })??;
 
         let handle = if let Some(provider) = &self.model_provider {
             provider
                 .acquire_model(backend, model_path, n_gpu_layers)
                 .await?
         } else {
-            LlamaModelHandle::from_model(load_cached_model(backend, model_path, n_gpu_layers)?)
+            let path = model_path.to_path_buf();
+            let model = tokio::task::spawn_blocking(move || {
+                load_cached_model(backend, &path, n_gpu_layers)
+            })
+            .await
+            .map_err(|error| {
+                LlmPortError::new(
+                    LlmPortErrorKind::Unavailable,
+                    format!("Failed to load llama.cpp model: {error}"),
+                )
+            })??;
+            LlamaModelHandle::from_model(model)
         };
         Ok((backend, handle))
     }
@@ -1569,7 +1599,7 @@ mod tests {
         assert_eq!(vulkan_engine.resolve_n_gpu_layers().unwrap(), u32::MAX);
 
         let auto_engine = LlamaCppLlmEngine::new();
-        let expected_auto = if gpu_backend_available() {
+        let expected_auto = if crate::batch::gpu_backend_available() {
             u32::MAX
         } else {
             0

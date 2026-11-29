@@ -64,6 +64,12 @@ fn resolve_profile_dir(out_path: &Path) -> Option<PathBuf> {
 }
 
 fn find_llama_runtime_dir(profile_dir: &Path, target_os: &str) -> Option<PathBuf> {
+    // Prefer libraries freshly built by llama-cpp-sys-2 over LLAMA_CPP_LIB_DIR
+    // fallback binaries so self-compiled GPU backends and matching ABIs are used.
+    if let Some(compiled_dir) = find_compiled_llama_runtime_dir(profile_dir, target_os) {
+        return Some(compiled_dir);
+    }
+
     if let Ok(explicit_dir) = env::var("LLAMA_CPP_LIB_DIR") {
         let explicit_path = PathBuf::from(explicit_dir);
         for candidate in [
@@ -77,6 +83,10 @@ fn find_llama_runtime_dir(profile_dir: &Path, target_os: &str) -> Option<PathBuf
         }
     }
 
+    None
+}
+
+fn find_compiled_llama_runtime_dir(profile_dir: &Path, target_os: &str) -> Option<PathBuf> {
     let build_dir = profile_dir.join("build");
     if !build_dir.is_dir() {
         return None;
@@ -203,6 +213,22 @@ fn copy_llama_runtime_libs(src_dir: &Path, dst_dir: &Path, target_os: &str) {
     if src_dir == dst_dir {
         return;
     }
+    let src_has_vulkan = dir_has_vulkan_backend(src_dir, target_os);
+    let dst_had_vulkan = dir_has_vulkan_backend(dst_dir, target_os);
+    let backend_switched = src_has_vulkan != dst_had_vulkan;
+
+    if !src_has_vulkan && let Ok(dst_entries) = fs::read_dir(dst_dir) {
+        for entry in dst_entries.flatten() {
+            let path = entry.path();
+            let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if is_vulkan_backend_lib(file_name, target_os) {
+                let _ = fs::remove_file(&path);
+            }
+        }
+    }
+
     let Ok(entries) = fs::read_dir(src_dir) else {
         return;
     };
@@ -218,9 +244,21 @@ fn copy_llama_runtime_libs(src_dir: &Path, dst_dir: &Path, target_os: &str) {
             continue;
         }
         let dst = dst_dir.join(file_name);
-        if should_copy(&path, &dst) {
+        if backend_switched || should_copy(&path, &dst) {
+            // Unlink before copying so hard links created by llama-cpp-sys-2 are
+            // never truncated and overwritten in place.
+            let _ = fs::remove_file(&dst);
             let _ = fs::copy(&path, &dst);
         }
+    }
+}
+
+fn is_vulkan_backend_lib(file_name: &str, target_os: &str) -> bool {
+    let lower = file_name.to_ascii_lowercase();
+    match target_os {
+        "windows" => lower == "ggml-vulkan.dll" || lower == "libggml-vulkan.dll",
+        "macos" => lower.starts_with("libggml-vulkan") && lower.contains(".dylib"),
+        _ => lower.starts_with("libggml-vulkan") && lower.contains(".so"),
     }
 }
 

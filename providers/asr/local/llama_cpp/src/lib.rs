@@ -130,11 +130,6 @@ fn dir_has_all_dlls(dir: &std::path::Path, required: &[&str]) -> bool {
 #[cfg(target_os = "windows")]
 fn collect_windows_runtime_candidate_dirs(exe_path: &std::path::Path) -> Vec<std::path::PathBuf> {
     let mut candidate_dirs = Vec::new();
-    if let Some(lib_dir) = std::env::var_os("LLAMA_CPP_LIB_DIR") {
-        let path = std::path::PathBuf::from(lib_dir);
-        candidate_dirs.push(path.join("bin"));
-        candidate_dirs.push(path);
-    }
     if let Some(profile_dir) = exe_path
         .ancestors()
         .find(|p| p.file_name().and_then(|n| n.to_str()) == Some("build"))
@@ -144,13 +139,23 @@ fn collect_windows_runtime_candidate_dirs(exe_path: &std::path::Path) -> Vec<std
         candidate_dirs.push(profile_dir.to_path_buf());
         collect_llama_sys_out_bin_dirs(&profile_dir.join("build"), &mut candidate_dirs);
     } else if let Some(parent) = exe_path.parent() {
-        candidate_dirs.push(parent.join("deps"));
-        if let Some(grandparent) = parent.parent() {
-            candidate_dirs.push(grandparent.to_path_buf());
+        if parent.file_name().and_then(|n| n.to_str()) == Some("deps") {
+            if let Some(profile_dir) = parent.parent() {
+                candidate_dirs.push(profile_dir.to_path_buf());
+                collect_llama_sys_out_bin_dirs(&profile_dir.join("build"), &mut candidate_dirs);
+            }
+        } else {
+            candidate_dirs.push(parent.join("deps"));
+            collect_llama_sys_out_bin_dirs(&parent.join("build"), &mut candidate_dirs);
         }
     }
     if let Some(build_time_dir) = option_env!("SONA_LLAMA_CPP_LIB_DIR") {
         candidate_dirs.push(std::path::PathBuf::from(build_time_dir));
+    }
+    if let Some(lib_dir) = std::env::var_os("LLAMA_CPP_LIB_DIR") {
+        let path = std::path::PathBuf::from(lib_dir);
+        candidate_dirs.push(path.join("bin"));
+        candidate_dirs.push(path);
     }
     candidate_dirs
 }
@@ -237,5 +242,13 @@ mod tests {
         let dirs = super::collect_windows_runtime_candidate_dirs(&exe_path);
         assert!(dirs.contains(&std::path::PathBuf::from(r"D:\workspace\target\debug\deps")));
         assert!(dirs.contains(&std::path::PathBuf::from(r"D:\workspace\target\debug")));
+
+        let deps_exe_path =
+            std::path::PathBuf::from(r"D:\workspace\target\debug\deps\sona_core-abc123.exe");
+        let deps_dirs = super::collect_windows_runtime_candidate_dirs(&deps_exe_path);
+        assert!(deps_dirs.contains(&std::path::PathBuf::from(r"D:\workspace\target\debug")));
+        assert!(!deps_dirs.contains(&std::path::PathBuf::from(
+            r"D:\workspace\target\debug\deps\deps"
+        )));
     }
 }

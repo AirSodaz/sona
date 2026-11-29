@@ -374,13 +374,17 @@ export function stageLlamaCppRuntimeLibraries(
   const prebuiltFiles = llamaLibDir && fs.existsSync(llamaLibDir)
     ? walkFiles(llamaLibDir)
     : [];
+  const preferredBuildDir = selectPreferredLlamaBuildDir(buildOutputs, target);
+  const compiledBuildFiles = preferredBuildDir
+    ? walkFiles(preferredBuildDir)
+    : buildOutputs.flatMap((directoryPath) => walkFiles(directoryPath));
   // Prefer libraries freshly built by llama-cpp-sys-2 over LLAMA_CPP_LIB_DIR
   // fallback binaries so self-compiled GPU backends (e.g. ggml-vulkan) and
   // matching ggml/llama/mtmd ABIs are never overwritten by prebuilt archives.
   const sourceFiles = [
     ...prebuiltFiles,
     ...releaseFiles,
-    ...buildOutputs.flatMap((directoryPath) => walkFiles(directoryPath)),
+    ...compiledBuildFiles,
   ].filter((filePath) => (
     isLlamaCppDynamicLibrary(path.basename(filePath), target)
     && fs.existsSync(filePath)
@@ -391,13 +395,17 @@ export function stageLlamaCppRuntimeLibraries(
     fs.copyFileSync(sourcePath, path.join(runtimeLibDir, fileName));
     if (fs.existsSync(releaseDir)) {
       try {
-        fs.copyFileSync(sourcePath, path.join(releaseDir, fileName));
+        const releaseDest = path.join(releaseDir, fileName);
+        fs.rmSync(releaseDest, { force: true });
+        fs.copyFileSync(sourcePath, releaseDest);
       } catch {}
     }
     const releaseDepsDir = path.join(releaseDir, 'deps');
     if (fs.existsSync(releaseDepsDir)) {
       try {
-        fs.copyFileSync(sourcePath, path.join(releaseDepsDir, fileName));
+        const depsDest = path.join(releaseDepsDir, fileName);
+        fs.rmSync(depsDest, { force: true });
+        fs.copyFileSync(sourcePath, depsDest);
       } catch {}
     }
   }
@@ -454,6 +462,62 @@ export function cleanupDanglingRuntimeSymlinks(repoRoot, target) {
       }
     }
   }
+}
+
+function selectPreferredLlamaBuildDir(buildOutputs, target) {
+  const anchorRegex = llamaAnchorLibraryRegex(target);
+  const wantVulkan = vulkanEnabled() && (target.includes('windows') || target.includes('linux'));
+  const wantMetal = metalEnabled() && target.includes('apple');
+  let best = null;
+
+  for (const outDir of buildOutputs) {
+    const candidateDirs = target.includes('windows')
+      ? [path.join(outDir, 'bin'), path.join(outDir, 'lib'), outDir]
+      : [path.join(outDir, 'lib'), path.join(outDir, 'lib64'), outDir];
+    for (const dirPath of candidateDirs) {
+      if (!fs.existsSync(dirPath)) continue;
+      const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+      const anchorMtimeMs = entries
+        .filter((entry) => anchorRegex.test(entry.name) && fs.existsSync(path.join(dirPath, entry.name)))
+        .reduce((latest, entry) => {
+          const mtimeMs = fs.statSync(path.join(dirPath, entry.name)).mtimeMs;
+          return Math.max(latest, mtimeMs);
+        }, -1);
+      if (anchorMtimeMs < 0) continue;
+
+      const hasVulkan = entries.some((entry) => isVulkanBackendLibrary(entry.name, target) && fs.existsSync(path.join(dirPath, entry.name)));
+      const hasMetal = entries.some((entry) => isMetalBackendLibrary(entry.name, target) && fs.existsSync(path.join(dirPath, entry.name)));
+      const backendMatches = wantVulkan
+        ? hasVulkan
+        : wantMetal
+          ? hasMetal
+          : (!hasVulkan && !hasMetal);
+      const replace = !best
+        || (backendMatches && !best.backendMatches)
+        || (backendMatches === best.backendMatches && anchorMtimeMs > best.anchorMtimeMs);
+      if (replace) {
+        best = { dirPath, backendMatches, anchorMtimeMs };
+      }
+    }
+  }
+
+  return best?.dirPath ?? null;
+}
+
+function llamaAnchorLibraryRegex(target) {
+  if (target.includes('windows')) return /^(?:lib)?llama\.dll$/iu;
+  if (target.includes('apple')) return /^libllama(?:\.\d+)*\.dylib$/u;
+  return /^libllama\.so(?:\.\d+)*$/u;
+}
+
+function isVulkanBackendLibrary(name, target) {
+  if (target.includes('windows')) return /^(?:lib)?ggml-vulkan\.dll$/iu.test(name);
+  if (target.includes('apple')) return /^libggml-vulkan(?:\.\d+)*\.dylib$/u.test(name);
+  return /^libggml-vulkan\.so(?:\.\d+)*$/u.test(name);
+}
+
+function isMetalBackendLibrary(name, target) {
+  return target.includes('apple') && /^libggml-metal(?:\.\d+)*\.dylib$/u.test(name);
 }
 
 function walkFiles(directoryPath) {

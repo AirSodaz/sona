@@ -1073,12 +1073,12 @@ pub(crate) fn resolve_effective_gpu_offload(offload: GpuOffload) -> (u32, bool) 
     (n_gpu_layers, n_gpu_layers > 0 && gpu_present)
 }
 
-/// Resolves a `gpu_acceleration` config value into an explicit `n_gpu_layers`
-/// count for llama.cpp model loading.
-pub(crate) fn resolve_gpu_offload_layers(
+/// Resolves a `gpu_acceleration` config value into `(n_gpu_layers, gpu_active)`
+/// for llama.cpp model loading.
+pub(crate) fn resolve_gpu_offload_layers_with_probe(
     gpu_acceleration: Option<&str>,
     default_auto: bool,
-) -> Result<u32, String> {
+) -> Result<(u32, bool), String> {
     let default_offload = if default_auto {
         GpuOffload::Auto
     } else {
@@ -1092,7 +1092,7 @@ pub(crate) fn resolve_gpu_offload_layers(
             gpu_acceleration
         );
     }
-    Ok(n_gpu_layers)
+    Ok((n_gpu_layers, gpu_active))
 }
 
 /// Returns `"gpu"` only when layers are requested for offload and ggml actually
@@ -2326,7 +2326,10 @@ mod tests {
             super::parse_gpu_offload(Some("vulkan"), GpuOffload::Auto).unwrap(),
             GpuOffload::Enabled
         );
-        assert_eq!(super::resolve_effective_gpu_offload(GpuOffload::Disabled), (0, false));
+        assert_eq!(
+            super::resolve_effective_gpu_offload(GpuOffload::Disabled),
+            (0, false)
+        );
 
         let present = super::gpu_backend_available();
         assert_eq!(
