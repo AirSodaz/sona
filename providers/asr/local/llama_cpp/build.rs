@@ -40,6 +40,9 @@ fn main() {
     copy_llama_runtime_libs(&source_dir, &profile_dir, &target_os);
     copy_llama_runtime_libs(&source_dir, &deps_dir, &target_os);
 
+    // Note: Cargo applies `rustc-link-arg` from a library crate's build script
+    // only to this crate's own targets; downstream binaries (`platforms/desktop`
+    // and `platforms/cli`) declare matching `/DELAYLOAD` linker arguments.
     let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
     if target_os == "windows" && target_env == "msvc" {
         println!("cargo:rustc-link-arg=delayimp.lib");
@@ -85,39 +88,46 @@ fn find_llama_runtime_dir(profile_dir: &Path, target_os: &str) -> Option<PathBuf
     None
 }
 
+fn collect_llama_sys_out_dirs(build_dir: &Path) -> Vec<PathBuf> {
+    let mut out_dirs = Vec::new();
+    let push_out_dir = |package_dir: PathBuf, out: &mut Vec<PathBuf>| {
+        let out_dir = package_dir.join("out");
+        if out_dir.is_dir() {
+            out.push(out_dir);
+        }
+    };
+
+    let nested_root = build_dir.join("llama-cpp-sys-2");
+    if nested_root.is_dir()
+        && let Ok(entries) = fs::read_dir(&nested_root)
+    {
+        for entry in entries.flatten() {
+            push_out_dir(entry.path(), &mut out_dirs);
+        }
+    }
+
+    if let Ok(entries) = fs::read_dir(build_dir) {
+        for entry in entries.flatten() {
+            if entry
+                .file_name()
+                .to_str()
+                .is_some_and(|n| n.starts_with("llama-cpp-sys-2-"))
+            {
+                push_out_dir(entry.path(), &mut out_dirs);
+            }
+        }
+    }
+
+    out_dirs
+}
+
 fn find_compiled_llama_runtime_dir(profile_dir: &Path, target_os: &str) -> Option<PathBuf> {
     let build_dir = profile_dir.join("build");
     if !build_dir.is_dir() {
         return None;
     }
 
-    let mut out_dirs = Vec::new();
-    let nested_root = build_dir.join("llama-cpp-sys-2");
-    if nested_root.is_dir()
-        && let Ok(entries) = fs::read_dir(&nested_root)
-    {
-        for entry in entries.flatten() {
-            let out_dir = entry.path().join("out");
-            if out_dir.is_dir() {
-                out_dirs.push(out_dir);
-            }
-        }
-    }
-
-    if let Ok(entries) = fs::read_dir(&build_dir) {
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            if name
-                .to_str()
-                .is_some_and(|n| n.starts_with("llama-cpp-sys-2-"))
-            {
-                let out_dir = entry.path().join("out");
-                if out_dir.is_dir() {
-                    out_dirs.push(out_dir);
-                }
-            }
-        }
-    }
+    let out_dirs = collect_llama_sys_out_dirs(&build_dir);
 
     let want_vulkan = cfg!(feature = "vulkan") && target_os != "macos";
     let want_metal = cfg!(feature = "metal") && target_os == "macos";

@@ -1595,16 +1595,16 @@ mod tests {
         let cpu_engine = LlamaCppLlmEngine::new().with_gpu_acceleration("cpu");
         assert_eq!(cpu_engine.resolve_n_gpu_layers().unwrap(), 0);
 
-        let vulkan_engine = LlamaCppLlmEngine::new().with_gpu_acceleration("vulkan");
-        assert_eq!(vulkan_engine.resolve_n_gpu_layers().unwrap(), u32::MAX);
-
-        let auto_engine = LlamaCppLlmEngine::new();
-        let expected_auto = if crate::batch::gpu_backend_available() {
+        let expected_gpu = if crate::batch::gpu_backend_available() {
             u32::MAX
         } else {
             0
         };
-        assert_eq!(auto_engine.resolve_n_gpu_layers().unwrap(), expected_auto);
+        let vulkan_engine = LlamaCppLlmEngine::new().with_gpu_acceleration("vulkan");
+        assert_eq!(vulkan_engine.resolve_n_gpu_layers().unwrap(), expected_gpu);
+
+        let auto_engine = LlamaCppLlmEngine::new();
+        assert_eq!(auto_engine.resolve_n_gpu_layers().unwrap(), expected_gpu);
 
         let invalid_engine = LlamaCppLlmEngine::new().with_gpu_acceleration("directml");
         let err = invalid_engine.resolve_n_gpu_layers().unwrap_err();

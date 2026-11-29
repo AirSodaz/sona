@@ -177,12 +177,10 @@ fn collect_llama_sys_out_bin_dirs(
     candidate_dirs: &mut Vec<std::path::PathBuf>,
 ) {
     let mut found: Vec<(std::time::SystemTime, std::path::PathBuf)> = Vec::new();
-    let nested_root = build_dir.join("llama-cpp-sys-2");
-    if nested_root.is_dir()
-        && let Ok(entries) = std::fs::read_dir(&nested_root)
-    {
-        for entry in entries.flatten() {
-            let bin_dir = entry.path().join("out").join("bin");
+    let push_if_present =
+        |package_dir: std::path::PathBuf,
+         out: &mut Vec<(std::time::SystemTime, std::path::PathBuf)>| {
+            let bin_dir = package_dir.join("out").join("bin");
             let anchor = bin_dir.join("llama.dll");
             if anchor.is_file() {
                 let mtime = anchor
@@ -190,8 +188,16 @@ fn collect_llama_sys_out_bin_dirs(
                     .ok()
                     .and_then(|m| m.modified().ok())
                     .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-                found.push((mtime, bin_dir));
+                out.push((mtime, bin_dir));
             }
+        };
+
+    let nested_root = build_dir.join("llama-cpp-sys-2");
+    if nested_root.is_dir()
+        && let Ok(entries) = std::fs::read_dir(&nested_root)
+    {
+        for entry in entries.flatten() {
+            push_if_present(entry.path(), &mut found);
         }
     }
     if let Ok(entries) = std::fs::read_dir(build_dir) {
@@ -201,16 +207,7 @@ fn collect_llama_sys_out_bin_dirs(
                 .to_str()
                 .is_some_and(|n| n.starts_with("llama-cpp-sys-2-"))
             {
-                let bin_dir = entry.path().join("out").join("bin");
-                let anchor = bin_dir.join("llama.dll");
-                if anchor.is_file() {
-                    let mtime = anchor
-                        .metadata()
-                        .ok()
-                        .and_then(|m| m.modified().ok())
-                        .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-                    found.push((mtime, bin_dir));
-                }
+                push_if_present(entry.path(), &mut found);
             }
         }
     }

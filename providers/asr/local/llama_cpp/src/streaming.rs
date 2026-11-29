@@ -26,7 +26,7 @@ use crate::batch::{
     GpuOffload, MAX_GENERATED_TOKENS, MODEL_TYPE_CONFUCIUS4_R2T2, MODEL_TYPE_QWEN3_ASR, N_BATCH,
     QWEN3_ASR_HOTWORDS_MAX_CHARS, backend, init_inference, normalize_hotwords,
     parse_qwen3_asr_output, parse_qwen3_asr_partial_output, qwen3_asr_language, qwen3_asr_prompt,
-    resolve_effective_gpu_offload, resolve_gpu_offload, resolve_required_model_file,
+    resolve_asr_gpu_offload, resolve_gpu_offload, resolve_required_model_file,
 };
 
 const MAX_PARTIAL_GENERATED_TOKENS: usize = 256;
@@ -356,8 +356,7 @@ impl StreamingAsrFactoryPort for LlamaCppStreamingFactory {
 
         tokio::task::spawn_blocking(move || {
             let backend = backend()?;
-            let (n_gpu_layers, _) = resolve_effective_gpu_offload(validated.gpu_offload);
-            let enable_gpu = n_gpu_layers > 0;
+            let enable_gpu = resolve_asr_gpu_offload(validated.gpu_offload);
             let _ = init_inference(
                 backend,
                 &validated.model_file,
@@ -389,8 +388,7 @@ impl StreamingAsrFactoryPort for LlamaCppStreamingFactory {
 
         tokio::task::spawn_blocking(move || {
             let backend = backend()?;
-            let (n_gpu_layers, _) = resolve_effective_gpu_offload(validated.gpu_offload);
-            let enable_gpu = n_gpu_layers > 0;
+            let enable_gpu = resolve_asr_gpu_offload(validated.gpu_offload);
             let (model, mtmd) = init_inference(
                 backend,
                 &validated.model_file,
