@@ -1,0 +1,233 @@
+import type { DiagnosticCheck, DiagnosticsCoreFactsSnapshot } from '../../types/diagnostics';
+import { check, openModelSettingsAction, tr } from './helpers';
+import type { BuiltChecks, Translate } from './types';
+
+function formatAccelerationLabel(mode: string): string {
+  switch (mode.trim().toLowerCase()) {
+    case 'cuda':
+      return 'CUDA';
+    case 'metal':
+      return 'Metal';
+    case 'vulkan':
+      return 'Vulkan';
+    case 'directml':
+      return 'DirectML';
+    case 'coreml':
+      return 'CoreML';
+    case 'cpu':
+      return 'CPU';
+    case 'auto':
+    default:
+      return 'Auto';
+  }
+}
+
+export function buildHardwareChecks(
+  t: Translate,
+  snapshot: DiagnosticsCoreFactsSnapshot
+): BuiltChecks['hardware'] {
+  const hardware = snapshot.hardware;
+  const gpuMode = (snapshot.config.gpuAcceleration || 'auto').trim().toLowerCase();
+  const modeLabel = formatAccelerationLabel(gpuMode);
+  const platformTag =
+    hardware?.os && hardware?.arch ? `${hardware.os}/${hardware.arch}` : undefined;
+  const gpuMetaParts = [`mode ${modeLabel}`];
+  if (platformTag) {
+    gpuMetaParts.push(platformTag);
+  }
+  const gpuMeta = gpuMetaParts.join(' · ');
+
+  const gpuCheck: DiagnosticCheck = (() => {
+    if (gpuMode === 'cpu') {
+      return check(
+        'gpu-acceleration',
+        tr(t, 'settings.diagnostics.gpu_title', 'GPU Acceleration'),
+        'info',
+        tr(
+          t,
+          'settings.diagnostics.gpu_cpu_mode',
+          'CPU execution mode is selected; GPU acceleration is disabled by configuration.'
+        ),
+        openModelSettingsAction(t),
+        gpuMeta
+      );
+    }
+
+    if (hardware?.gpuProbeError) {
+      return check(
+        'gpu-acceleration',
+        tr(t, 'settings.diagnostics.gpu_title', 'GPU Acceleration'),
+        'warning',
+        tr(t, 'settings.diagnostics.gpu_probe_error', 'Could not verify GPU availability cleanly.'),
+        openModelSettingsAction(t),
+        `${gpuMeta} · ${hardware.gpuProbeError}`
+      );
+    }
+
+    if (hardware?.gpuAvailable === true) {
+      return check(
+        'gpu-acceleration',
+        tr(t, 'settings.diagnostics.gpu_title', 'GPU Acceleration'),
+        'ready',
+        tr(
+          t,
+          'settings.diagnostics.gpu_available',
+          'A compatible GPU acceleration backend is available.'
+        ),
+        undefined,
+        gpuMeta
+      );
+    }
+
+    if (hardware?.gpuAvailable === false) {
+      const explicitGpuRequested =
+        gpuMode === 'cuda' ||
+        gpuMode === 'vulkan' ||
+        gpuMode === 'metal' ||
+        gpuMode === 'directml' ||
+        gpuMode === 'coreml';
+      if (explicitGpuRequested) {
+        return check(
+          'gpu-acceleration',
+          tr(t, 'settings.diagnostics.gpu_title', 'GPU Acceleration'),
+          'warning',
+          tr(
+            t,
+            'settings.diagnostics.gpu_explicit_unavailable',
+            'A specific GPU backend is configured, but no compatible GPU backend was detected.'
+          ),
+          openModelSettingsAction(t),
+          gpuMeta
+        );
+      }
+
+      return check(
+        'gpu-acceleration',
+        tr(t, 'settings.diagnostics.gpu_title', 'GPU Acceleration'),
+        'info',
+        tr(
+          t,
+          'settings.diagnostics.gpu_unavailable_auto',
+          'No compatible GPU backend detected; Sona will run inference on CPU.'
+        ),
+        undefined,
+        gpuMeta
+      );
+    }
+
+    return check(
+      'gpu-acceleration',
+      tr(t, 'settings.diagnostics.gpu_title', 'GPU Acceleration'),
+      'info',
+      tr(
+        t,
+        'settings.diagnostics.gpu_unknown',
+        'GPU availability was not reported by the current runtime.'
+      ),
+      undefined,
+      gpuMeta
+    );
+  })();
+
+  const cudaAddon = hardware?.cudaAddon;
+  const os = hardware?.os?.toLowerCase() ?? '';
+  const supportsCudaAddon =
+    os === 'windows' || os === 'linux' || gpuMode === 'cuda' || Boolean(cudaAddon?.isInstalled);
+
+  const cudaAddonCheck: DiagnosticCheck | undefined =
+    !supportsCudaAddon || !cudaAddon
+      ? undefined
+      : (() => {
+          const title = tr(t, 'settings.diagnostics.cuda_addon_title', 'CUDA Runtime Addon');
+          const versionMeta = [
+            cudaAddon.version ? `v${cudaAddon.version}` : null,
+            cudaAddon.cudaVersion ? `CUDA ${cudaAddon.cudaVersion}` : null,
+            cudaAddon.path || null,
+          ]
+            .filter(Boolean)
+            .join(' · ');
+
+          if (cudaAddon.isInstalled && cudaAddon.isCompatible && cudaAddon.isActive) {
+            return check(
+              'cuda-addon',
+              title,
+              'ready',
+              tr(
+                t,
+                'settings.diagnostics.cuda_addon_ready',
+                'The CUDA runtime addon is installed, compatible, and active.'
+              ),
+              undefined,
+              versionMeta || undefined
+            );
+          }
+
+          if (cudaAddon.isInstalled && !cudaAddon.isCompatible) {
+            const detail =
+              cudaAddon.validationError ||
+              (cudaAddon.missingFiles.length > 0
+                ? `Missing: ${cudaAddon.missingFiles.slice(0, 3).join(', ')}`
+                : undefined);
+            return check(
+              'cuda-addon',
+              title,
+              gpuMode === 'cuda' ? 'failed' : 'warning',
+              tr(
+                t,
+                'settings.diagnostics.cuda_addon_incompatible',
+                'The installed CUDA runtime addon is incomplete or incompatible with this Sona build.'
+              ),
+              openModelSettingsAction(t),
+              [versionMeta, detail].filter(Boolean).join(' · ') || undefined
+            );
+          }
+
+          if (cudaAddon.isInstalled && !cudaAddon.isActive) {
+            return check(
+              'cuda-addon',
+              title,
+              'warning',
+              tr(
+                t,
+                'settings.diagnostics.cuda_addon_inactive',
+                'The CUDA runtime addon is installed on disk but not currently active.'
+              ),
+              openModelSettingsAction(t),
+              versionMeta || undefined
+            );
+          }
+
+          if (gpuMode === 'cuda') {
+            return check(
+              'cuda-addon',
+              title,
+              'missing',
+              tr(
+                t,
+                'settings.diagnostics.cuda_addon_missing_required',
+                'CUDA acceleration is selected, but the CUDA runtime addon is not installed.'
+              ),
+              openModelSettingsAction(t),
+              cudaAddon.path || undefined
+            );
+          }
+
+          return check(
+            'cuda-addon',
+            title,
+            'info',
+            tr(
+              t,
+              'settings.diagnostics.cuda_addon_optional',
+              'CUDA runtime addon is not installed (optional unless CUDA acceleration is selected).'
+            ),
+            hardware?.gpuAvailable ? openModelSettingsAction(t) : undefined,
+            cudaAddon.path || undefined
+          );
+        })();
+
+  return {
+    gpuCheck,
+    cudaAddonCheck,
+  };
+}

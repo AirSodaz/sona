@@ -14,6 +14,7 @@ interface NotificationCenterProps {
   onOpenAutomationSettings: () => void;
   onOpenSettingsTab?: (tab: SettingsTab) => void;
   onOpenModelSettings?: () => void;
+  onOpenDiagnostics?: () => void;
 }
 
 export function NotificationCenter({
@@ -21,6 +22,7 @@ export function NotificationCenter({
   onOpenAutomationSettings,
   onOpenSettingsTab,
   onOpenModelSettings,
+  onOpenDiagnostics,
 }: NotificationCenterProps): React.JSX.Element {
   const { t } = useTranslation();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -37,6 +39,7 @@ export function NotificationCenter({
       onOpenAutomationSettings,
       onOpenSettingsTab,
       onOpenModelSettings,
+      onOpenDiagnostics,
       closePanel: close,
       isPanelOpen: isOpen,
     });

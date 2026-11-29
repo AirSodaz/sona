@@ -7,7 +7,8 @@ export function adaptSpeakerDegradedEntry(
   t: TFunction,
   onGoToSettings: () => void,
   onDismiss: () => void,
-  degradedCount = 1
+  degradedCount = 1,
+  onOpenDiagnostics?: () => void
 ): NotificationEntry | null {
   if (!hasNotice) {
     return null;
@@ -44,6 +45,16 @@ export function adaptSpeakerDegradedEntry(
         variant: 'primary',
         run: onGoToSettings,
       },
+      ...(onOpenDiagnostics
+        ? [
+            {
+              id: 'open-diagnostics',
+              label: t('settings.diagnostics.open_button', { defaultValue: 'Open Diagnostics' }),
+              variant: 'secondary' as const,
+              run: onOpenDiagnostics,
+            },
+          ]
+        : []),
     ],
     closeAction: {
       id: 'dismiss-speaker-degraded',

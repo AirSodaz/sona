@@ -2,6 +2,8 @@ import type {
   DeviceProbeInput,
   DiagnosticsConfigInput,
   DiagnosticsCoreSnapshot,
+  HardwareDiagnosticsSnapshot,
+  LiveTranscriptionDiagnosticsSnapshot,
   ModelRuleInput,
   ModelRulesInput,
   ModelSummaryInput,
@@ -11,6 +13,7 @@ import type {
 } from '../bindings';
 import type { RuntimeEnvironmentStatus } from './runtime';
 import type { SettingsTab } from './settings';
+import type { ToolId } from './tools';
 import type { VoiceTypingReadinessSnapshot } from './voiceTyping';
 
 export interface DeviceOption {
@@ -19,11 +22,12 @@ export interface DeviceOption {
 }
 
 export type MicrophonePermissionState = PermissionState | 'unsupported';
+export type DeviceProbeSource = 'native' | 'browser' | 'fallback';
 
 export interface DeviceProbeResult {
   options: DeviceOption[];
   available: boolean;
-  source: 'native' | 'browser' | 'fallback';
+  source: DeviceProbeSource;
   errorMessage?: string;
 }
 
@@ -34,6 +38,8 @@ export type DiagnosticsSelectedModelsFacts = SelectedModelsInput;
 export type DiagnosticsModelRulesFacts = ModelRulesInput;
 export type DiagnosticsPathStatusesFacts = PathStatusesInput;
 export type DeviceProbeFacts = DeviceProbeInput;
+export type HardwareDiagnosticsFacts = HardwareDiagnosticsSnapshot;
+export type LiveTranscriptionFacts = LiveTranscriptionDiagnosticsSnapshot;
 export type VoiceTypingReadinessFacts = Omit<VoiceTypingReadinessInput, 'state'> & {
   state: VoiceTypingReadinessSnapshot['state'];
 };
@@ -48,20 +54,33 @@ export interface DiagnosticsCoreInput {
 
 export type DiagnosticsCoreFactsSnapshot = Omit<
   DiagnosticsCoreSnapshot,
-  'config' | 'permissionState' | 'voiceTypingReadiness'
+  'config' | 'permissionState' | 'voiceTypingReadiness' | 'hardware'
 > & {
   config: DiagnosticsConfigFacts;
   permissionState: MicrophonePermissionState;
   voiceTypingReadiness: VoiceTypingReadinessFacts;
+  hardware?: HardwareDiagnosticsFacts;
 };
 
 export type DiagnosticStatus = 'ready' | 'warning' | 'missing' | 'failed' | 'info';
+
+export type DiagnosticCategory =
+  | 'models'
+  | 'input-capture'
+  | 'hardware'
+  | 'runtime-environment'
+  | 'asr-performance';
 
 export type DiagnosticAction =
   | {
       kind: 'open_settings';
       label: string;
       settingsTab: SettingsTab;
+    }
+  | {
+      kind: 'open_tool';
+      label: string;
+      toolId: ToolId;
     }
   | {
       kind: 'request_microphone_permission';
@@ -85,8 +104,12 @@ export interface DiagnosticCheck {
   title: string;
   description: string;
   status: DiagnosticStatus;
+  category?: DiagnosticCategory;
+  sectionId?: string;
+  sectionTitle?: string;
   action?: DiagnosticAction;
   meta?: string;
+  recommendation?: string;
 }
 
 export interface DiagnosticSection {
@@ -101,14 +124,50 @@ export interface DiagnosticOverviewCard {
   title: string;
   description: string;
   status: DiagnosticStatus;
+  targetSectionId?: string;
   action?: DiagnosticAction;
+}
+
+export interface DiagnosticsHealthSummary {
+  overallStatus: DiagnosticStatus;
+  readyCount: number;
+  warningCount: number;
+  issueCount: number;
+  infoCount: number;
+  totalCount: number;
+  headline: string;
+  summary: string;
+  primaryAction?: DiagnosticAction;
+}
+
+export interface DiagnosticMetricTile {
+  id: string;
+  label: string;
+  value: string;
+  tone?: 'neutral' | 'ready' | 'warning' | 'info';
+}
+
+export interface DiagnosticMetricCard {
+  id: string;
+  title: string;
+  subtitle: string;
+  status: DiagnosticStatus;
+  emptyMessage?: string;
+  tiles: DiagnosticMetricTile[];
+  meta?: string;
 }
 
 export interface DiagnosticsSnapshot {
   scannedAt: string;
+  healthSummary: DiagnosticsHealthSummary;
+  pinnedIssues: DiagnosticCheck[];
   overview: DiagnosticOverviewCard[];
   sections: DiagnosticSection[];
+  metricCards: DiagnosticMetricCard[];
   runtimeEnvironment: RuntimeEnvironmentStatus;
+  hardware?: HardwareDiagnosticsFacts;
+  liveTranscription?: LiveTranscriptionFacts;
+  coreSnapshot?: DiagnosticsCoreFactsSnapshot;
 }
 
 export type { RuntimeEnvironmentStatus } from './runtime';

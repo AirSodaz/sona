@@ -109,9 +109,9 @@ pub use sona_core::recovery::types::{
 pub use sona_core::runtime::cuda_addon::CudaAddonInspection;
 pub use sona_core::runtime::diagnostics::{
     DeviceOptionInput, DeviceProbeInput, DiagnosticsConfigInput, DiagnosticsCoreInput,
-    DiagnosticsCoreSnapshot, LiveTranscriptionDiagnosticsSnapshot, ModelRuleInput, ModelRulesInput,
-    ModelSummaryInput, PathStatusesInput, PermissionState, SelectedModelsInput,
-    VoiceTypingReadinessInput, VoiceTypingState,
+    DiagnosticsCoreSnapshot, HardwareDiagnosticsSnapshot, LiveTranscriptionDiagnosticsSnapshot,
+    ModelRuleInput, ModelRulesInput, ModelSummaryInput, PathStatusesInput, PermissionState,
+    SelectedModelsInput, VoiceTypingReadinessInput, VoiceTypingState,
 };
 pub use sona_core::runtime::environment::{
     RuntimeEnvironmentStatus, RuntimePathKind, RuntimePathStatus,
@@ -629,6 +629,7 @@ pub fn desktop_types() -> specta::Types {
         .register::<VoiceTypingState>()
         .register::<VoiceTypingReadinessInput>()
         .register::<DiagnosticsCoreSnapshot>()
+        .register::<HardwareDiagnosticsSnapshot>()
         .register::<LiveTranscriptionDiagnosticsSnapshot>()
         .register::<AsrRuntimeMetricsSnapshot>()
         .register::<AsrModelLoadMetric>()
@@ -887,6 +888,7 @@ const EXPORTED_CORE_TYPE_NAMES: &[&str] = &[
     "VoiceTypingState",
     "VoiceTypingReadinessInput",
     "DiagnosticsCoreSnapshot",
+    "HardwareDiagnosticsSnapshot",
     "LiveTranscriptionDiagnosticsSnapshot",
     "AsrRuntimeMetricsSnapshot",
     "AsrModelLoadMetric",
@@ -1684,6 +1686,7 @@ mod tests {
         assert_specta_type::<sona_core::runtime::diagnostics::DeviceOptionInput>();
         assert_specta_type::<sona_core::runtime::diagnostics::VoiceTypingReadinessInput>();
         assert_specta_type::<sona_core::runtime::diagnostics::DiagnosticsCoreSnapshot>();
+        assert_specta_type::<sona_core::runtime::diagnostics::HardwareDiagnosticsSnapshot>();
         assert_specta_type::<sona_core::transcription::asr_metrics::AsrRuntimeMetricsSnapshot>();
         assert_specta_type::<sona_core::transcription::asr_metrics::AsrModelLoadMetric>();
         assert_specta_type::<sona_core::transcription::asr_metrics::AsrInferenceMetric>();

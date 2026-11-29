@@ -487,6 +487,7 @@ fn diagnostics_repository_collects_unicode_catalog_and_trimmed_path_statuses() {
         microphone_id: "default".to_string(),
         ffmpeg_enabled: false,
         ffmpeg_path: "".to_string(),
+        gpu_acceleration: "auto".to_string(),
     };
     let repository = FsDiagnosticsEnrichmentRepository::new(models_dir.clone());
 

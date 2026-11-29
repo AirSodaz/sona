@@ -28,6 +28,7 @@ export interface UseNotificationEntriesInput {
   onOpenAutomationSettings: () => void;
   onOpenSettingsTab?: (tab: SettingsTab) => void;
   onOpenModelSettings?: () => void;
+  onOpenDiagnostics?: () => void;
   closePanel: () => void;
   isPanelOpen?: boolean;
 }
@@ -60,6 +61,7 @@ export function useNotificationEntries({
   onOpenAutomationSettings,
   onOpenSettingsTab,
   onOpenModelSettings,
+  onOpenDiagnostics,
   closePanel,
   isPanelOpen = false,
 }: UseNotificationEntriesInput): UseNotificationEntriesResult {
@@ -170,6 +172,7 @@ export function useNotificationEntries({
     t,
     onOpenRecoveryCenter,
     onOpenAutomationSettings,
+    onOpenDiagnostics,
     closePanel,
     updater: {
       installUpdate,
@@ -362,7 +365,13 @@ export function useNotificationEntries({
         }
       },
       dismissSpeakerNotice,
-      degradedCount
+      degradedCount,
+      onOpenDiagnostics
+        ? () => {
+            closePanel();
+            onOpenDiagnostics();
+          }
+        : undefined
     );
     if (speakerDegradedEntry) {
       result.push(speakerDegradedEntry);
@@ -400,6 +409,7 @@ export function useNotificationEntries({
     degradedCount,
     dismissSpeakerNotice,
     hasDegradedNotice,
+    onOpenDiagnostics,
     onOpenModelSettings,
     onOpenSettingsTab,
   ]);

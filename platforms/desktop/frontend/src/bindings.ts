@@ -1083,12 +1083,14 @@ export type DeviceProbeInput = DeviceProbeInput_Serialize | DeviceProbeInput_Des
 export type DeviceProbeInput_Deserialize = {
 	options: DeviceOptionInput[],
 	available: boolean,
+	source?: string | null,
 	errorMessage?: string | null,
 };
 
 export type DeviceProbeInput_Serialize = {
 	options: DeviceOptionInput[],
 	available: boolean,
+	source: string | null,
 	errorMessage: string | null,
 };
 
@@ -1102,6 +1104,7 @@ export type DiagnosticsConfigInput_Deserialize = {
 	microphoneId?: string,
 	ffmpegEnabled?: boolean,
 	ffmpegPath?: string,
+	gpuAcceleration?: string,
 };
 
 export type DiagnosticsConfigInput_Serialize = {
@@ -1112,6 +1115,7 @@ export type DiagnosticsConfigInput_Serialize = {
 	microphoneId: string,
 	ffmpegEnabled: boolean,
 	ffmpegPath: string,
+	gpuAcceleration: string,
 };
 
 export type DiagnosticsCoreInput = DiagnosticsCoreInput_Serialize | DiagnosticsCoreInput_Deserialize;
@@ -1128,6 +1132,7 @@ export type DiagnosticsCoreInput_Deserialize = {
 	runtimeEnvironment?: RuntimeEnvironmentStatus_Deserialize,
 	asrRuntimeMetrics?: AsrRuntimeMetricsSnapshot_Deserialize,
 	liveTranscription?: LiveTranscriptionDiagnosticsSnapshot,
+	hardware?: HardwareDiagnosticsSnapshot_Deserialize,
 	onboardingReady?: boolean,
 	punctuationRequired?: boolean,
 };
@@ -1144,6 +1149,7 @@ export type DiagnosticsCoreInput_Serialize = {
 	runtimeEnvironment: RuntimeEnvironmentStatus_Serialize,
 	asrRuntimeMetrics: AsrRuntimeMetricsSnapshot_Serialize,
 	liveTranscription: LiveTranscriptionDiagnosticsSnapshot,
+	hardware: HardwareDiagnosticsSnapshot_Serialize,
 	onboardingReady: boolean,
 	punctuationRequired: boolean,
 };
@@ -1163,6 +1169,7 @@ export type DiagnosticsCoreSnapshot_Deserialize = {
 	runtimeEnvironment: RuntimeEnvironmentStatus_Deserialize,
 	asrRuntimeMetrics: AsrRuntimeMetricsSnapshot_Deserialize,
 	liveTranscription: LiveTranscriptionDiagnosticsSnapshot,
+	hardware?: HardwareDiagnosticsSnapshot_Deserialize,
 	onboardingReady: boolean,
 	punctuationRequired: boolean,
 };
@@ -1180,6 +1187,7 @@ export type DiagnosticsCoreSnapshot_Serialize = {
 	runtimeEnvironment: RuntimeEnvironmentStatus_Serialize,
 	asrRuntimeMetrics: AsrRuntimeMetricsSnapshot_Serialize,
 	liveTranscription: LiveTranscriptionDiagnosticsSnapshot,
+	hardware: HardwareDiagnosticsSnapshot_Serialize,
 	onboardingReady: boolean,
 	punctuationRequired: boolean,
 };
@@ -1263,6 +1271,24 @@ export type GpuAcceleration = GpuAcceleration_Serialize | GpuAcceleration_Deseri
 export type GpuAcceleration_Deserialize = "auto" | "directml" | "cpu" | "vulkan" | "metal" | "coreml" | "cuda";
 
 export type GpuAcceleration_Serialize = "auto" | "cpu" | "vulkan" | "metal" | "cuda";
+
+export type HardwareDiagnosticsSnapshot = HardwareDiagnosticsSnapshot_Serialize | HardwareDiagnosticsSnapshot_Deserialize;
+
+export type HardwareDiagnosticsSnapshot_Deserialize = {
+	gpuAvailable?: boolean | null,
+	gpuProbeError?: string | null,
+	cudaAddon?: CudaAddonInspection_Deserialize | null,
+	os?: string,
+	arch?: string,
+};
+
+export type HardwareDiagnosticsSnapshot_Serialize = {
+	gpuAvailable: boolean | null,
+	gpuProbeError: string | null,
+	cudaAddon: CudaAddonInspection_Serialize | null,
+	os: string,
+	arch: string,
+};
 
 export type HistoryAudioCleanupReport = {
 	eligibleCount: number,

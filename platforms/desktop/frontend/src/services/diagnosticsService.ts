@@ -58,6 +58,7 @@ export class DiagnosticsService {
         microphoneId: config.microphoneId ?? 'default',
         ffmpegEnabled: config.ffmpegEnabled ?? false,
         ffmpegPath: config.ffmpegPath || '',
+        gpuAcceleration: config.gpuAcceleration ?? 'auto',
       },
       permissionState,
       microphoneProbe,

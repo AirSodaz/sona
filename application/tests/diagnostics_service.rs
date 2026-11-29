@@ -83,6 +83,7 @@ fn base_input() -> DiagnosticsCoreInput {
             microphone_id: "default".to_string(),
             ffmpeg_enabled: false,
             ffmpeg_path: "".to_string(),
+            gpu_acceleration: "auto".to_string(),
         },
         selected_models: SelectedModelsInput {
             live: Some(ModelSummaryInput {
@@ -117,11 +118,13 @@ fn base_input() -> DiagnosticsCoreInput {
                 value: "default".to_string(),
             }],
             available: true,
+            source: Some("native".to_string()),
             error_message: None,
         },
         system_audio_probe: DeviceProbeInput {
             options: vec![],
             available: true,
+            source: Some("native".to_string()),
             error_message: None,
         },
         voice_typing_readiness: VoiceTypingReadinessInput {
@@ -136,6 +139,7 @@ fn base_input() -> DiagnosticsCoreInput {
         },
         asr_runtime_metrics: AsrRuntimeMetricsSnapshot::default(),
         live_transcription: Default::default(),
+        hardware: Default::default(),
         onboarding_ready: true,
         punctuation_required: false,
     }
@@ -404,6 +408,7 @@ fn service_snapshot_preserves_the_existing_camel_case_json_contract() {
                 "microphoneId": "default",
                 "ffmpegEnabled": false,
                 "ffmpegPath": "",
+                "gpuAcceleration": "auto",
             },
             "selectedModels": {
                 "live": {"id": LIVE_MODEL_ID, "name": "Paraformer"},
@@ -423,9 +428,10 @@ fn service_snapshot_preserves_the_existing_camel_case_json_contract() {
             "microphoneProbe": {
                 "options": [{"label": "Auto", "value": "default"}],
                 "available": true,
+                "source": "native",
                 "errorMessage": null
             },
-            "systemAudioProbe": {"options": [], "available": true, "errorMessage": null},
+            "systemAudioProbe": {"options": [], "available": true, "source": "native", "errorMessage": null},
             "voiceTypingReadiness": {"state": "ready", "lastErrorMessage": null},
             "runtimeEnvironment": {
                 "ffmpegPath": "C:\\app\\ffmpeg.exe",
@@ -444,6 +450,13 @@ fn service_snapshot_preserves_the_existing_camel_case_json_contract() {
                 "activeConsumers": 0,
                 "sharedPipelines": 0,
                 "avoidedFeedCount": 0
+            },
+            "hardware": {
+                "gpuAvailable": null,
+                "gpuProbeError": null,
+                "cudaAddon": null,
+                "os": "",
+                "arch": ""
             },
             "onboardingReady": true,
             "punctuationRequired": true

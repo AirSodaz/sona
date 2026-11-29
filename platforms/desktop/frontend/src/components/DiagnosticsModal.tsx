@@ -1,40 +1,58 @@
 import {
-  AlertTriangle,
-  CheckCircle2,
-  Info,
+  Check,
+  Copy,
+  Download,
+  FileJson,
+  FolderOpen,
   Loader2,
   RefreshCw,
   Stethoscope,
-  TriangleAlert,
-  XCircle,
 } from 'lucide-react';
 import type React from 'react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { requestMicrophonePermission } from '../services/audioDeviceService';
+import { isActionableIssueStatus } from '../services/diagnostics/helpers';
+import {
+  formatDiagnosticsJson,
+  formatDiagnosticsMarkdown,
+} from '../services/diagnostics/reportExporter';
 import { diagnosticsService } from '../services/diagnosticsService';
 import { openLogFolder } from '../services/tauri/app';
+import { saveDialog } from '../services/tauri/platform/dialog';
+import { writeTextFile } from '../services/tauri/platform/fs';
 import { voiceTypingService } from '../services/voiceTypingService';
 import type {
   DiagnosticAction,
-  DiagnosticCheck,
-  DiagnosticOverviewCard,
   DiagnosticStatus,
+  DiagnosticsHealthSummary,
   DiagnosticsSnapshot,
 } from '../types/diagnostics';
 import type { SettingsTab } from '../types/settings';
+import type { ToolId } from '../types/tools';
+import { getAppBuildInfo } from '../utils/channel';
 import { normalizeError } from '../utils/errorUtils';
+import {
+  type DiagnosticsFilterMode,
+  DiagnosticsHealthBanner,
+} from './diagnostics/DiagnosticsHealthBanner';
+import { DiagnosticsMetricsSection } from './diagnostics/DiagnosticsMetricsSection';
+import { DiagnosticsScenarioGrid } from './diagnostics/DiagnosticsScenarioGrid';
+import { DiagnosticsSectionCard } from './diagnostics/DiagnosticsSectionCard';
 import { PanelModal } from './PanelModal';
 import { Button } from './ui/Button';
+import { SplitButton } from './ui/SplitButton';
 import './DiagnosticsModal.css';
 
 interface DiagnosticsModalProps {
   isOpen: boolean;
   onClose: () => void;
   onOpenSettingsTab: (tab: SettingsTab) => void;
+  onOpenTool?: (toolId: ToolId) => void;
   onRunFirstRunSetup: () => void;
   origin?: 'settings' | 'standalone';
   onBack?: () => void;
+  scanTrigger?: number;
 }
 
 function formatScannedAt(
@@ -50,125 +68,107 @@ function formatScannedAt(
   return new Date(scannedAt).toLocaleString();
 }
 
-function getStatusIcon(status: DiagnosticStatus): React.ReactNode {
-  switch (status) {
-    case 'ready':
-      return <CheckCircle2 size={14} />;
-    case 'warning':
-      return <TriangleAlert size={14} />;
-    case 'missing':
-      return <AlertTriangle size={14} />;
-    case 'failed':
-      return <XCircle size={14} />;
-    case 'info':
-    default:
-      return <Info size={14} />;
-  }
-}
-
-function getStatusClass(status: DiagnosticStatus): string {
-  return `diagnostics-status-badge status-${status}`;
-}
-
-function getStatusLabel(
-  status: DiagnosticStatus,
+function resolveFallbackHealthSummary(
+  snapshot: DiagnosticsSnapshot,
   t: (key: string, options?: Record<string, unknown>) => string
-): string {
-  return t(`settings.diagnostics.status_${status}`, {
-    defaultValue: status,
-  });
-}
+): DiagnosticsHealthSummary {
+  if (snapshot.healthSummary) {
+    return snapshot.healthSummary;
+  }
 
-function DiagnosticCard({
-  item,
-  onAction,
-  busyAction,
-  t,
-}: {
-  item: DiagnosticOverviewCard;
-  onAction: (action: DiagnosticAction) => Promise<void>;
-  busyAction: string | null;
-  t: (key: string, options?: Record<string, unknown>) => string;
-}): React.JSX.Element {
-  const action = item.action;
-  return (
-    <article className={`diagnostics-overview-card status-${item.status}`}>
-      <div className="diagnostics-overview-top">
-        <div className={getStatusClass(item.status)}>
-          {getStatusIcon(item.status)}
-          <span>{getStatusLabel(item.status, t)}</span>
-        </div>
-      </div>
-      <div className="diagnostics-overview-title">{item.title}</div>
-      <div className="diagnostics-overview-description">{item.description}</div>
-      {action ? (
-        <Button
-          tier="secondary"
-          size="sm"
-          loading={busyAction === action.kind}
-          className="panel-modal-inline-action diagnostics-inline-action"
-          onClick={() => void onAction(action)}
-        >
-          {action.label}
-        </Button>
-      ) : null}
-    </article>
-  );
-}
+  const allChecks = snapshot.sections.flatMap((section) => section.checks);
+  const readyCount = allChecks.filter((item) => item.status === 'ready').length;
+  const warningCount = allChecks.filter((item) => item.status === 'warning').length;
+  const issueCount = allChecks.filter(
+    (item) => item.status === 'failed' || item.status === 'missing'
+  ).length;
+  const infoCount = allChecks.filter((item) => item.status === 'info').length;
+  const overallStatus: DiagnosticStatus =
+    issueCount > 0
+      ? 'failed'
+      : warningCount > 0
+        ? 'warning'
+        : allChecks.some((item) => item.status === 'ready')
+          ? 'ready'
+          : 'info';
 
-function DiagnosticCheckRow({
-  check,
-  onAction,
-  busyAction,
-  t,
-}: {
-  check: DiagnosticCheck;
-  onAction: (action: DiagnosticAction) => Promise<void>;
-  busyAction: string | null;
-  t: (key: string, options?: Record<string, unknown>) => string;
-}): React.JSX.Element {
-  const action = check.action;
-  return (
-    <div className="diagnostics-check-row">
-      <div className="diagnostics-check-main">
-        <div className="diagnostics-check-header">
-          <div className="diagnostics-check-title">{check.title}</div>
-          <div className={getStatusClass(check.status)}>
-            {getStatusIcon(check.status)}
-            <span>{getStatusLabel(check.status, t)}</span>
-          </div>
-        </div>
-        <div className="diagnostics-check-description">{check.description}</div>
-        {check.meta ? <div className="diagnostics-check-meta">{check.meta}</div> : null}
-      </div>
-      {action ? (
-        <Button
-          tier="secondary"
-          size="sm"
-          loading={busyAction === action.kind}
-          className="panel-modal-inline-action diagnostics-inline-action"
-          onClick={() => void onAction(action)}
-        >
-          {action.label}
-        </Button>
-      ) : null}
-    </div>
-  );
+  return {
+    overallStatus,
+    readyCount,
+    warningCount,
+    issueCount,
+    infoCount,
+    totalCount: allChecks.length,
+    headline:
+      issueCount > 0
+        ? t('settings.diagnostics.health_blocked', {
+            count: issueCount,
+            defaultValue: `${issueCount} blocking issue(s) need attention`,
+          })
+        : warningCount > 0
+          ? t('settings.diagnostics.health_warnings', {
+              count: warningCount,
+              defaultValue: `${warningCount} warning(s) detected`,
+            })
+          : t('settings.diagnostics.health_ready', {
+              defaultValue: 'All local diagnostics checks passed',
+            }),
+    summary: t('settings.diagnostics.health_ready_desc', {
+      defaultValue:
+        'Models, input devices, hardware acceleration, and runtime dependencies are ready.',
+    }),
+  };
 }
 
 export function DiagnosticsModal({
   isOpen,
   onClose,
   onOpenSettingsTab,
+  onOpenTool,
   onRunFirstRunSetup,
   origin = 'standalone',
   onBack,
+  scanTrigger = 0,
 }: DiagnosticsModalProps): React.JSX.Element | null {
   const { t } = useTranslation();
   const [snapshot, setSnapshot] = useState<DiagnosticsSnapshot | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [filterMode, setFilterMode] = useState<DiagnosticsFilterMode>('all');
+  const [highlightedSectionId, setHighlightedSectionId] = useState<string | null>(null);
+  const [reportFeedback, setReportFeedback] = useState<'copied' | 'exported' | null>(null);
+  const feedbackTimerRef = useRef<number | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
+
+  const getStatusLabel = useCallback(
+    (status: DiagnosticStatus): string =>
+      t(`settings.diagnostics.status_${status}`, {
+        defaultValue: status,
+      }),
+    [t]
+  );
+
+  const showReportFeedback = useCallback((kind: 'copied' | 'exported') => {
+    setReportFeedback(kind);
+    if (feedbackTimerRef.current !== null) {
+      window.clearTimeout(feedbackTimerRef.current);
+    }
+    feedbackTimerRef.current = window.setTimeout(() => {
+      setReportFeedback(null);
+    }, 2200);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (feedbackTimerRef.current !== null) {
+        window.clearTimeout(feedbackTimerRef.current);
+      }
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+    };
+  }, []);
 
   const loadSnapshot = useCallback(async () => {
     setIsLoading(true);
@@ -188,10 +188,50 @@ export function DiagnosticsModal({
       return;
     }
 
+    const triggerVersion = scanTrigger;
     queueMicrotask(() => {
+      void triggerVersion;
       void loadSnapshot();
     });
-  }, [isOpen, loadSnapshot]);
+  }, [isOpen, loadSnapshot, scanTrigger]);
+
+  const normalizedSnapshot = useMemo(() => {
+    if (!snapshot) {
+      return null;
+    }
+
+    const healthSummary = resolveFallbackHealthSummary(snapshot, t);
+    const pinnedIssues =
+      snapshot.pinnedIssues ??
+      snapshot.sections.flatMap((section) =>
+        section.checks.filter((item) => isActionableIssueStatus(item.status))
+      );
+    const metricCards = snapshot.metricCards ?? [];
+
+    return {
+      ...snapshot,
+      healthSummary,
+      pinnedIssues,
+      metricCards,
+    };
+  }, [snapshot, t]);
+
+  const filteredSections = useMemo(() => {
+    if (!normalizedSnapshot) {
+      return [];
+    }
+
+    if (filterMode === 'all') {
+      return normalizedSnapshot.sections;
+    }
+
+    return normalizedSnapshot.sections
+      .map((section) => ({
+        ...section,
+        checks: section.checks.filter((item) => isActionableIssueStatus(item.status)),
+      }))
+      .filter((section) => section.checks.length > 0);
+  }, [filterMode, normalizedSnapshot]);
 
   const handleAction = async (action: DiagnosticAction) => {
     setBusyAction(action.kind);
@@ -199,6 +239,13 @@ export function DiagnosticsModal({
       switch (action.kind) {
         case 'open_settings':
           onOpenSettingsTab(action.settingsTab);
+          return;
+        case 'open_tool':
+          if (onOpenTool) {
+            onOpenTool(action.toolId);
+          } else {
+            onOpenSettingsTab(action.toolId === 'voice_typing' ? 'subtitle' : 'general');
+          }
           return;
         case 'run_first_run_setup':
           onRunFirstRunSetup();
@@ -224,8 +271,83 @@ export function DiagnosticsModal({
     }
   };
 
-  const scannedAtLabel = snapshot
-    ? formatScannedAt(snapshot.scannedAt, t)
+  const handleSelectScenario = (sectionId?: string) => {
+    if (!sectionId) {
+      return;
+    }
+
+    setFilterMode('all');
+    setHighlightedSectionId(sectionId);
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+    }
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedSectionId(null);
+    }, 1800);
+
+    requestAnimationFrame(() => {
+      const target = document.getElementById(`diagnostics-section-${sectionId}`);
+      target?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+    });
+  };
+
+  const getAppReportInfo = () => {
+    const buildInfo = getAppBuildInfo();
+    return {
+      version: buildInfo.displayVersion,
+      channel: buildInfo.channel,
+    };
+  };
+
+  const handleCopyMarkdownReport = async () => {
+    if (!normalizedSnapshot) {
+      return;
+    }
+    try {
+      const markdown = formatDiagnosticsMarkdown(normalizedSnapshot, getAppReportInfo());
+      await navigator.clipboard.writeText(markdown);
+      showReportFeedback('copied');
+    } catch (error) {
+      setLoadError(normalizeError(error).message);
+    }
+  };
+
+  const handleCopyJsonReport = async () => {
+    if (!normalizedSnapshot) {
+      return;
+    }
+    try {
+      const json = formatDiagnosticsJson(normalizedSnapshot, getAppReportInfo());
+      await navigator.clipboard.writeText(json);
+      showReportFeedback('copied');
+    } catch (error) {
+      setLoadError(normalizeError(error).message);
+    }
+  };
+
+  const handleExportJsonReport = async () => {
+    if (!normalizedSnapshot) {
+      return;
+    }
+    try {
+      const json = formatDiagnosticsJson(normalizedSnapshot, getAppReportInfo());
+      const defaultName = `sona-diagnostics-${new Date().toISOString().slice(0, 10)}.json`;
+      const path = await saveDialog({
+        defaultPath: defaultName,
+        filters: [{ name: 'JSON', extensions: ['json'] }],
+      });
+      if (!path) {
+        return;
+      }
+      await writeTextFile(path, json);
+      showReportFeedback('exported');
+    } catch (error) {
+      setLoadError(normalizeError(error).message);
+    }
+  };
+
+  const scannedAtLabel = normalizedSnapshot
+    ? formatScannedAt(normalizedSnapshot.scannedAt, t)
     : t('settings.diagnostics.scanned_unknown', {
         defaultValue: 'Scan time unavailable',
       });
@@ -271,18 +393,53 @@ export function DiagnosticsModal({
           >
             {t('settings.diagnostics.refresh', { defaultValue: 'Refresh' })}
           </Button>
-          <Button
+          <SplitButton
             tier="secondary"
             size="md"
-            onClick={() =>
-              void handleAction({
-                kind: 'open_log_folder',
-                label: t('settings.about_open_logs', { defaultValue: 'Open Log Folder' }),
-              })
+            disabled={!normalizedSnapshot}
+            primaryIcon={reportFeedback === 'copied' ? <Check size={15} /> : <Copy size={15} />}
+            primaryLabel={
+              reportFeedback === 'copied'
+                ? t('settings.diagnostics.report_copied', { defaultValue: 'Copied' })
+                : reportFeedback === 'exported'
+                  ? t('settings.diagnostics.report_exported', { defaultValue: 'Exported' })
+                  : t('settings.diagnostics.copy_report', { defaultValue: 'Copy Report' })
             }
-          >
-            {t('settings.about_open_logs', { defaultValue: 'Open Log Folder' })}
-          </Button>
+            onPrimaryClick={() => void handleCopyMarkdownReport()}
+            toggleAriaLabel={t('settings.diagnostics.report_actions_menu', {
+              defaultValue: 'More diagnostic report actions',
+            })}
+            menuItems={[
+              {
+                key: 'copy-json',
+                label: t('settings.diagnostics.copy_json', {
+                  defaultValue: 'Copy Sanitized JSON',
+                }),
+                icon: <FileJson size={15} />,
+                onClick: () => void handleCopyJsonReport(),
+                disabled: !normalizedSnapshot,
+              },
+              {
+                key: 'export-json',
+                label: t('settings.diagnostics.export_json', {
+                  defaultValue: 'Export JSON Report...',
+                }),
+                icon: <Download size={15} />,
+                onClick: () => void handleExportJsonReport(),
+                disabled: !normalizedSnapshot,
+              },
+              {
+                key: 'open-logs',
+                label: t('settings.about_open_logs', { defaultValue: 'Open Log Folder' }),
+                icon: <FolderOpen size={15} />,
+                onClick: () =>
+                  void handleAction({
+                    kind: 'open_log_folder',
+                    label: t('settings.about_open_logs', { defaultValue: 'Open Log Folder' }),
+                  }),
+              },
+            ]}
+          />
         </>
       }
       meta={
@@ -291,6 +448,14 @@ export function DiagnosticsModal({
             {t('settings.diagnostics.last_scanned', { defaultValue: 'Last scanned' })}
           </span>
           <span>{scannedAtLabel}</span>
+          <span className="diagnostics-meta-divider" aria-hidden="true">
+            ·
+          </span>
+          <span className="diagnostics-meta-sanitized">
+            {t('settings.diagnostics.sanitized_notice', {
+              defaultValue: 'User paths are sanitized when copying or exporting reports.',
+            })}
+          </span>
         </>
       }
       errorBanner={
@@ -304,7 +469,7 @@ export function DiagnosticsModal({
         ) : null
       }
     >
-      {isLoading && !snapshot ? (
+      {isLoading && !normalizedSnapshot ? (
         <div className="diagnostics-loading-state">
           <Loader2 size={18} className="queue-icon-spin" />
           <span>
@@ -315,48 +480,61 @@ export function DiagnosticsModal({
         </div>
       ) : null}
 
-      {snapshot ? (
+      {normalizedSnapshot ? (
         <>
-          <section
-            className="diagnostics-overview-grid"
-            aria-label={t('settings.diagnostics.overview', { defaultValue: 'Overview' })}
-          >
-            {snapshot.overview.map((item) => (
-              <DiagnosticCard
-                key={item.id}
-                item={item}
+          <DiagnosticsHealthBanner
+            healthSummary={normalizedSnapshot.healthSummary}
+            pinnedIssues={normalizedSnapshot.pinnedIssues}
+            filterMode={filterMode}
+            onFilterChange={setFilterMode}
+            onAction={handleAction}
+            busyAction={busyAction}
+            getStatusLabel={getStatusLabel}
+            t={t}
+          />
+
+          <DiagnosticsScenarioGrid
+            overview={normalizedSnapshot.overview}
+            onSelectScenario={handleSelectScenario}
+            onAction={handleAction}
+            busyAction={busyAction}
+            getStatusLabel={getStatusLabel}
+            t={t}
+          />
+
+          {filterMode === 'issues' && filteredSections.length === 0 ? (
+            <div className="diagnostics-empty-issues">
+              <div className="diagnostics-empty-issues-title">
+                {t('settings.diagnostics.no_issues_title', {
+                  defaultValue: 'No active warnings or blocking issues',
+                })}
+              </div>
+              <div className="diagnostics-empty-issues-desc">
+                {t('settings.diagnostics.no_issues_desc', {
+                  defaultValue: 'Switch back to All Checks to inspect every component.',
+                })}
+              </div>
+            </div>
+          ) : (
+            filteredSections.map((section) => (
+              <DiagnosticsSectionCard
+                key={section.id}
+                section={section}
+                highlighted={highlightedSectionId === section.id}
                 onAction={handleAction}
                 busyAction={busyAction}
-                t={t}
+                getStatusLabel={getStatusLabel}
               />
-            ))}
-          </section>
+            ))
+          )}
 
-          {snapshot.sections.map((section) => (
-            <section className="panel-modal-section diagnostics-section" key={section.id}>
-              <div className="panel-modal-section-header diagnostics-section-header">
-                <div className="panel-modal-section-title diagnostics-section-title">
-                  {section.title}
-                </div>
-                {section.description ? (
-                  <div className="panel-modal-section-description diagnostics-section-description">
-                    {section.description}
-                  </div>
-                ) : null}
-              </div>
-              <div className="panel-modal-section-body diagnostics-section-body">
-                {section.checks.map((check) => (
-                  <DiagnosticCheckRow
-                    key={check.id}
-                    check={check}
-                    onAction={handleAction}
-                    busyAction={busyAction}
-                    t={t}
-                  />
-                ))}
-              </div>
-            </section>
-          ))}
+          {filterMode === 'all' ? (
+            <DiagnosticsMetricsSection
+              metricCards={normalizedSnapshot.metricCards}
+              getStatusLabel={getStatusLabel}
+              t={t}
+            />
+          ) : null}
         </>
       ) : null}
     </PanelModal>

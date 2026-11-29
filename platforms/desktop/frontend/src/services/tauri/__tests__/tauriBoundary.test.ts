@@ -887,6 +887,7 @@ describe('tauri boundary wrappers', () => {
         microphoneId: 'default',
         ffmpegEnabled: false,
         ffmpegPath: '',
+        gpuAcceleration: 'auto',
       },
       selectedModels: {
         live: { id: 'live', name: 'Live Model' },
@@ -925,6 +926,13 @@ describe('tauri boundary wrappers', () => {
         liveInference: null,
         batchInference: null,
       },
+      hardware: {
+        gpuAvailable: null,
+        gpuProbeError: null,
+        cudaAddon: null,
+        os: '',
+        arch: '',
+      },
       onboardingReady: true,
       punctuationRequired: false,
     };
@@ -937,6 +945,7 @@ describe('tauri boundary wrappers', () => {
         microphoneId: 'default',
         ffmpegEnabled: false,
         ffmpegPath: '',
+        gpuAcceleration: 'auto',
       },
       permissionState: 'prompt',
       microphoneProbe: {
@@ -977,11 +986,13 @@ describe('tauri boundary wrappers', () => {
         microphoneProbe: {
           options: [],
           available: false,
+          source: 'fallback',
           errorMessage: null,
         },
         systemAudioProbe: {
           options: [],
           available: false,
+          source: 'fallback',
           errorMessage: null,
         },
         voiceTypingReadiness: {

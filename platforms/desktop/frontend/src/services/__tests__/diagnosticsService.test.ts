@@ -20,6 +20,11 @@ vi.mock('../audioDeviceService', () => ({
 import { DEFAULT_CONFIG, useConfigStore } from '../../stores/configStore';
 import { useOnboardingStore } from '../../stores/onboardingStore';
 import { useVoiceTypingRuntimeStore } from '../../stores/voiceTypingRuntimeStore';
+import {
+  formatDiagnosticsJson,
+  formatDiagnosticsMarkdown,
+  sanitizeDiagnosticPath,
+} from '../diagnostics/reportExporter';
 import { diagnosticsService } from '../diagnosticsService';
 
 const STREAMING_SENSEVOICE_PATH =
@@ -31,6 +36,7 @@ const runtimeEnvironment = {
   ffmpegPath: 'C:\\app\\ffmpeg.exe',
   ffmpegExists: true,
   logDirPath: 'C:\\app\\logs',
+  builtinAudioDecoderReady: true,
 };
 let coreSnapshot: unknown;
 
@@ -56,6 +62,7 @@ function makeCoreSnapshot() {
       microphoneId: 'default',
       ffmpegEnabled: false,
       ffmpegPath: '',
+      gpuAcceleration: 'auto',
     },
     selectedModels: {
       live: { id: 'sensevoice-live', name: 'SenseVoice Live' },
@@ -76,11 +83,13 @@ function makeCoreSnapshot() {
       options: [{ label: 'Auto', value: 'default' }],
       available: true,
       source: 'native',
+      errorMessage: null,
     },
     systemAudioProbe: {
       options: [{ label: 'Auto', value: 'default' }],
       available: true,
       source: 'native',
+      errorMessage: null,
     },
     voiceTypingReadiness: {
       state: 'off',
@@ -99,6 +108,39 @@ function makeCoreSnapshot() {
       modelLoad: null,
       liveInference: null,
       batchInference: null,
+    },
+    liveTranscription: {
+      activeSources: 1,
+      activePipelines: 1,
+      activeConsumers: 2,
+      sharedPipelines: 1,
+      avoidedFeedCount: 5,
+    },
+    hardware: {
+      gpuAvailable: true,
+      gpuProbeError: null,
+      cudaAddon: {
+        isInstalled: true,
+        isActive: true,
+        isCompatible: true,
+        path: 'C:\\Users\\alice\\AppData\\Local\\sona\\runtimes\\cuda',
+        missingFiles: [],
+        validationError: null,
+        version: '1.0.0',
+        cudaVersion: '12.4',
+        llamaCppRef: 'abc',
+        sherpaOnnxVersion: '1.10',
+        requiredLlamaCppRef: 'abc',
+        requiredSherpaOnnxVersion: '1.10',
+        requiredVersion: null,
+        requiredCudaVersion: null,
+        downloadUrl: null,
+        expectedSha256: null,
+        updateAvailable: false,
+        updateCheckError: null,
+      },
+      os: 'windows',
+      arch: 'x86_64',
     },
     onboardingReady: true,
     punctuationRequired: false,
@@ -191,29 +233,39 @@ describe('diagnosticsService', () => {
     expect(JSON.stringify(mocks.invoke.mock.calls[0]?.[1])).not.toContain('liveModelConfigured');
   });
 
-  it('builds diagnostics UI spec in TS from Rust-owned fact fields', async () => {
+  it('builds diagnostics UI spec in TS from Rust-owned fact fields and suppresses WebView permission warnings on native probe', async () => {
     assertCoreSnapshotHasNoUiSpec(coreSnapshot);
 
     const snapshot = await diagnosticsService.collectSnapshot(t);
     const liveOverview = snapshot.overview.find((card) => card.id === 'live-record');
     const inputSection = snapshot.sections.find((section) => section.id === 'input-capture');
+    const hardwareSection = snapshot.sections.find((section) => section.id === 'hardware');
     const runtimeSection = snapshot.sections.find(
       (section) => section.id === 'runtime-environment'
     );
     const microphoneCheck = inputSection?.checks.find((check) => check.id === 'microphone-device');
     const logDirCheck = runtimeSection?.checks.find((check) => check.id === 'log-dir');
+    const decoderCheck = runtimeSection?.checks.find(
+      (check) => check.id === 'builtin-audio-decoder'
+    );
     const permissionCheck = inputSection?.checks.find(
       (check) => check.id === 'microphone-permission'
     );
+    const gpuCheck = hardwareSection?.checks.find((check) => check.id === 'gpu-acceleration');
+    const cudaCheck = hardwareSection?.checks.find((check) => check.id === 'cuda-addon');
+    const livePipelineCard = snapshot.metricCards.find((card) => card.id === 'live-pipeline');
 
     expect(snapshot.scannedAt).toBe('2026-05-03T00:00:00.000Z');
     expect(liveOverview).toEqual(
       expect.objectContaining({
         title: 'Live Record',
-        action: expect.objectContaining({
-          kind: 'request_microphone_permission',
-          label: '请求权限',
-        }),
+        status: 'ready',
+      })
+    );
+    expect(permissionCheck).toEqual(
+      expect.objectContaining({
+        status: 'ready',
+        action: undefined,
       })
     );
     expect(microphoneCheck).toEqual(
@@ -228,12 +280,156 @@ describe('diagnosticsService', () => {
         meta: 'C:\\app\\logs',
       })
     );
+    expect(decoderCheck?.status).toBe('ready');
+    expect(gpuCheck?.status).toBe('ready');
+    expect(cudaCheck?.status).toBe('ready');
+    expect(livePipelineCard?.tiles).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: 'sources', value: '1' }),
+        expect.objectContaining({ id: 'avoided', value: '5' }),
+      ])
+    );
+    expect(snapshot.healthSummary.overallStatus).toBe('ready');
+    expect(snapshot.pinnedIssues).toHaveLength(0);
+  });
+
+  it('surfaces WebView microphone permission warning when microphone probe falls back to browser', async () => {
+    const base = makeCoreSnapshot();
+    mocks.invoke.mockResolvedValueOnce({
+      ...base,
+      microphoneProbe: {
+        ...base.microphoneProbe,
+        source: 'browser',
+      },
+      permissionState: 'prompt',
+    });
+
+    const snapshot = await diagnosticsService.collectSnapshot(t);
+    const liveOverview = snapshot.overview.find((card) => card.id === 'live-record');
+    const inputSection = snapshot.sections.find((section) => section.id === 'input-capture');
+    const permissionCheck = inputSection?.checks.find(
+      (check) => check.id === 'microphone-permission'
+    );
+
+    expect(liveOverview).toEqual(
+      expect.objectContaining({
+        status: 'warning',
+        action: expect.objectContaining({
+          kind: 'request_microphone_permission',
+          label: '请求权限',
+        }),
+      })
+    );
+    expect(permissionCheck?.status).toBe('warning');
     expect(permissionCheck?.action).toEqual(
       expect.objectContaining({
         kind: 'request_microphone_permission',
         label: '请求权限',
       })
     );
+    expect(snapshot.pinnedIssues.map((item) => item.id)).toContain('microphone-permission');
+  });
+
+  it('flags missing CUDA addon when CUDA acceleration is explicitly selected', async () => {
+    const base = makeCoreSnapshot();
+    mocks.invoke.mockResolvedValueOnce({
+      ...base,
+      config: {
+        ...base.config,
+        gpuAcceleration: 'cuda',
+      },
+      hardware: {
+        ...base.hardware,
+        cudaAddon: {
+          ...base.hardware.cudaAddon,
+          isInstalled: false,
+          isActive: false,
+          isCompatible: false,
+        },
+      },
+    });
+
+    const snapshot = await diagnosticsService.collectSnapshot(t);
+    const hardwareSection = snapshot.sections.find((section) => section.id === 'hardware');
+    const cudaCheck = hardwareSection?.checks.find((check) => check.id === 'cuda-addon');
+
+    expect(cudaCheck?.status).toBe('missing');
+    expect(cudaCheck?.action?.kind).toBe('open_settings');
+    expect(snapshot.healthSummary.issueCount).toBe(1);
+  });
+
+  it('targets the Tools Voice Typing panel directly when Voice Typing needs setup', async () => {
+    const base = makeCoreSnapshot();
+    mocks.invoke.mockResolvedValueOnce({
+      ...base,
+      voiceTypingReadiness: {
+        ...base.voiceTypingReadiness,
+        state: 'needs_shortcut',
+      },
+    });
+
+    const snapshot = await diagnosticsService.collectSnapshot(t);
+    const runtimeSection = snapshot.sections.find(
+      (section) => section.id === 'runtime-environment'
+    );
+    const voiceTypingCheck = runtimeSection?.checks.find((check) => check.id === 'voice-typing');
+
+    expect(voiceTypingCheck?.action).toEqual({
+      kind: 'open_tool',
+      label: 'Open Voice Typing',
+      toolId: 'voice_typing',
+    });
+  });
+
+  it('sanitizes local user home directory paths in copied Markdown and exported JSON reports', async () => {
+    const snapshot = await diagnosticsService.collectSnapshot(t);
+    expect(sanitizeDiagnosticPath('C:\\Users\\alice\\AppData\\Local\\sona')).toBe(
+      'C:\\Users\\<USER>\\AppData\\Local\\sona'
+    );
+    expect(sanitizeDiagnosticPath('/Users/alice/Library/Logs/sona')).toBe(
+      '/Users/<USER>/Library/Logs/sona'
+    );
+    expect(sanitizeDiagnosticPath('/home/alice/.local/share/sona')).toBe(
+      '/home/<USER>/.local/share/sona'
+    );
+
+    const markdown = formatDiagnosticsMarkdown(snapshot, { version: '0.10.5', channel: 'dev' });
+    const json = formatDiagnosticsJson(snapshot, { version: '0.10.5', channel: 'dev' });
+
+    expect(markdown).toContain('# Sona Diagnostics Report');
+    expect(markdown).not.toContain('alice');
+    expect(json).not.toContain('alice');
+    expect(json).toContain('<USER>');
+  });
+
+  it('always generates English Markdown and JSON reports even when UI snapshot uses a non-English locale', async () => {
+    const zhTranslate = (key: string, options?: Record<string, unknown>) => {
+      const zhMap: Record<string, string> = {
+        'settings.mic_auto': '自动',
+        'settings.diagnostics.live_record_card': '实时录音',
+        'settings.diagnostics.models_section': '模型',
+        'settings.diagnostics.live_model_title': '实时录音模型',
+        'settings.diagnostics.health_ready': '本地诊断检查全部通过',
+        'settings.diagnostics.live_pipeline_title': '实时转录管线',
+        'settings.diagnostics.live_pipeline_sources': '活跃音频源',
+      };
+      return zhMap[key] ?? (options?.defaultValue as string | undefined) ?? key;
+    };
+
+    const zhSnapshot = await diagnosticsService.collectSnapshot(zhTranslate);
+    expect(zhSnapshot.healthSummary.headline).toBe('本地诊断检查全部通过');
+
+    const markdown = formatDiagnosticsMarkdown(zhSnapshot, { version: '0.10.5', channel: 'dev' });
+    const json = formatDiagnosticsJson(zhSnapshot, { version: '0.10.5', channel: 'dev' });
+
+    expect(markdown).toContain('## Models');
+    expect(markdown).toContain('**Live Record** [ready]');
+    expect(markdown).toContain('**Live Record Model** [ready]');
+    expect(markdown).toContain('**Live Transcription Pipeline**');
+    expect(markdown).not.toContain('实时录音');
+    expect(markdown).not.toContain('活跃音频源');
+    expect(json).toContain('"headline": "All local diagnostics checks passed"');
+    expect(json).not.toContain('本地诊断检查全部通过');
   });
 
   it('keeps batch-import overview ready when FFmpeg is optional and not installed', async () => {

@@ -138,6 +138,7 @@ impl From<FfiDiagnosticsConfigV1> for DiagnosticsConfigInput {
             microphone_id: value.microphone_id,
             ffmpeg_enabled: false,
             ffmpeg_path: "".to_string(),
+            gpu_acceleration: "auto".to_string(),
         }
     }
 }
@@ -224,6 +225,7 @@ impl From<FfiDiagnosticsDeviceProbeV1> for DeviceProbeInput {
         Self {
             options: value.options.into_iter().map(Into::into).collect(),
             available: value.available,
+            source: None,
             error_message: value.error_message,
         }
     }
@@ -316,6 +318,7 @@ impl From<FfiDiagnosticsInputV1> for DiagnosticsCoreInput {
             runtime_environment: value.runtime_environment.into(),
             asr_runtime_metrics: value.asr_runtime_metrics.into(),
             live_transcription: Default::default(),
+            hardware: Default::default(),
             onboarding_ready: value.onboarding_ready,
             punctuation_required: value.punctuation_required,
         }
