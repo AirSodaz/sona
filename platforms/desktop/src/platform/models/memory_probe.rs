@@ -1,7 +1,6 @@
 use sona_core::runtime::model_memory::{
     BYTES_PER_MB, GpuAdapterMemoryReading, MemoryProbePort, MemoryScope, ProcessMemoryReading,
 };
-#[cfg(any(target_os = "windows", target_os = "linux"))]
 use std::collections::HashMap;
 
 #[derive(Debug, Default)]
