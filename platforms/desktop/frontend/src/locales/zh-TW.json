@@ -3047,7 +3047,8 @@
       "memory_no_loaded_models": "目前記憶體中沒有已載入的本機模型。",
       "purge_summary_evicted": "已卸載 {{count}} 個閒置 LLM/翻譯模型（估算佔用記憶體 {{ram}} / 視訊記憶體 {{vram}}）。",
       "purge_summary_none": "目前沒有需要卸載的閒置本機 LLM 或翻譯模型。",
-      "purge_os_delta_note": "系統即時觀測：工作集 {{wsBefore}} → {{wsAfter}} MB，視訊記憶體 {{vramBefore}} → {{vramAfter}} MB（底層記憶體池可能延遲歸還系統）。"
+      "purge_os_delta_note": "系統即時觀測：工作集 {{wsBefore}} → {{wsAfter}} MB，視訊記憶體 {{vramBefore}} → {{vramAfter}} MB（底層記憶體池可能延遲歸還系統）。",
+      "purge_os_delta_ram_note": "系統即時觀測：工作集 {{wsBefore}} → {{wsAfter}} MB（底層記憶體池可能延遲歸還系統）。"
     },
     "language_zh_tw": "繁體中文",
     "language_ja": "日本語",

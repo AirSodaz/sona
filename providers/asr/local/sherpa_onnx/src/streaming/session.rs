@@ -5,10 +5,6 @@ use super::inference::{
 use super::telemetry::{
     build_live_metric, current_time_millis, log_model_load_metric, record_live_metric,
 };
-use sona_core::runtime::model_memory::{
-    LeaseCounter, ModelFamily, ModelMemoryEstimationHint, ModelMemoryRegistry, RegisteredModelSpec,
-    path_size_mb,
-};
 use crate::gpu::{is_int8_model, resolve_gpu_acceleration_plan};
 use crate::punctuation::{Punctuation, load_punctuation};
 use crate::recognizer::{
@@ -26,6 +22,10 @@ use sona_core::ports::asr::{
     AsrStreamingSession, LocalSherpaStreamingRequest,
 };
 use sona_core::ports::vad::{VadDetectionOptions, VadEngineSet, VadStreamEvent};
+use sona_core::runtime::model_memory::{
+    LeaseCounter, ModelFamily, ModelMemoryEstimationHint, ModelMemoryRegistry, RegisteredModelSpec,
+    path_size_mb,
+};
 use sona_core::transcription::asr_metrics::{
     AsrModelLoadMetric, calculate_rss_delta_mb, duration_to_ms,
 };
@@ -149,6 +149,9 @@ impl LocalSherpaSession {
 fn streaming_model_entry_id(key: &ModelConfigKey, provider_label: &str) -> String {
     // Include all ModelConfigKey dimensions so distinct active variants (e.g. different hotwords
     // or ITN flags) never collide in ModelMemoryRegistry or UI keys.
+    let canonical_path = Path::new(&key.model_path)
+        .canonicalize()
+        .unwrap_or_else(|_| Path::new(&key.model_path).to_path_buf());
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     let mut mix = |bytes: &[u8]| {
         for &b in bytes {
@@ -166,7 +169,9 @@ fn streaming_model_entry_id(key: &ModelConfigKey, provider_label: &str) -> Strin
     }
     format!(
         "asr_streaming:{}:{}:{}:{hash:016x}",
-        key.model_path, key.model_type, provider_label
+        canonical_path.display(),
+        key.model_type,
+        provider_label
     )
 }
 
@@ -178,6 +183,9 @@ pub async fn resolve_punctuation(
     if p_path.is_empty() || !Path::new(&p_path).exists() {
         return None;
     }
+    let canonical_p = Path::new(&p_path)
+        .canonicalize()
+        .unwrap_or_else(|_| Path::new(&p_path).to_path_buf());
     let cell = pool.punctuation_cell_for_path(p_path.clone()).await;
     let mut cold_loaded = false;
     let mut window = None;
@@ -193,7 +201,7 @@ pub async fn resolve_punctuation(
         .ok()
         .cloned()?;
 
-    let model_id = format!("punct:{p_path}");
+    let model_id = format!("punct:{}", canonical_p.display());
     if cold_loaded && let Some(window) = window {
         let file_size_mb = path_size_mb(Path::new(&p_path));
         let measured = ModelMemoryRegistry::global().finish_load_window(
@@ -317,8 +325,13 @@ async fn load_streaming_resources(
 
     let reused_from_pool = !cold_loaded;
     if cold_loaded {
-        // Warmup faults in mmap weights / runtime buffers before post-load sampling.
-        crate::recognizer::warmup_recognizer_dry_run(&recognizer);
+        // Warmup faults in mmap weights / runtime buffers before post-load sampling without
+        // blocking the Tokio async worker thread.
+        let warmup_recognizer = Arc::clone(&recognizer);
+        let _ = tokio::task::spawn_blocking(move || {
+            crate::recognizer::warmup_recognizer_dry_run(&warmup_recognizer);
+        })
+        .await;
     } else {
         // Concurrent waiters that skipped `get_or_try_init` must read the final rekeyed provider.
         resolved_provider = recognizer_pool
@@ -327,7 +340,9 @@ async fn load_streaming_resources(
             .unwrap_or(resolved_provider);
     }
 
-    let provider_label = resolved_provider.clone().unwrap_or_else(|| "cpu".to_string());
+    let provider_label = resolved_provider
+        .clone()
+        .unwrap_or_else(|| "cpu".to_string());
     let model_entry_id = streaming_model_entry_id(&config_key, &provider_label);
 
     let (

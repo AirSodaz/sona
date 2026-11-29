@@ -227,12 +227,17 @@ impl AsrBatchProcessor for LocalAsrBatchProcessor {
             decode_ms: elapsed_ms,
             emit_latency_ms: None,
             total_ms: Some(elapsed_ms),
-            rtf: sona_core::transcription::asr_metrics::calculate_rtf(elapsed_ms, audio_duration_ms),
+            rtf: sona_core::transcription::asr_metrics::calculate_rtf(
+                elapsed_ms,
+                audio_duration_ms,
+            ),
             segment_count: Some(output.len()),
             process_rss_mb: memory_reading.preferred_ram_mb(),
             process_vram_mb: memory_reading.process_vram_mb,
         };
-        state.record_batch_inference_metric(batch_metric.clone()).await;
+        state
+            .record_batch_inference_metric(batch_metric.clone())
+            .await;
         super::metrics::log_inference_metric(&batch_metric);
         log::info!(
             "[BatchASR] complete instance_id={} raw_segments={} output_segments={} last_end_s={:.3}",

@@ -204,7 +204,10 @@ impl RecognizerPool {
             (cell, false, matched_provider)
         } else {
             let cell = Arc::new(OnceCell::new());
-            recognizers.insert(key.with_gpu_provider(primary_provider.clone()), cell.clone());
+            recognizers.insert(
+                key.with_gpu_provider(primary_provider.clone()),
+                cell.clone(),
+            );
             (cell, true, primary_provider)
         }
     }
@@ -923,8 +926,13 @@ mod tests {
         let rec = Arc::new(Recognizer::test_dummy());
         assert!(cell.set(rec.clone()).is_ok());
 
-        pool.rekey_recognizer_gpu_provider(&base_key, &Some("cuda".to_string()), None, cell.clone())
-            .await;
+        pool.rekey_recognizer_gpu_provider(
+            &base_key,
+            &Some("cuda".to_string()),
+            None,
+            cell.clone(),
+        )
+        .await;
 
         let (reused_cell, reused_is_new, reused_matched) = pool
             .recognizer_cell_and_provider_for_gpu_plan(
@@ -1340,8 +1348,13 @@ mod tests {
                 Some("cuda".to_string()),
             )
             .await;
-        pool.rekey_recognizer_gpu_provider(&base_key, &Some("cuda".to_string()), None, cell.clone())
-            .await;
+        pool.rekey_recognizer_gpu_provider(
+            &base_key,
+            &Some("cuda".to_string()),
+            None,
+            cell.clone(),
+        )
+        .await;
 
         assert_eq!(
             pool.resolve_recognizer_gpu_provider(&base_key, &cell).await,

@@ -1,4 +1,5 @@
 import type React from 'react';
+import { getActionBusyKey } from '../../services/diagnostics/helpers';
 import type {
   DiagnosticAction,
   DiagnosticCheck,
@@ -141,7 +142,7 @@ export function DiagnosticsHealthBanner({
                   <Button
                     tier="secondary"
                     size="sm"
-                    loading={busyAction === issue.action.kind}
+                    loading={busyAction === getActionBusyKey(issue.action)}
                     onClick={() => issue.action && void onAction(issue.action)}
                   >
                     {issue.action.label}

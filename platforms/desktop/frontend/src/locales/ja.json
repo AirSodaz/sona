@@ -3047,7 +3047,8 @@
       "memory_no_loaded_models": "現在メモリに読み込まれているローカルモデルはありません。",
       "purge_summary_evicted": "アイドル状態のLLM/翻訳モデルを {{count}} 件アンロードしました（推定 RAM {{ram}} / VRAM {{vram}}）。",
       "purge_summary_none": "解放対象のアイドル状態のローカルLLMまたは翻訳モデルはありません。",
-      "purge_os_delta_note": "OS実測値: ワーキングセット {{wsBefore}} → {{wsAfter}} MB、VRAM {{vramBefore}} → {{vramAfter}} MB（アロケータの返却は遅延する場合があります）。"
+      "purge_os_delta_note": "OS実測値: ワーキングセット {{wsBefore}} → {{wsAfter}} MB、VRAM {{vramBefore}} → {{vramAfter}} MB（アロケータの返却は遅延する場合があります）。",
+      "purge_os_delta_ram_note": "OS実測値: ワーキングセット {{wsBefore}} → {{wsAfter}} MB（アロケータの返却は遅延する場合があります）。"
     },
     "language_zh_tw": "繁體中文",
     "language_ja": "日本語",

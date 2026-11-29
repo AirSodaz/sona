@@ -3047,7 +3047,8 @@
       "memory_no_loaded_models": "현재 메모리에 로드된 로컬 모델이 없습니다.",
       "purge_summary_evicted": "유휴 LLM/번역 모델 {{count}}개를 언로드했습니다(추정 RAM {{ram}} / VRAM {{vram}}).",
       "purge_summary_none": "언로드할 유휴 로컬 LLM 또는 번역 모델이 없습니다.",
-      "purge_os_delta_note": "OS 관측치: 워킹 셋 {{wsBefore}} → {{wsAfter}} MB, VRAM {{vramBefore}} → {{vramAfter}} MB(할당자가 메모리를 지연 반환할 수 있음)."
+      "purge_os_delta_note": "OS 관측치: 워킹 셋 {{wsBefore}} → {{wsAfter}} MB, VRAM {{vramBefore}} → {{vramAfter}} MB(할당자가 메모리를 지연 반환할 수 있음).",
+      "purge_os_delta_ram_note": "OS 관측치: 워킹 셋 {{wsBefore}} → {{wsAfter}} MB(할당자가 메모리를 지연 반환할 수 있음)."
     },
     "language_zh_tw": "繁體中文",
     "language_ja": "日本語",

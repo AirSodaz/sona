@@ -1,4 +1,5 @@
 import type React from 'react';
+import { getActionBusyKey } from '../../services/diagnostics/helpers';
 import type { DiagnosticAction, DiagnosticOverviewCard } from '../../types/diagnostics';
 import { Button } from '../ui/Button';
 import { DiagnosticStatusBadge } from './DiagnosticStatusBadge';
@@ -44,7 +45,7 @@ export function DiagnosticsScenarioGrid({
                 <Button
                   tier="secondary"
                   size="sm"
-                  loading={busyAction === action.kind}
+                  loading={busyAction === getActionBusyKey(action)}
                   className="panel-modal-inline-action diagnostics-inline-action"
                   onClick={() => void onAction(action)}
                 >

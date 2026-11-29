@@ -139,33 +139,42 @@ pub(crate) fn should_fallback_to_nvml(process_vram_mb: Option<f64>) -> bool {
 }
 
 #[cfg(target_os = "windows")]
+#[derive(Default)]
+struct WindowsVramSample {
+    process_vram_mb: Option<f64>,
+    process_vram_shared_mb: Option<f64>,
+    vram_source: Option<String>,
+    vram_scope: Option<MemoryScope>,
+    gpu_adapters: Vec<GpuAdapterMemoryReading>,
+}
+
+#[cfg(target_os = "windows")]
 fn sample_desktop_process_memory() -> ProcessMemoryReading {
     let (private_commit_mb, resident_working_set_mb) = sample_windows_ram();
-    let (mut process_vram_mb, process_vram_shared_mb, mut vram_source, mut vram_scope, mut gpu_adapters) =
-        sample_windows_dxgi_vram();
+    let mut vram = sample_windows_dxgi_vram();
 
     // Only query NVML when DXGI has no positive process VRAM reading (e.g. headless/TCC GPUs).
-    if should_fallback_to_nvml(process_vram_mb)
+    if should_fallback_to_nvml(vram.process_vram_mb)
         && let Some(nvml_adapters) = sample_nvml_process_vram()
     {
         let nvml_total_mb: f64 = nvml_adapters.iter().map(|a| a.dedicated_used_mb).sum();
         if nvml_total_mb > 0.0 {
-            process_vram_mb = Some(nvml_total_mb);
-            vram_source = Some("nvml".to_string());
-            vram_scope = Some(MemoryScope::Process);
-            gpu_adapters = nvml_adapters;
+            vram.process_vram_mb = Some(nvml_total_mb);
+            vram.vram_source = Some("nvml".to_string());
+            vram.vram_scope = Some(MemoryScope::Process);
+            vram.gpu_adapters = nvml_adapters;
         }
     }
 
     ProcessMemoryReading {
         private_commit_mb,
         resident_working_set_mb,
-        process_vram_mb,
-        process_vram_shared_mb,
-        vram_source,
-        vram_scope,
+        process_vram_mb: vram.process_vram_mb,
+        process_vram_shared_mb: vram.process_vram_shared_mb,
+        vram_source: vram.vram_source,
+        vram_scope: vram.vram_scope,
         device_global_vram_mb: None,
-        gpu_adapters,
+        gpu_adapters: vram.gpu_adapters,
     }
 }
 
@@ -177,8 +186,10 @@ fn sample_windows_ram() -> (Option<f64>, Option<f64>) {
     use windows::Win32::System::Threading::GetCurrentProcess;
 
     unsafe {
-        let mut counters = PROCESS_MEMORY_COUNTERS_EX::default();
-        counters.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+        let mut counters = PROCESS_MEMORY_COUNTERS_EX {
+            cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+            ..Default::default()
+        };
         let ok = K32GetProcessMemoryInfo(
             GetCurrentProcess(),
             (&mut counters as *mut PROCESS_MEMORY_COUNTERS_EX).cast::<PROCESS_MEMORY_COUNTERS>(),
@@ -195,13 +206,7 @@ fn sample_windows_ram() -> (Option<f64>, Option<f64>) {
 }
 
 #[cfg(target_os = "windows")]
-fn sample_windows_dxgi_vram() -> (
-    Option<f64>,
-    Option<f64>,
-    Option<String>,
-    Option<MemoryScope>,
-    Vec<GpuAdapterMemoryReading>,
-) {
+fn sample_windows_dxgi_vram() -> WindowsVramSample {
     use windows::Win32::Graphics::Dxgi::{
         CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_MEMORY_SEGMENT_GROUP_LOCAL,
         DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO, IDXGIAdapter3,
@@ -210,7 +215,7 @@ fn sample_windows_dxgi_vram() -> (
     use windows::core::Interface;
 
     let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
-        return (None, None, None, None, Vec::new());
+        return WindowsVramSample::default();
     };
 
     let mut adapters = Vec::new();
@@ -220,6 +225,7 @@ fn sample_windows_dxgi_vram() -> (
     let mut index = 0u32;
 
     while let Ok(adapter1) = unsafe { factory.EnumAdapters1(index) } {
+        let adapter_index = index;
         index += 1;
         let Ok(desc) = (unsafe { adapter1.GetDesc1() }) else {
             continue;
@@ -269,7 +275,7 @@ fn sample_windows_dxgi_vram() -> (
 
         adapters.push(GpuAdapterMemoryReading {
             name: if name.is_empty() {
-                format!("GPU #{index}")
+                format!("GPU #{adapter_index}")
             } else {
                 name
             },
@@ -281,15 +287,15 @@ fn sample_windows_dxgi_vram() -> (
     }
 
     if adapters.is_empty() {
-        (None, None, None, None, adapters)
+        WindowsVramSample::default()
     } else {
-        (
-            Some(total_dedicated_mb),
-            any_shared.then_some(total_shared_mb),
-            Some("dxgi".to_string()),
-            Some(MemoryScope::Process),
-            adapters,
-        )
+        WindowsVramSample {
+            process_vram_mb: Some(total_dedicated_mb),
+            process_vram_shared_mb: any_shared.then_some(total_shared_mb),
+            vram_source: Some("dxgi".to_string()),
+            vram_scope: Some(MemoryScope::Process),
+            gpu_adapters: adapters,
+        }
     }
 }
 
@@ -504,9 +510,7 @@ fn sample_nvml_process_vram() -> Option<Vec<GpuAdapterMemoryReading>> {
         let lib_handle = {
             use windows::Win32::System::LibraryLoader::LoadLibraryW;
             use windows::core::w;
-            LoadLibraryW(w!("nvml.dll"))
-                .ok()
-                .map(|h| h.0 as *mut c_void)
+            LoadLibraryW(w!("nvml.dll")).ok().map(|h| h.0)
         };
         #[cfg(target_os = "linux")]
         let lib_handle = {
@@ -669,7 +673,10 @@ mod tests {
     fn nvml_filters_wddm_unavailable_sentinel() {
         assert_eq!(filter_nvml_used_bytes(u64::MAX), None);
         assert_eq!(filter_nvml_used_bytes(0), None);
-        assert_eq!(filter_nvml_used_bytes(512 * 1024 * 1024), Some(512 * 1024 * 1024));
+        assert_eq!(
+            filter_nvml_used_bytes(512 * 1024 * 1024),
+            Some(512 * 1024 * 1024)
+        );
     }
 
     #[test]
@@ -692,7 +699,10 @@ Private_Dirty:     65536 kB
         assert_eq!(parsed.private_commit_mb, Some(64.0));
         assert_eq!(parsed.resident_working_set_mb, Some(150.0));
 
-        assert_eq!(parse_linux_statm("10000 4096 1024 0 0 0 0", 4096), Some(16.0));
+        assert_eq!(
+            parse_linux_statm("10000 4096 1024 0 0 0 0", 4096),
+            Some(16.0)
+        );
     }
 
     #[test]

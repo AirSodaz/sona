@@ -3009,7 +3009,8 @@
       "memory_no_loaded_models": "当前内存中没有已加载的本地模型。",
       "purge_summary_evicted": "已卸载 {{count}} 个闲置 LLM/翻译模型（估算占用内存 {{ram}} / 显存 {{vram}}）。",
       "purge_summary_none": "当前没有需要卸载的闲置本地 LLM 或翻译模型。",
-      "purge_os_delta_note": "系统实时观测：工作集 {{wsBefore}} → {{wsAfter}} MB，显存 {{vramBefore}} → {{vramAfter}} MB（底层内存池可能延迟归还系统）。"
+      "purge_os_delta_note": "系统实时观测：工作集 {{wsBefore}} → {{wsAfter}} MB，显存 {{vramBefore}} → {{vramAfter}} MB（底层内存池可能延迟归还系统）。",
+      "purge_os_delta_ram_note": "系统实时观测：工作集 {{wsBefore}} → {{wsAfter}} MB（底层内存池可能延迟归还系统）。"
     },
     "language_zh_tw": "繁體中文",
     "language_ja": "日本語",

@@ -762,79 +762,93 @@ export function SettingsLLMServiceTab({
                       })}
                 </div>
                 <div style={{ marginTop: '2px' }}>
-                  {t('settings.llm.purge_os_delta_note', {
-                    wsBefore: formatOptionalMb(purgeResult.before?.residentWorkingSetMb, false),
-                    wsAfter: formatOptionalMb(purgeResult.after?.residentWorkingSetMb, false),
-                    vramBefore: formatOptionalMb(purgeResult.before?.processVramMb, false),
-                    vramAfter: formatOptionalMb(purgeResult.after?.processVramMb, false),
-                    defaultValue:
-                      'OS observation: Working Set {{wsBefore}} → {{wsAfter}} MB, VRAM {{vramBefore}} → {{vramAfter}} MB (allocators may return arenas lazily).',
-                  })}
+                  {Number.isFinite(purgeResult.before?.processVramMb) ||
+                  Number.isFinite(purgeResult.after?.processVramMb)
+                    ? t('settings.llm.purge_os_delta_note', {
+                        wsBefore: formatOptionalMb(purgeResult.before?.residentWorkingSetMb, false),
+                        wsAfter: formatOptionalMb(purgeResult.after?.residentWorkingSetMb, false),
+                        vramBefore: formatOptionalMb(purgeResult.before?.processVramMb, false),
+                        vramAfter: formatOptionalMb(purgeResult.after?.processVramMb, false),
+                        defaultValue:
+                          'OS observation: Working Set {{wsBefore}} → {{wsAfter}} MB, VRAM {{vramBefore}} → {{vramAfter}} MB (allocators may return arenas lazily).',
+                      })
+                    : t('settings.llm.purge_os_delta_ram_note', {
+                        wsBefore: formatOptionalMb(purgeResult.before?.residentWorkingSetMb, false),
+                        wsAfter: formatOptionalMb(purgeResult.after?.residentWorkingSetMb, false),
+                        defaultValue:
+                          'OS observation: Working Set {{wsBefore}} → {{wsAfter}} MB (allocators may return arenas lazily).',
+                      })}
                 </div>
               </div>
             )}
 
             {(memorySnapshot?.loadedModels?.length ?? 0) > 0 ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                {(memorySnapshot?.loadedModels ?? []).map((entry) => (
-                  <div
-                    key={entry.id}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: '8px',
-                      padding: '7px 10px',
-                      borderRadius: 'var(--radius-sm)',
-                      border: '1px solid var(--color-border-subtle)',
-                      background: 'var(--color-bg-subtle)',
-                      fontSize: '12px',
-                    }}
-                  >
-                    <div style={{ minWidth: 0 }}>
-                      <div
-                        style={{
-                          fontWeight: 600,
-                          color: 'var(--color-text-primary)',
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
-                        }}
-                      >
-                        {entry.displayName}
-                      </div>
-                      <div style={{ color: 'var(--color-text-tertiary)' }}>
-                        {formatModelFamily(t, entry.family)} · {entry.executionProvider} ·{' '}
-                        {entry.activeLeases > 0
-                          ? t('settings.llm.memory_lease_active', {
-                              count: entry.activeLeases,
-                              defaultValue: 'In use ({{count}})',
-                            })
-                          : t('settings.llm.memory_lease_idle', { defaultValue: 'Idle' })}
-                      </div>
-                    </div>
+                {(memorySnapshot?.loadedModels ?? []).map((entry) => {
+                  const entryRamMb = entry.estimatedRamMb ?? entry.ramDeltaMb;
+                  const entryVramMb = entry.estimatedVramMb ?? entry.vramDeltaMb;
+                  return (
                     <div
+                      key={entry.id}
                       style={{
-                        textAlign: 'right',
-                        whiteSpace: 'nowrap',
-                        fontVariantNumeric: 'tabular-nums',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '8px',
+                        padding: '7px 10px',
+                        borderRadius: 'var(--radius-sm)',
+                        border: '1px solid var(--color-border-subtle)',
+                        background: 'var(--color-bg-subtle)',
+                        fontSize: '12px',
                       }}
                     >
-                      <div>
-                        RAM:{' '}
-                        {Number.isFinite(entry.estimatedRamMb)
-                          ? `${(entry.estimatedRamMb as number).toFixed(1)} MB`
-                          : '—'}
+                      <div style={{ minWidth: 0 }}>
+                        <div
+                          style={{
+                            fontWeight: 600,
+                            color: 'var(--color-text-primary)',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {entry.displayName}
+                        </div>
+                        <div style={{ color: 'var(--color-text-tertiary)' }}>
+                          {formatModelFamily(t, entry.family)} · {entry.executionProvider} ·{' '}
+                          {entry.activeLeases > 0
+                            ? t('settings.llm.memory_lease_active', {
+                                count: entry.activeLeases,
+                                defaultValue: 'In use ({{count}})',
+                              })
+                            : t('settings.llm.memory_lease_idle', { defaultValue: 'Idle' })}
+                        </div>
                       </div>
-                      {Number.isFinite(entry.estimatedVramMb) &&
-                        (entry.estimatedVramMb as number) > 0 && (
-                          <div style={{ color: 'var(--color-text-secondary)' }}>
-                            VRAM: {(entry.estimatedVramMb as number).toFixed(1)} MB
-                          </div>
-                        )}
+                      <div
+                        style={{
+                          textAlign: 'right',
+                          whiteSpace: 'nowrap',
+                          fontVariantNumeric: 'tabular-nums',
+                        }}
+                      >
+                        <div>
+                          {t('settings.diagnostics.metric_est_ram', { defaultValue: 'Est. RAM' })}:{' '}
+                          {formatOptionalMb(entryRamMb)}
+                        </div>
+                        {typeof entryVramMb === 'number' &&
+                          Number.isFinite(entryVramMb) &&
+                          entryVramMb > 0 && (
+                            <div style={{ color: 'var(--color-text-secondary)' }}>
+                              {t('settings.diagnostics.metric_est_vram', {
+                                defaultValue: 'Est. VRAM',
+                              })}
+                              : {formatOptionalMb(entryVramMb)}
+                            </div>
+                          )}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             ) : (
               <div style={{ fontSize: '12px', color: 'var(--color-text-tertiary)' }}>

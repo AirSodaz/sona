@@ -13,7 +13,8 @@ use sona_core::ports::translation::{
 };
 use sona_core::runtime::model_memory::{
     EvictedModelSummary, LoadedModelGuard, ModelFamily, ModelMemoryEstimationHint,
-    ModelMemoryPurgeResult, ModelMemoryRegistry, RegisteredModelSpec, path_size_mb,
+    ModelMemoryPurgeResult, ModelMemoryRegistry, RegisteredModelSpec, llama_execution_provider,
+    llama_gpu_offload_ratio, path_size_mb,
 };
 use sona_llama_cpp::llama_cpp_2::llama_backend::LlamaBackend;
 use sona_llama_cpp::llama_cpp_2::model::LlamaModel;
@@ -357,16 +358,8 @@ impl LocalModelPool {
         let last_used_at = Arc::new(Mutex::new(Instant::now()));
         let is_switched_out = Arc::new(AtomicBool::new(false));
         let file_size_mb = path_size_mb(&cache_key.0);
-        let gpu_offload_ratio = if n_gpu_layers > 0 { 1.0 } else { 0.0 };
-        let exec_provider = if n_gpu_layers > 0 {
-            if cfg!(target_os = "macos") {
-                "metal"
-            } else {
-                "gpu"
-            }
-        } else {
-            "cpu"
-        };
+        let gpu_offload_ratio = llama_gpu_offload_ratio(n_gpu_layers, model_arc.n_layer());
+        let exec_provider = llama_execution_provider(n_gpu_layers);
         let measured = registry.finish_load_window(
             window,
             &ModelMemoryEstimationHint {
@@ -687,30 +680,26 @@ impl LocalModelPool {
 
         let mut evicted_models: Vec<EvictedModelSummary> = Vec::new();
         for entry in &llm_dropped {
-            evicted_models.push(
-                registry
-                    .entry_summary_for_id(&entry.id)
-                    .unwrap_or(EvictedModelSummary {
-                        id: entry.id.clone(),
-                        family: ModelFamily::LocalLlm,
-                        display_name: entry.id.clone(),
-                        estimated_ram_mb: None,
-                        estimated_vram_mb: None,
-                    }),
-            );
+            evicted_models.push(registry.entry_summary_for_id(&entry.id).unwrap_or(
+                EvictedModelSummary {
+                    id: entry.id.clone(),
+                    family: ModelFamily::LocalLlm,
+                    display_name: entry.id.clone(),
+                    estimated_ram_mb: None,
+                    estimated_vram_mb: None,
+                },
+            ));
         }
         for entry in &onnx_dropped {
-            evicted_models.push(
-                registry
-                    .entry_summary_for_id(&entry.id)
-                    .unwrap_or(EvictedModelSummary {
-                        id: entry.id.clone(),
-                        family: ModelFamily::OnnxNmt,
-                        display_name: entry.id.clone(),
-                        estimated_ram_mb: None,
-                        estimated_vram_mb: None,
-                    }),
-            );
+            evicted_models.push(registry.entry_summary_for_id(&entry.id).unwrap_or(
+                EvictedModelSummary {
+                    id: entry.id.clone(),
+                    family: ModelFamily::OnnxNmt,
+                    display_name: entry.id.clone(),
+                    estimated_ram_mb: None,
+                    estimated_vram_mb: None,
+                },
+            ));
         }
 
         if !llm_dropped.is_empty() || !onnx_dropped.is_empty() {
@@ -737,8 +726,7 @@ impl LocalModelPool {
             evicted_model_count: evicted_models.len(),
             evicted_models,
             estimated_freed_ram_mb: (!ram_vals.is_empty()).then(|| ram_vals.iter().sum::<f64>()),
-            estimated_freed_vram_mb: (!vram_vals.is_empty())
-                .then(|| vram_vals.iter().sum::<f64>()),
+            estimated_freed_vram_mb: (!vram_vals.is_empty()).then(|| vram_vals.iter().sum::<f64>()),
             before,
             after,
             snapshot,

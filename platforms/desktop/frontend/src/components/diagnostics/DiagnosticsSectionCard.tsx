@@ -1,4 +1,5 @@
 import type React from 'react';
+import { getActionBusyKey } from '../../services/diagnostics/helpers';
 import type { DiagnosticAction, DiagnosticCheck, DiagnosticSection } from '../../types/diagnostics';
 import { Button } from '../ui/Button';
 import { DiagnosticStatusBadge } from './DiagnosticStatusBadge';
@@ -26,7 +27,7 @@ function DiagnosticCheckRow({
               <Button
                 tier="secondary"
                 size="sm"
-                loading={busyAction === action.kind}
+                loading={busyAction === getActionBusyKey(action)}
                 className="diagnostics-inline-action"
                 onClick={() => void onAction(action)}
               >

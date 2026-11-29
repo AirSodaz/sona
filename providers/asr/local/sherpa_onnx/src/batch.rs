@@ -48,7 +48,10 @@ struct GuardedBatchModel<T: ?Sized> {
     _memory_guard: LoadedModelGuard,
 }
 
-type CachedOfflineRecognizer = Option<(OfflineRecognizerCacheKey, GuardedBatchModel<SafeOfflineRecognizer>)>;
+type CachedOfflineRecognizer = Option<(
+    OfflineRecognizerCacheKey,
+    GuardedBatchModel<SafeOfflineRecognizer>,
+)>;
 type CachedPunctuation = Option<(PathBuf, GuardedBatchModel<dyn PunctuationModel>)>;
 type CachedAligner = Option<(PathBuf, GuardedBatchModel<dyn SegmentAlignerPort>)>;
 
@@ -59,19 +62,49 @@ static PUNCTUATION_CACHE: LazyLock<Mutex<CachedPunctuation>> = LazyLock::new(|| 
 
 static ALIGNER_CACHE: LazyLock<Mutex<CachedAligner>> = LazyLock::new(|| Mutex::new(None));
 
+fn offline_model_entry_id(key: &OfflineRecognizerCacheKey, provider_label: &str) -> String {
+    let canonical_path = key
+        .model_path
+        .canonicalize()
+        .unwrap_or_else(|_| key.model_path.clone());
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut mix = |bytes: &[u8]| {
+        for &b in bytes {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    };
+    mix(&key.num_threads.to_le_bytes());
+    mix(&[u8::from(key.enable_itn)]);
+    mix(key.language.as_bytes());
+    if let Some(hotwords) = key.hotwords.as_deref() {
+        mix(hotwords.as_bytes());
+    }
+    if let Some(fc) = key.file_config.as_ref() {
+        for name in fc.file_names() {
+            mix(name.as_bytes());
+        }
+    }
+    format!(
+        "asr_batch:{}:{}:{}:{hash:016x}",
+        canonical_path.display(),
+        key.model_type,
+        provider_label
+    )
+}
+
 pub(crate) fn get_or_create_offline_recognizer(
     key: OfflineRecognizerCacheKey,
 ) -> Result<Arc<SafeOfflineRecognizer>, AsrPortError> {
+    let provider_label = key.provider.clone().unwrap_or_else(|| "cpu".to_string());
+    let model_entry_id = offline_model_entry_id(&key, &provider_label);
     let mut cache = OFFLINE_RECOGNIZER_CACHE
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     if let Some((_, entry)) = cache.as_ref().filter(|(cached_key, _)| cached_key == &key) {
-        ModelMemoryRegistry::global().touch_model(&format!(
-            "asr_batch:{}:{}:{}",
-            key.model_path.display(),
-            key.model_type,
-            key.provider.as_deref().unwrap_or("cpu")
-        ));
+        ModelMemoryRegistry::global().touch_model(&model_entry_id);
         return Ok(Arc::clone(&entry.model));
     }
 
@@ -95,7 +128,6 @@ pub(crate) fn get_or_create_offline_recognizer(
         key.provider.as_deref(),
     )?);
 
-    let provider_label = key.provider.clone().unwrap_or_else(|| "cpu".to_string());
     let file_size_mb = path_size_mb(&key.model_path);
     let is_gpu = !provider_label.eq_ignore_ascii_case("cpu");
     let measured = registry.finish_load_window(
@@ -109,12 +141,7 @@ pub(crate) fn get_or_create_offline_recognizer(
         },
     );
     let guard = registry.register_model(RegisteredModelSpec {
-        id: format!(
-            "asr_batch:{}:{}:{}",
-            key.model_path.display(),
-            key.model_type,
-            provider_label
-        ),
+        id: model_entry_id,
         family: ModelFamily::AsrBatch,
         display_name: key
             .model_path
@@ -156,19 +183,21 @@ pub(crate) fn get_or_create_punctuation(
     if path.as_os_str().is_empty() {
         return Ok(None);
     }
+    let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let model_id = format!("punct_batch:{}", canonical.display());
     let mut cache = PUNCTUATION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, entry)) = cache
         .as_ref()
-        .filter(|(cached_path, _)| cached_path == path)
+        .filter(|(cached_path, _)| cached_path == &canonical)
     {
-        ModelMemoryRegistry::global().touch_model(&format!("punct_batch:{}", path.display()));
+        ModelMemoryRegistry::global().touch_model(&model_id);
         return Ok(Some(Arc::clone(&entry.model)));
     }
     *cache = None;
     let registry = ModelMemoryRegistry::global();
     let window = registry.begin_load_window();
-    if let Some(loaded) = load_configured_punctuation(engines, Some(path))? {
-        let file_size_mb = path_size_mb(path);
+    if let Some(loaded) = load_configured_punctuation(engines, Some(&canonical))? {
+        let file_size_mb = path_size_mb(&canonical);
         let measured = registry.finish_load_window(
             window,
             &ModelMemoryEstimationHint {
@@ -180,14 +209,14 @@ pub(crate) fn get_or_create_punctuation(
             },
         );
         let guard = registry.register_model(RegisteredModelSpec {
-            id: format!("punct_batch:{}", path.display()),
+            id: model_id,
             family: ModelFamily::Punctuation,
-            display_name: path
+            display_name: canonical
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or("Punctuation")
                 .to_string(),
-            model_path: path.to_string_lossy().into_owned(),
+            model_path: canonical.to_string_lossy().into_owned(),
             execution_provider: "cpu".to_string(),
             uses_mmap: false,
             file_size_mb,
@@ -201,7 +230,7 @@ pub(crate) fn get_or_create_punctuation(
             default_leases: 0,
         });
         *cache = Some((
-            path.to_path_buf(),
+            canonical,
             GuardedBatchModel {
                 model: Arc::clone(&loaded),
                 _memory_guard: guard,
@@ -225,21 +254,23 @@ pub(crate) fn get_or_create_aligner(
     if path.as_os_str().is_empty() {
         return Ok(None);
     }
+    let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let model_id = format!("aligner:{}", canonical.display());
     let mut cache = ALIGNER_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, entry)) = cache
         .as_ref()
-        .filter(|(cached_path, _)| cached_path == path)
+        .filter(|(cached_path, _)| cached_path == &canonical)
     {
-        ModelMemoryRegistry::global().touch_model(&format!("aligner:{}", path.display()));
+        ModelMemoryRegistry::global().touch_model(&model_id);
         return Ok(Some(Arc::clone(&entry.model)));
     }
     *cache = None;
     let registry = ModelMemoryRegistry::global();
     let window = registry.begin_load_window();
-    if let Some(loaded) = load_configured_aligner(engines, Some(path))
+    if let Some(loaded) = load_configured_aligner(engines, Some(&canonical))
         .map_err(|err| AsrPortError::new(AsrPortErrorKind::Model, err.to_string()))?
     {
-        let file_size_mb = path_size_mb(path);
+        let file_size_mb = path_size_mb(&canonical);
         let measured = registry.finish_load_window(
             window,
             &ModelMemoryEstimationHint {
@@ -251,14 +282,14 @@ pub(crate) fn get_or_create_aligner(
             },
         );
         let guard = registry.register_model(RegisteredModelSpec {
-            id: format!("aligner:{}", path.display()),
+            id: model_id,
             family: ModelFamily::Aligner,
-            display_name: path
+            display_name: canonical
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or("Aligner")
                 .to_string(),
-            model_path: path.to_string_lossy().into_owned(),
+            model_path: canonical.to_string_lossy().into_owned(),
             execution_provider: "cpu".to_string(),
             uses_mmap: false,
             file_size_mb,
@@ -272,7 +303,7 @@ pub(crate) fn get_or_create_aligner(
             default_leases: 0,
         });
         *cache = Some((
-            path.to_path_buf(),
+            canonical,
             GuardedBatchModel {
                 model: Arc::clone(&loaded),
                 _memory_guard: guard,

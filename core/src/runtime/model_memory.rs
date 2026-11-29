@@ -551,8 +551,10 @@ fn calibrate_load_measurement(
     had_concurrent_activity: bool,
     hint: &ModelMemoryEstimationHint,
 ) -> CompletedLoadMeasurement {
-    let working_set_delta_mb =
-        delta_opt(before.resident_working_set_mb, after.resident_working_set_mb);
+    let working_set_delta_mb = delta_opt(
+        before.resident_working_set_mb,
+        after.resident_working_set_mb,
+    );
     let private_commit_delta_mb = delta_opt(before.private_commit_mb, after.private_commit_mb);
 
     // For mmap-backed models (e.g. llama.cpp GGUF), weights sit in file-backed Working Set,
@@ -580,12 +582,18 @@ fn calibrate_load_measurement(
     });
     let kv_mb = hint.kv_cache_estimate_mb.unwrap_or(0.0).max(0.0);
     let file_mb = hint.file_size_mb.unwrap_or(0.0).max(0.0);
+    let is_metal = hint.execution_provider.eq_ignore_ascii_case("metal");
+    let ram_weight_mb = if is_metal {
+        file_mb
+    } else {
+        file_mb * (1.0 - offload_ratio).max(0.0)
+    };
 
     let baseline_vram_mb = (file_mb * offload_ratio + kv_mb * offload_ratio).max(0.0);
-    let baseline_ram_mb = if hint.execution_provider.eq_ignore_ascii_case("metal") {
+    let baseline_ram_mb = if is_metal {
         (file_mb + kv_mb).max(0.0)
     } else {
-        (file_mb * (1.0 - offload_ratio) + kv_mb * (1.0 - offload_ratio) + file_mb * 0.1 * offload_ratio).max(0.0)
+        (ram_weight_mb + kv_mb * (1.0 - offload_ratio) + file_mb * 0.1 * offload_ratio).max(0.0)
     };
 
     let clean_ram_delta = (!had_concurrent_activity)
@@ -598,7 +606,7 @@ fn calibrate_load_measurement(
         .filter(|d| d.is_finite() && *d > 0.5);
 
     let (estimated_ram_mb, ram_exact) = match clean_ram_delta {
-        Some(delta) if !hint.uses_mmap || file_mb <= 0.0 || delta >= baseline_ram_mb * 0.25 => {
+        Some(delta) if !hint.uses_mmap || ram_weight_mb <= 0.0 || delta >= ram_weight_mb * 0.25 => {
             (Some(delta), true)
         }
         Some(delta) => (Some(delta.max(baseline_ram_mb)), false),
@@ -606,9 +614,7 @@ fn calibrate_load_measurement(
         None => (None, false),
     };
 
-    let (estimated_vram_mb, vram_exact) = if offload_ratio <= 0.0
-        || hint.execution_provider.eq_ignore_ascii_case("metal")
-    {
+    let (estimated_vram_mb, vram_exact) = if offload_ratio <= 0.0 || is_metal {
         (clean_vram_delta, true)
     } else {
         match clean_vram_delta {
@@ -621,8 +627,7 @@ fn calibrate_load_measurement(
         }
     };
 
-    let needs_separate_vram =
-        offload_ratio > 0.0 && !hint.execution_provider.eq_ignore_ascii_case("metal");
+    let needs_separate_vram = offload_ratio > 0.0 && !is_metal;
     let has_usable_delta = clean_ram_delta.is_some()
         || clean_vram_delta.is_some()
         || (had_concurrent_activity && (raw_ram_delta_mb.is_some() || raw_vram_delta_mb.is_some()));
@@ -646,6 +651,29 @@ fn calibrate_load_measurement(
         estimated_vram_mb,
         attribution_confidence,
         had_concurrent_activity,
+    }
+}
+
+/// Computes the effective GPU offload ratio for a llama.cpp model given `n_gpu_layers` and total layers.
+pub fn llama_gpu_offload_ratio(n_gpu_layers: u32, total_layers: u32) -> f64 {
+    if n_gpu_layers == 0 {
+        0.0
+    } else {
+        let layers = total_layers.max(1);
+        (n_gpu_layers.min(layers) as f64 / layers as f64).clamp(0.0, 1.0)
+    }
+}
+
+/// Maps `n_gpu_layers` to the execution provider label reported in diagnostics.
+pub fn llama_execution_provider(n_gpu_layers: u32) -> &'static str {
+    if n_gpu_layers > 0 {
+        if cfg!(target_os = "macos") {
+            "metal"
+        } else {
+            "gpu"
+        }
+    } else {
+        "cpu"
     }
 }
 
@@ -753,7 +781,10 @@ mod tests {
         );
 
         assert!(!measured.had_concurrent_activity);
-        assert_eq!(measured.attribution_confidence, AttributionConfidence::ExactDelta);
+        assert_eq!(
+            measured.attribution_confidence,
+            AttributionConfidence::ExactDelta
+        );
         assert_eq!(measured.ram_delta_mb, Some(200.0));
         assert_eq!(measured.vram_delta_mb, Some(200.0));
 
@@ -834,7 +865,10 @@ mod tests {
 
         assert!(m1.had_concurrent_activity);
         assert!(m2.had_concurrent_activity);
-        assert_eq!(m2.attribution_confidence, AttributionConfidence::CalibratedEstimate);
+        assert_eq!(
+            m2.attribution_confidence,
+            AttributionConfidence::CalibratedEstimate
+        );
         assert_eq!(m2.estimated_ram_mb, Some(2128.0));
     }
 
@@ -910,7 +944,10 @@ mod tests {
         assert_eq!(measured.working_set_delta_mb, Some(2500.0));
         assert_eq!(measured.ram_delta_mb, Some(2500.0));
         assert_eq!(measured.estimated_ram_mb, Some(2500.0));
-        assert_eq!(measured.attribution_confidence, AttributionConfidence::ExactDelta);
+        assert_eq!(
+            measured.attribution_confidence,
+            AttributionConfidence::ExactDelta
+        );
     }
 
     #[test]
@@ -950,7 +987,10 @@ mod tests {
 
         assert!(!measured.had_concurrent_activity);
         assert_eq!(measured.ram_delta_mb, Some(150.0));
-        assert_eq!(measured.attribution_confidence, AttributionConfidence::ExactDelta);
+        assert_eq!(
+            measured.attribution_confidence,
+            AttributionConfidence::ExactDelta
+        );
     }
 
     #[test]
@@ -1014,5 +1054,49 @@ mod tests {
             measured.attribution_confidence,
             AttributionConfidence::FileSizeFallback
         );
+    }
+
+    #[test]
+    fn full_gpu_offload_mmap_with_small_host_ram_delta_stays_exact_delta() {
+        let registry = ModelMemoryRegistry::with_probe(Arc::new(SequenceProbe::new(vec![
+            ProcessMemoryReading {
+                private_commit_mb: Some(120.0),
+                resident_working_set_mb: Some(150.0),
+                process_vram_mb: Some(100.0),
+                vram_scope: Some(MemoryScope::Process),
+                vram_source: Some("dxgi".to_string()),
+                ..Default::default()
+            },
+            ProcessMemoryReading {
+                private_commit_mb: Some(150.0),
+                resident_working_set_mb: Some(185.0),
+                process_vram_mb: Some(2600.0),
+                vram_scope: Some(MemoryScope::Process),
+                vram_source: Some("dxgi".to_string()),
+                ..Default::default()
+            },
+        ])));
+
+        let w = registry.begin_load_window();
+        let measured = registry.finish_load_window(
+            w,
+            &ModelMemoryEstimationHint {
+                execution_provider: llama_execution_provider(99).to_string(),
+                uses_mmap: true,
+                file_size_mb: Some(2400.0),
+                kv_cache_estimate_mb: Some(256.0),
+                gpu_offload_ratio: Some(llama_gpu_offload_ratio(99, 32)),
+            },
+        );
+
+        assert_eq!(measured.estimated_ram_mb, Some(35.0));
+        assert_eq!(measured.estimated_vram_mb, Some(2500.0));
+        assert_eq!(
+            measured.attribution_confidence,
+            AttributionConfidence::ExactDelta
+        );
+        assert_eq!(llama_gpu_offload_ratio(0, 32), 0.0);
+        assert_eq!(llama_gpu_offload_ratio(16, 32), 0.5);
+        assert_eq!(llama_gpu_offload_ratio(u32::MAX, 32), 1.0);
     }
 }

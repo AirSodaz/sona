@@ -12,7 +12,7 @@ import type React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { requestMicrophonePermission } from '../services/audioDeviceService';
-import { isActionableIssueStatus } from '../services/diagnostics/helpers';
+import { getActionBusyKey, isActionableIssueStatus } from '../services/diagnostics/helpers';
 import {
   formatDiagnosticsJson,
   formatDiagnosticsMarkdown,
@@ -254,7 +254,7 @@ export function DiagnosticsModal({
   }, [filterMode, normalizedSnapshot]);
 
   const handleAction = async (action: DiagnosticAction) => {
-    setBusyAction(action.kind);
+    setBusyAction(getActionBusyKey(action));
     try {
       switch (action.kind) {
         case 'open_settings':

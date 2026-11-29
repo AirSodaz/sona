@@ -184,3 +184,14 @@ export function pickWorseStatus(statuses: DiagnosticStatus[]): DiagnosticStatus 
 export function isActionableIssueStatus(status: DiagnosticStatus): boolean {
   return status === 'failed' || status === 'missing' || status === 'warning';
 }
+
+export function getActionBusyKey(action: DiagnosticAction): string {
+  switch (action.kind) {
+    case 'open_settings':
+      return `${action.kind}:${action.settingsTab}`;
+    case 'open_tool':
+      return `${action.kind}:${action.toolId}`;
+    default:
+      return action.kind;
+  }
+}

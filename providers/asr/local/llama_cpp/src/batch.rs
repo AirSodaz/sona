@@ -29,7 +29,7 @@ use sona_core::ports::vad::{VadDetectionOptions, VadEngineSet};
 use sona_core::runtime::logging::diagnostic_label;
 use sona_core::runtime::model_memory::{
     LeaseCounter, LoadedModelGuard, ModelFamily, ModelMemoryEstimationHint, ModelMemoryRegistry,
-    RegisteredModelSpec, path_size_mb,
+    RegisteredModelSpec, llama_execution_provider, llama_gpu_offload_ratio, path_size_mb,
 };
 use sona_core::transcription::runtime::BatchTranscribePlan;
 use sona_core::transcription::segmentation::{
@@ -1191,16 +1191,8 @@ fn load_model(
         })?,
     );
     let file_size_mb = path_size_mb(&cache_key.0);
-    let gpu_offload_ratio = if n_gpu_layers > 0 { 1.0 } else { 0.0 };
-    let exec_provider = if n_gpu_layers > 0 {
-        if cfg!(target_os = "macos") {
-            "metal"
-        } else {
-            "gpu"
-        }
-    } else {
-        "cpu"
-    };
+    let gpu_offload_ratio = llama_gpu_offload_ratio(n_gpu_layers, model.n_layer());
+    let exec_provider = llama_execution_provider(n_gpu_layers);
     let measured = registry.finish_load_window(
         window,
         &ModelMemoryEstimationHint {

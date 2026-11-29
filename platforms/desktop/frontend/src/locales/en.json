@@ -3009,7 +3009,8 @@
       "memory_no_loaded_models": "No tracked local models are currently loaded in memory.",
       "purge_summary_evicted": "Unloaded {{count}} idle LLM/NMT model(s) (est. RAM {{ram}} / VRAM {{vram}}).",
       "purge_summary_none": "No idle local LLM or NMT models needed eviction.",
-      "purge_os_delta_note": "OS observation: Working Set {{wsBefore}} → {{wsAfter}} MB, VRAM {{vramBefore}} → {{vramAfter}} MB (allocators may return arenas lazily)."
+      "purge_os_delta_note": "OS observation: Working Set {{wsBefore}} → {{wsAfter}} MB, VRAM {{vramBefore}} → {{vramAfter}} MB (allocators may return arenas lazily).",
+      "purge_os_delta_ram_note": "OS observation: Working Set {{wsBefore}} → {{wsAfter}} MB (allocators may return arenas lazily)."
     },
     "language_zh_tw": "繁體中文",
     "language_ja": "日本語",
