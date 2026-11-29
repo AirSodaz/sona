@@ -3,7 +3,7 @@ use std::io::Read;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -207,11 +207,7 @@ impl LlamaBatchTranscriptionJob {
         observer: Arc<dyn BatchTranscriptionObserver>,
     ) -> Result<Vec<TranscriptSegment>, AsrPortError> {
         let backend = backend()?;
-        let requested = match self.gpu_offload {
-            GpuOffload::Auto => resolve_auto_gpu_offload(gpu_backend_available()),
-            explicit => explicit,
-        };
-        let enable_gpu = requested == GpuOffload::Enabled;
+        let enable_gpu = resolve_asr_gpu_offload(self.gpu_offload);
         let (model, mut mtmd) = match init_inference(
             backend,
             &self.model_path,
@@ -993,31 +989,158 @@ pub(crate) enum GpuOffload {
     Auto,
 }
 
+/// Returns whether `llama_cpp_2::list_llama_ggml_backend_devices()` reports at
+/// least one discrete or integrated GPU device.
+fn has_non_cpu_backend_device() -> bool {
+    llama_cpp_2::list_llama_ggml_backend_devices()
+        .iter()
+        .any(|device| {
+            matches!(
+                device.device_type,
+                llama_cpp_2::LlamaBackendDeviceType::Gpu
+                    | llama_cpp_2::LlamaBackendDeviceType::IntegratedGpu
+            )
+        })
+}
+
+fn log_registered_ggml_devices(backend: &LlamaBackend) {
+    let devices = llama_cpp_2::list_llama_ggml_backend_devices();
+    let summary: Vec<String> = devices
+        .iter()
+        .map(|dev| {
+            format!(
+                "#{} {} ({}, backend={}, {:?}, total_mb={})",
+                dev.index,
+                dev.name,
+                dev.description,
+                dev.backend,
+                dev.device_type,
+                dev.memory_total / (1024 * 1024)
+            )
+        })
+        .collect();
+    log::info!(
+        "[llama-cpp] backend initialized; supports_gpu_offload={} devices=[{}]",
+        backend.supports_gpu_offload(),
+        summary.join("; ")
+    );
+}
+
 /// Whether the linked ggml runtime registered a non-CPU device — a bundled
 /// Metal/Vulkan/CUDA backend backed by a usable driver. CPU-only builds always
 /// report `false`.
 pub fn gpu_backend_available() -> bool {
-    static GPU_BACKEND_AVAILABLE: LazyLock<bool> =
-        LazyLock::new(|| LlamaModelParams::default().devices().len() > 1);
-    *GPU_BACKEND_AVAILABLE
+    let Ok(backend) = get_llama_backend() else {
+        return false;
+    };
+    backend.supports_gpu_offload() || has_non_cpu_backend_device()
 }
 
 /// Full-offload layer count; every supported model fits comfortably in the
 /// VRAM implied by any present accelerator.
-const GPU_OFFLOAD_ALL_LAYERS: u32 = u32::MAX;
+pub(crate) const GPU_OFFLOAD_ALL_LAYERS: u32 = u32::MAX;
 
-pub(crate) fn resolve_gpu_offload(value: Option<&str>) -> Result<GpuOffload, AsrPortError> {
-    match value.map(str::trim).filter(|value| !value.is_empty()) {
-        None | Some("cpu") => Ok(GpuOffload::Disabled),
+/// Parses a `gpu_acceleration` config string with caller-supplied behavior when
+/// `None` or empty.
+pub(crate) fn parse_gpu_offload(
+    value: Option<&str>,
+    default_when_unset: GpuOffload,
+) -> Result<GpuOffload, String> {
+    let normalized = value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_ascii_lowercase);
+    match normalized.as_deref() {
+        None => Ok(default_when_unset),
+        Some("cpu") => Ok(GpuOffload::Disabled),
         Some("auto") => Ok(GpuOffload::Auto),
         Some("cuda") | Some("metal") | Some("vulkan") => Ok(GpuOffload::Enabled),
-        Some(other) => Err(AsrPortError::new(
+        Some(other) => Err(format!(
+            "Unsupported gpu_acceleration '{other}'; expected 'auto', 'cpu', 'cuda', 'metal', or 'vulkan'."
+        )),
+    }
+}
+
+/// Resolves effective `(n_gpu_layers, gpu_active)` from [`GpuOffload`].
+/// When no non-CPU ggml backend device is registered, clamps `n_gpu_layers` to
+/// `0` so CPU-only hosts share a single CPU model cache entry.
+pub(crate) fn resolve_effective_gpu_offload(offload: GpuOffload) -> (u32, bool) {
+    let gpu_present = gpu_backend_available();
+    let resolved = match offload {
+        GpuOffload::Auto => resolve_auto_gpu_offload(gpu_present),
+        explicit => explicit,
+    };
+    if resolved == GpuOffload::Enabled && gpu_present {
+        (GPU_OFFLOAD_ALL_LAYERS, true)
+    } else {
+        (0, false)
+    }
+}
+
+/// Resolves whether ASR should offload layers to GPU, logging a fallback
+/// warning when explicit GPU acceleration was requested without a GPU backend.
+pub(crate) fn resolve_asr_gpu_offload(offload: GpuOffload) -> bool {
+    let (n_gpu_layers, gpu_active) = resolve_effective_gpu_offload(offload);
+    if offload == GpuOffload::Enabled && !gpu_active {
+        log::warn!(
+            "[llama-cpp] GPU offload requested for ASR, but no non-CPU ggml backend device is registered; llama.cpp will fall back to CPU"
+        );
+    }
+    n_gpu_layers > 0
+}
+
+/// Resolves a `gpu_acceleration` config value into `(n_gpu_layers, gpu_active)`
+/// for llama.cpp model loading.
+pub(crate) fn resolve_gpu_offload_layers_with_probe(
+    gpu_acceleration: Option<&str>,
+    default_auto: bool,
+) -> Result<(u32, bool), String> {
+    let default_offload = if default_auto {
+        GpuOffload::Auto
+    } else {
+        GpuOffload::Disabled
+    };
+    let parsed = parse_gpu_offload(gpu_acceleration, default_offload)?;
+    let (n_gpu_layers, gpu_active) = resolve_effective_gpu_offload(parsed);
+    if parsed == GpuOffload::Enabled && !gpu_active {
+        log::warn!(
+            "[llama-cpp] gpu_acceleration={:?} requested GPU offload, but no non-CPU ggml backend device is registered; llama.cpp will fall back to CPU",
+            gpu_acceleration
+        );
+    }
+    Ok((n_gpu_layers, gpu_active))
+}
+
+/// Returns `"gpu"` only when layers are requested for offload and ggml actually
+/// has a non-CPU GPU/iGPU backend registered; otherwise returns `"cpu"`.
+pub fn effective_llama_execution_provider(n_gpu_layers: u32) -> &'static str {
+    if n_gpu_layers > 0 && gpu_backend_available() {
+        llama_execution_provider(n_gpu_layers)
+    } else {
+        "cpu"
+    }
+}
+
+/// Returns the effective GPU offload ratio, reporting `0.0` when ggml has no
+/// registered non-CPU GPU/iGPU backend.
+pub fn effective_llama_gpu_offload_ratio(n_gpu_layers: u32, model_n_layer: u32) -> f64 {
+    if n_gpu_layers > 0 && gpu_backend_available() {
+        llama_gpu_offload_ratio(n_gpu_layers, model_n_layer)
+    } else {
+        0.0
+    }
+}
+
+pub(crate) fn resolve_gpu_offload(value: Option<&str>) -> Result<GpuOffload, AsrPortError> {
+    parse_gpu_offload(value, GpuOffload::Disabled).map_err(|_| {
+        let other = value.map(str::trim).unwrap_or_default();
+        AsrPortError::new(
             AsrPortErrorKind::Unsupported,
             format!(
                 "llama.cpp batch transcription supports gpu_acceleration 'auto', 'cpu', 'cuda', 'metal', or 'vulkan'; got '{other}'."
             ),
-        )),
-    }
+        )
+    })
 }
 
 pub(crate) fn resolve_auto_gpu_offload(gpu_present: bool) -> GpuOffload {
@@ -1086,8 +1209,14 @@ fn validate_supported_options(
 }
 
 pub(crate) fn get_llama_backend() -> Result<&'static LlamaBackend, String> {
+    crate::ensure_windows_runtime_dlls();
     BACKEND
-        .get_or_init(|| LlamaBackend::init().map_err(|error| error.to_string()))
+        .get_or_init(|| {
+            llama_cpp_2::send_logs_to_tracing(llama_cpp_2::LogOptions::default());
+            let backend = LlamaBackend::init().map_err(|error| error.to_string())?;
+            log_registered_ggml_devices(&backend);
+            Ok(backend)
+        })
         .as_ref()
         .map_err(|error| error.clone())
 }
@@ -1111,6 +1240,13 @@ pub(crate) fn init_inference(
     num_threads: i32,
     enable_gpu: bool,
 ) -> Result<(Arc<LlamaModel>, MtmdContext), AsrPortError> {
+    crate::ensure_windows_runtime_dlls();
+    let gpu_present = gpu_backend_available();
+    if enable_gpu && !gpu_present {
+        log::warn!(
+            "[llama-cpp] GPU offload requested for ASR, but no non-CPU ggml backend device is registered; llama.cpp will fall back to CPU"
+        );
+    }
     let n_gpu_layers = if enable_gpu {
         GPU_OFFLOAD_ALL_LAYERS
     } else {
@@ -1191,8 +1327,15 @@ fn load_model(
         })?,
     );
     let file_size_mb = path_size_mb(&cache_key.0);
-    let gpu_offload_ratio = llama_gpu_offload_ratio(n_gpu_layers, model.n_layer());
-    let exec_provider = llama_execution_provider(n_gpu_layers);
+    let gpu_offload_ratio = effective_llama_gpu_offload_ratio(n_gpu_layers, model.n_layer());
+    let exec_provider = effective_llama_execution_provider(n_gpu_layers);
+    log::info!(
+        "[llama-cpp] loaded ASR model path={} requested_n_gpu_layers={} effective_provider={} gpu_offload_ratio={:.2}",
+        cache_key.0.display(),
+        n_gpu_layers,
+        exec_provider,
+        gpu_offload_ratio
+    );
     let measured = registry.finish_load_window(
         window,
         &ModelMemoryEstimationHint {
@@ -1261,6 +1404,7 @@ pub(crate) fn qwen3_asr_prompt(
     hotwords: &[String],
     language_prefill: Option<&str>,
 ) -> Result<String, AsrPortError> {
+    crate::ensure_windows_runtime_dlls();
     let message = |role: &str, content: String| {
         LlamaChatMessage::new(role.to_string(), content).map_err(|error| {
             AsrPortError::new(
@@ -2178,5 +2322,66 @@ mod tests {
         assert!(!sanitized.contains("admin:"));
         assert!(!sanitized.contains("secret-path"));
         assert!(!sanitized.contains("abcd1234"));
+    }
+
+    #[test]
+    fn gpu_offload_effective_helpers_match_backend_probe() {
+        assert_eq!(
+            super::parse_gpu_offload(None, GpuOffload::Auto).unwrap(),
+            GpuOffload::Auto
+        );
+        assert_eq!(
+            super::parse_gpu_offload(Some("  "), GpuOffload::Auto).unwrap(),
+            GpuOffload::Auto
+        );
+        assert_eq!(
+            super::parse_gpu_offload(Some("cpu"), GpuOffload::Auto).unwrap(),
+            GpuOffload::Disabled
+        );
+        assert_eq!(
+            super::parse_gpu_offload(Some("vulkan"), GpuOffload::Auto).unwrap(),
+            GpuOffload::Enabled
+        );
+        assert_eq!(
+            super::parse_gpu_offload(Some("AUTO"), GpuOffload::Disabled).unwrap(),
+            GpuOffload::Auto
+        );
+        assert_eq!(
+            super::parse_gpu_offload(Some(" Vulkan "), GpuOffload::Disabled).unwrap(),
+            GpuOffload::Enabled
+        );
+        assert_eq!(
+            super::parse_gpu_offload(Some(" Cpu "), GpuOffload::Auto).unwrap(),
+            GpuOffload::Disabled
+        );
+        assert_eq!(
+            super::resolve_effective_gpu_offload(GpuOffload::Disabled),
+            (0, false)
+        );
+
+        let present = super::gpu_backend_available();
+        let expected_enabled = if present {
+            (super::GPU_OFFLOAD_ALL_LAYERS, true)
+        } else {
+            (0, false)
+        };
+        assert_eq!(
+            super::resolve_effective_gpu_offload(GpuOffload::Enabled),
+            expected_enabled
+        );
+        assert_eq!(
+            super::resolve_effective_gpu_offload(GpuOffload::Auto),
+            expected_enabled
+        );
+        assert_eq!(super::effective_llama_execution_provider(0), "cpu");
+        assert_eq!(super::effective_llama_gpu_offload_ratio(0, 32), 0.0);
+        assert_eq!(
+            super::effective_llama_execution_provider(super::GPU_OFFLOAD_ALL_LAYERS),
+            if present { "gpu" } else { "cpu" }
+        );
+        assert_eq!(
+            super::effective_llama_gpu_offload_ratio(super::GPU_OFFLOAD_ALL_LAYERS, 32),
+            if present { 1.0 } else { 0.0 }
+        );
     }
 }

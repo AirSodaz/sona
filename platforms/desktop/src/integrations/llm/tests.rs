@@ -1114,3 +1114,24 @@ async fn test_desktop_llm_adapter_translate_batch_local_llm_routes_to_adapter() 
     );
     assert_eq!(err.kind, LlmPortErrorKind::Unavailable);
 }
+
+#[test]
+fn gpu_acceleration_provider_reads_app_config_setting() {
+    let temp = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(sona_sqlite::SqliteApplicationContext::open(temp.path()).unwrap());
+    let state = crate::platform::storage::database::DesktopSqliteState::new(ctx);
+    let config = Arc::new(crate::platform::app_config::AppConfigService::new(state));
+    let provider = super::providers::gpu_acceleration_provider(Arc::clone(&config));
+
+    assert_eq!(provider(), None);
+
+    config
+        .set_setting("gpuAcceleration", &serde_json::json!("cpu"))
+        .unwrap();
+    assert_eq!(provider().as_deref(), Some("cpu"));
+
+    config
+        .set_setting("gpuAcceleration", &serde_json::json!("vulkan"))
+        .unwrap();
+    assert_eq!(provider().as_deref(), Some("vulkan"));
+}

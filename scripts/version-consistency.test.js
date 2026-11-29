@@ -122,12 +122,11 @@ test('CUDA addon dependency versions stay aligned across workflow and scripts', 
   const scriptSherpaVersion = buildCudaAddonScript.match(/sherpaVersion\s*=\s*options\['sherpa-version'\]\s*\|\|\s*'([\d.]+)'/u)?.[1];
   assert.equal(scriptSherpaVersion, cargoSherpaVersion, 'build-cuda-addon.js default sherpaVersion must match Cargo.toml');
 
-  const desktopLlamaRef = desktopCi.match(/LLAMA_CPP_REF:\s*([a-zA-Z0-9_-]+)/u)?.[1];
-  assert.ok(desktopLlamaRef, 'desktop CI must declare LLAMA_CPP_REF');
-  assert.ok(coreBuildScript.includes(`"${desktopLlamaRef}"`), 'core fallback llama ref must match desktop CI');
+  const coreLlamaRef = coreBuildScript.match(/env::var\("LLAMA_CPP_REF"\)\.unwrap_or_else\(\|_\|\s*"([a-zA-Z0-9_-]+)"/u)?.[1];
+  assert.ok(coreLlamaRef, 'core/build.rs must declare fallback LLAMA_CPP_REF');
 
   const cudaAddonLlamaRef = cudaAddonCi.match(/llama_cpp_ref:[\s\S]*?default:\s*"([a-zA-Z0-9_-]+)"/u)?.[1];
-  assert.equal(cudaAddonLlamaRef, desktopLlamaRef, 'cuda-addon CI llama_cpp_ref must match desktop CI');
+  assert.equal(cudaAddonLlamaRef, coreLlamaRef, 'cuda-addon CI llama_cpp_ref must match core/build.rs');
 
   const cudaAddonInputVersion = cudaAddonCi.match(/cuda_version:[\s\S]*?default:\s*"([\d.]+)"/u)?.[1];
   const cudaAddonBuildCudaVersions = [...cudaAddonCi.matchAll(/CUDA_VERSION:\s*\$\{\{ inputs\.cuda_version \|\| '([\d.]+)' \}\}/gu)]
@@ -146,7 +145,7 @@ test('CUDA addon dependency versions stay aligned across workflow and scripts', 
   );
 
   const scriptLlamaRef = buildCudaAddonScript.match(/llamaRef\s*=\s*options\['llama-ref'\]\s*\|\|\s*'([a-zA-Z0-9_-]+)'/u)?.[1];
-  assert.equal(scriptLlamaRef, desktopLlamaRef, 'build-cuda-addon.js default llamaRef must match desktop CI');
+  assert.equal(scriptLlamaRef, coreLlamaRef, 'build-cuda-addon.js default llamaRef must match core/build.rs');
 
   const cudaAddonOrtVersion = cudaAddonCi.match(/onnxruntime_version:[\s\S]*?default:\s*"([\d.]+)"/u)?.[1];
   assert.ok(cudaAddonOrtVersion, 'cuda-addon CI must declare default onnxruntime_version');

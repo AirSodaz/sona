@@ -52,6 +52,18 @@ fn detect_source_language(texts: &[String]) -> &'static str {
     "en"
 }
 
+pub(crate) fn gpu_acceleration_provider(
+    config: std::sync::Arc<crate::platform::app_config::AppConfigService>,
+) -> std::sync::Arc<dyn Fn() -> Option<String> + Send + Sync> {
+    std::sync::Arc::new(move || {
+        config
+            .get_setting("gpuAcceleration")
+            .ok()
+            .flatten()
+            .and_then(|value| value.as_str().map(str::to_string))
+    })
+}
+
 impl DesktopLlmAdapter {
     pub(crate) fn new(models_dir: Option<PathBuf>, cache_dir: Option<PathBuf>) -> Self {
         Self::with_pool(models_dir, cache_dir, None)
@@ -72,14 +84,22 @@ impl DesktopLlmAdapter {
         cache_dir: Option<PathBuf>,
         services: Option<&crate::services::DesktopServices>,
     ) -> Self {
-        Self::with_resources(
+        let mut adapter = Self::with_resources(
             models_dir,
             cache_dir,
             services.map(|s| std::sync::Arc::clone(&s.local_model_pool)),
             services.map(|s| std::sync::Arc::clone(&s.translation_pool)),
             services.map(|s| std::sync::Arc::clone(&s.local_nmt_semaphore)),
             services.map(|s| std::sync::Arc::clone(&s.local_llm_semaphore)),
-        )
+        );
+        if let Some(services) = services {
+            adapter
+                .local
+                .set_gpu_acceleration_provider(Some(gpu_acceleration_provider(
+                    services.config.clone(),
+                )));
+        }
+        adapter
     }
 
     pub(crate) fn with_resources(

@@ -57,7 +57,7 @@ The workflow runs under the concurrency group `nightly-release` with `cancel-in-
 * **Key Steps**:
   1. **Dependencies & Toolchains**: Installs native dependencies (Vulkan SDK when `llama-vulkan` is enabled, GTK/WebKit2GTK + `clang`/`mold` on Linux), Rust toolchain, `sccache`, Node.js/pnpm, and Windows MSVC build environment.
   2. **Channel Patching**: Invokes `node platforms/desktop/scripts/patch-channel.js --channel nightly --version <version>` to update Tauri configuration, Cargo workspace version, and nightly icons.
-  3. **Native Libs**: Sets up prebuilt `sherpa-onnx` (`setup-sherpa-onnx`) and `llama.cpp` (`setup-llama-cpp-prebuilt`) libraries for each target platform.
+  3. **Native Libs**: Sets up prebuilt `sherpa-onnx` (`setup-sherpa-onnx`) libraries for each target platform (`llama.cpp` shared libraries are compiled from source during the Cargo build).
   4. **Tauri Build & Verify**: Builds Sona via `node platforms/desktop/scripts/tauri.js build`, signs updater bundles, and runs `verify-tauri-bundle.js`.
   5. **Asset Renaming & Upload**: Renames macOS `.app.tar.gz` / `.sig` artifacts with architecture suffixes (`aarch64` or `x64`) and uploads release artifacts.
 

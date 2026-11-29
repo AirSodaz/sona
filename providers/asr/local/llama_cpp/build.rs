@@ -1,0 +1,309 @@
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-env-changed=LLAMA_CPP_LIB_DIR");
+    println!("cargo:rerun-if-env-changed=LLAMA_BUILD_SHARED_LIBS");
+
+    if env::var("LLAMA_BUILD_SHARED_LIBS").as_deref() == Ok("0") {
+        return;
+    }
+
+    let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    if target_os == "android" && env::var_os("LLAMA_CPP_LIB_DIR").is_none() {
+        return;
+    }
+
+    let Ok(out_dir) = env::var("OUT_DIR") else {
+        return;
+    };
+    let out_path = PathBuf::from(out_dir);
+    let Some(profile_dir) = resolve_profile_dir(&out_path) else {
+        return;
+    };
+
+    let Some(source_dir) = find_llama_runtime_dir(&profile_dir, &target_os) else {
+        return;
+    };
+
+    println!(
+        "cargo:rustc-env=SONA_LLAMA_CPP_LIB_DIR={}",
+        source_dir.display()
+    );
+
+    let deps_dir = profile_dir.join("deps");
+    let _ = fs::create_dir_all(&deps_dir);
+
+    copy_llama_runtime_libs(&source_dir, &profile_dir, &target_os);
+    copy_llama_runtime_libs(&source_dir, &deps_dir, &target_os);
+
+    // Note: Cargo applies `rustc-link-arg` from a library crate's build script
+    // only to this crate's own targets; downstream binaries (`platforms/desktop`
+    // and `platforms/cli`) declare matching `/DELAYLOAD` linker arguments.
+    let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+    if target_os == "windows" && target_env == "msvc" {
+        println!("cargo:rustc-link-arg=delayimp.lib");
+        println!("cargo:rustc-link-arg=/IGNORE:4199");
+        println!("cargo:rustc-link-arg=/DELAYLOAD:llama.dll");
+        println!("cargo:rustc-link-arg=/DELAYLOAD:llama-common.dll");
+        println!("cargo:rustc-link-arg=/DELAYLOAD:ggml.dll");
+        println!("cargo:rustc-link-arg=/DELAYLOAD:ggml-base.dll");
+        println!("cargo:rustc-link-arg=/DELAYLOAD:ggml-cpu.dll");
+        println!("cargo:rustc-link-arg=/DELAYLOAD:mtmd.dll");
+    }
+}
+
+fn resolve_profile_dir(out_path: &Path) -> Option<PathBuf> {
+    out_path
+        .ancestors()
+        .find(|p| p.file_name().and_then(|n| n.to_str()) == Some("build"))
+        .and_then(|p| p.parent())
+        .map(Path::to_path_buf)
+        .or_else(|| out_path.ancestors().nth(3).map(Path::to_path_buf))
+}
+
+fn find_llama_runtime_dir(profile_dir: &Path, target_os: &str) -> Option<PathBuf> {
+    // Prefer libraries freshly built by llama-cpp-sys-2 over LLAMA_CPP_LIB_DIR
+    // fallback binaries so self-compiled GPU backends and matching ABIs are used.
+    if let Some(compiled_dir) = find_compiled_llama_runtime_dir(profile_dir, target_os) {
+        return Some(compiled_dir);
+    }
+
+    if let Ok(explicit_dir) = env::var("LLAMA_CPP_LIB_DIR") {
+        let explicit_path = PathBuf::from(explicit_dir);
+        for candidate in [
+            explicit_path.clone(),
+            explicit_path.join("bin"),
+            explicit_path.join("lib"),
+        ] {
+            if find_anchor_library(&candidate, target_os).is_some() {
+                return Some(candidate);
+            }
+        }
+    }
+
+    None
+}
+
+fn collect_llama_sys_out_dirs(build_dir: &Path) -> Vec<PathBuf> {
+    let mut out_dirs = Vec::new();
+    let push_out_dir = |package_dir: PathBuf, out: &mut Vec<PathBuf>| {
+        let out_dir = package_dir.join("out");
+        if out_dir.is_dir() {
+            out.push(out_dir);
+        }
+    };
+
+    let nested_root = build_dir.join("llama-cpp-sys-2");
+    if nested_root.is_dir()
+        && let Ok(entries) = fs::read_dir(&nested_root)
+    {
+        for entry in entries.flatten() {
+            push_out_dir(entry.path(), &mut out_dirs);
+        }
+    }
+
+    if let Ok(entries) = fs::read_dir(build_dir) {
+        for entry in entries.flatten() {
+            if entry
+                .file_name()
+                .to_str()
+                .is_some_and(|n| n.starts_with("llama-cpp-sys-2-"))
+            {
+                push_out_dir(entry.path(), &mut out_dirs);
+            }
+        }
+    }
+
+    out_dirs
+}
+
+fn find_compiled_llama_runtime_dir(profile_dir: &Path, target_os: &str) -> Option<PathBuf> {
+    let build_dir = profile_dir.join("build");
+    if !build_dir.is_dir() {
+        return None;
+    }
+
+    let out_dirs = collect_llama_sys_out_dirs(&build_dir);
+
+    let want_vulkan = cfg!(feature = "vulkan") && target_os != "macos";
+    let want_metal = cfg!(feature = "metal") && target_os == "macos";
+    let mut best: Option<(bool, SystemTime, PathBuf)> = None;
+
+    for out_dir in out_dirs {
+        let subdirs = match target_os {
+            "windows" => [out_dir.join("bin"), out_dir.join("lib"), out_dir],
+            _ => [out_dir.join("lib"), out_dir.join("lib64"), out_dir],
+        };
+        for dir in subdirs {
+            let Some(anchor_mtime) = find_anchor_library(&dir, target_os) else {
+                continue;
+            };
+            let has_vulkan = dir_has_vulkan_backend(&dir, target_os);
+            let has_metal = dir_has_metal_backend(&dir, target_os);
+            let backend_matches = if want_vulkan {
+                has_vulkan
+            } else if want_metal {
+                has_metal
+            } else {
+                !has_vulkan && !has_metal
+            };
+
+            let replace = match &best {
+                None => true,
+                Some((best_match, best_mtime, _)) => {
+                    (backend_matches && !best_match)
+                        || (backend_matches == *best_match && anchor_mtime > *best_mtime)
+                }
+            };
+            if replace {
+                best = Some((backend_matches, anchor_mtime, dir));
+            }
+        }
+    }
+
+    best.map(|(_, _, dir)| dir)
+}
+
+fn find_anchor_library(dir: &Path, target_os: &str) -> Option<SystemTime> {
+    if !dir.is_dir() {
+        return None;
+    }
+    let candidates: &[&str] = match target_os {
+        "windows" => &["llama.dll", "libllama.dll"],
+        "macos" => &["libllama.dylib"],
+        _ => &["libllama.so"],
+    };
+    for name in candidates {
+        let path = dir.join(name);
+        if path.is_file() {
+            return path
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .or(Some(SystemTime::UNIX_EPOCH));
+        }
+    }
+    None
+}
+
+fn dir_has_vulkan_backend(dir: &Path, target_os: &str) -> bool {
+    let candidates: &[&str] = match target_os {
+        "windows" => &["ggml-vulkan.dll", "libggml-vulkan.dll"],
+        "macos" => &["libggml-vulkan.dylib"],
+        _ => &["libggml-vulkan.so"],
+    };
+    candidates.iter().any(|name| dir.join(name).is_file())
+}
+
+fn dir_has_metal_backend(dir: &Path, target_os: &str) -> bool {
+    target_os == "macos" && dir.join("libggml-metal.dylib").is_file()
+}
+
+fn is_llama_runtime_lib(file_name: &str, target_os: &str) -> bool {
+    let lower = file_name.to_ascii_lowercase();
+    match target_os {
+        "windows" => {
+            lower.ends_with(".dll")
+                && (lower.starts_with("llama")
+                    || lower.starts_with("ggml")
+                    || lower.starts_with("mtmd")
+                    || lower.starts_with("libllama")
+                    || lower.starts_with("libggml")
+                    || lower.starts_with("libmtmd"))
+        }
+        "macos" => {
+            (lower.ends_with(".dylib") || lower.contains(".dylib."))
+                && (lower.starts_with("libllama")
+                    || lower.starts_with("libggml")
+                    || lower.starts_with("libmtmd"))
+        }
+        _ => {
+            (lower.ends_with(".so") || lower.contains(".so."))
+                && (lower.starts_with("libllama")
+                    || lower.starts_with("libggml")
+                    || lower.starts_with("libmtmd"))
+        }
+    }
+}
+
+fn copy_llama_runtime_libs(src_dir: &Path, dst_dir: &Path, target_os: &str) {
+    if src_dir == dst_dir {
+        return;
+    }
+    let src_has_vulkan = dir_has_vulkan_backend(src_dir, target_os);
+    let dst_had_vulkan = dir_has_vulkan_backend(dst_dir, target_os);
+    let src_has_metal = dir_has_metal_backend(src_dir, target_os);
+    let dst_had_metal = dir_has_metal_backend(dst_dir, target_os);
+    let backend_switched = (src_has_vulkan != dst_had_vulkan) || (src_has_metal != dst_had_metal);
+
+    if (!src_has_vulkan || !src_has_metal)
+        && let Ok(dst_entries) = fs::read_dir(dst_dir)
+    {
+        for entry in dst_entries.flatten() {
+            let path = entry.path();
+            let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let stale_vulkan =
+                !src_has_vulkan && is_gpu_backend_lib(file_name, target_os, "ggml-vulkan");
+            let stale_metal =
+                !src_has_metal && is_gpu_backend_lib(file_name, target_os, "ggml-metal");
+            if stale_vulkan || stale_metal {
+                let _ = fs::remove_file(&path);
+            }
+        }
+    }
+
+    let Ok(entries) = fs::read_dir(src_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !is_llama_runtime_lib(file_name, target_os) {
+            continue;
+        }
+        let dst = dst_dir.join(file_name);
+        if backend_switched || should_copy(&path, &dst) {
+            // Unlink before copying so hard links created by llama-cpp-sys-2 are
+            // never truncated and overwritten in place.
+            let _ = fs::remove_file(&dst);
+            let _ = fs::copy(&path, &dst);
+        }
+    }
+}
+
+fn is_gpu_backend_lib(file_name: &str, target_os: &str, prefix: &str) -> bool {
+    let lower = file_name.to_ascii_lowercase();
+    let lib_prefix = format!("lib{prefix}");
+    match target_os {
+        "windows" => lower == format!("{prefix}.dll") || lower == format!("{lib_prefix}.dll"),
+        "macos" => lower.starts_with(&lib_prefix) && lower.contains(".dylib"),
+        _ => lower.starts_with(&lib_prefix) && lower.contains(".so"),
+    }
+}
+
+fn should_copy(src: &Path, dst: &Path) -> bool {
+    let Ok(dst_meta) = fs::metadata(dst) else {
+        return true;
+    };
+    let Ok(src_meta) = fs::metadata(src) else {
+        return false;
+    };
+    if src_meta.len() != dst_meta.len() {
+        return true;
+    }
+    match (src_meta.modified(), dst_meta.modified()) {
+        (Ok(src_time), Ok(dst_time)) => src_time > dst_time,
+        _ => true,
+    }
+}

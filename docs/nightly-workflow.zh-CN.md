@@ -57,7 +57,7 @@ Nightly Release 工作流用于每天自动构建、签名、打包并发布 Son
 * **关键步骤**:
   1. **系统依赖与工具链**: 安装各平台所需依赖（启用 `llama-vulkan` 时安装 Vulkan SDK，Linux 安装 GTK/WebKit2GTK 与 `clang`/`mold`）、Rust 工具链、`sccache`、Node.js/pnpm 及 Windows 构建环境。
   2. **渠道与版本修改**: 调用 `node platforms/desktop/scripts/patch-channel.js --channel nightly --version <version>` 更新 Tauri 配置、Cargo workspace 版本号与 Nightly 图标。
-  3. **准备原生库**: 通过 `setup-sherpa-onnx` 与 `setup-llama-cpp-prebuilt` 为各目标平台拉取预编译共享库。
+  3. **准备原生库**: 通过 `setup-sherpa-onnx` 为各目标平台拉取 `sherpa-onnx` 预编译共享库（`llama.cpp` 共享库在 Cargo 构建阶段直接从源码编译生成）。
   4. **Tauri 构建与校验**: 运行 `node platforms/desktop/scripts/tauri.js build` 编译并签名，随后执行 `verify-tauri-bundle.js` 校验安装包与动态库完整性。
   5. **重命名与上传产物**: 为 macOS `.app.tar.gz` / `.sig` 产物附加架构标识（`aarch64` 或 `x64`）后上传工作流构件。
 

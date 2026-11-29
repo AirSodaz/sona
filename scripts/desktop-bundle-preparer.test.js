@@ -664,6 +664,98 @@ test('desktop bundle preparer stages llama.cpp libraries from LLAMA_CPP_LIB_DIR'
   );
 });
 
+test('desktop bundle preparer prefers self-compiled llama.cpp libraries over LLAMA_CPP_LIB_DIR', async () => {
+  const { stageLlamaCppRuntimeLibraries } = await loadDesktopBundlePreparer();
+  const root = makeTempRepo();
+  const target = 'x86_64-pc-windows-msvc';
+  const runtimeLibDir = path.join(root, 'runtime-libs');
+  const buildOutputDir = path.join(
+    root,
+    'target',
+    target,
+    'release',
+    'build',
+    'llama-cpp-sys-2',
+    'c947df35c6f6cbf0',
+    'out',
+    'bin',
+  );
+  const prebuiltDir = path.join(root, 'prebuilt-llama');
+  writeLlamaCppRuntimeLibraries(buildOutputDir, target);
+  fs.writeFileSync(path.join(buildOutputDir, 'ggml-vulkan.dll'), 'compiled-vulkan');
+  fs.writeFileSync(path.join(buildOutputDir, 'ggml.dll'), 'compiled-ggml');
+
+  writeLlamaCppRuntimeLibraries(prebuiltDir, target);
+  fs.writeFileSync(path.join(prebuiltDir, 'ggml.dll'), 'prebuilt-ggml');
+  fs.mkdirSync(runtimeLibDir, { recursive: true });
+
+  const previousVulkan = process.env.LLAMA_ENABLE_VULKAN;
+  process.env.LLAMA_ENABLE_VULKAN = '1';
+  try {
+    stageLlamaCppRuntimeLibraries(root, target, runtimeLibDir, { llamaLibDir: prebuiltDir });
+  } finally {
+    if (previousVulkan === undefined) {
+      delete process.env.LLAMA_ENABLE_VULKAN;
+    } else {
+      process.env.LLAMA_ENABLE_VULKAN = previousVulkan;
+    }
+  }
+
+  assert.equal(fs.readFileSync(path.join(runtimeLibDir, 'ggml.dll'), 'utf8'), 'compiled-ggml');
+  assert.equal(fs.readFileSync(path.join(runtimeLibDir, 'ggml-vulkan.dll'), 'utf8'), 'compiled-vulkan');
+});
+
+test('desktop bundle preparer selects matching newer llama-cpp-sys-2 output when multiple build hashes exist', async () => {
+  const { stageLlamaCppRuntimeLibraries } = await loadDesktopBundlePreparer();
+  const root = makeTempRepo();
+  const target = 'x86_64-pc-windows-msvc';
+  const runtimeLibDir = path.join(root, 'runtime-libs');
+  const vulkanDir = path.join(
+    root,
+    'target',
+    target,
+    'release',
+    'build',
+    'llama-cpp-sys-2',
+    '0000000000000001',
+    'out',
+    'bin',
+  );
+  const cpuDir = path.join(
+    root,
+    'target',
+    target,
+    'release',
+    'build',
+    'llama-cpp-sys-2',
+    'ffffffffffffffff',
+    'out',
+    'bin',
+  );
+  writeLlamaCppRuntimeLibraries(vulkanDir, target);
+  fs.writeFileSync(path.join(vulkanDir, 'ggml.dll'), 'vulkan-ggml');
+  fs.writeFileSync(path.join(vulkanDir, 'ggml-vulkan.dll'), 'vulkan-backend');
+
+  writeLlamaCppRuntimeLibraries(cpuDir, target);
+  fs.writeFileSync(path.join(cpuDir, 'ggml.dll'), 'cpu-ggml');
+  fs.mkdirSync(runtimeLibDir, { recursive: true });
+
+  const previousVulkan = process.env.LLAMA_ENABLE_VULKAN;
+  process.env.LLAMA_ENABLE_VULKAN = '1';
+  try {
+    stageLlamaCppRuntimeLibraries(root, target, runtimeLibDir);
+  } finally {
+    if (previousVulkan === undefined) {
+      delete process.env.LLAMA_ENABLE_VULKAN;
+    } else {
+      process.env.LLAMA_ENABLE_VULKAN = previousVulkan;
+    }
+  }
+
+  assert.equal(fs.readFileSync(path.join(runtimeLibDir, 'ggml.dll'), 'utf8'), 'vulkan-ggml');
+  assert.equal(fs.readFileSync(path.join(runtimeLibDir, 'ggml-vulkan.dll'), 'utf8'), 'vulkan-backend');
+});
+
 test('desktop bundle preparer cleans up dangling runtime symlinks in target release and deps directories', async () => {
   const { cleanupDanglingRuntimeSymlinks } = await loadDesktopBundlePreparer();
   const root = makeTempRepo();

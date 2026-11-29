@@ -1,10 +1,17 @@
 pub(crate) use sona_sherpa_onnx::gpu::GpuAccelerationPlan;
 
-/// Checks whether the local ASR adapter runtime can use a compatible GPU backend.
+/// Checks whether any local ASR adapter runtime can use a compatible GPU backend.
 pub async fn check_gpu_availability() -> Result<bool, String> {
-    sona_sherpa_onnx::gpu::check_gpu_availability()
+    let sherpa_result = sona_sherpa_onnx::gpu::check_gpu_availability()
         .await
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string());
+    let llama_gpu = tokio::task::spawn_blocking(sona_llama_cpp::gpu_backend_available)
+        .await
+        .unwrap_or(false);
+    if llama_gpu {
+        return Ok(true);
+    }
+    sherpa_result
 }
 
 pub(crate) async fn resolve_gpu_acceleration_plan(
