@@ -16,6 +16,18 @@ fn gpu_acceleration_defaults_and_normalizes_without_cli_runtime() {
         Some("auto")
     );
     assert_eq!(
+        resolve_gpu_acceleration(Some(String::new()))
+            .unwrap()
+            .as_deref(),
+        Some("auto")
+    );
+    assert_eq!(
+        resolve_gpu_acceleration(Some("   ".to_string()))
+            .unwrap()
+            .as_deref(),
+        Some("auto")
+    );
+    assert_eq!(
         resolve_gpu_acceleration(Some(" CUDA ".to_string()))
             .unwrap()
             .as_deref(),

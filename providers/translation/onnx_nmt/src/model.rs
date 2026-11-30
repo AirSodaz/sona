@@ -7,6 +7,103 @@ use std::sync::{Mutex, OnceLock};
 
 static ORT_DYLIB_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
 
+fn should_enable_onnx_cuda(gpu_acceleration: Option<&str>) -> bool {
+    if cfg!(target_os = "macos") || !sona_core::runtime::cuda_addon::is_cuda_addon_active() {
+        return false;
+    }
+    let normalized =
+        sona_core::runtime::gpu::resolve_gpu_acceleration(gpu_acceleration.map(str::to_string))
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "auto".to_string());
+    matches!(normalized.as_str(), "auto" | "cuda")
+}
+
+fn check_ort_status(api: &ort_sys::OrtApi, status: ort_sys::OrtStatusPtr) -> Result<(), String> {
+    if status.0.is_null() {
+        return Ok(());
+    }
+    // SAFETY: `status.0` is a valid non-null OrtStatus owned by us and released right after reading.
+    let message = unsafe {
+        let msg_ptr = (api.GetErrorMessage)(status.0);
+        let msg = if msg_ptr.is_null() {
+            "unknown ONNX Runtime CUDA EP error".to_string()
+        } else {
+            std::ffi::CStr::from_ptr(msg_ptr)
+                .to_string_lossy()
+                .into_owned()
+        };
+        (api.ReleaseStatus)(status.0);
+        msg
+    };
+    Err(message)
+}
+
+fn append_cuda_execution_provider(
+    builder: &mut ort::session::builder::SessionBuilder,
+) -> Result<(), String> {
+    use ort::AsPointer;
+
+    let api = ort::api();
+    let mut cuda_options: *mut ort_sys::OrtCUDAProviderOptionsV2 = std::ptr::null_mut();
+    // SAFETY: `api` is an initialized OrtApi table; `builder.ptr_mut()` is a valid OrtSessionOptions pointer.
+    unsafe {
+        check_ort_status(api, (api.CreateCUDAProviderOptions)(&mut cuda_options))?;
+        let append_res = check_ort_status(
+            api,
+            (api.SessionOptionsAppendExecutionProvider_CUDA_V2)(builder.ptr_mut(), cuda_options),
+        );
+        if !cuda_options.is_null() {
+            (api.ReleaseCUDAProviderOptions)(cuda_options);
+        }
+        append_res
+    }
+}
+
+fn create_nmt_session(
+    model_path: &Path,
+    num_threads: i32,
+    use_cuda: bool,
+) -> Result<Session, String> {
+    let mut builder = Session::builder()
+        .map_err(|e| e.to_string())?
+        .with_optimization_level(GraphOptimizationLevel::Level3)
+        .map_err(|e| e.to_string())?
+        .with_intra_threads(num_threads.max(1) as usize)
+        .map_err(|e| e.to_string())?;
+    if use_cuda {
+        append_cuda_execution_provider(&mut builder)?;
+    }
+    builder
+        .commit_from_file(model_path)
+        .map_err(|e| e.to_string())
+}
+
+fn build_nmt_session(
+    model_path: &Path,
+    num_threads: i32,
+    use_cuda: bool,
+) -> Result<Session, TranslationPortError> {
+    if use_cuda {
+        match create_nmt_session(model_path, num_threads, true) {
+            Ok(session) => {
+                log::info!(
+                    "[onnx-nmt] loaded session {} with CUDA execution provider",
+                    model_path.display()
+                );
+                return Ok(session);
+            }
+            Err(error) => {
+                log::warn!(
+                    "[onnx-nmt] CUDA session initialization failed for {}; falling back to CPU: {error}",
+                    model_path.display()
+                );
+            }
+        }
+    }
+    create_nmt_session(model_path, num_threads, false).map_err(TranslationPortError::engine_failed)
+}
+
 /// Ensures the global ONNX Runtime library and environment are initialized without retaining a
 /// static `Arc<Environment>`, allowing `ort`'s exit hook to call `ReleaseEnv` cleanly.
 fn ensure_ort_initialized() -> Result<(), TranslationPortError> {
@@ -60,6 +157,14 @@ pub struct OnnxNmtModel {
 
 impl OnnxNmtModel {
     pub fn load(model_dir: &Path, num_threads: i32) -> Result<Self, TranslationPortError> {
+        Self::load_with_gpu(model_dir, num_threads, None)
+    }
+
+    pub fn load_with_gpu(
+        model_dir: &Path,
+        num_threads: i32,
+        gpu_acceleration: Option<&str>,
+    ) -> Result<Self, TranslationPortError> {
         let encoder_path = model_dir.join("encoder_model.onnx");
         let decoder_path = model_dir.join("decoder_model.onnx");
         let source_spm = model_dir.join("source.spm");
@@ -90,23 +195,9 @@ impl OnnxNmtModel {
             .load_vocab(&vocab_path)
             .map_err(TranslationPortError::tokenization_failed)?;
         ensure_ort_initialized()?;
-        let encoder_session = Session::builder()
-            .map_err(TranslationPortError::engine_failed)?
-            .with_optimization_level(GraphOptimizationLevel::Level3)
-            .map_err(TranslationPortError::engine_failed)?
-            .with_intra_threads(num_threads.max(1) as usize)
-            .map_err(TranslationPortError::engine_failed)?
-            .commit_from_file(&encoder_path)
-            .map_err(TranslationPortError::engine_failed)?;
-
-        let decoder_session = Session::builder()
-            .map_err(TranslationPortError::engine_failed)?
-            .with_optimization_level(GraphOptimizationLevel::Level3)
-            .map_err(TranslationPortError::engine_failed)?
-            .with_intra_threads(num_threads.max(1) as usize)
-            .map_err(TranslationPortError::engine_failed)?
-            .commit_from_file(&decoder_path)
-            .map_err(TranslationPortError::engine_failed)?;
+        let use_cuda = should_enable_onnx_cuda(gpu_acceleration);
+        let encoder_session = build_nmt_session(&encoder_path, num_threads, use_cuda)?;
+        let decoder_session = build_nmt_session(&decoder_path, num_threads, use_cuda)?;
         Ok(Self {
             encoder_session: Some(Mutex::new(encoder_session)),
             decoder_session: Some(Mutex::new(decoder_session)),

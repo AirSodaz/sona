@@ -272,6 +272,9 @@ impl DesktopServicesBuilder {
             .and_then(|v| v.as_str().map(String::from))
             .unwrap_or_default();
         local_model_pool.set_game_mode(game_enabled, &game_procs);
+        local_model_pool.set_gpu_acceleration_provider(Some(
+            crate::integrations::llm::gpu_acceleration_provider(Arc::clone(&config)),
+        ));
         let translation_pool = self.translation_pool.unwrap_or_else(|| {
             Arc::new(crate::integrations::translation::TranslationModelPool::new())
         });

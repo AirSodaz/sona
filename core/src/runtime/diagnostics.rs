@@ -3,6 +3,7 @@ use crate::runtime::cuda_addon::CudaAddonInspection;
 pub use crate::runtime::environment::{
     RuntimeEnvironmentStatus, RuntimePathKind, RuntimePathStatus,
 };
+pub use crate::runtime::gpu::{EngineGpuBackends, GpuBackendCapabilities};
 use crate::runtime::model_memory::ModelMemorySnapshot;
 use crate::transcription::asr_metrics::AsrRuntimeMetricsSnapshot;
 use serde::{Deserialize, Serialize};
@@ -152,6 +153,8 @@ pub struct DiagnosticsCoreInput {
 pub struct HardwareDiagnosticsSnapshot {
     pub gpu_available: Option<bool>,
     pub gpu_probe_error: Option<String>,
+    #[serde(default)]
+    pub gpu_backends: Option<GpuBackendCapabilities>,
     pub cuda_addon: Option<CudaAddonInspection>,
     #[serde(default)]
     pub os: String,

@@ -23,20 +23,29 @@ struct CliGpuAvailabilityProvider {
 #[async_trait::async_trait]
 impl sona_core::ports::runtime::GpuAvailabilityPort for CliGpuAvailabilityProvider {
     async fn is_gpu_available(&self) -> bool {
-        if self
-            .gpu_acceleration
-            .as_deref()
-            .is_some_and(|mode| mode.trim().eq_ignore_ascii_case("cpu"))
-        {
-            return false;
+        let caps = self.gpu_backend_capabilities().await;
+        let mode = self.gpu_acceleration.as_deref().unwrap_or("auto");
+        caps.supports_mode(mode) && !mode.trim().eq_ignore_ascii_case("cpu")
+    }
+
+    async fn gpu_backend_capabilities(&self) -> sona_core::runtime::gpu::GpuBackendCapabilities {
+        let sherpa_cuda = sona_sherpa_onnx::gpu::check_gpu_availability()
+            .await
+            .unwrap_or(false);
+        let llama_caps = tokio::task::spawn_blocking(sona_llama_cpp::gpu_backend_capabilities)
+            .await
+            .unwrap_or_default();
+        sona_core::runtime::gpu::GpuBackendCapabilities {
+            cuda: sherpa_cuda || llama_caps.cuda,
+            vulkan: llama_caps.vulkan,
+            metal: llama_caps.metal,
+            llama_cpp: llama_caps,
+            onnx: sona_core::runtime::gpu::EngineGpuBackends {
+                cuda: sherpa_cuda,
+                vulkan: false,
+                metal: false,
+            },
         }
-        let sherpa_gpu = sona_sherpa_onnx::gpu::check_gpu_availability()
-            .await
-            .unwrap_or(false);
-        let llama_gpu = tokio::task::spawn_blocking(sona_llama_cpp::gpu_backend_available)
-            .await
-            .unwrap_or(false);
-        sherpa_gpu || llama_gpu
     }
 }
 

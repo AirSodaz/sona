@@ -7,7 +7,6 @@ use async_trait::async_trait;
 use llama_cpp_2::context::params::LlamaContextParams;
 use llama_cpp_2::llama_backend::LlamaBackend;
 use llama_cpp_2::llama_batch::LlamaBatch;
-use llama_cpp_2::model::params::LlamaModelParams;
 use llama_cpp_2::model::{LlamaChatMessage, LlamaModel};
 use llama_cpp_2::sampling::LlamaSampler;
 use sona_core::llm::provider_protocol::{LlmModality, LlmModelSummary, StandardLlmResponse};
@@ -24,8 +23,9 @@ use sona_core::runtime::model_memory::{
 };
 
 use crate::batch::{
-    effective_llama_execution_provider, effective_llama_gpu_offload_ratio, get_llama_backend,
-    resolve_gpu_offload_layers_with_probe,
+    LlamaGpuBackend, effective_llama_execution_provider_for_backend,
+    effective_llama_gpu_offload_ratio, get_llama_backend, model_params_for_backend,
+    resolve_gpu_offload_target_with_probe,
 };
 
 pub const DEFAULT_LOCAL_LLM_MODEL: &str = "Qwen/Qwen3.5-4B";
@@ -33,7 +33,7 @@ pub const DEFAULT_LOCAL_LLM_FILENAME: &str = "Qwen3.5-4B-Q4_K_M.gguf";
 pub const DEFAULT_LOCAL_LLM_MAX_CONTEXT_WINDOW: u32 = 262_144;
 pub const DEFAULT_LOCAL_LLM_MAX_OUTPUT_TOKENS: usize = 4096;
 const N_BATCH: usize = 512;
-type ModelCacheKey = (PathBuf, u32);
+type ModelCacheKey = (PathBuf, LlamaGpuBackend, u32);
 struct GuardedLlmModel {
     model: Arc<LlamaModel>,
     _memory_guard: LoadedModelGuard,
@@ -51,6 +51,14 @@ pub fn clear_all_llm_models() {
     if let Ok(mut cache) = LLM_MODEL_CACHE.lock() {
         cache.clear();
     }
+}
+
+pub(crate) fn has_active_cuda_models() -> bool {
+    LLM_MODEL_CACHE.lock().is_ok_and(|cache| {
+        cache
+            .keys()
+            .any(|(_, gpu_backend, _)| *gpu_backend == LlamaGpuBackend::Cuda)
+    })
 }
 
 /// A RAII handle to an active LLaMA model instance.
@@ -102,6 +110,7 @@ pub trait LlamaModelProvider: Send + Sync {
         &self,
         backend: &'static LlamaBackend,
         model_path: &Path,
+        gpu_backend: LlamaGpuBackend,
         n_gpu_layers: u32,
     ) -> Result<LlamaModelHandle, LlmPortError>;
 }
@@ -181,41 +190,44 @@ impl LlamaCppLlmEngine {
         self.models_dir.as_deref()
     }
 
-    fn resolve_n_gpu_layers_with_provider(
+    fn resolve_gpu_target_with_provider(
         provider: Option<&GpuAccelerationProvider>,
-    ) -> Result<u32, LlmPortError> {
+    ) -> Result<(LlamaGpuBackend, u32), LlmPortError> {
         let configured = provider.and_then(|f| f());
-        let (n_gpu_layers, gpu_active) =
-            resolve_gpu_offload_layers_with_probe(configured.as_deref(), true)
+        let (gpu_backend, n_gpu_layers, gpu_active) =
+            resolve_gpu_offload_target_with_probe(configured.as_deref(), true)
                 .map_err(|error| LlmPortError::new(LlmPortErrorKind::InvalidRequest, error))?;
         log::info!(
-            "[LocalLLM] GPU offload resolution configured={:?} n_gpu_layers={} gpu_active={}",
+            "[LocalLLM] GPU offload resolution configured={:?} resolved_backend={} n_gpu_layers={} gpu_active={}",
             configured,
+            gpu_backend.as_str(),
             n_gpu_layers,
             gpu_active
         );
-        Ok(n_gpu_layers)
+        Ok((gpu_backend, n_gpu_layers))
     }
 
     #[cfg(test)]
     fn resolve_n_gpu_layers(&self) -> Result<u32, LlmPortError> {
-        Self::resolve_n_gpu_layers_with_provider(self.gpu_acceleration_provider.as_ref())
+        Self::resolve_gpu_target_with_provider(self.gpu_acceleration_provider.as_ref())
+            .map(|(_, layers)| layers)
     }
 
     async fn acquire_model_with_layers(
         &self,
         backend: &'static LlamaBackend,
         model_path: &Path,
+        gpu_backend: LlamaGpuBackend,
         n_gpu_layers: u32,
     ) -> Result<LlamaModelHandle, LlmPortError> {
         if let Some(provider) = &self.model_provider {
             provider
-                .acquire_model(backend, model_path, n_gpu_layers)
+                .acquire_model(backend, model_path, gpu_backend, n_gpu_layers)
                 .await
         } else {
             let path = model_path.to_path_buf();
             let model = tokio::task::spawn_blocking(move || {
-                load_cached_model(backend, &path, n_gpu_layers)
+                load_cached_model(backend, &path, gpu_backend, n_gpu_layers)
             })
             .await
             .map_err(|error| {
@@ -233,15 +245,16 @@ impl LlamaCppLlmEngine {
         model_path: &Path,
     ) -> Result<(&'static LlamaBackend, LlamaModelHandle, u32), LlmPortError> {
         let gpu_provider = self.gpu_acceleration_provider.clone();
-        let (backend, n_gpu_layers) = tokio::task::spawn_blocking(move || {
+        let (backend, gpu_backend, n_gpu_layers) = tokio::task::spawn_blocking(move || {
             let backend = get_llama_backend().map_err(|error| {
                 LlmPortError::new(
                     LlmPortErrorKind::Unavailable,
                     format!("Failed to initialize llama.cpp backend: {error}"),
                 )
             })?;
-            let n_gpu_layers = Self::resolve_n_gpu_layers_with_provider(gpu_provider.as_ref())?;
-            Ok::<_, LlmPortError>((backend, n_gpu_layers))
+            let (gpu_backend, n_gpu_layers) =
+                Self::resolve_gpu_target_with_provider(gpu_provider.as_ref())?;
+            Ok::<_, LlmPortError>((backend, gpu_backend, n_gpu_layers))
         })
         .await
         .map_err(|error| {
@@ -252,15 +265,18 @@ impl LlamaCppLlmEngine {
         })??;
 
         match self
-            .acquire_model_with_layers(backend, model_path, n_gpu_layers)
+            .acquire_model_with_layers(backend, model_path, gpu_backend, n_gpu_layers)
             .await
         {
             Ok(handle) => Ok((backend, handle, n_gpu_layers)),
             Err(error) if n_gpu_layers > 0 => {
                 log::warn!(
-                    "[LocalLLM] GPU model load failed (n_gpu_layers={n_gpu_layers}); retrying on CPU: {error}"
+                    "[LocalLLM] GPU model load failed (backend={}, n_gpu_layers={n_gpu_layers}); retrying on CPU: {error}",
+                    gpu_backend.as_str()
                 );
-                let handle = self.acquire_model_with_layers(backend, model_path, 0).await?;
+                let handle = self
+                    .acquire_model_with_layers(backend, model_path, LlamaGpuBackend::Cpu, 0)
+                    .await?;
                 Ok((backend, handle, 0))
             }
             Err(error) => Err(error),
@@ -648,6 +664,7 @@ fn find_model_in_dir(dir: &Path, target: &str) -> Option<PathBuf> {
 fn load_cached_model(
     backend: &'static LlamaBackend,
     model_path: &Path,
+    gpu_backend: LlamaGpuBackend,
     n_gpu_layers: u32,
 ) -> Result<Arc<LlamaModel>, LlmPortError> {
     let canonical = model_path.canonicalize().map_err(|error| {
@@ -659,9 +676,17 @@ fn load_cached_model(
             ),
         )
     })?;
+    let (params, effective_backend, effective_n_gpu_layers) =
+        model_params_for_backend(n_gpu_layers, gpu_backend)
+            .map_err(|error| LlmPortError::new(LlmPortErrorKind::Unavailable, error.to_string()))?;
 
-    let cache_key = (canonical, n_gpu_layers);
-    let model_entry_id = format!("llama_llm:{}:{}", cache_key.0.display(), cache_key.1);
+    let cache_key = (canonical, effective_backend, effective_n_gpu_layers);
+    let model_entry_id = format!(
+        "llama_llm:{}:{}:{}",
+        cache_key.0.display(),
+        cache_key.1.as_str(),
+        cache_key.2
+    );
     let mut cache = LLM_MODEL_CACHE.lock().map_err(|_| {
         LlmPortError::new(
             LlmPortErrorKind::Unavailable,
@@ -679,7 +704,6 @@ fn load_cached_model(
 
     let registry = ModelMemoryRegistry::global();
     let window = registry.begin_load_window();
-    let params = LlamaModelParams::default().with_n_gpu_layers(n_gpu_layers);
     let model = Arc::new(
         LlamaModel::load_from_file(backend, &cache_key.0, &params).map_err(|error| {
             LlmPortError::new(
@@ -692,12 +716,14 @@ fn load_cached_model(
         })?,
     );
     let file_size_mb = path_size_mb(&cache_key.0);
-    let gpu_offload_ratio = effective_llama_gpu_offload_ratio(n_gpu_layers, model.n_layer());
-    let exec_provider = effective_llama_execution_provider(n_gpu_layers);
+    let gpu_offload_ratio =
+        effective_llama_gpu_offload_ratio(effective_n_gpu_layers, model.n_layer());
+    let exec_provider =
+        effective_llama_execution_provider_for_backend(effective_n_gpu_layers, effective_backend);
     log::info!(
         "[llama-cpp] loaded LLM model path={} requested_n_gpu_layers={} effective_provider={} gpu_offload_ratio={:.2}",
         cache_key.0.display(),
-        n_gpu_layers,
+        effective_n_gpu_layers,
         exec_provider,
         gpu_offload_ratio
     );
@@ -1118,7 +1144,8 @@ impl LlamaCppLlmEngine {
             Some(request.config.base_url.as_str()),
         )?;
 
-        let (backend, model, actual_n_gpu_layers) = self.acquire_model_for_path(&model_path).await?;
+        let (backend, model, actual_n_gpu_layers) =
+            self.acquire_model_for_path(&model_path).await?;
         let reasoning_enabled = request.effective_reasoning_enabled();
         let thinking_level = request.effective_thinking_level();
         let prompt = format_prompt(
@@ -1195,7 +1222,7 @@ impl LlamaCppLlmEngine {
                     "[LocalLLM] GPU inference setup failed (n_gpu_layers={actual_n_gpu_layers}); retrying on CPU: {error}"
                 );
                 let cpu_model = self
-                    .acquire_model_with_layers(backend, &model_path, 0)
+                    .acquire_model_with_layers(backend, &model_path, LlamaGpuBackend::Cpu, 0)
                     .await?;
                 let cpu_ctx = GenerationContext {
                     model: cpu_model,
@@ -1670,18 +1697,34 @@ mod tests {
         let cpu_engine = LlamaCppLlmEngine::new().with_gpu_acceleration("cpu");
         assert_eq!(cpu_engine.resolve_n_gpu_layers().unwrap(), 0);
 
-        let expected_gpu = if crate::batch::gpu_backend_available() {
+        let caps = crate::batch::gpu_backend_capabilities();
+        let expected_vulkan = if caps.vulkan { u32::MAX } else { 0 };
+        let vulkan_engine = LlamaCppLlmEngine::new().with_gpu_acceleration("vulkan");
+        assert_eq!(
+            vulkan_engine.resolve_n_gpu_layers().unwrap(),
+            expected_vulkan
+        );
+
+        let expected_cuda = if caps.cuda { u32::MAX } else { 0 };
+        let cuda_engine = LlamaCppLlmEngine::new().with_gpu_acceleration("cuda");
+        assert_eq!(cuda_engine.resolve_n_gpu_layers().unwrap(), expected_cuda);
+
+        let expected_auto = if crate::batch::gpu_backend_available() {
             u32::MAX
         } else {
             0
         };
-        let vulkan_engine = LlamaCppLlmEngine::new().with_gpu_acceleration("vulkan");
-        assert_eq!(vulkan_engine.resolve_n_gpu_layers().unwrap(), expected_gpu);
-
         let auto_engine = LlamaCppLlmEngine::new();
-        assert_eq!(auto_engine.resolve_n_gpu_layers().unwrap(), expected_gpu);
+        assert_eq!(auto_engine.resolve_n_gpu_layers().unwrap(), expected_auto);
 
-        let invalid_engine = LlamaCppLlmEngine::new().with_gpu_acceleration("directml");
+        // Legacy directml normalizes to auto through core::runtime::gpu
+        let directml_engine = LlamaCppLlmEngine::new().with_gpu_acceleration("directml");
+        assert_eq!(
+            directml_engine.resolve_n_gpu_layers().unwrap(),
+            expected_auto
+        );
+
+        let invalid_engine = LlamaCppLlmEngine::new().with_gpu_acceleration("invalid_accel");
         let err = invalid_engine.resolve_n_gpu_layers().unwrap_err();
         assert_eq!(err.kind, LlmPortErrorKind::InvalidRequest);
     }

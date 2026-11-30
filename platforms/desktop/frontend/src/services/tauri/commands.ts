@@ -228,8 +228,10 @@ export const TauriCommand = {
   },
   cudaAddon: {
     getStatus: 'get_cuda_addon_status',
+    getGpuCapabilities: 'get_gpu_backend_capabilities',
     activate: 'activate_cuda_addon',
     download: 'download_cuda_addon',
+    uninstall: 'uninstall_cuda_addon',
   },
   mcp: {
     getStatus: 'mcp_get_status',

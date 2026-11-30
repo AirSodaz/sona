@@ -29,8 +29,13 @@ pub const DATA_MIGRATION_COPY_FILE_NAMES: [&str; 5] = [
     "sync.json",
 ];
 
-pub const DATA_MIGRATION_SUBDIRECTORIES: [&str; 4] =
-    ["history", "speaker-profiles", "recovery", "api_temp"];
+pub const DATA_MIGRATION_SUBDIRECTORIES: [&str; 5] = [
+    "history",
+    "speaker-profiles",
+    "recovery",
+    "api_temp",
+    "runtimes",
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -717,8 +722,11 @@ pub async fn migrate_data_directory(
     if target_path == default_data_dir {
         bootstrap.custom_data_dir = None;
     } else {
-        bootstrap.custom_data_dir = Some(target_path);
+        bootstrap.custom_data_dir = Some(target_path.clone());
     }
+
+    sona_core::runtime::cuda_addon::deactivate_cuda_addon();
+    crate::platform::model_downloads::try_auto_activate_cuda_addon(&target_path);
 
     if copy_existing && active_data_dir.exists() {
         if !bootstrap.pending_cleanup_dirs.contains(&active_data_dir) {
@@ -821,6 +829,8 @@ pub async fn reset_data_directory(app: &AppHandle) -> Result<StorageDirectoriesI
     let mut bootstrap = load_bootstrap_config(&default_data_dir);
     bootstrap.custom_data_dir = None;
     save_bootstrap_config(&default_data_dir, &bootstrap).map_err(|e| e.to_string())?;
+    sona_core::runtime::cuda_addon::deactivate_cuda_addon();
+    crate::platform::model_downloads::try_auto_activate_cuda_addon(&default_data_dir);
     restart_guard.commit_and_restart();
 
     get_storage_directories_info(app)

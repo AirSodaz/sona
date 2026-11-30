@@ -102,10 +102,49 @@ pub async fn get_cuda_addon_status(
 }
 
 #[tauri::command]
+pub async fn get_gpu_backend_capabilities() -> sona_core::runtime::gpu::RuntimeGpuCapabilities {
+    let backends = crate::platform::models::hardware::check_gpu_backend_capabilities().await;
+    sona_core::runtime::gpu::RuntimeGpuCapabilities {
+        os: std::env::consts::OS.to_string(),
+        arch: std::env::consts::ARCH.to_string(),
+        backends,
+    }
+}
+
+#[tauri::command]
 pub async fn activate_cuda_addon(
     services: State<'_, DesktopServices>,
 ) -> Result<sona_core::runtime::cuda_addon::CudaAddonInspection, String> {
     crate::platform::model_downloads::activate_cuda_addon(&services.active_data_dir()).await
+}
+
+#[tauri::command]
+pub async fn uninstall_cuda_addon(
+    services: State<'_, DesktopServices>,
+) -> Result<sona_core::runtime::cuda_addon::CudaAddonUninstallResult, String> {
+    services.asr.clear_model_caches().await;
+    let _ = services.local_model_pool.purge_all_idle().await;
+    sona_llama_cpp::clear_all_llama_models();
+    sona_llama_cpp::clear_all_llm_models();
+    let has_active_pool_cuda = services.local_model_pool.has_active_cuda_llama_models();
+
+    let result = crate::platform::model_downloads::uninstall_cuda_addon(
+        &services.active_data_dir(),
+        has_active_pool_cuda,
+    )
+    .await?;
+
+    if let Ok(Some(current)) = services.config.get_setting("gpuAcceleration")
+        && current
+            .as_str()
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("cuda"))
+    {
+        let _ = services
+            .config
+            .set_setting("gpuAcceleration", &serde_json::json!("auto"));
+    }
+
+    Ok(result)
 }
 
 #[tauri::command]

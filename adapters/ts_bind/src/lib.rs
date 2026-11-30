@@ -106,16 +106,18 @@ pub use sona_core::recovery::types::{
     RecoveredTranscriptTimingUnit, RecoveryFileStat, RecoveryItemInput, RecoveryItemStage,
     RecoveryResolution, RecoverySnapshot, RecoverySnapshotInput, RecoverySource,
 };
-pub use sona_core::runtime::cuda_addon::CudaAddonInspection;
+pub use sona_core::runtime::cuda_addon::{CudaAddonInspection, CudaAddonUninstallResult};
 pub use sona_core::runtime::diagnostics::{
     DeviceOptionInput, DeviceProbeInput, DiagnosticsConfigInput, DiagnosticsCoreInput,
-    DiagnosticsCoreSnapshot, HardwareDiagnosticsSnapshot, LiveTranscriptionDiagnosticsSnapshot,
-    ModelRuleInput, ModelRulesInput, ModelSummaryInput, PathStatusesInput, PermissionState,
-    SelectedModelsInput, VoiceTypingReadinessInput, VoiceTypingState,
+    DiagnosticsCoreSnapshot, EngineGpuBackends, GpuBackendCapabilities,
+    HardwareDiagnosticsSnapshot, LiveTranscriptionDiagnosticsSnapshot, ModelRuleInput,
+    ModelRulesInput, ModelSummaryInput, PathStatusesInput, PermissionState, SelectedModelsInput,
+    VoiceTypingReadinessInput, VoiceTypingState,
 };
 pub use sona_core::runtime::environment::{
     RuntimeEnvironmentStatus, RuntimePathKind, RuntimePathStatus,
 };
+pub use sona_core::runtime::gpu::RuntimeGpuCapabilities;
 pub use sona_core::runtime::model_memory::{
     AttributionConfidence, EvictedModelSummary, GpuAdapterMemoryReading, LoadedModelMemoryEntry,
     MemoryScope, ModelFamily, ModelMemoryPurgeResult, ModelMemorySnapshot, ProcessMemoryReading,
@@ -648,6 +650,10 @@ pub fn desktop_types() -> specta::Types {
         .register::<VoiceTypingMode>()
         .register::<GpuAcceleration>()
         .register::<CudaAddonInspection>()
+        .register::<CudaAddonUninstallResult>()
+        .register::<EngineGpuBackends>()
+        .register::<GpuBackendCapabilities>()
+        .register::<RuntimeGpuCapabilities>()
         .register::<AppAsrModelSelection>()
         .register::<AppAsrSelections>()
         .register::<AppAsrProviderConfig>()
@@ -915,6 +921,10 @@ const EXPORTED_CORE_TYPE_NAMES: &[&str] = &[
     "VoiceTypingMode",
     "GpuAcceleration",
     "CudaAddonInspection",
+    "CudaAddonUninstallResult",
+    "EngineGpuBackends",
+    "GpuBackendCapabilities",
+    "RuntimeGpuCapabilities",
     "AppAsrModelSelection",
     "AppAsrSelections",
     "AppAsrProviderConfig",
@@ -1835,7 +1845,10 @@ mod tests {
         assert_specta_type::<sona_core::runtime::diagnostics::DeviceOptionInput>();
         assert_specta_type::<sona_core::runtime::diagnostics::VoiceTypingReadinessInput>();
         assert_specta_type::<sona_core::runtime::diagnostics::DiagnosticsCoreSnapshot>();
-        assert_specta_type::<sona_core::runtime::diagnostics::HardwareDiagnosticsSnapshot>();
+        assert_specta_type::<HardwareDiagnosticsSnapshot>();
+        assert_specta_type::<EngineGpuBackends>();
+        assert_specta_type::<GpuBackendCapabilities>();
+        assert_specta_type::<RuntimeGpuCapabilities>();
         assert_specta_type::<sona_core::transcription::asr_metrics::AsrRuntimeMetricsSnapshot>();
         assert_specta_type::<sona_core::transcription::asr_metrics::AsrModelLoadMetric>();
         assert_specta_type::<sona_core::transcription::asr_metrics::AsrInferenceMetric>();
@@ -2016,5 +2029,6 @@ mod tests {
         assert_specta_type::<OnlineAsrLocalFileBatchMode>();
         assert_specta_type::<VolcengineDoubaoAsrConfig>();
         assert_specta_type::<CudaAddonInspection>();
+        assert_specta_type::<CudaAddonUninstallResult>();
     }
 }

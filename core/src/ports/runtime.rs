@@ -3,6 +3,7 @@
 use async_trait::async_trait;
 
 use crate::models::preset_models::ModelCatalogSnapshot;
+use crate::runtime::gpu::GpuBackendCapabilities;
 use crate::transcription::runtime::{BatchTranscribeOptions, BatchTranscribePlan};
 
 #[derive(Clone, Debug, thiserror::Error, PartialEq, Eq)]
@@ -21,6 +22,16 @@ pub trait MediaValidatorPort: Send + Sync {
 #[async_trait]
 pub trait GpuAvailabilityPort: Send + Sync {
     async fn is_gpu_available(&self) -> bool;
+
+    async fn gpu_backend_capabilities(&self) -> GpuBackendCapabilities {
+        let available = self.is_gpu_available().await;
+        GpuBackendCapabilities {
+            cuda: false,
+            vulkan: available && !cfg!(target_os = "macos"),
+            metal: available && cfg!(target_os = "macos"),
+            ..Default::default()
+        }
+    }
 }
 
 pub trait ModelCatalogPort: Send + Sync {

@@ -302,7 +302,43 @@ pub async fn activate_cuda_addon(
     use sona_core::runtime::cuda_addon::{CUDA_ADDON_SUBPATH, activate_cuda_addon_directory};
 
     let cuda_dir = active_data_dir.join(CUDA_ADDON_SUBPATH);
-    activate_cuda_addon_directory(&cuda_dir).map_err(|error| error.to_string())
+    let inspection = activate_cuda_addon_directory(&cuda_dir).map_err(|error| error.to_string())?;
+    match tokio::task::spawn_blocking(sona_llama_cpp::reload_cuda_backend).await {
+        Ok(Ok(registered)) => {
+            log::info!("[cuda-addon] hot-loaded llama.cpp CUDA backend: registered={registered}");
+        }
+        Ok(Err(error)) => {
+            log::warn!("[cuda-addon] failed to hot-load llama.cpp CUDA backend: {error}");
+        }
+        Err(error) => {
+            log::warn!("[cuda-addon] join error while hot-loading llama.cpp CUDA backend: {error}");
+        }
+    }
+    Ok(inspection)
+}
+
+pub async fn uninstall_cuda_addon(
+    active_data_dir: &std::path::Path,
+    has_active_pool_cuda: bool,
+) -> Result<sona_core::runtime::cuda_addon::CudaAddonUninstallResult, String> {
+    use sona_core::runtime::cuda_addon::{CUDA_ADDON_SUBPATH, uninstall_cuda_addon_directory};
+
+    let cuda_dir = active_data_dir.join(CUDA_ADDON_SUBPATH);
+    let unloaded_llama = if has_active_pool_cuda {
+        false
+    } else {
+        tokio::task::spawn_blocking(sona_llama_cpp::unload_cuda_backend)
+            .await
+            .ok()
+            .and_then(|res| res.ok())
+            .unwrap_or(false)
+    };
+    let mut result =
+        uninstall_cuda_addon_directory(&cuda_dir).map_err(|error| error.to_string())?;
+    if !unloaded_llama {
+        result.restart_required = true;
+    }
+    Ok(result)
 }
 
 pub async fn activate_cuda_addon_for_app<R: tauri::Runtime>(

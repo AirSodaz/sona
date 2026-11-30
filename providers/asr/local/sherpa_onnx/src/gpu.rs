@@ -96,13 +96,6 @@ impl GpuAccelerationPlan {
     }
 
     pub fn for_platform(gpu_acceleration: Option<&str>, env: PlatformEnv, is_int8: bool) -> Self {
-        let Some(gpu) = gpu_acceleration else {
-            return Self {
-                providers: vec![None],
-                auto_cpu_fallback: false,
-            };
-        };
-
         // Rule 1: On macOS, sherpa-onnx strictly uses CPU.
         // CoreML is broken/leaks memory on complex models and is deprecated upstream.
         if env.is_macos {
@@ -112,8 +105,18 @@ impl GpuAccelerationPlan {
             };
         }
 
-        let gpu = gpu.trim().to_ascii_lowercase();
-        let gpu = gpu.as_str();
+        let normalized =
+            sona_core::runtime::gpu::resolve_gpu_acceleration(gpu_acceleration.map(str::to_string))
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| {
+                    gpu_acceleration
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                        .map(str::to_ascii_lowercase)
+                        .unwrap_or_else(|| "auto".to_string())
+                });
+        let gpu = normalized.as_str();
 
         // Rule 2: On non-macOS platforms:
         // Handle explicit acceleration requests
@@ -127,9 +130,8 @@ impl GpuAccelerationPlan {
                         "cuda".to_string()
                     }
                 }
-                // DirectML in sherpa-onnx is deprecated/removed; Metal/CoreML/Vulkan
-                // target other execution engines, so Sherpa runs safely on CPU.
-                "metal" | "coreml" | "vulkan" | "directml" => "cpu".to_string(),
+                // Metal/CoreML/Vulkan target other execution engines, so Sherpa runs safely on CPU.
+                "metal" | "coreml" | "vulkan" => "cpu".to_string(),
                 other => other.to_string(),
             };
             return Self {
@@ -170,16 +172,22 @@ pub async fn has_nvidia_gpu() -> bool {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let mut command = tokio::process::Command::new("nvidia-smi");
-        #[cfg(target_os = "windows")]
-        {
-            command.creation_flags(0x0800_0000);
-        }
-        command
-            .output()
+        static HAS_NVIDIA_GPU_CACHE: tokio::sync::OnceCell<bool> =
+            tokio::sync::OnceCell::const_new();
+        *HAS_NVIDIA_GPU_CACHE
+            .get_or_init(|| async {
+                let mut command = tokio::process::Command::new("nvidia-smi");
+                #[cfg(target_os = "windows")]
+                {
+                    command.creation_flags(0x0800_0000);
+                }
+                command
+                    .output()
+                    .await
+                    .map(|output| output.status.success())
+                    .unwrap_or(false)
+            })
             .await
-            .map(|output| output.status.success())
-            .unwrap_or(false)
     }
 }
 
@@ -215,7 +223,8 @@ pub fn cuda_runtime_available() -> bool {
 pub async fn check_gpu_availability() -> Result<bool, sona_core::ports::asr::AsrPortError> {
     #[cfg(target_os = "macos")]
     {
-        Ok(std::env::consts::ARCH == "aarch64")
+        // sherpa-onnx strictly uses CPU on macOS (CoreML is deprecated/unsupported here).
+        Ok(false)
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -247,11 +256,21 @@ mod tests {
     }
 
     #[test]
-    fn legacy_directml_resolves_safely_to_cpu() {
-        let env = PlatformEnv::windows(true);
-        let plan = GpuAccelerationPlan::for_platform(Some("directml"), env, false);
-        assert_eq!(plan.provider_options(), vec![Some("cpu".to_string())]);
-        assert!(!plan.should_retry_after_failure("cpu"));
+    fn legacy_directml_and_blank_normalize_to_auto() {
+        let env_cuda = PlatformEnv::windows(true);
+        let plan_directml = GpuAccelerationPlan::for_platform(Some("directml"), env_cuda, false);
+        assert_eq!(
+            plan_directml.provider_options(),
+            vec![Some("cuda".to_string()), Some("cpu".to_string())]
+        );
+        assert!(plan_directml.should_retry_after_failure("cuda"));
+
+        let env_cpu = PlatformEnv::windows(false);
+        for blank in [None, Some(""), Some("   ")] {
+            let plan = GpuAccelerationPlan::for_platform(blank, env_cpu, false);
+            assert_eq!(plan.provider_options(), vec![Some("cpu".to_string())]);
+            assert!(!plan.should_retry_after_failure("cpu"));
+        }
     }
 
     #[test]
@@ -273,7 +292,10 @@ mod tests {
 
         let plan_vulkan =
             GpuAccelerationPlan::for_platform(Some("vulkan"), PlatformEnv::windows(true), false);
-        assert_eq!(plan_vulkan.provider_options(), vec![Some("cpu".to_string())]);
+        assert_eq!(
+            plan_vulkan.provider_options(),
+            vec![Some("cpu".to_string())]
+        );
     }
 
     #[test]
@@ -355,5 +377,20 @@ pub struct LocalGpuAvailabilityProvider;
 impl sona_core::ports::runtime::GpuAvailabilityPort for LocalGpuAvailabilityProvider {
     async fn is_gpu_available(&self) -> bool {
         check_gpu_availability().await.unwrap_or(false)
+    }
+
+    async fn gpu_backend_capabilities(&self) -> sona_core::runtime::gpu::GpuBackendCapabilities {
+        let cuda = check_gpu_availability().await.unwrap_or(false);
+        sona_core::runtime::gpu::GpuBackendCapabilities {
+            cuda,
+            vulkan: false,
+            metal: false,
+            llama_cpp: Default::default(),
+            onnx: sona_core::runtime::gpu::EngineGpuBackends {
+                cuda,
+                vulkan: false,
+                metal: false,
+            },
+        }
     }
 }

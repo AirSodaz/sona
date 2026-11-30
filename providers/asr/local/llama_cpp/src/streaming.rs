@@ -23,11 +23,11 @@ use sona_core::transcription::pseudo_streaming::{
 };
 
 use crate::batch::{
-    GpuOffload, MAX_GENERATED_TOKENS, MODEL_TYPE_CONFUCIUS4_R2T2, MODEL_TYPE_QWEN3_ASR, N_BATCH,
-    QWEN3_ASR_HOTWORDS_MAX_CHARS, backend, init_inference, init_inference_with_fallback,
-    normalize_hotwords, parse_qwen3_asr_output, parse_qwen3_asr_partial_output,
-    qwen3_asr_language, qwen3_asr_prompt, resolve_asr_gpu_offload, resolve_gpu_offload,
-    resolve_required_model_file,
+    GpuOffload, LlamaGpuBackend, MAX_GENERATED_TOKENS, MODEL_TYPE_CONFUCIUS4_R2T2,
+    MODEL_TYPE_QWEN3_ASR, N_BATCH, QWEN3_ASR_HOTWORDS_MAX_CHARS, backend, init_inference,
+    init_inference_with_fallback, normalize_hotwords, parse_qwen3_asr_output,
+    parse_qwen3_asr_partial_output, qwen3_asr_language, qwen3_asr_prompt, resolve_asr_gpu_offload,
+    resolve_gpu_offload, resolve_required_model_file,
 };
 
 const MAX_PARTIAL_GENERATED_TOKENS: usize = 256;
@@ -402,15 +402,13 @@ impl PseudoStreamDecoder for Qwen3PseudoStreamDecoder {
             {
                 let model_file = self.model_file.as_ref().expect("checked");
                 let mmproj_file = self.mmproj_file.as_ref().expect("checked");
-                log::warn!(
-                    "llama.cpp streaming GPU inference failed; reloading on CPU: {error}"
-                );
+                log::warn!("llama.cpp streaming GPU inference failed; reloading on CPU: {error}");
                 let (cpu_model, cpu_mtmd) = init_inference(
                     self.backend,
                     model_file,
                     mmproj_file,
                     self.num_threads,
-                    false,
+                    LlamaGpuBackend::Cpu,
                 )?;
                 state_ref.model = cpu_model;
                 state_ref.mtmd = cpu_mtmd;
@@ -456,13 +454,13 @@ impl StreamingAsrFactoryPort for LlamaCppStreamingFactory {
 
         tokio::task::spawn_blocking(move || {
             let backend = backend()?;
-            let enable_gpu = resolve_asr_gpu_offload(validated.gpu_offload);
+            let gpu_backend = resolve_asr_gpu_offload(validated.gpu_offload);
             let _ = init_inference_with_fallback(
                 backend,
                 &validated.model_file,
                 &validated.mmproj_file,
                 validated.num_threads,
-                enable_gpu,
+                gpu_backend,
             )?;
             Ok(())
         })
@@ -488,13 +486,13 @@ impl StreamingAsrFactoryPort for LlamaCppStreamingFactory {
 
         tokio::task::spawn_blocking(move || {
             let backend = backend()?;
-            let enable_gpu = resolve_asr_gpu_offload(validated.gpu_offload);
+            let gpu_backend = resolve_asr_gpu_offload(validated.gpu_offload);
             let (model, mtmd, using_gpu) = init_inference_with_fallback(
                 backend,
                 &validated.model_file,
                 &validated.mmproj_file,
                 validated.num_threads,
-                enable_gpu,
+                gpu_backend,
             )?;
 
             let prompt = qwen3_asr_prompt(&model, &validated.hotwords, validated.language_prefill)?;
@@ -532,7 +530,11 @@ impl StreamingAsrFactoryPort for LlamaCppStreamingFactory {
                     language_forced,
                     validated.num_threads,
                 )
-                .with_cpu_fallback(validated.model_file, validated.mmproj_file, using_gpu),
+                .with_cpu_fallback(
+                    validated.model_file,
+                    validated.mmproj_file,
+                    using_gpu,
+                ),
             );
 
             let session = PseudoStreamingSession::new(PseudoStreamingSessionConfig {

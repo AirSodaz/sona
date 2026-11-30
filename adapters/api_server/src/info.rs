@@ -117,6 +117,7 @@ fn provider_friendly_name(provider_id: &str) -> &str {
 pub struct InfoResponse {
     pub platform: String,
     pub gpu_available: bool,
+    pub gpu_backends: sona_core::runtime::gpu::GpuBackendCapabilities,
     pub models: Vec<ApiServerModelInfo>,
     pub vad_installed: bool,
     pub punctuation_installed: bool,
@@ -131,6 +132,7 @@ pub async fn build_info_response(
     online_asr_config: &HashMap<String, serde_json::Value>,
 ) -> Result<InfoResponse, ApiServerPlatformError> {
     let gpu_available = gpu_availability.is_gpu_available().await;
+    let gpu_backends = gpu_availability.gpu_backend_capabilities().await;
     let models_dir = models_dir.to_path_buf();
     let snapshot = tokio::task::spawn_blocking(move || {
         model_catalog.build_model_catalog_snapshot(&models_dir)
@@ -254,6 +256,7 @@ pub async fn build_info_response(
     Ok(InfoResponse {
         platform: std::env::consts::OS.to_string(),
         gpu_available,
+        gpu_backends,
         models: installed_models,
         vad_installed,
         punctuation_installed,

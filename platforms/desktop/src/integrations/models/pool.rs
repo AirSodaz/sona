@@ -17,10 +17,10 @@ use sona_core::runtime::model_memory::{
 };
 use sona_llama_cpp::llama_cpp_2::llama_backend::LlamaBackend;
 use sona_llama_cpp::llama_cpp_2::model::LlamaModel;
-use sona_llama_cpp::llama_cpp_2::model::params::LlamaModelParams;
 use sona_llama_cpp::{
-    LlamaModelHandle, LlamaModelProvider, effective_llama_execution_provider,
-    effective_llama_gpu_offload_ratio,
+    LlamaGpuBackend, LlamaModelHandle, LlamaModelProvider,
+    effective_llama_execution_provider_for_backend, effective_llama_gpu_offload_ratio,
+    model_params_for_backend,
 };
 use sona_translation_onnx::OnnxNmtAdapter;
 use tokio::sync::Notify;
@@ -109,8 +109,10 @@ impl<T: Send + Sync + 'static> Drop for ModelLease<T> {
     }
 }
 
-type LlamaCacheKey = (PathBuf, u32);
-type OnnxCacheKey = (String, String);
+pub type PoolGpuAccelerationProvider = Arc<dyn Fn() -> Option<String> + Send + Sync>;
+
+type LlamaCacheKey = (PathBuf, LlamaGpuBackend, u32);
+type OnnxCacheKey = (String, String, bool);
 type OnnxLoadingNotifier = (Mutex<HashSet<OnnxCacheKey>>, Condvar);
 
 pub struct LocalModelPool {
@@ -121,6 +123,7 @@ pub struct LocalModelPool {
     onnx_loading: Arc<OnnxLoadingNotifier>,
     reaper_notify: Arc<Notify>,
     release_mode: Arc<RwLock<ModelReleaseMode>>,
+    gpu_acceleration_provider: RwLock<Option<PoolGpuAccelerationProvider>>,
     game_mode_enabled: Arc<AtomicBool>,
     game_mode_processes: Arc<RwLock<HashSet<String>>>,
     idle_ttl: RwLock<Duration>,
@@ -139,6 +142,7 @@ impl Default for LocalModelPool {
             onnx_loading: Arc::new((Mutex::new(HashSet::new()), Condvar::new())),
             reaper_notify: Arc::new(Notify::new()),
             release_mode: Arc::new(RwLock::new(ModelReleaseMode::Standard)),
+            gpu_acceleration_provider: RwLock::new(None),
             game_mode_enabled: Arc::new(AtomicBool::new(false)),
             game_mode_processes: Arc::new(RwLock::new(HashSet::new())),
             idle_ttl: RwLock::new(Duration::from_secs(DEFAULT_IDLE_TTL_SECS)),
@@ -150,6 +154,32 @@ impl Default for LocalModelPool {
 }
 
 impl LocalModelPool {
+    pub fn set_gpu_acceleration_provider(&self, provider: Option<PoolGpuAccelerationProvider>) {
+        *self.gpu_acceleration_provider.write() = provider;
+    }
+
+    pub fn has_active_cuda_llama_models(&self) -> bool {
+        self.llama_models
+            .lock()
+            .keys()
+            .any(|(_, gpu_backend, _)| *gpu_backend == LlamaGpuBackend::Cuda)
+    }
+
+    fn should_use_onnx_cuda(&self) -> bool {
+        if cfg!(target_os = "macos") || !sona_core::runtime::cuda_addon::is_cuda_addon_active() {
+            return false;
+        }
+        let configured = self
+            .gpu_acceleration_provider
+            .read()
+            .as_ref()
+            .and_then(|provider| provider());
+        let resolved = sona_core::runtime::gpu::resolve_gpu_acceleration(configured)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "auto".to_string());
+        matches!(resolved.as_str(), "auto" | "cuda")
+    }
     pub fn new() -> Arc<Self> {
         let pool = Arc::new(Self::default());
 
@@ -259,6 +289,7 @@ impl LocalModelPool {
         &self,
         backend: &'static LlamaBackend,
         model_path: &Path,
+        gpu_backend: LlamaGpuBackend,
         n_gpu_layers: u32,
     ) -> Result<ModelLease<LlamaModel>, LlmPortError> {
         let canonical = model_path.canonicalize().map_err(|error| {
@@ -271,9 +302,23 @@ impl LocalModelPool {
             )
         })?;
 
-        let cache_key = (canonical, n_gpu_layers);
-        let model_entry_id = format!("pool_llm:{}:{}", cache_key.0.display(), cache_key.1);
-        let in_flight_key = format!("llama:{}:{}", cache_key.0.display(), cache_key.1);
+        let (_, effective_backend, effective_n_gpu_layers) =
+            model_params_for_backend(n_gpu_layers, gpu_backend).map_err(|error| {
+                LlmPortError::new(LlmPortErrorKind::Unavailable, error.to_string())
+            })?;
+        let cache_key = (canonical, effective_backend, effective_n_gpu_layers);
+        let model_entry_id = format!(
+            "pool_llm:{}:{}:{}",
+            cache_key.0.display(),
+            cache_key.1.as_str(),
+            cache_key.2
+        );
+        let in_flight_key = format!(
+            "llama:{}:{}:{}",
+            cache_key.0.display(),
+            cache_key.1.as_str(),
+            cache_key.2
+        );
 
         loop {
             // Fast path: check if already loaded
@@ -340,20 +385,22 @@ impl LocalModelPool {
         let window = registry.begin_load_window();
         let path_to_load = cache_key.0.clone();
         let loaded_model = tokio::task::spawn_blocking(move || {
-            let params = LlamaModelParams::default().with_n_gpu_layers(n_gpu_layers);
-            LlamaModel::load_from_file(backend, &path_to_load, &params)
+            let (params, _, _) =
+                model_params_for_backend(effective_n_gpu_layers, effective_backend).map_err(
+                    |error| LlmPortError::new(LlmPortErrorKind::Unavailable, error.to_string()),
+                )?;
+            LlamaModel::load_from_file(backend, &path_to_load, &params).map_err(|error| {
+                LlmPortError::new(
+                    LlmPortErrorKind::Unavailable,
+                    format!(
+                        "Failed to load llama.cpp model from '{}': {error}",
+                        path_to_load.display()
+                    ),
+                )
+            })
         })
         .await
-        .map_err(|e| LlmPortError::new(LlmPortErrorKind::Unavailable, e.to_string()))?
-        .map_err(|error| {
-            LlmPortError::new(
-                LlmPortErrorKind::Unavailable,
-                format!(
-                    "Failed to load llama.cpp model from '{}': {error}",
-                    cache_key.0.display()
-                ),
-            )
-        })?;
+        .map_err(|e| LlmPortError::new(LlmPortErrorKind::Unavailable, e.to_string()))??;
 
         let model_arc = Arc::new(loaded_model);
         let active_leases = Arc::new(AtomicUsize::new(1));
@@ -361,8 +408,11 @@ impl LocalModelPool {
         let is_switched_out = Arc::new(AtomicBool::new(false));
         let file_size_mb = path_size_mb(&cache_key.0);
         let gpu_offload_ratio =
-            effective_llama_gpu_offload_ratio(n_gpu_layers, model_arc.n_layer());
-        let exec_provider = effective_llama_execution_provider(n_gpu_layers);
+            effective_llama_gpu_offload_ratio(effective_n_gpu_layers, model_arc.n_layer());
+        let exec_provider = effective_llama_execution_provider_for_backend(
+            effective_n_gpu_layers,
+            effective_backend,
+        );
         let measured = registry.finish_load_window(
             window,
             &ModelMemoryEstimationHint {
@@ -465,8 +515,10 @@ impl LocalModelPool {
     ) -> Result<ModelLease<OnnxNmtAdapter>, TranslationPortError> {
         let src = crate::integrations::translation::normalize_language_code(source_lang);
         let tgt = crate::integrations::translation::normalize_language_code(target_lang);
-        let cache_key = (src.to_string(), tgt.to_string());
-        let onnx_entry_id = format!("pool_nmt:{src}->{tgt}");
+        let use_cuda = self.should_use_onnx_cuda();
+        let exec_provider = if use_cuda { "cuda" } else { "cpu" };
+        let cache_key = (src.to_string(), tgt.to_string(), use_cuda);
+        let onnx_entry_id = format!("pool_nmt:{src}->{tgt}:{exec_provider}");
 
         // Fast path: check if already loaded
         {
@@ -560,7 +612,9 @@ impl LocalModelPool {
 
         let registry = ModelMemoryRegistry::global();
         let window = registry.begin_load_window();
-        let adapter = Arc::new(OnnxNmtAdapter::new(Some(model_dir.clone()), 2));
+        let adapter = Arc::new(
+            OnnxNmtAdapter::new(Some(model_dir.clone()), 2).with_gpu_acceleration(exec_provider),
+        );
         adapter.ensure_loaded()?;
 
         let active_leases = Arc::new(AtomicUsize::new(1));
@@ -570,11 +624,11 @@ impl LocalModelPool {
         let measured = registry.finish_load_window(
             window,
             &ModelMemoryEstimationHint {
-                execution_provider: "cpu".to_string(),
+                execution_provider: exec_provider.to_string(),
                 uses_mmap: false,
                 file_size_mb,
                 kv_cache_estimate_mb: None,
-                gpu_offload_ratio: Some(0.0),
+                gpu_offload_ratio: Some(if use_cuda { 1.0 } else { 0.0 }),
             },
         );
         let memory_guard = registry.register_model(RegisteredModelSpec {
@@ -582,7 +636,7 @@ impl LocalModelPool {
             family: ModelFamily::OnnxNmt,
             display_name: format!("ONNX NMT ({src}->{tgt})"),
             model_path: model_dir.to_string_lossy().into_owned(),
-            execution_provider: "cpu".to_string(),
+            execution_provider: exec_provider.to_string(),
             uses_mmap: false,
             file_size_mb,
             ram_delta_mb: measured.ram_delta_mb,
@@ -823,10 +877,11 @@ impl LlamaModelProvider for LocalModelPool {
         &self,
         backend: &'static LlamaBackend,
         model_path: &Path,
+        gpu_backend: LlamaGpuBackend,
         n_gpu_layers: u32,
     ) -> Result<LlamaModelHandle, LlmPortError> {
         let lease = self
-            .acquire_llama_model(backend, model_path, n_gpu_layers)
+            .acquire_llama_model(backend, model_path, gpu_backend, n_gpu_layers)
             .await?;
         let model = lease.model_arc();
         Ok(LlamaModelHandle::new(model, Some(Arc::new(lease))))

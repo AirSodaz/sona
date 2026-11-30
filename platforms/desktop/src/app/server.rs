@@ -26,16 +26,13 @@ struct DesktopGpuAvailabilityProvider {
 #[async_trait]
 impl sona_core::ports::runtime::GpuAvailabilityPort for DesktopGpuAvailabilityProvider {
     async fn is_gpu_available(&self) -> bool {
-        if self
-            .gpu_acceleration
-            .as_deref()
-            .is_some_and(|mode| mode.trim().eq_ignore_ascii_case("cpu"))
-        {
-            return false;
-        }
-        crate::platform::hardware::check_gpu_availability()
-            .await
-            .unwrap_or(false)
+        let caps = self.gpu_backend_capabilities().await;
+        let mode = self.gpu_acceleration.as_deref().unwrap_or("auto");
+        caps.supports_mode(mode) && !mode.trim().eq_ignore_ascii_case("cpu")
+    }
+
+    async fn gpu_backend_capabilities(&self) -> sona_core::runtime::gpu::GpuBackendCapabilities {
+        crate::platform::hardware::check_gpu_backend_capabilities().await
     }
 }
 

@@ -539,10 +539,7 @@ fn delta_opt(before: Option<f64>, after: Option<f64>) -> Option<f64> {
 
 fn is_gpu_provider(provider: &str) -> bool {
     let lower = provider.trim().to_ascii_lowercase();
-    matches!(
-        lower.as_str(),
-        "cuda" | "vulkan" | "metal" | "gpu" | "auto"
-    )
+    matches!(lower.as_str(), "cuda" | "vulkan" | "metal" | "gpu" | "auto")
 }
 
 fn calibrate_load_measurement(
@@ -666,14 +663,28 @@ pub fn llama_gpu_offload_ratio(n_gpu_layers: u32, total_layers: u32) -> f64 {
 
 /// Maps `n_gpu_layers` to the execution provider label reported in diagnostics.
 pub fn llama_execution_provider(n_gpu_layers: u32) -> &'static str {
-    if n_gpu_layers > 0 {
-        if cfg!(target_os = "macos") {
-            "metal"
-        } else {
-            "gpu"
-        }
-    } else {
-        "cpu"
+    llama_execution_provider_for_backend(n_gpu_layers, None)
+}
+
+/// Maps `n_gpu_layers` and optional resolved backend name (`"cuda"`, `"vulkan"`, `"metal"`)
+/// to the execution provider label reported in diagnostics.
+pub fn llama_execution_provider_for_backend(
+    n_gpu_layers: u32,
+    backend: Option<&str>,
+) -> &'static str {
+    if n_gpu_layers == 0 {
+        return "cpu";
+    }
+    match backend
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("cuda") => "cuda",
+        Some("vulkan") => "vulkan",
+        Some("metal") => "metal",
+        _ if cfg!(target_os = "macos") => "metal",
+        _ => "gpu",
     }
 }
 

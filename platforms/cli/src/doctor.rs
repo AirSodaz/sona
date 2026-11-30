@@ -257,17 +257,24 @@ async fn inspect_hardware() -> DoctorHardwareStatus {
 
     #[cfg(target_os = "macos")]
     {
-        if std::env::consts::ARCH == "aarch64" {
+        let llama_caps = tokio::task::spawn_blocking(sona_llama_cpp::gpu_backend_capabilities)
+            .await
+            .unwrap_or_default();
+        if llama_caps.metal {
             available_modes.push("metal".to_string());
-            details.push("Apple Silicon Metal acceleration supported");
+            details.push("Apple Metal acceleration supported (llama.cpp)");
         }
     }
 
     #[cfg(not(target_os = "macos"))]
     {
-        let cuda_runtime_ready = sona_sherpa_onnx::gpu::check_gpu_availability()
+        let llama_caps = tokio::task::spawn_blocking(sona_llama_cpp::gpu_backend_capabilities)
+            .await
+            .unwrap_or_default();
+        let sherpa_cuda = sona_sherpa_onnx::gpu::check_gpu_availability()
             .await
             .unwrap_or(false);
+        let cuda_runtime_ready = sherpa_cuda || llama_caps.cuda;
         let nvidia_gpu_present = if cuda_runtime_ready {
             true
         } else {
@@ -275,16 +282,17 @@ async fn inspect_hardware() -> DoctorHardwareStatus {
         };
         if cuda_runtime_ready {
             available_modes.push("cuda".to_string());
-            details.push("NVIDIA CUDA detected and available");
+            details.push("NVIDIA CUDA detected and available".to_string());
         } else if nvidia_gpu_present {
             available_modes.push("cuda".to_string());
             details.push(
-                "NVIDIA GPU detected (install CUDA addon for native Sherpa/llama.cpp CUDA acceleration)",
+                "NVIDIA GPU detected (install CUDA addon for native Sherpa/llama.cpp CUDA acceleration)"
+                    .to_string(),
             );
         }
-        if check_vulkan_availability().await {
+        if check_vulkan_availability(llama_caps.vulkan).await {
             available_modes.push("vulkan".to_string());
-            details.push("Vulkan GPU acceleration detected and available");
+            details.push("Vulkan GPU acceleration detected and available".to_string());
         }
     }
 
@@ -301,11 +309,8 @@ async fn inspect_hardware() -> DoctorHardwareStatus {
 }
 
 #[cfg(not(target_os = "macos"))]
-async fn check_vulkan_availability() -> bool {
-    let llama_gpu = tokio::task::spawn_blocking(sona_llama_cpp::gpu_backend_available)
-        .await
-        .unwrap_or(false);
-    if llama_gpu {
+async fn check_vulkan_availability(llama_vulkan_ready: bool) -> bool {
+    if llama_vulkan_ready {
         return true;
     }
     tokio::process::Command::new("vulkaninfo")

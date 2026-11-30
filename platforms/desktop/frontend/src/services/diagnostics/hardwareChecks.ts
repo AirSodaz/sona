@@ -1,3 +1,4 @@
+import type { GpuBackendCapabilities } from '../../bindings';
 import type { DiagnosticCheck, DiagnosticsCoreFactsSnapshot } from '../../types/diagnostics';
 import { check, openModelSettingsAction, tr } from './helpers';
 import type { BuiltChecks, Translate } from './types';
@@ -20,6 +21,41 @@ function formatAccelerationLabel(mode: string): string {
   }
 }
 
+function isModeSupportedByCapabilities(
+  mode: string,
+  caps: GpuBackendCapabilities | null | undefined
+): boolean | null {
+  if (!caps) {
+    return null;
+  }
+  switch (mode) {
+    case 'cpu':
+      return true;
+    case 'cuda':
+      return caps.cuda;
+    case 'vulkan':
+      return caps.vulkan;
+    case 'metal':
+    case 'coreml':
+      return caps.metal;
+    case 'auto':
+    case 'directml':
+    default:
+      return caps.cuda || caps.vulkan || caps.metal;
+  }
+}
+
+function formatActiveBackends(caps: GpuBackendCapabilities | null | undefined): string | null {
+  if (!caps) {
+    return null;
+  }
+  const active: string[] = [];
+  if (caps.cuda) active.push('CUDA');
+  if (caps.metal) active.push('Metal');
+  if (caps.vulkan) active.push('Vulkan');
+  return active.length > 0 ? active.join('/') : null;
+}
+
 export function buildHardwareChecks(
   t: Translate,
   snapshot: DiagnosticsCoreFactsSnapshot
@@ -29,7 +65,11 @@ export function buildHardwareChecks(
   const modeLabel = formatAccelerationLabel(gpuMode);
   const platformTag =
     hardware?.os && hardware?.arch ? `${hardware.os}/${hardware.arch}` : undefined;
+  const activeBackends = formatActiveBackends(hardware?.gpuBackends);
   const gpuMetaParts = [`mode ${modeLabel}`];
+  if (activeBackends) {
+    gpuMetaParts.push(`backends ${activeBackends}`);
+  }
   if (platformTag) {
     gpuMetaParts.push(platformTag);
   }
@@ -62,7 +102,12 @@ export function buildHardwareChecks(
       );
     }
 
-    if (hardware?.gpuAvailable === true) {
+    const modeSupported =
+      isModeSupportedByCapabilities(gpuMode, hardware?.gpuBackends) ??
+      hardware?.gpuAvailable ??
+      null;
+
+    if (modeSupported === true) {
       return check(
         'gpu-acceleration',
         tr(t, 'settings.diagnostics.gpu_title', 'GPU Acceleration'),
@@ -77,9 +122,9 @@ export function buildHardwareChecks(
       );
     }
 
-    if (hardware?.gpuAvailable === false) {
+    if (modeSupported === false) {
       const explicitGpuRequested =
-        gpuMode === 'cuda' || gpuMode === 'vulkan' || gpuMode === 'metal';
+        gpuMode === 'cuda' || gpuMode === 'vulkan' || gpuMode === 'metal' || gpuMode === 'coreml';
       if (explicitGpuRequested) {
         return check(
           'gpu-acceleration',
@@ -88,7 +133,8 @@ export function buildHardwareChecks(
           tr(
             t,
             'settings.diagnostics.gpu_explicit_unavailable',
-            'A specific GPU backend is configured, but no compatible GPU backend was detected.'
+            'The selected GPU backend ({{mode}}) is unavailable on this runtime; Sona will fall back to CPU.',
+            { mode: modeLabel }
           ),
           openModelSettingsAction(t),
           gpuMeta

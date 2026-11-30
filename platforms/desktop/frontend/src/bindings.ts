@@ -1057,6 +1057,11 @@ export type CudaAddonInspection_Serialize = {
 	updateCheckError: string | null,
 };
 
+export type CudaAddonUninstallResult = {
+	removed: boolean,
+	restartRequired: boolean,
+};
+
 export type DashboardSnapshotDomainModel = DashboardSnapshotDomainModel_Serialize | DashboardSnapshotDomainModel_Deserialize;
 
 export type DashboardSnapshotDomainModel_Deserialize = {
@@ -1254,6 +1259,12 @@ export type EffectivePipelineSnapshot_Serialize = {
 	exportFileNamePrefix: string | null,
 };
 
+export type EngineGpuBackends = {
+	cuda: boolean,
+	vulkan: boolean,
+	metal: boolean,
+};
+
 export type EvictedModelSummary = EvictedModelSummary_Serialize | EvictedModelSummary_Deserialize;
 
 export type EvictedModelSummary_Deserialize = {
@@ -1330,11 +1341,20 @@ export type GpuAdapterMemoryReading_Serialize = {
 	source: string,
 };
 
+export type GpuBackendCapabilities = {
+	cuda: boolean,
+	vulkan: boolean,
+	metal: boolean,
+	llamaCpp: EngineGpuBackends,
+	onnx: EngineGpuBackends,
+};
+
 export type HardwareDiagnosticsSnapshot = HardwareDiagnosticsSnapshot_Serialize | HardwareDiagnosticsSnapshot_Deserialize;
 
 export type HardwareDiagnosticsSnapshot_Deserialize = {
 	gpuAvailable?: boolean | null,
 	gpuProbeError?: string | null,
+	gpuBackends?: GpuBackendCapabilities | null,
 	cudaAddon?: CudaAddonInspection_Deserialize | null,
 	os?: string,
 	arch?: string,
@@ -1343,6 +1363,7 @@ export type HardwareDiagnosticsSnapshot_Deserialize = {
 export type HardwareDiagnosticsSnapshot_Serialize = {
 	gpuAvailable: boolean | null,
 	gpuProbeError: string | null,
+	gpuBackends: GpuBackendCapabilities | null,
 	cudaAddon: CudaAddonInspection_Serialize | null,
 	os: string,
 	arch: string,
@@ -3324,6 +3345,12 @@ export type RuntimeEnvironmentStatus_Serialize = {
 	ffmpegExists: boolean,
 	logDirPath: string,
 	builtinAudioDecoderReady: boolean,
+};
+
+export type RuntimeGpuCapabilities = {
+	os: string,
+	arch: string,
+	backends: GpuBackendCapabilities,
 };
 
 export type RuntimePathKind = "file" | "directory" | "missing" | "unknown";

@@ -298,6 +298,8 @@ mod tests {
 
         assert_eq!(info.platform, std::env::consts::OS);
         assert!(info.gpu_available);
+        assert_eq!(info.gpu_backends.metal, cfg!(target_os = "macos"));
+        assert_eq!(info.gpu_backends.vulkan, !cfg!(target_os = "macos"));
         assert_eq!(info.models.len(), 1);
         assert_eq!(info.models[0].id, "sherpa-onnx-whisper-turbo");
         assert_eq!(info.models[0].name, "Whisper · Large Turbo");

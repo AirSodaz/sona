@@ -58,12 +58,15 @@ impl LocalAsrAdapter for SherpaOnnxAdapter {
     }
 
     fn capabilities(&self) -> EngineCapabilities {
-        EngineCapabilities::BATCH
+        let mut caps = EngineCapabilities::BATCH
             | EngineCapabilities::STREAMING
             | EngineCapabilities::SPEAKER
             | EngineCapabilities::PUNCTUATION
-            | EngineCapabilities::HOTWORDS
-            | EngineCapabilities::GPU
+            | EngineCapabilities::HOTWORDS;
+        if crate::gpu::cuda_runtime_available() {
+            caps |= EngineCapabilities::GPU;
+        }
+        caps
     }
 
     fn batch_transcriber(&self) -> Arc<dyn BatchTranscriberPort> {

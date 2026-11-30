@@ -48,6 +48,7 @@ export function normalizeDiagnosticsSnapshot(
       ? {
           gpuAvailable: snapshot.hardware.gpuAvailable ?? null,
           gpuProbeError: snapshot.hardware.gpuProbeError ?? null,
+          gpuBackends: snapshot.hardware.gpuBackends ?? null,
           cudaAddon: snapshot.hardware.cudaAddon ?? null,
           os: snapshot.hardware.os ?? '',
           arch: snapshot.hardware.arch ?? '',

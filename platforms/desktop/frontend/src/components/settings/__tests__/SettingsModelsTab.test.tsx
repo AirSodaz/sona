@@ -74,6 +74,17 @@ vi.mock('../../../services/cudaAddonService', () => ({
       updateAvailable: true,
       updateCheckError: null,
     })),
+    getGpuCapabilities: vi.fn(async () => ({
+      os: 'windows',
+      arch: 'x86_64',
+      backends: {
+        cuda: false,
+        vulkan: true,
+        metal: false,
+        llamaCpp: { cuda: false, vulkan: true, metal: false },
+        onnx: { cuda: false, vulkan: false, metal: false },
+      },
+    })),
     activate: vi.fn(async () => ({
       isInstalled: true,
       isActive: true,
@@ -93,6 +104,10 @@ vi.mock('../../../services/cudaAddonService', () => ({
       expectedSha256: 'a'.repeat(64),
       updateAvailable: false,
       updateCheckError: null,
+    })),
+    uninstall: vi.fn(async () => ({
+      removed: true,
+      restartRequired: false,
     })),
     downloadAndInstall: vi.fn(async () => ({
       isInstalled: true,
@@ -1536,5 +1551,75 @@ describe('SettingsModelsTab speaker model selections', () => {
       expect(icon?.getAttribute('width')).toBe('14');
       expect(icon?.getAttribute('height')).toBe('14');
     }
+  });
+
+  it('disables Vulkan and CUDA options on non-x86_64 architectures', async () => {
+    vi.mocked(cudaAddonService.getGpuCapabilities).mockResolvedValueOnce({
+      os: 'windows',
+      arch: 'aarch64',
+      backends: {
+        cuda: false,
+        vulkan: false,
+        metal: false,
+        llamaCpp: { cuda: false, vulkan: false, metal: false },
+        onnx: { cuda: false, vulkan: false, metal: false },
+      },
+    });
+    setTestConfig({ gpuAcceleration: 'auto' });
+    renderTab(new Set());
+    await activateBatchScenarioAndExpandAdvanced();
+
+    await waitFor(() => {
+      fireEvent.click(screen.getByRole('button', { name: 'Auto' }));
+      const vulkanOption = screen.getByRole('option', { name: /Vulkan/i });
+      const cudaOption = screen.getByRole('option', { name: /^CUDA/i });
+      expect(
+        (vulkanOption as HTMLButtonElement).disabled ||
+          vulkanOption.getAttribute('aria-disabled') === 'true'
+      ).toBe(true);
+      expect(
+        (cudaOption as HTMLButtonElement).disabled ||
+          cudaOption.getAttribute('aria-disabled') === 'true'
+      ).toBe(true);
+    });
+  });
+
+  it('uninstalls an installed CUDA addon and resets gpuAcceleration from cuda to auto', async () => {
+    const installedStatus = cudaAddonInspection({
+      isInstalled: true,
+      isActive: true,
+      isCompatible: true,
+      version: '0.3.0',
+      cudaVersion: '12.4',
+      llamaCppRef: 'b11429',
+      sherpaOnnxVersion: '2.0.3',
+      updateAvailable: false,
+    });
+    const uninstalledStatus = cudaAddonInspection({
+      isInstalled: false,
+      isActive: false,
+      isCompatible: false,
+      version: null,
+      missingFiles: ['cudart64_12.dll'],
+      updateAvailable: false,
+    });
+    vi.mocked(cudaAddonService.getStatus)
+      .mockResolvedValueOnce(installedStatus)
+      .mockResolvedValueOnce(uninstalledStatus);
+    const confirmSpy = vi.spyOn(useDialogStore.getState(), 'confirm').mockResolvedValueOnce(true);
+    const alertSpy = vi.spyOn(useDialogStore.getState(), 'alert').mockResolvedValueOnce(undefined);
+    setTestConfig({ gpuAcceleration: 'cuda' });
+    renderTab(new Set());
+    await activateBatchScenarioAndExpandAdvanced();
+
+    const removeButton = await screen.findByRole('button', { name: 'Remove CUDA' });
+    fireEvent.click(removeButton);
+
+    await waitFor(() => {
+      expect(confirmSpy).toHaveBeenCalledTimes(1);
+      expect(cudaAddonService.uninstall).toHaveBeenCalledTimes(1);
+      expect(useConfigStore.getState().config.gpuAcceleration).toBe('auto');
+      expect(alertSpy).toHaveBeenCalledTimes(1);
+    });
   });
 });

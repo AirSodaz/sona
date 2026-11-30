@@ -529,9 +529,25 @@ export function SettingsApiServerTab(): React.JSX.Element {
                     })}
                   </div>
                   <div className="status-card-value">
-                    {info?.gpuAvailable && (config.gpuAcceleration ?? 'auto') !== 'cpu'
-                      ? t('common.enabled', { defaultValue: 'Enabled' })
-                      : t('common.disabled', { defaultValue: 'Disabled' })}
+                    {(() => {
+                      const mode = (config.gpuAcceleration ?? 'auto').trim().toLowerCase();
+                      if (mode === 'cpu') {
+                        return t('common.disabled', { defaultValue: 'Disabled' });
+                      }
+                      const caps = info?.gpuBackends;
+                      const supported = caps
+                        ? mode === 'cuda'
+                          ? caps.cuda
+                          : mode === 'vulkan'
+                            ? caps.vulkan
+                            : mode === 'metal' || mode === 'coreml'
+                              ? caps.metal
+                              : caps.cuda || caps.vulkan || caps.metal
+                        : Boolean(info?.gpuAvailable);
+                      return supported
+                        ? t('common.enabled', { defaultValue: 'Enabled' })
+                        : t('common.disabled', { defaultValue: 'Disabled' });
+                    })()}
                   </div>
                 </div>
               </div>

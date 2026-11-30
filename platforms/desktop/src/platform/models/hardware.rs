@@ -1,17 +1,30 @@
+use sona_core::runtime::gpu::{EngineGpuBackends, GpuBackendCapabilities};
 pub(crate) use sona_sherpa_onnx::gpu::GpuAccelerationPlan;
 
-/// Checks whether any local ASR adapter runtime can use a compatible GPU backend.
-pub async fn check_gpu_availability() -> Result<bool, String> {
-    let sherpa_result = sona_sherpa_onnx::gpu::check_gpu_availability()
-        .await
-        .map_err(|error| error.to_string());
-    let llama_gpu = tokio::task::spawn_blocking(sona_llama_cpp::gpu_backend_available)
-        .await
-        .unwrap_or(false);
-    if llama_gpu {
-        return Ok(true);
+/// Probes per-engine GPU backend availability across sherpa-onnx/ONNX and llama.cpp.
+pub async fn check_gpu_backend_capabilities() -> GpuBackendCapabilities {
+    let (sherpa_res, llama_caps) = tokio::join!(
+        sona_sherpa_onnx::gpu::check_gpu_availability(),
+        tokio::task::spawn_blocking(sona_llama_cpp::gpu_backend_capabilities)
+    );
+    let sherpa_cuda = sherpa_res.unwrap_or(false);
+    let llama_caps = llama_caps.unwrap_or_default();
+    GpuBackendCapabilities {
+        cuda: sherpa_cuda || llama_caps.cuda,
+        vulkan: llama_caps.vulkan,
+        metal: llama_caps.metal,
+        llama_cpp: llama_caps,
+        onnx: EngineGpuBackends {
+            cuda: sherpa_cuda,
+            vulkan: false,
+            metal: false,
+        },
     }
-    sherpa_result
+}
+
+/// Checks whether any local ASR/LLM runtime can use a compatible GPU backend.
+pub async fn check_gpu_availability() -> Result<bool, String> {
+    Ok(check_gpu_backend_capabilities().await.any_available())
 }
 
 pub(crate) async fn resolve_gpu_acceleration_plan(
@@ -72,6 +85,6 @@ mod tests {
         assert!(result.is_some());
 
         let result_none = resolve_gpu_acceleration(None, false).await;
-        assert_eq!(result_none, None);
+        assert!(result_none.is_some());
     }
 }

@@ -670,4 +670,31 @@ describe('diagnosticsService', () => {
       })
     );
   });
+
+  it('warns when gpuAcceleration=cuda is selected on a Vulkan-only host despite gpuAvailable=true', async () => {
+    const base = makeCoreSnapshot();
+    mocks.invoke.mockResolvedValueOnce({
+      ...base,
+      config: {
+        ...base.config,
+        gpuAcceleration: 'cuda',
+      },
+      hardware: {
+        ...base.hardware,
+        gpuAvailable: true,
+        gpuBackends: {
+          cuda: false,
+          vulkan: true,
+          metal: false,
+          llamaCpp: { cuda: false, vulkan: true, metal: false },
+          onnx: { cuda: false, vulkan: false, metal: false },
+        },
+      },
+    });
+
+    const snapshot = await diagnosticsService.collectSnapshot(t);
+    const gpuSection = snapshot.sections.find((section) => section.id === 'hardware');
+    const gpuCheck = gpuSection?.checks.find((item) => item.id === 'gpu-acceleration');
+    expect(gpuCheck?.status).toBe('warning');
+  });
 });

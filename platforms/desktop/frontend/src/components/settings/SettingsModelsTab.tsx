@@ -2,7 +2,7 @@ import { ArrowRight, Mic, PlaySquare, Settings2, UserCheck, Users } from 'lucide
 import type React from 'react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { CudaAddonInspection } from '../../bindings';
+import type { CudaAddonInspection, RuntimeGpuCapabilities } from '../../bindings';
 import { useModelManagerContext } from '../../hooks/useModelManager';
 import {
   buildModelSelectionPatch,
@@ -139,9 +139,13 @@ export function SettingsModelsTab({
   const [cudaStatusLoading, setCudaStatusLoading] = useState(true);
   const [cudaDownloading, setCudaDownloading] = useState(false);
   const [cudaProgress, setCudaProgress] = useState(0);
+  const [runtimeGpuCaps, setRuntimeGpuCaps] = useState<RuntimeGpuCapabilities | null>(null);
   const cudaMirror = modelConfig.modelDownloadMirror ?? undefined;
 
   useEffect(() => {
+    if (!_isActive) {
+      return;
+    }
     let mounted = true;
     cudaAddonService
       .getStatus(cudaMirror)
@@ -159,15 +163,31 @@ export function SettingsModelsTab({
       .finally(() => {
         if (mounted) setCudaStatusLoading(false);
       });
+    cudaAddonService
+      .getGpuCapabilities?.()
+      .then((caps) => {
+        if (mounted) {
+          setRuntimeGpuCaps(caps);
+        }
+      })
+      .catch(() => {
+        // Non-fatal in mocked or headless test environments
+      });
     return () => {
       mounted = false;
     };
-  }, [cudaMirror]);
+  }, [_isActive, cudaMirror]);
 
   const refreshCudaStatus = useCallback(async () => {
-    const status = await cudaAddonService.getStatus(cudaMirror);
+    const [status, caps] = await Promise.all([
+      cudaAddonService.getStatus(cudaMirror),
+      cudaAddonService.getGpuCapabilities?.()?.catch(() => null) ?? Promise.resolve(null),
+    ]);
     setCudaStatus(status);
     setCudaStatusError(status.updateCheckError ?? null);
+    if (caps) {
+      setRuntimeGpuCaps(caps);
+    }
     return status;
   }, [cudaMirror]);
 
@@ -215,6 +235,8 @@ export function SettingsModelsTab({
           throw new Error(refreshed.validationError || t('settings.cuda_addon_validation_failed'));
         }
         if (activate) {
+          const activated = await cudaAddonService.activate();
+          setCudaStatus(activated);
           updateConfig({ gpuAcceleration: 'cuda' });
         }
         useDialogStore.getState().alert(t('settings.cuda_addon_install_success'), {
@@ -1333,9 +1355,25 @@ export function SettingsModelsTab({
           })}
         >
           {(() => {
-            const isMac =
-              typeof navigator !== 'undefined' &&
-              /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '');
+            const navPlatform =
+              typeof navigator !== 'undefined'
+                ? `${navigator.platform || ''} ${navigator.userAgent || ''}`
+                : '';
+            const isMac = runtimeGpuCaps
+              ? runtimeGpuCaps.os === 'macos'
+              : /Mac|iPhone|iPad|iPod/i.test(navPlatform);
+            const isX86_64 = runtimeGpuCaps
+              ? runtimeGpuCaps.arch === 'x86_64'
+              : !/arm64|aarch64/i.test(navPlatform);
+            const vulkanUnsupported = isMac || !isX86_64;
+            const cudaUnsupported = isMac || !isX86_64;
+            const unsupportedReason = isMac
+              ? t('settings.gpu_acceleration_not_supported_on_macos', {
+                  defaultValue: 'Not supported on macOS',
+                })
+              : t('settings.gpu_acceleration_requires_x64', {
+                  defaultValue: 'Only supported on 64-bit x86 systems',
+                });
             return (
               <div style={{ width: '140px' }}>
                 <Dropdown
@@ -1355,14 +1393,12 @@ export function SettingsModelsTab({
                     {
                       value: 'vulkan',
                       label: 'Vulkan',
-                      description: isMac
-                        ? t('settings.gpu_acceleration_not_supported_on_macos', {
-                            defaultValue: 'Not supported on macOS',
-                          })
+                      description: vulkanUnsupported
+                        ? unsupportedReason
                         : t('settings.gpu_acceleration_vulkan_desc', {
                             defaultValue: 'Cross-vendor GPU acceleration',
                           }),
-                      disabled: isMac,
+                      disabled: vulkanUnsupported,
                     },
                     {
                       value: 'metal',
@@ -1377,16 +1413,14 @@ export function SettingsModelsTab({
                     {
                       value: 'cuda',
                       label: 'CUDA',
-                      description: isMac
-                        ? t('settings.gpu_acceleration_not_supported_on_macos', {
-                            defaultValue: 'Not supported on macOS',
-                          })
+                      description: cudaUnsupported
+                        ? unsupportedReason
                         : !cudaStatus?.isInstalled
                           ? `${t('settings.gpu_acceleration_cuda_desc', { defaultValue: 'NVIDIA dedicated acceleration' })} (${t('settings.cuda_addon_status_not_installed', { defaultValue: 'Not Installed (Click to Download)' })})`
                           : cudaStatus.isCompatible
                             ? `${t('settings.gpu_acceleration_cuda_desc', { defaultValue: 'NVIDIA dedicated acceleration' })} (${t('settings.cuda_addon_status_installed', { defaultValue: 'Ready' })})`
                             : `${t('settings.gpu_acceleration_cuda_desc', { defaultValue: 'NVIDIA dedicated acceleration' })} (${t('settings.cuda_addon_status_outdated', { defaultValue: 'Update available' })})`,
-                      disabled: isMac,
+                      disabled: cudaUnsupported,
                     },
                   ]}
                   style={{ flex: 1 }}
@@ -1420,7 +1454,7 @@ export function SettingsModelsTab({
                     </Tooltip>
                   )}
                 </div>
-                {cudaStatus?.updateAvailable && cudaStatus.downloadUrl && !isMac && (
+                {cudaStatus?.updateAvailable && cudaStatus.downloadUrl && !cudaUnsupported && (
                   <Button
                     tier="secondary"
                     style={{ marginTop: '6px' }}
@@ -1444,6 +1478,62 @@ export function SettingsModelsTab({
                         defaultValue: cudaStatus.isInstalled ? 'Update' : 'Download',
                       }
                     )}
+                  </Button>
+                )}
+                {cudaStatus?.isInstalled && !cudaUnsupported && (
+                  <Button
+                    tier="secondary"
+                    style={{ marginTop: '6px' }}
+                    disabled={cudaDownloading}
+                    onClick={async () => {
+                      const confirmed = await useDialogStore.getState().confirm(
+                        t('settings.cuda_addon_uninstall_confirm', {
+                          defaultValue:
+                            'Remove the installed CUDA runtime addon and revert GPU mode to Auto if CUDA is selected?',
+                        }),
+                        {
+                          title: t('settings.cuda_addon_uninstall_title', {
+                            defaultValue: 'Uninstall CUDA Addon',
+                          }),
+                          confirmLabel: t('common.delete', { defaultValue: 'Delete' }),
+                        }
+                      );
+                      if (!confirmed) return;
+                      try {
+                        const result = await cudaAddonService.uninstall();
+                        if (gpuAcceleration === 'cuda') {
+                          updateConfig({ gpuAcceleration: 'auto' });
+                        }
+                        await refreshCudaStatus();
+                        useDialogStore.getState().alert(
+                          result.restartRequired
+                            ? t('settings.cuda_addon_uninstall_restart', {
+                                defaultValue:
+                                  'CUDA addon deactivated. Some runtime files are still in use and will finish cleaning up after you restart Sona.',
+                              })
+                            : t('settings.cuda_addon_uninstall_success', {
+                                defaultValue: 'CUDA runtime addon removed.',
+                              }),
+                          {
+                            title: t('settings.cuda_addon_uninstall_title', {
+                              defaultValue: 'Uninstall CUDA Addon',
+                            }),
+                            variant: 'info',
+                          }
+                        );
+                      } catch (error) {
+                        useDialogStore.getState().alert(String(error), {
+                          title: t('settings.cuda_addon_uninstall_title', {
+                            defaultValue: 'Uninstall CUDA Addon',
+                          }),
+                          variant: 'error',
+                        });
+                      }
+                    }}
+                  >
+                    {t('settings.cuda_addon_uninstall_action', {
+                      defaultValue: 'Remove CUDA',
+                    })}
                   </Button>
                 )}
                 {cudaDownloading && (
