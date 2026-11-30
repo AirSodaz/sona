@@ -137,8 +137,40 @@ impl TranslationEnginePort for OnnxNmtAdapter {
                     }
                 }
             }
-            let read = model_arc.read();
-            let model = read.as_ref().ok_or_else(|| {
+            let cuda_error = {
+                let read = model_arc.read();
+                let model = read.as_ref().ok_or_else(|| {
+                    TranslationPortError::model_not_ready("ONNX NMT model is not loaded")
+                })?;
+                match model.translate(&text) {
+                    Ok(translated) => return Ok(translated),
+                    Err(error)
+                        if model.execution_provider() == "cuda"
+                            && crate::model::allows_runtime_cpu_fallback(gpu_accel.as_deref())
+                            && model_dir.is_some() =>
+                    {
+                        error
+                    }
+                    Err(error) => return Err(error),
+                }
+            };
+
+            let Some(dir) = &model_dir else {
+                return Err(cuda_error);
+            };
+            log::warn!(
+                "[onnx-nmt] CUDA translation failed for {}; reloading on CPU and retrying: {cuda_error}",
+                dir.display()
+            );
+            let mut write = model_arc.write();
+            if write
+                .as_ref()
+                .is_none_or(|model| model.execution_provider() == "cuda")
+            {
+                let cpu_model = OnnxNmtModel::load_with_gpu(dir, num_threads, Some("cpu"))?;
+                *write = Some(cpu_model);
+            }
+            let model = write.as_ref().ok_or_else(|| {
                 TranslationPortError::model_not_ready("ONNX NMT model is not loaded")
             })?;
             model.translate(&text)

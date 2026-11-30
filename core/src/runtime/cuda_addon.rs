@@ -760,6 +760,37 @@ pub fn is_cuda_addon_active() -> bool {
         .unwrap_or(false)
 }
 
+/// Returns whether an ONNX Runtime CUDA execution provider library is available
+/// via an active CUDA addon or bundled alongside the running executable.
+pub fn is_onnx_cuda_runtime_available() -> bool {
+    if cfg!(target_os = "macos") {
+        return false;
+    }
+    if is_cuda_addon_active() {
+        return true;
+    }
+
+    #[cfg(target_os = "windows")]
+    const CUDA_EP_LIB: &str = "onnxruntime_providers_cuda.dll";
+    #[cfg(target_os = "linux")]
+    const CUDA_EP_LIB: &str = "libonnxruntime_providers_cuda.so";
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    const CUDA_EP_LIB: &str = "";
+
+    if CUDA_EP_LIB.is_empty() {
+        return false;
+    }
+
+    if let Ok(exe_path) = std::env::current_exe()
+        && let Some(parent) = exe_path.parent()
+    {
+        if parent.join(CUDA_EP_LIB).is_file() || parent.join("deps").join(CUDA_EP_LIB).is_file() {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn active_cuda_addon_dir() -> Option<PathBuf> {
     ACTIVE_CUDA_ADDON_DIR
         .lock()

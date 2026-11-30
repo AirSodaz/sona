@@ -363,7 +363,18 @@ pub async fn uninstall_cuda_addon(
         );
     }
     let cuda_dir = active_data_dir.join(CUDA_ADDON_SUBPATH);
-    uninstall_cuda_addon_directory(&cuda_dir).map_err(|error| error.to_string())
+    match uninstall_cuda_addon_directory(&cuda_dir) {
+        Ok(result) => Ok(result),
+        Err(error) => {
+            if sona_core::runtime::cuda_addon::inspect_cuda_addon_directory(&cuda_dir)
+                .is_compatible
+            {
+                let _ = sona_core::runtime::cuda_addon::activate_cuda_addon_directory(&cuda_dir);
+                let _ = hot_load_llama_cuda_backend().await;
+            }
+            Err(error.to_string())
+        }
+    }
 }
 
 pub async fn activate_cuda_addon_for_app<R: tauri::Runtime>(
@@ -468,7 +479,15 @@ where
     .await;
 
     drop(_download_guard);
-    let inspection = result.map_err(|error| error.to_string())?;
+    let inspection = match result {
+        Ok(inspection) => inspection,
+        Err(error) => {
+            if sona_core::runtime::cuda_addon::is_cuda_addon_active() {
+                let _ = hot_load_llama_cuda_backend().await;
+            }
+            return Err(error.to_string());
+        }
+    };
     hot_load_llama_cuda_backend().await?;
     Ok(inspection)
 }

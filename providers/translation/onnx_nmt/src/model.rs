@@ -35,7 +35,7 @@ fn resolve_onnx_cuda_policy(
     }
     match normalized.as_str() {
         "cuda" => {
-            if !sona_core::runtime::cuda_addon::is_cuda_addon_active() {
+            if !sona_core::runtime::cuda_addon::is_onnx_cuda_runtime_available() {
                 return Err(TranslationPortError::engine_failed(
                     "CUDA acceleration was requested for ONNX NMT, but the CUDA runtime addon is not active.",
                 ));
@@ -62,7 +62,7 @@ pub fn resolve_onnx_cache_mode(gpu_acceleration: Option<&str>) -> OnnxCacheMode 
     match normalized.as_str() {
         "cuda" => OnnxCacheMode::ExplicitCuda { addon_epoch },
         "auto" => OnnxCacheMode::Auto {
-            try_cuda: sona_core::runtime::cuda_addon::is_cuda_addon_active()
+            try_cuda: sona_core::runtime::cuda_addon::is_onnx_cuda_runtime_available()
                 && sona_core::runtime::gpu::has_nvidia_gpu(),
             addon_epoch,
         },
@@ -71,10 +71,10 @@ pub fn resolve_onnx_cache_mode(gpu_acceleration: Option<&str>) -> OnnxCacheMode 
 }
 
 /// Returns whether ONNX NMT should attempt CUDA given the configured mode,
-/// active CUDA addon state, and NVIDIA GPU hardware availability.
+/// active CUDA runtime availability, and NVIDIA GPU hardware availability.
 pub fn should_try_onnx_cuda(gpu_acceleration: Option<&str>) -> bool {
     if cfg!(target_os = "macos")
-        || !sona_core::runtime::cuda_addon::is_cuda_addon_active()
+        || !sona_core::runtime::cuda_addon::is_onnx_cuda_runtime_available()
         || !sona_core::runtime::gpu::has_nvidia_gpu()
     {
         return false;
@@ -85,6 +85,14 @@ pub fn should_try_onnx_cuda(gpu_acceleration: Option<&str>) -> bool {
             .flatten()
             .unwrap_or_else(|| "auto".to_string());
     matches!(normalized.as_str(), "auto" | "cuda")
+}
+
+/// Returns whether an active CUDA session is allowed to fall back to CPU on runtime inference errors.
+pub(crate) fn allows_runtime_cpu_fallback(gpu_acceleration: Option<&str>) -> bool {
+    if cfg!(target_os = "macos") {
+        return false;
+    }
+    matches!(resolve_onnx_cuda_policy(gpu_acceleration), Ok(OnnxCudaPolicy::Auto))
 }
 
 fn check_ort_status(api: &ort_sys::OrtApi, status: ort_sys::OrtStatusPtr) -> Result<(), String> {
@@ -156,7 +164,7 @@ fn build_nmt_sessions(
     let try_cuda = match policy {
         OnnxCudaPolicy::ExplicitCuda => true,
         OnnxCudaPolicy::Auto => {
-            sona_core::runtime::cuda_addon::is_cuda_addon_active()
+            sona_core::runtime::cuda_addon::is_onnx_cuda_runtime_available()
                 && sona_core::runtime::gpu::has_nvidia_gpu()
         }
         OnnxCudaPolicy::CpuOnly => false,
@@ -653,5 +661,19 @@ mod tests {
         assert!(matches!(auto_mode, OnnxCacheMode::Auto { .. }));
         assert_ne!(cuda_mode, cpu_mode);
         assert_ne!(cuda_mode, auto_mode);
+    }
+
+    #[test]
+    fn runtime_cpu_fallback_is_enabled_only_for_auto_mode() {
+        if cfg!(target_os = "macos") {
+            assert!(!allows_runtime_cpu_fallback(Some("auto")));
+            return;
+        }
+        assert!(allows_runtime_cpu_fallback(None));
+        assert!(allows_runtime_cpu_fallback(Some("auto")));
+        assert!(allows_runtime_cpu_fallback(Some("directml")));
+        assert!(!allows_runtime_cpu_fallback(Some("cpu")));
+        assert!(!allows_runtime_cpu_fallback(Some("cuda")));
+        assert!(!allows_runtime_cpu_fallback(Some("vulkan")));
     }
 }

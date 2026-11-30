@@ -1,5 +1,7 @@
 use crate::audio::{extract_and_resample_audio_with_options, save_wav_file};
-use crate::gpu::{GpuFallbackNotice, is_int8_model, resolve_gpu_acceleration_plan};
+use crate::gpu::{
+    GpuAccelerationPlan, GpuFallbackNotice, is_int8_model, resolve_gpu_acceleration_plan,
+};
 use crate::recognizer::{
     SafeOfflineRecognizer, build_offline_model_config, create_offline_recognizer,
     decode_offline_samples,
@@ -40,6 +42,47 @@ pub struct OfflineRecognizerCacheKey {
     pub hotwords: Option<String>,
     pub num_threads: i32,
     pub provider: Option<String>,
+    pub cuda_addon_epoch: u64,
+}
+
+impl OfflineRecognizerCacheKey {
+    fn base_config_key(&self) -> Self {
+        Self {
+            provider: None,
+            cuda_addon_epoch: 0,
+            ..self.clone()
+        }
+    }
+
+    fn matches_config(&self, other: &Self) -> bool {
+        self.model_path == other.model_path
+            && self.model_type == other.model_type
+            && self.file_config == other.file_config
+            && self.enable_itn == other.enable_itn
+            && self.language == other.language
+            && self.hotwords == other.hotwords
+            && self.num_threads == other.num_threads
+    }
+
+    fn with_provider_and_epoch(
+        &self,
+        provider: Option<String>,
+        cuda_addon_epoch: u64,
+    ) -> Self {
+        Self {
+            provider,
+            cuda_addon_epoch,
+            ..self.clone()
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct OfflineFallbackEntry {
+    base_key: OfflineRecognizerCacheKey,
+    primary_provider: Option<String>,
+    cuda_addon_epoch: u64,
+    fallback_provider: Option<String>,
 }
 
 struct GuardedBatchModel<T: ?Sized> {
@@ -56,6 +99,9 @@ type CachedPunctuation = Option<(PathBuf, GuardedBatchModel<dyn PunctuationModel
 type CachedAligner = Option<(PathBuf, GuardedBatchModel<dyn SegmentAlignerPort>)>;
 
 static OFFLINE_RECOGNIZER_CACHE: LazyLock<Mutex<CachedOfflineRecognizer>> =
+    LazyLock::new(|| Mutex::new(None));
+
+static OFFLINE_FALLBACK_PROVIDER: LazyLock<Mutex<Option<OfflineFallbackEntry>>> =
     LazyLock::new(|| Mutex::new(None));
 
 static PUNCTUATION_CACHE: LazyLock<Mutex<CachedPunctuation>> = LazyLock::new(|| Mutex::new(None));
@@ -322,10 +368,151 @@ pub fn prune_offline_batch_caches() {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     *cache = None;
+    let mut fallback = OFFLINE_FALLBACK_PROVIDER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    *fallback = None;
     let mut punct = PUNCTUATION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     *punct = None;
     let mut aligner = ALIGNER_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     *aligner = None;
+}
+
+fn select_offline_provider_candidates(
+    base_key: &OfflineRecognizerCacheKey,
+    gpu_plan: &GpuAccelerationPlan,
+    current_epoch: u64,
+    cached_key: Option<&OfflineRecognizerCacheKey>,
+    fallback_entry: &mut Option<OfflineFallbackEntry>,
+) -> Vec<Option<String>> {
+    let options = gpu_plan.provider_options();
+    let primary_provider = options.first().cloned().flatten();
+
+    if fallback_entry.as_ref().is_some_and(|entry| {
+        entry.cuda_addon_epoch != current_epoch
+            || !cached_key.is_some_and(|cached| {
+                cached.matches_config(&entry.base_key)
+                    && cached.provider == entry.fallback_provider
+                    && cached.cuda_addon_epoch == current_epoch
+            })
+    }) {
+        *fallback_entry = None;
+    }
+
+    if cached_key.is_some_and(|cached| {
+        cached.matches_config(base_key)
+            && cached.provider == primary_provider
+            && cached.cuda_addon_epoch == current_epoch
+    }) {
+        return options;
+    }
+
+    if let Some(entry) = fallback_entry.as_ref()
+        && entry.base_key.matches_config(base_key)
+        && entry.primary_provider == primary_provider
+        && entry.cuda_addon_epoch == current_epoch
+        && options.contains(&entry.fallback_provider)
+    {
+        return vec![entry.fallback_provider.clone()];
+    }
+
+    options
+}
+
+pub(crate) async fn acquire_offline_recognizer_for_gpu_plan(
+    base_key: OfflineRecognizerCacheKey,
+    gpu_acceleration: Option<&str>,
+    quiet: bool,
+    log_prefix: &str,
+    observer: &dyn BatchTranscriptionObserver,
+) -> Result<Arc<SafeOfflineRecognizer>, AsrPortError> {
+    let is_int8 = is_int8_model(&base_key.model_path, base_key.file_config.as_ref());
+    let gpu_plan = resolve_gpu_acceleration_plan(gpu_acceleration, is_int8).await;
+    let current_epoch = sona_core::runtime::cuda_addon::cuda_addon_epoch();
+    let primary_provider = gpu_plan.provider_options().first().cloned().flatten();
+
+    let candidates = {
+        let cache = OFFLINE_RECOGNIZER_CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut fallback = OFFLINE_FALLBACK_PROVIDER
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        select_offline_provider_candidates(
+            &base_key,
+            &gpu_plan,
+            current_epoch,
+            cache.as_ref().map(|(key, _)| key),
+            &mut fallback,
+        )
+    };
+
+    let mut last_error = None;
+    let mut fallback_notice: Option<GpuFallbackNotice> = None;
+    let mut active_recognizer = None;
+    let mut active_provider: Option<String> = None;
+
+    for provider in candidates {
+        if observer.is_cancelled() {
+            return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
+        }
+        let cache_key = base_key.with_provider_and_epoch(provider.clone(), current_epoch);
+        match get_or_create_offline_recognizer(cache_key) {
+            Ok(recognizer) => {
+                active_provider = provider;
+                active_recognizer = Some(recognizer);
+                break;
+            }
+            Err(error)
+                if provider
+                    .as_deref()
+                    .map(|p| gpu_plan.should_retry_after_failure(p))
+                    .unwrap_or(false) =>
+            {
+                let failed_provider = provider.as_deref().unwrap_or("unknown");
+                fallback_notice = Some(GpuFallbackNotice::cpu_fallback(
+                    failed_provider,
+                    error.to_string(),
+                ));
+                last_error = Some(error);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+
+    let recognizer = match active_recognizer {
+        Some(r) => r,
+        None => {
+            return Err(last_error
+                .unwrap_or_else(|| AsrPortError::runtime("Recognizer creation failed.")));
+        }
+    };
+
+    if active_provider != primary_provider {
+        let mut fallback = OFFLINE_FALLBACK_PROVIDER
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *fallback = Some(OfflineFallbackEntry {
+            base_key: base_key.base_config_key(),
+            primary_provider,
+            cuda_addon_epoch: current_epoch,
+            fallback_provider: active_provider.clone(),
+        });
+    }
+
+    if let Some(notice) = fallback_notice.take()
+        && !quiet
+    {
+        let to_provider = active_provider.as_deref().unwrap_or(&notice.to_provider);
+        log::warn!(
+            "{} {log_prefix} initialization failed, retrying with {}: {}",
+            notice.from_provider,
+            to_provider,
+            notice.error
+        );
+    }
+
+    Ok(recognizer)
 }
 
 /// Returns whether a cached offline recognizer bound to `"cuda"` still has live callers.
@@ -491,10 +678,6 @@ impl BatchTranscriptionJob {
             return stream_job.transcribe(observer).await;
         }
 
-        let is_int8 = is_int8_model(&self.model_path, self.file_config.as_ref());
-        let gpu_plan =
-            resolve_gpu_acceleration_plan(self.gpu_acceleration.as_deref(), is_int8).await;
-
         let is_same_model = self
             .alignment_model
             .as_deref()
@@ -516,67 +699,25 @@ impl BatchTranscriptionJob {
             return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
         }
 
-        let mut last_error = None;
-        let mut fallback_notice: Option<GpuFallbackNotice> = None;
-        let mut active_recognizer = None;
-        let mut active_provider: Option<String> = None;
-
-        for provider in gpu_plan.provider_options() {
-            if observer.is_cancelled() {
-                return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
-            }
-            let cache_key = OfflineRecognizerCacheKey {
-                model_path: self.model_path.clone(),
-                model_type: self.model_type.clone(),
-                file_config: self.file_config.clone(),
-                enable_itn: self.enable_itn,
-                language: self.language.clone(),
-                hotwords: self.hotwords.clone(),
-                num_threads: self.num_threads,
-                provider: provider.clone(),
-            };
-            match get_or_create_offline_recognizer(cache_key) {
-                Ok(recognizer) => {
-                    active_provider = provider;
-                    active_recognizer = Some(recognizer);
-                    break;
-                }
-                Err(error)
-                    if provider
-                        .as_deref()
-                        .map(|provider| gpu_plan.should_retry_after_failure(provider))
-                        .unwrap_or(false) =>
-                {
-                    let failed_provider = provider.as_deref().unwrap_or("unknown");
-                    fallback_notice = Some(GpuFallbackNotice::cpu_fallback(
-                        failed_provider,
-                        error.to_string(),
-                    ));
-                    last_error = Some(error);
-                }
-                Err(error) => return Err(error),
-            }
-        }
-
-        let recognizer = match active_recognizer {
-            Some(r) => r,
-            None => {
-                return Err(last_error
-                    .unwrap_or_else(|| AsrPortError::runtime("Recognizer creation failed.")));
-            }
+        let base_key = OfflineRecognizerCacheKey {
+            model_path: self.model_path.clone(),
+            model_type: self.model_type.clone(),
+            file_config: self.file_config.clone(),
+            enable_itn: self.enable_itn,
+            language: self.language.clone(),
+            hotwords: self.hotwords.clone(),
+            num_threads: self.num_threads,
+            provider: None,
+            cuda_addon_epoch: 0,
         };
-
-        if let Some(notice) = fallback_notice.take()
-            && !self.quiet
-        {
-            let to_provider = active_provider.as_deref().unwrap_or(&notice.to_provider);
-            log::warn!(
-                "{} recognizer initialization failed, retrying with {}: {}",
-                notice.from_provider,
-                to_provider,
-                notice.error
-            );
-        }
+        let recognizer = acquire_offline_recognizer_for_gpu_plan(
+            base_key,
+            self.gpu_acceleration.as_deref(),
+            self.quiet,
+            "recognizer",
+            observer.as_ref(),
+        )
+        .await?;
 
         self.transcribe_with_recognizer(recognizer, aligner, punctuation, observer)
             .await
@@ -1099,5 +1240,55 @@ mod tests {
             .filter(|d| !d.is_empty())
             .or_else(|| fallback_durations.clone());
         assert_eq!(fallback_for_empty, fallback_durations);
+    }
+
+    #[test]
+    fn offline_cache_reuses_recorded_cpu_fallback_until_addon_epoch_changes() {
+        let gpu_plan = GpuAccelerationPlan::for_platform(
+            Some("auto"),
+            crate::gpu::PlatformEnv::windows(true),
+            false,
+        );
+        let base_key = OfflineRecognizerCacheKey {
+            model_path: PathBuf::from("model.onnx"),
+            model_type: "sensevoice".to_string(),
+            file_config: None,
+            enable_itn: false,
+            language: "zh".to_string(),
+            hotwords: None,
+            num_threads: 4,
+            provider: None,
+            cuda_addon_epoch: 0,
+        };
+        let cached_cpu = base_key.with_provider_and_epoch(Some("cpu".to_string()), 1);
+        let mut fallback = Some(OfflineFallbackEntry {
+            base_key: base_key.base_config_key(),
+            primary_provider: Some("cuda".to_string()),
+            cuda_addon_epoch: 1,
+            fallback_provider: Some("cpu".to_string()),
+        });
+
+        let same_epoch = select_offline_provider_candidates(
+            &base_key,
+            &gpu_plan,
+            1,
+            Some(&cached_cpu),
+            &mut fallback,
+        );
+        assert_eq!(same_epoch, vec![Some("cpu".to_string())]);
+        assert!(fallback.is_some());
+
+        let next_epoch = select_offline_provider_candidates(
+            &base_key,
+            &gpu_plan,
+            2,
+            Some(&cached_cpu),
+            &mut fallback,
+        );
+        assert_eq!(
+            next_epoch,
+            vec![Some("cuda".to_string()), Some("cpu".to_string())]
+        );
+        assert!(fallback.is_none());
     }
 }

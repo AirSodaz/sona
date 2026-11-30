@@ -2,6 +2,15 @@ use sona_core::ports::asr::{
     AsrEngineConfig, AsrMode, AsrTranscriptionRequest, OnlineAsrProviderRequest,
 };
 
+fn configured_gpu_acceleration(config: &serde_json::Value) -> Option<String> {
+    config
+        .get("gpuAcceleration")
+        .or_else(|| config.get("gpu_acceleration"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
 pub fn resolve_batch_asr_request_from_config(
     config: &serde_json::Value,
     language_override: Option<&str>,
@@ -114,6 +123,7 @@ pub fn resolve_batch_asr_request_from_config(
                 .or_else(|| batch.get("num_threads"))
                 .and_then(|t| t.as_i64())
                 .unwrap_or(4) as i32;
+            let gpu_acceleration = configured_gpu_acceleration(config);
 
             return Ok(AsrTranscriptionRequest::local_sherpa(
                 AsrMode::Batch,
@@ -130,7 +140,7 @@ pub fn resolve_batch_asr_request_from_config(
                 Default::default(),
                 Default::default(),
                 None,
-                None,
+                gpu_acceleration,
             ));
         }
     }
@@ -171,6 +181,7 @@ pub fn resolve_batch_asr_request_from_config(
             .or_else(|| config.get("punctuation_model"))
             .and_then(|v| v.as_str())
             .map(ToString::to_string);
+        let gpu_acceleration = configured_gpu_acceleration(config);
 
         return Ok(AsrTranscriptionRequest::local_sherpa(
             AsrMode::Batch,
@@ -187,7 +198,7 @@ pub fn resolve_batch_asr_request_from_config(
             Default::default(),
             Default::default(),
             None,
-            None,
+            gpu_acceleration,
         ));
     }
 
@@ -311,6 +322,7 @@ pub fn resolve_live_asr_request_from_config(
                 .or_else(|| live.get("num_threads"))
                 .and_then(|t| t.as_i64())
                 .unwrap_or(4) as i32;
+            let gpu_acceleration = configured_gpu_acceleration(config);
 
             return Ok(AsrTranscriptionRequest::local_sherpa(
                 AsrMode::Streaming,
@@ -327,7 +339,7 @@ pub fn resolve_live_asr_request_from_config(
                 Default::default(),
                 Default::default(),
                 None,
-                None,
+                gpu_acceleration,
             ));
         }
     }
@@ -364,6 +376,7 @@ pub fn resolve_live_asr_request_from_config(
             .or_else(|| config.get("live_punctuation_model_path"))
             .and_then(|v| v.as_str())
             .map(ToString::to_string);
+        let gpu_acceleration = configured_gpu_acceleration(config);
 
         return Ok(AsrTranscriptionRequest::local_sherpa(
             AsrMode::Streaming,
@@ -380,7 +393,7 @@ pub fn resolve_live_asr_request_from_config(
             Default::default(),
             Default::default(),
             None,
-            None,
+            gpu_acceleration,
         ));
     }
 

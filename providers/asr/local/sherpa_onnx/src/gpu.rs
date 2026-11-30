@@ -191,32 +191,7 @@ pub async fn has_nvidia_gpu() -> bool {
 }
 
 pub fn cuda_runtime_available() -> bool {
-    if cfg!(target_os = "macos") {
-        return false;
-    }
-    if sona_core::runtime::cuda_addon::is_cuda_addon_active() {
-        return true;
-    }
-
-    #[cfg(target_os = "windows")]
-    const CUDA_EP_LIB: &str = "onnxruntime_providers_cuda.dll";
-    #[cfg(target_os = "linux")]
-    const CUDA_EP_LIB: &str = "libonnxruntime_providers_cuda.so";
-    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
-    const CUDA_EP_LIB: &str = "";
-
-    if CUDA_EP_LIB.is_empty() {
-        return false;
-    }
-
-    if let Ok(exe_path) = std::env::current_exe()
-        && let Some(parent) = exe_path.parent()
-    {
-        if parent.join(CUDA_EP_LIB).is_file() || parent.join("deps").join(CUDA_EP_LIB).is_file() {
-            return true;
-        }
-    }
-    false
+    sona_core::runtime::cuda_addon::is_onnx_cuda_runtime_available()
 }
 
 pub async fn check_gpu_availability() -> Result<bool, sona_core::ports::asr::AsrPortError> {

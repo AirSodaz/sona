@@ -18,10 +18,9 @@ use std::sync::Arc;
 use crate::audio::{VadDetectorOptions, create_vad_config};
 use crate::audio_stream::{AudioStreamReader, AudioStreamSourceConfig, sanitize_stream_diagnostic};
 use crate::batch::{
-    OfflineRecognizerCacheKey, finalize_transcript_text, get_or_create_offline_recognizer,
+    OfflineRecognizerCacheKey, acquire_offline_recognizer_for_gpu_plan, finalize_transcript_text,
     get_or_create_punctuation,
 };
-use crate::gpu::{GpuFallbackNotice, is_int8_model, resolve_gpu_acceleration_plan};
 use crate::recognizer::{SafeOfflineRecognizer, decode_offline_samples};
 
 pub struct StreamTranscriptionJob {
@@ -193,72 +192,25 @@ impl StreamTranscriptionJob {
         self,
         observer: Arc<dyn BatchTranscriptionObserver>,
     ) -> Result<Vec<TranscriptSegment>, AsrPortError> {
-        let is_int8 = is_int8_model(&self.model_path, self.file_config.as_ref());
-        let gpu_plan =
-            resolve_gpu_acceleration_plan(self.gpu_acceleration.as_deref(), is_int8).await;
-        let mut last_error = None;
-        let mut fallback_notice: Option<GpuFallbackNotice> = None;
-        let mut active_recognizer = None;
-        let mut active_provider: Option<String> = None;
-
-        for provider in gpu_plan.provider_options() {
-            if observer.is_cancelled() {
-                return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
-            }
-            let cache_key = OfflineRecognizerCacheKey {
-                model_path: self.model_path.clone(),
-                model_type: self.model_type.clone(),
-                file_config: self.file_config.clone(),
-                enable_itn: self.enable_itn,
-                language: self.language.clone(),
-                hotwords: self.hotwords.clone(),
-                num_threads: self.num_threads,
-                provider: provider.clone(),
-            };
-            match get_or_create_offline_recognizer(cache_key) {
-                Ok(recognizer) => {
-                    active_provider = provider;
-                    active_recognizer = Some(recognizer);
-                    break;
-                }
-                Err(error) => {
-                    if provider
-                        .as_deref()
-                        .map(|p| gpu_plan.should_retry_after_failure(p))
-                        .unwrap_or(false)
-                    {
-                        let failed_provider = provider.as_deref().unwrap_or("unknown");
-                        fallback_notice = Some(GpuFallbackNotice::cpu_fallback(
-                            failed_provider,
-                            error.to_string(),
-                        ));
-                        last_error = Some(error);
-                    } else {
-                        return Err(error);
-                    }
-                }
-            }
-        }
-
-        let recognizer = match active_recognizer {
-            Some(r) => r,
-            None => {
-                return Err(last_error
-                    .unwrap_or_else(|| AsrPortError::runtime("Recognizer creation failed.")));
-            }
+        let base_key = OfflineRecognizerCacheKey {
+            model_path: self.model_path.clone(),
+            model_type: self.model_type.clone(),
+            file_config: self.file_config.clone(),
+            enable_itn: self.enable_itn,
+            language: self.language.clone(),
+            hotwords: self.hotwords.clone(),
+            num_threads: self.num_threads,
+            provider: None,
+            cuda_addon_epoch: 0,
         };
-
-        if let Some(notice) = fallback_notice.take()
-            && !self.quiet
-        {
-            let to_provider = active_provider.as_deref().unwrap_or(&notice.to_provider);
-            log::warn!(
-                "{} stream recognizer initialization failed, retrying with {}: {}",
-                notice.from_provider,
-                to_provider,
-                notice.error
-            );
-        }
+        let recognizer = acquire_offline_recognizer_for_gpu_plan(
+            base_key,
+            self.gpu_acceleration.as_deref(),
+            self.quiet,
+            "stream recognizer",
+            observer.as_ref(),
+        )
+        .await?;
 
         self.transcribe_with_recognizer(recognizer, observer).await
     }
