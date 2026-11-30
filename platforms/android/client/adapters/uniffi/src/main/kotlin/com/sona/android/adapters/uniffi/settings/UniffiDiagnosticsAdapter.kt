@@ -122,7 +122,7 @@ class UniffiDiagnosticsAdapter internal constructor(
             put(
                 "voiceTypingReadiness",
                 buildJsonObject {
-                    put("state", if (microphonePermissionGranted) "ready" else "blocked")
+                    put("state", if (microphonePermissionGranted) "ready" else "off")
                     put("lastErrorMessage", JsonNull)
                 },
             )

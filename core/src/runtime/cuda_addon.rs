@@ -518,15 +518,22 @@ fn activate_windows_cuda_addon_directory(
         newly_loaded.push(handle as isize);
     }
 
-    if let Ok(mut cookie_guard) = WINDOWS_DLL_DIR_COOKIE.lock() {
-        if let Some(prev) = cookie_guard.replace(new_cookie as isize) {
+    let Ok(mut cookie_guard) = WINDOWS_DLL_DIR_COOKIE.lock() else {
+        for loaded_handle in newly_loaded.drain(..).rev() {
             unsafe {
-                let _ = RemoveDllDirectory(prev as *mut c_void);
+                let _ = FreeLibrary(loaded_handle as *mut c_void);
             }
         }
-    } else {
         unsafe {
             let _ = RemoveDllDirectory(new_cookie);
+        }
+        return Err(CudaAddonActivationError::SystemError(
+            "Windows DLL directory state lock was poisoned".to_string(),
+        ));
+    };
+    if let Some(prev) = cookie_guard.replace(new_cookie as isize) {
+        unsafe {
+            let _ = RemoveDllDirectory(prev as *mut c_void);
         }
     }
 
@@ -783,10 +790,9 @@ pub fn is_onnx_cuda_runtime_available() -> bool {
 
     if let Ok(exe_path) = std::env::current_exe()
         && let Some(parent) = exe_path.parent()
+        && (parent.join(CUDA_EP_LIB).is_file() || parent.join("deps").join(CUDA_EP_LIB).is_file())
     {
-        if parent.join(CUDA_EP_LIB).is_file() || parent.join("deps").join(CUDA_EP_LIB).is_file() {
-            return true;
-        }
+        return true;
     }
     false
 }

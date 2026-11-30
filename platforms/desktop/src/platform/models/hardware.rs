@@ -62,8 +62,12 @@ mod tests {
     async fn test_resolve_gpu_acceleration() {
         #[cfg(not(target_os = "macos"))]
         {
+            let cuda_available = sona_sherpa_onnx::gpu::check_gpu_availability()
+                .await
+                .unwrap_or(false);
             let result = resolve_gpu_acceleration(Some("cuda"), false).await;
-            assert_eq!(result, Some("cuda".to_string()));
+            let expected = if cuda_available { "cuda" } else { "cpu" };
+            assert_eq!(result, Some(expected.to_string()));
 
             let result_int8 = resolve_gpu_acceleration(Some("cuda"), true).await;
             assert_eq!(result_int8, Some("cpu".to_string()));

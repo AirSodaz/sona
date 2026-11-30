@@ -106,12 +106,61 @@ class UniffiDiagnosticsAdapterTest {
         assertEquals("/data/models/live", config.getValue("streamingModelPath").jsonPrimitive.content)
         assertEquals("/data/models/batch", config.getValue("batchModelPath").jsonPrimitive.content)
         assertEquals("granted", request.getValue("permissionState").jsonPrimitive.content)
+        assertEquals(
+            "ready",
+            request.getValue("voiceTypingReadiness").jsonObject.getValue("state").jsonPrimitive.content,
+        )
 
         assertEquals("2026-11-30T07:45:00Z", summary.scannedAt)
         assertEquals("attention", summary.overallStatus)
         assertTrue(summary.liveModelCheck.ready)
         assertFalse(summary.batchModelCheck.ready)
         assertEquals("model_missing", summary.batchModelCheck.detail)
+    }
+
+    @Test
+    fun `loadSummary serializes valid voiceTypingReadiness state when microphone permission is denied`() = runTest {
+        var capturedInputJson: String? = null
+        val adapter = UniffiDiagnosticsAdapter(
+            appDataDir = "/data/user/0/com.sona/files",
+            logDirPath = "/data/user/0/com.sona/logs",
+            recognitionSettings = FakeRecognitionSettingsPort(RecognitionSettings()),
+            batchCredentials = FakeBatchCredentialSettingsPort(),
+            deviceCapabilities = LocalAsrDeviceCapabilitiesPort {
+                LocalAsrDeviceCapabilities(
+                    supported = true,
+                    tier = LocalAsrDeviceTier.HIGH,
+                    cpuCores = 8,
+                    totalMemoryBytes = 8_000_000_000L,
+                    availableStorageBytes = 16_000_000_000L,
+                    primaryAbi = "arm64-v8a",
+                    recommendedThreads = 4,
+                )
+            },
+            appLogs = FakeAppLogPort(),
+            bindings = UniffiDiagnosticsBindings { _, inputJson ->
+                capturedInputJson = inputJson
+                """
+                {
+                  "scannedAt": "2026-11-30T07:45:00Z",
+                  "pathStatuses": {}
+                }
+                """.trimIndent()
+            },
+        )
+
+        val summary = adapter.loadSummary(
+            microphonePermissionGranted = false,
+            notificationPermissionGranted = true,
+        )
+
+        val request = parseJsonObject(checkNotNull(capturedInputJson), "request")
+        assertEquals("denied", request.getValue("permissionState").jsonPrimitive.content)
+        assertEquals(
+            "off",
+            request.getValue("voiceTypingReadiness").jsonObject.getValue("state").jsonPrimitive.content,
+        )
+        assertEquals("attention", summary.overallStatus)
     }
 
     private class FakeRecognitionSettingsPort(

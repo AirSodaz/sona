@@ -331,4 +331,45 @@ mod tests {
         assert!(typed.selected_models.live.is_some());
         assert!(typed.scanned_at.ends_with('Z'));
     }
+
+    #[tokio::test]
+    async fn json_diagnostics_accepts_android_off_state_and_gpu_acceleration() {
+        let root = tempfile::tempdir().unwrap();
+        let payload = serde_json::to_string(&json!({
+            "config": {
+                "streamingModelPath": "",
+                "batchModelPath": "",
+                "vadModelPath": "",
+                "punctuationModelPath": "",
+                "microphoneId": "mobile-default",
+                "ffmpegEnabled": false,
+                "ffmpegPath": "",
+                "gpuAcceleration": "cpu"
+            },
+            "selectedModels": { "live": null, "batch": null },
+            "permissionState": "denied",
+            "microphoneProbe": { "options": [], "available": false, "errorMessage": "microphone_permission_denied" },
+            "systemAudioProbe": { "options": [], "available": false, "errorMessage": "unsupported" },
+            "voiceTypingReadiness": { "state": "off", "lastErrorMessage": null },
+            "runtimeEnvironment": {
+                "ffmpegPath": "mobile://ffmpeg",
+                "ffmpegExists": false,
+                "logDirPath": "mobile://logs"
+            },
+            "onboardingReady": true,
+            "punctuationRequired": false
+        }))
+        .unwrap();
+
+        let output =
+            load_diagnostics_snapshot_json(root.path().to_string_lossy().into_owned(), payload)
+                .await
+                .unwrap();
+        let snapshot: DiagnosticsCoreSnapshot = serde_json::from_str(&output).unwrap();
+        assert_eq!(snapshot.config.gpu_acceleration, "cpu");
+        assert_eq!(
+            snapshot.voice_typing_readiness.state,
+            sona_core::runtime::diagnostics::VoiceTypingState::Off
+        );
+    }
 }

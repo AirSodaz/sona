@@ -467,7 +467,10 @@ mod tests {
 
         assert!(!target.join("cudart64_110.dll").exists());
         assert!(!target.join("nested").exists());
-        assert_eq!(std::fs::read(target.join("cudart64_12.dll")).unwrap(), b"new-v12");
+        assert_eq!(
+            std::fs::read(target.join("cudart64_12.dll")).unwrap(),
+            b"new-v12"
+        );
         assert_eq!(
             std::fs::read(target.join("cublas64_12.dll")).unwrap(),
             b"new-cublas"
@@ -487,7 +490,10 @@ mod tests {
 
         ensure_target_entries_writable(&staging, &target).unwrap();
         publish_staged_cuda_addon(&staging, &target).unwrap();
-        assert_eq!(std::fs::read(target.join("cudart64_12.dll")).unwrap(), b"new");
+        assert_eq!(
+            std::fs::read(target.join("cudart64_12.dll")).unwrap(),
+            b"new"
+        );
         assert!(!target.join("stale.dll").exists());
     }
 }
@@ -888,6 +894,10 @@ fn sync_staged_directory(src: &Path, dst: &Path) -> Result<(), std::io::Error> {
         } else {
             if dest_path.is_dir() {
                 std::fs::remove_dir_all(&dest_path)?;
+            } else if dest_path.is_file() {
+                // Unlink before copying so an already-mapped shared library inode on Unix
+                // is never truncated/overwritten in-place (which would risk SIGBUS).
+                std::fs::remove_file(&dest_path)?;
             }
             std::fs::copy(entry.path(), &dest_path)?;
         }

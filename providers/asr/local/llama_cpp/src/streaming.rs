@@ -212,6 +212,7 @@ impl Qwen3PseudoStreamDecoder {
         self
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn decode_with_state(
         backend: &'static LlamaBackend,
         model: &LlamaModel,
@@ -306,7 +307,7 @@ impl Qwen3PseudoStreamDecoder {
                             AsrPortErrorKind::Runtime,
                             format!("Failed to prepare llama.cpp decode batch: {error}"),
                         ),
-                        false,
+                        true,
                     )
                 })?;
             context.decode(&mut batch).map_err(|error| {
@@ -315,7 +316,7 @@ impl Qwen3PseudoStreamDecoder {
                         AsrPortErrorKind::Runtime,
                         format!("llama.cpp token generation failed: {error}"),
                     ),
-                    false,
+                    true,
                 )
             })?;
         }

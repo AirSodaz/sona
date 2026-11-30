@@ -64,11 +64,7 @@ impl OfflineRecognizerCacheKey {
             && self.num_threads == other.num_threads
     }
 
-    fn with_provider_and_epoch(
-        &self,
-        provider: Option<String>,
-        cuda_addon_epoch: u64,
-    ) -> Self {
+    fn with_provider_and_epoch(&self, provider: Option<String>, cuda_addon_epoch: u64) -> Self {
         Self {
             provider,
             cuda_addon_epoch,
@@ -100,6 +96,9 @@ type CachedAligner = Option<(PathBuf, GuardedBatchModel<dyn SegmentAlignerPort>)
 
 static OFFLINE_RECOGNIZER_CACHE: LazyLock<Mutex<CachedOfflineRecognizer>> =
     LazyLock::new(|| Mutex::new(None));
+
+static ACTIVE_CUDA_OFFLINE_REFS: LazyLock<Mutex<Vec<std::sync::Weak<SafeOfflineRecognizer>>>> =
+    LazyLock::new(|| Mutex::new(Vec::new()));
 
 static OFFLINE_FALLBACK_PROVIDER: LazyLock<Mutex<Option<OfflineFallbackEntry>>> =
     LazyLock::new(|| Mutex::new(None));
@@ -176,6 +175,12 @@ pub(crate) fn get_or_create_offline_recognizer(
 
     let file_size_mb = path_size_mb(&key.model_path);
     let is_gpu = !provider_label.eq_ignore_ascii_case("cpu");
+    if provider_label.eq_ignore_ascii_case("cuda")
+        && let Ok(mut refs) = ACTIVE_CUDA_OFFLINE_REFS.lock()
+    {
+        refs.retain(|weak| weak.strong_count() > 0);
+        refs.push(Arc::downgrade(&recognizer));
+    }
     let measured = registry.finish_load_window(
         window,
         &ModelMemoryEstimationHint {
@@ -363,6 +368,38 @@ pub(crate) fn get_or_create_aligner(
     }
 }
 
+pub fn prune_idle_offline_batch_caches() {
+    let mut cache = OFFLINE_RECOGNIZER_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if cache
+        .as_ref()
+        .is_some_and(|(_, entry)| Arc::strong_count(&entry.model) <= 1)
+    {
+        *cache = None;
+    }
+    if cache.is_none() {
+        let mut fallback = OFFLINE_FALLBACK_PROVIDER
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *fallback = None;
+    }
+    let mut punct = PUNCTUATION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if punct
+        .as_ref()
+        .is_some_and(|(_, entry)| Arc::strong_count(&entry.model) <= 1)
+    {
+        *punct = None;
+    }
+    let mut aligner = ALIGNER_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if aligner
+        .as_ref()
+        .is_some_and(|(_, entry)| Arc::strong_count(&entry.model) <= 1)
+    {
+        *aligner = None;
+    }
+}
+
 pub fn prune_offline_batch_caches() {
     let mut cache = OFFLINE_RECOGNIZER_CACHE
         .lock()
@@ -482,8 +519,9 @@ pub(crate) async fn acquire_offline_recognizer_for_gpu_plan(
     let recognizer = match active_recognizer {
         Some(r) => r,
         None => {
-            return Err(last_error
-                .unwrap_or_else(|| AsrPortError::runtime("Recognizer creation failed.")));
+            return Err(
+                last_error.unwrap_or_else(|| AsrPortError::runtime("Recognizer creation failed."))
+            );
         }
     };
 
@@ -512,16 +550,31 @@ pub(crate) async fn acquire_offline_recognizer_for_gpu_plan(
     Ok(recognizer)
 }
 
-/// Returns whether a cached offline recognizer bound to `"cuda"` still has live callers.
+/// Returns whether a cached or in-flight offline recognizer bound to `"cuda"` still has live callers.
 pub fn has_active_cuda_offline_model() -> bool {
     let cache = OFFLINE_RECOGNIZER_CACHE
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    cache.as_ref().is_some_and(|(key, entry)| {
+    let cached_cuda_ptr = cache.as_ref().and_then(|(key, entry)| {
+        key.provider
+            .as_deref()
+            .is_some_and(|provider| provider.eq_ignore_ascii_case("cuda"))
+            .then_some(Arc::as_ptr(&entry.model))
+    });
+    if cache.as_ref().is_some_and(|(key, entry)| {
         key.provider
             .as_deref()
             .is_some_and(|provider| provider.eq_ignore_ascii_case("cuda"))
             && Arc::strong_count(&entry.model) > 1
+    }) {
+        return true;
+    }
+    ACTIVE_CUDA_OFFLINE_REFS.lock().is_ok_and(|mut refs| {
+        refs.retain(|weak| weak.strong_count() > 0);
+        refs.iter().any(|weak| {
+            let ptr = weak.as_ptr();
+            weak.strong_count() > 0 && cached_cuda_ptr.is_none_or(|cached| cached != ptr)
+        })
     })
 }
 #[derive(Clone)]

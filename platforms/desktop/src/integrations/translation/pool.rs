@@ -66,6 +66,7 @@ pub struct TranslationModelPool {
     cache: TranslationModelCache,
     loading: Arc<LoadingNotifier>,
     gpu_acceleration_provider: RwLock<Option<PoolGpuAccelerationProvider>>,
+    evicted_cuda_adapters: Mutex<Vec<std::sync::Weak<OnnxNmtAdapter>>>,
 }
 
 impl Default for TranslationModelPool {
@@ -83,6 +84,7 @@ impl TranslationModelPool {
             })),
             loading: Arc::new((Mutex::new(HashSet::new()), Condvar::new())),
             gpu_acceleration_provider: RwLock::new(None),
+            evicted_cuda_adapters: Mutex::new(Vec::new()),
         }
     }
 
@@ -230,8 +232,41 @@ impl TranslationModelPool {
         }
     }
 
+    pub fn prune_idle(&self) {
+        let mut cache = self.cache.write();
+        let active_keys: HashSet<TranslationPoolKey> = cache
+            .models
+            .iter()
+            .filter(|(_, adapter)| Arc::strong_count(adapter) > 1)
+            .map(|(k, _)| k.clone())
+            .collect();
+        cache.models.retain(|k, _| active_keys.contains(k));
+        cache.order.retain(|k| active_keys.contains(k));
+    }
+
+    pub fn has_active_cuda_models(&self) -> bool {
+        let has_cached = self.cache.read().models.values().any(|adapter| {
+            adapter.execution_provider() == "cuda" && Arc::strong_count(adapter) > 1
+        });
+        if has_cached {
+            return true;
+        }
+        let mut evicted = self.evicted_cuda_adapters.lock();
+        evicted.retain(|weak| weak.strong_count() > 0);
+        !evicted.is_empty()
+    }
+
     pub fn unload_all(&self) {
         let mut cache = self.cache.write();
+        {
+            let mut evicted = self.evicted_cuda_adapters.lock();
+            evicted.retain(|weak| weak.strong_count() > 0);
+            for adapter in cache.models.values() {
+                if adapter.execution_provider() == "cuda" && Arc::strong_count(adapter) > 1 {
+                    evicted.push(Arc::downgrade(adapter));
+                }
+            }
+        }
         cache.models.clear();
         cache.order.clear();
     }

@@ -312,6 +312,9 @@ impl LlamaBatchTranscriptionJob {
                     log::warn!(
                         "llama.cpp GPU inference failed on segment {segment_index}; reloading on CPU: {error}"
                     );
+                    drop(mtmd);
+                    drop(model);
+                    prune_idle_llama_models();
                     let (cpu_model, cpu_mtmd) = init_inference(
                         backend,
                         &self.model_path,
@@ -1389,7 +1392,7 @@ pub fn model_params_for_backend(
         ));
     }
 
-    let max_devs = llama_cpp_2::max_devices().min(16).max(1);
+    let max_devs = llama_cpp_2::max_devices().clamp(1, 16);
     let clamped = &indices[..indices.len().min(max_devs)];
     let params = LlamaModelParams::default()
         .with_n_gpu_layers(n_gpu_layers)
@@ -1513,16 +1516,6 @@ fn validate_supported_options(
     }
 
     let gpu_requested = resolve_gpu_offload(plan.gpu_acceleration.as_deref())?;
-
-    if !unsupported.is_empty() {
-        return Err(AsrPortError::new(
-            AsrPortErrorKind::Unsupported,
-            format!(
-                "llama.cpp batch transcription does not yet support: {}.",
-                unsupported.join(", ")
-            ),
-        ));
-    }
 
     let language_prefill = match plan.model_type.as_str() {
         MODEL_TYPE_QWEN3_ASR | MODEL_TYPE_CONFUCIUS4_R2T2 => qwen3_asr_language(&plan.language)?,

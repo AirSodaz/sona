@@ -123,14 +123,15 @@ pub(crate) async fn release_idle_cuda_caches_parts(
     local_model_pool: &crate::integrations::models::LocalModelPool,
     translation_pool: &crate::integrations::translation::TranslationModelPool,
 ) -> bool {
-    asr.clear_model_caches().await;
+    asr.prune_idle_model_caches().await;
     let _ = local_model_pool.purge_all_idle().await;
-    translation_pool.unload_all();
-    sona_llama_cpp::clear_all_llama_models();
-    sona_llama_cpp::clear_all_llm_models();
+    translation_pool.prune_idle();
+    sona_llama_cpp::prune_idle_llama_models();
+    sona_llama_cpp::prune_idle_llm_models();
     asr.has_active_cuda_models().await
         || local_model_pool.has_active_cuda_llama_models()
         || local_model_pool.has_active_cuda_onnx_models()
+        || translation_pool.has_active_cuda_models()
 }
 
 pub(crate) async fn release_idle_cuda_caches(services: &DesktopServices) -> bool {
@@ -236,4 +237,39 @@ pub async fn download_cuda_addon(
         },
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::release_idle_cuda_caches_parts;
+
+    #[tokio::test]
+    async fn release_idle_cuda_caches_preserves_active_sherpa_cuda_guard() {
+        let asr = crate::integrations::asr::AsrState::new();
+        let local_model_pool = crate::integrations::models::LocalModelPool::new();
+        let translation_pool = crate::integrations::translation::TranslationModelPool::new();
+
+        let key = sona_sherpa_onnx::runtime::ModelConfigKey::new(
+            "C:/models/demo".to_string(),
+            "sensevoice".to_string(),
+            4,
+            true,
+            "auto".to_string(),
+            None,
+            None,
+        );
+        let (cell, _, _) = asr
+            .recognizer_pool()
+            .recognizer_cell_and_provider_for_gpu_plan(
+                &key,
+                vec![Some("cuda".to_string())],
+                Some("cuda".to_string()),
+            )
+            .await;
+
+        assert!(release_idle_cuda_caches_parts(&asr, &local_model_pool, &translation_pool).await);
+
+        drop(cell);
+        assert!(!release_idle_cuda_caches_parts(&asr, &local_model_pool, &translation_pool).await);
+    }
 }

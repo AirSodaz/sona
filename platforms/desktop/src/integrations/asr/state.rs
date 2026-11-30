@@ -290,6 +290,12 @@ impl AsrState {
         false
     }
 
+    pub async fn prune_idle_model_caches(&self) {
+        self.recognizer_pool.prune_all_idle().await;
+        sona_llama_cpp::prune_idle_llama_models();
+        sona_llama_cpp::prune_idle_llm_models();
+    }
+
     pub async fn clear_model_caches(&self) {
         self.recognizer_pool.clear().await;
         sona_llama_cpp::clear_all_llama_models();
