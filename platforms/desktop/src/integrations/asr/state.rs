@@ -295,6 +295,11 @@ impl AsrState {
         sona_llama_cpp::clear_all_llama_models();
         sona_llama_cpp::clear_all_llm_models();
     }
+
+    pub async fn has_active_cuda_models(&self) -> bool {
+        self.recognizer_pool.has_active_cuda_recognizer().await
+            || sona_sherpa_onnx::batch::has_active_cuda_offline_model()
+    }
 }
 
 #[cfg(test)]

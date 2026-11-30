@@ -1367,12 +1367,13 @@ export function SettingsModelsTab({
             const isX86_64 = runtimeGpuCaps
               ? runtimeGpuCaps.arch === 'x86_64'
               : !/arm64|aarch64/i.test(navPlatform);
-            const vulkanArchUnsupported = isMac || !isX86_64;
             const vulkanRuntimeSupported = runtimeGpuCaps ? runtimeGpuCaps.backends.vulkan : true;
+            const vulkanArchUnsupported = isMac || (!isX86_64 && !vulkanRuntimeSupported);
             const vulkanUnsupported = vulkanArchUnsupported || !vulkanRuntimeSupported;
             const metalRuntimeSupported = runtimeGpuCaps ? runtimeGpuCaps.backends.metal : true;
             const metalUnsupported = !isMac || !metalRuntimeSupported;
-            const cudaUnsupported = isMac || !isX86_64;
+            const cudaRuntimeSupported = runtimeGpuCaps ? runtimeGpuCaps.backends.cuda : true;
+            const cudaUnsupported = isMac || (!isX86_64 && !cudaRuntimeSupported);
             const unsupportedReason = isMac
               ? t('settings.gpu_acceleration_not_supported_on_macos', {
                   defaultValue: 'Not supported on macOS',

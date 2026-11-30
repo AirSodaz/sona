@@ -97,7 +97,6 @@ impl GpuAccelerationPlan {
 
     pub fn for_platform(gpu_acceleration: Option<&str>, env: PlatformEnv, is_int8: bool) -> Self {
         // Rule 1: On macOS, sherpa-onnx strictly uses CPU.
-        // CoreML is broken/leaks memory on complex models and is deprecated upstream.
         if env.is_macos {
             return Self {
                 providers: vec![Some("cpu".to_string())],
@@ -138,9 +137,14 @@ impl GpuAccelerationPlan {
                         "cuda".to_string()
                     }
                 }
-                // Metal/CoreML/Vulkan target other execution engines, so Sherpa runs safely on CPU.
-                "metal" | "coreml" | "vulkan" => "cpu".to_string(),
-                other => other.to_string(),
+                // Metal and Vulkan target other execution engines, so Sherpa runs safely on CPU.
+                "metal" | "vulkan" | "cpu" => "cpu".to_string(),
+                other => {
+                    log::warn!(
+                        "[sherpa-onnx] Unrecognized gpu_acceleration '{other}'; running on CPU."
+                    );
+                    "cpu".to_string()
+                }
             };
             return Self {
                 providers: vec![Some(provider)],
@@ -307,15 +311,9 @@ mod tests {
             vec![Some("cpu".to_string())]
         );
 
-        // Metal / CoreML on macOS
+        // Metal on macOS
         let plan_metal = GpuAccelerationPlan::for_platform(Some("metal"), env, false);
         assert_eq!(plan_metal.provider_options(), vec![Some("cpu".to_string())]);
-
-        let plan_coreml = GpuAccelerationPlan::for_platform(Some("coreml"), env, false);
-        assert_eq!(
-            plan_coreml.provider_options(),
-            vec![Some("cpu".to_string())]
-        );
 
         // CUDA on macOS
         let plan_cuda = GpuAccelerationPlan::for_platform(Some("cuda"), env, false);

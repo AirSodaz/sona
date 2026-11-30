@@ -23,6 +23,7 @@ use sona_llama_cpp::{
     model_params_for_backend, register_active_cuda_model,
 };
 use sona_translation_onnx::OnnxNmtAdapter;
+use sona_translation_onnx::model::{OnnxCacheMode, resolve_onnx_cache_mode};
 use tokio::sync::Notify;
 
 pub const DEFAULT_IDLE_TTL_SECS: u64 = 300;
@@ -112,7 +113,7 @@ impl<T: Send + Sync + 'static> Drop for ModelLease<T> {
 pub type PoolGpuAccelerationProvider = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 
 type LlamaCacheKey = (PathBuf, LlamaGpuBackend, u32);
-type OnnxCacheKey = (String, String, bool);
+type OnnxCacheKey = (String, String, OnnxCacheMode);
 type OnnxLoadingNotifier = (Mutex<HashSet<OnnxCacheKey>>, Condvar);
 
 pub struct LocalModelPool {
@@ -517,15 +518,17 @@ impl LocalModelPool {
         let src = crate::integrations::translation::normalize_language_code(source_lang);
         let tgt = crate::integrations::translation::normalize_language_code(target_lang);
         let configured_gpu = self.configured_gpu_acceleration();
-        let use_cuda = sona_translation_onnx::model::should_try_onnx_cuda(configured_gpu.as_deref());
-        let requested_mode = configured_gpu.unwrap_or_else(|| {
-            if use_cuda {
-                "auto".to_string()
-            } else {
-                "cpu".to_string()
-            }
-        });
-        let cache_key = (src.to_string(), tgt.to_string(), use_cuda);
+        let cache_mode = resolve_onnx_cache_mode(configured_gpu.as_deref());
+        let use_cuda = matches!(
+            cache_mode,
+            OnnxCacheMode::ExplicitCuda { .. } | OnnxCacheMode::Auto { try_cuda: true, .. }
+        );
+        let requested_mode = match cache_mode {
+            OnnxCacheMode::ExplicitCuda { .. } => "cuda".to_string(),
+            OnnxCacheMode::Auto { .. } => "auto".to_string(),
+            OnnxCacheMode::CpuOnly => "cpu".to_string(),
+        };
+        let cache_key = (src.to_string(), tgt.to_string(), cache_mode);
 
         // Fast path: check if already loaded
         {
@@ -1010,9 +1013,17 @@ mod tests {
             is_switched_out: Arc::new(AtomicBool::new(false)),
             _memory_guard: guard,
         });
-        pool.onnx_models
-            .lock()
-            .insert(("en".to_string(), "zh".to_string(), true), entry);
+        pool.onnx_models.lock().insert(
+            (
+                "en".to_string(),
+                "zh".to_string(),
+                OnnxCacheMode::Auto {
+                    try_cuda: true,
+                    addon_epoch: 1,
+                },
+            ),
+            entry,
+        );
         // Even though the cache key requested CUDA preference, the bound EP is CPU.
         assert!(!pool.has_active_cuda_onnx_models());
         pool.shutdown();

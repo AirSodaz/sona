@@ -68,7 +68,16 @@ impl ApiServerController {
         let normalized = sona_core::runtime::gpu::resolve_gpu_acceleration(gpu_acceleration)
             .ok()
             .flatten();
-        *self.gpu_acceleration.write().await = normalized;
+        *self.gpu_acceleration.write().await = normalized.clone();
+        let handle = self
+            .running_server
+            .lock()
+            .await
+            .as_ref()
+            .map(RunningApiServer::dashboard_handle);
+        if let Some(handle) = handle {
+            handle.set_gpu_acceleration(normalized).await;
+        }
     }
 
     pub(crate) async fn replace_online_asr_config(

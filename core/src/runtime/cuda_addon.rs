@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 #[cfg(feature = "specta")]
@@ -111,6 +112,12 @@ pub enum CudaAddonActivationError {
 }
 
 static ACTIVE_CUDA_ADDON_DIR: LazyLock<Mutex<Option<PathBuf>>> = LazyLock::new(|| Mutex::new(None));
+static CUDA_ADDON_EPOCH: AtomicU64 = AtomicU64::new(1);
+
+/// Monotonically increasing counter bumped whenever CUDA addon activation state changes.
+pub fn cuda_addon_epoch() -> u64 {
+    CUDA_ADDON_EPOCH.load(Ordering::Acquire)
+}
 #[cfg(target_os = "windows")]
 static WINDOWS_DLL_DIR_COOKIE: LazyLock<Mutex<Option<isize>>> = LazyLock::new(|| Mutex::new(None));
 #[cfg(target_os = "windows")]
@@ -385,6 +392,8 @@ pub fn activate_cuda_addon_directory(
     if let Ok(mut lock) = ACTIVE_CUDA_ADDON_DIR.lock() {
         *lock = Some(dir.to_path_buf());
     }
+    CUDA_ADDON_EPOCH.fetch_add(1, Ordering::AcqRel);
+    crate::runtime::gpu::invalidate_nvidia_gpu_cache();
 
     let mut active_inspection = inspection;
     active_inspection.is_active = true;
@@ -690,6 +699,7 @@ pub fn deactivate_cuda_addon() {
     if let Ok(mut lock) = ACTIVE_CUDA_ADDON_DIR.lock() {
         *lock = None;
     }
+    CUDA_ADDON_EPOCH.fetch_add(1, Ordering::AcqRel);
 }
 
 pub fn uninstall_cuda_addon_directory(
@@ -938,5 +948,12 @@ mod tests {
                 .validation_error
                 .is_some_and(|error| error.contains("missing"))
         );
+    }
+
+    #[test]
+    fn cuda_addon_epoch_advances_on_deactivate() {
+        let before = cuda_addon_epoch();
+        deactivate_cuda_addon();
+        assert!(cuda_addon_epoch() > before);
     }
 }

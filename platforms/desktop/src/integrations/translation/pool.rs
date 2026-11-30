@@ -1,6 +1,7 @@
 use parking_lot::{Condvar, Mutex, RwLock, RwLockUpgradableReadGuard};
 use sona_core::ports::translation::TranslationPortError;
 use sona_translation_onnx::OnnxNmtAdapter;
+use sona_translation_onnx::model::{OnnxCacheMode, resolve_onnx_cache_mode};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -34,7 +35,7 @@ pub fn normalize_language_code(code: &str) -> &str {
 
 pub type PoolGpuAccelerationProvider = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 
-type TranslationPoolKey = (String, String, bool);
+type TranslationPoolKey = (String, String, OnnxCacheMode);
 
 struct TranslationModelCacheInner {
     models: HashMap<TranslationPoolKey, Arc<OnnxNmtAdapter>>,
@@ -105,16 +106,14 @@ impl TranslationModelPool {
         let src = normalize_language_code(source_lang);
         let tgt = normalize_language_code(target_lang);
         let configured_gpu = self.configured_gpu_acceleration();
-        let want_cuda = sona_translation_onnx::model::should_try_onnx_cuda(configured_gpu.as_deref());
-        let requested_mode = configured_gpu.unwrap_or_else(|| {
-            if want_cuda {
-                "auto".to_string()
-            } else {
-                "cpu".to_string()
-            }
-        });
+        let cache_mode = resolve_onnx_cache_mode(configured_gpu.as_deref());
+        let requested_mode = match cache_mode {
+            OnnxCacheMode::ExplicitCuda { .. } => "cuda".to_string(),
+            OnnxCacheMode::Auto { .. } => "auto".to_string(),
+            OnnxCacheMode::CpuOnly => "cpu".to_string(),
+        };
 
-        let key = (src.to_string(), tgt.to_string(), want_cuda);
+        let key = (src.to_string(), tgt.to_string(), cache_mode);
 
         // Fast path: shared read lock when model is already top of LRU
         {
@@ -294,10 +293,12 @@ mod tests {
         {
             let mut cache = pool.cache.write();
             cache.models.insert(
-                ("en".into(), "zh".into(), false),
+                ("en".into(), "zh".into(), OnnxCacheMode::CpuOnly),
                 Arc::new(OnnxNmtAdapter::new(None, 1)),
             );
-            cache.order.push(("en".into(), "zh".into(), false));
+            cache
+                .order
+                .push(("en".into(), "zh".into(), OnnxCacheMode::CpuOnly));
             assert_eq!(cache.models.len(), 1);
         }
         pool.unload_all();
@@ -310,8 +311,8 @@ mod tests {
     fn test_pool_lru_promotion_on_read_hit() {
         let pool = TranslationModelPool::new();
         pool.set_gpu_acceleration_provider(Some(Arc::new(|| Some("cpu".to_string()))));
-        let key1 = ("en".to_string(), "zh".to_string(), false);
-        let key2 = ("zh".to_string(), "en".to_string(), false);
+        let key1 = ("en".to_string(), "zh".to_string(), OnnxCacheMode::CpuOnly);
+        let key2 = ("zh".to_string(), "en".to_string(), OnnxCacheMode::CpuOnly);
         {
             let mut cache = pool.cache.write();
             cache
@@ -340,7 +341,7 @@ mod tests {
     fn test_pool_fast_path_read_hit() {
         let pool = TranslationModelPool::new();
         pool.set_gpu_acceleration_provider(Some(Arc::new(|| Some("cpu".to_string()))));
-        let key = ("en".to_string(), "zh".to_string(), false);
+        let key = ("en".to_string(), "zh".to_string(), OnnxCacheMode::CpuOnly);
         {
             let mut cache = pool.cache.write();
             cache

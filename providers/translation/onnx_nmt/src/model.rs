@@ -14,6 +14,15 @@ enum OnnxCudaPolicy {
     ExplicitCuda,
 }
 
+/// Cache-key discriminator for ONNX NMT pools that tracks whether CUDA was explicitly
+/// requested or auto-probed alongside the CUDA runtime addon activation epoch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum OnnxCacheMode {
+    CpuOnly,
+    Auto { try_cuda: bool, addon_epoch: u64 },
+    ExplicitCuda { addon_epoch: u64 },
+}
+
 fn resolve_onnx_cuda_policy(
     gpu_acceleration: Option<&str>,
 ) -> Result<OnnxCudaPolicy, TranslationPortError> {
@@ -35,6 +44,29 @@ fn resolve_onnx_cuda_policy(
         }
         "auto" => Ok(OnnxCudaPolicy::Auto),
         _ => Ok(OnnxCudaPolicy::CpuOnly),
+    }
+}
+
+/// Resolves the cache-key mode for ONNX NMT model pools without conflating explicit
+/// `"cuda"` requests (when the addon is inactive) with `"cpu"` / `"auto"` entries.
+pub fn resolve_onnx_cache_mode(gpu_acceleration: Option<&str>) -> OnnxCacheMode {
+    if cfg!(target_os = "macos") {
+        return OnnxCacheMode::CpuOnly;
+    }
+    let normalized =
+        sona_core::runtime::gpu::resolve_gpu_acceleration(gpu_acceleration.map(str::to_string))
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "auto".to_string());
+    let addon_epoch = sona_core::runtime::cuda_addon::cuda_addon_epoch();
+    match normalized.as_str() {
+        "cuda" => OnnxCacheMode::ExplicitCuda { addon_epoch },
+        "auto" => OnnxCacheMode::Auto {
+            try_cuda: sona_core::runtime::cuda_addon::is_cuda_addon_active()
+                && sona_core::runtime::gpu::has_nvidia_gpu(),
+            addon_epoch,
+        },
+        _ => OnnxCacheMode::CpuOnly,
     }
 }
 
@@ -603,5 +635,23 @@ mod tests {
             );
             assert_eq!(resolve_onnx_cuda_policy(None).unwrap(), OnnxCudaPolicy::Auto);
         }
+    }
+
+    #[test]
+    fn onnx_cache_mode_separates_explicit_cuda_auto_and_cpu() {
+        if cfg!(target_os = "macos") {
+            assert_eq!(resolve_onnx_cache_mode(Some("cuda")), OnnxCacheMode::CpuOnly);
+            return;
+        }
+        let cuda_mode = resolve_onnx_cache_mode(Some("cuda"));
+        let cpu_mode = resolve_onnx_cache_mode(Some("cpu"));
+        let vulkan_mode = resolve_onnx_cache_mode(Some("vulkan"));
+        let auto_mode = resolve_onnx_cache_mode(Some("auto"));
+        assert_eq!(cpu_mode, OnnxCacheMode::CpuOnly);
+        assert_eq!(vulkan_mode, OnnxCacheMode::CpuOnly);
+        assert!(matches!(cuda_mode, OnnxCacheMode::ExplicitCuda { .. }));
+        assert!(matches!(auto_mode, OnnxCacheMode::Auto { .. }));
+        assert_ne!(cuda_mode, cpu_mode);
+        assert_ne!(cuda_mode, auto_mode);
     }
 }

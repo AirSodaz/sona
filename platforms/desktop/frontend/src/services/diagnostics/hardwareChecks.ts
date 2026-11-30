@@ -11,8 +11,6 @@ function formatAccelerationLabel(mode: string): string {
       return 'Metal';
     case 'vulkan':
       return 'Vulkan';
-    case 'coreml':
-      return 'CoreML';
     case 'cpu':
       return 'CPU';
     case 'auto':
@@ -36,7 +34,6 @@ function isModeSupportedByCapabilities(
     case 'vulkan':
       return caps.vulkan;
     case 'metal':
-    case 'coreml':
       return caps.metal;
     case 'auto':
     case 'directml':
@@ -114,7 +111,6 @@ export function buildHardwareChecks(
         !caps?.onnx.cuda &&
         (gpuMode === 'vulkan' ||
           gpuMode === 'metal' ||
-          gpuMode === 'coreml' ||
           (gpuMode === 'auto' && Boolean(caps?.llamaCpp.vulkan || caps?.llamaCpp.metal)));
       const description = onnxRunsOnCpu
         ? tr(
@@ -140,18 +136,17 @@ export function buildHardwareChecks(
 
     if (modeSupported === false) {
       const explicitGpuRequested =
-        gpuMode === 'cuda' || gpuMode === 'vulkan' || gpuMode === 'metal' || gpuMode === 'coreml';
+        gpuMode === 'cuda' || gpuMode === 'vulkan' || gpuMode === 'metal';
       if (explicitGpuRequested) {
+        const defaultMsg =
+          gpuMode === 'cuda'
+            ? 'CUDA acceleration was requested, but no compatible CUDA runtime was detected; ONNX/Sherpa-ONNX models require an active CUDA runtime while llama.cpp falls back to CPU.'
+            : 'The selected GPU backend ({{mode}}) is unavailable on this runtime; Sona will fall back to CPU.';
         return check(
           'gpu-acceleration',
           tr(t, 'settings.diagnostics.gpu_title', 'GPU Acceleration'),
           'warning',
-          tr(
-            t,
-            'settings.diagnostics.gpu_explicit_unavailable',
-            'The selected GPU backend ({{mode}}) is unavailable on this runtime; Sona will fall back to CPU.',
-            { mode: modeLabel }
-          ),
+          tr(t, 'settings.diagnostics.gpu_explicit_unavailable', defaultMsg, { mode: modeLabel }),
           openModelSettingsAction(t),
           gpuMeta
         );

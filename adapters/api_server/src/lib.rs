@@ -232,6 +232,7 @@ mod tests {
             ip_whitelist: Arc::new(vec![]),
             online_asr_config: Arc::new(RwLock::new(HashMap::new())),
             transcription_defaults: ApiServerTranscriptionDefaults::default(),
+            live_gpu_acceleration: Arc::new(RwLock::new(None)),
             media_validator: Arc::new(RejectingMediaValidator),
             gpu_availability: Arc::new(FixedGpuAvailability(false)),
             model_catalog: Arc::new(FixedModelCatalog {
@@ -366,6 +367,7 @@ mod tests {
                 models_dir: PathBuf::from("models"),
                 max_concurrent: 1,
                 transcription_defaults: ApiServerTranscriptionDefaults::default(),
+                live_gpu_acceleration: Arc::new(RwLock::new(None)),
                 batch_transcriber: Arc::new(RecordingBatchTranscriber {
                     resolver_calls: Arc::clone(&resolver_calls),
                     calls: Arc::clone(&transcriber_calls),
@@ -426,6 +428,7 @@ mod tests {
             ip_whitelist: Arc::new(parse_ip_whitelist(ip_whitelist).unwrap()),
             online_asr_config: Arc::new(RwLock::new(HashMap::new())),
             transcription_defaults: ApiServerTranscriptionDefaults::default(),
+            live_gpu_acceleration: Arc::new(RwLock::new(None)),
             media_validator: Arc::new(AcceptingMediaValidator),
             gpu_availability: Arc::new(FixedGpuAvailability(false)),
             model_catalog: test_model_catalog(),
@@ -448,6 +451,7 @@ mod tests {
                 ip_whitelist: Arc::new(vec![]),
                 online_asr_config: Arc::new(RwLock::new(HashMap::new())),
                 transcription_defaults: ApiServerTranscriptionDefaults::default(),
+                live_gpu_acceleration: Arc::new(RwLock::new(None)),
                 media_validator: Arc::new(AcceptingMediaValidator),
                 gpu_availability: Arc::new(FixedGpuAvailability(false)),
                 model_catalog,
@@ -608,6 +612,7 @@ mod tests {
             ip_whitelist: Arc::new(vec![]),
             online_asr_config: Arc::new(RwLock::new(HashMap::new())),
             transcription_defaults: ApiServerTranscriptionDefaults::default(),
+            live_gpu_acceleration: Arc::new(RwLock::new(None)),
             media_validator: Arc::new(AcceptingMediaValidator),
             gpu_availability: Arc::new(FixedGpuAvailability(false)),
             model_catalog: test_model_catalog(),
@@ -669,6 +674,7 @@ mod tests {
             ip_whitelist: Arc::new(vec![]),
             online_asr_config: Arc::new(RwLock::new(HashMap::new())),
             transcription_defaults: ApiServerTranscriptionDefaults::default(),
+            live_gpu_acceleration: Arc::new(RwLock::new(None)),
             media_validator: Arc::new(AcceptingMediaValidator),
             gpu_availability: Arc::new(FixedGpuAvailability(false)),
             model_catalog: test_model_catalog(),
@@ -1353,6 +1359,7 @@ mod tests {
             batch_plan_resolver: test_batch_plan_resolver(),
             platform: Arc::new(DefaultApiServerPlatform),
             transcription_defaults: Default::default(),
+            live_gpu_acceleration: Arc::new(RwLock::new(None)),
             streaming_transcriber: None,
         };
 
@@ -2146,5 +2153,23 @@ mod tests {
             .unwrap();
         let text = String::from_utf8(bytes.to_vec()).unwrap();
         assert!(text.contains("Cannot specify both file and url"));
+    }
+
+    #[tokio::test]
+    async fn dashboard_handle_updates_live_gpu_acceleration() {
+        let handle = test_dashboard_handle(test_model_catalog());
+        assert!(handle.state.live_gpu_acceleration.read().await.is_none());
+
+        handle.set_gpu_acceleration(Some("cuda".to_string())).await;
+        assert_eq!(
+            handle.state.live_gpu_acceleration.read().await.as_deref(),
+            Some("cuda")
+        );
+
+        handle.set_gpu_acceleration(Some("auto".to_string())).await;
+        assert_eq!(
+            handle.state.live_gpu_acceleration.read().await.as_deref(),
+            Some("auto")
+        );
     }
 }

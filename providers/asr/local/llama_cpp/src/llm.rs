@@ -1219,10 +1219,12 @@ impl LlamaCppLlmEngine {
             Ok(response) => Ok(response),
             Err(LlmGenerationFailure {
                 error,
-                pre_generation: true,
-            }) if actual_n_gpu_layers > 0 => {
+                pre_generation,
+            }) if actual_n_gpu_layers > 0
+                && (pre_generation || fallback_delta_sender.is_none()) =>
+            {
                 log::warn!(
-                    "[LocalLLM] GPU inference setup failed (n_gpu_layers={actual_n_gpu_layers}); retrying on CPU: {error}"
+                    "[LocalLLM] GPU inference failed (n_gpu_layers={actual_n_gpu_layers}, pre_generation={pre_generation}); retrying on CPU: {error}"
                 );
                 let cpu_model = self
                     .acquire_model_with_layers(backend, &model_path, LlamaGpuBackend::Cpu, 0)

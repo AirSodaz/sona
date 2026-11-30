@@ -1090,21 +1090,40 @@ pub(crate) enum GpuOffload {
     Auto,
 }
 
+fn select_preferred_gpu_device_indices(
+    devices: &[llama_cpp_2::LlamaBackendDevice],
+    backend_kind: LlamaGpuBackend,
+) -> Vec<usize> {
+    if !backend_kind.is_gpu() {
+        return Vec::new();
+    }
+    let discrete: Vec<usize> = devices
+        .iter()
+        .filter(|device| {
+            device.device_type == llama_cpp_2::LlamaBackendDeviceType::Gpu
+                && backend_kind.matches_ggml_backend_name(&device.backend)
+        })
+        .map(|device| device.index)
+        .collect();
+    if !discrete.is_empty() {
+        return discrete;
+    }
+    devices
+        .iter()
+        .filter(|device| {
+            device.device_type == llama_cpp_2::LlamaBackendDeviceType::IntegratedGpu
+                && backend_kind.matches_ggml_backend_name(&device.backend)
+        })
+        .map(|device| device.index)
+        .collect()
+}
+
 fn gpu_device_indices_for_backend(backend_kind: LlamaGpuBackend) -> Vec<usize> {
     if !backend_kind.is_gpu() {
         return Vec::new();
     }
-    llama_cpp_2::list_llama_ggml_backend_devices()
-        .into_iter()
-        .filter(|device| {
-            matches!(
-                device.device_type,
-                llama_cpp_2::LlamaBackendDeviceType::Gpu
-                    | llama_cpp_2::LlamaBackendDeviceType::IntegratedGpu
-            ) && backend_kind.matches_ggml_backend_name(&device.backend)
-        })
-        .map(|device| device.index)
-        .collect()
+    let devices = llama_cpp_2::list_llama_ggml_backend_devices();
+    select_preferred_gpu_device_indices(&devices, backend_kind)
 }
 
 fn log_registered_ggml_devices(backend: &LlamaBackend) {
@@ -2785,6 +2804,50 @@ mod tests {
         assert_eq!(
             super::effective_llama_gpu_offload_ratio(super::GPU_OFFLOAD_ALL_LAYERS, 32),
             if present { 1.0 } else { 0.0 }
+        );
+    }
+
+    #[test]
+    fn select_preferred_gpu_device_indices_prefers_discrete_gpu_over_integrated() {
+        let make_device =
+            |index: usize, backend: &str, device_type: llama_cpp_2::LlamaBackendDeviceType| {
+                llama_cpp_2::LlamaBackendDevice {
+                    index,
+                    name: format!("{backend}{index}"),
+                    description: String::new(),
+                    backend: backend.to_string(),
+                    memory_total: 1024,
+                    memory_free: 1024,
+                    device_type,
+                }
+            };
+
+        let mixed = vec![
+            make_device(
+                0,
+                "Vulkan",
+                llama_cpp_2::LlamaBackendDeviceType::IntegratedGpu,
+            ),
+            make_device(1, "Vulkan", llama_cpp_2::LlamaBackendDeviceType::Gpu),
+            make_device(2, "CUDA", llama_cpp_2::LlamaBackendDeviceType::Gpu),
+        ];
+        assert_eq!(
+            super::select_preferred_gpu_device_indices(&mixed, super::LlamaGpuBackend::Vulkan),
+            vec![1]
+        );
+        assert_eq!(
+            super::select_preferred_gpu_device_indices(&mixed, super::LlamaGpuBackend::Cuda),
+            vec![2]
+        );
+
+        let igpu_only = vec![make_device(
+            0,
+            "Vulkan",
+            llama_cpp_2::LlamaBackendDeviceType::IntegratedGpu,
+        )];
+        assert_eq!(
+            super::select_preferred_gpu_device_indices(&igpu_only, super::LlamaGpuBackend::Vulkan),
+            vec![0]
         );
     }
 }

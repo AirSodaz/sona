@@ -296,16 +296,21 @@ pub fn try_auto_activate_cuda_addon_for_app<R: tauri::Runtime>(app: &tauri::AppH
     }
 }
 
-async fn hot_load_llama_cuda_backend() {
+async fn hot_load_llama_cuda_backend() -> Result<bool, String> {
     match tokio::task::spawn_blocking(sona_llama_cpp::reload_cuda_backend).await {
         Ok(Ok(registered)) => {
             log::info!("[cuda-addon] hot-loaded llama.cpp CUDA backend: registered={registered}");
+            Ok(registered)
         }
         Ok(Err(error)) => {
             log::warn!("[cuda-addon] failed to hot-load llama.cpp CUDA backend: {error}");
+            Err(format!("Failed to load llama.cpp CUDA backend: {error}"))
         }
         Err(error) => {
             log::warn!("[cuda-addon] join error while hot-loading llama.cpp CUDA backend: {error}");
+            Err(format!(
+                "Failed to load llama.cpp CUDA backend task: {error}"
+            ))
         }
     }
 }
@@ -323,7 +328,12 @@ pub async fn activate_cuda_addon(
     })?;
     let cuda_dir = active_data_dir.join(CUDA_ADDON_SUBPATH);
     let inspection = activate_cuda_addon_directory(&cuda_dir).map_err(|error| error.to_string())?;
-    hot_load_llama_cuda_backend().await;
+    if !hot_load_llama_cuda_backend().await? {
+        log::warn!(
+            "[cuda-addon] CUDA addon activated at {}, but llama.cpp did not register a CUDA device.",
+            cuda_dir.display()
+        );
+    }
     Ok(inspection)
 }
 
@@ -459,7 +469,7 @@ where
 
     drop(_download_guard);
     let inspection = result.map_err(|error| error.to_string())?;
-    hot_load_llama_cuda_backend().await;
+    hot_load_llama_cuda_backend().await?;
     Ok(inspection)
 }
 

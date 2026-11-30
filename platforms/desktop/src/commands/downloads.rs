@@ -118,7 +118,7 @@ pub async fn activate_cuda_addon(
     crate::platform::model_downloads::activate_cuda_addon(&services.active_data_dir()).await
 }
 
-async fn release_idle_cuda_caches_parts(
+pub(crate) async fn release_idle_cuda_caches_parts(
     asr: &crate::integrations::asr::AsrState,
     local_model_pool: &crate::integrations::models::LocalModelPool,
     translation_pool: &crate::integrations::translation::TranslationModelPool,
@@ -128,11 +128,12 @@ async fn release_idle_cuda_caches_parts(
     translation_pool.unload_all();
     sona_llama_cpp::clear_all_llama_models();
     sona_llama_cpp::clear_all_llm_models();
-    local_model_pool.has_active_cuda_llama_models()
+    asr.has_active_cuda_models().await
+        || local_model_pool.has_active_cuda_llama_models()
         || local_model_pool.has_active_cuda_onnx_models()
 }
 
-async fn release_idle_cuda_caches(services: &DesktopServices) -> bool {
+pub(crate) async fn release_idle_cuda_caches(services: &DesktopServices) -> bool {
     release_idle_cuda_caches_parts(
         &services.asr,
         &services.local_model_pool,

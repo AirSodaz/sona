@@ -200,6 +200,10 @@ impl ApiServerDashboardHandle {
     pub async fn abort_all_active(&self) -> usize {
         self.state.job_manager.abort_all_active().await
     }
+
+    pub async fn set_gpu_acceleration(&self, gpu_acceleration: Option<String>) {
+        *self.state.live_gpu_acceleration.write().await = gpu_acceleration;
+    }
 }
 
 pub fn format_bind_error(error: std::io::Error, address: &str) -> ApiServerBindError {
@@ -374,6 +378,10 @@ pub async fn run_server(config: ApiServerRuntimeConfig) -> Result<(), ApiServerR
     let job_manager_clone = job_manager.clone();
     let models_dir_clone = models_dir.clone();
     let worker_defaults = transcription_defaults.clone();
+    let live_gpu_acceleration = Arc::new(RwLock::new(
+        transcription_defaults.gpu_acceleration.clone(),
+    ));
+    let worker_live_gpu_acceleration = Arc::clone(&live_gpu_acceleration);
     let worker_batch_transcriber = batch_transcriber.clone();
     let worker_batch_plan_resolver = batch_plan_resolver.clone();
     let worker_platform = platform.clone();
@@ -388,6 +396,7 @@ pub async fn run_server(config: ApiServerRuntimeConfig) -> Result<(), ApiServerR
                 models_dir: models_dir_clone,
                 max_concurrent,
                 transcription_defaults: worker_defaults,
+                live_gpu_acceleration: worker_live_gpu_acceleration,
                 batch_transcriber: worker_batch_transcriber,
                 batch_plan_resolver: worker_batch_plan_resolver,
                 platform: worker_platform,
@@ -426,6 +435,7 @@ pub async fn run_server(config: ApiServerRuntimeConfig) -> Result<(), ApiServerR
         ip_whitelist: ip_whitelist.clone(),
         online_asr_config,
         transcription_defaults,
+        live_gpu_acceleration,
         media_validator,
         gpu_availability,
         model_catalog,

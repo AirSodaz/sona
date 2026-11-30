@@ -327,6 +327,19 @@ pub fn prune_offline_batch_caches() {
     let mut aligner = ALIGNER_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     *aligner = None;
 }
+
+/// Returns whether a cached offline recognizer bound to `"cuda"` still has live callers.
+pub fn has_active_cuda_offline_model() -> bool {
+    let cache = OFFLINE_RECOGNIZER_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    cache.as_ref().is_some_and(|(key, entry)| {
+        key.provider
+            .as_deref()
+            .is_some_and(|provider| provider.eq_ignore_ascii_case("cuda"))
+            && Arc::strong_count(&entry.model) > 1
+    })
+}
 #[derive(Clone)]
 pub struct LocalBatchAsrAdapter {
     vad_engines: VadEngineSet,

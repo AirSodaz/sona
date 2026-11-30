@@ -543,7 +543,7 @@ export function SettingsApiServerTab(): React.JSX.Element {
                           ? caps.cuda
                           : mode === 'vulkan'
                             ? caps.vulkan
-                            : mode === 'metal' || mode === 'coreml'
+                            : mode === 'metal'
                               ? caps.metal
                               : caps.cuda || caps.vulkan || caps.metal
                         : Boolean(info?.gpuAvailable);

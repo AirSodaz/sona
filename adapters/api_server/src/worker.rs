@@ -125,6 +125,7 @@ pub(crate) struct TranscriptionWorkerDeps {
     pub models_dir: PathBuf,
     pub max_concurrent: usize,
     pub transcription_defaults: ApiServerTranscriptionDefaults,
+    pub live_gpu_acceleration: Arc<tokio::sync::RwLock<Option<String>>>,
     pub batch_transcriber: Arc<dyn BatchTranscriberPort>,
     pub batch_plan_resolver: Arc<dyn BatchTranscribePlanPort>,
     pub platform: Arc<dyn ApiServerPlatform>,
@@ -140,6 +141,7 @@ pub(crate) async fn start_worker_loop(
         models_dir: shared_models_dir,
         max_concurrent,
         transcription_defaults,
+        live_gpu_acceleration: shared_live_gpu_acceleration,
         batch_transcriber: shared_batch_transcriber,
         batch_plan_resolver: shared_batch_plan_resolver,
         platform: shared_platform,
@@ -189,6 +191,7 @@ pub(crate) async fn start_worker_loop(
         let job_manager = shared_job_manager.clone();
         let models_dir = shared_models_dir.clone();
         let defaults = transcription_defaults.clone();
+        let live_gpu_acceleration = Arc::clone(&shared_live_gpu_acceleration);
         let batch_transcriber = shared_batch_transcriber.clone();
         let batch_plan_resolver = shared_batch_plan_resolver.clone();
         let platform = shared_platform.clone();
@@ -232,7 +235,10 @@ pub(crate) async fn start_worker_loop(
                     JobStatus::Failed("Missing online provider ID".to_string())
                 }
             } else {
-                let options = build_local_transcribe_options(&job, &models_dir, &defaults);
+                let mut effective_defaults = defaults.clone();
+                effective_defaults.gpu_acceleration = live_gpu_acceleration.read().await.clone();
+                let options =
+                    build_local_transcribe_options(&job, &models_dir, &effective_defaults);
                 match batch_plan_resolver.resolve_batch_transcribe_plan(options) {
                     Ok(plan) => match batch_transcriber
                         .transcribe_with_observer(
