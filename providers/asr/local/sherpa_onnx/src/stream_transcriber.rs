@@ -206,7 +206,6 @@ impl StreamTranscriptionJob {
         let recognizer = acquire_offline_recognizer_for_gpu_plan(
             base_key,
             self.gpu_acceleration.as_deref(),
-            self.quiet,
             "stream recognizer",
             observer.as_ref(),
         )

@@ -140,7 +140,7 @@ export function buildHardwareChecks(
       if (explicitGpuRequested) {
         const defaultMsg =
           gpuMode === 'cuda'
-            ? 'CUDA acceleration was requested, but no compatible CUDA runtime was detected; ONNX/Sherpa-ONNX models require an active CUDA runtime while llama.cpp falls back to CPU.'
+            ? 'CUDA acceleration was requested, but no compatible CUDA runtime was detected; Sona will fall back to CPU.'
             : 'The selected GPU backend ({{mode}}) is unavailable on this runtime; Sona will fall back to CPU.';
         return check(
           'gpu-acceleration',

@@ -1121,18 +1121,29 @@ mod tests {
     }
 
     #[test]
-    fn recognizer_factory_does_not_retry_explicit_cuda_failure() {
+    fn recognizer_factory_retries_explicit_cuda_failure_on_cpu() {
         let plan =
             GpuAccelerationPlan::for_platform(Some("cuda"), PlatformEnv::windows(true), false);
         let mut attempted = Vec::new();
-        let error = create_value_with_gpu_plan_for_test(plan, |provider| {
+        let result = create_value_with_gpu_plan_for_test(plan, |provider| {
             attempted.push(provider.map(str::to_string));
-            Err("cuda init failed".to_string())
+            match provider {
+                Some("cuda") => Err("cuda init failed".to_string()),
+                Some("cpu") => Ok("cpu".to_string()),
+                other => Err(format!("unexpected provider: {other:?}")),
+            }
         })
-        .expect_err("explicit cuda should fail without cpu retry");
+        .expect("explicit cuda should fall back to cpu on failure");
 
-        assert_eq!(error, "cuda init failed");
-        assert_eq!(attempted, vec![Some("cuda".to_string())]);
+        assert_eq!(result.provider.as_deref(), Some("cpu"));
+        let notice = result.fallback_notice.unwrap();
+        assert_eq!(notice.from_provider, "cuda");
+        assert_eq!(notice.to_provider, "cpu");
+        assert_eq!(notice.error, "cuda init failed");
+        assert_eq!(
+            attempted,
+            vec![Some("cuda".to_string()), Some("cpu".to_string())]
+        );
     }
 
     #[test]

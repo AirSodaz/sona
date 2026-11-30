@@ -422,7 +422,6 @@ fn select_offline_provider_candidates(
 pub(crate) async fn acquire_offline_recognizer_for_gpu_plan(
     base_key: OfflineRecognizerCacheKey,
     gpu_acceleration: Option<&str>,
-    quiet: bool,
     log_prefix: &str,
     observer: &dyn BatchTranscriptionObserver,
 ) -> Result<Arc<SafeOfflineRecognizer>, AsrPortError> {
@@ -500,12 +499,10 @@ pub(crate) async fn acquire_offline_recognizer_for_gpu_plan(
         });
     }
 
-    if let Some(notice) = fallback_notice.take()
-        && !quiet
-    {
+    if let Some(notice) = fallback_notice.take() {
         let to_provider = active_provider.as_deref().unwrap_or(&notice.to_provider);
         log::warn!(
-            "{} {log_prefix} initialization failed, retrying with {}: {}",
+            "{} {log_prefix} initialization failed, falling back to {}: {}",
             notice.from_provider,
             to_provider,
             notice.error
@@ -713,7 +710,6 @@ impl BatchTranscriptionJob {
         let recognizer = acquire_offline_recognizer_for_gpu_plan(
             base_key,
             self.gpu_acceleration.as_deref(),
-            self.quiet,
             "recognizer",
             observer.as_ref(),
         )

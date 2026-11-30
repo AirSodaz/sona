@@ -96,14 +96,6 @@ impl GpuAccelerationPlan {
     }
 
     pub fn for_platform(gpu_acceleration: Option<&str>, env: PlatformEnv, is_int8: bool) -> Self {
-        // Rule 1: On macOS, sherpa-onnx strictly uses CPU.
-        if env.is_macos {
-            return Self {
-                providers: vec![Some("cpu".to_string())],
-                auto_cpu_fallback: false,
-            };
-        }
-
         let normalized =
             sona_core::runtime::gpu::resolve_gpu_acceleration(gpu_acceleration.map(str::to_string))
                 .ok()
@@ -117,39 +109,74 @@ impl GpuAccelerationPlan {
                 });
         let gpu = normalized.as_str();
 
+        // Rule 1: On macOS, sherpa-onnx strictly uses CPU.
+        if env.is_macos {
+            if gpu != "auto" && gpu != "cpu" {
+                log::warn!(
+                    "[sherpa-onnx] GPU backend '{gpu}' is not supported on macOS; falling back to CPU."
+                );
+            }
+            return Self {
+                providers: vec![Some("cpu".to_string())],
+                auto_cpu_fallback: false,
+            };
+        }
+
         // Rule 2: On non-macOS platforms:
-        // Handle explicit acceleration requests
+        // Handle explicit acceleration requests with warnings and automatic CPU fallback.
         if gpu != "auto" {
-            let provider = match gpu {
+            match gpu {
                 "cuda" => {
                     // CUDA acceleration excludes INT8 models (CPU is optimized for INT8)
                     if is_int8 {
                         log::warn!(
                             "[sherpa-onnx] Explicit CUDA acceleration requested for an INT8 quantized model; INT8 models run on CPU."
                         );
-                        "cpu".to_string()
-                    } else {
-                        if !env.cuda_available {
-                            log::warn!(
-                                "[sherpa-onnx] Explicit CUDA acceleration requested, but the CUDA runtime or NVIDIA GPU does not appear available; attempting CUDA anyway."
-                            );
-                        }
-                        "cuda".to_string()
+                        return Self {
+                            providers: vec![Some("cpu".to_string())],
+                            auto_cpu_fallback: false,
+                        };
                     }
+                    if !env.cuda_available {
+                        log::warn!(
+                            "[sherpa-onnx] Explicit CUDA acceleration requested, but the CUDA runtime or NVIDIA GPU is unavailable; falling back to CPU."
+                        );
+                        return Self {
+                            providers: vec![Some("cpu".to_string())],
+                            auto_cpu_fallback: false,
+                        };
+                    }
+                    return Self {
+                        providers: vec![Some("cuda".to_string()), Some("cpu".to_string())],
+                        auto_cpu_fallback: true,
+                    };
                 }
-                // Metal and Vulkan target other execution engines, so Sherpa runs safely on CPU.
-                "metal" | "vulkan" | "cpu" => "cpu".to_string(),
+                // Metal and Vulkan target other execution engines, so Sherpa falls back to CPU with a warning.
+                "metal" | "vulkan" => {
+                    log::warn!(
+                        "[sherpa-onnx] GPU backend '{gpu}' is not supported by sherpa-onnx; falling back to CPU."
+                    );
+                    return Self {
+                        providers: vec![Some("cpu".to_string())],
+                        auto_cpu_fallback: false,
+                    };
+                }
+                "cpu" => {
+                    return Self {
+                        providers: vec![Some("cpu".to_string())],
+                        auto_cpu_fallback: false,
+                    };
+                }
                 other => {
                     log::warn!(
-                        "[sherpa-onnx] Unrecognized gpu_acceleration '{other}'; running on CPU."
+                        "[sherpa-onnx] Unrecognized gpu_acceleration '{other}'; falling back to CPU."
                     );
-                    "cpu".to_string()
+                    return Self {
+                        providers: vec![Some("cpu".to_string())],
+                        auto_cpu_fallback: false,
+                    };
                 }
-            };
-            return Self {
-                providers: vec![Some(provider)],
-                auto_cpu_fallback: false,
-            };
+            }
         }
 
         // "auto" resolution on non-macOS platforms:
@@ -313,13 +340,22 @@ mod tests {
             vec![Some("cpu".to_string())]
         );
 
-        // Explicit cuda request with non-int8 model -> resolves to cuda without silent retry
+        // Explicit cuda request with non-int8 model and CUDA available -> tries cuda with CPU fallback
         let plan_cuda_fp32 = GpuAccelerationPlan::for_platform(Some("cuda"), env_cuda, false);
         assert_eq!(
             plan_cuda_fp32.provider_options(),
-            vec![Some("cuda".to_string())]
+            vec![Some("cuda".to_string()), Some("cpu".to_string())]
         );
-        assert!(!plan_cuda_fp32.should_retry_after_failure("cuda"));
+        assert!(plan_cuda_fp32.should_retry_after_failure("cuda"));
+
+        // Explicit cuda request when CUDA is unavailable -> warns and falls back directly to cpu
+        let plan_cuda_unavailable =
+            GpuAccelerationPlan::for_platform(Some("cuda"), PlatformEnv::windows(false), false);
+        assert_eq!(
+            plan_cuda_unavailable.provider_options(),
+            vec![Some("cpu".to_string())]
+        );
+        assert!(!plan_cuda_unavailable.should_retry_after_failure("cpu"));
 
         // Auto request with cuda available and int8 model -> excludes cuda, uses cpu
         let plan_auto_int8 = GpuAccelerationPlan::for_platform(Some("auto"), env_cuda, true);

@@ -31,20 +31,41 @@ fn resolve_onnx_cuda_policy(
             .map_err(|err| TranslationPortError::engine_failed(err.message))?
             .unwrap_or_else(|| "auto".to_string());
     if cfg!(target_os = "macos") {
+        if normalized != "auto" && normalized != "cpu" {
+            log::warn!(
+                "[onnx-nmt] GPU backend '{normalized}' is not supported on macOS; falling back to CPU."
+            );
+        }
         return Ok(OnnxCudaPolicy::CpuOnly);
     }
     match normalized.as_str() {
         "cuda" => {
-            if !sona_core::runtime::cuda_addon::is_onnx_cuda_runtime_available() {
-                return Err(TranslationPortError::engine_failed(
-                    "CUDA acceleration was requested for ONNX NMT, but the CUDA runtime addon is not active.",
-                ));
+            if !sona_core::runtime::cuda_addon::is_onnx_cuda_runtime_available()
+                || !sona_core::runtime::gpu::has_nvidia_gpu()
+            {
+                log::warn!(
+                    "[onnx-nmt] Explicit CUDA acceleration requested, but the CUDA runtime or NVIDIA GPU is unavailable; falling back to CPU."
+                );
+                return Ok(OnnxCudaPolicy::CpuOnly);
             }
             Ok(OnnxCudaPolicy::ExplicitCuda)
         }
         "auto" => Ok(OnnxCudaPolicy::Auto),
+        "vulkan" | "metal" => {
+            log::warn!(
+                "[onnx-nmt] GPU backend '{normalized}' is not supported by ONNX NMT; falling back to CPU."
+            );
+            Ok(OnnxCudaPolicy::CpuOnly)
+        }
         _ => Ok(OnnxCudaPolicy::CpuOnly),
     }
+}
+
+fn normalized_gpu_mode_lossy(gpu_acceleration: Option<&str>) -> String {
+    sona_core::runtime::gpu::resolve_gpu_acceleration(gpu_acceleration.map(str::to_string))
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "auto".to_string())
 }
 
 /// Resolves the cache-key mode for ONNX NMT model pools without conflating explicit
@@ -53,11 +74,7 @@ pub fn resolve_onnx_cache_mode(gpu_acceleration: Option<&str>) -> OnnxCacheMode 
     if cfg!(target_os = "macos") {
         return OnnxCacheMode::CpuOnly;
     }
-    let normalized =
-        sona_core::runtime::gpu::resolve_gpu_acceleration(gpu_acceleration.map(str::to_string))
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| "auto".to_string());
+    let normalized = normalized_gpu_mode_lossy(gpu_acceleration);
     let addon_epoch = sona_core::runtime::cuda_addon::cuda_addon_epoch();
     match normalized.as_str() {
         "cuda" => OnnxCacheMode::ExplicitCuda { addon_epoch },
@@ -79,12 +96,10 @@ pub fn should_try_onnx_cuda(gpu_acceleration: Option<&str>) -> bool {
     {
         return false;
     }
-    let normalized =
-        sona_core::runtime::gpu::resolve_gpu_acceleration(gpu_acceleration.map(str::to_string))
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| "auto".to_string());
-    matches!(normalized.as_str(), "auto" | "cuda")
+    matches!(
+        normalized_gpu_mode_lossy(gpu_acceleration).as_str(),
+        "auto" | "cuda"
+    )
 }
 
 /// Returns whether an active CUDA session is allowed to fall back to CPU on runtime inference errors.
@@ -92,7 +107,10 @@ pub(crate) fn allows_runtime_cpu_fallback(gpu_acceleration: Option<&str>) -> boo
     if cfg!(target_os = "macos") {
         return false;
     }
-    matches!(resolve_onnx_cuda_policy(gpu_acceleration), Ok(OnnxCudaPolicy::Auto))
+    matches!(
+        normalized_gpu_mode_lossy(gpu_acceleration).as_str(),
+        "auto" | "cuda"
+    )
 }
 
 fn check_ort_status(api: &ort_sys::OrtApi, status: ort_sys::OrtStatusPtr) -> Result<(), String> {
@@ -190,12 +208,6 @@ fn build_nmt_sessions(
                     (Err(e), _) | (_, Err(e)) => e,
                     (Ok(_), Ok(_)) => unreachable!(),
                 };
-                if policy == OnnxCudaPolicy::ExplicitCuda {
-                    return Err(TranslationPortError::engine_failed(format!(
-                        "ONNX NMT CUDA session initialization failed for {}: {err_detail}",
-                        encoder_path.parent().unwrap_or(encoder_path).display()
-                    )));
-                }
                 log::warn!(
                     "[onnx-nmt] CUDA session initialization failed for {}; falling back to CPU: {err_detail}",
                     encoder_path.parent().unwrap_or(encoder_path).display()
@@ -614,14 +626,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn onnx_cuda_policy_rejects_explicit_cuda_without_active_addon() {
-        if cfg!(target_os = "macos") || sona_core::runtime::cuda_addon::is_cuda_addon_active() {
+    fn onnx_cuda_policy_falls_back_to_cpu_without_active_runtime() {
+        if cfg!(target_os = "macos")
+            || (sona_core::runtime::cuda_addon::is_onnx_cuda_runtime_available()
+                && sona_core::runtime::gpu::has_nvidia_gpu())
+        {
             return;
         }
-        let err = resolve_onnx_cuda_policy(Some("cuda")).unwrap_err();
-        assert!(
-            err.to_string().contains("CUDA runtime addon"),
-            "unexpected error: {err}"
+        assert_eq!(
+            resolve_onnx_cuda_policy(Some("cuda")).unwrap(),
+            OnnxCudaPolicy::CpuOnly
         );
     }
 
@@ -664,16 +678,17 @@ mod tests {
     }
 
     #[test]
-    fn runtime_cpu_fallback_is_enabled_only_for_auto_mode() {
+    fn runtime_cpu_fallback_is_enabled_for_auto_and_explicit_cuda() {
         if cfg!(target_os = "macos") {
             assert!(!allows_runtime_cpu_fallback(Some("auto")));
+            assert!(!allows_runtime_cpu_fallback(Some("cuda")));
             return;
         }
         assert!(allows_runtime_cpu_fallback(None));
         assert!(allows_runtime_cpu_fallback(Some("auto")));
         assert!(allows_runtime_cpu_fallback(Some("directml")));
+        assert!(allows_runtime_cpu_fallback(Some("cuda")));
         assert!(!allows_runtime_cpu_fallback(Some("cpu")));
-        assert!(!allows_runtime_cpu_fallback(Some("cuda")));
         assert!(!allows_runtime_cpu_fallback(Some("vulkan")));
     }
 }

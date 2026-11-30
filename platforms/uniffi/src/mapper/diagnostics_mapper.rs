@@ -138,7 +138,7 @@ impl From<FfiDiagnosticsConfigV1> for DiagnosticsConfigInput {
             microphone_id: value.microphone_id,
             ffmpeg_enabled: false,
             ffmpeg_path: "".to_string(),
-            gpu_acceleration: "auto".to_string(),
+            gpu_acceleration: sona_core::runtime::gpu::DEFAULT_GPU_ACCELERATION.to_string(),
         }
     }
 }
