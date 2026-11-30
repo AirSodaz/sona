@@ -1,5 +1,6 @@
 package com.sona.android.adapters.uniffi.settings
 
+import com.sona.android.adapters.uniffi.recording.parseJsonObject
 import com.sona.android.application.recording.AsrModelSelection
 import com.sona.android.application.recording.BatchCredentialSettingsPort
 import com.sona.android.application.recording.LocalAsrDeviceCapabilitiesPort
@@ -13,28 +14,52 @@ import com.sona.android.application.settings.DiagnosticsSummary
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
-import uniffi.sona_uniffi_bind.FfiAsrRuntimeMetricsSnapshotV1
-import uniffi.sona_uniffi_bind.FfiDiagnosticsConfigV1
-import uniffi.sona_uniffi_bind.FfiDiagnosticsDeviceProbeV1
-import uniffi.sona_uniffi_bind.FfiDiagnosticsInputV1
-import uniffi.sona_uniffi_bind.FfiDiagnosticsModelRulesV1
-import uniffi.sona_uniffi_bind.FfiDiagnosticsModelSummaryV1
-import uniffi.sona_uniffi_bind.FfiDiagnosticsPathStatusesV1
-import uniffi.sona_uniffi_bind.FfiDiagnosticsSelectedModelsV1
-import uniffi.sona_uniffi_bind.FfiRuntimeEnvironmentStatusV1
-import uniffi.sona_uniffi_bind.FfiRuntimePathKind
-import uniffi.sona_uniffi_bind.FfiRuntimePathStatus
-import uniffi.sona_uniffi_bind.FfiVoiceTypingReadinessV1
-import uniffi.sona_uniffi_bind.loadDiagnosticsSnapshotV1
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import uniffi.sona_uniffi_bind.loadDiagnosticsSnapshotJson
 
-class UniffiDiagnosticsAdapter(
+internal fun interface UniffiDiagnosticsBindings {
+    suspend fun loadSnapshotJson(appDataDir: String, inputJson: String): String
+}
+
+internal object GeneratedUniffiDiagnosticsBindings : UniffiDiagnosticsBindings {
+    override suspend fun loadSnapshotJson(appDataDir: String, inputJson: String): String =
+        loadDiagnosticsSnapshotJson(appDataDir, inputJson)
+}
+
+class UniffiDiagnosticsAdapter internal constructor(
     private val appDataDir: String,
     private val logDirPath: String,
     private val recognitionSettings: RecognitionSettingsPort,
     private val batchCredentials: BatchCredentialSettingsPort,
     private val deviceCapabilities: LocalAsrDeviceCapabilitiesPort,
     private val appLogs: AppLogPort,
+    private val bindings: UniffiDiagnosticsBindings,
 ) : DiagnosticsPort {
+    constructor(
+        appDataDir: String,
+        logDirPath: String,
+        recognitionSettings: RecognitionSettingsPort,
+        batchCredentials: BatchCredentialSettingsPort,
+        deviceCapabilities: LocalAsrDeviceCapabilitiesPort,
+        appLogs: AppLogPort,
+    ) : this(
+        appDataDir = appDataDir,
+        logDirPath = logDirPath,
+        recognitionSettings = recognitionSettings,
+        batchCredentials = batchCredentials,
+        deviceCapabilities = deviceCapabilities,
+        appLogs = appLogs,
+        bindings = GeneratedUniffiDiagnosticsBindings,
+    )
+
     override suspend fun loadSummary(
         microphonePermissionGranted: Boolean,
         notificationPermissionGranted: Boolean,
@@ -45,70 +70,91 @@ class UniffiDiagnosticsAdapter(
 
         val liveModel = (recognition.liveSelection as? AsrModelSelection.Local)?.modelId?.let(installedById::get)
         val batchModel = (recognition.batchSelection as? AsrModelSelection.Local)?.modelId?.let(installedById::get)
+        val gpuAcceleration = (liveModel?.config?.gpuAcceleration ?: batchModel?.config?.gpuAcceleration)
+            ?.trim()
+            ?.ifEmpty { null }
+            ?: "auto"
 
-        val input = FfiDiagnosticsInputV1(
-            config = FfiDiagnosticsConfigV1(
-                streamingModelPath = liveModel?.config?.modelPath.orEmpty(),
-                batchModelPath = batchModel?.config?.modelPath.orEmpty(),
-                vadModelPath = (liveModel?.config?.vadModel ?: batchModel?.config?.vadModel).orEmpty(),
-                punctuationModelPath = (liveModel?.config?.punctuationModel ?: batchModel?.config?.punctuationModel).orEmpty(),
-                microphoneId = "mobile-default",
-            ),
-            selectedModels = FfiDiagnosticsSelectedModelsV1(
-                live = liveModel?.let { FfiDiagnosticsModelSummaryV1(it.id, it.displayName) },
-                batch = batchModel?.let { FfiDiagnosticsModelSummaryV1(it.id, it.displayName) },
-            ),
-            modelRules = FfiDiagnosticsModelRulesV1(live = null, batch = null),
-            pathStatuses = FfiDiagnosticsPathStatusesV1(
-                liveModel = null,
-                batchModel = null,
-                vad = null,
-                punctuation = null,
-            ),
-            permissionState = if (microphonePermissionGranted) "granted" else "denied",
-            microphoneProbe = FfiDiagnosticsDeviceProbeV1(
-                options = emptyList(),
-                available = microphonePermissionGranted,
-                errorMessage = if (microphonePermissionGranted) null else "microphone_permission_denied",
-            ),
-            systemAudioProbe = FfiDiagnosticsDeviceProbeV1(
-                options = emptyList(),
-                available = false,
-                errorMessage = "unsupported",
-            ),
-            voiceTypingReadiness = FfiVoiceTypingReadinessV1(
-                state = if (microphonePermissionGranted) "ready" else "blocked",
-                lastErrorMessage = null,
-            ),
-            runtimeEnvironment = FfiRuntimeEnvironmentStatusV1(
-                ffmpegPath = "mobile://ffmpeg",
-                ffmpegExists = false,
-                logDirPath = logDirPath,
-            ),
-            asrRuntimeMetrics = FfiAsrRuntimeMetricsSnapshotV1(
-                modelLoad = null,
-                liveInference = null,
-                batchInference = null,
-            ),
-            onboardingReady = true,
-            punctuationRequired = false,
-        )
+        val inputJson = buildJsonObject {
+            put(
+                "config",
+                buildJsonObject {
+                    put("streamingModelPath", liveModel?.config?.modelPath.orEmpty())
+                    put("batchModelPath", batchModel?.config?.modelPath.orEmpty())
+                    put("vadModelPath", (liveModel?.config?.vadModel ?: batchModel?.config?.vadModel).orEmpty())
+                    put(
+                        "punctuationModelPath",
+                        (liveModel?.config?.punctuationModel ?: batchModel?.config?.punctuationModel).orEmpty(),
+                    )
+                    put("microphoneId", "mobile-default")
+                    put("ffmpegEnabled", false)
+                    put("ffmpegPath", "")
+                    put("gpuAcceleration", gpuAcceleration)
+                },
+            )
+            put(
+                "selectedModels",
+                buildJsonObject {
+                    putModelSummary("live", liveModel)
+                    putModelSummary("batch", batchModel)
+                },
+            )
+            put("permissionState", if (microphonePermissionGranted) "granted" else "denied")
+            put(
+                "microphoneProbe",
+                buildJsonObject {
+                    put("options", buildJsonArray {})
+                    put("available", microphonePermissionGranted)
+                    putOptionalString(
+                        "errorMessage",
+                        if (microphonePermissionGranted) null else "microphone_permission_denied",
+                    )
+                },
+            )
+            put(
+                "systemAudioProbe",
+                buildJsonObject {
+                    put("options", buildJsonArray {})
+                    put("available", false)
+                    put("errorMessage", "unsupported")
+                },
+            )
+            put(
+                "voiceTypingReadiness",
+                buildJsonObject {
+                    put("state", if (microphonePermissionGranted) "ready" else "off")
+                    put("lastErrorMessage", JsonNull)
+                },
+            )
+            put(
+                "runtimeEnvironment",
+                buildJsonObject {
+                    put("ffmpegPath", "mobile://ffmpeg")
+                    put("ffmpegExists", false)
+                    put("logDirPath", logDirPath)
+                },
+            )
+            put("onboardingReady", true)
+            put("punctuationRequired", false)
+        }.toString()
 
-        val snapshot = loadDiagnosticsSnapshotV1(appDataDir, input)
+        val snapshot = parseJsonObject(bindings.loadSnapshotJson(appDataDir, inputJson), "Diagnostics snapshot")
+        val pathStatuses = snapshot["pathStatuses"] as? JsonObject
+        val scannedAt = snapshot["scannedAt"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val configuredProviders = batchCredentials.configuration.first().configuredProviders
         val liveCheck = checkSlot(
             "live",
             recognition.liveSelection,
             installedById,
             configuredProviders,
-            snapshot.pathStatuses.liveModel.isPresent(),
+            pathStatuses?.get("liveModel").isPresent(),
         )
         val batchCheck = checkSlot(
             "batch",
             recognition.batchSelection,
             installedById,
             configuredProviders,
-            snapshot.pathStatuses.batchModel.isPresent(),
+            pathStatuses?.get("batchModel").isPresent(),
         )
 
         val overallStatus = if (microphonePermissionGranted && liveCheck.ready && batchCheck.ready) {
@@ -129,13 +175,15 @@ class UniffiDiagnosticsAdapter(
             liveModelCheck = liveCheck,
             batchModelCheck = batchCheck,
             logFileSizeBytes = appLogs.logSizeBytes(),
-            scannedAt = snapshot.scannedAt,
+            scannedAt = scannedAt,
         )
     }
 
-    private fun FfiRuntimePathStatus?.isPresent(): Boolean? = this?.let {
-        (it.kind == FfiRuntimePathKind.FILE || it.kind == FfiRuntimePathKind.DIRECTORY) &&
-            it.error == null
+    private fun JsonElement?.isPresent(): Boolean? {
+        val obj = (this as? JsonObject) ?: return null
+        val kind = obj["kind"]?.jsonPrimitive?.contentOrNull
+        val error = obj["error"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull
+        return (kind == "file" || kind == "directory") && error == null
     }
 
     private fun checkSlot(
@@ -165,5 +213,33 @@ class UniffiDiagnosticsAdapter(
                 detail = if (ready) "installed" else "model_missing",
             )
         }
+    }
+}
+
+private fun kotlinx.serialization.json.JsonObjectBuilder.putModelSummary(
+    key: String,
+    model: LocalAsrModel?,
+) {
+    if (model == null) {
+        put(key, JsonNull)
+    } else {
+        put(
+            key,
+            buildJsonObject {
+                put("id", model.id)
+                put("name", model.displayName)
+            },
+        )
+    }
+}
+
+private fun kotlinx.serialization.json.JsonObjectBuilder.putOptionalString(
+    key: String,
+    value: String?,
+) {
+    if (value == null) {
+        put(key, JsonNull)
+    } else {
+        put(key, value)
     }
 }

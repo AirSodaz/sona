@@ -1031,15 +1031,16 @@ where
     F: FnMut(Option<&str>) -> Result<T, E>,
     E: std::fmt::Display,
 {
-    let mut last_error: Option<E> = None;
+    let mut last_failure: Option<(String, E)> = None;
 
     for provider in plan.provider_options() {
         let provider_name = provider.as_deref();
         match create(provider_name) {
             Ok(value) => {
-                let fallback_notice = last_error
-                    .take()
-                    .map(|error| GpuFallbackNotice::directml_retry(error.to_string()));
+                let to_provider = provider_name.unwrap_or("cpu").to_string();
+                let fallback_notice = last_failure.take().map(|(from_provider, error)| {
+                    GpuFallbackNotice::new(from_provider, to_provider, error.to_string())
+                });
                 return Ok((value, provider, fallback_notice));
             }
             Err(error)
@@ -1047,13 +1048,15 @@ where
                     .map(|provider| plan.should_retry_after_failure(provider))
                     .unwrap_or(false) =>
             {
-                last_error = Some(error);
+                last_failure = Some((provider_name.unwrap_or("unknown").to_string(), error));
             }
             Err(error) => return Err(error),
         }
     }
 
-    Err(last_error.expect("GPU acceleration plan must include at least one provider"))
+    let (_, error) =
+        last_failure.expect("GPU acceleration plan must include at least one provider");
+    Err(error)
 }
 
 // SAFETY: `Recognizer` owns thread-safe sherpa-onnx recognizer handles initialized before sharing.
@@ -1092,17 +1095,14 @@ mod tests {
     }
 
     #[test]
-    fn recognizer_factory_retries_auto_directml_failure_on_cpu() {
-        let plan = GpuAccelerationPlan::for_platform(
-            Some("auto"),
-            PlatformEnv::windows(false, true),
-            false,
-        );
+    fn recognizer_factory_retries_auto_cuda_failure_on_cpu() {
+        let plan =
+            GpuAccelerationPlan::for_platform(Some("auto"), PlatformEnv::windows(true), false);
         let mut attempted = Vec::new();
         let result = create_value_with_gpu_plan_for_test(plan, |provider| {
             attempted.push(provider.map(str::to_string));
             match provider {
-                Some("directml") => Err("directml init failed".to_string()),
+                Some("cuda") => Err("cuda init failed".to_string()),
                 Some("cpu") => Ok("cpu".to_string()),
                 other => Err(format!("unexpected provider: {other:?}")),
             }
@@ -1110,41 +1110,46 @@ mod tests {
         .expect("cpu retry should succeed");
 
         assert_eq!(result.provider.as_deref(), Some("cpu"));
-        assert_eq!(
-            result.fallback_notice.unwrap().error,
-            "directml init failed"
-        );
+        let notice = result.fallback_notice.unwrap();
+        assert_eq!(notice.from_provider, "cuda");
+        assert_eq!(notice.to_provider, "cpu");
+        assert_eq!(notice.error, "cuda init failed");
         assert_eq!(
             attempted,
-            vec![Some("directml".to_string()), Some("cpu".to_string())]
+            vec![Some("cuda".to_string()), Some("cpu".to_string())]
         );
     }
 
     #[test]
-    fn recognizer_factory_does_not_retry_explicit_directml_failure() {
-        let plan = GpuAccelerationPlan::for_platform(
-            Some("directml"),
-            PlatformEnv::windows(false, true),
-            false,
-        );
+    fn recognizer_factory_retries_explicit_cuda_failure_on_cpu() {
+        let plan =
+            GpuAccelerationPlan::for_platform(Some("cuda"), PlatformEnv::windows(true), false);
         let mut attempted = Vec::new();
-        let error = create_value_with_gpu_plan_for_test(plan, |provider| {
+        let result = create_value_with_gpu_plan_for_test(plan, |provider| {
             attempted.push(provider.map(str::to_string));
-            Err("directml init failed".to_string())
+            match provider {
+                Some("cuda") => Err("cuda init failed".to_string()),
+                Some("cpu") => Ok("cpu".to_string()),
+                other => Err(format!("unexpected provider: {other:?}")),
+            }
         })
-        .expect_err("explicit directml should fail without cpu retry");
+        .expect("explicit cuda should fall back to cpu on failure");
 
-        assert_eq!(error, "directml init failed");
-        assert_eq!(attempted, vec![Some("directml".to_string())]);
+        assert_eq!(result.provider.as_deref(), Some("cpu"));
+        let notice = result.fallback_notice.unwrap();
+        assert_eq!(notice.from_provider, "cuda");
+        assert_eq!(notice.to_provider, "cpu");
+        assert_eq!(notice.error, "cuda init failed");
+        assert_eq!(
+            attempted,
+            vec![Some("cuda".to_string()), Some("cpu".to_string())]
+        );
     }
 
     #[test]
-    fn recognizer_factory_skips_unavailable_directml_runtime() {
-        let plan = GpuAccelerationPlan::for_platform(
-            Some("auto"),
-            PlatformEnv::windows(false, false),
-            false,
-        );
+    fn recognizer_factory_uses_cpu_when_cuda_unavailable() {
+        let plan =
+            GpuAccelerationPlan::for_platform(Some("auto"), PlatformEnv::windows(false), false);
         let mut attempted = Vec::new();
         let result = create_value_with_gpu_plan_for_test(plan, |provider| {
             attempted.push(provider.map(str::to_string));

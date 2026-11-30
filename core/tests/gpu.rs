@@ -16,6 +16,18 @@ fn gpu_acceleration_defaults_and_normalizes_without_cli_runtime() {
         Some("auto")
     );
     assert_eq!(
+        resolve_gpu_acceleration(Some(String::new()))
+            .unwrap()
+            .as_deref(),
+        Some("auto")
+    );
+    assert_eq!(
+        resolve_gpu_acceleration(Some("   ".to_string()))
+            .unwrap()
+            .as_deref(),
+        Some("auto")
+    );
+    assert_eq!(
         resolve_gpu_acceleration(Some(" CUDA ".to_string()))
             .unwrap()
             .as_deref(),
@@ -54,4 +66,13 @@ fn gpu_acceleration_rejects_unknown_values() {
     assert!(error.message.contains("gpu_acceleration must be one of"));
     assert!(error.message.contains("vulkan"));
     assert!(error.message.contains("metal"));
+}
+
+#[test]
+fn nvidia_gpu_probe_allows_cache_invalidation() {
+    sona_core::runtime::gpu::invalidate_nvidia_gpu_cache();
+    let first = sona_core::runtime::gpu::has_nvidia_gpu();
+    sona_core::runtime::gpu::invalidate_nvidia_gpu_cache();
+    let second = sona_core::runtime::gpu::has_nvidia_gpu();
+    assert_eq!(first, second);
 }

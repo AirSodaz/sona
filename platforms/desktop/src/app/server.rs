@@ -18,9 +18,29 @@ fn local_batch_transcriber() -> sona_application::local_asr::LocalBatchTranscrib
     )
 }
 
+#[derive(Clone)]
+struct DesktopGpuAvailabilityProvider {
+    gpu_acceleration: Arc<tokio::sync::RwLock<Option<String>>>,
+}
+
+#[async_trait]
+impl sona_core::ports::runtime::GpuAvailabilityPort for DesktopGpuAvailabilityProvider {
+    async fn is_gpu_available(&self) -> bool {
+        let caps = self.gpu_backend_capabilities().await;
+        let guard = self.gpu_acceleration.read().await;
+        let mode = guard.as_deref().unwrap_or("auto");
+        caps.supports_mode(mode) && !mode.trim().eq_ignore_ascii_case("cpu")
+    }
+
+    async fn gpu_backend_capabilities(&self) -> sona_core::runtime::gpu::GpuBackendCapabilities {
+        crate::platform::hardware::check_gpu_backend_capabilities().await
+    }
+}
+
 pub struct ApiServerController {
     running_server: Arc<AsyncMutex<Option<RunningApiServer>>>,
     online_asr_config: Arc<tokio::sync::RwLock<HashMap<String, serde_json::Value>>>,
+    gpu_acceleration: Arc<tokio::sync::RwLock<Option<String>>>,
 }
 
 impl Default for ApiServerController {
@@ -28,6 +48,7 @@ impl Default for ApiServerController {
         Self {
             running_server: Arc::new(AsyncMutex::new(None)),
             online_asr_config: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
+            gpu_acceleration: Arc::new(tokio::sync::RwLock::new(None)),
         }
     }
 }
@@ -37,6 +58,26 @@ impl ApiServerController {
         &self,
     ) -> Arc<tokio::sync::RwLock<HashMap<String, serde_json::Value>>> {
         self.online_asr_config.clone()
+    }
+
+    pub(crate) fn gpu_acceleration(&self) -> Arc<tokio::sync::RwLock<Option<String>>> {
+        self.gpu_acceleration.clone()
+    }
+
+    pub(crate) async fn replace_gpu_acceleration(&self, gpu_acceleration: Option<String>) {
+        let normalized = sona_core::runtime::gpu::resolve_gpu_acceleration(gpu_acceleration)
+            .ok()
+            .flatten();
+        *self.gpu_acceleration.write().await = normalized.clone();
+        let handle = self
+            .running_server
+            .lock()
+            .await
+            .as_ref()
+            .map(RunningApiServer::dashboard_handle);
+        if let Some(handle) = handle {
+            handle.set_gpu_acceleration(normalized).await;
+        }
     }
 
     pub(crate) async fn replace_online_asr_config(
@@ -322,13 +363,19 @@ pub async fn start_api_server(
     )
     .await;
 
+    let server_gpu_acceleration = resolved.transcription_defaults.gpu_acceleration.clone();
+    controller
+        .replace_gpu_acceleration(server_gpu_acceleration)
+        .await;
     let running_server = start_api_server_runtime(ApiServerServiceParts {
         resolved,
         temp_dir,
         online_asr_config,
         batch_transcriber: Arc::new(local_batch_transcriber()),
         media_validator: Arc::new(sona_media_detector::MagicNumberMediaFileValidator),
-        gpu_availability: Arc::new(sona_sherpa_onnx::gpu::LocalGpuAvailabilityProvider),
+        gpu_availability: Arc::new(DesktopGpuAvailabilityProvider {
+            gpu_acceleration: controller.gpu_acceleration(),
+        }),
         model_catalog: Arc::new(sona_runtime_fs::RuntimeModelCatalogProvider),
         batch_plan_resolver: Arc::new(sona_runtime_fs::RuntimeBatchTranscribePlanResolver),
         platform,
@@ -431,13 +478,19 @@ pub fn start_from_app_handle(app_handle: &tauri::AppHandle) {
             )
             .await;
 
+            let server_gpu_acceleration = resolved.transcription_defaults.gpu_acceleration.clone();
+            controller
+                .replace_gpu_acceleration(server_gpu_acceleration)
+                .await;
             let running_server = match start_api_server_runtime(ApiServerServiceParts {
                 resolved,
                 temp_dir,
                 online_asr_config,
                 batch_transcriber: Arc::new(local_batch_transcriber()),
                 media_validator: Arc::new(sona_media_detector::MagicNumberMediaFileValidator),
-                gpu_availability: Arc::new(sona_sherpa_onnx::gpu::LocalGpuAvailabilityProvider),
+                gpu_availability: Arc::new(DesktopGpuAvailabilityProvider {
+                    gpu_acceleration: controller.gpu_acceleration(),
+                }),
                 model_catalog: Arc::new(sona_runtime_fs::RuntimeModelCatalogProvider),
                 batch_plan_resolver: Arc::new(sona_runtime_fs::RuntimeBatchTranscribePlanResolver),
                 platform,

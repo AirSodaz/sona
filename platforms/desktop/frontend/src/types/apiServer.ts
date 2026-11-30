@@ -1,3 +1,4 @@
+import type { GpuBackendCapabilities } from '../bindings';
 import type { TranscriptSegment } from './transcript';
 
 export interface ApiServerHealth {
@@ -38,6 +39,7 @@ export interface ApiServerOnlineAsrProviderInfo {
 export interface ApiServerInfo {
   platform: string;
   gpuAvailable: boolean;
+  gpuBackends?: GpuBackendCapabilities;
   models: (string | ApiServerModelInfo)[];
   vadInstalled: boolean;
   punctuationInstalled: boolean;

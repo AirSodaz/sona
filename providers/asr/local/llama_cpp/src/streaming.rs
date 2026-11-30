@@ -23,10 +23,11 @@ use sona_core::transcription::pseudo_streaming::{
 };
 
 use crate::batch::{
-    GpuOffload, MAX_GENERATED_TOKENS, MODEL_TYPE_CONFUCIUS4_R2T2, MODEL_TYPE_QWEN3_ASR, N_BATCH,
-    QWEN3_ASR_HOTWORDS_MAX_CHARS, backend, init_inference, normalize_hotwords,
-    parse_qwen3_asr_output, parse_qwen3_asr_partial_output, qwen3_asr_language, qwen3_asr_prompt,
-    resolve_asr_gpu_offload, resolve_gpu_offload, resolve_required_model_file,
+    GpuOffload, LlamaGpuBackend, MAX_GENERATED_TOKENS, MODEL_TYPE_CONFUCIUS4_R2T2,
+    MODEL_TYPE_QWEN3_ASR, N_BATCH, QWEN3_ASR_HOTWORDS_MAX_CHARS, backend, init_inference,
+    init_inference_with_fallback, normalize_hotwords, parse_qwen3_asr_output,
+    parse_qwen3_asr_partial_output, qwen3_asr_language, qwen3_asr_prompt, resolve_asr_gpu_offload,
+    resolve_gpu_offload, resolve_required_model_file,
 };
 
 const MAX_PARTIAL_GENERATED_TOKENS: usize = 256;
@@ -156,11 +157,18 @@ pub(crate) fn validate_streaming_request(
     })
 }
 
+struct Qwen3DecoderState {
+    model: Arc<LlamaModel>,
+    mtmd: MtmdContext,
+    using_gpu: bool,
+}
+
 /// Decoder implementation adapting llama.cpp Qwen3-ASR to [`PseudoStreamDecoder`].
 pub struct Qwen3PseudoStreamDecoder {
     backend: &'static LlamaBackend,
-    model: Arc<LlamaModel>,
-    mtmd: Arc<Mutex<MtmdContext>>,
+    state: Mutex<Qwen3DecoderState>,
+    model_file: Option<PathBuf>,
+    mmproj_file: Option<PathBuf>,
     prompt: String,
     language_forced: bool,
     num_threads: i32,
@@ -170,18 +178,163 @@ impl Qwen3PseudoStreamDecoder {
     pub fn new(
         backend: &'static LlamaBackend,
         model: Arc<LlamaModel>,
-        mtmd: Arc<Mutex<MtmdContext>>,
+        mtmd: MtmdContext,
         prompt: String,
         language_forced: bool,
         num_threads: i32,
     ) -> Self {
         Self {
             backend,
-            model,
-            mtmd,
+            state: Mutex::new(Qwen3DecoderState {
+                model,
+                mtmd,
+                using_gpu: false,
+            }),
+            model_file: None,
+            mmproj_file: None,
             prompt,
             language_forced,
             num_threads,
+        }
+    }
+
+    pub fn with_cpu_fallback(
+        mut self,
+        model_file: PathBuf,
+        mmproj_file: PathBuf,
+        using_gpu: bool,
+    ) -> Self {
+        self.model_file = Some(model_file);
+        self.mmproj_file = Some(mmproj_file);
+        if let Ok(mut state) = self.state.lock() {
+            state.using_gpu = using_gpu;
+        }
+        self
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn decode_with_state(
+        backend: &'static LlamaBackend,
+        model: &LlamaModel,
+        mtmd: &mut MtmdContext,
+        prompt: &str,
+        language_forced: bool,
+        num_threads: i32,
+        audio: &MtmdBitmap,
+        stage: DecodeStage,
+    ) -> Result<Option<PseudoStreamDecodeResult>, (AsrPortError, bool)> {
+        let context_size = NonZeroU32::new(model.n_ctx_train().max(32_768));
+        let context_params = LlamaContextParams::default()
+            .with_n_ctx(context_size)
+            .with_n_batch(N_BATCH as u32)
+            .with_n_threads(num_threads)
+            .with_n_threads_batch(num_threads);
+        let mut context = model
+            .new_context(backend, context_params)
+            .map_err(|error| {
+                (
+                    AsrPortError::new(
+                        AsrPortErrorKind::Runtime,
+                        format!("Failed to create llama.cpp inference context: {error}"),
+                    ),
+                    true,
+                )
+            })?;
+
+        let chunks = mtmd
+            .tokenize(
+                MtmdInputText {
+                    text: prompt.to_string(),
+                    add_special: true,
+                    parse_special: true,
+                },
+                &[audio],
+            )
+            .map_err(|error| {
+                (
+                    AsrPortError::new(
+                        AsrPortErrorKind::Model,
+                        format!("Failed to tokenize llama.cpp ASR audio prompt: {error}"),
+                    ),
+                    true,
+                )
+            })?;
+        let n_past = chunks
+            .eval_chunks(mtmd, &mut context, 0, 0, N_BATCH, true)
+            .map_err(|error| {
+                (
+                    AsrPortError::new(
+                        AsrPortErrorKind::Runtime,
+                        format!("Failed to evaluate llama.cpp ASR audio: {error}"),
+                    ),
+                    true,
+                )
+            })?;
+
+        let mut sampler = LlamaSampler::greedy();
+        let mut decoder = encoding_rs::UTF_8.new_decoder();
+        let mut piece_bytes = Vec::new();
+        let mut piece = String::new();
+        let mut generated = String::new();
+        let available = context.n_ctx().saturating_sub(n_past.max(0) as u32) as usize;
+        let max_tokens = match stage {
+            DecodeStage::Partial => MAX_PARTIAL_GENERATED_TOKENS,
+            DecodeStage::Final => MAX_GENERATED_TOKENS,
+        };
+        let generation_limit = max_tokens.min(available);
+        let generation_end =
+            n_past.saturating_add(i32::try_from(generation_limit).unwrap_or(i32::MAX));
+
+        for token_position in n_past..generation_end {
+            let token = sampler.sample(&context, -1);
+            if model.vocab().is_eog(token) {
+                break;
+            }
+            sampler.accept(token);
+            piece_bytes.clear();
+            model
+                .vocab()
+                .token_to_piece_into(token, &mut piece_bytes, false, None);
+            crate::decode_piece_into(&mut decoder, &piece_bytes, &mut piece);
+            generated.push_str(&piece);
+
+            let mut batch = LlamaBatch::new(1, 1);
+            batch
+                .add(token, token_position, &[0], true)
+                .map_err(|error| {
+                    (
+                        AsrPortError::new(
+                            AsrPortErrorKind::Runtime,
+                            format!("Failed to prepare llama.cpp decode batch: {error}"),
+                        ),
+                        true,
+                    )
+                })?;
+            context.decode(&mut batch).map_err(|error| {
+                (
+                    AsrPortError::new(
+                        AsrPortErrorKind::Runtime,
+                        format!("llama.cpp token generation failed: {error}"),
+                    ),
+                    true,
+                )
+            })?;
+        }
+
+        let text = match stage {
+            DecodeStage::Partial => parse_qwen3_asr_partial_output(&generated, language_forced),
+            DecodeStage::Final => parse_qwen3_asr_output(&generated),
+        };
+
+        if text.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(PseudoStreamDecodeResult {
+                text,
+                tokens: None,
+                timestamps: None,
+                durations: None,
+            }))
         }
     }
 }
@@ -220,114 +373,56 @@ impl PseudoStreamDecoder for Qwen3PseudoStreamDecoder {
             ));
         }
 
-        let context_size = NonZeroU32::new(self.model.n_ctx_train().max(32_768));
-        let context_params = LlamaContextParams::default()
-            .with_n_ctx(context_size)
-            .with_n_batch(N_BATCH as u32)
-            .with_n_threads(self.num_threads)
-            .with_n_threads_batch(self.num_threads);
-        let mut context = self
-            .model
-            .new_context(self.backend, context_params)
-            .map_err(|error| {
-                AsrPortError::new(
-                    AsrPortErrorKind::Runtime,
-                    format!("Failed to create llama.cpp inference context: {error}"),
-                )
-            })?;
+        let mut state = self.state.lock().map_err(|_| {
+            AsrPortError::new(
+                AsrPortErrorKind::Runtime,
+                "llama.cpp streaming decoder lock was poisoned.",
+            )
+        })?;
+        let state_ref = &mut *state;
 
-        let n_past = {
-            let mut mtmd = self.mtmd.lock().map_err(|_| {
-                AsrPortError::new(
-                    AsrPortErrorKind::Runtime,
-                    "llama.cpp multimodal context lock was poisoned.",
+        match Self::decode_with_state(
+            self.backend,
+            &state_ref.model,
+            &mut state_ref.mtmd,
+            &self.prompt,
+            self.language_forced,
+            self.num_threads,
+            &audio,
+            stage,
+        ) {
+            Ok(result) => Ok(result),
+            Err((error, true))
+                if state_ref.using_gpu
+                    && self.model_file.is_some()
+                    && self.mmproj_file.is_some() =>
+            {
+                let model_file = self.model_file.as_ref().expect("checked");
+                let mmproj_file = self.mmproj_file.as_ref().expect("checked");
+                log::warn!("llama.cpp streaming GPU inference failed; reloading on CPU: {error}");
+                let (cpu_model, cpu_mtmd) = init_inference(
+                    self.backend,
+                    model_file,
+                    mmproj_file,
+                    self.num_threads,
+                    LlamaGpuBackend::Cpu,
+                )?;
+                state_ref.model = cpu_model;
+                state_ref.mtmd = cpu_mtmd;
+                state_ref.using_gpu = false;
+                Self::decode_with_state(
+                    self.backend,
+                    &state_ref.model,
+                    &mut state_ref.mtmd,
+                    &self.prompt,
+                    self.language_forced,
+                    self.num_threads,
+                    &audio,
+                    stage,
                 )
-            })?;
-            let chunks = mtmd
-                .tokenize(
-                    MtmdInputText {
-                        text: self.prompt.clone(),
-                        add_special: true,
-                        parse_special: true,
-                    },
-                    &[&audio],
-                )
-                .map_err(|error| {
-                    AsrPortError::new(
-                        AsrPortErrorKind::Model,
-                        format!("Failed to tokenize llama.cpp ASR audio prompt: {error}"),
-                    )
-                })?;
-            chunks
-                .eval_chunks(&mut mtmd, &mut context, 0, 0, N_BATCH, true)
-                .map_err(|error| {
-                    AsrPortError::new(
-                        AsrPortErrorKind::Runtime,
-                        format!("Failed to evaluate llama.cpp ASR audio: {error}"),
-                    )
-                })?
-        };
-
-        let mut sampler = LlamaSampler::greedy();
-        let mut decoder = encoding_rs::UTF_8.new_decoder();
-        let mut piece_bytes = Vec::new();
-        let mut piece = String::new();
-        let mut generated = String::new();
-        let available = context.n_ctx().saturating_sub(n_past.max(0) as u32) as usize;
-        let max_tokens = match stage {
-            DecodeStage::Partial => MAX_PARTIAL_GENERATED_TOKENS,
-            DecodeStage::Final => MAX_GENERATED_TOKENS,
-        };
-        let generation_limit = max_tokens.min(available);
-        let generation_end =
-            n_past.saturating_add(i32::try_from(generation_limit).unwrap_or(i32::MAX));
-
-        for token_position in n_past..generation_end {
-            let token = sampler.sample(&context, -1);
-            if self.model.vocab().is_eog(token) {
-                break;
+                .map_err(|(err, _)| err)
             }
-            sampler.accept(token);
-            piece_bytes.clear();
-            self.model
-                .vocab()
-                .token_to_piece_into(token, &mut piece_bytes, false, None);
-            crate::decode_piece_into(&mut decoder, &piece_bytes, &mut piece);
-            generated.push_str(&piece);
-
-            let mut batch = LlamaBatch::new(1, 1);
-            batch
-                .add(token, token_position, &[0], true)
-                .map_err(|error| {
-                    AsrPortError::new(
-                        AsrPortErrorKind::Runtime,
-                        format!("Failed to prepare llama.cpp decode batch: {error}"),
-                    )
-                })?;
-            context.decode(&mut batch).map_err(|error| {
-                AsrPortError::new(
-                    AsrPortErrorKind::Runtime,
-                    format!("llama.cpp token generation failed: {error}"),
-                )
-            })?;
-        }
-
-        let text = match stage {
-            DecodeStage::Partial => {
-                parse_qwen3_asr_partial_output(&generated, self.language_forced)
-            }
-            DecodeStage::Final => parse_qwen3_asr_output(&generated),
-        };
-
-        if text.is_empty() {
-            Ok(None)
-        } else {
-            Ok(Some(PseudoStreamDecodeResult {
-                text,
-                tokens: None,
-                timestamps: None,
-                durations: None,
-            }))
+            Err((error, _)) => Err(error),
         }
     }
 }
@@ -356,13 +451,13 @@ impl StreamingAsrFactoryPort for LlamaCppStreamingFactory {
 
         tokio::task::spawn_blocking(move || {
             let backend = backend()?;
-            let enable_gpu = resolve_asr_gpu_offload(validated.gpu_offload);
-            let _ = init_inference(
+            let gpu_backend = resolve_asr_gpu_offload(validated.gpu_offload);
+            let _ = init_inference_with_fallback(
                 backend,
                 &validated.model_file,
                 &validated.mmproj_file,
                 validated.num_threads,
-                enable_gpu,
+                gpu_backend,
             )?;
             Ok(())
         })
@@ -388,13 +483,13 @@ impl StreamingAsrFactoryPort for LlamaCppStreamingFactory {
 
         tokio::task::spawn_blocking(move || {
             let backend = backend()?;
-            let enable_gpu = resolve_asr_gpu_offload(validated.gpu_offload);
-            let (model, mtmd) = init_inference(
+            let gpu_backend = resolve_asr_gpu_offload(validated.gpu_offload);
+            let (model, mtmd, using_gpu) = init_inference_with_fallback(
                 backend,
                 &validated.model_file,
                 &validated.mmproj_file,
                 validated.num_threads,
-                enable_gpu,
+                gpu_backend,
             )?;
 
             let prompt = qwen3_asr_prompt(&model, &validated.hotwords, validated.language_prefill)?;
@@ -423,14 +518,21 @@ impl StreamingAsrFactoryPort for LlamaCppStreamingFactory {
                 validated.punctuation_model.as_deref().map(Path::new),
             )?;
 
-            let decoder = Arc::new(Qwen3PseudoStreamDecoder::new(
-                backend,
-                model,
-                Arc::new(Mutex::new(mtmd)),
-                prompt,
-                language_forced,
-                validated.num_threads,
-            ));
+            let decoder = Arc::new(
+                Qwen3PseudoStreamDecoder::new(
+                    backend,
+                    model,
+                    mtmd,
+                    prompt,
+                    language_forced,
+                    validated.num_threads,
+                )
+                .with_cpu_fallback(
+                    validated.model_file,
+                    validated.mmproj_file,
+                    using_gpu,
+                ),
+            );
 
             let session = PseudoStreamingSession::new(PseudoStreamingSessionConfig {
                 instance_id: pipeline_id,

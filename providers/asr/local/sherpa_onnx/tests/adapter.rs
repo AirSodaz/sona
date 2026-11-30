@@ -6,12 +6,14 @@ fn sherpa_adapter_declares_full_capability_set() {
     let adapter = SherpaOnnxAdapter::default();
 
     assert_eq!(adapter.engine(), LocalAsrEngine::SherpaOnnx);
-    let expected = EngineCapabilities::BATCH
+    let mut expected = EngineCapabilities::BATCH
         | EngineCapabilities::STREAMING
         | EngineCapabilities::SPEAKER
         | EngineCapabilities::PUNCTUATION
-        | EngineCapabilities::HOTWORDS
-        | EngineCapabilities::GPU;
+        | EngineCapabilities::HOTWORDS;
+    if sona_sherpa_onnx::gpu::cuda_runtime_available() {
+        expected |= EngineCapabilities::GPU;
+    }
     assert_eq!(adapter.capabilities(), expected);
 }
 

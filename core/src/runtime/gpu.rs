@@ -1,11 +1,164 @@
+use serde::{Deserialize, Serialize};
+#[cfg(feature = "specta")]
+use specta::Type;
+
+use super::error::RuntimeValidationError;
+
 pub const DEFAULT_GPU_ACCELERATION: &str = "auto";
 pub const GPU_ACCELERATION_VALUES: &[&str] = &["auto", "cpu", "vulkan", "metal", "cuda"];
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(Type))]
+#[serde(rename_all = "camelCase")]
+pub struct EngineGpuBackends {
+    pub cuda: bool,
+    pub vulkan: bool,
+    pub metal: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(Type))]
+#[serde(rename_all = "camelCase")]
+pub struct GpuBackendCapabilities {
+    pub cuda: bool,
+    pub vulkan: bool,
+    pub metal: bool,
+    pub llama_cpp: EngineGpuBackends,
+    pub onnx: EngineGpuBackends,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(Type))]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeGpuCapabilities {
+    pub os: String,
+    pub arch: String,
+    pub backends: GpuBackendCapabilities,
+}
+
+impl GpuBackendCapabilities {
+    pub fn any_available(&self) -> bool {
+        self.cuda || self.vulkan || self.metal
+    }
+
+    pub fn supports_mode(&self, mode: &str) -> bool {
+        let normalized = mode.trim().to_ascii_lowercase();
+        match normalized.as_str() {
+            "" | "auto" | "directml" => self.any_available(),
+            "cpu" => true,
+            "cuda" => self.cuda,
+            "vulkan" => self.vulkan,
+            "metal" | "coreml" => self.metal,
+            _ => false,
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+const NVIDIA_PROBE_NEGATIVE_TTL: std::time::Duration = std::time::Duration::from_secs(10);
+
+#[cfg(not(target_os = "macos"))]
+static NVIDIA_GPU_CACHE: std::sync::LazyLock<std::sync::Mutex<Option<(bool, std::time::Instant)>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
+
+/// Clears the cached result of [`has_nvidia_gpu`] so the next check re-probes the driver.
+pub fn invalidate_nvidia_gpu_cache() {
+    #[cfg(not(target_os = "macos"))]
+    if let Ok(mut guard) = NVIDIA_GPU_CACHE.lock() {
+        *guard = None;
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn run_nvidia_smi(binary: &std::path::Path) -> bool {
+    let mut command = std::process::Command::new(binary);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    command
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn probe_nvidia_gpu() -> bool {
+    if run_nvidia_smi(std::path::Path::new("nvidia-smi")) {
+        return true;
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let mut candidates = Vec::new();
+        if let Some(root) = std::env::var_os("SystemRoot") {
+            candidates.push(
+                std::path::PathBuf::from(root)
+                    .join("System32")
+                    .join("nvidia-smi.exe"),
+            );
+        }
+        if let Some(prog_files) = std::env::var_os("ProgramFiles") {
+            candidates.push(
+                std::path::PathBuf::from(prog_files)
+                    .join("NVIDIA Corporation")
+                    .join("NVSMI")
+                    .join("nvidia-smi.exe"),
+            );
+        }
+        for path in candidates {
+            if path.is_file() && run_nvidia_smi(&path) {
+                return true;
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        for path in ["/usr/bin/nvidia-smi", "/usr/local/nvidia/bin/nvidia-smi"] {
+            let candidate = std::path::Path::new(path);
+            if candidate.is_file() && run_nvidia_smi(candidate) {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
+pub fn has_nvidia_gpu() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        false
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        if let Ok(guard) = NVIDIA_GPU_CACHE.lock()
+            && let Some((detected, checked_at)) = *guard
+            && (detected || checked_at.elapsed() < NVIDIA_PROBE_NEGATIVE_TTL)
+        {
+            return detected;
+        }
+        let detected = probe_nvidia_gpu();
+        if let Ok(mut guard) = NVIDIA_GPU_CACHE.lock() {
+            *guard = Some((detected, std::time::Instant::now()));
+        }
+        detected
+    }
+}
 
 pub fn resolve_gpu_acceleration(
     value: Option<String>,
 ) -> Result<Option<String>, RuntimeValidationError> {
-    let value = value.unwrap_or_else(|| DEFAULT_GPU_ACCELERATION.to_string());
-    let normalized = value.trim().to_ascii_lowercase();
+    let normalized = value
+        .as_deref()
+        .map(str::trim)
+        .filter(|trimmed| !trimmed.is_empty())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_else(|| DEFAULT_GPU_ACCELERATION.to_string());
 
     let mapped = match normalized.as_str() {
         "coreml" => "metal",
@@ -25,4 +178,3 @@ pub fn resolve_gpu_acceleration(
         ))
     }
 }
-use super::error::RuntimeValidationError;

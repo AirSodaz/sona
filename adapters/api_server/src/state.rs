@@ -23,6 +23,7 @@ pub struct ServerState {
     pub ip_whitelist: Arc<Vec<IpNet>>,
     pub online_asr_config: Arc<RwLock<HashMap<String, serde_json::Value>>>,
     pub transcription_defaults: ApiServerTranscriptionDefaults,
+    pub live_gpu_acceleration: Arc<RwLock<Option<String>>>,
     pub media_validator: Arc<dyn MediaValidatorPort>,
     pub gpu_availability: Arc<dyn GpuAvailabilityPort>,
     pub model_catalog: Arc<dyn ModelCatalogPort>,

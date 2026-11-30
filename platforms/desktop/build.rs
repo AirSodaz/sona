@@ -3,7 +3,6 @@ use std::path::Path;
 
 fn main() {
     inject_build_info();
-    println!("cargo:rustc-check-cfg=cfg(sona_sherpa_directml)");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=SHERPA_ONNX_LIB_DIR");
 
@@ -12,10 +11,6 @@ fn main() {
 
     if let Ok(lib_dir) = env::var("SHERPA_ONNX_LIB_DIR") {
         println!("cargo:rustc-link-search=native={lib_dir}");
-
-        if target_os == "windows" && sherpa_lib_dir_has_directml(Path::new(&lib_dir)) {
-            println!("cargo:rustc-cfg=sona_sherpa_directml");
-        }
     }
 
     if target_os == "linux" {
@@ -35,18 +30,6 @@ fn main() {
         println!("cargo:rustc-link-arg=/DELAYLOAD:comctl32.dll");
     }
     tauri_build::build()
-}
-
-fn sherpa_lib_dir_has_directml(lib_dir: &Path) -> bool {
-    [
-        "onnxruntime_providers_dml.lib",
-        "DirectML.lib",
-        "DirectML.dll",
-        "directml.lib",
-        "directml.dll",
-    ]
-    .iter()
-    .any(|file| lib_dir.join(file).exists())
 }
 
 fn inject_build_info() {

@@ -278,6 +278,7 @@ async fn handle_streaming_socket(
             .or_else(|| state.transcription_defaults.punctuation_model_id.clone())
             .unwrap_or_else(|| DEFAULT_PUNCTUATION_MODEL_ID.to_string());
         let punct_model_path = resolve_punctuation_model_path(&state.models_dir, &punct_model_id);
+        let live_gpu_acceleration = state.live_gpu_acceleration.read().await.clone();
         let engine_name = preset.engine.as_deref().unwrap_or("sherpa-onnx");
         let local_engine =
             LocalAsrEngine::from_name(engine_name).unwrap_or(LocalAsrEngine::SherpaOnnx);
@@ -297,7 +298,7 @@ async fn handle_streaming_socket(
                 ffmpeg_path: None,
                 model_type: preset.model_type.clone(),
                 file_config: Box::new(preset.file_config.clone()),
-                gpu_acceleration: state.transcription_defaults.gpu_acceleration.clone(),
+                gpu_acceleration: live_gpu_acceleration,
                 initial_refresh_rate_ms: preset.resolved_rules().initial_refresh_rate_ms,
                 enable_partial_decoding: None,
             },

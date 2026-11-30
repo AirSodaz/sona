@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 #[cfg(feature = "specta")]
@@ -88,6 +89,14 @@ pub struct CudaAddonPlatformEntry {
     pub size_bytes: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(Type))]
+#[serde(rename_all = "camelCase")]
+pub struct CudaAddonUninstallResult {
+    pub removed: bool,
+    pub restart_required: bool,
+}
+
 #[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
 pub enum CudaAddonActivationError {
     #[error("CUDA addon directory does not exist: {0}")]
@@ -103,6 +112,20 @@ pub enum CudaAddonActivationError {
 }
 
 static ACTIVE_CUDA_ADDON_DIR: LazyLock<Mutex<Option<PathBuf>>> = LazyLock::new(|| Mutex::new(None));
+static CUDA_ADDON_EPOCH: AtomicU64 = AtomicU64::new(1);
+
+/// Monotonically increasing counter bumped whenever CUDA addon activation state changes.
+pub fn cuda_addon_epoch() -> u64 {
+    CUDA_ADDON_EPOCH.load(Ordering::Acquire)
+}
+#[cfg(target_os = "windows")]
+static WINDOWS_DLL_DIR_COOKIE: LazyLock<Mutex<Option<isize>>> = LazyLock::new(|| Mutex::new(None));
+#[cfg(target_os = "windows")]
+static WINDOWS_PRELOADED_MODULES: LazyLock<Mutex<Vec<isize>>> =
+    LazyLock::new(|| Mutex::new(Vec::new()));
+#[cfg(target_os = "linux")]
+static LINUX_PRELOADED_MODULES: LazyLock<Mutex<Vec<isize>>> =
+    LazyLock::new(|| Mutex::new(Vec::new()));
 
 pub const DEFAULT_CUDA_MAJOR_VERSION: &str = "12";
 
@@ -346,45 +369,394 @@ pub fn activate_cuda_addon_directory(
 
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::ffi::OsStrExt;
-        unsafe extern "system" {
-            fn SetDllDirectoryW(lpPathName: *const u16) -> i32;
-        }
-        let wide: Vec<u16> = dir
-            .as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-        let res = unsafe { SetDllDirectoryW(wide.as_ptr()) };
-        if res == 0 {
-            return Err(CudaAddonActivationError::SystemError(
-                std::io::Error::last_os_error().to_string(),
-            ));
-        }
+        activate_windows_cuda_addon_directory(
+            dir,
+            inspection
+                .cuda_version
+                .as_deref()
+                .unwrap_or(DEFAULT_CUDA_MAJOR_VERSION),
+        )?;
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        preload_linux_cuda_addon_libraries(
+            dir,
+            inspection
+                .cuda_version
+                .as_deref()
+                .unwrap_or(DEFAULT_CUDA_MAJOR_VERSION),
+        )?;
     }
 
     if let Ok(mut lock) = ACTIVE_CUDA_ADDON_DIR.lock() {
         *lock = Some(dir.to_path_buf());
     }
+    CUDA_ADDON_EPOCH.fetch_add(1, Ordering::AcqRel);
+    crate::runtime::gpu::invalidate_nvidia_gpu_cache();
 
     let mut active_inspection = inspection;
     active_inspection.is_active = true;
     Ok(active_inspection)
 }
 
+#[cfg(target_os = "windows")]
+fn is_pe_binary(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut magic = [0u8; 2];
+    file.read_exact(&mut magic).is_ok() && magic == *b"MZ"
+}
+
+#[cfg(target_os = "windows")]
+fn windows_addon_load_order(dir: &Path, cuda_version: &str) -> Vec<String> {
+    let major = cuda_major_version(cuda_version);
+    let cudart = if major == "11" {
+        "cudart64_110.dll".to_string()
+    } else {
+        format!("cudart64_{major}.dll")
+    };
+    let mut order = vec![
+        cudart,
+        format!("cublasLt64_{major}.dll"),
+        format!("cublas64_{major}.dll"),
+        "onnxruntime_providers_shared.dll".to_string(),
+    ];
+    let mut cudnn_dlls: Vec<String> = std::fs::read_dir(dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok())
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| {
+            let lower = name.to_ascii_lowercase();
+            lower.starts_with("cudnn") && lower.ends_with(".dll")
+        })
+        .collect();
+    cudnn_dlls.sort();
+    for dll in cudnn_dlls {
+        if !order.contains(&dll) {
+            order.push(dll);
+        }
+    }
+    order.push("onnxruntime_providers_cuda.dll".to_string());
+    order
+}
+
+#[cfg(target_os = "windows")]
+fn activate_windows_cuda_addon_directory(
+    dir: &Path,
+    cuda_version: &str,
+) -> Result<(), CudaAddonActivationError> {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+
+    const LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR: u32 = 0x0000_0100;
+    const LOAD_LIBRARY_SEARCH_DEFAULT_DIRS: u32 = 0x0000_1000;
+
+    unsafe extern "system" {
+        fn AddDllDirectory(NewDirectory: *const u16) -> *mut c_void;
+        fn RemoveDllDirectory(Cookie: *mut c_void) -> i32;
+        fn LoadLibraryExW(
+            lpLibFileName: *const u16,
+            hFile: *mut c_void,
+            dwFlags: u32,
+        ) -> *mut c_void;
+        fn FreeLibrary(hLibModule: *mut c_void) -> i32;
+    }
+
+    let wide_dir: Vec<u16> = dir
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    // Register the new DLL directory before preloading, keeping any previous
+    // cookie intact until every preload succeeds so failures roll back cleanly.
+    let new_cookie = unsafe { AddDllDirectory(wide_dir.as_ptr()) };
+    if new_cookie.is_null() {
+        return Err(CudaAddonActivationError::SystemError(
+            std::io::Error::last_os_error().to_string(),
+        ));
+    }
+
+    let mut newly_loaded = Vec::new();
+    for file_name in windows_addon_load_order(dir, cuda_version) {
+        let dll_path = dir.join(&file_name);
+        if !dll_path.is_file() || !is_pe_binary(&dll_path) {
+            continue;
+        }
+        let wide_file: Vec<u16> = dll_path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let handle = unsafe {
+            LoadLibraryExW(
+                wide_file.as_ptr(),
+                std::ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
+            )
+        };
+        if handle.is_null() {
+            let err = std::io::Error::last_os_error();
+            for loaded_handle in newly_loaded.drain(..).rev() {
+                unsafe {
+                    let _ = FreeLibrary(loaded_handle as *mut c_void);
+                }
+            }
+            unsafe {
+                let _ = RemoveDllDirectory(new_cookie);
+            }
+            return Err(CudaAddonActivationError::SystemError(format!(
+                "Failed to preload {}: {err}",
+                dll_path.display()
+            )));
+        }
+        newly_loaded.push(handle as isize);
+    }
+
+    let Ok(mut cookie_guard) = WINDOWS_DLL_DIR_COOKIE.lock() else {
+        for loaded_handle in newly_loaded.drain(..).rev() {
+            unsafe {
+                let _ = FreeLibrary(loaded_handle as *mut c_void);
+            }
+        }
+        unsafe {
+            let _ = RemoveDllDirectory(new_cookie);
+        }
+        return Err(CudaAddonActivationError::SystemError(
+            "Windows DLL directory state lock was poisoned".to_string(),
+        ));
+    };
+    if let Some(prev) = cookie_guard.replace(new_cookie as isize) {
+        unsafe {
+            let _ = RemoveDllDirectory(prev as *mut c_void);
+        }
+    }
+
+    if let Ok(mut modules) = WINDOWS_PRELOADED_MODULES.lock() {
+        for handle in modules.drain(..).rev() {
+            unsafe {
+                let _ = FreeLibrary(handle as *mut c_void);
+            }
+        }
+        *modules = newly_loaded;
+    }
+
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn is_elf_binary(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut magic = [0u8; 4];
+    file.read_exact(&mut magic).is_ok() && magic == *b"\x7fELF"
+}
+
+#[cfg(target_os = "linux")]
+fn preload_linux_cuda_addon_libraries(
+    dir: &Path,
+    cuda_version: &str,
+) -> Result<(), CudaAddonActivationError> {
+    use std::ffi::{CStr, CString, c_char, c_int, c_void};
+    use std::os::unix::ffi::OsStrExt;
+
+    const RTLD_NOW: c_int = 0x2;
+    const RTLD_GLOBAL: c_int = 0x100;
+
+    unsafe extern "C" {
+        fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
+        fn dlclose(handle: *mut c_void) -> c_int;
+        fn dlerror() -> *const c_char;
+    }
+
+    let major = cuda_major_version(cuda_version);
+    let cudart = if major == "11" {
+        "libcudart.so.11.0".to_string()
+    } else {
+        format!("libcudart.so.{major}")
+    };
+    // Load base CUDA, cuDNN, and ORT shared dependencies first with RTLD_GLOBAL so
+    // downstream dlopen calls from ggml-cuda and onnxruntime resolve them in-process.
+    let mut load_order = vec![
+        cudart,
+        format!("libcublasLt.so.{major}"),
+        format!("libcublas.so.{major}"),
+        "libonnxruntime_providers_shared.so".to_string(),
+    ];
+    let mut cudnn_libs: Vec<String> = std::fs::read_dir(dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok())
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| name.starts_with("libcudnn") && name.contains(".so"))
+        .collect();
+    cudnn_libs.sort();
+    for lib in cudnn_libs {
+        if !load_order.contains(&lib) {
+            load_order.push(lib);
+        }
+    }
+    load_order.push("libggml-cuda.so".to_string());
+    load_order.push("libonnxruntime_providers_cuda.so".to_string());
+
+    let mut newly_loaded = Vec::new();
+    for file_name in load_order {
+        let lib_path = dir.join(&file_name);
+        if !lib_path.is_file() || !is_elf_binary(&lib_path) {
+            continue;
+        }
+        let c_path = match CString::new(lib_path.as_os_str().as_bytes()) {
+            Ok(path) => path,
+            Err(error) => {
+                for handle in newly_loaded.drain(..).rev() {
+                    unsafe {
+                        let _ = dlclose(handle as *mut c_void);
+                    }
+                }
+                return Err(CudaAddonActivationError::SystemError(format!(
+                    "Invalid library path {}: {error}",
+                    lib_path.display()
+                )));
+            }
+        };
+        // SAFETY: `c_path` is a NUL-terminated path to an existing ELF shared object.
+        let handle = unsafe { dlopen(c_path.as_ptr(), RTLD_NOW | RTLD_GLOBAL) };
+        if handle.is_null() {
+            // SAFETY: `dlerror` returns a thread-local C string describing the last dlopen failure.
+            let err_msg = unsafe {
+                let ptr = dlerror();
+                if ptr.is_null() {
+                    "unknown dlopen error".to_string()
+                } else {
+                    CStr::from_ptr(ptr).to_string_lossy().into_owned()
+                }
+            };
+            for loaded_handle in newly_loaded.drain(..).rev() {
+                unsafe {
+                    let _ = dlclose(loaded_handle as *mut c_void);
+                }
+            }
+            return Err(CudaAddonActivationError::SystemError(format!(
+                "Failed to load {}: {err_msg}",
+                lib_path.display()
+            )));
+        }
+        newly_loaded.push(handle as isize);
+    }
+
+    if let Ok(mut modules) = LINUX_PRELOADED_MODULES.lock() {
+        for handle in modules.drain(..).rev() {
+            unsafe {
+                let _ = dlclose(handle as *mut c_void);
+            }
+        }
+        *modules = newly_loaded;
+    }
+
+    Ok(())
+}
+
 pub fn deactivate_cuda_addon() {
     #[cfg(target_os = "windows")]
     {
+        use std::ffi::c_void;
         unsafe extern "system" {
-            fn SetDllDirectoryW(lpPathName: *const u16) -> i32;
+            fn RemoveDllDirectory(Cookie: *mut c_void) -> i32;
+            fn FreeLibrary(hLibModule: *mut c_void) -> i32;
         }
-        unsafe {
-            SetDllDirectoryW(std::ptr::null());
+        if let Ok(mut modules) = WINDOWS_PRELOADED_MODULES.lock() {
+            for handle in modules.drain(..).rev() {
+                unsafe {
+                    let _ = FreeLibrary(handle as *mut c_void);
+                }
+            }
+        }
+        if let Ok(mut cookie_guard) = WINDOWS_DLL_DIR_COOKIE.lock()
+            && let Some(cookie) = cookie_guard.take()
+        {
+            unsafe {
+                let _ = RemoveDllDirectory(cookie as *mut c_void);
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        use std::ffi::{c_int, c_void};
+        unsafe extern "C" {
+            fn dlclose(handle: *mut c_void) -> c_int;
+        }
+        if let Ok(mut modules) = LINUX_PRELOADED_MODULES.lock() {
+            for handle in modules.drain(..).rev() {
+                unsafe {
+                    let _ = dlclose(handle as *mut c_void);
+                }
+            }
         }
     }
 
     if let Ok(mut lock) = ACTIVE_CUDA_ADDON_DIR.lock() {
         *lock = None;
+    }
+    CUDA_ADDON_EPOCH.fetch_add(1, Ordering::AcqRel);
+}
+
+pub fn uninstall_cuda_addon_directory(
+    dir: &Path,
+) -> Result<CudaAddonUninstallResult, std::io::Error> {
+    deactivate_cuda_addon();
+    if !dir.exists() {
+        return Ok(CudaAddonUninstallResult {
+            removed: true,
+            restart_required: false,
+        });
+    }
+    match std::fs::remove_dir_all(dir) {
+        Ok(()) => Ok(CudaAddonUninstallResult {
+            removed: true,
+            restart_required: false,
+        }),
+        Err(error) => {
+            // Remove the manifest and every unlocked file so the addon is immediately marked
+            // uninstalled even when Windows holds a lock on an already-mapped DLL.
+            let manifest = dir.join(CUDA_ADDON_MANIFEST_FILENAME);
+            let _ = std::fs::remove_file(&manifest);
+            if let Ok(entries) = std::fs::read_dir(dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        let _ = std::fs::remove_dir_all(&path);
+                    } else {
+                        let _ = std::fs::remove_file(&path);
+                    }
+                }
+            }
+            if !dir.exists() || std::fs::remove_dir_all(dir).is_ok() {
+                Ok(CudaAddonUninstallResult {
+                    removed: true,
+                    restart_required: false,
+                })
+            } else if !manifest.exists() {
+                log::warn!(
+                    "[cuda-addon] partially removed {} (remaining locked files until restart): {error}",
+                    dir.display()
+                );
+                Ok(CudaAddonUninstallResult {
+                    removed: true,
+                    restart_required: true,
+                })
+            } else {
+                Err(error)
+            }
+        }
     }
 }
 
@@ -393,6 +765,36 @@ pub fn is_cuda_addon_active() -> bool {
         .lock()
         .map(|guard| guard.is_some())
         .unwrap_or(false)
+}
+
+/// Returns whether an ONNX Runtime CUDA execution provider library is available
+/// via an active CUDA addon or bundled alongside the running executable.
+pub fn is_onnx_cuda_runtime_available() -> bool {
+    if cfg!(target_os = "macos") {
+        return false;
+    }
+    if is_cuda_addon_active() {
+        return true;
+    }
+
+    #[cfg(target_os = "windows")]
+    const CUDA_EP_LIB: &str = "onnxruntime_providers_cuda.dll";
+    #[cfg(target_os = "linux")]
+    const CUDA_EP_LIB: &str = "libonnxruntime_providers_cuda.so";
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    const CUDA_EP_LIB: &str = "";
+
+    if CUDA_EP_LIB.is_empty() {
+        return false;
+    }
+
+    if let Ok(exe_path) = std::env::current_exe()
+        && let Some(parent) = exe_path.parent()
+        && (parent.join(CUDA_EP_LIB).is_file() || parent.join("deps").join(CUDA_EP_LIB).is_file())
+    {
+        return true;
+    }
+    false
 }
 
 pub fn active_cuda_addon_dir() -> Option<PathBuf> {
@@ -583,5 +985,12 @@ mod tests {
                 .validation_error
                 .is_some_and(|error| error.contains("missing"))
         );
+    }
+
+    #[test]
+    fn cuda_addon_epoch_advances_on_deactivate() {
+        let before = cuda_addon_epoch();
+        deactivate_cuda_addon();
+        assert!(cuda_addon_epoch() > before);
     }
 }

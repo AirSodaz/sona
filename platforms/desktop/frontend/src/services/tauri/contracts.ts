@@ -15,12 +15,14 @@ import type {
   TranscriptLlmJobRequest_Deserialize as CoreTranscriptLlmJobRequest,
   TranslateSegmentsRequest_Deserialize as CoreTranslateSegmentsRequest,
   CudaAddonInspection,
+  CudaAddonUninstallResult,
   DiagnosticsCoreInput,
   DiagnosticsCoreSnapshot,
   ExportTranscriptFileRequest_Serialize,
   ExportTranscriptFileResult,
   InterruptedDownloadInfo,
   LocalLlmCardsResponse,
+  RuntimeGpuCapabilities,
   RustTauriCommandContractMap,
   StorageUsageSnapshot_Serialize,
   WebviewBrowsingDataClearResult,
@@ -811,6 +813,10 @@ type ManualTauriCommandContractMap = {
     args: { mirror?: string };
     result: CudaAddonInspection;
   };
+  [TauriCommand.cudaAddon.getGpuCapabilities]: {
+    args: undefined;
+    result: RuntimeGpuCapabilities;
+  };
   [TauriCommand.cudaAddon.activate]: {
     args: undefined;
     result: CudaAddonInspection;
@@ -824,6 +830,10 @@ type ManualTauriCommandContractMap = {
       expectedSha256?: string;
     };
     result: CudaAddonInspection;
+  };
+  [TauriCommand.cudaAddon.uninstall]: {
+    args: undefined;
+    result: CudaAddonUninstallResult;
   };
   [TauriCommand.mcp.getStatus]: {
     args: undefined;

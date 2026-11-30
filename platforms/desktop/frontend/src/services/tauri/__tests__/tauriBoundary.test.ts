@@ -956,6 +956,7 @@ describe('tauri boundary wrappers', () => {
       hardware: {
         gpuAvailable: null,
         gpuProbeError: null,
+        gpuBackends: null,
         cudaAddon: null,
         os: '',
         arch: '',

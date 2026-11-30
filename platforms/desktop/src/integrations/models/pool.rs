@@ -17,12 +17,13 @@ use sona_core::runtime::model_memory::{
 };
 use sona_llama_cpp::llama_cpp_2::llama_backend::LlamaBackend;
 use sona_llama_cpp::llama_cpp_2::model::LlamaModel;
-use sona_llama_cpp::llama_cpp_2::model::params::LlamaModelParams;
 use sona_llama_cpp::{
-    LlamaModelHandle, LlamaModelProvider, effective_llama_execution_provider,
-    effective_llama_gpu_offload_ratio,
+    LlamaGpuBackend, LlamaModelHandle, LlamaModelProvider,
+    effective_llama_execution_provider_for_backend, effective_llama_gpu_offload_ratio,
+    model_params_for_backend, register_active_cuda_model,
 };
 use sona_translation_onnx::OnnxNmtAdapter;
+use sona_translation_onnx::model::{OnnxCacheMode, resolve_onnx_cache_mode};
 use tokio::sync::Notify;
 
 pub const DEFAULT_IDLE_TTL_SECS: u64 = 300;
@@ -109,8 +110,10 @@ impl<T: Send + Sync + 'static> Drop for ModelLease<T> {
     }
 }
 
-type LlamaCacheKey = (PathBuf, u32);
-type OnnxCacheKey = (String, String);
+pub type PoolGpuAccelerationProvider = Arc<dyn Fn() -> Option<String> + Send + Sync>;
+
+type LlamaCacheKey = (PathBuf, LlamaGpuBackend, u32);
+type OnnxCacheKey = (String, String, OnnxCacheMode);
 type OnnxLoadingNotifier = (Mutex<HashSet<OnnxCacheKey>>, Condvar);
 
 pub struct LocalModelPool {
@@ -121,6 +124,7 @@ pub struct LocalModelPool {
     onnx_loading: Arc<OnnxLoadingNotifier>,
     reaper_notify: Arc<Notify>,
     release_mode: Arc<RwLock<ModelReleaseMode>>,
+    gpu_acceleration_provider: RwLock<Option<PoolGpuAccelerationProvider>>,
     game_mode_enabled: Arc<AtomicBool>,
     game_mode_processes: Arc<RwLock<HashSet<String>>>,
     idle_ttl: RwLock<Duration>,
@@ -139,6 +143,7 @@ impl Default for LocalModelPool {
             onnx_loading: Arc::new((Mutex::new(HashSet::new()), Condvar::new())),
             reaper_notify: Arc::new(Notify::new()),
             release_mode: Arc::new(RwLock::new(ModelReleaseMode::Standard)),
+            gpu_acceleration_provider: RwLock::new(None),
             game_mode_enabled: Arc::new(AtomicBool::new(false)),
             game_mode_processes: Arc::new(RwLock::new(HashSet::new())),
             idle_ttl: RwLock::new(Duration::from_secs(DEFAULT_IDLE_TTL_SECS)),
@@ -150,6 +155,30 @@ impl Default for LocalModelPool {
 }
 
 impl LocalModelPool {
+    pub fn set_gpu_acceleration_provider(&self, provider: Option<PoolGpuAccelerationProvider>) {
+        *self.gpu_acceleration_provider.write() = provider;
+    }
+
+    pub fn has_active_cuda_llama_models(&self) -> bool {
+        self.llama_models
+            .lock()
+            .keys()
+            .any(|(_, gpu_backend, _)| *gpu_backend == LlamaGpuBackend::Cuda)
+    }
+
+    pub fn has_active_cuda_onnx_models(&self) -> bool {
+        self.onnx_models
+            .lock()
+            .values()
+            .any(|entry| entry.instance.execution_provider() == "cuda")
+    }
+
+    fn configured_gpu_acceleration(&self) -> Option<String> {
+        self.gpu_acceleration_provider
+            .read()
+            .as_ref()
+            .and_then(|provider| provider())
+    }
     pub fn new() -> Arc<Self> {
         let pool = Arc::new(Self::default());
 
@@ -259,6 +288,7 @@ impl LocalModelPool {
         &self,
         backend: &'static LlamaBackend,
         model_path: &Path,
+        gpu_backend: LlamaGpuBackend,
         n_gpu_layers: u32,
     ) -> Result<ModelLease<LlamaModel>, LlmPortError> {
         let canonical = model_path.canonicalize().map_err(|error| {
@@ -271,9 +301,23 @@ impl LocalModelPool {
             )
         })?;
 
-        let cache_key = (canonical, n_gpu_layers);
-        let model_entry_id = format!("pool_llm:{}:{}", cache_key.0.display(), cache_key.1);
-        let in_flight_key = format!("llama:{}:{}", cache_key.0.display(), cache_key.1);
+        let (_, effective_backend, effective_n_gpu_layers) =
+            model_params_for_backend(n_gpu_layers, gpu_backend).map_err(|error| {
+                LlmPortError::new(LlmPortErrorKind::Unavailable, error.to_string())
+            })?;
+        let cache_key = (canonical, effective_backend, effective_n_gpu_layers);
+        let model_entry_id = format!(
+            "pool_llm:{}:{}:{}",
+            cache_key.0.display(),
+            cache_key.1.as_str(),
+            cache_key.2
+        );
+        let in_flight_key = format!(
+            "llama:{}:{}:{}",
+            cache_key.0.display(),
+            cache_key.1.as_str(),
+            cache_key.2
+        );
 
         loop {
             // Fast path: check if already loaded
@@ -339,30 +383,42 @@ impl LocalModelPool {
         let registry = ModelMemoryRegistry::global();
         let window = registry.begin_load_window();
         let path_to_load = cache_key.0.clone();
-        let loaded_model = tokio::task::spawn_blocking(move || {
-            let params = LlamaModelParams::default().with_n_gpu_layers(n_gpu_layers);
-            LlamaModel::load_from_file(backend, &path_to_load, &params)
+        let model_arc = tokio::task::spawn_blocking(move || {
+            let _cuda_load_guard = (effective_backend == LlamaGpuBackend::Cuda)
+                .then(sona_llama_cpp::begin_cuda_model_load);
+            let (params, _, _) =
+                model_params_for_backend(effective_n_gpu_layers, effective_backend).map_err(
+                    |error| LlmPortError::new(LlmPortErrorKind::Unavailable, error.to_string()),
+                )?;
+            let model =
+                LlamaModel::load_from_file(backend, &path_to_load, &params).map_err(|error| {
+                    LlmPortError::new(
+                        LlmPortErrorKind::Unavailable,
+                        format!(
+                            "Failed to load llama.cpp model from '{}': {error}",
+                            path_to_load.display()
+                        ),
+                    )
+                })?;
+            let model_arc = Arc::new(model);
+            if effective_backend == LlamaGpuBackend::Cuda {
+                register_active_cuda_model(&model_arc);
+            }
+            Ok::<_, LlmPortError>(model_arc)
         })
         .await
-        .map_err(|e| LlmPortError::new(LlmPortErrorKind::Unavailable, e.to_string()))?
-        .map_err(|error| {
-            LlmPortError::new(
-                LlmPortErrorKind::Unavailable,
-                format!(
-                    "Failed to load llama.cpp model from '{}': {error}",
-                    cache_key.0.display()
-                ),
-            )
-        })?;
+        .map_err(|e| LlmPortError::new(LlmPortErrorKind::Unavailable, e.to_string()))??;
 
-        let model_arc = Arc::new(loaded_model);
         let active_leases = Arc::new(AtomicUsize::new(1));
         let last_used_at = Arc::new(Mutex::new(Instant::now()));
         let is_switched_out = Arc::new(AtomicBool::new(false));
         let file_size_mb = path_size_mb(&cache_key.0);
         let gpu_offload_ratio =
-            effective_llama_gpu_offload_ratio(n_gpu_layers, model_arc.n_layer());
-        let exec_provider = effective_llama_execution_provider(n_gpu_layers);
+            effective_llama_gpu_offload_ratio(effective_n_gpu_layers, model_arc.n_layer());
+        let exec_provider = effective_llama_execution_provider_for_backend(
+            effective_n_gpu_layers,
+            effective_backend,
+        );
         let measured = registry.finish_load_window(
             window,
             &ModelMemoryEstimationHint {
@@ -465,8 +521,18 @@ impl LocalModelPool {
     ) -> Result<ModelLease<OnnxNmtAdapter>, TranslationPortError> {
         let src = crate::integrations::translation::normalize_language_code(source_lang);
         let tgt = crate::integrations::translation::normalize_language_code(target_lang);
-        let cache_key = (src.to_string(), tgt.to_string());
-        let onnx_entry_id = format!("pool_nmt:{src}->{tgt}");
+        let configured_gpu = self.configured_gpu_acceleration();
+        let cache_mode = resolve_onnx_cache_mode(configured_gpu.as_deref());
+        let use_cuda = matches!(
+            cache_mode,
+            OnnxCacheMode::ExplicitCuda { .. } | OnnxCacheMode::Auto { try_cuda: true, .. }
+        );
+        let requested_mode = match cache_mode {
+            OnnxCacheMode::ExplicitCuda { .. } => "cuda".to_string(),
+            OnnxCacheMode::Auto { .. } => "auto".to_string(),
+            OnnxCacheMode::CpuOnly => "cpu".to_string(),
+        };
+        let cache_key = (src.to_string(), tgt.to_string(), cache_mode);
 
         // Fast path: check if already loaded
         {
@@ -560,8 +626,18 @@ impl LocalModelPool {
 
         let registry = ModelMemoryRegistry::global();
         let window = registry.begin_load_window();
-        let adapter = Arc::new(OnnxNmtAdapter::new(Some(model_dir.clone()), 2));
+        let adapter = Arc::new(
+            OnnxNmtAdapter::new(Some(model_dir.clone()), 2).with_gpu_acceleration(requested_mode),
+        );
         adapter.ensure_loaded()?;
+
+        let actual_ep = adapter.execution_provider();
+        let actual_use_cuda = actual_ep == "cuda";
+        let onnx_entry_id = if use_cuda && !actual_use_cuda {
+            format!("pool_nmt:{src}->{tgt}:cpu-fallback")
+        } else {
+            format!("pool_nmt:{src}->{tgt}:{actual_ep}")
+        };
 
         let active_leases = Arc::new(AtomicUsize::new(1));
         let last_used_at = Arc::new(Mutex::new(Instant::now()));
@@ -570,11 +646,11 @@ impl LocalModelPool {
         let measured = registry.finish_load_window(
             window,
             &ModelMemoryEstimationHint {
-                execution_provider: "cpu".to_string(),
+                execution_provider: actual_ep.to_string(),
                 uses_mmap: false,
                 file_size_mb,
                 kv_cache_estimate_mb: None,
-                gpu_offload_ratio: Some(0.0),
+                gpu_offload_ratio: Some(if actual_use_cuda { 1.0 } else { 0.0 }),
             },
         );
         let memory_guard = registry.register_model(RegisteredModelSpec {
@@ -582,7 +658,7 @@ impl LocalModelPool {
             family: ModelFamily::OnnxNmt,
             display_name: format!("ONNX NMT ({src}->{tgt})"),
             model_path: model_dir.to_string_lossy().into_owned(),
-            execution_provider: "cpu".to_string(),
+            execution_provider: actual_ep.to_string(),
             uses_mmap: false,
             file_size_mb,
             ram_delta_mb: measured.ram_delta_mb,
@@ -823,10 +899,11 @@ impl LlamaModelProvider for LocalModelPool {
         &self,
         backend: &'static LlamaBackend,
         model_path: &Path,
+        gpu_backend: LlamaGpuBackend,
         n_gpu_layers: u32,
     ) -> Result<LlamaModelHandle, LlmPortError> {
         let lease = self
-            .acquire_llama_model(backend, model_path, n_gpu_layers)
+            .acquire_llama_model(backend, model_path, gpu_backend, n_gpu_layers)
             .await?;
         let model = lease.model_arc();
         Ok(LlamaModelHandle::new(model, Some(Arc::new(lease))))
@@ -905,6 +982,54 @@ mod tests {
     async fn test_purge_all_idle() {
         let pool = LocalModelPool::new();
         pool.purge_all_idle().await;
+        pool.shutdown();
+    }
+
+    #[tokio::test]
+    async fn test_has_active_cuda_onnx_models_reflects_execution_provider() {
+        let pool = LocalModelPool::new();
+        assert!(!pool.has_active_cuda_onnx_models());
+
+        let registry = ModelMemoryRegistry::global();
+        let guard = registry.register_model(RegisteredModelSpec {
+            id: "test_pool_nmt:en->zh:cpu-fallback".to_string(),
+            family: ModelFamily::OnnxNmt,
+            display_name: "ONNX NMT (en->zh)".to_string(),
+            model_path: "models/opus-mt-en-zh".to_string(),
+            execution_provider: "cpu".to_string(),
+            uses_mmap: false,
+            file_size_mb: None,
+            ram_delta_mb: None,
+            vram_delta_mb: None,
+            estimated_ram_mb: None,
+            estimated_vram_mb: None,
+            attribution_confidence:
+                sona_core::runtime::model_memory::AttributionConfidence::FileSizeFallback,
+            active_leases: None,
+            lease_counter: None,
+            default_leases: 0,
+        });
+        let entry = Arc::new(ModelEntry {
+            id: "test_pool_nmt:en->zh:cpu-fallback".to_string(),
+            instance: Arc::new(OnnxNmtAdapter::new(None, 1)),
+            active_leases: Arc::new(AtomicUsize::new(0)),
+            last_used_at: Arc::new(Mutex::new(Instant::now())),
+            is_switched_out: Arc::new(AtomicBool::new(false)),
+            _memory_guard: guard,
+        });
+        pool.onnx_models.lock().insert(
+            (
+                "en".to_string(),
+                "zh".to_string(),
+                OnnxCacheMode::Auto {
+                    try_cuda: true,
+                    addon_epoch: 1,
+                },
+            ),
+            entry,
+        );
+        // Even though the cache key requested CUDA preference, the bound EP is CPU.
+        assert!(!pool.has_active_cuda_onnx_models());
         pool.shutdown();
     }
 }

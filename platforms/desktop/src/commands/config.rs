@@ -9,7 +9,11 @@ pub fn load_app_config(services: State<'_, DesktopServices>) -> Result<Option<Va
 }
 
 #[tauri::command]
-pub fn save_app_config(services: State<'_, DesktopServices>, config: Value) -> Result<(), String> {
+pub async fn save_app_config(
+    app: tauri::AppHandle,
+    services: State<'_, DesktopServices>,
+    config: Value,
+) -> Result<(), String> {
     sona_core::config::validate_app_config(&config)
         .map_err(|error| format!("Invalid app config: {error}"))?;
     services.config.save(&config)?;
@@ -27,6 +31,15 @@ pub fn save_app_config(services: State<'_, DesktopServices>, config: Value) -> R
     services
         .local_model_pool
         .set_game_mode(game_enabled, game_procs);
+    let gpu_mode = config
+        .get("gpuAcceleration")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    if let Some(controller) =
+        tauri::Manager::try_state::<crate::app::server::ApiServerController>(&app)
+    {
+        controller.replace_gpu_acceleration(gpu_mode).await;
+    }
     Ok(())
 }
 
@@ -39,7 +52,8 @@ pub fn get_app_setting(
 }
 
 #[tauri::command]
-pub fn set_app_setting(
+pub async fn set_app_setting(
+    app: tauri::AppHandle,
     services: State<'_, DesktopServices>,
     key: String,
     value: Value,
@@ -71,6 +85,13 @@ pub fn set_app_setting(
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
         services.local_model_pool.set_game_mode(enabled, procs);
+    } else if key == "gpuAcceleration"
+        && let Some(controller) =
+            tauri::Manager::try_state::<crate::app::server::ApiServerController>(&app)
+    {
+        controller
+            .replace_gpu_acceleration(value.as_str().map(str::to_string))
+            .await;
     }
     Ok(())
 }

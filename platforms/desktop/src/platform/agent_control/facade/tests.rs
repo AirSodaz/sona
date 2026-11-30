@@ -91,6 +91,37 @@ async fn test_resolve_live_asr_config() {
 
     let empty_cfg = serde_json::json!({});
     assert!(resolve_live_asr_request_from_config(&empty_cfg).is_err());
+
+    let gpu_cfg = serde_json::json!({
+        "asr": {
+            "selections": {
+                "live": {
+                    "engine": "local",
+                    "modelPath": "C:/models/streaming_encoder.onnx"
+                }
+            }
+        },
+        "gpuAcceleration": "cuda"
+    });
+    let req_gpu = resolve_live_asr_request_from_config(&gpu_cfg).unwrap();
+    match req_gpu.engine_config {
+        sona_core::ports::asr::AsrEngineConfig::Local {
+            gpu_acceleration, ..
+        } => assert_eq!(gpu_acceleration.as_deref(), Some("cuda")),
+        _ => panic!("expected local ASR config"),
+    }
+
+    let legacy_snake_gpu_cfg = serde_json::json!({
+        "streamingModelPath": "C:/models/streaming_encoder.onnx",
+        "gpu_acceleration": "cpu"
+    });
+    let req_legacy_gpu = resolve_live_asr_request_from_config(&legacy_snake_gpu_cfg).unwrap();
+    match req_legacy_gpu.engine_config {
+        sona_core::ports::asr::AsrEngineConfig::Local {
+            gpu_acceleration, ..
+        } => assert_eq!(gpu_acceleration.as_deref(), Some("cpu")),
+        _ => panic!("expected local ASR config"),
+    }
 }
 
 #[tokio::test]
@@ -186,6 +217,38 @@ async fn test_resolve_batch_asr_config() {
     });
     let req_dual = resolve_batch_asr_request_from_config(&dual_cfg, None).unwrap();
     assert_eq!(req_dual.language, "ja");
+
+    let batch_gpu_cfg = serde_json::json!({
+        "asr": {
+            "selections": {
+                "batch": {
+                    "engine": "local",
+                    "modelPath": "C:/models/sense-voice.onnx"
+                }
+            }
+        },
+        "gpuAcceleration": "vulkan"
+    });
+    let req_batch_gpu = resolve_batch_asr_request_from_config(&batch_gpu_cfg, None).unwrap();
+    match req_batch_gpu.engine_config {
+        sona_core::ports::asr::AsrEngineConfig::Local {
+            gpu_acceleration, ..
+        } => assert_eq!(gpu_acceleration.as_deref(), Some("vulkan")),
+        _ => panic!("expected local ASR config"),
+    }
+
+    let legacy_batch_gpu_cfg = serde_json::json!({
+        "batchModelPath": "C:/models/sense-voice.onnx",
+        "gpu_acceleration": "cpu"
+    });
+    let req_legacy_batch_gpu =
+        resolve_batch_asr_request_from_config(&legacy_batch_gpu_cfg, None).unwrap();
+    match req_legacy_batch_gpu.engine_config {
+        sona_core::ports::asr::AsrEngineConfig::Local {
+            gpu_acceleration, ..
+        } => assert_eq!(gpu_acceleration.as_deref(), Some("cpu")),
+        _ => panic!("expected local ASR config"),
+    }
 }
 
 #[tokio::test]

@@ -29,8 +29,13 @@ pub const DATA_MIGRATION_COPY_FILE_NAMES: [&str; 5] = [
     "sync.json",
 ];
 
-pub const DATA_MIGRATION_SUBDIRECTORIES: [&str; 4] =
-    ["history", "speaker-profiles", "recovery", "api_temp"];
+pub const DATA_MIGRATION_SUBDIRECTORIES: [&str; 5] = [
+    "history",
+    "speaker-profiles",
+    "recovery",
+    "api_temp",
+    "runtimes",
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -580,6 +585,57 @@ pub fn cleanup_pending_storage_locations_for_app<R: Runtime>(app: &AppHandle<R>)
     }
 }
 
+async fn switch_cuda_addon_for_data_directory<R: Runtime>(
+    app: &AppHandle<R>,
+    target_data_dir: &Path,
+) {
+    let _backend_mutation_guard =
+        match tokio::task::spawn_blocking(sona_llama_cpp::begin_cuda_backend_mutation).await {
+            Ok(guard) => guard,
+            Err(error) => {
+                log::warn!("[cuda-addon] failed to coordinate backend switch: {error}");
+                return;
+            }
+        };
+    if let Some(services) = app.try_state::<crate::services::DesktopServices>() {
+        let has_active_cuda = crate::commands::downloads::release_idle_cuda_caches(&services).await;
+        if has_active_cuda {
+            log::warn!(
+                "[cuda-addon] switching data directory while active CUDA model leases still exist"
+            );
+            return;
+        }
+    }
+    match tokio::task::spawn_blocking(sona_llama_cpp::unload_cuda_backend).await {
+        Ok(Ok(false)) => {
+            log::warn!(
+                "[cuda-addon] llama.cpp CUDA backend stayed loaded while switching data directory"
+            );
+            return;
+        }
+        Ok(Err(error)) => {
+            log::warn!("[cuda-addon] failed to unload llama.cpp CUDA backend: {error}");
+            return;
+        }
+        Err(error) => {
+            log::warn!("[cuda-addon] join error while unloading llama.cpp CUDA backend: {error}");
+            return;
+        }
+        Ok(Ok(true)) => {}
+    }
+
+    sona_core::runtime::cuda_addon::deactivate_cuda_addon();
+    crate::platform::model_downloads::try_auto_activate_cuda_addon(target_data_dir);
+    if sona_core::runtime::cuda_addon::is_cuda_addon_active()
+        && let Ok(Err(error)) =
+            tokio::task::spawn_blocking(sona_llama_cpp::reload_cuda_backend).await
+    {
+        log::warn!(
+            "[cuda-addon] failed to reload llama.cpp CUDA backend after directory switch: {error}"
+        );
+    }
+}
+
 pub async fn migrate_data_directory(
     app: &AppHandle,
     target_dir_str: String,
@@ -717,8 +773,10 @@ pub async fn migrate_data_directory(
     if target_path == default_data_dir {
         bootstrap.custom_data_dir = None;
     } else {
-        bootstrap.custom_data_dir = Some(target_path);
+        bootstrap.custom_data_dir = Some(target_path.clone());
     }
+
+    switch_cuda_addon_for_data_directory(app, &target_path).await;
 
     if copy_existing && active_data_dir.exists() {
         if !bootstrap.pending_cleanup_dirs.contains(&active_data_dir) {
@@ -821,6 +879,7 @@ pub async fn reset_data_directory(app: &AppHandle) -> Result<StorageDirectoriesI
     let mut bootstrap = load_bootstrap_config(&default_data_dir);
     bootstrap.custom_data_dir = None;
     save_bootstrap_config(&default_data_dir, &bootstrap).map_err(|e| e.to_string())?;
+    switch_cuda_addon_for_data_directory(app, &default_data_dir).await;
     restart_guard.commit_and_restart();
 
     get_storage_directories_info(app)

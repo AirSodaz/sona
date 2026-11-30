@@ -67,16 +67,10 @@ pub async fn get_diagnostics_core_snapshot_with_paths(
         avoided_feed_count: live.avoided_feed_count,
     };
 
-    match crate::platform::models::hardware::check_gpu_availability().await {
-        Ok(available) => {
-            input.hardware.gpu_available = Some(available);
-            input.hardware.gpu_probe_error = None;
-        }
-        Err(error) => {
-            input.hardware.gpu_available = None;
-            input.hardware.gpu_probe_error = Some(error);
-        }
-    }
+    let gpu_caps = crate::platform::models::hardware::check_gpu_backend_capabilities().await;
+    input.hardware.gpu_available = Some(gpu_caps.any_available());
+    input.hardware.gpu_backends = Some(gpu_caps);
+    input.hardware.gpu_probe_error = None;
 
     let snapshot = tokio::task::spawn_blocking(move || {
         let custom_ffmpeg = input.config.ffmpeg_path.as_str();

@@ -13,12 +13,21 @@ use tokio::sync::{Mutex, OnceCell};
 pub type RecognizerCell = Arc<OnceCell<Arc<Recognizer>>>;
 pub type PunctuationCell = Arc<OnceCell<Arc<Punctuation>>>;
 
+type FallbackKey = (ModelConfigKey, Option<String>);
+type FallbackProviderMap = HashMap<FallbackKey, (u64, Option<String>)>;
+
 #[derive(Clone)]
 pub struct RecognizerPool {
     recognizers: Arc<Mutex<HashMap<ModelConfigKey, RecognizerCell>>>,
     punctuations: Arc<Mutex<HashMap<String, PunctuationCell>>>,
     recognizer_guards: Arc<std::sync::Mutex<HashMap<ModelConfigKey, LoadedModelGuard>>>,
     punctuation_guards: Arc<std::sync::Mutex<HashMap<String, LoadedModelGuard>>>,
+    /// Maps `(base_config_key, primary_provider)` to `(cuda_addon_epoch, fallback_provider)`
+    /// when a primary GPU provider failed and was rekeyed to a fallback provider.
+    fallback_providers: Arc<std::sync::Mutex<FallbackProviderMap>>,
+    /// Tracks live CUDA recognizers that were removed from `recognizers` by `clear()` while
+    /// an active streaming session still held an `Arc<Recognizer>`.
+    evicted_cuda_recognizers: Arc<std::sync::Mutex<Vec<std::sync::Weak<Recognizer>>>>,
     pub(crate) vad_engines: Arc<Mutex<Option<VadEngineSet>>>,
 }
 
@@ -35,6 +44,8 @@ impl RecognizerPool {
             punctuations: Arc::new(Mutex::new(HashMap::new())),
             recognizer_guards: Arc::new(std::sync::Mutex::new(HashMap::new())),
             punctuation_guards: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            fallback_providers: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            evicted_cuda_recognizers: Arc::new(std::sync::Mutex::new(Vec::new())),
             vad_engines: Arc::new(Mutex::new(None)),
         }
     }
@@ -45,6 +56,8 @@ impl RecognizerPool {
             punctuations: Arc::new(Mutex::new(HashMap::new())),
             recognizer_guards: Arc::new(std::sync::Mutex::new(HashMap::new())),
             punctuation_guards: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            fallback_providers: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            evicted_cuda_recognizers: Arc::new(std::sync::Mutex::new(Vec::new())),
             vad_engines: Arc::new(Mutex::new(Some(vad_engines))),
         }
     }
@@ -119,15 +132,31 @@ impl RecognizerPool {
         drop(vads);
 
         crate::speaker::clear_speaker_caches();
-        crate::batch::prune_offline_batch_caches();
+        crate::batch::prune_idle_offline_batch_caches();
     }
 
     pub async fn clear(&self) {
         {
             let mut recognizers = self.recognizers.lock().await;
+            if let Ok(mut evicted) = self.evicted_cuda_recognizers.lock() {
+                evicted.retain(|weak| weak.strong_count() > 0);
+                for (k, cell) in recognizers.iter() {
+                    if k.gpu_provider
+                        .as_deref()
+                        .is_some_and(|p| p.eq_ignore_ascii_case("cuda"))
+                        && let Some(recognizer) = cell.get()
+                        && Arc::strong_count(recognizer) > 1
+                    {
+                        evicted.push(Arc::downgrade(recognizer));
+                    }
+                }
+            }
             recognizers.clear();
             if let Ok(mut guards) = self.recognizer_guards.lock() {
                 guards.clear();
+            }
+            if let Ok(mut fallbacks) = self.fallback_providers.lock() {
+                fallbacks.clear();
             }
         }
 
@@ -181,6 +210,29 @@ impl RecognizerPool {
         (cell, is_new)
     }
 
+    pub async fn has_active_cuda_recognizer(&self) -> bool {
+        let recognizers = self.recognizers.lock().await;
+        let has_pooled_active = recognizers.iter().any(|(k, cell)| {
+            k.gpu_provider
+                .as_deref()
+                .is_some_and(|p| p.eq_ignore_ascii_case("cuda"))
+                && if let Some(recognizer) = cell.get() {
+                    Arc::strong_count(recognizer) > 1
+                } else {
+                    Arc::strong_count(cell) > 1
+                }
+        });
+        if has_pooled_active {
+            return true;
+        }
+        self.evicted_cuda_recognizers
+            .lock()
+            .is_ok_and(|mut evicted| {
+                evicted.retain(|weak| weak.strong_count() > 0);
+                !evicted.is_empty()
+            })
+    }
+
     pub async fn recognizer_cell_and_provider_for_gpu_plan(
         &self,
         key: &ModelConfigKey,
@@ -193,12 +245,40 @@ impl RecognizerPool {
             guards.retain(|k, _| recognizers.contains_key(k));
         }
 
-        let existing = provider_options.into_iter().find_map(|provider| {
-            recognizers
-                .get(&key.with_gpu_provider(provider.clone()))
-                .cloned()
-                .map(|cell| (cell, provider))
-        });
+        let current_epoch = sona_core::runtime::cuda_addon::cuda_addon_epoch();
+        if let Ok(mut fallbacks) = self.fallback_providers.lock() {
+            fallbacks.retain(|(base, _), (epoch, fallback_provider)| {
+                *epoch == current_epoch
+                    && recognizers.contains_key(&base.with_gpu_provider(fallback_provider.clone()))
+            });
+        }
+
+        // Always prefer an already-cached cell for the plan's primary provider before checking
+        // fallback cells, so a prior CPU cell does not mask newly available CUDA acceleration.
+        let existing = recognizers
+            .get(&key.with_gpu_provider(primary_provider.clone()))
+            .cloned()
+            .map(|cell| (cell, primary_provider.clone()))
+            .or_else(|| {
+                let recorded_fallback = self.fallback_providers.lock().ok().and_then(|fallbacks| {
+                    fallbacks
+                        .get(&(key.with_gpu_provider(None), primary_provider.clone()))
+                        .filter(|(epoch, _)| *epoch == current_epoch)
+                        .map(|(_, provider)| provider.clone())
+                });
+                recorded_fallback.and_then(|fallback_provider| {
+                    provider_options
+                        .iter()
+                        .any(|option| option == &fallback_provider)
+                        .then(|| {
+                            recognizers
+                                .get(&key.with_gpu_provider(fallback_provider.clone()))
+                                .cloned()
+                                .map(|cell| (cell, fallback_provider))
+                        })
+                        .flatten()
+                })
+            });
 
         if let Some((cell, matched_provider)) = existing {
             (cell, false, matched_provider)
@@ -239,6 +319,15 @@ impl RecognizerPool {
                 .is_some_and(|existing| Arc::ptr_eq(existing, &cell))
             {
                 recognizers.remove(&old_key);
+            }
+            if let Ok(mut fallbacks) = self.fallback_providers.lock() {
+                fallbacks.insert(
+                    (key.with_gpu_provider(None), from_provider.clone()),
+                    (
+                        sona_core::runtime::cuda_addon::cuda_addon_epoch(),
+                        to_provider.clone(),
+                    ),
+                );
             }
         }
         recognizers.insert(key.with_gpu_provider(to_provider), cell);
@@ -947,6 +1036,72 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn recognizer_pool_does_not_mask_newly_available_cuda_with_prior_cpu_cell() {
+        let pool = RecognizerPool::new();
+        let base_key = key(None);
+
+        let (cpu_cell, cpu_is_new, cpu_matched) = pool
+            .recognizer_cell_and_provider_for_gpu_plan(
+                &base_key,
+                vec![Some("cpu".to_string())],
+                Some("cpu".to_string()),
+            )
+            .await;
+        assert!(cpu_is_new);
+        assert_eq!(cpu_matched.as_deref(), Some("cpu"));
+        assert!(cpu_cell.set(Arc::new(Recognizer::test_dummy())).is_ok());
+
+        // Switching to an auto plan with CUDA available must allocate a primary CUDA cell
+        // instead of reusing the prior unrelated CPU cell.
+        let (cuda_cell, cuda_is_new, cuda_matched) = pool
+            .recognizer_cell_and_provider_for_gpu_plan(
+                &base_key,
+                vec![Some("cuda".to_string()), Some("cpu".to_string())],
+                Some("cuda".to_string()),
+            )
+            .await;
+        assert!(cuda_is_new);
+        assert_eq!(cuda_matched.as_deref(), Some("cuda"));
+        assert!(!Arc::ptr_eq(&cpu_cell, &cuda_cell));
+
+        // If CUDA initialization fails and is rekeyed to CPU within the same epoch,
+        // subsequent auto queries reuse that fallback cell rather than failing repeatedly.
+        pool.rekey_recognizer_gpu_provider(
+            &base_key,
+            &Some("cuda".to_string()),
+            Some("cpu".to_string()),
+            cuda_cell.clone(),
+        )
+        .await;
+        let _keep_alive = Arc::new(Recognizer::test_dummy());
+        let _ = cuda_cell.set(_keep_alive.clone());
+
+        let (fallback_cell, fallback_is_new, fallback_matched) = pool
+            .recognizer_cell_and_provider_for_gpu_plan(
+                &base_key,
+                vec![Some("cuda".to_string()), Some("cpu".to_string())],
+                Some("cuda".to_string()),
+            )
+            .await;
+        assert!(!fallback_is_new);
+        assert_eq!(fallback_matched.as_deref(), Some("cpu"));
+        assert!(Arc::ptr_eq(&cuda_cell, &fallback_cell));
+
+        // Once the CUDA addon epoch bumps (e.g. addon reactivated), stale fallback mapping clears.
+        sona_core::runtime::cuda_addon::deactivate_cuda_addon();
+        let (retried_cell, retried_is_new, retried_matched) = pool
+            .recognizer_cell_and_provider_for_gpu_plan(
+                &base_key,
+                vec![Some("cuda".to_string()), Some("cpu".to_string())],
+                Some("cuda".to_string()),
+            )
+            .await;
+        assert!(retried_is_new);
+        assert_eq!(retried_matched.as_deref(), Some("cuda"));
+        assert!(!Arc::ptr_eq(&cuda_cell, &retried_cell));
+    }
+
+    #[tokio::test]
     async fn recognizer_pool_reuses_punctuation_cells_by_path() {
         let pool = RecognizerPool::new();
 
@@ -1045,20 +1200,20 @@ mod tests {
         let pool = RecognizerPool::new();
         let key_base = key(None);
 
-        // Load model on directml
-        let (cell_dml, is_new1) = pool
+        // Load model on cuda
+        let (cell_cuda, is_new1) = pool
             .recognizer_cell_for_gpu_plan(
                 &key_base,
-                vec![Some("directml".to_string())],
-                Some("directml".to_string()),
+                vec![Some("cuda".to_string())],
+                Some("cuda".to_string()),
             )
             .await;
         assert!(is_new1);
-        let rec_dml = Arc::new(Recognizer::test_dummy());
-        assert!(cell_dml.set(rec_dml).is_ok());
+        let rec_cuda = Arc::new(Recognizer::test_dummy());
+        assert!(cell_cuda.set(rec_cuda).is_ok());
         assert_eq!(pool.cached_recognizer_count().await, 1);
 
-        // Switch to cpu only: directml is idle and should be evicted
+        // Switch to cpu only: cuda is idle and should be evicted
         let (cell_cpu, is_new2) = pool
             .recognizer_cell_for_gpu_plan(
                 &key_base,
@@ -1067,8 +1222,8 @@ mod tests {
             )
             .await;
         assert!(is_new2);
-        assert!(!Arc::ptr_eq(&cell_dml, &cell_cpu));
-        // DirectML instance was evicted, only CPU instance remains
+        assert!(!Arc::ptr_eq(&cell_cuda, &cell_cpu));
+        // CUDA instance was evicted, only CPU instance remains
         assert_eq!(pool.cached_recognizer_count().await, 1);
     }
 
@@ -1397,5 +1552,46 @@ mod tests {
             .await;
 
         assert!(registry.snapshot().loaded_models.is_empty());
+    }
+
+    #[tokio::test]
+    async fn recognizer_pool_tracks_active_cuda_recognizers_across_prune_and_clear() {
+        let pool = RecognizerPool::new();
+        let base_key = key(None);
+        let (cell, _, _) = pool
+            .recognizer_cell_and_provider_for_gpu_plan(
+                &base_key,
+                vec![Some("cuda".to_string()), Some("cpu".to_string())],
+                Some("cuda".to_string()),
+            )
+            .await;
+
+        let active_recognizer = Arc::new(Recognizer::test_dummy());
+        assert!(cell.set(active_recognizer.clone()).is_ok());
+        drop(cell);
+
+        // Active caller holds `active_recognizer` (strong_count == 2):
+        // must report active CUDA recognizer even after prune_all_idle() and clear().
+        assert!(pool.has_active_cuda_recognizer().await);
+        pool.prune_all_idle().await;
+        assert!(pool.has_active_cuda_recognizer().await);
+        pool.clear().await;
+        assert!(pool.has_active_cuda_recognizer().await);
+
+        // Once the active caller drops its handle, the pool has no live CUDA recognizers.
+        drop(active_recognizer);
+        assert!(!pool.has_active_cuda_recognizer().await);
+
+        // An idle cached CUDA recognizer (strong_count == 1) does not block addon operations.
+        let (idle_cell, _, _) = pool
+            .recognizer_cell_and_provider_for_gpu_plan(
+                &base_key,
+                vec![Some("cuda".to_string())],
+                Some("cuda".to_string()),
+            )
+            .await;
+        assert!(idle_cell.set(Arc::new(Recognizer::test_dummy())).is_ok());
+        drop(idle_cell);
+        assert!(!pool.has_active_cuda_recognizer().await);
     }
 }

@@ -1,3 +1,4 @@
+import type { GpuBackendCapabilities } from '../../bindings';
 import type { DiagnosticCheck, DiagnosticsCoreFactsSnapshot } from '../../types/diagnostics';
 import { check, openModelSettingsAction, tr } from './helpers';
 import type { BuiltChecks, Translate } from './types';
@@ -10,16 +11,46 @@ function formatAccelerationLabel(mode: string): string {
       return 'Metal';
     case 'vulkan':
       return 'Vulkan';
-    case 'directml':
-      return 'DirectML';
-    case 'coreml':
-      return 'CoreML';
     case 'cpu':
       return 'CPU';
     case 'auto':
     default:
       return 'Auto';
   }
+}
+
+function isModeSupportedByCapabilities(
+  mode: string,
+  caps: GpuBackendCapabilities | null | undefined
+): boolean | null {
+  if (!caps) {
+    return null;
+  }
+  switch (mode) {
+    case 'cpu':
+      return true;
+    case 'cuda':
+      return caps.cuda;
+    case 'vulkan':
+      return caps.vulkan;
+    case 'metal':
+      return caps.metal;
+    case 'auto':
+    case 'directml':
+    default:
+      return caps.cuda || caps.vulkan || caps.metal;
+  }
+}
+
+function formatActiveBackends(caps: GpuBackendCapabilities | null | undefined): string | null {
+  if (!caps) {
+    return null;
+  }
+  const active: string[] = [];
+  if (caps.cuda) active.push('CUDA');
+  if (caps.metal) active.push('Metal');
+  if (caps.vulkan) active.push('Vulkan');
+  return active.length > 0 ? active.join('/') : null;
 }
 
 export function buildHardwareChecks(
@@ -31,7 +62,11 @@ export function buildHardwareChecks(
   const modeLabel = formatAccelerationLabel(gpuMode);
   const platformTag =
     hardware?.os && hardware?.arch ? `${hardware.os}/${hardware.arch}` : undefined;
+  const activeBackends = formatActiveBackends(hardware?.gpuBackends);
   const gpuMetaParts = [`mode ${modeLabel}`];
+  if (activeBackends) {
+    gpuMetaParts.push(`backends ${activeBackends}`);
+  }
   if (platformTag) {
     gpuMetaParts.push(platformTag);
   }
@@ -64,38 +99,54 @@ export function buildHardwareChecks(
       );
     }
 
-    if (hardware?.gpuAvailable === true) {
+    const modeSupported =
+      isModeSupportedByCapabilities(gpuMode, hardware?.gpuBackends) ??
+      hardware?.gpuAvailable ??
+      null;
+
+    if (modeSupported === true) {
+      const caps = hardware?.gpuBackends;
+      const onnxRunsOnCpu =
+        Boolean(caps) &&
+        !caps?.onnx.cuda &&
+        (gpuMode === 'vulkan' ||
+          gpuMode === 'metal' ||
+          (gpuMode === 'auto' && Boolean(caps?.llamaCpp.vulkan || caps?.llamaCpp.metal)));
+      const description = onnxRunsOnCpu
+        ? tr(
+            t,
+            'settings.diagnostics.gpu_llama_only',
+            'GPU acceleration ({{mode}}) is active for GGUF/llama.cpp models; ONNX/Sherpa-ONNX models run on CPU.',
+            { mode: modeLabel }
+          )
+        : tr(
+            t,
+            'settings.diagnostics.gpu_available',
+            'A compatible GPU acceleration backend is available.'
+          );
       return check(
         'gpu-acceleration',
         tr(t, 'settings.diagnostics.gpu_title', 'GPU Acceleration'),
         'ready',
-        tr(
-          t,
-          'settings.diagnostics.gpu_available',
-          'A compatible GPU acceleration backend is available.'
-        ),
+        description,
         undefined,
         gpuMeta
       );
     }
 
-    if (hardware?.gpuAvailable === false) {
+    if (modeSupported === false) {
       const explicitGpuRequested =
-        gpuMode === 'cuda' ||
-        gpuMode === 'vulkan' ||
-        gpuMode === 'metal' ||
-        gpuMode === 'directml' ||
-        gpuMode === 'coreml';
+        gpuMode === 'cuda' || gpuMode === 'vulkan' || gpuMode === 'metal';
       if (explicitGpuRequested) {
+        const defaultMsg =
+          gpuMode === 'cuda'
+            ? 'CUDA acceleration was requested, but no compatible CUDA runtime was detected; Sona will fall back to CPU.'
+            : 'The selected GPU backend ({{mode}}) is unavailable on this runtime; Sona will fall back to CPU.';
         return check(
           'gpu-acceleration',
           tr(t, 'settings.diagnostics.gpu_title', 'GPU Acceleration'),
           'warning',
-          tr(
-            t,
-            'settings.diagnostics.gpu_explicit_unavailable',
-            'A specific GPU backend is configured, but no compatible GPU backend was detected.'
-          ),
+          tr(t, 'settings.diagnostics.gpu_explicit_unavailable', defaultMsg, { mode: modeLabel }),
           openModelSettingsAction(t),
           gpuMeta
         );

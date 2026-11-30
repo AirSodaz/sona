@@ -1,4 +1,8 @@
-import type { CudaAddonInspection } from '../bindings';
+import type {
+  CudaAddonInspection,
+  CudaAddonUninstallResult,
+  RuntimeGpuCapabilities,
+} from '../bindings';
 import { TauriCommand } from './tauri/commands';
 import { invokeTauri } from './tauri/invoke';
 import { listen, type UnlistenFn } from './tauri/platform/events';
@@ -14,8 +18,16 @@ export const cudaAddonService = {
     return invokeTauri(TauriCommand.cudaAddon.getStatus, { mirror });
   },
 
+  async getGpuCapabilities(): Promise<RuntimeGpuCapabilities> {
+    return invokeTauri(TauriCommand.cudaAddon.getGpuCapabilities);
+  },
+
   async activate(): Promise<CudaAddonInspection> {
     return invokeTauri(TauriCommand.cudaAddon.activate);
+  },
+
+  async uninstall(): Promise<CudaAddonUninstallResult> {
+    return invokeTauri(TauriCommand.cudaAddon.uninstall);
   },
 
   async downloadAndInstall(options?: {
