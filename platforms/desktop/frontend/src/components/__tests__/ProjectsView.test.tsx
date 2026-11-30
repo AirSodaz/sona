@@ -3043,7 +3043,7 @@ describe('ProjectsView', () => {
     );
     await waitForInitialHistoryLoad();
 
-    await clickAsync(screen.getByRole('button', { name: 'Rename Completed Call' }));
+    await clickAsync(await screen.findByRole('button', { name: 'Rename Completed Call' }));
     const titleInput = await screen.findByDisplayValue('Completed Call');
     fireEvent.change(titleInput, { target: { value: 'Renamed Background Session' } });
     await act(async () => {
