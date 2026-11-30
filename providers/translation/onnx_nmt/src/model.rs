@@ -7,8 +7,44 @@ use std::sync::{Mutex, OnceLock};
 
 static ORT_DYLIB_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
 
-fn should_enable_onnx_cuda(gpu_acceleration: Option<&str>) -> bool {
-    if cfg!(target_os = "macos") || !sona_core::runtime::cuda_addon::is_cuda_addon_active() {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OnnxCudaPolicy {
+    CpuOnly,
+    Auto,
+    ExplicitCuda,
+}
+
+fn resolve_onnx_cuda_policy(
+    gpu_acceleration: Option<&str>,
+) -> Result<OnnxCudaPolicy, TranslationPortError> {
+    let normalized =
+        sona_core::runtime::gpu::resolve_gpu_acceleration(gpu_acceleration.map(str::to_string))
+            .map_err(|err| TranslationPortError::engine_failed(err.message))?
+            .unwrap_or_else(|| "auto".to_string());
+    if cfg!(target_os = "macos") {
+        return Ok(OnnxCudaPolicy::CpuOnly);
+    }
+    match normalized.as_str() {
+        "cuda" => {
+            if !sona_core::runtime::cuda_addon::is_cuda_addon_active() {
+                return Err(TranslationPortError::engine_failed(
+                    "CUDA acceleration was requested for ONNX NMT, but the CUDA runtime addon is not active.",
+                ));
+            }
+            Ok(OnnxCudaPolicy::ExplicitCuda)
+        }
+        "auto" => Ok(OnnxCudaPolicy::Auto),
+        _ => Ok(OnnxCudaPolicy::CpuOnly),
+    }
+}
+
+/// Returns whether ONNX NMT should attempt CUDA given the configured mode,
+/// active CUDA addon state, and NVIDIA GPU hardware availability.
+pub fn should_try_onnx_cuda(gpu_acceleration: Option<&str>) -> bool {
+    if cfg!(target_os = "macos")
+        || !sona_core::runtime::cuda_addon::is_cuda_addon_active()
+        || !sona_core::runtime::gpu::has_nvidia_gpu()
+    {
         return false;
     }
     let normalized =
@@ -79,29 +115,60 @@ fn create_nmt_session(
         .map_err(|e| e.to_string())
 }
 
-fn build_nmt_session(
-    model_path: &Path,
+fn build_nmt_sessions(
+    encoder_path: &Path,
+    decoder_path: &Path,
     num_threads: i32,
-    use_cuda: bool,
-) -> Result<Session, TranslationPortError> {
-    if use_cuda {
-        match create_nmt_session(model_path, num_threads, true) {
-            Ok(session) => {
+    policy: OnnxCudaPolicy,
+) -> Result<(Session, Session, &'static str), TranslationPortError> {
+    let try_cuda = match policy {
+        OnnxCudaPolicy::ExplicitCuda => true,
+        OnnxCudaPolicy::Auto => {
+            sona_core::runtime::cuda_addon::is_cuda_addon_active()
+                && sona_core::runtime::gpu::has_nvidia_gpu()
+        }
+        OnnxCudaPolicy::CpuOnly => false,
+    };
+
+    if try_cuda {
+        match (
+            create_nmt_session(encoder_path, num_threads, true),
+            create_nmt_session(decoder_path, num_threads, true),
+        ) {
+            (Ok(enc), Ok(dec)) => {
                 log::info!(
-                    "[onnx-nmt] loaded session {} with CUDA execution provider",
-                    model_path.display()
+                    "[onnx-nmt] loaded encoder/decoder sessions in {} with CUDA execution provider",
+                    encoder_path
+                        .parent()
+                        .unwrap_or(encoder_path)
+                        .display()
                 );
-                return Ok(session);
+                return Ok((enc, dec, "cuda"));
             }
-            Err(error) => {
+            (enc_res, dec_res) => {
+                let err_detail = match (enc_res, dec_res) {
+                    (Err(e), _) | (_, Err(e)) => e,
+                    (Ok(_), Ok(_)) => unreachable!(),
+                };
+                if policy == OnnxCudaPolicy::ExplicitCuda {
+                    return Err(TranslationPortError::engine_failed(format!(
+                        "ONNX NMT CUDA session initialization failed for {}: {err_detail}",
+                        encoder_path.parent().unwrap_or(encoder_path).display()
+                    )));
+                }
                 log::warn!(
-                    "[onnx-nmt] CUDA session initialization failed for {}; falling back to CPU: {error}",
-                    model_path.display()
+                    "[onnx-nmt] CUDA session initialization failed for {}; falling back to CPU: {err_detail}",
+                    encoder_path.parent().unwrap_or(encoder_path).display()
                 );
             }
         }
     }
-    create_nmt_session(model_path, num_threads, false).map_err(TranslationPortError::engine_failed)
+
+    let enc = create_nmt_session(encoder_path, num_threads, false)
+        .map_err(TranslationPortError::engine_failed)?;
+    let dec = create_nmt_session(decoder_path, num_threads, false)
+        .map_err(TranslationPortError::engine_failed)?;
+    Ok((enc, dec, "cpu"))
 }
 
 /// Ensures the global ONNX Runtime library and environment are initialized without retaining a
@@ -153,6 +220,7 @@ pub struct OnnxNmtModel {
     max_length: usize,
     beam_size: usize,
     mock_mode: bool,
+    execution_provider: &'static str,
 }
 
 impl OnnxNmtModel {
@@ -195,9 +263,9 @@ impl OnnxNmtModel {
             .load_vocab(&vocab_path)
             .map_err(TranslationPortError::tokenization_failed)?;
         ensure_ort_initialized()?;
-        let use_cuda = should_enable_onnx_cuda(gpu_acceleration);
-        let encoder_session = build_nmt_session(&encoder_path, num_threads, use_cuda)?;
-        let decoder_session = build_nmt_session(&decoder_path, num_threads, use_cuda)?;
+        let policy = resolve_onnx_cuda_policy(gpu_acceleration)?;
+        let (encoder_session, decoder_session, execution_provider) =
+            build_nmt_sessions(&encoder_path, &decoder_path, num_threads, policy)?;
         Ok(Self {
             encoder_session: Some(Mutex::new(encoder_session)),
             decoder_session: Some(Mutex::new(decoder_session)),
@@ -206,7 +274,12 @@ impl OnnxNmtModel {
             max_length: 256,
             beam_size: 4,
             mock_mode: false,
+            execution_provider,
         })
+    }
+
+    pub fn execution_provider(&self) -> &'static str {
+        self.execution_provider
     }
 
     pub fn new_mock(
@@ -221,6 +294,7 @@ impl OnnxNmtModel {
             max_length: 256,
             beam_size: 4,
             mock_mode: true,
+            execution_provider: "cpu",
         }
     }
 
@@ -492,5 +566,42 @@ impl OnnxNmtModel {
         };
         let decoded = self.target_tokenizer.decode(output_tokens);
         Ok(decoded)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn onnx_cuda_policy_rejects_explicit_cuda_without_active_addon() {
+        if cfg!(target_os = "macos") || sona_core::runtime::cuda_addon::is_cuda_addon_active() {
+            return;
+        }
+        let err = resolve_onnx_cuda_policy(Some("cuda")).unwrap_err();
+        assert!(
+            err.to_string().contains("CUDA runtime addon"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn onnx_cuda_policy_disables_cuda_for_cpu_vulkan_and_metal() {
+        assert_eq!(resolve_onnx_cuda_policy(Some("cpu")).unwrap(), OnnxCudaPolicy::CpuOnly);
+        assert_eq!(
+            resolve_onnx_cuda_policy(Some("vulkan")).unwrap(),
+            OnnxCudaPolicy::CpuOnly
+        );
+        assert_eq!(
+            resolve_onnx_cuda_policy(Some("metal")).unwrap(),
+            OnnxCudaPolicy::CpuOnly
+        );
+        if !cfg!(target_os = "macos") {
+            assert_eq!(
+                resolve_onnx_cuda_policy(Some("auto")).unwrap(),
+                OnnxCudaPolicy::Auto
+            );
+            assert_eq!(resolve_onnx_cuda_policy(None).unwrap(), OnnxCudaPolicy::Auto);
+        }
     }
 }

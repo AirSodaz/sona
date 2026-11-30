@@ -57,9 +57,29 @@ struct GuardedLlamaModel {
 
 static BACKEND: OnceLock<Result<LlamaBackend, String>> = OnceLock::new();
 static LOADED_CUDA_BACKEND_REG: Mutex<Option<usize>> = Mutex::new(None);
+/// Tracks every live `LlamaModel` allocated with the CUDA backend—even after a
+/// cache clear—so `unload_cuda_backend` never unloads `ggml-cuda` underneath an
+/// in-flight ASR/LLM call.
+static ACTIVE_CUDA_MODEL_REFS: Mutex<Vec<std::sync::Weak<LlamaModel>>> = Mutex::new(Vec::new());
 /// Cache key: canonical model path, resolved ggml backend, and requested GPU layer count.
 type ModelCacheKey = (PathBuf, LlamaGpuBackend, u32);
 static MODEL_CACHE: OnceLock<Mutex<HashMap<ModelCacheKey, GuardedLlamaModel>>> = OnceLock::new();
+
+/// Records a `LlamaModel` loaded on CUDA so backend unloading waits until all
+/// strong references have dropped.
+pub fn register_active_cuda_model(model: &Arc<LlamaModel>) {
+    if let Ok(mut refs) = ACTIVE_CUDA_MODEL_REFS.lock() {
+        refs.retain(|weak| weak.strong_count() > 0);
+        refs.push(Arc::downgrade(model));
+    }
+}
+
+pub(crate) fn any_live_cuda_llama_models() -> bool {
+    ACTIVE_CUDA_MODEL_REFS.lock().is_ok_and(|mut refs| {
+        refs.retain(|weak| weak.strong_count() > 0);
+        !refs.is_empty()
+    })
+}
 
 #[derive(Clone, Default)]
 pub struct LlamaBatchAsrAdapter {
@@ -1181,7 +1201,7 @@ pub fn unload_cuda_backend() -> Result<bool, LlamaRuntimeError> {
                 .keys()
                 .any(|(_, backend_kind, _)| *backend_kind == LlamaGpuBackend::Cuda)
         });
-    if has_active_asr || crate::llm::has_active_cuda_models() {
+    if has_active_asr || crate::llm::has_active_cuda_models() || any_live_cuda_llama_models() {
         return Ok(false);
     }
 
@@ -1539,6 +1559,18 @@ pub(crate) fn init_inference(
     num_threads: i32,
     gpu_backend: LlamaGpuBackend,
 ) -> Result<(Arc<LlamaModel>, MtmdContext), AsrPortError> {
+    let (model, mtmd, _) =
+        init_inference_with_backend(backend, model_path, mmproj_path, num_threads, gpu_backend)?;
+    Ok((model, mtmd))
+}
+
+fn init_inference_with_backend(
+    backend: &'static LlamaBackend,
+    model_path: &Path,
+    mmproj_path: &Path,
+    num_threads: i32,
+    gpu_backend: LlamaGpuBackend,
+) -> Result<(Arc<LlamaModel>, MtmdContext, LlamaGpuBackend), AsrPortError> {
     crate::ensure_windows_runtime_dlls();
     let requested_layers = if gpu_backend.is_gpu() {
         GPU_OFFLOAD_ALL_LAYERS
@@ -1563,7 +1595,7 @@ pub(crate) fn init_inference(
             ),
         )
     })?;
-    Ok((model, mtmd))
+    Ok((model, mtmd, effective_backend))
 }
 
 pub(crate) fn init_inference_with_fallback(
@@ -1574,21 +1606,21 @@ pub(crate) fn init_inference_with_fallback(
     gpu_backend: LlamaGpuBackend,
 ) -> Result<(Arc<LlamaModel>, MtmdContext, bool), AsrPortError> {
     let enable_gpu = gpu_backend.is_gpu();
-    match init_inference(backend, model_path, mmproj_path, num_threads, gpu_backend) {
-        Ok((model, mtmd)) => Ok((model, mtmd, enable_gpu)),
+    match init_inference_with_backend(backend, model_path, mmproj_path, num_threads, gpu_backend) {
+        Ok((model, mtmd, effective_backend)) => Ok((model, mtmd, effective_backend.is_gpu())),
         Err(error) if enable_gpu => {
             log::warn!(
                 "llama.cpp {} GPU offload failed; retrying on CPU: {error}",
                 gpu_backend.as_str()
             );
-            let (model, mtmd) = init_inference(
+            let (model, mtmd, effective_backend) = init_inference_with_backend(
                 backend,
                 model_path,
                 mmproj_path,
                 num_threads,
                 LlamaGpuBackend::Cpu,
             )?;
-            Ok((model, mtmd, false))
+            Ok((model, mtmd, effective_backend.is_gpu()))
         }
         Err(error) => Err(error),
     }
@@ -1654,6 +1686,9 @@ fn load_model(
             )
         })?,
     );
+    if effective_backend == LlamaGpuBackend::Cuda {
+        register_active_cuda_model(&model);
+    }
     let file_size_mb = path_size_mb(&cache_key.0);
     let gpu_offload_ratio =
         effective_llama_gpu_offload_ratio(effective_n_gpu_layers, model.n_layer());

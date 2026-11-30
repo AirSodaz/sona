@@ -54,6 +54,31 @@ impl GpuBackendCapabilities {
     }
 }
 
+pub fn has_nvidia_gpu() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        false
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        static HAS_NVIDIA_GPU_CACHE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *HAS_NVIDIA_GPU_CACHE.get_or_init(|| {
+            let mut command = std::process::Command::new("nvidia-smi");
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::process::CommandExt;
+                command.creation_flags(0x0800_0000);
+            }
+            command
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .map(|status| status.success())
+                .unwrap_or(false)
+        })
+    }
+}
+
 pub fn resolve_gpu_acceleration(
     value: Option<String>,
 ) -> Result<Option<String>, RuntimeValidationError> {

@@ -296,13 +296,7 @@ pub fn try_auto_activate_cuda_addon_for_app<R: tauri::Runtime>(app: &tauri::AppH
     }
 }
 
-pub async fn activate_cuda_addon(
-    active_data_dir: &std::path::Path,
-) -> Result<sona_core::runtime::cuda_addon::CudaAddonInspection, String> {
-    use sona_core::runtime::cuda_addon::{CUDA_ADDON_SUBPATH, activate_cuda_addon_directory};
-
-    let cuda_dir = active_data_dir.join(CUDA_ADDON_SUBPATH);
-    let inspection = activate_cuda_addon_directory(&cuda_dir).map_err(|error| error.to_string())?;
+async fn hot_load_llama_cuda_backend() {
     match tokio::task::spawn_blocking(sona_llama_cpp::reload_cuda_backend).await {
         Ok(Ok(registered)) => {
             log::info!("[cuda-addon] hot-loaded llama.cpp CUDA backend: registered={registered}");
@@ -314,6 +308,16 @@ pub async fn activate_cuda_addon(
             log::warn!("[cuda-addon] join error while hot-loading llama.cpp CUDA backend: {error}");
         }
     }
+}
+
+pub async fn activate_cuda_addon(
+    active_data_dir: &std::path::Path,
+) -> Result<sona_core::runtime::cuda_addon::CudaAddonInspection, String> {
+    use sona_core::runtime::cuda_addon::{CUDA_ADDON_SUBPATH, activate_cuda_addon_directory};
+
+    let cuda_dir = active_data_dir.join(CUDA_ADDON_SUBPATH);
+    let inspection = activate_cuda_addon_directory(&cuda_dir).map_err(|error| error.to_string())?;
+    hot_load_llama_cuda_backend().await;
     Ok(inspection)
 }
 
@@ -409,7 +413,9 @@ pub async fn download_and_install_cuda_addon(
     .await;
 
     drop(_download_guard);
-    result.map_err(|error| error.to_string())
+    let inspection = result.map_err(|error| error.to_string())?;
+    hot_load_llama_cuda_backend().await;
+    Ok(inspection)
 }
 
 pub async fn download_and_install_cuda_addon_for_app<R: tauri::Runtime>(

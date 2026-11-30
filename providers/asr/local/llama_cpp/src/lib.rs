@@ -32,7 +32,7 @@ pub use batch::{
     LlamaGpuBackend, LlamaRuntimeError, clear_all_llama_models, effective_llama_execution_provider,
     effective_llama_execution_provider_for_backend, effective_llama_gpu_offload_ratio,
     gpu_backend_available, gpu_backend_capabilities, model_params_for_backend,
-    prune_idle_llama_models, reload_cuda_backend, unload_cuda_backend,
+    prune_idle_llama_models, register_active_cuda_model, reload_cuda_backend, unload_cuda_backend,
 };
 pub use llama_cpp_2;
 pub use llm::{

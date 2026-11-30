@@ -1365,7 +1365,11 @@ export function SettingsModelsTab({
             const isX86_64 = runtimeGpuCaps
               ? runtimeGpuCaps.arch === 'x86_64'
               : !/arm64|aarch64/i.test(navPlatform);
-            const vulkanUnsupported = isMac || !isX86_64;
+            const vulkanArchUnsupported = isMac || !isX86_64;
+            const vulkanRuntimeSupported = runtimeGpuCaps ? runtimeGpuCaps.backends.vulkan : true;
+            const vulkanUnsupported = vulkanArchUnsupported || !vulkanRuntimeSupported;
+            const metalRuntimeSupported = runtimeGpuCaps ? runtimeGpuCaps.backends.metal : true;
+            const metalUnsupported = !isMac || !metalRuntimeSupported;
             const cudaUnsupported = isMac || !isX86_64;
             const unsupportedReason = isMac
               ? t('settings.gpu_acceleration_not_supported_on_macos', {
@@ -1374,6 +1378,9 @@ export function SettingsModelsTab({
               : t('settings.gpu_acceleration_requires_x64', {
                   defaultValue: 'Only supported on 64-bit x86 systems',
                 });
+            const runtimeBackendUnavailable = t('settings.gpu_acceleration_backend_unavailable', {
+              defaultValue: 'Not available on this runtime or device',
+            });
             return (
               <div style={{ width: '140px' }}>
                 <Dropdown
@@ -1393,22 +1400,26 @@ export function SettingsModelsTab({
                     {
                       value: 'vulkan',
                       label: 'Vulkan',
-                      description: vulkanUnsupported
+                      description: vulkanArchUnsupported
                         ? unsupportedReason
-                        : t('settings.gpu_acceleration_vulkan_desc', {
-                            defaultValue: 'Cross-vendor GPU acceleration',
-                          }),
+                        : !vulkanRuntimeSupported
+                          ? runtimeBackendUnavailable
+                          : t('settings.gpu_acceleration_vulkan_desc', {
+                              defaultValue: 'Cross-vendor GPU acceleration',
+                            }),
                       disabled: vulkanUnsupported,
                     },
                     {
                       value: 'metal',
                       label: 'Metal',
-                      description: isMac
-                        ? t('settings.gpu_acceleration_metal_desc', {
-                            defaultValue: 'Apple native GPU acceleration',
-                          })
-                        : t('settings.gpu_acceleration_macos_only', { defaultValue: 'macOS only' }),
-                      disabled: !isMac,
+                      description: !isMac
+                        ? t('settings.gpu_acceleration_macos_only', { defaultValue: 'macOS only' })
+                        : !metalRuntimeSupported
+                          ? runtimeBackendUnavailable
+                          : t('settings.gpu_acceleration_metal_desc', {
+                              defaultValue: 'Apple native GPU acceleration',
+                            }),
+                      disabled: metalUnsupported,
                     },
                     {
                       value: 'cuda',

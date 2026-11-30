@@ -108,15 +108,31 @@ export function buildHardwareChecks(
       null;
 
     if (modeSupported === true) {
+      const caps = hardware?.gpuBackends;
+      const onnxRunsOnCpu =
+        Boolean(caps) &&
+        !caps?.onnx.cuda &&
+        (gpuMode === 'vulkan' ||
+          gpuMode === 'metal' ||
+          gpuMode === 'coreml' ||
+          (gpuMode === 'auto' && Boolean(caps?.llamaCpp.vulkan || caps?.llamaCpp.metal)));
+      const description = onnxRunsOnCpu
+        ? tr(
+            t,
+            'settings.diagnostics.gpu_llama_only',
+            'GPU acceleration ({{mode}}) is active for GGUF/llama.cpp models; ONNX/Sherpa-ONNX models run on CPU.',
+            { mode: modeLabel }
+          )
+        : tr(
+            t,
+            'settings.diagnostics.gpu_available',
+            'A compatible GPU acceleration backend is available.'
+          );
       return check(
         'gpu-acceleration',
         tr(t, 'settings.diagnostics.gpu_title', 'GPU Acceleration'),
         'ready',
-        tr(
-          t,
-          'settings.diagnostics.gpu_available',
-          'A compatible GPU acceleration backend is available.'
-        ),
+        description,
         undefined,
         gpuMeta
       );

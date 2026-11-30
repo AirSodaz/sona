@@ -1584,6 +1584,37 @@ describe('SettingsModelsTab speaker model selections', () => {
     });
   });
 
+  it('disables Vulkan on x86_64 when the runtime reports no Vulkan backend support', async () => {
+    vi.mocked(cudaAddonService.getGpuCapabilities).mockResolvedValueOnce({
+      os: 'windows',
+      arch: 'x86_64',
+      backends: {
+        cuda: false,
+        vulkan: false,
+        metal: false,
+        llamaCpp: { cuda: false, vulkan: false, metal: false },
+        onnx: { cuda: false, vulkan: false, metal: false },
+      },
+    });
+    setTestConfig({ gpuAcceleration: 'auto' });
+    renderTab(new Set());
+    await activateBatchScenarioAndExpandAdvanced();
+
+    await waitFor(() => {
+      fireEvent.click(screen.getByRole('button', { name: 'Auto' }));
+      const vulkanOption = screen.getByRole('option', { name: /Vulkan/i });
+      const cudaOption = screen.getByRole('option', { name: /^CUDA/i });
+      expect(
+        (vulkanOption as HTMLButtonElement).disabled ||
+          vulkanOption.getAttribute('aria-disabled') === 'true'
+      ).toBe(true);
+      expect(
+        (cudaOption as HTMLButtonElement).disabled ||
+          cudaOption.getAttribute('aria-disabled') === 'true'
+      ).toBe(false);
+    });
+  });
+
   it('uninstalls an installed CUDA addon and resets gpuAcceleration from cuda to auto', async () => {
     const installedStatus = cudaAddonInspection({
       isInstalled: true,

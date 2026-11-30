@@ -276,7 +276,11 @@ impl DesktopServicesBuilder {
             crate::integrations::llm::gpu_acceleration_provider(Arc::clone(&config)),
         ));
         let translation_pool = self.translation_pool.unwrap_or_else(|| {
-            Arc::new(crate::integrations::translation::TranslationModelPool::new())
+            let pool = crate::integrations::translation::TranslationModelPool::new();
+            pool.set_gpu_acceleration_provider(Some(
+                crate::integrations::llm::gpu_acceleration_provider(Arc::clone(&config)),
+            ));
+            Arc::new(pool)
         });
         let local_nmt_semaphore = Arc::new(tokio::sync::Semaphore::new(1));
         let local_llm_semaphore = Arc::new(tokio::sync::Semaphore::new(1));

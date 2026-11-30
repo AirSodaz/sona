@@ -125,8 +125,16 @@ impl GpuAccelerationPlan {
                 "cuda" => {
                     // CUDA acceleration excludes INT8 models (CPU is optimized for INT8)
                     if is_int8 {
+                        log::warn!(
+                            "[sherpa-onnx] Explicit CUDA acceleration requested for an INT8 quantized model; INT8 models run on CPU."
+                        );
                         "cpu".to_string()
                     } else {
+                        if !env.cuda_available {
+                            log::warn!(
+                                "[sherpa-onnx] Explicit CUDA acceleration requested, but the CUDA runtime or NVIDIA GPU does not appear available; attempting CUDA anyway."
+                            );
+                        }
                         "cuda".to_string()
                     }
                 }

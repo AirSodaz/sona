@@ -20,7 +20,7 @@ use sona_llama_cpp::llama_cpp_2::model::LlamaModel;
 use sona_llama_cpp::{
     LlamaGpuBackend, LlamaModelHandle, LlamaModelProvider,
     effective_llama_execution_provider_for_backend, effective_llama_gpu_offload_ratio,
-    model_params_for_backend,
+    model_params_for_backend, register_active_cuda_model,
 };
 use sona_translation_onnx::OnnxNmtAdapter;
 use tokio::sync::Notify;
@@ -165,20 +165,11 @@ impl LocalModelPool {
             .any(|(_, gpu_backend, _)| *gpu_backend == LlamaGpuBackend::Cuda)
     }
 
-    fn should_use_onnx_cuda(&self) -> bool {
-        if cfg!(target_os = "macos") || !sona_core::runtime::cuda_addon::is_cuda_addon_active() {
-            return false;
-        }
-        let configured = self
-            .gpu_acceleration_provider
+    fn configured_gpu_acceleration(&self) -> Option<String> {
+        self.gpu_acceleration_provider
             .read()
             .as_ref()
-            .and_then(|provider| provider());
-        let resolved = sona_core::runtime::gpu::resolve_gpu_acceleration(configured)
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| "auto".to_string());
-        matches!(resolved.as_str(), "auto" | "cuda")
+            .and_then(|provider| provider())
     }
     pub fn new() -> Arc<Self> {
         let pool = Arc::new(Self::default());
@@ -403,6 +394,9 @@ impl LocalModelPool {
         .map_err(|e| LlmPortError::new(LlmPortErrorKind::Unavailable, e.to_string()))??;
 
         let model_arc = Arc::new(loaded_model);
+        if effective_backend == LlamaGpuBackend::Cuda {
+            register_active_cuda_model(&model_arc);
+        }
         let active_leases = Arc::new(AtomicUsize::new(1));
         let last_used_at = Arc::new(Mutex::new(Instant::now()));
         let is_switched_out = Arc::new(AtomicBool::new(false));
@@ -515,10 +509,16 @@ impl LocalModelPool {
     ) -> Result<ModelLease<OnnxNmtAdapter>, TranslationPortError> {
         let src = crate::integrations::translation::normalize_language_code(source_lang);
         let tgt = crate::integrations::translation::normalize_language_code(target_lang);
-        let use_cuda = self.should_use_onnx_cuda();
-        let exec_provider = if use_cuda { "cuda" } else { "cpu" };
+        let configured_gpu = self.configured_gpu_acceleration();
+        let use_cuda = sona_translation_onnx::model::should_try_onnx_cuda(configured_gpu.as_deref());
+        let requested_mode = configured_gpu.unwrap_or_else(|| {
+            if use_cuda {
+                "auto".to_string()
+            } else {
+                "cpu".to_string()
+            }
+        });
         let cache_key = (src.to_string(), tgt.to_string(), use_cuda);
-        let onnx_entry_id = format!("pool_nmt:{src}->{tgt}:{exec_provider}");
 
         // Fast path: check if already loaded
         {
@@ -613,9 +613,14 @@ impl LocalModelPool {
         let registry = ModelMemoryRegistry::global();
         let window = registry.begin_load_window();
         let adapter = Arc::new(
-            OnnxNmtAdapter::new(Some(model_dir.clone()), 2).with_gpu_acceleration(exec_provider),
+            OnnxNmtAdapter::new(Some(model_dir.clone()), 2).with_gpu_acceleration(requested_mode),
         );
         adapter.ensure_loaded()?;
+
+        let actual_ep = adapter.execution_provider();
+        let actual_use_cuda = actual_ep == "cuda";
+        let actual_cache_key = (src.to_string(), tgt.to_string(), actual_use_cuda);
+        let onnx_entry_id = format!("pool_nmt:{src}->{tgt}:{actual_ep}");
 
         let active_leases = Arc::new(AtomicUsize::new(1));
         let last_used_at = Arc::new(Mutex::new(Instant::now()));
@@ -624,11 +629,11 @@ impl LocalModelPool {
         let measured = registry.finish_load_window(
             window,
             &ModelMemoryEstimationHint {
-                execution_provider: exec_provider.to_string(),
+                execution_provider: actual_ep.to_string(),
                 uses_mmap: false,
                 file_size_mb,
                 kv_cache_estimate_mb: None,
-                gpu_offload_ratio: Some(if use_cuda { 1.0 } else { 0.0 }),
+                gpu_offload_ratio: Some(if actual_use_cuda { 1.0 } else { 0.0 }),
             },
         );
         let memory_guard = registry.register_model(RegisteredModelSpec {
@@ -636,7 +641,7 @@ impl LocalModelPool {
             family: ModelFamily::OnnxNmt,
             display_name: format!("ONNX NMT ({src}->{tgt})"),
             model_path: model_dir.to_string_lossy().into_owned(),
-            execution_provider: exec_provider.to_string(),
+            execution_provider: actual_ep.to_string(),
             uses_mmap: false,
             file_size_mb,
             ram_delta_mb: measured.ram_delta_mb,
@@ -660,7 +665,7 @@ impl LocalModelPool {
 
         {
             let mut cache = self.onnx_models.lock();
-            cache.insert(cache_key, entry);
+            cache.insert(actual_cache_key, entry);
         }
 
         Ok(ModelLease {

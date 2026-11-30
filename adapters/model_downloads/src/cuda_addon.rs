@@ -9,9 +9,9 @@ use crate::downloads::{
 };
 use crate::mirror::{DownloadMirror, download_candidates};
 use crate::models::{ModelDownloadProgress, ModelDownloadStage};
-use sona_core::runtime::cuda_addon::{CudaAddonInspection, activate_cuda_addon_directory};
 use sona_core::runtime::cuda_addon::{
-    CudaAddonManifest, EXPECTED_CUDA_ADDON_LLAMA_CPP_REF, EXPECTED_CUDA_ADDON_SHERPA_ONNX_VERSION,
+    CudaAddonInspection, CudaAddonManifest, EXPECTED_CUDA_ADDON_LLAMA_CPP_REF,
+    EXPECTED_CUDA_ADDON_SHERPA_ONNX_VERSION, activate_cuda_addon_directory, deactivate_cuda_addon,
 };
 
 const DEFAULT_CUDA_ADDON_VERSION: &str = "0.3.0";
@@ -448,6 +448,31 @@ mod tests {
             "{error:?}"
         );
     }
+
+    #[test]
+    fn sync_staged_directory_removes_stale_files_and_replaces_existing() {
+        let root = tempfile::tempdir().unwrap();
+        let staging = root.path().join("staging");
+        let target = root.path().join("target");
+        std::fs::create_dir_all(target.join("nested")).unwrap();
+        std::fs::write(target.join("cudart64_110.dll"), b"stale").unwrap();
+        std::fs::write(target.join("nested").join("old.txt"), b"stale").unwrap();
+        std::fs::write(target.join("cudart64_12.dll"), b"old-v12").unwrap();
+
+        std::fs::create_dir_all(&staging).unwrap();
+        std::fs::write(staging.join("cudart64_12.dll"), b"new-v12").unwrap();
+        std::fs::write(staging.join("cublas64_12.dll"), b"new-cublas").unwrap();
+
+        sync_staged_directory(&staging, &target).unwrap();
+
+        assert!(!target.join("cudart64_110.dll").exists());
+        assert!(!target.join("nested").exists());
+        assert_eq!(std::fs::read(target.join("cudart64_12.dll")).unwrap(), b"new-v12");
+        assert_eq!(
+            std::fs::read(target.join("cublas64_12.dll")).unwrap(),
+            b"new-cublas"
+        );
+    }
 }
 
 pub fn default_cuda_addon_download_url(
@@ -592,6 +617,7 @@ where
     let staging_dir_clone = staging_dir.clone();
 
     let extract_res = tokio::task::spawn_blocking(move || {
+        deactivate_cuda_addon();
         extract_and_stage_cuda_addon(
             &extract_archive_path,
             &staging_dir_clone,
@@ -702,7 +728,7 @@ fn extract_and_stage_cuda_addon(
         )
     })?;
 
-    copy_dir_all(staging_dir, target_dir).map_err(|error| {
+    sync_staged_directory(staging_dir, target_dir).map_err(|error| {
         DownloadError::file_system(
             DownloadFileOperation::Publish,
             target_dir,
@@ -714,16 +740,38 @@ fn extract_and_stage_cuda_addon(
     Ok(())
 }
 
-fn copy_dir_all(src: &Path, dst: &Path) -> Result<(), std::io::Error> {
+fn sync_staged_directory(src: &Path, dst: &Path) -> Result<(), std::io::Error> {
     std::fs::create_dir_all(dst)?;
+    let mut expected_names = std::collections::HashSet::new();
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;
+        expected_names.insert(entry.file_name());
         let ty = entry.file_type()?;
         let dest_path = dst.join(entry.file_name());
         if ty.is_dir() {
-            copy_dir_all(&entry.path(), &dest_path)?;
+            if dest_path.is_file() {
+                std::fs::remove_file(&dest_path)?;
+            }
+            sync_staged_directory(&entry.path(), &dest_path)?;
         } else {
+            if dest_path.is_dir() {
+                std::fs::remove_dir_all(&dest_path)?;
+            }
             std::fs::copy(entry.path(), &dest_path)?;
+        }
+    }
+
+    // Prune files/dirs left behind by older addon versions so stale CUDA/cuDNN
+    // binaries cannot conflict with the updated runtime.
+    for entry in std::fs::read_dir(dst)? {
+        let entry = entry?;
+        if !expected_names.contains(&entry.file_name()) {
+            let stale_path = entry.path();
+            if stale_path.is_dir() {
+                std::fs::remove_dir_all(stale_path)?;
+            } else {
+                std::fs::remove_file(stale_path)?;
+            }
         }
     }
     Ok(())

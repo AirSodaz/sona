@@ -25,7 +25,7 @@ use sona_core::runtime::model_memory::{
 use crate::batch::{
     LlamaGpuBackend, effective_llama_execution_provider_for_backend,
     effective_llama_gpu_offload_ratio, get_llama_backend, model_params_for_backend,
-    resolve_gpu_offload_target_with_probe,
+    register_active_cuda_model, resolve_gpu_offload_target_with_probe,
 };
 
 pub const DEFAULT_LOCAL_LLM_MODEL: &str = "Qwen/Qwen3.5-4B";
@@ -715,6 +715,9 @@ fn load_cached_model(
             )
         })?,
     );
+    if effective_backend == LlamaGpuBackend::Cuda {
+        register_active_cuda_model(&model);
+    }
     let file_size_mb = path_size_mb(&cache_key.0);
     let gpu_offload_ratio =
         effective_llama_gpu_offload_ratio(effective_n_gpu_layers, model.n_layer());

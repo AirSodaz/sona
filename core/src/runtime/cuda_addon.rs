@@ -116,6 +116,9 @@ static WINDOWS_DLL_DIR_COOKIE: LazyLock<Mutex<Option<isize>>> = LazyLock::new(||
 #[cfg(target_os = "windows")]
 static WINDOWS_PRELOADED_MODULES: LazyLock<Mutex<Vec<isize>>> =
     LazyLock::new(|| Mutex::new(Vec::new()));
+#[cfg(target_os = "linux")]
+static LINUX_PRELOADED_MODULES: LazyLock<Mutex<Vec<isize>>> =
+    LazyLock::new(|| Mutex::new(Vec::new()));
 
 pub const DEFAULT_CUDA_MAJOR_VERSION: &str = "12";
 
@@ -477,12 +480,15 @@ fn activate_windows_cuda_addon_directory(
         *cookie_guard = Some(cookie as isize);
     }
 
+    let mut attempted_pe_count = 0usize;
     let mut newly_loaded = Vec::new();
+    let mut last_preload_error: Option<String> = None;
     for file_name in windows_addon_load_order(dir, cuda_version) {
         let dll_path = dir.join(&file_name);
         if !dll_path.is_file() || !is_pe_binary(&dll_path) {
             continue;
         }
+        attempted_pe_count += 1;
         let wide_file: Vec<u16> = dll_path
             .as_os_str()
             .encode_wide()
@@ -501,9 +507,17 @@ fn activate_windows_cuda_addon_directory(
                 "[cuda-addon] failed to preload {}: {err}",
                 dll_path.display()
             );
+            last_preload_error = Some(format!("{}: {err}", dll_path.display()));
         } else {
             newly_loaded.push(handle as isize);
         }
+    }
+
+    if attempted_pe_count > 0 && newly_loaded.is_empty() {
+        return Err(CudaAddonActivationError::SystemError(
+            last_preload_error
+                .unwrap_or_else(|| "failed to load any CUDA runtime DLL".to_string()),
+        ));
     }
 
     if let Ok(mut modules) = WINDOWS_PRELOADED_MODULES.lock() {
@@ -541,6 +555,7 @@ fn preload_linux_cuda_addon_libraries(
 
     unsafe extern "C" {
         fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
+        fn dlclose(handle: *mut c_void) -> c_int;
         fn dlerror() -> *const c_char;
     }
 
@@ -575,17 +590,26 @@ fn preload_linux_cuda_addon_libraries(
     load_order.push("libggml-cuda.so".to_string());
     load_order.push("libonnxruntime_providers_cuda.so".to_string());
 
+    let mut newly_loaded = Vec::new();
     for file_name in load_order {
         let lib_path = dir.join(&file_name);
         if !lib_path.is_file() || !is_elf_binary(&lib_path) {
             continue;
         }
-        let c_path = CString::new(lib_path.as_os_str().as_bytes()).map_err(|error| {
-            CudaAddonActivationError::SystemError(format!(
-                "Invalid library path {}: {error}",
-                lib_path.display()
-            ))
-        })?;
+        let c_path = match CString::new(lib_path.as_os_str().as_bytes()) {
+            Ok(path) => path,
+            Err(error) => {
+                for handle in newly_loaded.drain(..).rev() {
+                    unsafe {
+                        let _ = dlclose(handle as *mut c_void);
+                    }
+                }
+                return Err(CudaAddonActivationError::SystemError(format!(
+                    "Invalid library path {}: {error}",
+                    lib_path.display()
+                )));
+            }
+        };
         // SAFETY: `c_path` is a NUL-terminated path to an existing ELF shared object.
         let handle = unsafe { dlopen(c_path.as_ptr(), RTLD_NOW | RTLD_GLOBAL) };
         if handle.is_null() {
@@ -598,11 +622,26 @@ fn preload_linux_cuda_addon_libraries(
                     CStr::from_ptr(ptr).to_string_lossy().into_owned()
                 }
             };
+            for loaded_handle in newly_loaded.drain(..).rev() {
+                unsafe {
+                    let _ = dlclose(loaded_handle as *mut c_void);
+                }
+            }
             return Err(CudaAddonActivationError::SystemError(format!(
                 "Failed to load {}: {err_msg}",
                 lib_path.display()
             )));
         }
+        newly_loaded.push(handle as isize);
+    }
+
+    if let Ok(mut modules) = LINUX_PRELOADED_MODULES.lock() {
+        for handle in modules.drain(..).rev() {
+            unsafe {
+                let _ = dlclose(handle as *mut c_void);
+            }
+        }
+        *modules = newly_loaded;
     }
 
     Ok(())
@@ -628,6 +667,21 @@ pub fn deactivate_cuda_addon() {
         {
             unsafe {
                 let _ = RemoveDllDirectory(cookie as *mut c_void);
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        use std::ffi::{c_int, c_void};
+        unsafe extern "C" {
+            fn dlclose(handle: *mut c_void) -> c_int;
+        }
+        if let Ok(mut modules) = LINUX_PRELOADED_MODULES.lock() {
+            for handle in modules.drain(..).rev() {
+                unsafe {
+                    let _ = dlclose(handle as *mut c_void);
+                }
             }
         }
     }

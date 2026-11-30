@@ -57,6 +57,15 @@ impl OnnxNmtAdapter {
             .and_then(|provider| provider())
     }
 
+    /// Returns the execution provider actually bound by the loaded model (`"cuda"` or `"cpu"`).
+    pub fn execution_provider(&self) -> &'static str {
+        self.model
+            .read()
+            .as_ref()
+            .map(OnnxNmtModel::execution_provider)
+            .unwrap_or("cpu")
+    }
+
     pub fn ensure_loaded(&self) -> Result<(), TranslationPortError> {
         {
             let read = self.model.read();
