@@ -589,12 +589,21 @@ async fn switch_cuda_addon_for_data_directory<R: Runtime>(
     app: &AppHandle<R>,
     target_data_dir: &Path,
 ) {
+    let _backend_mutation_guard =
+        match tokio::task::spawn_blocking(sona_llama_cpp::begin_cuda_backend_mutation).await {
+            Ok(guard) => guard,
+            Err(error) => {
+                log::warn!("[cuda-addon] failed to coordinate backend switch: {error}");
+                return;
+            }
+        };
     if let Some(services) = app.try_state::<crate::services::DesktopServices>() {
         let has_active_cuda = crate::commands::downloads::release_idle_cuda_caches(&services).await;
         if has_active_cuda {
             log::warn!(
                 "[cuda-addon] switching data directory while active CUDA model leases still exist"
             );
+            return;
         }
     }
     match tokio::task::spawn_blocking(sona_llama_cpp::unload_cuda_backend).await {
@@ -602,12 +611,15 @@ async fn switch_cuda_addon_for_data_directory<R: Runtime>(
             log::warn!(
                 "[cuda-addon] llama.cpp CUDA backend stayed loaded while switching data directory"
             );
+            return;
         }
         Ok(Err(error)) => {
             log::warn!("[cuda-addon] failed to unload llama.cpp CUDA backend: {error}");
+            return;
         }
         Err(error) => {
             log::warn!("[cuda-addon] join error while unloading llama.cpp CUDA backend: {error}");
+            return;
         }
         Ok(Ok(true)) => {}
     }

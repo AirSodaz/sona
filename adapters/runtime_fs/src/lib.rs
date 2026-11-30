@@ -582,7 +582,10 @@ pub fn inspect_default_desktop_cuda_addon() -> Option<CudaAddonInspection> {
 
 pub fn try_auto_activate_cuda_addon_for_models_dir(models_dir: Option<&Path>) -> bool {
     let mut candidates = Vec::new();
-    if let Some(addon_dir) = models_dir.and_then(Path::parent).map(|p| p.join(CUDA_ADDON_SUBPATH)) {
+    if let Some(addon_dir) = models_dir
+        .and_then(Path::parent)
+        .map(|p| p.join(CUDA_ADDON_SUBPATH))
+    {
         candidates.push(addon_dir);
     }
     if let Some(default_dir) = default_desktop_cuda_addon_dir()

@@ -326,6 +326,10 @@ pub async fn activate_cuda_addon(
     let _lifecycle_guard = CUDA_ADDON_LIFECYCLE_LOCK.try_lock().map_err(|_| {
         "Another CUDA runtime addon operation is currently in progress.".to_string()
     })?;
+    let _backend_mutation_guard =
+        tokio::task::spawn_blocking(sona_llama_cpp::begin_cuda_backend_mutation)
+            .await
+            .map_err(|error| error.to_string())?;
     let cuda_dir = active_data_dir.join(CUDA_ADDON_SUBPATH);
     let inspection = activate_cuda_addon_directory(&cuda_dir).map_err(|error| error.to_string())?;
     if !hot_load_llama_cuda_backend().await? {
@@ -346,6 +350,10 @@ pub async fn uninstall_cuda_addon(
     let _lifecycle_guard = CUDA_ADDON_LIFECYCLE_LOCK.try_lock().map_err(|_| {
         "Another CUDA runtime addon operation is currently in progress.".to_string()
     })?;
+    let _backend_mutation_guard =
+        tokio::task::spawn_blocking(sona_llama_cpp::begin_cuda_backend_mutation)
+            .await
+            .map_err(|error| error.to_string())?;
     if has_active_pool_cuda {
         return Err(
             "Cannot uninstall the CUDA runtime addon while a CUDA model is actively running."
@@ -366,8 +374,7 @@ pub async fn uninstall_cuda_addon(
     match uninstall_cuda_addon_directory(&cuda_dir) {
         Ok(result) => Ok(result),
         Err(error) => {
-            if sona_core::runtime::cuda_addon::inspect_cuda_addon_directory(&cuda_dir)
-                .is_compatible
+            if sona_core::runtime::cuda_addon::inspect_cuda_addon_directory(&cuda_dir).is_compatible
             {
                 let _ = sona_core::runtime::cuda_addon::activate_cuda_addon_directory(&cuda_dir);
                 let _ = hot_load_llama_cuda_backend().await;
@@ -427,8 +434,8 @@ where
 {
     use sona_core::runtime::cuda_addon::CUDA_ADDON_SUBPATH;
     use sona_model_downloads::{
-        default_cuda_addon_download_url, download_and_install_cuda_addon_with_prepare as download_addon,
-        parse_download_mirror,
+        default_cuda_addon_download_url,
+        download_and_install_cuda_addon_with_prepare as download_addon, parse_download_mirror,
     };
 
     let _lifecycle_guard = CUDA_ADDON_LIFECYCLE_LOCK.try_lock().map_err(|_| {
@@ -454,6 +461,29 @@ where
     let _download_guard = state.register_download(download_id.clone(), notify.clone());
     let emitter_clone = Arc::clone(&emitter);
     let event_download_id = download_id.clone();
+    let mutation_guard_holder = Arc::new(std::sync::Mutex::new(
+        None::<sona_llama_cpp::batch::CudaBackendMutationGuard>,
+    ));
+    let callback_guard_holder = Arc::clone(&mutation_guard_holder);
+    let prepare_callback = Arc::new(std::sync::Mutex::new(Some(prepare_before_install)));
+    let callback_prepare = Arc::clone(&prepare_callback);
+    let guarded_prepare = move || {
+        let guard_holder = Arc::clone(&callback_guard_holder);
+        let prepare = Arc::clone(&callback_prepare);
+        async move {
+            let mutation_guard =
+                tokio::task::spawn_blocking(sona_llama_cpp::begin_cuda_backend_mutation)
+                    .await
+                    .map_err(|error| error.to_string())?;
+            *guard_holder.lock().map_err(|error| error.to_string())? = Some(mutation_guard);
+            let mut prepare = prepare
+                .lock()
+                .map_err(|error| error.to_string())?
+                .take()
+                .ok_or_else(|| "CUDA addon preparation callback already used.".to_string())?;
+            prepare().await
+        }
+    };
 
     let result = download_addon(
         state.client(),
@@ -474,7 +504,7 @@ where
                 );
             }
         },
-        prepare_before_install,
+        guarded_prepare,
     )
     .await;
 

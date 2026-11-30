@@ -383,28 +383,32 @@ impl LocalModelPool {
         let registry = ModelMemoryRegistry::global();
         let window = registry.begin_load_window();
         let path_to_load = cache_key.0.clone();
-        let loaded_model = tokio::task::spawn_blocking(move || {
+        let model_arc = tokio::task::spawn_blocking(move || {
+            let _cuda_load_guard = (effective_backend == LlamaGpuBackend::Cuda)
+                .then(sona_llama_cpp::begin_cuda_model_load);
             let (params, _, _) =
                 model_params_for_backend(effective_n_gpu_layers, effective_backend).map_err(
                     |error| LlmPortError::new(LlmPortErrorKind::Unavailable, error.to_string()),
                 )?;
-            LlamaModel::load_from_file(backend, &path_to_load, &params).map_err(|error| {
-                LlmPortError::new(
-                    LlmPortErrorKind::Unavailable,
-                    format!(
-                        "Failed to load llama.cpp model from '{}': {error}",
-                        path_to_load.display()
-                    ),
-                )
-            })
+            let model =
+                LlamaModel::load_from_file(backend, &path_to_load, &params).map_err(|error| {
+                    LlmPortError::new(
+                        LlmPortErrorKind::Unavailable,
+                        format!(
+                            "Failed to load llama.cpp model from '{}': {error}",
+                            path_to_load.display()
+                        ),
+                    )
+                })?;
+            let model_arc = Arc::new(model);
+            if effective_backend == LlamaGpuBackend::Cuda {
+                register_active_cuda_model(&model_arc);
+            }
+            Ok::<_, LlmPortError>(model_arc)
         })
         .await
         .map_err(|e| LlmPortError::new(LlmPortErrorKind::Unavailable, e.to_string()))??;
 
-        let model_arc = Arc::new(loaded_model);
-        if effective_backend == LlamaGpuBackend::Cuda {
-            register_active_cuda_model(&model_arc);
-        }
         let active_leases = Arc::new(AtomicUsize::new(1));
         let last_used_at = Arc::new(Mutex::new(Instant::now()));
         let is_switched_out = Arc::new(AtomicBool::new(false));

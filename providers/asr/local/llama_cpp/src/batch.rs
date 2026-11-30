@@ -57,6 +57,75 @@ struct GuardedLlamaModel {
 
 static BACKEND: OnceLock<Result<LlamaBackend, String>> = OnceLock::new();
 static LOADED_CUDA_BACKEND_REG: Mutex<Option<usize>> = Mutex::new(None);
+static CUDA_BACKEND_LIFECYCLE: std::sync::LazyLock<(
+    Mutex<CudaBackendLifecycle>,
+    std::sync::Condvar,
+)> = std::sync::LazyLock::new(|| {
+    (
+        Mutex::new(CudaBackendLifecycle::default()),
+        std::sync::Condvar::new(),
+    )
+});
+
+#[derive(Default)]
+struct CudaBackendLifecycle {
+    active_loads: usize,
+    mutation_in_progress: bool,
+}
+
+/// Keeps addon mutation from racing a CUDA model load.
+pub struct CudaBackendMutationGuard;
+
+impl Drop for CudaBackendMutationGuard {
+    fn drop(&mut self) {
+        let (state, changed) = &*CUDA_BACKEND_LIFECYCLE;
+        let mut state = state.lock().unwrap_or_else(|error| error.into_inner());
+        state.mutation_in_progress = false;
+        changed.notify_all();
+    }
+}
+
+pub struct CudaModelLoadGuard;
+
+impl Drop for CudaModelLoadGuard {
+    fn drop(&mut self) {
+        let (state, changed) = &*CUDA_BACKEND_LIFECYCLE;
+        let mut state = state.lock().unwrap_or_else(|error| error.into_inner());
+        state.active_loads = state.active_loads.saturating_sub(1);
+        changed.notify_all();
+    }
+}
+
+/// Waits for CUDA model loads to finish and prevents new loads until the guard drops.
+pub fn begin_cuda_backend_mutation() -> CudaBackendMutationGuard {
+    let (state, changed) = &*CUDA_BACKEND_LIFECYCLE;
+    let mut state = state.lock().unwrap_or_else(|error| error.into_inner());
+    while state.mutation_in_progress {
+        state = changed
+            .wait(state)
+            .unwrap_or_else(|error| error.into_inner());
+    }
+    state.mutation_in_progress = true;
+    while state.active_loads > 0 {
+        state = changed
+            .wait(state)
+            .unwrap_or_else(|error| error.into_inner());
+    }
+    CudaBackendMutationGuard
+}
+
+/// Marks a CUDA model load so addon mutation waits until the model is registered.
+pub fn begin_cuda_model_load() -> CudaModelLoadGuard {
+    let (state, changed) = &*CUDA_BACKEND_LIFECYCLE;
+    let mut state = state.lock().unwrap_or_else(|error| error.into_inner());
+    while state.mutation_in_progress {
+        state = changed
+            .wait(state)
+            .unwrap_or_else(|error| error.into_inner());
+    }
+    state.active_loads += 1;
+    CudaModelLoadGuard
+}
 /// Tracks every live `LlamaModel` allocated with the CUDA backend—even after a
 /// cache clear—so `unload_cuda_backend` never unloads `ggml-cuda` underneath an
 /// in-flight ASR/LLM call.
@@ -1589,6 +1658,9 @@ fn init_inference_with_backend(
     } else {
         0
     };
+    let (_, effective_backend, _) = model_params_for_backend(requested_layers, gpu_backend)
+        .map_err(|error| AsrPortError::new(AsrPortErrorKind::Model, error.to_string()))?;
+    let _cuda_load_guard = (effective_backend == LlamaGpuBackend::Cuda).then(begin_cuda_model_load);
     let (model, effective_backend) =
         load_model(backend, model_path, gpu_backend, requested_layers)?;
     let use_gpu = effective_backend.is_gpu();

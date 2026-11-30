@@ -378,9 +378,8 @@ pub async fn run_server(config: ApiServerRuntimeConfig) -> Result<(), ApiServerR
     let job_manager_clone = job_manager.clone();
     let models_dir_clone = models_dir.clone();
     let worker_defaults = transcription_defaults.clone();
-    let live_gpu_acceleration = Arc::new(RwLock::new(
-        transcription_defaults.gpu_acceleration.clone(),
-    ));
+    let live_gpu_acceleration =
+        Arc::new(RwLock::new(transcription_defaults.gpu_acceleration.clone()));
     let worker_live_gpu_acceleration = Arc::clone(&live_gpu_acceleration);
     let worker_batch_transcriber = batch_transcriber.clone();
     let worker_batch_plan_resolver = batch_plan_resolver.clone();

@@ -702,6 +702,8 @@ fn load_cached_model(
     // Evict unused models
     cache.retain(|k, entry| k == &cache_key || Arc::strong_count(&entry.model) > 1);
 
+    let _cuda_load_guard =
+        (effective_backend == LlamaGpuBackend::Cuda).then(crate::batch::begin_cuda_model_load);
     let registry = ModelMemoryRegistry::global();
     let window = registry.begin_load_window();
     let model = Arc::new(

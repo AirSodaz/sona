@@ -58,9 +58,8 @@ impl GpuBackendCapabilities {
 const NVIDIA_PROBE_NEGATIVE_TTL: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[cfg(not(target_os = "macos"))]
-static NVIDIA_GPU_CACHE: std::sync::LazyLock<
-    std::sync::Mutex<Option<(bool, std::time::Instant)>>,
-> = std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
+static NVIDIA_GPU_CACHE: std::sync::LazyLock<std::sync::Mutex<Option<(bool, std::time::Instant)>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
 
 /// Clears the cached result of [`has_nvidia_gpu`] so the next check re-probes the driver.
 pub fn invalidate_nvidia_gpu_cache() {

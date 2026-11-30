@@ -196,10 +196,7 @@ fn build_nmt_sessions(
             (Ok(enc), Ok(dec)) => {
                 log::info!(
                     "[onnx-nmt] loaded encoder/decoder sessions in {} with CUDA execution provider",
-                    encoder_path
-                        .parent()
-                        .unwrap_or(encoder_path)
-                        .display()
+                    encoder_path.parent().unwrap_or(encoder_path).display()
                 );
                 return Ok((enc, dec, "cuda"));
             }
@@ -641,7 +638,10 @@ mod tests {
 
     #[test]
     fn onnx_cuda_policy_disables_cuda_for_cpu_vulkan_and_metal() {
-        assert_eq!(resolve_onnx_cuda_policy(Some("cpu")).unwrap(), OnnxCudaPolicy::CpuOnly);
+        assert_eq!(
+            resolve_onnx_cuda_policy(Some("cpu")).unwrap(),
+            OnnxCudaPolicy::CpuOnly
+        );
         assert_eq!(
             resolve_onnx_cuda_policy(Some("vulkan")).unwrap(),
             OnnxCudaPolicy::CpuOnly
@@ -655,14 +655,20 @@ mod tests {
                 resolve_onnx_cuda_policy(Some("auto")).unwrap(),
                 OnnxCudaPolicy::Auto
             );
-            assert_eq!(resolve_onnx_cuda_policy(None).unwrap(), OnnxCudaPolicy::Auto);
+            assert_eq!(
+                resolve_onnx_cuda_policy(None).unwrap(),
+                OnnxCudaPolicy::Auto
+            );
         }
     }
 
     #[test]
     fn onnx_cache_mode_separates_explicit_cuda_auto_and_cpu() {
         if cfg!(target_os = "macos") {
-            assert_eq!(resolve_onnx_cache_mode(Some("cuda")), OnnxCacheMode::CpuOnly);
+            assert_eq!(
+                resolve_onnx_cache_mode(Some("cuda")),
+                OnnxCacheMode::CpuOnly
+            );
             return;
         }
         let cuda_mode = resolve_onnx_cache_mode(Some("cuda"));

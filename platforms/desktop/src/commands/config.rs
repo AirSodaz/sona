@@ -35,7 +35,9 @@ pub async fn save_app_config(
         .get("gpuAcceleration")
         .and_then(|v| v.as_str())
         .map(str::to_string);
-    if let Some(controller) = tauri::Manager::try_state::<crate::app::server::ApiServerController>(&app) {
+    if let Some(controller) =
+        tauri::Manager::try_state::<crate::app::server::ApiServerController>(&app)
+    {
         controller.replace_gpu_acceleration(gpu_mode).await;
     }
     Ok(())

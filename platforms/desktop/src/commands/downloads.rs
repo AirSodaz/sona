@@ -207,9 +207,6 @@ pub async fn download_cuda_addon(
             let local_model_pool = std::sync::Arc::clone(&local_model_pool);
             let translation_pool = std::sync::Arc::clone(&translation_pool);
             async move {
-                if !cuda_dir.exists() {
-                    return Ok(());
-                }
                 let has_active_pool_cuda = release_idle_cuda_caches_parts(
                     &asr,
                     &local_model_pool,
@@ -221,6 +218,9 @@ pub async fn download_cuda_addon(
                         "Cannot update the CUDA runtime addon while a CUDA model is actively running."
                             .to_string(),
                     );
+                }
+                if !cuda_dir.exists() {
+                    return Ok(());
                 }
                 let unloaded = tokio::task::spawn_blocking(sona_llama_cpp::unload_cuda_backend)
                     .await
