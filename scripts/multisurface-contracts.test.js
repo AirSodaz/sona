@@ -557,24 +557,54 @@ test('API server consumes runtime capability ports from host composition roots',
   const desktop = read('platforms', 'desktop', 'src', 'app', 'server.rs');
   const cli = read('platforms', 'cli', 'src', 'serve.rs');
   const adapters = [
-    ['media_validator', 'sona_media_detector::MagicNumberMediaFileValidator'],
-    ['gpu_availability', 'sona_sherpa_onnx::gpu::LocalGpuAvailabilityProvider'],
-    ['model_catalog', 'sona_runtime_fs::RuntimeModelCatalogProvider'],
-    ['batch_plan_resolver', 'sona_runtime_fs::RuntimeBatchTranscribePlanResolver'],
+    [
+      'media_validator',
+      'sona_media_detector::MagicNumberMediaFileValidator',
+      'sona_media_detector::MagicNumberMediaFileValidator',
+    ],
+    [
+      'gpu_availability',
+      'DesktopGpuAvailabilityProvider',
+      'CliGpuAvailabilityProvider',
+    ],
+    [
+      'model_catalog',
+      'sona_runtime_fs::RuntimeModelCatalogProvider',
+      'sona_runtime_fs::RuntimeModelCatalogProvider',
+    ],
+    [
+      'batch_plan_resolver',
+      'sona_runtime_fs::RuntimeBatchTranscribePlanResolver',
+      'sona_runtime_fs::RuntimeBatchTranscribePlanResolver',
+    ],
   ];
 
-  for (const [field, adapter] of adapters) {
-    const composition = new RegExp(
-      `${field}:\\s*Arc::new\\(\\s*${adapter.replaceAll('.', '\\.') }\\s*,?\\s*\\)`,
-      'gu',
-    );
+  for (const [field, desktopAdapter, cliAdapter] of adapters) {
+    const composition = field === 'gpu_availability'
+      ? new RegExp(
+          `${field}:\\s*Arc::new\\(\\s*${desktopAdapter.replaceAll('.', '\\.') }\\s*\\{`,
+          'gu',
+        )
+      : new RegExp(
+          `${field}:\\s*Arc::new\\(\\s*${desktopAdapter.replaceAll('.', '\\.') }\\s*,?\\s*\\)`,
+          'gu',
+        );
     assert.equal(
       Array.from(desktop.matchAll(composition)).length,
       2,
       `Desktop must compose ${field} in both API server start paths`,
     );
+    const cliComposition = field === 'gpu_availability'
+      ? new RegExp(
+          `${field}:\\s*Arc::new\\(\\s*${cliAdapter.replaceAll('.', '\\.') }\\s*\\{`,
+          'gu',
+        )
+      : new RegExp(
+          `${field}:\\s*Arc::new\\(\\s*${cliAdapter.replaceAll('.', '\\.') }\\s*,?\\s*\\)`,
+          'gu',
+        );
     assert.equal(
-      Array.from(cli.matchAll(composition)).length,
+      Array.from(cli.matchAll(cliComposition)).length,
       1,
       `CLI must compose ${field} in its API server start path`,
     );

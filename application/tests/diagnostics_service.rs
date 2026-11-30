@@ -480,6 +480,7 @@ fn service_snapshot_preserves_the_existing_camel_case_json_contract() {
             "hardware": {
                 "gpuAvailable": null,
                 "gpuProbeError": null,
+                "gpuBackends": null,
                 "cudaAddon": null,
                 "os": "",
                 "arch": ""
