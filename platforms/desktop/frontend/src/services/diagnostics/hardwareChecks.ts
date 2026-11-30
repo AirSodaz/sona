@@ -10,8 +10,6 @@ function formatAccelerationLabel(mode: string): string {
       return 'Metal';
     case 'vulkan':
       return 'Vulkan';
-    case 'directml':
-      return 'DirectML';
     case 'coreml':
       return 'CoreML';
     case 'cpu':
@@ -81,11 +79,7 @@ export function buildHardwareChecks(
 
     if (hardware?.gpuAvailable === false) {
       const explicitGpuRequested =
-        gpuMode === 'cuda' ||
-        gpuMode === 'vulkan' ||
-        gpuMode === 'metal' ||
-        gpuMode === 'directml' ||
-        gpuMode === 'coreml';
+        gpuMode === 'cuda' || gpuMode === 'vulkan' || gpuMode === 'metal';
       if (explicitGpuRequested) {
         return check(
           'gpu-acceleration',

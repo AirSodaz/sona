@@ -481,49 +481,7 @@ impl BatchTranscriptionJob {
         let is_int8 = is_int8_model(&self.model_path, self.file_config.as_ref());
         let gpu_plan =
             resolve_gpu_acceleration_plan(self.gpu_acceleration.as_deref(), is_int8).await;
-        let mut last_error = None;
-        let mut fallback_notice: Option<GpuFallbackNotice> = None;
 
-        for provider in gpu_plan.provider_options() {
-            if observer.is_cancelled() {
-                return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
-            }
-            match self
-                .transcribe_with_provider(provider.as_deref(), Arc::clone(&observer))
-                .await
-            {
-                Ok(segments) => {
-                    if let Some(notice) = fallback_notice.take()
-                        && !self.quiet
-                    {
-                        log::warn!(
-                            "DirectML transcription failed, retrying with CPU: {}",
-                            notice.error
-                        );
-                    }
-                    return Ok(segments);
-                }
-                Err(error)
-                    if provider
-                        .as_deref()
-                        .map(|provider| gpu_plan.should_retry_after_failure(provider))
-                        .unwrap_or(false) =>
-                {
-                    fallback_notice = Some(GpuFallbackNotice::directml_retry(error.to_string()));
-                    last_error = Some(error);
-                }
-                Err(error) => return Err(error),
-            }
-        }
-
-        Err(last_error.unwrap_or_else(|| AsrPortError::runtime("Recognizer creation failed.")))
-    }
-
-    async fn transcribe_with_provider(
-        &self,
-        provider: Option<&str>,
-        observer: Arc<dyn BatchTranscriptionObserver>,
-    ) -> Result<Vec<TranscriptSegment>, AsrPortError> {
         let is_same_model = self
             .alignment_model
             .as_deref()
@@ -541,6 +499,70 @@ impl BatchTranscriptionJob {
         let punctuation =
             get_or_create_punctuation(&self.punct_engines, self.punctuation_model.as_deref())?;
 
+        if observer.is_cancelled() {
+            return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
+        }
+
+        let mut decoded_samples: Option<Arc<Vec<f32>>> = None;
+        let mut last_error = None;
+        let mut fallback_notice: Option<GpuFallbackNotice> = None;
+
+        for provider in gpu_plan.provider_options() {
+            if observer.is_cancelled() {
+                return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
+            }
+            match self
+                .transcribe_with_provider(
+                    provider.as_deref(),
+                    &mut decoded_samples,
+                    aligner.clone(),
+                    punctuation.clone(),
+                    Arc::clone(&observer),
+                )
+                .await
+            {
+                Ok(segments) => {
+                    if let Some(notice) = fallback_notice.take()
+                        && !self.quiet
+                    {
+                        let to_provider = provider.as_deref().unwrap_or("cpu");
+                        log::warn!(
+                            "{} transcription failed, retrying with {}: {}",
+                            notice.from_provider,
+                            to_provider,
+                            notice.error
+                        );
+                    }
+                    return Ok(segments);
+                }
+                Err(error)
+                    if provider
+                        .as_deref()
+                        .map(|provider| gpu_plan.should_retry_after_failure(provider))
+                        .unwrap_or(false) =>
+                {
+                    let failed_provider = provider.as_deref().unwrap_or("unknown");
+                    fallback_notice = Some(GpuFallbackNotice::cpu_fallback(
+                        failed_provider,
+                        error.to_string(),
+                    ));
+                    last_error = Some(error);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+
+        Err(last_error.unwrap_or_else(|| AsrPortError::runtime("Recognizer creation failed.")))
+    }
+
+    async fn transcribe_with_provider(
+        &self,
+        provider: Option<&str>,
+        decoded_samples: &mut Option<Arc<Vec<f32>>>,
+        aligner: Option<Arc<dyn SegmentAlignerPort>>,
+        punctuation: Option<Arc<dyn PunctuationModel>>,
+        observer: Arc<dyn BatchTranscriptionObserver>,
+    ) -> Result<Vec<TranscriptSegment>, AsrPortError> {
         let cache_key = OfflineRecognizerCacheKey {
             model_path: self.model_path.clone(),
             model_type: self.model_type.clone(),
@@ -553,35 +575,44 @@ impl BatchTranscriptionJob {
         };
 
         let recognizer = get_or_create_offline_recognizer(cache_key)?;
-        let samples = extract_and_resample_audio_with_options(
-            &self.input_path,
-            16000,
-            self.ffmpeg_enabled,
-            self.ffmpeg_path.as_deref(),
-        )
-        .await?;
-        observer.on_progress(5.0);
-        if let Some(path) = self.save_to_path.as_ref() {
-            save_wav_file(&samples, 16000, path).map_err(|error| {
-                AsrPortError::new(
-                    AsrPortErrorKind::FileSystem,
-                    format!("Failed to save resampled audio {}: {error}", path.display()),
+        let samples = match decoded_samples.as_ref() {
+            Some(existing) => Arc::clone(existing),
+            None => {
+                let raw_samples = extract_and_resample_audio_with_options(
+                    &self.input_path,
+                    16000,
+                    self.ffmpeg_enabled,
+                    self.ffmpeg_path.as_deref(),
                 )
-            })?;
-        }
-        if observer.is_cancelled() {
-            return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
-        }
-        let samples = Arc::new(samples);
-        log::info!(
-            "[BatchASR] audio_decoded instance_id={} samples={} sample_rate=16000 duration_s={:.3}",
-            diagnostic_label(observer.diagnostic_id()),
-            samples.len(),
-            samples.len() as f64 / 16000.0,
-        );
+                .await?;
+                observer.on_progress(5.0);
+                if let Some(path) = self.save_to_path.as_ref() {
+                    save_wav_file(&raw_samples, 16000, path).map_err(|error| {
+                        AsrPortError::new(
+                            AsrPortErrorKind::FileSystem,
+                            format!("Failed to save resampled audio {}: {error}", path.display()),
+                        )
+                    })?;
+                }
+                if observer.is_cancelled() {
+                    return Err(
+                        AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"),
+                    );
+                }
+                let arc_samples = Arc::new(raw_samples);
+                log::info!(
+                    "[BatchASR] audio_decoded instance_id={} samples={} sample_rate=16000 duration_s={:.3}",
+                    diagnostic_label(observer.diagnostic_id()),
+                    arc_samples.len(),
+                    arc_samples.len() as f64 / 16000.0,
+                );
+                *decoded_samples = Some(Arc::clone(&arc_samples));
+                arc_samples
+            }
+        };
         let samples_clone = Arc::clone(&samples);
         let recognizer_clone = recognizer.clone();
-        let punctuation_clone = punctuation.clone();
+        let punctuation_clone = punctuation;
         let vad_engines_clone = self.vad_engines.clone();
         let vad_model_clone = self.vad_model.clone();
         let vad_buffer = self.vad_buffer;
@@ -609,7 +640,7 @@ impl BatchTranscriptionJob {
         if observer.is_cancelled() {
             return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
         }
-        let segments = if let Some(aligner) = aligner.as_ref() {
+        let segments = if let Some(aligner) = aligner {
             observer.on_progress(92.0);
             match aligner.align_segments(&samples, 16000, &segments).await {
                 Ok(aligned) => aligned,

@@ -343,4 +343,33 @@ describe('SettingsApiServerTab', () => {
     expect(invokeTauri).not.toHaveBeenCalledWith(TauriCommand.apiServer.start, expect.anything());
     vi.useRealTimers();
   });
+
+  it('shows GPU acceleration as Disabled when gpuAcceleration is configured to cpu', async () => {
+    currentConfig = buildTestConfig({
+      httpServerEnabled: true,
+      httpServerHost: '127.0.0.1',
+      httpServerPort: 14200,
+      httpServerApiKey: 'original-key',
+      gpuAcceleration: 'cpu',
+    });
+    vi.mocked(invokeTauri).mockResolvedValueOnce({
+      health: { status: 'ok', uptime: 120, activeJobs: 0, pendingJobs: 0, cacheSpaceBytes: 0 },
+      info: {
+        platform: 'win32',
+        gpuAvailable: true,
+        models: [],
+        vadInstalled: true,
+        punctuationInstalled: true,
+      },
+      jobs: {},
+    } as never);
+
+    await act(async () => {
+      render(<SettingsApiServerTab />);
+    });
+
+    await waitFor(() => {
+      screen.getByText('Disabled');
+    });
+  });
 });

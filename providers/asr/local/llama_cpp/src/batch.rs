@@ -208,26 +208,13 @@ impl LlamaBatchTranscriptionJob {
     ) -> Result<Vec<TranscriptSegment>, AsrPortError> {
         let backend = backend()?;
         let enable_gpu = resolve_asr_gpu_offload(self.gpu_offload);
-        let (model, mut mtmd) = match init_inference(
+        let (mut model, mut mtmd, mut used_gpu) = init_inference_with_fallback(
             backend,
             &self.model_path,
             &self.mmproj_path,
             self.num_threads,
             enable_gpu,
-        ) {
-            Ok(pair) => pair,
-            Err(error) if enable_gpu => {
-                log::warn!("llama.cpp GPU offload failed; retrying on CPU: {error}");
-                init_inference(
-                    backend,
-                    &self.model_path,
-                    &self.mmproj_path,
-                    self.num_threads,
-                    false,
-                )?
-            }
-            Err(error) => return Err(error),
-        };
+        )?;
         if !mtmd.support_audio() {
             return Err(AsrPortError::new(
                 AsrPortErrorKind::Model,
@@ -257,7 +244,7 @@ impl LlamaBatchTranscriptionJob {
         let audio_segments = self.plan_audio_segments(&samples, sample_rate, observer.as_ref())?;
         let punctuation =
             load_configured_punctuation(&self.punct_engines, self.punctuation_model.as_deref())?;
-        let prompt = qwen3_asr_prompt(&model, &self.hotwords, self.language_prefill)?;
+        let mut prompt = qwen3_asr_prompt(&model, &self.hotwords, self.language_prefill)?;
         let add_special = true;
         let language_forced = self.language_prefill.is_some();
         let segment_total = audio_segments.len();
@@ -277,7 +264,7 @@ impl LlamaBatchTranscriptionJob {
                 continue;
             }
             let segment_samples = samples[start_sample..end_sample].to_vec();
-            if let Some(mut segment_result) = transcribe_segment(
+            let segment_outcome = match transcribe_segment(
                 backend,
                 &model,
                 &mut mtmd,
@@ -290,7 +277,47 @@ impl LlamaBatchTranscriptionJob {
                 segment_index,
                 segment_total,
                 observer.as_ref(),
-            )? {
+            ) {
+                Ok(result) => result,
+                Err(error)
+                    if used_gpu
+                        && !observer.is_cancelled()
+                        && error.kind != AsrPortErrorKind::InvalidRequest
+                        && error.code() != "TASK_CANCELLED"
+                        && !error.message.contains("Task cancelled") =>
+                {
+                    log::warn!(
+                        "llama.cpp GPU inference failed on segment {segment_index}; reloading on CPU: {error}"
+                    );
+                    let (cpu_model, cpu_mtmd) = init_inference(
+                        backend,
+                        &self.model_path,
+                        &self.mmproj_path,
+                        self.num_threads,
+                        false,
+                    )?;
+                    model = cpu_model;
+                    mtmd = cpu_mtmd;
+                    used_gpu = false;
+                    prompt = qwen3_asr_prompt(&model, &self.hotwords, self.language_prefill)?;
+                    transcribe_segment(
+                        backend,
+                        &model,
+                        &mut mtmd,
+                        &prompt,
+                        add_special,
+                        language_forced,
+                        self.num_threads,
+                        &segment_samples,
+                        &segment,
+                        segment_index,
+                        segment_total,
+                        observer.as_ref(),
+                    )?
+                }
+                Err(error) => return Err(error),
+            };
+            if let Some(mut segment_result) = segment_outcome {
                 segment_result.text =
                     apply_optional_punctuation(punctuation.as_deref(), &segment_result.text);
                 if !segment_result.text.is_empty() {
@@ -1269,6 +1296,25 @@ pub(crate) fn init_inference(
         )
     })?;
     Ok((model, mtmd))
+}
+
+pub(crate) fn init_inference_with_fallback(
+    backend: &'static LlamaBackend,
+    model_path: &Path,
+    mmproj_path: &Path,
+    num_threads: i32,
+    enable_gpu: bool,
+) -> Result<(Arc<LlamaModel>, MtmdContext, bool), AsrPortError> {
+    match init_inference(backend, model_path, mmproj_path, num_threads, enable_gpu) {
+        Ok((model, mtmd)) => Ok((model, mtmd, enable_gpu)),
+        Err(error) if enable_gpu => {
+            log::warn!("llama.cpp GPU offload failed; retrying on CPU: {error}");
+            let (model, mtmd) =
+                init_inference(backend, model_path, mmproj_path, num_threads, false)?;
+            Ok((model, mtmd, false))
+        }
+        Err(error) => Err(error),
+    }
 }
 
 fn load_model(

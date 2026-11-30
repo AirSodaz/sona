@@ -3,7 +3,6 @@ import { getEffectiveConfigSnapshot } from '../stores/effectiveConfigStore';
 import { useSpeakerNotificationStore } from '../stores/speakerNotificationStore';
 import type { AppConfig } from '../types/config';
 import type { TranscriptSegment, TranscriptUpdate } from '../types/transcript';
-import { extractErrorMessage } from '../utils/errorUtils';
 import { logger } from '../utils/logger';
 import { getScenarioLanguage } from '../utils/scenarioModels';
 import { normalizeTranscriptSegments } from '../utils/transcriptTiming';
@@ -425,39 +424,20 @@ export class TranscriptionService {
     onInstanceId?: (instanceId: string) => void,
     projectId?: string | null
   ): Promise<TranscriptSegment[]> {
-    try {
-      return await this._transcribeFileInternal(
-        filePath,
-        undefined,
-        onProgress,
-        onSegment,
-        language,
-        saveToPath,
-        configOverride,
-        onInstanceId,
-        projectId
-      );
-    } catch (error) {
-      if (extractErrorMessage(error).includes('COREML_FAILURE')) {
-        return await this._transcribeFileInternal(
-          filePath,
-          'cpu',
-          onProgress,
-          onSegment,
-          language,
-          saveToPath,
-          configOverride,
-          onInstanceId,
-          projectId
-        );
-      }
-      throw error;
-    }
+    return await this._transcribeFileInternal(
+      filePath,
+      onProgress,
+      onSegment,
+      language,
+      saveToPath,
+      configOverride,
+      onInstanceId,
+      projectId
+    );
   }
 
   private async _transcribeFileInternal(
     filePath: string,
-    _provider?: string,
     onProgress?: (progress: number) => void,
     onSegment?: TranscriptionCallback,
     language?: string,

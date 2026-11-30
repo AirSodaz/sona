@@ -224,6 +224,9 @@ async fn inspect_system(args: &DoctorArgs) -> DoctorReport {
     let models_status = inspect_models(args.models_dir.as_deref());
 
     // 4. Hardware acceleration
+    let _ = sona_runtime_fs::try_auto_activate_cuda_addon_for_models_dir(Some(Path::new(
+        &models_status.path,
+    )));
     let hw_status = inspect_hardware().await;
     // 5. Config
     let config_status = inspect_config(args.config.as_deref());
@@ -262,12 +265,22 @@ async fn inspect_hardware() -> DoctorHardwareStatus {
 
     #[cfg(not(target_os = "macos"))]
     {
-        let cuda_available = sona_sherpa_onnx::gpu::check_gpu_availability()
+        let cuda_runtime_ready = sona_sherpa_onnx::gpu::check_gpu_availability()
             .await
             .unwrap_or(false);
-        if cuda_available {
+        let nvidia_gpu_present = if cuda_runtime_ready {
+            true
+        } else {
+            sona_sherpa_onnx::gpu::has_nvidia_gpu().await
+        };
+        if cuda_runtime_ready {
             available_modes.push("cuda".to_string());
             details.push("NVIDIA CUDA detected and available");
+        } else if nvidia_gpu_present {
+            available_modes.push("cuda".to_string());
+            details.push(
+                "NVIDIA GPU detected (install CUDA addon for native Sherpa/llama.cpp CUDA acceleration)",
+            );
         }
         if check_vulkan_availability().await {
             available_modes.push("vulkan".to_string());
@@ -289,6 +302,12 @@ async fn inspect_hardware() -> DoctorHardwareStatus {
 
 #[cfg(not(target_os = "macos"))]
 async fn check_vulkan_availability() -> bool {
+    let llama_gpu = tokio::task::spawn_blocking(sona_llama_cpp::gpu_backend_available)
+        .await
+        .unwrap_or(false);
+    if llama_gpu {
+        return true;
+    }
     tokio::process::Command::new("vulkaninfo")
         .arg("--summary")
         .output()

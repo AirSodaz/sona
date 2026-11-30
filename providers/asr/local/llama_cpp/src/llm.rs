@@ -202,10 +202,36 @@ impl LlamaCppLlmEngine {
         Self::resolve_n_gpu_layers_with_provider(self.gpu_acceleration_provider.as_ref())
     }
 
+    async fn acquire_model_with_layers(
+        &self,
+        backend: &'static LlamaBackend,
+        model_path: &Path,
+        n_gpu_layers: u32,
+    ) -> Result<LlamaModelHandle, LlmPortError> {
+        if let Some(provider) = &self.model_provider {
+            provider
+                .acquire_model(backend, model_path, n_gpu_layers)
+                .await
+        } else {
+            let path = model_path.to_path_buf();
+            let model = tokio::task::spawn_blocking(move || {
+                load_cached_model(backend, &path, n_gpu_layers)
+            })
+            .await
+            .map_err(|error| {
+                LlmPortError::new(
+                    LlmPortErrorKind::Unavailable,
+                    format!("Failed to load llama.cpp model: {error}"),
+                )
+            })??;
+            Ok(LlamaModelHandle::from_model(model))
+        }
+    }
+
     async fn acquire_model_for_path(
         &self,
         model_path: &Path,
-    ) -> Result<(&'static LlamaBackend, LlamaModelHandle), LlmPortError> {
+    ) -> Result<(&'static LlamaBackend, LlamaModelHandle, u32), LlmPortError> {
         let gpu_provider = self.gpu_acceleration_provider.clone();
         let (backend, n_gpu_layers) = tokio::task::spawn_blocking(move || {
             let backend = get_llama_backend().map_err(|error| {
@@ -225,25 +251,20 @@ impl LlamaCppLlmEngine {
             )
         })??;
 
-        let handle = if let Some(provider) = &self.model_provider {
-            provider
-                .acquire_model(backend, model_path, n_gpu_layers)
-                .await?
-        } else {
-            let path = model_path.to_path_buf();
-            let model = tokio::task::spawn_blocking(move || {
-                load_cached_model(backend, &path, n_gpu_layers)
-            })
+        match self
+            .acquire_model_with_layers(backend, model_path, n_gpu_layers)
             .await
-            .map_err(|error| {
-                LlmPortError::new(
-                    LlmPortErrorKind::Unavailable,
-                    format!("Failed to load llama.cpp model: {error}"),
-                )
-            })??;
-            LlamaModelHandle::from_model(model)
-        };
-        Ok((backend, handle))
+        {
+            Ok(handle) => Ok((backend, handle, n_gpu_layers)),
+            Err(error) if n_gpu_layers > 0 => {
+                log::warn!(
+                    "[LocalLLM] GPU model load failed (n_gpu_layers={n_gpu_layers}); retrying on CPU: {error}"
+                );
+                let handle = self.acquire_model_with_layers(backend, model_path, 0).await?;
+                Ok((backend, handle, 0))
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Acquires a handle to the requested LLaMA model from the provider or cache.
@@ -252,7 +273,7 @@ impl LlamaCppLlmEngine {
         model_name_or_path: &str,
     ) -> Result<LlamaModelHandle, LlmPortError> {
         let model_path = self.resolve_model_path(model_name_or_path, None)?;
-        let (_, handle) = self.acquire_model_for_path(&model_path).await?;
+        let (_, handle, _) = self.acquire_model_for_path(&model_path).await?;
         Ok(handle)
     }
 
@@ -899,10 +920,15 @@ struct GenerationContext {
     delta_sender: Option<tokio::sync::mpsc::UnboundedSender<String>>,
 }
 
+struct LlmGenerationFailure {
+    error: LlmPortError,
+    pre_generation: bool,
+}
+
 fn run_llama_generation(
     backend: &'static LlamaBackend,
     gen_ctx: GenerationContext,
-) -> Result<StandardLlmResponse, LlmPortError> {
+) -> Result<StandardLlmResponse, LlmGenerationFailure> {
     let model = gen_ctx.model;
     let prompt_tokens = gen_ctx.prompt_tokens;
     let max_output_tokens = gen_ctx.max_output_tokens;
@@ -934,11 +960,12 @@ fn run_llama_generation(
 
     let mut context = model
         .new_context(backend, context_params)
-        .map_err(|error| {
-            LlmPortError::new(
+        .map_err(|error| LlmGenerationFailure {
+            error: LlmPortError::new(
                 LlmPortErrorKind::Unavailable,
                 format!("Failed to create llama.cpp context: {error}"),
-            )
+            ),
+            pre_generation: true,
         })?;
 
     // Ingest prompt tokens in batches
@@ -950,19 +977,25 @@ fn run_llama_generation(
         for (offset, &token) in chunk.iter().enumerate() {
             let pos = (current_pos + offset) as i32;
             let is_last = (current_pos + offset) == prompt_tokens.len() - 1;
-            batch.add(token, pos, &[0], is_last).map_err(|error| {
-                LlmPortError::new(
-                    LlmPortErrorKind::Unavailable,
-                    format!("Failed to add token to batch: {error}"),
-                )
-            })?;
+            batch
+                .add(token, pos, &[0], is_last)
+                .map_err(|error| LlmGenerationFailure {
+                    error: LlmPortError::new(
+                        LlmPortErrorKind::Unavailable,
+                        format!("Failed to add token to batch: {error}"),
+                    ),
+                    pre_generation: true,
+                })?;
         }
-        context.decode(&mut batch).map_err(|error| {
-            LlmPortError::new(
-                LlmPortErrorKind::Unavailable,
-                format!("llama.cpp prompt evaluation failed: {error}"),
-            )
-        })?;
+        context
+            .decode(&mut batch)
+            .map_err(|error| LlmGenerationFailure {
+                error: LlmPortError::new(
+                    LlmPortErrorKind::Unavailable,
+                    format!("llama.cpp prompt evaluation failed: {error}"),
+                ),
+                pre_generation: true,
+            })?;
         current_pos += chunk.len();
     }
 
@@ -1012,18 +1045,22 @@ fn run_llama_generation(
         batch.clear();
         batch
             .add(token, current_pos as i32, &[0], true)
-            .map_err(|error| {
-                LlmPortError::new(
+            .map_err(|error| LlmGenerationFailure {
+                error: LlmPortError::new(
                     LlmPortErrorKind::Unavailable,
                     format!("Failed to add generated token to batch: {error}"),
-                )
+                ),
+                pre_generation: false,
             })?;
-        context.decode(&mut batch).map_err(|error| {
-            LlmPortError::new(
-                LlmPortErrorKind::Unavailable,
-                format!("llama.cpp token generation step failed: {error}"),
-            )
-        })?;
+        context
+            .decode(&mut batch)
+            .map_err(|error| LlmGenerationFailure {
+                error: LlmPortError::new(
+                    LlmPortErrorKind::Unavailable,
+                    format!("llama.cpp token generation step failed: {error}"),
+                ),
+                pre_generation: false,
+            })?;
         current_pos += 1;
     }
 
@@ -1081,7 +1118,7 @@ impl LlamaCppLlmEngine {
             Some(request.config.base_url.as_str()),
         )?;
 
-        let (backend, model) = self.acquire_model_for_path(&model_path).await?;
+        let (backend, model, actual_n_gpu_layers) = self.acquire_model_for_path(&model_path).await?;
         let reasoning_enabled = request.effective_reasoning_enabled();
         let thinking_level = request.effective_thinking_level();
         let prompt = format_prompt(
@@ -1124,6 +1161,10 @@ impl LlamaCppLlmEngine {
             &thinking_level,
         );
         let temperature = request.effective_temperature().unwrap_or(0.7);
+        let fallback_prompt_tokens = (actual_n_gpu_layers > 0).then(|| prompt_tokens.clone());
+        let fallback_delta_sender = (actual_n_gpu_layers > 0)
+            .then(|| delta_sender.clone())
+            .flatten();
 
         let gen_ctx = GenerationContext {
             model,
@@ -1134,14 +1175,48 @@ impl LlamaCppLlmEngine {
             delta_sender,
         };
 
-        tokio::task::spawn_blocking(move || run_llama_generation(backend, gen_ctx))
-            .await
-            .map_err(|error| {
-                LlmPortError::new(
-                    LlmPortErrorKind::Unavailable,
-                    format!("Local LLM generation task failed: {error}"),
-                )
-            })?
+        let first_attempt =
+            tokio::task::spawn_blocking(move || run_llama_generation(backend, gen_ctx))
+                .await
+                .map_err(|error| {
+                    LlmPortError::new(
+                        LlmPortErrorKind::Unavailable,
+                        format!("Local LLM generation task failed: {error}"),
+                    )
+                })?;
+
+        match first_attempt {
+            Ok(response) => Ok(response),
+            Err(LlmGenerationFailure {
+                error,
+                pre_generation: true,
+            }) if actual_n_gpu_layers > 0 => {
+                log::warn!(
+                    "[LocalLLM] GPU inference setup failed (n_gpu_layers={actual_n_gpu_layers}); retrying on CPU: {error}"
+                );
+                let cpu_model = self
+                    .acquire_model_with_layers(backend, &model_path, 0)
+                    .await?;
+                let cpu_ctx = GenerationContext {
+                    model: cpu_model,
+                    prompt_tokens: fallback_prompt_tokens.unwrap_or_default(),
+                    max_output_tokens,
+                    temperature,
+                    reasoning_enabled,
+                    delta_sender: fallback_delta_sender,
+                };
+                tokio::task::spawn_blocking(move || run_llama_generation(backend, cpu_ctx))
+                    .await
+                    .map_err(|join_error| {
+                        LlmPortError::new(
+                            LlmPortErrorKind::Unavailable,
+                            format!("Local LLM generation task failed: {join_error}"),
+                        )
+                    })?
+                    .map_err(|failure| failure.error)
+            }
+            Err(failure) => Err(failure.error),
+        }
     }
 }
 

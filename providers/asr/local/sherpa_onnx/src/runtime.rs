@@ -1045,20 +1045,20 @@ mod tests {
         let pool = RecognizerPool::new();
         let key_base = key(None);
 
-        // Load model on directml
-        let (cell_dml, is_new1) = pool
+        // Load model on cuda
+        let (cell_cuda, is_new1) = pool
             .recognizer_cell_for_gpu_plan(
                 &key_base,
-                vec![Some("directml".to_string())],
-                Some("directml".to_string()),
+                vec![Some("cuda".to_string())],
+                Some("cuda".to_string()),
             )
             .await;
         assert!(is_new1);
-        let rec_dml = Arc::new(Recognizer::test_dummy());
-        assert!(cell_dml.set(rec_dml).is_ok());
+        let rec_cuda = Arc::new(Recognizer::test_dummy());
+        assert!(cell_cuda.set(rec_cuda).is_ok());
         assert_eq!(pool.cached_recognizer_count().await, 1);
 
-        // Switch to cpu only: directml is idle and should be evicted
+        // Switch to cpu only: cuda is idle and should be evicted
         let (cell_cpu, is_new2) = pool
             .recognizer_cell_for_gpu_plan(
                 &key_base,
@@ -1067,8 +1067,8 @@ mod tests {
             )
             .await;
         assert!(is_new2);
-        assert!(!Arc::ptr_eq(&cell_dml, &cell_cpu));
-        // DirectML instance was evicted, only CPU instance remains
+        assert!(!Arc::ptr_eq(&cell_cuda, &cell_cpu));
+        // CUDA instance was evicted, only CPU instance remains
         assert_eq!(pool.cached_recognizer_count().await, 1);
     }
 

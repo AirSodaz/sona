@@ -1190,6 +1190,36 @@ describe('SettingsModelsTab speaker model selections', () => {
     expect(cudaAddonService.downloadAndInstall).not.toHaveBeenCalled();
   });
 
+  it('activates and switches to CUDA for a compatible inactive addon even when an optional update is available', async () => {
+    const inactiveCompatibleStatus = cudaAddonInspection({
+      isInstalled: true,
+      isActive: false,
+      isCompatible: true,
+      version: '0.3.0',
+      cudaVersion: '12.4',
+      llamaCppRef: 'b11429',
+      sherpaOnnxVersion: '2.0.3',
+      requiredVersion: '0.3.1',
+      updateAvailable: true,
+    });
+    const activatedStatus = { ...inactiveCompatibleStatus, isActive: true };
+    vi.mocked(cudaAddonService.getStatus).mockResolvedValueOnce(inactiveCompatibleStatus);
+    vi.mocked(cudaAddonService.activate).mockResolvedValueOnce(activatedStatus);
+
+    setTestConfig({ gpuAcceleration: 'auto' });
+    renderTab(new Set());
+    await activateBatchScenarioAndExpandAdvanced();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Auto' }));
+    fireEvent.click(screen.getByRole('option', { name: /^CUDA/ }));
+
+    await waitFor(() => {
+      expect(cudaAddonService.activate).toHaveBeenCalledTimes(1);
+      expect(useConfigStore.getState().config.gpuAcceleration).toBe('cuda');
+    });
+    expect(cudaAddonService.downloadAndInstall).not.toHaveBeenCalled();
+  });
+
   it('shows an update action for an installed addon with incompatible dependencies', async () => {
     const confirmSpy = vi.spyOn(useDialogStore.getState(), 'confirm').mockResolvedValueOnce(true);
     const alertSpy = vi.spyOn(useDialogStore.getState(), 'alert').mockResolvedValueOnce(undefined);

@@ -3,7 +3,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 fn main() {
-    println!("cargo:rustc-check-cfg=cfg(sona_sherpa_directml)");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=SHERPA_ONNX_LIB_DIR");
 

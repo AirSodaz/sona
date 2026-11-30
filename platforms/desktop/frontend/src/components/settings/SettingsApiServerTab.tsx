@@ -529,7 +529,7 @@ export function SettingsApiServerTab(): React.JSX.Element {
                     })}
                   </div>
                   <div className="status-card-value">
-                    {info?.gpuAvailable
+                    {info?.gpuAvailable && (config.gpuAcceleration ?? 'auto') !== 'cpu'
                       ? t('common.enabled', { defaultValue: 'Enabled' })
                       : t('common.disabled', { defaultValue: 'Disabled' })}
                   </div>

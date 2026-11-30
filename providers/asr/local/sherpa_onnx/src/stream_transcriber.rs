@@ -199,6 +199,7 @@ impl StreamTranscriptionJob {
         let mut last_error = None;
         let mut fallback_notice: Option<GpuFallbackNotice> = None;
         let mut active_recognizer = None;
+        let mut active_provider: Option<String> = None;
 
         for provider in gpu_plan.provider_options() {
             if observer.is_cancelled() {
@@ -216,6 +217,7 @@ impl StreamTranscriptionJob {
             };
             match get_or_create_offline_recognizer(cache_key) {
                 Ok(recognizer) => {
+                    active_provider = provider;
                     active_recognizer = Some(recognizer);
                     break;
                 }
@@ -225,8 +227,11 @@ impl StreamTranscriptionJob {
                         .map(|p| gpu_plan.should_retry_after_failure(p))
                         .unwrap_or(false)
                     {
-                        fallback_notice =
-                            Some(GpuFallbackNotice::directml_retry(error.to_string()));
+                        let failed_provider = provider.as_deref().unwrap_or("unknown");
+                        fallback_notice = Some(GpuFallbackNotice::cpu_fallback(
+                            failed_provider,
+                            error.to_string(),
+                        ));
                         last_error = Some(error);
                     } else {
                         return Err(error);
@@ -246,8 +251,11 @@ impl StreamTranscriptionJob {
         if let Some(notice) = fallback_notice.take()
             && !self.quiet
         {
+            let to_provider = active_provider.as_deref().unwrap_or(&notice.to_provider);
             log::warn!(
-                "DirectML stream recognizer initialization failed, retrying with CPU: {}",
+                "{} stream recognizer initialization failed, retrying with {}: {}",
+                notice.from_provider,
+                to_provider,
                 notice.error
             );
         }

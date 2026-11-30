@@ -363,6 +363,14 @@ pub fn activate_cuda_addon_directory(
         }
     }
 
+    #[cfg(target_os = "linux")]
+    {
+        preload_linux_cuda_addon_libraries(
+            dir,
+            inspection.cuda_version.as_deref().unwrap_or(DEFAULT_CUDA_MAJOR_VERSION),
+        )?;
+    }
+
     if let Ok(mut lock) = ACTIVE_CUDA_ADDON_DIR.lock() {
         *lock = Some(dir.to_path_buf());
     }
@@ -370,6 +378,81 @@ pub fn activate_cuda_addon_directory(
     let mut active_inspection = inspection;
     active_inspection.is_active = true;
     Ok(active_inspection)
+}
+
+#[cfg(target_os = "linux")]
+fn is_elf_binary(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut magic = [0u8; 4];
+    file.read_exact(&mut magic).is_ok() && magic == *b"\x7fELF"
+}
+
+#[cfg(target_os = "linux")]
+fn preload_linux_cuda_addon_libraries(
+    dir: &Path,
+    cuda_version: &str,
+) -> Result<(), CudaAddonActivationError> {
+    use std::ffi::{CStr, CString, c_char, c_int, c_void};
+    use std::os::unix::ffi::OsStrExt;
+
+    const RTLD_NOW: c_int = 0x2;
+    const RTLD_GLOBAL: c_int = 0x100;
+
+    unsafe extern "C" {
+        fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
+        fn dlerror() -> *const c_char;
+    }
+
+    let major = cuda_major_version(cuda_version);
+    let cudart = if major == "11" {
+        "libcudart.so.11.0".to_string()
+    } else {
+        format!("libcudart.so.{major}")
+    };
+    // Load base CUDA runtime libraries first with RTLD_GLOBAL so downstream
+    // dlopen calls from ggml-cuda and onnxruntime resolve them in-process.
+    let load_order = [
+        cudart,
+        format!("libcublasLt.so.{major}"),
+        format!("libcublas.so.{major}"),
+        "libggml-cuda.so".to_string(),
+        "libonnxruntime_providers_cuda.so".to_string(),
+    ];
+
+    for file_name in load_order {
+        let lib_path = dir.join(&file_name);
+        if !lib_path.is_file() || !is_elf_binary(&lib_path) {
+            continue;
+        }
+        let c_path = CString::new(lib_path.as_os_str().as_bytes()).map_err(|error| {
+            CudaAddonActivationError::SystemError(format!(
+                "Invalid library path {}: {error}",
+                lib_path.display()
+            ))
+        })?;
+        // SAFETY: `c_path` is a NUL-terminated path to an existing ELF shared object.
+        let handle = unsafe { dlopen(c_path.as_ptr(), RTLD_NOW | RTLD_GLOBAL) };
+        if handle.is_null() {
+            // SAFETY: `dlerror` returns a thread-local C string describing the last dlopen failure.
+            let err_msg = unsafe {
+                let ptr = dlerror();
+                if ptr.is_null() {
+                    "unknown dlopen error".to_string()
+                } else {
+                    CStr::from_ptr(ptr).to_string_lossy().into_owned()
+                }
+            };
+            return Err(CudaAddonActivationError::SystemError(format!(
+                "Failed to load {}: {err_msg}",
+                lib_path.display()
+            )));
+        }
+    }
+
+    Ok(())
 }
 
 pub fn deactivate_cuda_addon() {

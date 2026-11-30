@@ -541,7 +541,7 @@ fn is_gpu_provider(provider: &str) -> bool {
     let lower = provider.trim().to_ascii_lowercase();
     matches!(
         lower.as_str(),
-        "cuda" | "directml" | "vulkan" | "metal" | "gpu" | "auto"
+        "cuda" | "vulkan" | "metal" | "gpu" | "auto"
     )
 }
 
@@ -772,7 +772,7 @@ mod tests {
         let measured = registry.finish_load_window(
             window,
             &ModelMemoryEstimationHint {
-                execution_provider: "directml".to_string(),
+                execution_provider: "cuda".to_string(),
                 uses_mmap: false,
                 file_size_mb: Some(180.0),
                 kv_cache_estimate_mb: None,
@@ -794,7 +794,7 @@ mod tests {
             family: ModelFamily::AsrStreaming,
             display_name: "SenseVoice".to_string(),
             model_path: "models/sensevoice".to_string(),
-            execution_provider: "directml".to_string(),
+            execution_provider: "cuda".to_string(),
             uses_mmap: false,
             file_size_mb: Some(180.0),
             ram_delta_mb: measured.ram_delta_mb,

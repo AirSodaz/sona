@@ -148,6 +148,15 @@ pub async fn run_transcribe(
         ));
     }
     let config = load_config(args.config.as_ref())?;
+    let cuda_models_dir_hint = args
+        .asr
+        .models_dir
+        .clone()
+        .or_else(|| config.as_ref().and_then(|c| c.models_dir.clone()))
+        .or_else(crate::desktop_paths::default_models_dir);
+    let _ = sona_runtime_fs::try_auto_activate_cuda_addon_for_models_dir(
+        cuda_models_dir_hint.as_deref(),
+    );
     let mut resolved_online = args.asr.online.resolve_with_config(
         config.as_ref().and_then(|c| c.online_provider.clone()),
         config.as_ref().and_then(|c| c.api_key_env.clone()),

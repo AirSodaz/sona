@@ -117,6 +117,10 @@ pub fn init(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         .build()
         .map_err(|e| format!("Failed to build DesktopServices: {e}"))?;
 
+    crate::platform::model_downloads::try_auto_activate_cuda_addon(
+        &desktop_services.active_data_dir(),
+    );
+
     let agent_facade = crate::platform::agent_control::AgentControlFacade::new(
         desktop_services.clone(),
         Some(app.handle().clone()),

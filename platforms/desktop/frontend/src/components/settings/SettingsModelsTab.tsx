@@ -248,12 +248,9 @@ export function SettingsModelsTab({
             return;
           }
         }
-        // The update feed is advisory: an installed, compatible addon stays usable
-        // when the release lookup is unreachable.
-        const needsInstall =
-          !currentStatus.isInstalled ||
-          !currentStatus.isCompatible ||
-          currentStatus.updateAvailable;
+        // Only require download/install when no compatible addon is installed on disk;
+        // an already compatible addon stays usable even if an optional update exists.
+        const needsInstall = !currentStatus.isInstalled || !currentStatus.isCompatible;
         if (needsInstall) {
           if (currentStatus.updateCheckError || !currentStatus.downloadUrl) {
             const message =
@@ -274,6 +271,20 @@ export function SettingsModelsTab({
             });
           }
           return;
+        }
+        if (!currentStatus.isActive) {
+          try {
+            const activated = await cudaAddonService.activate();
+            setCudaStatus(activated);
+          } catch (error) {
+            const message = String(error);
+            setCudaStatusError(message);
+            useDialogStore.getState().alert(message, {
+              title: t('settings.cuda_addon_download_title'),
+              variant: 'error',
+            });
+            return;
+          }
         }
       }
       updateConfig({

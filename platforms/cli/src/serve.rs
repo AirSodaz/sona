@@ -15,6 +15,31 @@ use sona_core::transcription::transcript::TranscriptSegment;
 #[derive(Clone, Default)]
 struct CliApiServerPlatform;
 
+#[derive(Clone, Debug)]
+struct CliGpuAvailabilityProvider {
+    gpu_acceleration: Option<String>,
+}
+
+#[async_trait::async_trait]
+impl sona_core::ports::runtime::GpuAvailabilityPort for CliGpuAvailabilityProvider {
+    async fn is_gpu_available(&self) -> bool {
+        if self
+            .gpu_acceleration
+            .as_deref()
+            .is_some_and(|mode| mode.trim().eq_ignore_ascii_case("cpu"))
+        {
+            return false;
+        }
+        let sherpa_gpu = sona_sherpa_onnx::gpu::check_gpu_availability()
+            .await
+            .unwrap_or(false);
+        let llama_gpu = tokio::task::spawn_blocking(sona_llama_cpp::gpu_backend_available)
+            .await
+            .unwrap_or(false);
+        sherpa_gpu || llama_gpu
+    }
+}
+
 #[async_trait::async_trait]
 impl ApiServerPlatform for CliApiServerPlatform {
     async fn transcribe_online_batch(
@@ -89,6 +114,14 @@ pub async fn run_serve(
     io: &mut (dyn crate::CliIo + Send),
 ) -> CliResult<CliOutput> {
     let config = load_config(args.config.as_ref())?;
+    let cuda_models_dir_hint = args
+        .models_dir
+        .clone()
+        .or_else(|| config.as_ref().and_then(|c| c.models_dir.clone()))
+        .or_else(crate::desktop_paths::default_models_dir);
+    let _ = sona_runtime_fs::try_auto_activate_cuda_addon_for_models_dir(
+        cuda_models_dir_hint.as_deref(),
+    );
     let temp_dir = default_temp_dir();
     let resolved = resolve_serve_runtime_options(
         ServeRuntimeArgs {
@@ -115,6 +148,7 @@ pub async fn run_serve(
     let host = resolved.host.clone();
     let port = resolved.port;
     let has_api_key = !resolved.api_key.is_empty();
+    let server_gpu_acceleration = resolved.transcription_defaults.gpu_acceleration.clone();
     let RunningApiServer {
         normalized_ip_whitelist,
         mut shutdown_tx,
@@ -127,7 +161,9 @@ pub async fn run_serve(
         online_asr_config: Arc::new(tokio::sync::RwLock::new(resolve_cli_online_asr_config())),
         batch_transcriber: Arc::new(crate::asr_adapter::local_batch_transcriber()),
         media_validator: Arc::new(sona_media_detector::MagicNumberMediaFileValidator),
-        gpu_availability: Arc::new(sona_sherpa_onnx::gpu::LocalGpuAvailabilityProvider),
+        gpu_availability: Arc::new(CliGpuAvailabilityProvider {
+            gpu_acceleration: server_gpu_acceleration,
+        }),
         model_catalog: Arc::new(sona_runtime_fs::RuntimeModelCatalogProvider),
         batch_plan_resolver: Arc::new(sona_runtime_fs::RuntimeBatchTranscribePlanResolver),
         platform: Arc::new(CliApiServerPlatform),

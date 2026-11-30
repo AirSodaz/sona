@@ -580,6 +580,32 @@ pub fn inspect_default_desktop_cuda_addon() -> Option<CudaAddonInspection> {
     default_desktop_cuda_addon_dir().map(|dir| inspect_cuda_addon_directory(&dir))
 }
 
+pub fn try_auto_activate_cuda_addon_for_models_dir(models_dir: Option<&Path>) -> bool {
+    let mut candidates = Vec::new();
+    if let Some(addon_dir) = models_dir.and_then(Path::parent).map(|p| p.join(CUDA_ADDON_SUBPATH)) {
+        candidates.push(addon_dir);
+    }
+    if let Some(default_dir) = default_desktop_cuda_addon_dir()
+        && !candidates.contains(&default_dir)
+    {
+        candidates.push(default_dir);
+    }
+
+    for dir in candidates {
+        let inspection = inspect_cuda_addon_directory(&dir);
+        if inspection.is_compatible
+            && sona_core::runtime::cuda_addon::activate_cuda_addon_directory(&dir).is_ok()
+        {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn try_auto_activate_default_cuda_addon() -> bool {
+    try_auto_activate_cuda_addon_for_models_dir(None)
+}
+
 pub fn models_dir_status(path: &Path) -> ModelsDirStatus {
     match path.metadata() {
         Ok(metadata) => status_of(true, metadata.is_dir()),
