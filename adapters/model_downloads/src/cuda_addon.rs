@@ -473,6 +473,23 @@ mod tests {
             b"new-cublas"
         );
     }
+
+    #[test]
+    fn ensure_target_entries_writable_succeeds_for_writable_target() {
+        let root = tempfile::tempdir().unwrap();
+        let staging = root.path().join("staging");
+        let target = root.path().join("target");
+        std::fs::create_dir_all(&staging).unwrap();
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(staging.join("cudart64_12.dll"), b"new").unwrap();
+        std::fs::write(target.join("cudart64_12.dll"), b"old").unwrap();
+        std::fs::write(target.join("stale.dll"), b"stale").unwrap();
+
+        ensure_target_entries_writable(&staging, &target).unwrap();
+        publish_staged_cuda_addon(&staging, &target).unwrap();
+        assert_eq!(std::fs::read(target.join("cudart64_12.dll")).unwrap(), b"new");
+        assert!(!target.join("stale.dll").exists());
+    }
 }
 
 pub fn default_cuda_addon_download_url(
@@ -506,6 +523,35 @@ pub async fn download_and_install_cuda_addon<F>(
 ) -> Result<CudaAddonInspection, DownloadError>
 where
     F: FnMut(ModelDownloadProgress) + Send + 'static,
+{
+    download_and_install_cuda_addon_with_prepare(
+        client,
+        target_dir,
+        download_url,
+        expected_sha256,
+        mirror,
+        cancel_notify,
+        on_progress,
+        || async { Ok(()) },
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn download_and_install_cuda_addon_with_prepare<F, P, Fut>(
+    client: &DownloadClient,
+    target_dir: &Path,
+    download_url: &str,
+    expected_sha256: Option<&str>,
+    mirror: DownloadMirror,
+    cancel_notify: Arc<Notify>,
+    on_progress: F,
+    mut prepare_before_install: P,
+) -> Result<CudaAddonInspection, DownloadError>
+where
+    F: FnMut(ModelDownloadProgress) + Send + 'static,
+    P: FnMut() -> Fut + Send,
+    Fut: std::future::Future<Output = Result<(), String>> + Send,
 {
     let candidates = download_candidates(download_url, mirror, None);
     let timestamp = SystemTime::now()
@@ -600,6 +646,11 @@ where
             });
         }
     }
+    if let Err(reason) = prepare_before_install().await {
+        let _ = tokio::fs::remove_file(&temp_archive_path).await;
+        return Err(DownloadError::Validation(reason));
+    }
+
     report_progress(
         &progress,
         ModelDownloadProgress {
@@ -617,12 +668,9 @@ where
     let staging_dir_clone = staging_dir.clone();
 
     let extract_res = tokio::task::spawn_blocking(move || {
+        extract_cuda_addon_to_staging(&extract_archive_path, &staging_dir_clone)?;
         deactivate_cuda_addon();
-        extract_and_stage_cuda_addon(
-            &extract_archive_path,
-            &staging_dir_clone,
-            &extract_target_dir,
-        )
+        publish_staged_cuda_addon(&staging_dir_clone, &extract_target_dir)
     })
     .await;
 
@@ -650,10 +698,9 @@ where
     Ok(inspection)
 }
 
-fn extract_and_stage_cuda_addon(
+fn extract_cuda_addon_to_staging(
     archive_path: &Path,
     staging_dir: &Path,
-    target_dir: &Path,
 ) -> Result<(), DownloadError> {
     if staging_dir.exists() {
         let _ = std::fs::remove_dir_all(staging_dir);
@@ -720,6 +767,22 @@ fn extract_and_stage_cuda_addon(
         ));
     }
 
+    Ok(())
+}
+
+fn publish_staged_cuda_addon(staging_dir: &Path, target_dir: &Path) -> Result<(), DownloadError> {
+    if target_dir.exists()
+        && let Err(lock_err) = ensure_target_entries_writable(staging_dir, target_dir)
+    {
+        // Keep the untouched previous addon active if Windows still holds a DLL lock.
+        let _ = activate_cuda_addon_directory(target_dir);
+        return Err(DownloadError::file_system(
+            DownloadFileOperation::Publish,
+            target_dir,
+            lock_err,
+        ));
+    }
+
     std::fs::create_dir_all(target_dir).map_err(|error| {
         DownloadError::file_system(
             DownloadFileOperation::CreateInstallDirectory,
@@ -738,6 +801,75 @@ fn extract_and_stage_cuda_addon(
 
     let _ = std::fs::remove_dir_all(staging_dir);
     Ok(())
+}
+
+fn ensure_target_entries_writable(src: &Path, dst: &Path) -> Result<(), String> {
+    if !dst.is_dir() {
+        return Ok(());
+    }
+    let mut expected_names = std::collections::HashSet::new();
+    let entries = std::fs::read_dir(src).map_err(|e| e.to_string())?;
+    for entry in entries {
+        let entry = entry.map_err(|e| e.to_string())?;
+        expected_names.insert(entry.file_name());
+        let ty = entry.file_type().map_err(|e| e.to_string())?;
+        let dest_path = dst.join(entry.file_name());
+        if ty.is_dir() {
+            if dest_path.is_dir() {
+                ensure_target_entries_writable(&entry.path(), &dest_path)?;
+            } else if dest_path.is_file() {
+                probe_file_writable(&dest_path)?;
+            }
+        } else if dest_path.is_file() {
+            probe_file_writable(&dest_path)?;
+        } else if dest_path.is_dir() {
+            probe_tree_writable(&dest_path)?;
+        }
+    }
+
+    let dst_entries = std::fs::read_dir(dst).map_err(|e| e.to_string())?;
+    for entry in dst_entries {
+        let entry = entry.map_err(|e| e.to_string())?;
+        if !expected_names.contains(&entry.file_name()) {
+            let stale_path = entry.path();
+            if stale_path.is_dir() {
+                probe_tree_writable(&stale_path)?;
+            } else {
+                probe_file_writable(&stale_path)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn probe_tree_writable(dir: &Path) -> Result<(), String> {
+    let entries = std::fs::read_dir(dir).map_err(|e| e.to_string())?;
+    for entry in entries {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        if path.is_dir() {
+            probe_tree_writable(&path)?;
+        } else {
+            probe_file_writable(&path)?;
+        }
+    }
+    Ok(())
+}
+
+fn probe_file_writable(path: &Path) -> Result<(), String> {
+    match std::fs::OpenOptions::new().write(true).open(path) {
+        Ok(_) => Ok(()),
+        Err(error)
+            if error.kind() == std::io::ErrorKind::PermissionDenied
+                || matches!(error.raw_os_error(), Some(5) | Some(32)) =>
+        {
+            Err(format!(
+                "CUDA runtime file '{}' is still in use by the current session. Please restart Sona and try updating again.",
+                path.display()
+            ))
+        }
+        Err(error) => Err(format!("Failed to access '{}': {error}", path.display())),
+    }
 }
 
 fn sync_staged_directory(src: &Path, dst: &Path) -> Result<(), std::io::Error> {

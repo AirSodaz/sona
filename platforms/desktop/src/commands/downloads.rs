@@ -118,12 +118,27 @@ pub async fn activate_cuda_addon(
     crate::platform::model_downloads::activate_cuda_addon(&services.active_data_dir()).await
 }
 
-async fn release_idle_cuda_caches(services: &DesktopServices) -> bool {
-    services.asr.clear_model_caches().await;
-    let _ = services.local_model_pool.purge_all_idle().await;
+async fn release_idle_cuda_caches_parts(
+    asr: &crate::integrations::asr::AsrState,
+    local_model_pool: &crate::integrations::models::LocalModelPool,
+    translation_pool: &crate::integrations::translation::TranslationModelPool,
+) -> bool {
+    asr.clear_model_caches().await;
+    let _ = local_model_pool.purge_all_idle().await;
+    translation_pool.unload_all();
     sona_llama_cpp::clear_all_llama_models();
     sona_llama_cpp::clear_all_llm_models();
-    services.local_model_pool.has_active_cuda_llama_models()
+    local_model_pool.has_active_cuda_llama_models()
+        || local_model_pool.has_active_cuda_onnx_models()
+}
+
+async fn release_idle_cuda_caches(services: &DesktopServices) -> bool {
+    release_idle_cuda_caches_parts(
+        &services.asr,
+        &services.local_model_pool,
+        &services.translation_pool,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -171,27 +186,11 @@ pub async fn download_cuda_addon(
     let cuda_dir = services
         .active_data_dir()
         .join(sona_core::runtime::cuda_addon::CUDA_ADDON_SUBPATH);
-    if cuda_dir.exists() {
-        let has_active_pool_cuda = release_idle_cuda_caches(&services).await;
-        if has_active_pool_cuda {
-            return Err(
-                "Cannot update the CUDA runtime addon while a CUDA model is actively running."
-                    .to_string(),
-            );
-        }
-        let unloaded = tokio::task::spawn_blocking(sona_llama_cpp::unload_cuda_backend)
-            .await
-            .map_err(|error| error.to_string())?
-            .map_err(|error| error.to_string())?;
-        if !unloaded {
-            return Err(
-                "Cannot update the CUDA runtime addon while a CUDA model is actively running."
-                    .to_string(),
-            );
-        }
-    }
+    let asr = std::sync::Arc::clone(&services.asr);
+    let local_model_pool = std::sync::Arc::clone(&services.local_model_pool);
+    let translation_pool = std::sync::Arc::clone(&services.translation_pool);
 
-    crate::platform::model_downloads::download_and_install_cuda_addon(
+    crate::platform::model_downloads::download_and_install_cuda_addon_with_prepare(
         services.emitter.clone(),
         &services.active_data_dir(),
         &services.downloads,
@@ -200,6 +199,40 @@ pub async fn download_cuda_addon(
         version,
         custom_url,
         expected_sha256,
+        move || {
+            let cuda_dir = cuda_dir.clone();
+            let asr = std::sync::Arc::clone(&asr);
+            let local_model_pool = std::sync::Arc::clone(&local_model_pool);
+            let translation_pool = std::sync::Arc::clone(&translation_pool);
+            async move {
+                if !cuda_dir.exists() {
+                    return Ok(());
+                }
+                let has_active_pool_cuda = release_idle_cuda_caches_parts(
+                    &asr,
+                    &local_model_pool,
+                    &translation_pool,
+                )
+                .await;
+                if has_active_pool_cuda {
+                    return Err(
+                        "Cannot update the CUDA runtime addon while a CUDA model is actively running."
+                            .to_string(),
+                    );
+                }
+                let unloaded = tokio::task::spawn_blocking(sona_llama_cpp::unload_cuda_backend)
+                    .await
+                    .map_err(|error| error.to_string())?
+                    .map_err(|error| error.to_string())?;
+                if !unloaded {
+                    return Err(
+                        "Cannot update the CUDA runtime addon while a CUDA model is actively running."
+                            .to_string(),
+                    );
+                }
+                Ok(())
+            }
+        },
     )
     .await
 }

@@ -180,22 +180,9 @@ pub async fn has_nvidia_gpu() -> bool {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        static HAS_NVIDIA_GPU_CACHE: tokio::sync::OnceCell<bool> =
-            tokio::sync::OnceCell::const_new();
-        *HAS_NVIDIA_GPU_CACHE
-            .get_or_init(|| async {
-                let mut command = tokio::process::Command::new("nvidia-smi");
-                #[cfg(target_os = "windows")]
-                {
-                    command.creation_flags(0x0800_0000);
-                }
-                command
-                    .output()
-                    .await
-                    .map(|output| output.status.success())
-                    .unwrap_or(false)
-            })
+        tokio::task::spawn_blocking(sona_core::runtime::gpu::has_nvidia_gpu)
             .await
+            .unwrap_or(false)
     }
 }
 

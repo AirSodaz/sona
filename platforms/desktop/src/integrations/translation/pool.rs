@@ -209,15 +209,10 @@ impl TranslationModelPool {
         let adapter =
             Arc::new(OnnxNmtAdapter::new(Some(model_dir), 2).with_gpu_acceleration(requested_mode));
         adapter.ensure_loaded()?;
-        let actual_key = (
-            src.to_string(),
-            tgt.to_string(),
-            adapter.execution_provider() == "cuda",
-        );
 
         let mut cache = self.cache.write();
-        if let Some(existing) = cache.models.get(&actual_key).cloned() {
-            if let Some(pos) = cache.order.iter().position(|k| k == &actual_key) {
+        if let Some(existing) = cache.models.get(&key).cloned() {
+            if let Some(pos) = cache.order.iter().position(|k| k == &key) {
                 let k = cache.order.remove(pos);
                 cache.order.insert(0, k);
             }
@@ -230,8 +225,8 @@ impl TranslationModelPool {
                     break;
                 }
             }
-            cache.order.insert(0, actual_key.clone());
-            cache.models.insert(actual_key, Arc::clone(&adapter));
+            cache.order.insert(0, key.clone());
+            cache.models.insert(key, Arc::clone(&adapter));
             Ok(adapter)
         }
     }

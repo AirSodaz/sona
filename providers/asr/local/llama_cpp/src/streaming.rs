@@ -178,15 +178,11 @@ impl Qwen3PseudoStreamDecoder {
     pub fn new(
         backend: &'static LlamaBackend,
         model: Arc<LlamaModel>,
-        mtmd: Arc<Mutex<MtmdContext>>,
+        mtmd: MtmdContext,
         prompt: String,
         language_forced: bool,
         num_threads: i32,
     ) -> Self {
-        let mtmd = match Arc::try_unwrap(mtmd) {
-            Ok(mutex) => mutex.into_inner().expect("mtmd mutex poisoned"),
-            Err(_) => panic!("Qwen3PseudoStreamDecoder::new requires exclusive mtmd ownership"),
-        };
         Self {
             backend,
             state: Mutex::new(Qwen3DecoderState {
@@ -525,7 +521,7 @@ impl StreamingAsrFactoryPort for LlamaCppStreamingFactory {
                 Qwen3PseudoStreamDecoder::new(
                     backend,
                     model,
-                    Arc::new(Mutex::new(mtmd)),
+                    mtmd,
                     prompt,
                     language_forced,
                     validated.num_threads,

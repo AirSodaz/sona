@@ -310,11 +310,17 @@ async fn hot_load_llama_cuda_backend() {
     }
 }
 
+static CUDA_ADDON_LIFECYCLE_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+
 pub async fn activate_cuda_addon(
     active_data_dir: &std::path::Path,
 ) -> Result<sona_core::runtime::cuda_addon::CudaAddonInspection, String> {
     use sona_core::runtime::cuda_addon::{CUDA_ADDON_SUBPATH, activate_cuda_addon_directory};
 
+    let _lifecycle_guard = CUDA_ADDON_LIFECYCLE_LOCK.try_lock().map_err(|_| {
+        "Another CUDA runtime addon operation is currently in progress.".to_string()
+    })?;
     let cuda_dir = active_data_dir.join(CUDA_ADDON_SUBPATH);
     let inspection = activate_cuda_addon_directory(&cuda_dir).map_err(|error| error.to_string())?;
     hot_load_llama_cuda_backend().await;
@@ -327,22 +333,27 @@ pub async fn uninstall_cuda_addon(
 ) -> Result<sona_core::runtime::cuda_addon::CudaAddonUninstallResult, String> {
     use sona_core::runtime::cuda_addon::{CUDA_ADDON_SUBPATH, uninstall_cuda_addon_directory};
 
-    let cuda_dir = active_data_dir.join(CUDA_ADDON_SUBPATH);
-    let unloaded_llama = if has_active_pool_cuda {
-        false
-    } else {
-        tokio::task::spawn_blocking(sona_llama_cpp::unload_cuda_backend)
-            .await
-            .ok()
-            .and_then(|res| res.ok())
-            .unwrap_or(false)
-    };
-    let mut result =
-        uninstall_cuda_addon_directory(&cuda_dir).map_err(|error| error.to_string())?;
-    if !unloaded_llama {
-        result.restart_required = true;
+    let _lifecycle_guard = CUDA_ADDON_LIFECYCLE_LOCK.try_lock().map_err(|_| {
+        "Another CUDA runtime addon operation is currently in progress.".to_string()
+    })?;
+    if has_active_pool_cuda {
+        return Err(
+            "Cannot uninstall the CUDA runtime addon while a CUDA model is actively running."
+                .to_string(),
+        );
     }
-    Ok(result)
+    let unloaded_llama = tokio::task::spawn_blocking(sona_llama_cpp::unload_cuda_backend)
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())?;
+    if !unloaded_llama {
+        return Err(
+            "Cannot uninstall the CUDA runtime addon while a CUDA model is actively running."
+                .to_string(),
+        );
+    }
+    let cuda_dir = active_data_dir.join(CUDA_ADDON_SUBPATH);
+    uninstall_cuda_addon_directory(&cuda_dir).map_err(|error| error.to_string())
 }
 
 pub async fn activate_cuda_addon_for_app<R: tauri::Runtime>(
@@ -363,12 +374,45 @@ pub async fn download_and_install_cuda_addon(
     custom_url: Option<String>,
     expected_sha256: Option<String>,
 ) -> Result<sona_core::runtime::cuda_addon::CudaAddonInspection, String> {
+    download_and_install_cuda_addon_with_prepare(
+        emitter,
+        active_data_dir,
+        state,
+        download_id,
+        mirror,
+        version,
+        custom_url,
+        expected_sha256,
+        || async { Ok(()) },
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn download_and_install_cuda_addon_with_prepare<P, Fut>(
+    emitter: Arc<dyn crate::platform::event::EventEmitterPort>,
+    active_data_dir: &std::path::Path,
+    state: &DownloadState,
+    download_id: String,
+    mirror: Option<String>,
+    version: Option<String>,
+    custom_url: Option<String>,
+    expected_sha256: Option<String>,
+    prepare_before_install: P,
+) -> Result<sona_core::runtime::cuda_addon::CudaAddonInspection, String>
+where
+    P: FnMut() -> Fut + Send,
+    Fut: std::future::Future<Output = Result<(), String>> + Send,
+{
     use sona_core::runtime::cuda_addon::CUDA_ADDON_SUBPATH;
     use sona_model_downloads::{
-        default_cuda_addon_download_url, download_and_install_cuda_addon as download_addon,
+        default_cuda_addon_download_url, download_and_install_cuda_addon_with_prepare as download_addon,
         parse_download_mirror,
     };
 
+    let _lifecycle_guard = CUDA_ADDON_LIFECYCLE_LOCK.try_lock().map_err(|_| {
+        "Another CUDA runtime addon operation is currently in progress.".to_string()
+    })?;
     let cuda_dir = active_data_dir.join(CUDA_ADDON_SUBPATH);
 
     let download_url = match custom_url {
@@ -409,6 +453,7 @@ pub async fn download_and_install_cuda_addon(
                 );
             }
         },
+        prepare_before_install,
     )
     .await;
 

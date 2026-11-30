@@ -534,6 +534,9 @@ export function SettingsApiServerTab(): React.JSX.Element {
                       if (mode === 'cpu') {
                         return t('common.disabled', { defaultValue: 'Disabled' });
                       }
+                      if (info && !info.gpuAvailable) {
+                        return t('common.disabled', { defaultValue: 'Disabled' });
+                      }
                       const caps = info?.gpuBackends;
                       const supported = caps
                         ? mode === 'cuda'

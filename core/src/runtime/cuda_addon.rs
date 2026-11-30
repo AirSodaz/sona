@@ -464,31 +464,21 @@ fn activate_windows_cuda_addon_directory(
         .chain(std::iter::once(0))
         .collect();
 
-    // Register via AddDllDirectory rather than overwriting process-wide SetDllDirectoryW.
-    if let Ok(mut cookie_guard) = WINDOWS_DLL_DIR_COOKIE.lock() {
-        if let Some(prev) = cookie_guard.take() {
-            unsafe {
-                let _ = RemoveDllDirectory(prev as *mut c_void);
-            }
-        }
-        let cookie = unsafe { AddDllDirectory(wide_dir.as_ptr()) };
-        if cookie.is_null() {
-            return Err(CudaAddonActivationError::SystemError(
-                std::io::Error::last_os_error().to_string(),
-            ));
-        }
-        *cookie_guard = Some(cookie as isize);
+    // Register the new DLL directory before preloading, keeping any previous
+    // cookie intact until every preload succeeds so failures roll back cleanly.
+    let new_cookie = unsafe { AddDllDirectory(wide_dir.as_ptr()) };
+    if new_cookie.is_null() {
+        return Err(CudaAddonActivationError::SystemError(
+            std::io::Error::last_os_error().to_string(),
+        ));
     }
 
-    let mut attempted_pe_count = 0usize;
     let mut newly_loaded = Vec::new();
-    let mut last_preload_error: Option<String> = None;
     for file_name in windows_addon_load_order(dir, cuda_version) {
         let dll_path = dir.join(&file_name);
         if !dll_path.is_file() || !is_pe_binary(&dll_path) {
             continue;
         }
-        attempted_pe_count += 1;
         let wide_file: Vec<u16> = dll_path
             .as_os_str()
             .encode_wide()
@@ -503,21 +493,32 @@ fn activate_windows_cuda_addon_directory(
         };
         if handle.is_null() {
             let err = std::io::Error::last_os_error();
-            log::warn!(
-                "[cuda-addon] failed to preload {}: {err}",
+            for loaded_handle in newly_loaded.drain(..).rev() {
+                unsafe {
+                    let _ = FreeLibrary(loaded_handle as *mut c_void);
+                }
+            }
+            unsafe {
+                let _ = RemoveDllDirectory(new_cookie);
+            }
+            return Err(CudaAddonActivationError::SystemError(format!(
+                "Failed to preload {}: {err}",
                 dll_path.display()
-            );
-            last_preload_error = Some(format!("{}: {err}", dll_path.display()));
-        } else {
-            newly_loaded.push(handle as isize);
+            )));
         }
+        newly_loaded.push(handle as isize);
     }
 
-    if attempted_pe_count > 0 && newly_loaded.is_empty() {
-        return Err(CudaAddonActivationError::SystemError(
-            last_preload_error
-                .unwrap_or_else(|| "failed to load any CUDA runtime DLL".to_string()),
-        ));
+    if let Ok(mut cookie_guard) = WINDOWS_DLL_DIR_COOKIE.lock() {
+        if let Some(prev) = cookie_guard.replace(new_cookie as isize) {
+            unsafe {
+                let _ = RemoveDllDirectory(prev as *mut c_void);
+            }
+        }
+    } else {
+        unsafe {
+            let _ = RemoveDllDirectory(new_cookie);
+        }
     }
 
     if let Ok(mut modules) = WINDOWS_PRELOADED_MODULES.lock() {

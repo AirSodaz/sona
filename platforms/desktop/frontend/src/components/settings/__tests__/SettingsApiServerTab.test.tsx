@@ -372,4 +372,40 @@ describe('SettingsApiServerTab', () => {
       screen.getByText('Disabled');
     });
   });
+
+  it('shows GPU acceleration as Disabled when server reports gpuAvailable=false despite gpuBackends', async () => {
+    currentConfig = buildTestConfig({
+      httpServerEnabled: true,
+      httpServerHost: '127.0.0.1',
+      httpServerPort: 14200,
+      httpServerApiKey: 'original-key',
+      gpuAcceleration: 'auto',
+    });
+    vi.mocked(invokeTauri).mockResolvedValueOnce({
+      health: { status: 'ok', uptime: 120, activeJobs: 0, pendingJobs: 0, cacheSpaceBytes: 0 },
+      info: {
+        platform: 'win32',
+        gpuAvailable: false,
+        gpuBackends: {
+          cuda: false,
+          vulkan: true,
+          metal: false,
+          llamaCpp: { cuda: false, vulkan: true, metal: false },
+          onnx: { cuda: false, vulkan: false, metal: false },
+        },
+        models: [],
+        vadInstalled: true,
+        punctuationInstalled: true,
+      },
+      jobs: {},
+    } as never);
+
+    await act(async () => {
+      render(<SettingsApiServerTab />);
+    });
+
+    await waitFor(() => {
+      screen.getByText('Disabled');
+    });
+  });
 });

@@ -235,8 +235,10 @@ export function SettingsModelsTab({
           throw new Error(refreshed.validationError || t('settings.cuda_addon_validation_failed'));
         }
         if (activate) {
-          const activated = await cudaAddonService.activate();
-          setCudaStatus(activated);
+          if (!refreshed.isActive) {
+            const activated = await cudaAddonService.activate();
+            setCudaStatus(activated);
+          }
           updateConfig({ gpuAcceleration: 'cuda' });
         }
         useDialogStore.getState().alert(t('settings.cuda_addon_install_success'), {

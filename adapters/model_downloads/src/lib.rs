@@ -10,7 +10,8 @@ pub use app_update::{
 };
 pub use cuda_addon::{
     CompatibleCudaAddonRelease, CudaAddonReleaseError, default_cuda_addon_download_url,
-    download_and_install_cuda_addon, find_compatible_cuda_addon_release,
+    download_and_install_cuda_addon, download_and_install_cuda_addon_with_prepare,
+    find_compatible_cuda_addon_release,
 };
 pub use downloads::{
     DownloadClient, DownloadError, DownloadFileOperation, DownloadFileSystemError,

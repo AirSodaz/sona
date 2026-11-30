@@ -165,6 +165,13 @@ impl LocalModelPool {
             .any(|(_, gpu_backend, _)| *gpu_backend == LlamaGpuBackend::Cuda)
     }
 
+    pub fn has_active_cuda_onnx_models(&self) -> bool {
+        self.onnx_models
+            .lock()
+            .values()
+            .any(|entry| entry.instance.execution_provider() == "cuda")
+    }
+
     fn configured_gpu_acceleration(&self) -> Option<String> {
         self.gpu_acceleration_provider
             .read()
@@ -619,8 +626,11 @@ impl LocalModelPool {
 
         let actual_ep = adapter.execution_provider();
         let actual_use_cuda = actual_ep == "cuda";
-        let actual_cache_key = (src.to_string(), tgt.to_string(), actual_use_cuda);
-        let onnx_entry_id = format!("pool_nmt:{src}->{tgt}:{actual_ep}");
+        let onnx_entry_id = if use_cuda && !actual_use_cuda {
+            format!("pool_nmt:{src}->{tgt}:cpu-fallback")
+        } else {
+            format!("pool_nmt:{src}->{tgt}:{actual_ep}")
+        };
 
         let active_leases = Arc::new(AtomicUsize::new(1));
         let last_used_at = Arc::new(Mutex::new(Instant::now()));
@@ -665,7 +675,7 @@ impl LocalModelPool {
 
         {
             let mut cache = self.onnx_models.lock();
-            cache.insert(actual_cache_key, entry);
+            cache.insert(cache_key, entry);
         }
 
         Ok(ModelLease {
@@ -965,6 +975,46 @@ mod tests {
     async fn test_purge_all_idle() {
         let pool = LocalModelPool::new();
         pool.purge_all_idle().await;
+        pool.shutdown();
+    }
+
+    #[tokio::test]
+    async fn test_has_active_cuda_onnx_models_reflects_execution_provider() {
+        let pool = LocalModelPool::new();
+        assert!(!pool.has_active_cuda_onnx_models());
+
+        let registry = ModelMemoryRegistry::global();
+        let guard = registry.register_model(RegisteredModelSpec {
+            id: "test_pool_nmt:en->zh:cpu-fallback".to_string(),
+            family: ModelFamily::OnnxNmt,
+            display_name: "ONNX NMT (en->zh)".to_string(),
+            model_path: "models/opus-mt-en-zh".to_string(),
+            execution_provider: "cpu".to_string(),
+            uses_mmap: false,
+            file_size_mb: None,
+            ram_delta_mb: None,
+            vram_delta_mb: None,
+            estimated_ram_mb: None,
+            estimated_vram_mb: None,
+            attribution_confidence:
+                sona_core::runtime::model_memory::AttributionConfidence::FileSizeFallback,
+            active_leases: None,
+            lease_counter: None,
+            default_leases: 0,
+        });
+        let entry = Arc::new(ModelEntry {
+            id: "test_pool_nmt:en->zh:cpu-fallback".to_string(),
+            instance: Arc::new(OnnxNmtAdapter::new(None, 1)),
+            active_leases: Arc::new(AtomicUsize::new(0)),
+            last_used_at: Arc::new(Mutex::new(Instant::now())),
+            is_switched_out: Arc::new(AtomicBool::new(false)),
+            _memory_guard: guard,
+        });
+        pool.onnx_models
+            .lock()
+            .insert(("en".to_string(), "zh".to_string(), true), entry);
+        // Even though the cache key requested CUDA preference, the bound EP is CPU.
+        assert!(!pool.has_active_cuda_onnx_models());
         pool.shutdown();
     }
 }
