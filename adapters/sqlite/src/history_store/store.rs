@@ -543,6 +543,7 @@ where
             ("previewText", serde_json::json!(item.preview_text)),
             ("icon", serde_json::json!(item.icon)),
             ("kind", serde_json::json!(item.kind.to_string())),
+            ("projectId", serde_json::json!(item.project_id)),
             ("deletedAt", serde_json::json!(item.deleted_at)),
         ] {
             record_local_field_change_in_transaction(

@@ -115,6 +115,10 @@ where
                         record_rule_project_clear_in_transaction(tx, rule_id, now_ms)?;
                     }
                     for project_id in &removed_ids {
+                        tx.execute(
+                            "DELETE FROM app_settings WHERE key = ?1 AND (value = ?2 OR json_extract(value, '$') = ?2)",
+                            rusqlite::params![ACTIVE_PROJECT_SETTINGS_KEY, project_id],
+                        )?;
                         record_local_delete_in_transaction(
                             tx,
                             SyncEntityKind::Project,
@@ -156,7 +160,15 @@ where
     pub fn replace_projects_json(&self, values: Vec<Value>) -> Result<(), ProjectError> {
         let projects = values
             .into_iter()
-            .map(serde_json::from_value)
+            .enumerate()
+            .map(|(index, mut value)| {
+                if let Some(obj) = value.as_object_mut() {
+                    obj.entry("sortOrder").or_insert_with(|| json!(index));
+                    obj.entry("createdAt").or_insert_with(|| json!(0));
+                    obj.entry("updatedAt").or_insert_with(|| json!(0));
+                }
+                serde_json::from_value(value)
+            })
             .collect::<Result<Vec<ProjectRecord>, _>>()?;
         self.replace_projects(projects)
     }

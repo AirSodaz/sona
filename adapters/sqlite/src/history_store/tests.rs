@@ -1823,3 +1823,65 @@ fn test_sqlite_store_fts_workspace_query() {
     assert_eq!(res_short_en.filtered_items.len(), 1);
     assert_eq!(res_short_en.filtered_items[0].id, item.id);
 }
+
+#[test]
+fn save_recording_records_project_id_sync_field() {
+    struct StaticClock(u64);
+    impl sona_core::ports::time::ClockPort for StaticClock {
+        fn now_ms(&self) -> Result<u64, sona_core::ports::time::ClockError> {
+            Ok(self.0)
+        }
+    }
+
+    let root = tempdir().unwrap();
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    crate::sync_repository::SqliteSyncRepository::initialize(
+        Arc::clone(&db),
+        Arc::new(StaticClock(1_000)),
+        "vault-1",
+        "device-1",
+        sona_core::sync::SyncPresetV1::Standard,
+    )
+    .unwrap();
+    db.with_rw_transaction(|tx| {
+        tx.execute(
+            "INSERT INTO projects (id, name, description, icon, color, sort_order, created_at, updated_at)
+             VALUES ('proj-1', 'Work', '', '', '', 0, 1000, 1000)",
+            [],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    let store = SqliteHistoryStore::with_environment(
+        root.path().to_path_buf(),
+        Arc::clone(&db),
+        Arc::new(StaticClock(1_000)),
+        Arc::new(TestHistoryIds),
+    );
+    store.ensure_ready().unwrap();
+    let item = store
+        .save_recording(HistorySaveRecordingRequest {
+            segments: vec![segment_value("seg-1", "Hello sync", 0.0, 1.0)],
+            duration: 1.0,
+            project_id: Some("proj-1".to_string()),
+            audio_bytes: Some(vec![1, 2, 3]),
+            native_audio_path: None,
+            audio_extension: Some("wav".to_string()),
+        })
+        .unwrap();
+
+    db.with_connection(|conn| {
+        let op_json: String = conn.query_row(
+            "SELECT operation_json FROM sync_outbox
+             WHERE entity_kind = '\"history_item\"' AND entity_id = ?1 AND field_name = 'projectId'",
+            [&item.id],
+            |row| row.get(0),
+        )?;
+        let parsed: serde_json::Value = serde_json::from_str(&op_json).unwrap();
+        assert_eq!(parsed["kind"]["field"], "projectId");
+        assert_eq!(parsed["kind"]["value"], "proj-1");
+        Ok(())
+    })
+    .unwrap();
+}

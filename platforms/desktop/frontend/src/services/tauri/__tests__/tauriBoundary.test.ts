@@ -601,7 +601,7 @@ describe('tauri boundary wrappers', () => {
           await taskLedgerUpsertTask(record);
           await taskLedgerPatchTask('task-1', {
             status: 'cancelRequested',
-            projectId: 'tag-2',
+            projectId: 'project-2',
           });
           await taskLedgerRemoveTask('task-1');
           await taskLedgerClearResolved();

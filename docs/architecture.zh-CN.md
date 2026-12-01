@@ -252,7 +252,7 @@ v0.8.0 之前存储迁移无关。
 
 - **规范模型：** Project（`ProjectService` / Project 流水线与索引化 `project_id`）。
 - **遗留 Tag 领域移除：** Tag 仓储服务、SQLite 别名和 Desktop 的 `active_tag` 转发方法已移除。历史备份归档仍保留 `tags/` 条目和旧记录结构，以便继续恢复。
-- **SQLite 基线：** 最小支持架构版本已提升为 8（`MIN_SUPPORTED_SCHEMA_VERSION = 8`）；新数据库直接创建为 schema 11（`CURRENT_SCHEMA_VERSION = 11`）。多标签时期的遗留架构（< 8）已废弃，并触发备份与重置流程。
+- **SQLite 基线：** 最小支持架构版本已提升为 11（`MIN_SUPPORTED_SCHEMA_VERSION = 11`）；新数据库直接创建为 schema 12（`CURRENT_SCHEMA_VERSION = 12`）。遗留架构（< 11）已废弃，并触发备份与重置流程。
 - **Host 接口：** Desktop Tauri 命令直接操作 Project（`project_*`、`history_update_project_assignments`、`history_reassign_project`）。
 
 ### 本地 ASR wire tag 别名

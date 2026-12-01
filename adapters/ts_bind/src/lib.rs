@@ -1509,7 +1509,7 @@ mod tests {
             .split_once(';')
             .expect("SyncEntityKind binding should end with a semicolon")
             .0;
-        assert!(entity_kind.contains("\"tag\""), "{entity_kind}");
+        assert!(!entity_kind.contains("\"tag\""), "{entity_kind}");
         assert!(entity_kind.contains("\"project\""), "{entity_kind}");
     }
 

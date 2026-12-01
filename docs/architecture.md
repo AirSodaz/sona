@@ -267,7 +267,7 @@ removed pre-v0.8.0 storage migrations.
 
 - **Canonical model:** Project (`ProjectService` / Project pipelines and indexed `project_id`).
 - **Legacy Tag domain removal:** Tag repository services, SQLite aliases, and desktop `active_tag` forwarding methods have been removed. Historical backup archives retain their `tags/` entry and old record shape so they can still be restored.
-- **SQLite baseline:** Minimum supported schema version is 8 (`MIN_SUPPORTED_SCHEMA_VERSION = 8`); new databases are created directly at schema 11 (`CURRENT_SCHEMA_VERSION = 11`). Legacy schemas (< 8) from the multi-tag era are deprecated and trigger a backup-and-reset flow.
+- **SQLite baseline:** Minimum supported schema version is 11 (`MIN_SUPPORTED_SCHEMA_VERSION = 11`); new databases are created directly at schema 12 (`CURRENT_SCHEMA_VERSION = 12`). Legacy schemas (< 11) are deprecated and trigger a backup-and-reset flow.
 - **Host surface:** Desktop Tauri commands operate on projects (`project_*`, `history_update_project_assignments`, `history_reassign_project`).
 
 ### Local ASR wire tag alias
