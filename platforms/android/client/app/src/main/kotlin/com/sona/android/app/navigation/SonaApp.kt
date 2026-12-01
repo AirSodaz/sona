@@ -505,14 +505,12 @@ internal fun SonaApp(
                             predictivePopEnterTransition = { swipeEdge ->
                                 sonaPredictivePopEnterTransition(
                                     swipeEdge = swipeEdge,
-                                    useRailNavigation = useRailNavigation,
                                     sectionArgResolver = resolveEffectiveSectionArg,
                                 )
                             },
                             predictivePopExitTransition = { swipeEdge ->
                                 sonaPredictivePopExitTransition(
                                     swipeEdge = swipeEdge,
-                                    useRailNavigation = useRailNavigation,
                                     sectionArgResolver = resolveEffectiveSectionArg,
                                 )
                             },
@@ -673,8 +671,7 @@ internal fun SonaApp(
                         val entrySection = entry.arguments?.getString(SETTINGS_SECTION_ARGUMENT)
                         SonaSubPageTransitionContainer(
                             scope = this,
-                            enabled = (!entrySection.isNullOrBlank() && !settingsSinglePaneListActive) ||
-                                settingsSinglePaneListActive,
+                            enabled = !entrySection.isNullOrBlank() || settingsSinglePaneListActive,
                         ) {
                             SettingsScreen(
                                 initialSection = SettingsSection.fromRoute(entrySection),

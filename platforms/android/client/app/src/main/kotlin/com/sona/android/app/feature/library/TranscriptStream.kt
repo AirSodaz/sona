@@ -40,7 +40,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -55,7 +54,6 @@ import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
 import com.sona.android.application.recording.TranscriptSegment
 import java.util.Locale
-import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -79,7 +77,6 @@ internal fun TranscriptStream(
     }
 
     val listState = rememberLazyListState()
-    val coroutineScope = rememberCoroutineScope()
     val motionScheme = MaterialTheme.motionScheme
     val activeIndex = playbackPositionMillis?.let { position ->
         segments.indexOfFirst { segment ->
@@ -251,14 +248,7 @@ internal fun TranscriptStream(
                 .padding(bottom = 12.dp),
         ) {
             FilledTonalButton(
-                onClick = {
-                    followPlayback = true
-                    activeIndex?.let { index ->
-                        coroutineScope.launch {
-                            listState.animateScrollToItem(index)
-                        }
-                    }
-                },
+                onClick = { followPlayback = true },
                 shape = RoundedCornerShape(20.dp),
             ) {
                 Icon(

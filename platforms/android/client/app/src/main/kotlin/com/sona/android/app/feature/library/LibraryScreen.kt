@@ -368,6 +368,7 @@ internal fun LibraryScreen(
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val isSelecting = state.selectedIds.isNotEmpty()
     val hasActiveFilter = state.query.query.isNotBlank() || activeFilterCount > 0
+    val selectionBackScope = rememberCoroutineScope()
     val selectionBackProgress = remember { Animatable(0f) }
     var selectionBackEdge by remember { mutableIntStateOf(0) }
 
@@ -382,6 +383,12 @@ internal fun LibraryScreen(
             progress.collect { backEvent ->
                 selectionBackEdge = backEvent.swipeEdge
                 selectionBackProgress.snapTo(backEvent.progress)
+            }
+            selectionBackScope.launch {
+                selectionBackProgress.animateTo(
+                    targetValue = 0f,
+                    animationSpec = spring(dampingRatio = 0.85f, stiffness = 400f),
+                )
             }
             onClearSelection()
         } catch (_: CancellationException) {
@@ -430,7 +437,7 @@ internal fun LibraryScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .graphicsLayer {
-                            val p = if (isSelecting) selectionBackProgress.value.coerceIn(0f, 1f) else 0f
+                            val p = selectionBackProgress.value.coerceIn(0f, 1f)
                             alpha = maxOf(baseHeaderAlpha, p * 0.7f)
                         }
                         .then(
@@ -818,7 +825,7 @@ internal fun LibraryScreen(
                         .fillMaxSize()
                         .nestedScroll(scrollBehavior.nestedScrollConnection)
                         .graphicsLayer {
-                            val p = if (isSelecting) selectionBackProgress.value.coerceIn(0f, 1f) else 0f
+                            val p = selectionBackProgress.value.coerceIn(0f, 1f)
                             if (p > 0.005f) {
                                 val scale = 1f - (p * 0.03f)
                                 val edgeSign = if (selectionBackEdge == BackEventCompat.EDGE_RIGHT) -1f else 1f
@@ -862,19 +869,21 @@ internal fun LibraryScreen(
                                         .weight(1f)
                                         .pointerInput(listState) {
                                             fun findItemAtY(y: Float, snapToNearest: Boolean): Pair<Int, String>? {
-                                                val candidates = listState.layoutInfo.visibleItemsInfo
+                                                val layoutInfo = listState.layoutInfo
+                                                val contentY = y + layoutInfo.viewportStartOffset
+                                                val candidates = layoutInfo.visibleItemsInfo
                                                     .filter { it.index < currentItems.size }
                                                 if (candidates.isEmpty()) return null
                                                 val direct = candidates.firstOrNull {
-                                                    y >= it.offset && y <= it.offset + it.size
+                                                    contentY >= it.offset && contentY <= it.offset + it.size
                                                 }
                                                 val chosen = direct ?: if (!snapToNearest) {
                                                     null
                                                 } else {
                                                     candidates.minByOrNull { info ->
                                                         when {
-                                                            y < info.offset -> info.offset - y
-                                                            y > info.offset + info.size -> y - (info.offset + info.size)
+                                                            contentY < info.offset -> info.offset - contentY
+                                                            contentY > info.offset + info.size -> contentY - (info.offset + info.size)
                                                             else -> 0f
                                                         }
                                                     }
@@ -913,25 +922,38 @@ internal fun LibraryScreen(
                                                 val hit = findItemAtY(down.position.y, snapToNearest = false)
                                                     ?: return@awaitEachGesture
                                                 val (startIdx, startId) = hit
-                                                val targetSelected = startId !in currentSelectedIds
+                                                val preSelectedIds = currentSelectedIds
+                                                val localSelectedIds = currentSelectedIds.toMutableSet()
+                                                val targetSelected = startId !in preSelectedIds
                                                 var lastIndex = startIdx
-                                                val processedIds = mutableSetOf<String>()
+                                                val visitedIndices = mutableSetOf<Int>()
                                                 var dragPointerY = down.position.y
 
-                                                fun applyRange(fromIndex: Int, toIndex: Int) {
+                                                fun updateRange(toIndex: Int) {
                                                     if (currentItems.isEmpty()) return
-                                                    val start = minOf(fromIndex, toIndex).coerceAtLeast(0)
-                                                    val end = maxOf(fromIndex, toIndex).coerceAtMost(currentItems.lastIndex)
-                                                    for (idx in start..end) {
-                                                        val id = currentItems[idx].historyId
-                                                        if (processedIds.add(id) && (id in currentSelectedIds) != targetSelected) {
+                                                    val clamped = toIndex.coerceIn(0, currentItems.lastIndex)
+                                                    val rangeStart = minOf(startIdx, clamped)
+                                                    val rangeEnd = maxOf(startIdx, clamped)
+                                                    for (idx in rangeStart..rangeEnd) {
+                                                        visitedIndices.add(idx)
+                                                    }
+                                                    for (idx in visitedIndices) {
+                                                        val item = currentItems.getOrNull(idx) ?: continue
+                                                        val id = item.historyId
+                                                        val desired = if (idx in rangeStart..rangeEnd) {
+                                                            targetSelected
+                                                        } else {
+                                                            id in preSelectedIds
+                                                        }
+                                                        if ((id in localSelectedIds) != desired) {
+                                                            if (desired) localSelectedIds.add(id) else localSelectedIds.remove(id)
                                                             currentToggleSelection(id)
                                                         }
                                                     }
                                                 }
 
                                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                applyRange(startIdx, startIdx)
+                                                updateRange(startIdx)
 
                                                 val autoScrollJob = dragCoroutineScope.launch {
                                                     while (true) {
@@ -956,7 +978,7 @@ internal fun LibraryScreen(
                                                             listState.scrollBy(scrollDelta)
                                                             findItemAtY(dragPointerY, snapToNearest = true)?.let { (idx, _) ->
                                                                 if (idx != lastIndex) {
-                                                                    applyRange(lastIndex, idx)
+                                                                    updateRange(idx)
                                                                     lastIndex = idx
                                                                 }
                                                             }
@@ -978,7 +1000,7 @@ internal fun LibraryScreen(
                                                         dragPointerY = tracked.position.y
                                                         findItemAtY(tracked.position.y, snapToNearest = true)?.let { (idx, _) ->
                                                             if (idx != lastIndex) {
-                                                                applyRange(lastIndex, idx)
+                                                                updateRange(idx)
                                                                 lastIndex = idx
                                                             }
                                                         }
