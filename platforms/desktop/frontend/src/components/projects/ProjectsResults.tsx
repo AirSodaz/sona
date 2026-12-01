@@ -168,7 +168,7 @@ function ProjectsTableHeader({
             className="projects-table-header-cell projects-table-header-project"
             role="columnheader"
           >
-            {t('projects.table_header_tags', { defaultValue: 'Tags' })}
+            {t('projects.table_header_project', { defaultValue: 'Project' })}
           </div>
         )}
         <div className="projects-table-header-meta">

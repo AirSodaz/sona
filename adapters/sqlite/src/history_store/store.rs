@@ -6,7 +6,6 @@ use crate::ports::Database as DatabasePort;
 use crate::sync_repository::{
     record_local_delete_in_transaction, record_local_field_change_in_transaction,
 };
-use rusqlite::OptionalExtension;
 use rusqlite::types::ToSql;
 use serde_json::Value;
 use sona_core::dashboard::error::DashboardError;
@@ -15,9 +14,8 @@ use sona_core::history::mutation_repository::{
     HistoryCommitTranscriptEditRequest, HistoryCommitTranscriptEditResult,
     HistoryCompleteLiveDraftRequest, HistoryCreateTranscriptSnapshotRequest, HistoryItemMetaPatch,
     HistoryMutationError, HistoryMutationRepository, HistoryPurgeItemsRequest,
-    HistoryReplaceTagAssignmentsRequest, HistoryRestoreItemsRequest, HistoryTrashItemsRequest,
-    HistoryUpdateItemMetaRequest, HistoryUpdateProjectAssignmentsRequest,
-    HistoryUpdateTagAssignmentsRequest, HistoryUpdateTranscriptRequest,
+    HistoryRestoreItemsRequest, HistoryTrashItemsRequest, HistoryUpdateItemMetaRequest,
+    HistoryUpdateProjectAssignmentsRequest, HistoryUpdateTranscriptRequest,
 };
 use sona_core::history::query_repository::HistoryQueryRepository;
 use sona_core::history::transcript_payload::{
@@ -545,7 +543,7 @@ where
             ("previewText", serde_json::json!(item.preview_text)),
             ("icon", serde_json::json!(item.icon)),
             ("kind", serde_json::json!(item.kind.to_string())),
-            ("tagIds", serde_json::json!(item.tag_ids)),
+            ("projectId", serde_json::json!(item.project_id)),
             ("deletedAt", serde_json::json!(item.deleted_at)),
         ] {
             record_local_field_change_in_transaction(
@@ -805,20 +803,18 @@ where
                 let mut stmt = tx.prepare_cached(
                     "SELECT project_id, COUNT(*) FROM history_items WHERE deleted_at IS NULL AND project_id IS NOT NULL GROUP BY project_id",
                 )?;
-                let mut by_tag_id = BTreeMap::new();
+                let mut by_project_id = BTreeMap::new();
                 let rows = stmt.query_map([], |row| {
                     Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as usize))
                 })?;
                 for row in rows {
-                    let (tag_id, count) = row?;
-                    by_tag_id.insert(tag_id, count);
+                    let (project_id, count) = row?;
+                    by_project_id.insert(project_id, count);
                 }
                 HistoryWorkspaceItemCounts {
-                    untagged: inbox,
                     inbox,
                     trash,
-                    by_tag_id,
-                    by_project_id: BTreeMap::new(),
+                    by_project_id,
                 }
             };
 
@@ -1008,7 +1004,6 @@ where
         let HistorySaveRecordingRequest {
             segments,
             duration,
-            tag_ids,
             project_id,
             audio_bytes,
             native_audio_path,
@@ -1020,7 +1015,6 @@ where
         let mut item = sona_core::history::item_factory::create_recording_item(
             generated,
             duration,
-            tag_ids,
             audio_extension.as_deref(),
             native_audio_path.as_deref(),
             project_id,
@@ -1091,7 +1085,6 @@ where
             source_path,
             segments,
             duration,
-            tag_ids,
             project_id,
             converted_source_path,
         } = request;
@@ -1105,7 +1098,6 @@ where
             source_path,
             converted_source_path,
             duration,
-            tag_ids,
             generated,
             project_id,
         );
@@ -1839,82 +1831,6 @@ where
         })?)
     }
 
-    fn update_tag_assignments(
-        &self,
-        ids: &[String],
-        add_tag_ids: &[String],
-        remove_tag_ids: &[String],
-    ) -> Result<(), HistoryMutationError> {
-        if ids.is_empty() {
-            return Ok(());
-        }
-
-        let now_ms = self.mutation_now_ms()?;
-        Ok(self.get_db()?.with_transaction(|tx| {
-            for id in ids {
-                let current_project: Option<String> = tx
-                    .query_row(
-                        "SELECT project_id FROM history_items WHERE id = ?1",
-                        [id],
-                        |row| row.get(0),
-                    )
-                    .optional()?
-                    .flatten();
-
-                let mut project_id = current_project;
-                if let Some(add_id) = add_tag_ids.first() {
-                    project_id = Some(add_id.clone());
-                } else if project_id
-                    .as_ref()
-                    .is_some_and(|current| remove_tag_ids.contains(current))
-                {
-                    project_id = None;
-                }
-
-                tx.execute(
-                    "UPDATE history_items SET project_id = ?1 WHERE id = ?2",
-                    rusqlite::params![project_id, id],
-                )?;
-
-                let tag_ids: Vec<String> = project_id.clone().into_iter().collect();
-                record_local_field_change_in_transaction(
-                    tx,
-                    SyncEntityKind::HistoryItem,
-                    id,
-                    "tagIds",
-                    serde_json::json!(tag_ids),
-                    now_ms,
-                )?;
-            }
-            Ok(())
-        })?)
-    }
-
-    fn replace_tag_assignments(
-        &self,
-        ids: &[String],
-        tag_ids: &[String],
-    ) -> Result<(), HistoryMutationError> {
-        let now_ms = self.mutation_now_ms()?;
-        Ok(self.get_db()?.with_transaction(|tx| {
-            for id in ids {
-                tx.execute(
-                    "UPDATE history_items SET project_id = ?1 WHERE id = ?2",
-                    rusqlite::params![tag_ids.first(), id],
-                )?;
-                record_local_field_change_in_transaction(
-                    tx,
-                    SyncEntityKind::HistoryItem,
-                    id,
-                    "tagIds",
-                    serde_json::json!(tag_ids),
-                    now_ms,
-                )?;
-            }
-            Ok(())
-        })?)
-    }
-
     fn update_project_assignments(
         &self,
         ids: &[String],
@@ -1926,18 +1842,20 @@ where
         let now_ms = self.mutation_now_ms()?;
         Ok(self.get_db()?.with_transaction(|tx| {
             for id in ids {
-                tx.execute(
+                let changed = tx.execute(
                     "UPDATE history_items SET project_id = ?1 WHERE id = ?2",
                     rusqlite::params![project_id, id],
                 )?;
-                record_local_field_change_in_transaction(
-                    tx,
-                    SyncEntityKind::HistoryItem,
-                    id,
-                    "projectId",
-                    serde_json::json!(project_id),
-                    now_ms,
-                )?;
+                if changed > 0 {
+                    record_local_field_change_in_transaction(
+                        tx,
+                        SyncEntityKind::HistoryItem,
+                        id,
+                        "projectId",
+                        serde_json::json!(project_id),
+                        now_ms,
+                    )?;
+                }
             }
             Ok(())
         })?)
@@ -2245,25 +2163,6 @@ where
         request: HistoryUpdateItemMetaRequest,
     ) -> Result<(), HistoryMutationError> {
         SqliteHistoryStore::update_item_meta(self, &request.history_id, request.updates)
-    }
-
-    fn update_tag_assignments(
-        &self,
-        request: HistoryUpdateTagAssignmentsRequest,
-    ) -> Result<(), HistoryMutationError> {
-        SqliteHistoryStore::update_tag_assignments(
-            self,
-            &request.ids,
-            &request.add_tag_ids,
-            &request.remove_tag_ids,
-        )
-    }
-
-    fn replace_tag_assignments(
-        &self,
-        request: HistoryReplaceTagAssignmentsRequest,
-    ) -> Result<(), HistoryMutationError> {
-        SqliteHistoryStore::replace_tag_assignments(self, &request.ids, &request.tag_ids)
     }
 
     fn update_project_assignments(

@@ -2,6 +2,9 @@ use thiserror::Error;
 
 #[derive(Error, Debug)]
 pub enum ConfigError {
+    #[error(transparent)]
+    Clock(#[from] crate::ports::time::ClockError),
+
     #[error("JSON error: {0}")]
     Json(serde_json::Error),
 

@@ -1,4 +1,4 @@
-﻿use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read};
 use std::path::Path;
@@ -9,18 +9,18 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use sona_application::backup::BackupService;
 use sona_core::automation::repository::{AutomationRepositoryState, AutomationRuleRecord};
+use sona_core::backup::LegacyBackupProjectRecord;
 use sona_core::backup::{
-    BACKUP_SCHEMA_VERSION, BackupApplyPreparedImportRequest, BackupApplyResult, BackupArchivePort,
-    BackupDataset, BackupError, BackupExportRequest, BackupImportRequest, BackupInspectRequest,
-    BackupManifest, BackupPrepareImportRequest, BackupStateRepository, PreparedBackupImport,
-    PreparedBackupSession, validate_backup_manifest,
+    BackupApplyPreparedImportRequest, BackupApplyResult, BackupArchivePort, BackupDataset,
+    BackupError, BackupExportRequest, BackupImportRequest, BackupInspectRequest, BackupManifest,
+    BackupPrepareImportRequest, BackupStateRepository, PreparedBackupImport, PreparedBackupSession,
+    validate_backup_manifest,
 };
 use sona_core::history::{
     HistoryBackupSnapshot, HistoryItemRecord, HistoryItemStatus, TranscriptSnapshotMetadata,
     TranscriptSnapshotRecord,
 };
 use sona_core::ports::time::ClockPort;
-use sona_core::tag::{TagRecord, normalize_tag_value};
 use uuid::Uuid;
 
 pub const MAX_BACKUP_ENTRIES: usize = 100_000;
@@ -33,9 +33,7 @@ const MAX_JSON_STRUCTURAL_TOKENS: u64 = 1_000_000;
 const MANIFEST_PATH: &str = "manifest.json";
 const CONFIG_PATH: &str = "config/sona-config.json";
 const TAGS_PATH: &str = "tags/index.json";
-const LEGACY_PROJECTS_PATH: &str = "tags/index.json";
 const HISTORY_INDEX_PATH: &str = "history/index.json";
-const AUTOMATION_PROFILES_PATH: &str = "automation/profiles.json";
 const AUTOMATION_RULES_PATH: &str = "automation/rules.json";
 const AUTOMATION_PROCESSED_PATH: &str = "automation/processed.json";
 const ANALYTICS_PATH: &str = "analytics/llm-usage.json";
@@ -241,7 +239,7 @@ impl BackupArchivePort for FsBackupArchiveRepository {
     ) -> Result<(), BackupError> {
         let output = Path::new(archive_path);
         log::info!(
-            "[Backup] Writing backup archive (history_items={}, tag_count={})",
+            "[Backup] Writing backup archive (history_items={}, project_count={})",
             dataset.history.items.len(),
             dataset.tags.len()
         );
@@ -673,13 +671,9 @@ fn parse_prepared_session(
         }
     }
 
-    let mut manifest: BackupManifest = read_json(root, MANIFEST_PATH)?;
+    let manifest: BackupManifest = read_json(root, MANIFEST_PATH)?;
     validate_backup_manifest(&manifest)?;
-    let workspace_path = if manifest.schema_version == 1 {
-        LEGACY_PROJECTS_PATH
-    } else {
-        TAGS_PATH
-    };
+    let workspace_path = TAGS_PATH;
     if !paths.contains(workspace_path) {
         return Err(invalid_backup(format!(
             "Backup is missing required entry: {workspace_path}"
@@ -689,9 +683,9 @@ fn parse_prepared_session(
     if !config.is_object() {
         return Err(invalid_backup("Backup config must be an object."));
     }
-    let tags = read_backup_tags(root, &manifest)?;
-    let history_items = read_backup_history_items(root, &manifest)?;
-    let (raw_rule_count, automation_rules) = read_backup_automation_rules(root, &manifest)?;
+    let tags: Vec<LegacyBackupProjectRecord> = read_json(root, TAGS_PATH)?;
+    let history_items: Vec<HistoryItemRecord> = read_json(root, HISTORY_INDEX_PATH)?;
+    let (raw_rule_count, automation_rules) = read_backup_automation_rules(root)?;
     ensure_count(
         manifest.counts.automation_rules,
         raw_rule_count,
@@ -706,9 +700,6 @@ fn parse_prepared_session(
         .map(ToOwned::to_owned)
         .collect::<HashSet<_>>();
     expected_paths.insert(workspace_path.to_string());
-    if manifest.schema_version <= 3 && paths.contains(AUTOMATION_PROFILES_PATH) {
-        expected_paths.insert(AUTOMATION_PROFILES_PATH.to_string());
-    }
     let history = parse_history(root, paths, &mut expected_paths, history_items)?;
     if &expected_paths != paths {
         let unexpected = paths
@@ -725,7 +716,7 @@ fn parse_prepared_session(
         rules: automation_rules,
         processed_entries: automation_processed_entries,
     };
-    let mut dataset = BackupDataset {
+    let dataset = BackupDataset {
         config,
         tags,
         history,
@@ -733,24 +724,6 @@ fn parse_prepared_session(
         analytics_content,
     };
     validate_counts(&manifest, &dataset)?;
-
-    // Legacy bundles advertise raw counts that include rules and processed
-    // entries this import drops; report what the restore will actually write.
-    if manifest.schema_version < BACKUP_SCHEMA_VERSION {
-        let kept_rule_ids = dataset
-            .automation
-            .rules
-            .iter()
-            .map(|rule| rule.id.as_str())
-            .collect::<HashSet<_>>();
-        dataset
-            .automation
-            .processed_entries
-            .retain(|entry| kept_rule_ids.contains(entry.rule_id.as_str()));
-        manifest.counts.automation_rules = dataset.automation.rules.len() as u64;
-        manifest.counts.automation_processed_entries =
-            dataset.automation.processed_entries.len() as u64;
-    }
 
     Ok(PreparedBackupSession {
         import_id,
@@ -790,127 +763,14 @@ fn session_into_preview(
     })
 }
 
-fn read_backup_tags(root: &Path, manifest: &BackupManifest) -> Result<Vec<TagRecord>, BackupError> {
-    if manifest.schema_version != 1 {
-        return read_json(root, TAGS_PATH);
-    }
-    let projects: Vec<Value> = read_json(root, LEGACY_PROJECTS_PATH)?;
-    Ok(projects
-        .iter()
-        .enumerate()
-        .map(|(sort_order, project)| {
-            let mut tag = normalize_tag_value(project);
-            tag.sort_order = sort_order;
-            tag
-        })
-        .collect())
-}
-
-fn extract_legacy_project_id(object: &serde_json::Map<String, Value>) -> String {
-    if let Some(project_id) = object.get("projectId").and_then(Value::as_str) {
-        return project_id.trim().to_string();
-    }
-    object
-        .get("tagIds")
-        .and_then(Value::as_array)
-        .and_then(|values| {
-            values
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::trim)
-                .find(|id| !matches!(*id, "" | "inbox" | "none"))
-                .map(ToOwned::to_owned)
-        })
-        .unwrap_or_default()
-}
-fn read_backup_history_items(
-    root: &Path,
-    manifest: &BackupManifest,
-) -> Result<Vec<HistoryItemRecord>, BackupError> {
-    if manifest.schema_version != 1 {
-        return read_json(root, HISTORY_INDEX_PATH);
-    }
-    let mut items: Vec<Value> = read_json(root, HISTORY_INDEX_PATH)?;
-    for item in &mut items {
-        let Some(object) = item.as_object_mut() else {
-            continue;
-        };
-        let project_id = object.remove("projectId").and_then(|value| {
-            value
-                .as_str()
-                .filter(|id| !matches!(*id, "" | "inbox" | "none"))
-                .map(ToOwned::to_owned)
-        });
-        object.insert(
-            "tagIds".to_string(),
-            serde_json::json!(project_id.into_iter().collect::<Vec<_>>()),
-        );
-        object.insert("deletedAt".to_string(), Value::Null);
-    }
-    serde_json::from_value(Value::Array(items))
-        .map_err(|error| invalid_backup(format!("Backup history index is invalid: {error}")))
-}
-
 fn read_backup_automation_rules(
     root: &Path,
-    manifest: &BackupManifest,
 ) -> Result<(usize, Vec<AutomationRuleRecord>), BackupError> {
     let rules: Vec<Value> = read_json(root, AUTOMATION_RULES_PATH)?;
     let raw_count = rules.len();
-    if manifest.schema_version >= BACKUP_SCHEMA_VERSION {
-        let parsed = serde_json::from_value(Value::Array(rules)).map_err(|error| {
-            invalid_backup(format!("Backup automation rules are invalid: {error}"))
-        })?;
-        return Ok((raw_count, parsed));
-    }
-    let mut normalized = Vec::with_capacity(rules.len());
-    for mut rule in rules {
-        let Some(object) = rule.as_object_mut() else {
-            return Err(invalid_backup(
-                "Backup automation rules are invalid: expected an object.",
-            ));
-        };
-        if object.get("kind").and_then(Value::as_str) == Some("tag") {
-            continue;
-        }
-        let mut project_id = extract_legacy_project_id(object);
-        if manifest.schema_version == 1 {
-            let save_history = project_id != "none";
-            object.insert("saveHistory".to_string(), Value::Bool(save_history));
-            if matches!(project_id.as_str(), "" | "inbox" | "none") {
-                project_id.clear();
-            }
-        } else {
-            let save_history = object
-                .get("saveHistory")
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
-            if !save_history || project_id == "none" {
-                project_id.clear();
-            }
-        }
-        object.insert("projectId".to_string(), Value::String(project_id));
-        for legacy_key in [
-            "kind",
-            "priority",
-            "profileId",
-            "profileSource",
-            "tagIds",
-            "presetId",
-            "actions",
-            "migrationNotice",
-        ] {
-            object.remove(legacy_key);
-        }
-        if let Some(stage) = object.get_mut("stageConfig").and_then(Value::as_object_mut) {
-            stage.remove("exportEnabled");
-        }
-        let parsed: AutomationRuleRecord = serde_json::from_value(rule).map_err(|error| {
-            invalid_backup(format!("Backup automation rules are invalid: {error}"))
-        })?;
-        normalized.push(parsed);
-    }
-    Ok((raw_count, normalized))
+    let parsed = serde_json::from_value(Value::Array(rules))
+        .map_err(|error| invalid_backup(format!("Backup automation rules are invalid: {error}")))?;
+    Ok((raw_count, parsed))
 }
 
 fn parse_history(
@@ -1304,13 +1164,11 @@ fn validate_counts(manifest: &BackupManifest, dataset: &BackupDataset) -> Result
         dataset.history.summary_files.len(),
         "summary",
     )?;
-    if manifest.schema_version >= BACKUP_SCHEMA_VERSION {
-        ensure_count(
-            manifest.counts.automation_rules,
-            dataset.automation.rules.len(),
-            "automation-rule",
-        )?;
-    }
+    ensure_count(
+        manifest.counts.automation_rules,
+        dataset.automation.rules.len(),
+        "automation-rule",
+    )?;
     ensure_count(
         manifest.counts.automation_processed_entries,
         dataset.automation.processed_entries.len(),

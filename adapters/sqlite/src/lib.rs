@@ -20,7 +20,6 @@ pub mod schema;
 pub mod storage_usage;
 mod storage_usage_repository;
 pub mod sync_repository;
-pub mod tag;
 pub mod task_ledger;
 
 pub use application_context::SqliteApplicationContext;
@@ -39,9 +38,7 @@ pub use history_mutation_repository::DeferredSqliteHistoryMutationRepository;
 #[cfg(any(test, feature = "test-support"))]
 pub use history_query_repository::LazySqliteHistoryQueryRepository;
 pub use history_store::SqliteHistoryStore;
-pub use project::{
-    SqliteProjectAdapter, SqliteProjectRepository, SqliteTagAdapter, SqliteTagRepository,
-};
+pub use project::{SqliteProjectAdapter, SqliteProjectRepository};
 pub use schema::CURRENT_SCHEMA_VERSION;
 #[cfg(any(test, feature = "test-support"))]
 pub use storage_usage_repository::LazySqliteStorageUsageRepository;

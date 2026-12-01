@@ -12,20 +12,12 @@ type NormalizedTaskLedgerPatch = WithoutNull<GeneratedTaskLedgerPatch>;
 
 export type TaskLedgerKind = GeneratedTaskLedgerKind;
 export type TaskLedgerStatus = GeneratedTaskLedgerStatus;
-export type TaskLedgerRecord = Omit<NormalizedTaskLedgerRecord, 'tagIds'> & {
-  tagIds?: string[];
-  /** @deprecated Compatibility input for persisted v1 tasks. */
-  projectId?: string | null;
-};
+export type TaskLedgerRecord = NormalizedTaskLedgerRecord;
 export type TaskLedgerSnapshot = Omit<GeneratedTaskLedgerSnapshot, 'tasks'> & {
   tasks: TaskLedgerRecord[];
 };
-export type TaskLedgerPatch = Omit<NormalizedTaskLedgerPatch, 'errorMessage' | 'tagIds'> &
-  Pick<GeneratedTaskLedgerPatch, 'errorMessage'> & {
-    tagIds?: string[] | null;
-    /** @deprecated Compatibility input for persisted v1 tasks. */
-    projectId?: string | null;
-  };
+export type TaskLedgerPatch = Omit<NormalizedTaskLedgerPatch, 'projectId' | 'errorMessage'> &
+  Pick<GeneratedTaskLedgerPatch, 'projectId' | 'errorMessage'>;
 
 export function isTaskLedgerActiveStatus(status: TaskLedgerStatus): boolean {
   return status === 'pending' || status === 'running' || status === 'cancelRequested';

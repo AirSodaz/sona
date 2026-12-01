@@ -47,7 +47,6 @@ pub async fn transcribe_file(
         source_path: req.file_path.clone(),
         segments: vec![],
         duration: 0.0,
-        tag_ids: Vec::new(),
         project_id: req.project_id.clone(),
         converted_source_path: None,
     };
@@ -70,7 +69,7 @@ pub async fn transcribe_file(
         recoverable: false,
         stage: Some("transcribing".to_string()),
         history_id: Some(history_id.clone()),
-        tag_ids: req.project_id.clone().into_iter().collect(),
+        project_id: req.project_id.clone(),
         file_path: Some(req.file_path.clone()),
         automation_rule_id: None,
         source_fingerprint: None,

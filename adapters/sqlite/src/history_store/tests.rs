@@ -141,10 +141,9 @@ fn history_row_mapper_reads_columns_by_name() {
                     draft_source AS draft_source,
                     status AS status,
                     deleted_at AS deleted_at,
-                    '[\"project-name-map\"]' AS tag_ids,
                     search_content AS search_content,
                     kind AS kind,
-                    NULL AS project_id,
+                    project_id AS project_id,
                     icon AS icon,
                     preview_text AS preview_text,
                     title AS title,
@@ -170,7 +169,7 @@ fn history_row_mapper_reads_columns_by_name() {
             assert_eq!(item.icon.as_deref(), Some("sparkles"));
             assert_eq!(item.kind, HistoryItemKind::Batch);
             assert_eq!(item.search_content, "Mapped search");
-                    assert_eq!(item.project_id, None);
+            assert_eq!(item.project_id.as_deref(), Some("project-name-map"));
             assert_eq!(item.status, HistoryItemStatus::Draft);
             assert_eq!(item.draft_source, Some(HistoryDraftSource::LiveRecord));
             Ok(())
@@ -194,7 +193,6 @@ fn audio_cleanup_removes_only_eligible_audio_and_preserves_text() {
                 1.0,
             )],
             duration: 1.0,
-            tag_ids: Vec::new(),
             project_id: None,
             audio_bytes: Some(vec![1, 2, 3, 4]),
             native_audio_path: None,
@@ -205,7 +203,6 @@ fn audio_cleanup_removes_only_eligible_audio_and_preserves_text() {
         .save_recording(HistorySaveRecordingRequest {
             segments: vec![segment_value("seg-new", "Keep recent audio", 0.0, 1.0)],
             duration: 1.0,
-            tag_ids: Vec::new(),
             project_id: None,
             audio_bytes: Some(vec![5, 6]),
             native_audio_path: None,
@@ -262,7 +259,6 @@ fn audio_cleanup_skips_active_history_and_drafts() {
         .save_recording(HistorySaveRecordingRequest {
             segments: vec![segment_value("seg-active", "Active transcript", 0.0, 1.0)],
             duration: 1.0,
-            tag_ids: Vec::new(),
             project_id: None,
             audio_bytes: Some(vec![1]),
             native_audio_path: None,
@@ -273,7 +269,6 @@ fn audio_cleanup_skips_active_history_and_drafts() {
         .create_live_draft(HistoryCreateLiveDraftRequest {
             id: None,
             audio_extension: "wav".to_string(),
-            tag_ids: Vec::new(),
             project_id: None,
             icon: None,
         })
@@ -332,7 +327,6 @@ fn audio_cleanup_marks_missing_audio_without_deleting_history() {
                 1.0,
             )],
             duration: 1.0,
-            tag_ids: Vec::new(),
             project_id: None,
             audio_bytes: Some(vec![1]),
             native_audio_path: None,
@@ -386,7 +380,6 @@ fn audio_cleanup_keeps_available_when_file_deletion_fails() {
                 1.0,
             )],
             duration: 1.0,
-            tag_ids: Vec::new(),
             project_id: None,
             audio_bytes: Some(vec![1, 2, 3]),
             native_audio_path: None,
@@ -439,7 +432,6 @@ fn audio_cleanup_disabled_when_retention_is_none() {
         .save_recording(HistorySaveRecordingRequest {
             segments: vec![segment_value("seg-keep", "Keep forever", 0.0, 1.0)],
             duration: 1.0,
-            tag_ids: Vec::new(),
             project_id: None,
             audio_bytes: Some(vec![1, 2]),
             native_audio_path: None,
@@ -475,7 +467,6 @@ fn audio_cleanup_skips_multiple_excluded_history_ids() {
         .save_recording(HistorySaveRecordingRequest {
             segments: vec![segment_value("seg-1", "Create open", 0.0, 1.0)],
             duration: 1.0,
-            tag_ids: Vec::new(),
             project_id: None,
             audio_bytes: Some(vec![1]),
             native_audio_path: None,
@@ -486,7 +477,6 @@ fn audio_cleanup_skips_multiple_excluded_history_ids() {
         .save_recording(HistorySaveRecordingRequest {
             segments: vec![segment_value("seg-2", "Project open", 0.0, 1.0)],
             duration: 1.0,
-            tag_ids: Vec::new(),
             project_id: None,
             audio_bytes: Some(vec![2]),
             native_audio_path: None,
@@ -497,7 +487,6 @@ fn audio_cleanup_skips_multiple_excluded_history_ids() {
         .save_recording(HistorySaveRecordingRequest {
             segments: vec![segment_value("seg-3", "Old item", 0.0, 1.0)],
             duration: 1.0,
-            tag_ids: Vec::new(),
             project_id: None,
             audio_bytes: Some(vec![3, 4]),
             native_audio_path: None,
@@ -543,7 +532,6 @@ fn save_imported_file_rolls_back_db_and_cleans_staging_when_promote_fails() {
         converted_source_path: None,
         segments: vec![segment_value("seg-promote", "Promote failure", 0.0, 1.0)],
         duration: 1.0,
-        tag_ids: Vec::new(),
         project_id: None,
     });
 
@@ -576,7 +564,6 @@ fn mutation_readiness_filesystem_failures_preserve_operation_and_path() {
     let result = store.create_live_draft(HistoryCreateLiveDraftRequest {
         id: Some("draft-1".to_string()),
         audio_extension: "wav".to_string(),
-        tag_ids: Vec::new(),
         project_id: None,
         icon: None,
     });
@@ -671,7 +658,6 @@ fn test_sqlite_store_crud() {
         .save_recording(HistorySaveRecordingRequest {
             segments: vec![segment_value("seg-1", "Hello world", 0.0, 2.0)],
             duration: 2.0,
-            tag_ids: vec!["project-1".to_string()],
             project_id: Some("project-1".to_string()),
             audio_bytes: Some(vec![1, 2, 3]),
             native_audio_path: None,
@@ -681,7 +667,6 @@ fn test_sqlite_store_crud() {
 
     assert_eq!(recording.preview_text, "Hello world...");
     assert_eq!(recording.search_content, "Hello world");
-    assert_eq!(recording.tag_ids, vec!["project-1"]);
     assert_eq!(recording.audio_status, HistoryAudioStatus::Available);
 
     // 2. Load transcript
@@ -709,11 +694,11 @@ fn test_sqlite_store_crud() {
         )
         .unwrap();
     store
-        .replace_tag_assignments(std::slice::from_ref(&recording.id), &[])
+        .update_project_assignments(std::slice::from_ref(&recording.id), None)
         .unwrap();
     let items = store.list_items().unwrap();
     assert_eq!(items[0].title, "New Title");
-    assert!(items[0].tag_ids.is_empty());
+    assert_eq!(items[0].project_id, None);
 
     // 5. Load summary & save summary
     assert_eq!(store.load_summary(&recording.id).unwrap(), None);
@@ -776,7 +761,6 @@ fn commit_transcript_edit_is_atomic_and_detects_stale_baselines() {
         .save_recording(HistorySaveRecordingRequest {
             segments: base.clone(),
             duration: 1.0,
-            tag_ids: Vec::new(),
             project_id: None,
             audio_bytes: Some(vec![1, 2, 3]),
             native_audio_path: None,
@@ -983,7 +967,6 @@ fn save_imported_file_duplicate_id_does_not_overwrite_existing_audio() {
             source_path: first_source.to_string_lossy().to_string(),
             segments: vec![segment_value("seg-1", "Original import", 0.0, 1.0)],
             duration: 1.0,
-            tag_ids: Vec::new(),
             project_id: None,
             converted_source_path: None,
         })
@@ -996,7 +979,6 @@ fn save_imported_file_duplicate_id_does_not_overwrite_existing_audio() {
         source_path: second_source.to_string_lossy().to_string(),
         segments: vec![segment_value("seg-2", "Duplicate import", 0.0, 1.0)],
         duration: 1.0,
-        tag_ids: Vec::new(),
         project_id: None,
         converted_source_path: None,
     });
@@ -1019,7 +1001,6 @@ fn test_save_imported_stream_url_without_audio_file() {
             source_path: "https://example.com/audio/podcast.mp3?token=secret".to_string(),
             segments: vec![segment_value("seg-1", "Stream transcript text", 0.0, 5.0)],
             duration: 5.0,
-            tag_ids: Vec::new(),
             project_id: None,
             converted_source_path: None,
         })
@@ -1068,7 +1049,6 @@ fn test_save_imported_stream_url_with_retained_audio_file() {
             source_path: "https://example.com/audio/podcast.mp3?token=secret".to_string(),
             segments: vec![segment_value("seg-1", "Retained stream text", 0.0, 5.0)],
             duration: 5.0,
-            tag_ids: Vec::new(),
             project_id: None,
             converted_source_path: Some(temp_wav_path.to_string_lossy().to_string()),
         })
@@ -1095,7 +1075,6 @@ fn resolve_audio_path_marks_available_item_missing_without_deleting_text() {
         .save_recording(HistorySaveRecordingRequest {
             segments: vec![segment_value("seg-1", "Keep text", 0.0, 1.0)],
             duration: 1.0,
-            tag_ids: Vec::new(),
             project_id: None,
             audio_bytes: Some(vec![1]),
             native_audio_path: None,
@@ -1128,7 +1107,6 @@ fn resolve_audio_path_preserves_removed_status_when_file_is_missing() {
         .save_recording(HistorySaveRecordingRequest {
             segments: vec![segment_value("seg-1", "Removed audio text", 0.0, 1.0)],
             duration: 1.0,
-            tag_ids: Vec::new(),
             project_id: None,
             audio_bytes: Some(vec![1]),
             native_audio_path: None,
@@ -1186,7 +1164,6 @@ fn test_sqlite_store_cascades() {
         .save_recording(HistorySaveRecordingRequest {
             segments: vec![segment_value("seg-1", "Hello", 0.0, 1.0)],
             duration: 1.0,
-            tag_ids: Vec::new(),
             project_id: None,
             audio_bytes: Some(vec![1]),
             native_audio_path: None,
@@ -1325,7 +1302,6 @@ fn test_sqlite_store_workspace_query() {
                 10.0,
             )],
             duration: 10.0,
-            tag_ids: vec!["project-1".to_string()],
             project_id: Some("project-1".to_string()),
             audio_bytes: Some(vec![1]),
             native_audio_path: None,
@@ -1342,7 +1318,6 @@ fn test_sqlite_store_workspace_query() {
             source_path: source_file.to_string_lossy().to_string(),
             segments: vec![segment_value("seg-2", "Beta notes", 0.0, 20.0)],
             duration: 20.0,
-            tag_ids: vec!["project-1".to_string()],
             project_id: Some("project-1".to_string()),
             converted_source_path: None,
         })
@@ -1596,7 +1571,7 @@ fn workspace_query_builds_metadata_and_page_from_one_read_snapshot() {
     assert_eq!(result.filtered_items.len(), 1);
     assert_eq!(result.filtered_items[0].id, "existing");
     assert_eq!(result.summary.total_items, 1);
-    assert_eq!(result.item_counts.untagged, 1);
+    assert_eq!(result.item_counts.inbox, 1);
 }
 
 #[test]
@@ -1630,7 +1605,6 @@ fn test_workspace_query_with_reconciliation() {
         .create_live_draft(HistoryCreateLiveDraftRequest {
             id: None,
             audio_extension: "wav".to_string(),
-            tag_ids: vec!["project-1".to_string()],
             project_id: Some("project-1".to_string()),
             icon: None,
         })
@@ -1724,7 +1698,6 @@ fn test_sqlite_store_fts_workspace_query() {
                 segment_value("seg-2", "Fuzzy matching should be fast", 2.0, 4.0),
             ],
             duration: 4.0,
-            tag_ids: Vec::new(),
             project_id: None,
             audio_bytes: Some(vec![1, 2, 3]),
             native_audio_path: None,
@@ -1737,7 +1710,6 @@ fn test_sqlite_store_fts_workspace_query() {
         .save_recording(HistorySaveRecordingRequest {
             segments: vec![segment_value("seg-3", "你好，世界，这是一个测试", 0.0, 2.0)],
             duration: 2.0,
-            tag_ids: Vec::new(),
             project_id: None,
             audio_bytes: Some(vec![1, 2, 3]),
             native_audio_path: None,
@@ -1850,4 +1822,66 @@ fn test_sqlite_store_fts_workspace_query() {
     let res_short_en = store.query_workspace(req_short_en).unwrap();
     assert_eq!(res_short_en.filtered_items.len(), 1);
     assert_eq!(res_short_en.filtered_items[0].id, item.id);
+}
+
+#[test]
+fn save_recording_records_project_id_sync_field() {
+    struct StaticClock(u64);
+    impl sona_core::ports::time::ClockPort for StaticClock {
+        fn now_ms(&self) -> Result<u64, sona_core::ports::time::ClockError> {
+            Ok(self.0)
+        }
+    }
+
+    let root = tempdir().unwrap();
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    crate::sync_repository::SqliteSyncRepository::initialize(
+        Arc::clone(&db),
+        Arc::new(StaticClock(1_000)),
+        "vault-1",
+        "device-1",
+        sona_core::sync::SyncPresetV1::Standard,
+    )
+    .unwrap();
+    db.with_rw_transaction(|tx| {
+        tx.execute(
+            "INSERT INTO projects (id, name, description, icon, color, sort_order, created_at, updated_at)
+             VALUES ('proj-1', 'Work', '', '', '', 0, 1000, 1000)",
+            [],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    let store = SqliteHistoryStore::with_environment(
+        root.path().to_path_buf(),
+        Arc::clone(&db),
+        Arc::new(StaticClock(1_000)),
+        Arc::new(TestHistoryIds),
+    );
+    store.ensure_ready().unwrap();
+    let item = store
+        .save_recording(HistorySaveRecordingRequest {
+            segments: vec![segment_value("seg-1", "Hello sync", 0.0, 1.0)],
+            duration: 1.0,
+            project_id: Some("proj-1".to_string()),
+            audio_bytes: Some(vec![1, 2, 3]),
+            native_audio_path: None,
+            audio_extension: Some("wav".to_string()),
+        })
+        .unwrap();
+
+    db.with_connection(|conn| {
+        let op_json: String = conn.query_row(
+            "SELECT operation_json FROM sync_outbox
+             WHERE entity_kind = '\"history_item\"' AND entity_id = ?1 AND field_name = 'projectId'",
+            [&item.id],
+            |row| row.get(0),
+        )?;
+        let parsed: serde_json::Value = serde_json::from_str(&op_json).unwrap();
+        assert_eq!(parsed["kind"]["field"], "projectId");
+        assert_eq!(parsed["kind"]["value"], "proj-1");
+        Ok(())
+    })
+    .unwrap();
 }

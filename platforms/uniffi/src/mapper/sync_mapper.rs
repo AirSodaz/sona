@@ -278,7 +278,7 @@ impl From<SyncConflictKind> for FfiSyncConflictKindV1 {
 impl From<SyncEntityKind> for FfiSyncEntityKindV1 {
     fn from(value: SyncEntityKind) -> Self {
         match value {
-            SyncEntityKind::Tag | SyncEntityKind::Project => Self::Project,
+            SyncEntityKind::Project => Self::Project,
             SyncEntityKind::HistoryItem => Self::HistoryItem,
             SyncEntityKind::HistoryTranscript => Self::HistoryTranscript,
             SyncEntityKind::HistorySummary => Self::HistorySummary,

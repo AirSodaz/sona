@@ -6,21 +6,23 @@ use sona_core::automation::repository::{
     AutomationRuleRecord, AutomationRuleRecordExportConfig, AutomationRuleRecordStageConfig,
     AutomationStore,
 };
+use sona_core::backup::LegacyBackupProjectRecord;
 use sona_core::history::HistoryIdGenerator;
 use sona_core::history::mutation_repository::{
     HistoryMutationRepository, HistoryUpdateTranscriptRequest,
 };
 use sona_core::ports::time::ClockPort;
+use sona_core::project::ProjectCreateInput;
+use sona_core::project::ports::{ProjectIdGenerator, ProjectRepository};
 use sona_core::sync::{
-    HybridLogicalClock, SyncCausalContext, SyncConflict, SyncConflictKind, SyncConflictResolution,
-    SyncEntityKey, SyncEntityKind, SyncLocalRepository, SyncOperation, SyncOperationKind,
-    SyncPresetV1, SyncPublishedSegment, SyncRemoteSegment, SyncRepositoryFactory, SyncVersion,
+    HybridLogicalClock, SyncCausalContext, SyncConflictResolution, SyncEntityKey, SyncEntityKind,
+    SyncLocalRepository, SyncOperation, SyncOperationKind, SyncPresetV1, SyncPublishedSegment,
+    SyncRemoteSegment, SyncRepositoryFactory, SyncVersion,
 };
-use sona_core::tag::{TagRecord, TagStore};
 use sona_sqlite::{
     Database, DatabaseError, SqliteAppConfigAdapter, SqliteAutomationRepository,
-    SqliteHistoryStore, SqliteSyncRepository as RealSqliteSyncRepository,
-    SqliteSyncRepositoryFactory, SqliteTagRepository, record_sync_operation_in_transaction,
+    SqliteHistoryStore, SqliteProjectAdapter, SqliteSyncRepository as RealSqliteSyncRepository,
+    SqliteSyncRepositoryFactory, record_sync_operation_in_transaction,
 };
 
 struct FixedClock;
@@ -29,6 +31,35 @@ impl ClockPort for FixedClock {
     fn now_ms(&self) -> Result<u64, sona_core::ports::time::ClockError> {
         Ok(5_000)
     }
+}
+
+struct FixedProjectId(String);
+
+impl ProjectIdGenerator for FixedProjectId {
+    fn generate_id(&self) -> String {
+        self.0.clone()
+    }
+}
+
+fn seed_project(
+    database: Arc<Database>,
+    project: &LegacyBackupProjectRecord,
+) -> SqliteProjectAdapter {
+    let adapter = SqliteProjectAdapter::new(
+        database,
+        Arc::new(FixedProjectId(project.id.clone())),
+        Arc::new(FixedClock),
+    );
+    adapter
+        .create_project(ProjectCreateInput {
+            name: project.name.clone(),
+            description: Some(project.description.clone()),
+            icon: Some(project.icon.clone()),
+            color: Some(project.color.clone()),
+            pipeline: None,
+        })
+        .unwrap();
+    adapter
 }
 
 struct SqliteSyncRepository;
@@ -194,7 +225,7 @@ fn local_operation_and_outbox_publish_are_atomic() {
     )
     .unwrap();
     let mut pending = operation("op-a", "device-a", "local");
-    pending.entity.kind = SyncEntityKind::Tag;
+    pending.entity.kind = SyncEntityKind::Project;
 
     repository.record_local_operation(&pending).unwrap();
     assert_eq!(
@@ -540,7 +571,7 @@ fn pending_operations_are_filtered_by_preset_and_portable_field_whitelist() {
 }
 
 #[test]
-fn tag_repository_writes_business_row_and_outbox_in_one_transaction() {
+fn project_repository_writes_business_row_and_outbox_in_one_transaction() {
     let db = Arc::new(Database::open_in_memory().unwrap());
     let sync = SqliteSyncRepository::initialize(
         Arc::clone(&db),
@@ -549,8 +580,7 @@ fn tag_repository_writes_business_row_and_outbox_in_one_transaction() {
         SyncPresetV1::Standard,
     )
     .unwrap();
-    let tags = SqliteTagRepository::new(Arc::clone(&db));
-    let tag = TagRecord {
+    let tag = LegacyBackupProjectRecord {
         id: "project-captured".to_string(),
         name: "Captured".to_string(),
         description: "Portable".to_string(),
@@ -561,7 +591,7 @@ fn tag_repository_writes_business_row_and_outbox_in_one_transaction() {
         updated_at: 1_000,
     };
 
-    TagStore::insert_tag(&tags, tag.clone()).unwrap();
+    let _projects = seed_project(Arc::clone(&db), &tag);
 
     let pending = sync
         .load_pending_operations(SyncPresetV1::Standard, 256, usize::MAX)
@@ -575,15 +605,14 @@ fn tag_repository_writes_business_row_and_outbox_in_one_transaction() {
             )
     }));
     assert!(pending.iter().all(|operation| {
-        operation.entity.kind == SyncEntityKind::Tag && operation.entity.id == tag.id
+        operation.entity.kind == SyncEntityKind::Project && operation.entity.id == tag.id
     }));
 }
 
 #[test]
-fn join_preview_tags_conflicts_and_rolls_back_every_write() {
+fn join_preview_projects_conflicts_and_rolls_back_every_write() {
     let db = Arc::new(Database::open_in_memory().unwrap());
-    let tags = SqliteTagRepository::new(Arc::clone(&db));
-    let tag = TagRecord {
+    let tag = LegacyBackupProjectRecord {
         id: "preview-project".to_string(),
         name: "Local name".to_string(),
         description: "Local description".to_string(),
@@ -593,7 +622,7 @@ fn join_preview_tags_conflicts_and_rolls_back_every_write() {
         created_at: 1_000,
         updated_at: 1_000,
     };
-    TagStore::insert_tag(&tags, tag.clone()).unwrap();
+    let projects = seed_project(Arc::clone(&db), &tag);
     let remote = SyncRemoteSegment {
         device_id: "remote-device".to_string(),
         sequence: 1,
@@ -621,7 +650,10 @@ fn join_preview_tags_conflicts_and_rolls_back_every_write() {
     assert!(preview.local_operation_count > 0);
     assert_eq!(preview.remote_operation_count, 1);
     assert_eq!(preview.projected_conflict_count, 1);
-    assert_eq!(TagStore::load_state(&tags).unwrap().tags, vec![tag]);
+    let stored = projects.list_projects().unwrap();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].id, tag.id);
+    assert_eq!(stored[0].name, tag.name);
     db.with_connection(|connection| {
         for table in [
             "sync_state",
@@ -757,7 +789,6 @@ fn automation_capture_excludes_paths_enabled_state_and_execution_history() {
     assert!(fields.contains(&"projectId"));
     assert!(fields.contains(&"stageAutoTranslate"));
     assert!(fields.contains(&"exportFormat"));
-    assert!(!fields.contains(&"tagIds"));
     assert!(!fields.contains(&"watchDirectory"));
     assert!(!fields.contains(&"exportDirectory"));
     assert!(!fields.contains(&"enabled"));
@@ -832,8 +863,7 @@ fn typed_rule_fields_round_trip_and_tolerate_legacy_remote_operations() {
     rule.enabled = false;
     assert_eq!(state.rules, vec![rule]);
 
-    // Mixed-version receive tolerance: legacy AutomationProfile, retired Setting keys,
-    // retired AutomationRule fields, and tagIds -> projectId backfill.
+    // Mixed-version receive tolerance for supported legacy entity and setting fields.
     let legacy_ops = vec![
         SyncOperation {
             operation_id: "legacy-op-1".to_string(),
@@ -880,28 +910,6 @@ fn typed_rule_fields_round_trip_and_tolerate_legacy_remote_operations() {
             },
         },
         SyncOperation {
-            operation_id: "legacy-op-3".to_string(),
-            source_device_id: "device-old".to_string(),
-            source_sequence: 1,
-            causal_context: SyncCausalContext::default(),
-            version: SyncVersion {
-                clock: HybridLogicalClock {
-                    physical_ms: 3_002,
-                    logical: 0,
-                },
-                device_id: "device-old".to_string(),
-                operation_id: "legacy-op-3".to_string(),
-            },
-            entity: SyncEntityKey {
-                kind: SyncEntityKind::AutomationRule,
-                id: "rule-legacy".to_string(),
-            },
-            kind: SyncOperationKind::SetField {
-                field: "tagIds".to_string(),
-                value: json!(["proj-from-tag"]),
-            },
-        },
-        SyncOperation {
             operation_id: "legacy-op-4".to_string(),
             source_device_id: "device-old".to_string(),
             source_sequence: 1,
@@ -923,6 +931,28 @@ fn typed_rule_fields_round_trip_and_tolerate_legacy_remote_operations() {
                 value: json!(true),
             },
         },
+        SyncOperation {
+            operation_id: "legacy-op-5".to_string(),
+            source_device_id: "device-old".to_string(),
+            source_sequence: 1,
+            causal_context: SyncCausalContext::default(),
+            version: SyncVersion {
+                clock: HybridLogicalClock {
+                    physical_ms: 3_004,
+                    logical: 0,
+                },
+                device_id: "device-old".to_string(),
+                operation_id: "legacy-op-5".to_string(),
+            },
+            entity: SyncEntityKey {
+                kind: SyncEntityKind::AutomationRule,
+                id: "rule-legacy".to_string(),
+            },
+            kind: SyncOperationKind::SetField {
+                field: "name".to_string(),
+                value: json!("Legacy Rule"),
+            },
+        },
     ];
     target_sync
         .apply_remote_segment(&SyncRemoteSegment {
@@ -938,7 +968,7 @@ fn typed_rule_fields_round_trip_and_tolerate_legacy_remote_operations() {
         .iter()
         .find(|r| r.id == "rule-legacy")
         .expect("legacy rule should be applied");
-    assert_eq!(legacy_rule.project_id, "proj-from-tag");
+    assert!(legacy_rule.project_id.is_empty());
     assert!(legacy_rule.save_history);
 }
 
@@ -1405,72 +1435,6 @@ fn retired_rule_fields_do_not_create_rule_rows() {
 }
 
 #[test]
-fn legacy_tag_ids_backfill_does_not_clobber_newer_save_history() {
-    let db = Arc::new(Database::open_in_memory().unwrap());
-    let sync = SqliteSyncRepository::initialize(
-        Arc::clone(&db),
-        "vault-a",
-        "device-a",
-        SyncPresetV1::Full,
-    )
-    .unwrap();
-    let automation = SqliteAutomationRepository::new(Arc::clone(&db));
-    AutomationStore::replace_rules(
-        &automation,
-        &[AutomationRuleRecord {
-            id: "rule-1".to_string(),
-            name: "Export only".to_string(),
-            save_history: true,
-            project_id: "proj-1".to_string(),
-            watch_directory: String::new(),
-            recursive: false,
-            enabled: true,
-            stage_config: AutomationRuleRecordStageConfig {
-                auto_polish: false,
-                polish_preset_id: "general".to_string(),
-                auto_translate: false,
-                translation_language: "en".to_string(),
-            },
-            export_config: AutomationRuleRecordExportConfig {
-                directory: String::new(),
-                format: "srt".to_string(),
-                mode: "original".to_string(),
-                prefix: String::new(),
-            },
-            created_at: 1_000,
-            updated_at: 2_000,
-        }],
-    )
-    .unwrap();
-
-    sync.apply_remote_segment(&SyncRemoteSegment {
-        device_id: "device-old".to_string(),
-        sequence: 1,
-        cipher_hash: "hash-legacy-tags".to_string(),
-        operations: vec![
-            rule_field_operation("history-op-1", 4_000, "rule-1", "saveHistory", json!(false)),
-            rule_field_operation(
-                "history-op-2",
-                3_000,
-                "rule-1",
-                "tagIds",
-                json!(["proj-from-tag"]),
-            ),
-        ],
-    })
-    .unwrap();
-
-    let state = AutomationStore::load_state(&automation).unwrap();
-    let rule = state
-        .rules
-        .iter()
-        .find(|rule| rule.id == "rule-1")
-        .expect("rule should still exist");
-    assert_eq!(rule.project_id, "proj-from-tag");
-    assert!(!rule.save_history);
-}
-
-#[test]
 fn sync_changelog_emits_none_sentinel_for_export_only_rules() {
     let db = Arc::new(Database::open_in_memory().unwrap());
     let sync = SqliteSyncRepository::initialize(
@@ -1558,118 +1522,6 @@ fn seed_save_history_rule(db: &Arc<Database>) -> SqliteAutomationRepository {
     let automation = SqliteAutomationRepository::new(Arc::clone(db));
     AutomationStore::replace_rules(&automation, &[save_history_rule_record()]).unwrap();
     automation
-}
-
-fn stored_rule(automation: &SqliteAutomationRepository, rule_id: &str) -> AutomationRuleRecord {
-    AutomationStore::load_state(automation)
-        .unwrap()
-        .rules
-        .into_iter()
-        .find(|rule| rule.id == rule_id)
-        .expect("rule should still exist")
-}
-
-#[test]
-fn legacy_tag_ids_backfill_loses_to_newer_project_id() {
-    let db = Arc::new(Database::open_in_memory().unwrap());
-    let sync = SqliteSyncRepository::initialize(
-        Arc::clone(&db),
-        "vault-a",
-        "device-a",
-        SyncPresetV1::Full,
-    )
-    .unwrap();
-    let automation = seed_save_history_rule(&db);
-
-    sync.apply_remote_segment(&SyncRemoteSegment {
-        device_id: "device-old".to_string(),
-        sequence: 1,
-        cipher_hash: "hash-legacy-tag-ids".to_string(),
-        operations: vec![rule_field_operation(
-            "tag-op-old",
-            1_500,
-            "rule-1",
-            "tagIds",
-            json!(["proj-from-tag"]),
-        )],
-    })
-    .unwrap();
-
-    assert_eq!(stored_rule(&automation, "rule-1").project_id, "proj-1");
-}
-
-#[test]
-fn legacy_tag_ids_without_project_is_ignored() {
-    let db = Arc::new(Database::open_in_memory().unwrap());
-    let sync = SqliteSyncRepository::initialize(
-        Arc::clone(&db),
-        "vault-a",
-        "device-a",
-        SyncPresetV1::Full,
-    )
-    .unwrap();
-    let automation = seed_save_history_rule(&db);
-
-    let result = sync
-        .apply_remote_segment(&SyncRemoteSegment {
-            device_id: "device-old".to_string(),
-            sequence: 1,
-            cipher_hash: "hash-legacy-tag-ids-empty".to_string(),
-            operations: vec![rule_field_operation(
-                "tag-op-empty",
-                4_000,
-                "rule-1",
-                "tagIds",
-                json!([]),
-            )],
-        })
-        .unwrap();
-
-    // A canonicalized-away operation was never applied, so it must not be counted.
-    assert_eq!(result.applied_operation_count, 0);
-    assert_eq!(stored_rule(&automation, "rule-1").project_id, "proj-1");
-}
-
-#[test]
-fn resolving_a_persisted_legacy_tag_ids_conflict_succeeds() {
-    let db = Arc::new(Database::open_in_memory().unwrap());
-    let sync = SqliteSyncRepository::initialize(
-        Arc::clone(&db),
-        "vault-a",
-        "device-a",
-        SyncPresetV1::Full,
-    )
-    .unwrap();
-    let automation = seed_save_history_rule(&db);
-
-    let conflict = SyncConflict {
-        kind: SyncConflictKind::ConcurrentWrite,
-        winner: rule_field_operation("op-winner", 5_000, "rule-1", "projectId", json!("proj-1")),
-        loser: rule_field_operation("op-loser", 4_000, "rule-1", "tagIds", json!(["tag-1"])),
-    };
-    let entity_kind = serde_json::to_string(&SyncEntityKind::AutomationRule).unwrap();
-    db.with_rw_transaction(|tx| {
-        tx.execute(
-            "INSERT INTO sync_conflicts (
-                conflict_id, entity_kind, entity_id, field_name,
-                conflict_json, created_at, resolved_at
-             ) VALUES ('conflict-legacy-tagids', ?, 'rule-1', 'tagIds', ?, 1, NULL)",
-            rusqlite::params![entity_kind, serde_json::to_string(&conflict).unwrap()],
-        )?;
-        Ok(())
-    })
-    .unwrap();
-    assert_eq!(sync.unresolved_conflict_count().unwrap(), 1);
-
-    sync.resolve_conflict(
-        "conflict-legacy-tagids",
-        SyncConflictResolution::UseConflicting,
-        6_000,
-    )
-    .unwrap();
-
-    assert_eq!(sync.unresolved_conflict_count().unwrap(), 0);
-    assert_eq!(stored_rule(&automation, "rule-1").project_id, "proj-1");
 }
 
 #[test]

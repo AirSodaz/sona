@@ -417,7 +417,7 @@ export function ProjectsRail({
 
           {projects.length === 0 && (
             <div className="projects-rail-empty">
-              {t('projects.no_tags', { defaultValue: 'No tags yet.' })}
+              {t('projects.no_projects', { defaultValue: 'No projects yet.' })}
             </div>
           )}
 

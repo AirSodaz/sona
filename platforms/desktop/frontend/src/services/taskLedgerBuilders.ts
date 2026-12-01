@@ -63,7 +63,7 @@ export class TaskLedgerBuilders {
       recoverable: Boolean(item.recoveryId),
       stage: item.lastKnownStage,
       historyId: item.historyId,
-      tagIds: item.tagIds ?? (item.projectId ? [item.projectId] : []),
+      projectId: item.projectId ?? undefined,
       filePath: item.filePath,
       automationRuleId: item.automationRuleId,
       sourceFingerprint: item.sourceFingerprint,
@@ -85,7 +85,7 @@ export class TaskLedgerBuilders {
       recoverable: item.canResume,
       stage: item.lastKnownStage,
       historyId: item.historyId,
-      tagIds: item.tagIds ?? (item.projectId ? [item.projectId] : []),
+      projectId: item.projectId ?? undefined,
       filePath: item.filePath,
       automationRuleId: item.automationRuleId,
       sourceFingerprint: item.sourceFingerprint,
@@ -99,7 +99,7 @@ export class TaskLedgerBuilders {
     jobHistoryId,
     templateId,
     targetLanguage,
-    tagIds,
+    projectId,
     status = 'running',
   }: {
     taskId: string;
@@ -107,7 +107,7 @@ export class TaskLedgerBuilders {
     jobHistoryId?: string | null;
     templateId?: string;
     targetLanguage?: string;
-    tagIds?: string[];
+    projectId?: string | null;
     status?: TaskLedgerRecord['status'];
   }): TaskLedgerRecord => {
     const now = this.nowTaskLedgerTimestamp();
@@ -141,7 +141,7 @@ export class TaskLedgerBuilders {
       cancelable: true,
       recoverable: false,
       historyId: normalizedHistoryId,
-      ...(tagIds && tagIds.length > 0 ? { tagIds } : {}),
+      ...(projectId != null ? { projectId } : {}),
       templateId,
       targetLanguage,
     };

@@ -85,9 +85,9 @@ export const HOST_PACKAGE_NAMES = ['sona', 'sona-cli', 'sona-uniffi-bind'];
  */
 export const HOST_CAPABILITY_MATRIX = [
   {
-    id: 'sqlite-history-tag',
-    enLabel: 'SQLite / History / Tag',
-    zhLabel: 'SQLite / History / Tag',
+    id: 'sqlite-history-project',
+    enLabel: 'SQLite / History / Project',
+    zhLabel: 'SQLite / History / Project',
     status: {
       sona: 'yes',
       'sona-cli': 'out of scope',

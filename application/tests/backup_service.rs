@@ -5,10 +5,10 @@ use serde_json::{Value, json};
 use sona_application::backup::BackupService;
 use sona_core::automation::repository::AutomationRepositoryState;
 use sona_core::backup::{
-    BackupApplyPreparedImportRequest, BackupApplyResult, BackupArchivePort, BackupDataset,
-    BackupError, BackupExportRequest, BackupImportRequest, BackupInspectRequest, BackupManifest,
-    BackupManifestCounts, BackupManifestScopes, BackupPrepareImportRequest, BackupRestoreDataset,
-    BackupStateRepository, PreparedBackupImport, PreparedBackupSession,
+    BACKUP_SCHEMA_VERSION, BackupApplyPreparedImportRequest, BackupApplyResult, BackupArchivePort,
+    BackupDataset, BackupError, BackupExportRequest, BackupImportRequest, BackupInspectRequest,
+    BackupManifest, BackupManifestCounts, BackupManifestScopes, BackupPrepareImportRequest,
+    BackupRestoreDataset, BackupStateRepository, PreparedBackupImport, PreparedBackupSession,
 };
 use sona_core::config::CURRENT_CONFIG_VERSION;
 use sona_core::history::HistoryBackupSnapshot;
@@ -199,7 +199,7 @@ fn dataset(config: Value) -> BackupDataset {
 
 fn manifest() -> BackupManifest {
     BackupManifest {
-        schema_version: 2,
+        schema_version: BACKUP_SCHEMA_VERSION,
         created_at: "2026-07-13T00:00:00.000Z".to_string(),
         app_version: TEST_APP_VERSION.to_string(),
         history_mode: "light".to_string(),

@@ -201,8 +201,6 @@ impl SyncCausalContext {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub enum SyncEntityKind {
-    Tag,
-    // Compatibility only: persisted v3 queues may still contain project operations.
     Project,
     HistoryItem,
     HistoryTranscript,

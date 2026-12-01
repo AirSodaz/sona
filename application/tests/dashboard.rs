@@ -3,7 +3,7 @@ use chrono::NaiveDate;
 use sona_application::dashboard::{DashboardService, DashboardSnapshotTime};
 use sona_core::dashboard::DashboardError;
 use sona_core::dashboard::models::{DashboardUsageBucket, LlmUsageDashboardStats};
-use sona_core::dashboard::ports::{AnalyticsRepository, HistoryRepository, TagRepository};
+use sona_core::dashboard::ports::{AnalyticsRepository, HistoryRepository, ProjectRepository};
 use sona_core::history::{
     HistoryAudioStatus, HistoryItemKind, HistoryItemRecord, HistoryItemStatus,
 };
@@ -33,11 +33,11 @@ impl HistoryRepository for TestHistoryRepository {
     }
 }
 
-struct TestTagRepository;
+struct TestProjectRepository;
 
 #[async_trait]
-impl TagRepository for TestTagRepository {
-    async fn count_tags(&self) -> Result<u64, DashboardError> {
+impl ProjectRepository for TestProjectRepository {
+    async fn count_projects(&self) -> Result<u64, DashboardError> {
         Ok(3)
     }
 }
@@ -98,7 +98,6 @@ fn history_item(id: &str, kind: HistoryItemKind, tag_id: Option<&str>) -> Histor
         icon: None,
         kind,
         search_content: String::new(),
-        tag_ids: tag_id.map(str::to_string).into_iter().collect(),
         project_id: tag_id.map(str::to_string),
         deleted_at: None,
         status: HistoryItemStatus::Complete,
@@ -116,7 +115,7 @@ async fn dashboard_service_uses_core_ports_for_shallow_snapshot() {
             ],
             transcripts: vec![],
         }),
-        Arc::new(TestTagRepository),
+        Arc::new(TestProjectRepository),
         Arc::new(TestAnalyticsRepository),
     );
 
@@ -128,9 +127,9 @@ async fn dashboard_service_uses_core_ports_for_shallow_snapshot() {
     assert_eq!(snapshot.content.overview.item_count, 2);
     assert_eq!(snapshot.content.overview.recording_count, 1);
     assert_eq!(snapshot.content.overview.batch_count, 1);
-    assert_eq!(snapshot.content.overview.tag_count, 3);
-    assert_eq!(snapshot.content.overview.untagged_count, 1);
-    assert_eq!(snapshot.content.overview.tagged_count, 1);
+    assert_eq!(snapshot.content.overview.project_count, 3);
+    assert_eq!(snapshot.content.overview.unassigned_count, 1);
+    assert_eq!(snapshot.content.overview.assigned_count, 1);
     assert_eq!(snapshot.llm_usage.totals.total_tokens, 30);
     assert!(snapshot.content.speakers.is_none());
     assert_eq!(
@@ -152,7 +151,7 @@ async fn dashboard_service_uses_supplied_snapshot_time() {
             items: vec![],
             transcripts: vec![],
         }),
-        Arc::new(TestTagRepository),
+        Arc::new(TestProjectRepository),
         Arc::new(TestAnalyticsRepository),
     );
 
@@ -226,7 +225,7 @@ async fn dashboard_service_aggregates_deep_transcript_speaker_stats_from_core_po
                 ],
             )],
         }),
-        Arc::new(TestTagRepository),
+        Arc::new(TestProjectRepository),
         Arc::new(TestAnalyticsRepository),
     );
 

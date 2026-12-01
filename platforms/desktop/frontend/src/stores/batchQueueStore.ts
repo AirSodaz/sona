@@ -152,7 +152,6 @@ interface AddFilesOptions {
   sourceFingerprint?: string;
   projectId?: string | null;
   pipelineSnapshot?: EffectivePipelineSnapshot;
-  tagIds?: string[];
   fileStat?: {
     size: number;
     mtimeMs: number;
@@ -406,9 +405,7 @@ export const useBatchQueueStore = create<BatchQueueState>((set, get) => ({
   addFiles: (filePaths, options) => {
     const projectStore = useProjectStore.getState();
     const targetProjectId =
-      options?.projectId !== undefined
-        ? options.projectId
-        : (options?.tagIds?.[0] ?? projectStore.activeProjectId ?? null);
+      options?.projectId !== undefined ? options.projectId : projectStore.activeProjectId;
     const resolvedConfigSnapshot = options?.resolvedConfigSnapshot ?? getEffectiveConfigSnapshot();
     const pipelineSnapshot =
       options?.pipelineSnapshot ??
@@ -427,8 +424,6 @@ export const useBatchQueueStore = create<BatchQueueState>((set, get) => ({
         audioUrl: null,
         projectId: targetProjectId,
         pipelineSnapshot,
-        // Legacy tagIds are only read when restoring pre-migration entries.
-        tagIds: undefined,
         origin: options?.origin || 'manual',
         automationRuleId: options?.automationRuleId,
         automationRuleName: options?.automationRuleName,
@@ -466,11 +461,7 @@ export const useBatchQueueStore = create<BatchQueueState>((set, get) => ({
   addStreamItems: (urls, options) => {
     const projectStore = useProjectStore.getState();
     const targetProjectId =
-      options?.projectId !== undefined
-        ? options.projectId
-        : ((options as { tagIds?: string[] } | undefined)?.tagIds?.[0] ??
-          projectStore.activeProjectId ??
-          null);
+      options?.projectId !== undefined ? options.projectId : projectStore.activeProjectId;
     const resolvedConfigSnapshot = options?.resolvedConfigSnapshot ?? getEffectiveConfigSnapshot();
     const pipelineSnapshot =
       options?.pipelineSnapshot ??
@@ -496,7 +487,6 @@ export const useBatchQueueStore = create<BatchQueueState>((set, get) => ({
         audioUrl: null,
         projectId: targetProjectId,
         pipelineSnapshot,
-        tagIds: undefined,
         origin: 'manual',
         resolvedConfigSnapshot,
         exportConfig: options?.exportConfig || null,
@@ -555,11 +545,7 @@ export const useBatchQueueStore = create<BatchQueueState>((set, get) => ({
     }
     const projectStore = useProjectStore.getState();
     const targetProjectId =
-      options?.projectId !== undefined
-        ? options.projectId
-        : ((options as { tagIds?: string[] } | undefined)?.tagIds?.[0] ??
-          projectStore.activeProjectId ??
-          null);
+      options?.projectId !== undefined ? options.projectId : projectStore.activeProjectId;
     const overrides = loadEmbyToolOverrides();
     const resolvedConfigSnapshot =
       options?.resolvedConfigSnapshot ??

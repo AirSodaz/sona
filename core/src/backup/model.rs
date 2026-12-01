@@ -5,17 +5,35 @@ use serde_json::Value;
 use crate::automation::repository::AutomationRepositoryState;
 use crate::config::AppConfigStoredState;
 use crate::history::HistoryBackupSnapshot;
-use crate::tag::TagRecord;
 
 use super::BackupError;
 
 pub const BACKUP_SCHEMA_VERSION: u64 = 4;
 pub const BACKUP_HISTORY_MODE: &str = "light";
 
+/// The archive keeps its historical `tags/` entry and record shape for restore
+/// compatibility. This DTO contains project metadata only.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct LegacyBackupProjectRecord {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub icon: String,
+    pub color: String,
+    #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
+    pub sort_order: usize,
+    #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
+    pub created_at: u64,
+    #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
+    pub updated_at: u64,
+}
+
 #[derive(Clone, Debug)]
 pub struct BackupDataset {
     pub config: Value,
-    pub tags: Vec<TagRecord>,
+    pub tags: Vec<LegacyBackupProjectRecord>,
     pub history: HistoryBackupSnapshot,
     pub automation: AutomationRepositoryState,
     pub analytics_content: String,
@@ -33,7 +51,7 @@ pub struct BackupRestoreDataset {
     pub import_id: String,
     pub manifest: BackupManifest,
     pub config_state: AppConfigStoredState,
-    pub tags: Vec<TagRecord>,
+    pub tags: Vec<LegacyBackupProjectRecord>,
     pub history: HistoryBackupSnapshot,
     pub automation: AutomationRepositoryState,
     pub analytics_content: String,
@@ -163,7 +181,7 @@ pub struct PreparedBackupImport {
 pub fn build_backup_manifest(
     created_at_ms: i64,
     app_version: String,
-    tag_count: usize,
+    project_count: usize,
     history_item_count: usize,
     transcript_file_count: usize,
     summary_file_count: usize,
@@ -186,7 +204,7 @@ pub fn build_backup_manifest(
             analytics: true,
         },
         counts: BackupManifestCounts {
-            tags: tag_count as u64,
+            tags: project_count as u64,
             history_items: history_item_count as u64,
             transcript_files: transcript_file_count as u64,
             summary_files: summary_file_count as u64,
@@ -198,7 +216,7 @@ pub fn build_backup_manifest(
 }
 
 pub fn validate_backup_manifest(manifest: &BackupManifest) -> Result<(), BackupError> {
-    if !matches!(manifest.schema_version, 1 | 2 | 3 | BACKUP_SCHEMA_VERSION) {
+    if manifest.schema_version != BACKUP_SCHEMA_VERSION {
         return Err(BackupError::InvalidBackup(format!(
             "Unsupported backup schema version: {}",
             manifest.schema_version

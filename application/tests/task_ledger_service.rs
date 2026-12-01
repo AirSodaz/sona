@@ -1,4 +1,4 @@
-﻿use serde_json::json;
+use serde_json::json;
 use sona_application::task_ledger::TaskLedgerService;
 use sona_core::ports::time::{ClockError, ClockPort};
 use sona_core::task_ledger::TaskLedgerError;
@@ -122,7 +122,7 @@ fn record(id: &str, status: TaskLedgerStatus) -> TaskLedgerRecord {
         recoverable: false,
         stage: None,
         history_id: None,
-        tag_ids: Vec::new(),
+        project_id: None,
         file_path: None,
         automation_rule_id: None,
         source_fingerprint: None,

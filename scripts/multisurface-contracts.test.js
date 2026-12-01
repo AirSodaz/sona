@@ -95,9 +95,14 @@ test('desktop backup contract follows Rust schema v4 and tags', () => {
   );
 });
 
-test('generated desktop sync entity kinds include the canonical tag variant', () => {
-  assert.match(coreSync, /enum SyncEntityKind\s*\{[\s\S]*?\bTag,/u);
+test('generated desktop sync entity kinds use canonical project variant without tag compatibility', () => {
+  assert.match(coreSync, /enum SyncEntityKind\s*\{[\s\S]*?\bProject,/u);
+  assert.doesNotMatch(coreSync, /enum SyncEntityKind\s*\{[\s\S]*?\bTag,/u);
   assert.match(
+    desktopBindings,
+    /export type SyncEntityKind =[^\n]*[\s\S]*?['"]project['"]/u,
+  );
+  assert.doesNotMatch(
     desktopBindings,
     /export type SyncEntityKind =[^\n]*[\s\S]*?['"]tag['"]/u,
   );
@@ -412,8 +417,8 @@ test('core domain and host ports expose structured errors', () => {
   const structuredErrorFiles = [
     ['core', 'src', 'config', 'repository.rs'],
     ['application', 'src', 'config', 'service.rs'],
-    ['core', 'src', 'tag', 'repository.rs'],
-    ['application', 'src', 'tag', 'service.rs'],
+    ['core', 'src', 'project', 'ports.rs'],
+    ['application', 'src', 'project', 'service.rs'],
     ['core', 'src', 'automation', 'repository.rs'],
     ['application', 'src', 'automation', 'service.rs'],
     ['core', 'src', 'recovery', 'repository.rs'],

@@ -21,7 +21,7 @@ export function patchTaskRecord(
     ...patch,
     errorMessage:
       patch.errorMessage === null ? undefined : (patch.errorMessage ?? record.errorMessage),
-    tagIds: patch.tagIds === null ? [] : (patch.tagIds ?? record.tagIds),
+    projectId: patch.projectId === null ? undefined : (patch.projectId ?? record.projectId),
   };
 }
 

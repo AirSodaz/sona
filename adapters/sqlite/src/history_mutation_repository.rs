@@ -5,9 +5,8 @@ use std::sync::Arc;
 use sona_core::history::mutation_repository::{
     HistoryCommitTranscriptEditRequest, HistoryCommitTranscriptEditResult,
     HistoryCompleteLiveDraftRequest, HistoryCreateTranscriptSnapshotRequest, HistoryMutationError,
-    HistoryMutationRepository, HistoryPurgeItemsRequest, HistoryReplaceTagAssignmentsRequest,
-    HistoryRestoreItemsRequest, HistoryTrashItemsRequest, HistoryUpdateItemMetaRequest,
-    HistoryUpdateProjectAssignmentsRequest, HistoryUpdateTagAssignmentsRequest,
+    HistoryMutationRepository, HistoryPurgeItemsRequest, HistoryRestoreItemsRequest,
+    HistoryTrashItemsRequest, HistoryUpdateItemMetaRequest, HistoryUpdateProjectAssignmentsRequest,
     HistoryUpdateTranscriptRequest,
 };
 use sona_core::history::{
@@ -171,20 +170,6 @@ impl HistoryMutationRepository for DeferredSqliteHistoryMutationRepository {
         request: HistoryUpdateItemMetaRequest,
     ) -> Result<(), HistoryMutationError> {
         self.with_store(|store| HistoryMutationRepository::update_item_meta(store, request))
-    }
-
-    fn update_tag_assignments(
-        &self,
-        request: HistoryUpdateTagAssignmentsRequest,
-    ) -> Result<(), HistoryMutationError> {
-        self.with_store(|store| HistoryMutationRepository::update_tag_assignments(store, request))
-    }
-
-    fn replace_tag_assignments(
-        &self,
-        request: HistoryReplaceTagAssignmentsRequest,
-    ) -> Result<(), HistoryMutationError> {
-        self.with_store(|store| HistoryMutationRepository::replace_tag_assignments(store, request))
     }
 
     fn update_project_assignments(

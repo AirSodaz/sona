@@ -1,8 +1,11 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use sona_core::project::error::ProjectError;
 use sona_core::project::ports::ProjectRepository;
-use sona_core::project::{ProjectCreateInput, ProjectRecord, ProjectUpdateInput};
+use sona_core::project::{
+    ProjectCascadeAction, ProjectCreateInput, ProjectRecord, ProjectUpdateInput,
+};
 
 pub struct ProjectService {
     repository: Arc<dyn ProjectRepository>,
@@ -58,7 +61,7 @@ impl ProjectService {
     pub fn delete_with_cascade(
         &self,
         project_id: &str,
-        cascade_action: &str,
+        cascade_action: ProjectCascadeAction,
     ) -> Result<(), ProjectError> {
         if project_id.trim().is_empty() {
             return Err(ProjectError::InvalidInput(
@@ -70,6 +73,20 @@ impl ProjectService {
     }
 
     pub fn reorder(&self, project_ids: Vec<String>) -> Result<Vec<ProjectRecord>, ProjectError> {
+        let projects = self.repository.list_projects()?;
+        let expected = projects
+            .iter()
+            .map(|project| project.id.as_str())
+            .collect::<HashSet<_>>();
+        let actual = project_ids
+            .iter()
+            .map(String::as_str)
+            .collect::<HashSet<_>>();
+        if actual.len() != project_ids.len() || actual != expected {
+            return Err(ProjectError::InvalidInput(
+                "Project reorder must contain every project exactly once.".to_string(),
+            ));
+        }
         self.repository.reorder_projects(project_ids)
     }
 
@@ -161,10 +178,14 @@ mod tests {
         assert_eq!(service.get_active_project_id().unwrap(), None);
 
         assert!(service.delete("   ").is_err());
-        assert!(service.delete_with_cascade("   ", "moveToInbox").is_err());
+        assert!(
+            service
+                .delete_with_cascade("   ", ProjectCascadeAction::MoveToInbox)
+                .is_err()
+        );
 
         service
-            .delete_with_cascade(&created.id, "moveToInbox")
+            .delete_with_cascade(&created.id, ProjectCascadeAction::MoveToInbox)
             .unwrap();
         let projects = service.list().unwrap();
         assert_eq!(projects.len(), 0);

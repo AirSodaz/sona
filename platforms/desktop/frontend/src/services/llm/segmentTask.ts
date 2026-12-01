@@ -265,7 +265,7 @@ export async function runTranscriptLlmTaskJob<TTaskType extends TranscriptLlmTas
         jobHistoryId: resolveTargetHistoryId(target),
         targetLanguage,
         templateId,
-        tagIds: taskProjectId ? [taskProjectId] : undefined,
+        projectId: taskProjectId,
         status: 'pending',
       })
     );

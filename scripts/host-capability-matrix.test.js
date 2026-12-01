@@ -86,7 +86,7 @@ test('host Cargo manifests match the reviewed capability matrix dependencies', (
 
 test('CLI stateless transcription scope stays encoded in the matrix', () => {
   const sqlite = HOST_CAPABILITY_MATRIX.find(
-    (capability) => capability.id === 'sqlite-history-tag',
+    (capability) => capability.id === 'sqlite-history-project',
   );
   assert.equal(sqlite.status['sona-cli'], 'out of scope');
 

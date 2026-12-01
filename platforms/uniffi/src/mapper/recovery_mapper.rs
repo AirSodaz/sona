@@ -321,10 +321,6 @@ impl TryFrom<FfiRecoveryItemInputV1> for RecoveryItemInput {
                 .into_iter()
                 .map(TryInto::try_into)
                 .collect::<Result<_, _>>()?,
-            tag_ids: project_id
-                .as_ref()
-                .map(|id| vec![id.clone()])
-                .unwrap_or_default(),
             project_id,
             history_id,
             history_title,
@@ -582,7 +578,7 @@ impl TryFrom<RecoveredQueueItem> for FfiRecoveredQueueItemV1 {
                 .into_iter()
                 .map(TryInto::try_into)
                 .collect::<Result<_, _>>()?,
-            project_id: value.tag_ids.first().cloned(),
+            project_id: value.project_id,
             history_id: value.history_id,
             history_title: value.history_title,
             last_known_stage: value.last_known_stage.into(),

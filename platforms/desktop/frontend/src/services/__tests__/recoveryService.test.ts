@@ -39,7 +39,7 @@ function recoveryItem(overrides: Partial<RecoveredQueueItem> = {}): RecoveredQue
     resolution: 'pending',
     progress: 30,
     segments: [],
-    tagIds: [],
+    projectId: null,
     lastKnownStage: 'transcribing',
     updatedAt: 100,
     hasSourceFile: true,
@@ -61,7 +61,6 @@ function queueItem(overrides: Partial<BatchQueueItem> = {}): BatchQueueItem {
     status: 'pending',
     progress: 0,
     segments: [],
-    tagIds: [],
     projectId: null,
     lastKnownStage: 'queued',
     ...overrides,
@@ -70,12 +69,10 @@ function queueItem(overrides: Partial<BatchQueueItem> = {}): BatchQueueItem {
 
 function queuePayloadItem(
   item: BatchQueueItem
-): Omit<BatchQueueItem, 'projectId'> & { attemptCount: number; retryable: boolean } {
-  const { projectId, ...payload } = item;
-  void projectId;
+): BatchQueueItem & { attemptCount: number; retryable: boolean } {
   // Mirrors RecoveryItemInput_Serialize: Rust requires the retry metadata
   // on every persisted queue item.
-  return { ...payload, attemptCount: 0, retryable: false };
+  return { ...item, attemptCount: 0, retryable: false };
 }
 
 describe('recoveryService', () => {

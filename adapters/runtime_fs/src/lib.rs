@@ -25,6 +25,7 @@ use sona_core::ports::runtime::{
     BatchTranscribePlanPort, ModelCatalogPort, RuntimeCapabilityError,
 };
 use sona_core::ports::time::{ClockError, ClockPort};
+use sona_core::project::ports::ProjectIdGenerator;
 use sona_core::recovery::normalization::{SourcePathStatus, SourcePathStatusProvider};
 use sona_core::runtime::config::{
     ServeConfigSection, TranscribeConfigSection, TranscribeLiveConfigSection,
@@ -34,7 +35,6 @@ use sona_core::runtime::cuda_addon::{
 };
 use sona_core::runtime::environment::{RuntimePathKind, RuntimePathStatus};
 use sona_core::runtime::error::{RuntimeConfigError, RuntimeValidationError};
-use sona_core::tag::TagIdGenerator;
 use sona_core::transcription::runtime::{
     BatchInputSource, BatchOutputPlan, BatchTranscribeOptions, BatchTranscribePlan,
     LiveTranscribeOptions, LiveTranscribePlan,
@@ -120,7 +120,7 @@ impl HistoryIdGenerator for UuidGenerator {
     }
 }
 
-impl TagIdGenerator for UuidGenerator {
+impl ProjectIdGenerator for UuidGenerator {
     fn generate_id(&self) -> String {
         Uuid::new_v4().to_string()
     }

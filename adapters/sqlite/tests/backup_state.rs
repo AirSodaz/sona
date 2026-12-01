@@ -12,21 +12,38 @@ use sona_core::automation::repository::{
     AutomationProcessedRecord, AutomationRepositoryState, AutomationRuleRecord,
     AutomationRuleRecordExportConfig, AutomationRuleRecordStageConfig, AutomationStore,
 };
+use sona_core::backup::LegacyBackupProjectRecord;
 use sona_core::backup::{
     BackupDataset, BackupError, BackupRestoreDataset, BackupStateRepository, build_backup_manifest,
 };
 use sona_core::config::{AppConfigStore, AppConfigStoredState};
 use sona_core::history::{HistoryBackupSnapshot, HistoryItemStatus};
-use sona_core::tag::{TagRecord, TagStore};
+use sona_core::ports::time::{ClockError, ClockPort};
+use sona_core::project::ProjectRecord;
+use sona_core::project::ports::ProjectIdGenerator;
 use sona_sqlite::ports::Database as DatabasePort;
 use sona_sqlite::{
     Database, DatabaseError, LazySqliteBackupStateRepository, SqliteAutomationRepository,
-    SqliteBackupStateRepository, SqliteConfigStore, SqliteTagRepository, llm_usage,
+    SqliteBackupStateRepository, SqliteConfigStore, SqliteProjectAdapter, llm_usage,
     validate_backup_restore_dataset,
 };
 use tempfile::TempDir;
 
-const ACTIVE_TAG_KEY: &str = "sona-active-tag-id";
+const ACTIVE_PROJECT_KEY: &str = "sona-active-project-id";
+
+struct FixedRuntime;
+
+impl ProjectIdGenerator for FixedRuntime {
+    fn generate_id(&self) -> String {
+        "unused-project-id".to_string()
+    }
+}
+
+impl ClockPort for FixedRuntime {
+    fn now_ms(&self) -> Result<u64, ClockError> {
+        Ok(1)
+    }
+}
 
 struct Fixture {
     root: TempDir,
@@ -128,8 +145,7 @@ impl Fixture {
             .unwrap();
 
         let tags = tags(label);
-        let tag_store = SqliteTagRepository::new(Arc::clone(&self.db));
-        tag_store.replace_tags(tags).unwrap();
+        replace_projects(Arc::clone(&self.db), tags);
         seed_history(self.db.as_ref(), label);
 
         let automation_store = SqliteAutomationRepository::new(Arc::clone(&self.db));
@@ -139,7 +155,7 @@ impl Fixture {
         llm_usage::replace_raw(self.db.as_ref(), &analytics_content(label)).unwrap();
         config_store
             .set_setting_json(
-                ACTIVE_TAG_KEY,
+                ACTIVE_PROJECT_KEY,
                 serde_json::to_string(&format!("{label}-tag-b")).unwrap(),
             )
             .unwrap();
@@ -196,8 +212,8 @@ fn stored_config(config: &Value, updated_at: i64) -> AppConfigStoredState {
     app_config_stored_state_from_value(config, updated_at).unwrap()
 }
 
-fn tag(label: &str, suffix: &str) -> TagRecord {
-    TagRecord {
+fn tag(label: &str, suffix: &str) -> LegacyBackupProjectRecord {
+    LegacyBackupProjectRecord {
         id: format!("{label}-tag-{suffix}"),
         name: format!("Tag {label} {suffix}"),
         description: format!("Description {suffix}"),
@@ -209,8 +225,28 @@ fn tag(label: &str, suffix: &str) -> TagRecord {
     }
 }
 
-fn tags(label: &str) -> Vec<TagRecord> {
+fn tags(label: &str) -> Vec<LegacyBackupProjectRecord> {
     vec![tag(label, "b"), tag(label, "a")]
+}
+
+fn replace_projects(db: Arc<Database>, legacy_records: Vec<LegacyBackupProjectRecord>) {
+    let projects = legacy_records
+        .into_iter()
+        .map(|record| ProjectRecord {
+            id: record.id,
+            name: record.name,
+            description: record.description,
+            icon: Some(record.icon),
+            color: Some(record.color),
+            sort_order: record.sort_order,
+            created_at: record.created_at,
+            updated_at: record.updated_at,
+            pipeline: None,
+        })
+        .collect();
+    SqliteProjectAdapter::new(db, Arc::new(FixedRuntime), Arc::new(FixedRuntime))
+        .replace_projects(projects)
+        .unwrap();
 }
 
 fn segment(label: &str, suffix: &str) -> Value {
@@ -400,16 +436,19 @@ fn target_independent_restore_preflight_rejects_relationship_and_sql_constraints
     fixture.seed("before");
     let source = fixture.repository.snapshot().unwrap();
 
-    let mut duplicate_tags = source.clone();
-    duplicate_tags.tags.push(source.tags[0].clone());
+    let mut duplicate_projects = source.clone();
+    duplicate_projects.tags.push(source.tags[0].clone());
     assert_invalid_preflight(
-        restore_dataset(duplicate_tags, "duplicate-tags"),
-        "duplicate tag IDs",
+        restore_dataset(duplicate_projects, "duplicate-projects"),
+        "duplicate project IDs",
     );
 
-    let mut unknown_tag = source.clone();
-    unknown_tag.history.items[0].tag_ids = vec!["missing-tag".to_string()];
-    assert_invalid_preflight(restore_dataset(unknown_tag, "unknown-tag"), "unknown tag");
+    let mut unknown_project = source.clone();
+    unknown_project.history.items[0].project_id = Some("missing-project".to_string());
+    assert_invalid_preflight(
+        restore_dataset(unknown_project, "unknown-project"),
+        "unknown project",
+    );
 
     let mut duplicate_automation = source;
     duplicate_automation
@@ -450,9 +489,11 @@ fn lazy_repository_snapshot_requires_an_existing_directory_without_creating_it()
 fn lazy_repository_validates_restore_before_checking_the_target_directory() {
     let fixture = Fixture::new();
     fixture.seed("before");
-    let mut duplicate_tags = fixture.repository.snapshot().unwrap();
-    duplicate_tags.tags.push(duplicate_tags.tags[0].clone());
-    let restore = restore_dataset(duplicate_tags, "duplicate-tags");
+    let mut duplicate_projects = fixture.repository.snapshot().unwrap();
+    duplicate_projects
+        .tags
+        .push(duplicate_projects.tags[0].clone());
+    let restore = restore_dataset(duplicate_projects, "duplicate-projects");
 
     let parent = tempfile::tempdir().unwrap();
     let app_data_dir = parent.path().join("missing-app-data");
@@ -461,7 +502,7 @@ fn lazy_repository_validates_restore_before_checking_the_target_directory() {
     let error = repository.replace_all(restore).unwrap_err();
 
     assert!(
-        matches!(error, BackupError::InvalidBackup(ref reason) if reason.contains("duplicate tag IDs")),
+        matches!(error, BackupError::InvalidBackup(ref reason) if reason.contains("duplicate project IDs")),
         "unexpected repository error: {error:?}"
     );
     assert!(!app_data_dir.exists());
@@ -544,13 +585,53 @@ fn snapshot_and_replace_restore_all_scopes_and_clear_active_tag() {
     let replacement = restore_dataset(before, "import-round-trip");
     let expected_manifest = replacement.manifest.clone();
     fixture.seed("after");
+    fixture
+        .db
+        .with_rw_transaction(|tx| {
+            tx.execute(
+                "INSERT INTO sync_outbox (operation_id, entity_kind, entity_id, field_name, operation_json, created_at) VALUES ('old-op', 'history_item', 'old-item', 'title', '{}', 1)",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO sync_entity_versions (entity_kind, entity_id, field_name, operation_json) VALUES ('history_item', 'old-item', 'title', '{}')",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO sync_conflicts (conflict_id, entity_kind, entity_id, field_name, conflict_json, created_at) VALUES ('old-conflict', 'history_item', 'old-item', 'title', '{}', 1)",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO sync_device_cursors (device_id, sequence, cipher_hash) VALUES ('old-device', 1, 'hash')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
     let result = fixture.repository.replace_all(replacement).unwrap();
 
     assert_eq!(result.import_id, "import-round-trip");
     assert_eq!(result.manifest, expected_manifest);
+    fixture
+        .db
+        .with_connection(|conn| {
+            for table in [
+                "sync_outbox",
+                "sync_entity_versions",
+                "sync_conflicts",
+                "sync_device_cursors",
+            ] {
+                let count: i64 =
+                    conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                        row.get(0)
+                    })?;
+                assert_eq!(count, 0, "{table} should be reset by restore");
+            }
+            Ok(())
+        })
+        .unwrap();
     let config_store = SqliteConfigStore::new(Arc::clone(&fixture.db));
     assert_eq!(
-        config_store.load_setting_json(ACTIVE_TAG_KEY).unwrap(),
+        config_store.load_setting_json(ACTIVE_PROJECT_KEY).unwrap(),
         None
     );
     assert_eq!(
@@ -987,7 +1068,7 @@ fn independent_history_lock(root: &Path) -> std::fs::File {
 fn fresh_active_tag_setting(root: &Path) -> Option<String> {
     let db = Arc::new(Database::open(root).unwrap());
     SqliteConfigStore::new(db)
-        .load_setting_json(ACTIVE_TAG_KEY)
+        .load_setting_json(ACTIVE_PROJECT_KEY)
         .unwrap()
 }
 

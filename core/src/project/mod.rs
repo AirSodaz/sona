@@ -9,6 +9,26 @@ use serde_json::Value;
 
 use crate::config::AppConfig;
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub enum ProjectCascadeAction {
+    MoveToInbox,
+    DeleteItems,
+}
+
+impl TryFrom<&str> for ProjectCascadeAction {
+    type Error = String;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        match value {
+            "moveToInbox" => Ok(Self::MoveToInbox),
+            "deleteItems" => Ok(Self::DeleteItems),
+            _ => Err(format!("Unknown project cascade action: {value}")),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(default, rename_all = "camelCase")]
@@ -58,22 +78,6 @@ pub struct ProjectRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pipeline: Option<ProjectPipelineConfig>,
 }
-impl ProjectRecord {
-    pub fn from_tag(tag: crate::tag::TagRecord, pipeline: Option<ProjectPipelineConfig>) -> Self {
-        Self {
-            id: tag.id,
-            name: tag.name,
-            description: tag.description,
-            icon: (!tag.icon.is_empty()).then_some(tag.icon),
-            color: (!tag.color.is_empty()).then_some(tag.color),
-            sort_order: tag.sort_order,
-            created_at: tag.created_at,
-            updated_at: tag.updated_at,
-            pipeline,
-        }
-    }
-}
-
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(default, rename_all = "camelCase")]

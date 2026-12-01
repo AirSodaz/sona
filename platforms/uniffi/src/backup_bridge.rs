@@ -249,6 +249,7 @@ mod tests {
         AutomationProcessedRecord, AutomationRepositoryState, AutomationRuleRecord,
         AutomationRuleRecordExportConfig, AutomationRuleRecordStageConfig, AutomationStore,
     };
+    use sona_core::backup::LegacyBackupProjectRecord;
     use sona_core::backup::{
         BackupApplyResult, BackupManifest, BackupStateRepository, PreparedBackupImport,
     };
@@ -258,11 +259,11 @@ mod tests {
         HistorySaveRecordingRequest, HistorySummaryPayload, TranscriptSummaryRecordPayload,
     };
     use sona_core::history_store::HistoryStore;
-    use sona_core::tag::{TagRecord, TagStore};
+    use sona_core::project::ProjectRecord;
     use sona_runtime_fs::{SystemClock, UuidGenerator};
     use sona_sqlite::{
         Database, SqliteAutomationRepository, SqliteBackupStateRepository, SqliteConfigStore,
-        SqliteHistoryStore, SqliteTagRepository, llm_usage,
+        SqliteHistoryStore, SqliteProjectAdapter, llm_usage,
     };
 
     use super::{
@@ -314,8 +315,8 @@ mod tests {
         assert_eq!(parsed["label"], "two  spaces");
     }
 
-    fn tag() -> TagRecord {
-        TagRecord {
+    fn tag() -> LegacyBackupProjectRecord {
+        LegacyBackupProjectRecord {
             id: "backup-project".to_string(),
             name: "Backup Project".to_string(),
             description: "Roundtrip workspace".to_string(),
@@ -374,9 +375,24 @@ mod tests {
         SqliteConfigStore::new(Arc::clone(&database))
             .replace_state(app_config_stored_state_from_value(&legacy_config("source"), 1).unwrap())
             .unwrap();
-        SqliteTagRepository::new(Arc::clone(&database))
-            .replace_tags(vec![tag()])
-            .unwrap();
+        let legacy_project = tag();
+        SqliteProjectAdapter::new(
+            Arc::clone(&database),
+            Arc::new(UuidGenerator),
+            Arc::new(SystemClock),
+        )
+        .replace_projects(vec![ProjectRecord {
+            id: legacy_project.id,
+            name: legacy_project.name,
+            description: legacy_project.description,
+            icon: Some(legacy_project.icon),
+            color: Some(legacy_project.color),
+            sort_order: legacy_project.sort_order,
+            created_at: legacy_project.created_at,
+            updated_at: legacy_project.updated_at,
+            pipeline: None,
+        }])
+        .unwrap();
 
         let history_store = SqliteHistoryStore::with_environment(
             app_data_dir.to_path_buf(),
@@ -396,7 +412,6 @@ mod tests {
                 }]))
                 .unwrap(),
                 duration: 1.0,
-                tag_ids: vec!["backup-project".to_string()],
                 project_id: Some("backup-project".to_string()),
                 audio_bytes: Some(vec![1, 2, 3]),
                 native_audio_path: None,

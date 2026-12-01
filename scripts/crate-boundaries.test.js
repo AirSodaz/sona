@@ -27,7 +27,6 @@ const APPLICATION_SERVICE_PATHS = [
   ['project', 'service.rs'],
   ['recovery', 'service.rs'],
   ['storage_usage', 'service.rs'],
-  ['tag', 'service.rs'],
   ['task_ledger', 'service.rs'],
 ];
 

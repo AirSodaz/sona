@@ -105,19 +105,19 @@ function createOverview(
   overrides: Partial<DashboardSnapshot['content']['overview']> = {}
 ): DashboardSnapshot['content']['overview'] {
   const itemCount = overrides.itemCount ?? 3;
-  const tagCount = overrides.tagCount ?? 2;
+  const projectCount = overrides.projectCount ?? 2;
   const totalDurationSeconds = overrides.totalDurationSeconds ?? 300;
   const transcriptCharacterCount = overrides.transcriptCharacterCount;
   const recordingCount = overrides.recordingCount ?? 2;
   const batchCount = overrides.batchCount ?? 1;
-  const untaggedCount = overrides.untaggedCount ?? 1;
-  const taggedCount = overrides.taggedCount ?? 2;
+  const unassignedCount = overrides.unassignedCount ?? 1;
+  const assignedCount = overrides.assignedCount ?? 2;
 
   return {
     itemCount,
     itemCountDisplay: overrides.itemCountDisplay ?? displayNumber(itemCount),
-    tagCount,
-    tagCountDisplay: overrides.tagCountDisplay ?? displayNumber(tagCount),
+    projectCount,
+    projectCountDisplay: overrides.projectCountDisplay ?? displayNumber(projectCount),
     totalDurationSeconds,
     totalDurationDisplay: overrides.totalDurationDisplay ?? displayDuration(totalDurationSeconds),
     transcriptCharacterCount,
@@ -130,10 +130,10 @@ function createOverview(
     recordingCountDisplay: overrides.recordingCountDisplay ?? displayNumber(recordingCount),
     batchCount,
     batchCountDisplay: overrides.batchCountDisplay ?? displayNumber(batchCount),
-    untaggedCount,
-    untaggedCountDisplay: overrides.untaggedCountDisplay ?? displayNumber(untaggedCount),
-    taggedCount,
-    taggedCountDisplay: overrides.taggedCountDisplay ?? displayNumber(taggedCount),
+    unassignedCount,
+    unassignedCountDisplay: overrides.unassignedCountDisplay ?? displayNumber(unassignedCount),
+    assignedCount,
+    assignedCountDisplay: overrides.assignedCountDisplay ?? displayNumber(assignedCount),
     recentDailyItems: overrides.recentDailyItems ?? [],
     isDeepLoaded: overrides.isDeepLoaded ?? false,
   };
@@ -615,13 +615,13 @@ describe('SettingsDashboardTab', () => {
         overview: {
           ...createOverview({
             itemCount: 0,
-            tagCount: 0,
+            projectCount: 0,
             totalDurationSeconds: 0,
             transcriptCharacterCount: undefined,
             recordingCount: 0,
             batchCount: 0,
-            untaggedCount: 0,
-            taggedCount: 0,
+            unassignedCount: 0,
+            assignedCount: 0,
             isDeepLoaded: false,
           }),
         },

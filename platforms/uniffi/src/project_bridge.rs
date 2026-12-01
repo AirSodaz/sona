@@ -8,7 +8,9 @@ use serde_json::Value;
 use sona_core::ports::time::ClockError;
 use sona_core::ports::time::ClockPort;
 use sona_core::project::ports::{ProjectIdGenerator, ProjectRepository};
-use sona_core::project::{ProjectCreateInput, ProjectError, ProjectRecord, ProjectUpdateInput};
+use sona_core::project::{
+    ProjectCascadeAction, ProjectCreateInput, ProjectError, ProjectRecord, ProjectUpdateInput,
+};
 use sona_runtime_fs::{SystemClock, UuidGenerator};
 use sona_sqlite::SqliteProjectAdapter;
 use std::sync::Arc;
@@ -121,7 +123,11 @@ pub(crate) fn delete_project(
         Arc::new(UuidGenerator),
         Arc::new(SystemClock),
         |adapter| {
-            ProjectRepository::delete_project_with_cascade(adapter, &project_id, "moveToInbox")
+            ProjectRepository::delete_project_with_cascade(
+                adapter,
+                &project_id,
+                ProjectCascadeAction::MoveToInbox,
+            )
         },
     )
 }

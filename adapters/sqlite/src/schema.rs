@@ -1,8 +1,8 @@
 use super::{Database, DatabaseError};
 use rusqlite::OptionalExtension;
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 11;
-const MIN_SUPPORTED_SCHEMA_VERSION: i64 = 8;
+pub const CURRENT_SCHEMA_VERSION: i64 = 12;
+const MIN_SUPPORTED_SCHEMA_VERSION: i64 = 11;
 
 /// Initializes a new database at the current schema baseline or upgrades supported legacy databases.
 pub fn run_migrations(db: &Database) -> Result<(), DatabaseError> {
@@ -30,21 +30,9 @@ pub fn run_migrations(db: &Database) -> Result<(), DatabaseError> {
                 "INSERT INTO schema_version (version) VALUES (?1)",
                 [CURRENT_SCHEMA_VERSION],
             )?;
-        } else {
-            // Legacy v7 and earlier schemas (the tag era) are deprecated and no longer
-            // auto-migrated. Only v8 -> v9 -> v10 -> v11 migrations remain active.
-            if applied_version < 9 {
-                migrate_v9(tx)?;
-                tx.execute("INSERT INTO schema_version (version) VALUES (?1)", [9])?;
-            }
-            if applied_version < 10 {
-                migrate_v10(tx)?;
-                tx.execute("INSERT INTO schema_version (version) VALUES (?1)", [10])?;
-            }
-            if applied_version < 11 {
-                migrate_v11(tx)?;
-                tx.execute("INSERT INTO schema_version (version) VALUES (?1)", [11])?;
-            }
+        } else if applied_version < CURRENT_SCHEMA_VERSION {
+            migrate_v12(tx)?;
+            tx.execute("INSERT INTO schema_version (version) VALUES (?1)", [12])?;
         }
         Ok(())
     })
@@ -82,8 +70,7 @@ pub(crate) fn validate_current_schema(
 }
 
 fn initialize_current_schema(tx: &rusqlite::Transaction) -> Result<(), rusqlite::Error> {
-    // Keep the schema-building phases together so the baseline remains easy to
-    // audit while avoiding runtime support for pre-v0.8.0 databases.
+    // Keep the schema-building phases together so the fresh baseline stays easy to audit.
     migrate_v1(tx)?;
     migrate_v2(tx)?;
     migrate_v3(tx)?;
@@ -94,7 +81,190 @@ fn initialize_current_schema(tx: &rusqlite::Transaction) -> Result<(), rusqlite:
     migrate_v8(tx)?;
     migrate_v9(tx)?;
     migrate_v10(tx)?;
-    migrate_v11(tx)
+    migrate_v11(tx)?;
+    migrate_v12(tx)
+}
+
+fn migrate_v12(tx: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
+    tx.execute_batch(
+        "ALTER TABLE task_ledger ADD COLUMN project_id TEXT;
+         UPDATE task_ledger
+            SET project_id = CASE
+                WHEN json_valid(tag_ids) THEN NULLIF(trim(json_extract(tag_ids, '$[0]')), '')
+                ELSE NULL
+            END;
+         ALTER TABLE task_ledger DROP COLUMN tag_ids;",
+    )?;
+    tx.execute(
+        "UPDATE task_ledger SET version = ?1",
+        [sona_core::task_ledger::types::TASK_LEDGER_VERSION as i64],
+    )?;
+    migrate_v12_sync_tables(tx)?;
+    Ok(())
+}
+
+fn normalize_legacy_sync_operation(op: &mut serde_json::Value) -> Option<(String, String)> {
+    let entity = op.get_mut("entity")?.as_object_mut()?;
+    if entity.get("kind").and_then(serde_json::Value::as_str) == Some("tag") {
+        entity.insert(
+            "kind".to_string(),
+            serde_json::Value::String("project".to_string()),
+        );
+    }
+    let entity_kind_str = entity.get("kind")?.as_str()?.to_string();
+
+    let kind_obj = op.get_mut("kind")?.as_object_mut()?;
+    let op_type = kind_obj.get("kind").and_then(serde_json::Value::as_str)?;
+    let field_name = if op_type == "set_field" {
+        let current_field = kind_obj.get("field").and_then(serde_json::Value::as_str)?;
+        if current_field == "tagIds" {
+            let value_arr = kind_obj.get("value").and_then(serde_json::Value::as_array);
+            if entity_kind_str == "history_item" {
+                let first_id = value_arr.and_then(|arr| {
+                    arr.iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .find(|s| !s.is_empty())
+                        .map(str::to_string)
+                });
+                kind_obj.insert(
+                    "field".to_string(),
+                    serde_json::Value::String("projectId".to_string()),
+                );
+                kind_obj.insert(
+                    "value".to_string(),
+                    first_id
+                        .map(serde_json::Value::String)
+                        .unwrap_or(serde_json::Value::Null),
+                );
+                "projectId".to_string()
+            } else if entity_kind_str == "automation_rule" {
+                let values = value_arr?;
+                let project_id = values
+                    .iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .find(|s| !matches!(*s, "" | "inbox" | "none"))
+                    .unwrap_or_default()
+                    .to_string();
+                kind_obj.insert(
+                    "field".to_string(),
+                    serde_json::Value::String("projectId".to_string()),
+                );
+                kind_obj.insert("value".to_string(), serde_json::Value::String(project_id));
+                "projectId".to_string()
+            } else {
+                return None;
+            }
+        } else {
+            current_field.to_string()
+        }
+    } else {
+        "__entity__".to_string()
+    };
+
+    let entity_kind_json = serde_json::to_string(&entity_kind_str).ok()?;
+    Some((entity_kind_json, field_name))
+}
+
+fn migrate_v12_sync_tables(tx: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
+    if has_table(tx, "sync_entity_versions")? {
+        let rows: Vec<(String, String, String, String)> = {
+            let mut stmt = tx.prepare(
+                "SELECT entity_kind, entity_id, field_name, operation_json
+                 FROM sync_entity_versions
+                 WHERE entity_kind = '\"tag\"' OR field_name = 'tagIds'",
+            )?;
+            let mapped = stmt.query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?;
+            mapped.collect::<Result<Vec<_>, _>>()?
+        };
+        for (old_kind, entity_id, old_field, op_json) in rows {
+            tx.execute(
+                "DELETE FROM sync_entity_versions WHERE entity_kind = ?1 AND entity_id = ?2 AND field_name = ?3",
+                rusqlite::params![old_kind, entity_id, old_field],
+            )?;
+            if let Ok(mut op) = serde_json::from_str::<serde_json::Value>(&op_json)
+                && let Some((new_kind, new_field)) = normalize_legacy_sync_operation(&mut op)
+                && let Ok(updated_json) = serde_json::to_string(&op)
+            {
+                tx.execute(
+                    "INSERT OR IGNORE INTO sync_entity_versions (entity_kind, entity_id, field_name, operation_json)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    rusqlite::params![new_kind, entity_id, new_field, updated_json],
+                )?;
+            }
+        }
+    }
+
+    if has_table(tx, "sync_outbox")? {
+        let rows: Vec<(String, String)> = {
+            let mut stmt = tx.prepare(
+                "SELECT operation_id, operation_json
+                 FROM sync_outbox
+                 WHERE entity_kind = '\"tag\"' OR field_name = 'tagIds'",
+            )?;
+            let mapped = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            mapped.collect::<Result<Vec<_>, _>>()?
+        };
+        for (operation_id, op_json) in rows {
+            let migrated = serde_json::from_str::<serde_json::Value>(&op_json)
+                .ok()
+                .and_then(|mut op| {
+                    let (new_kind, new_field) = normalize_legacy_sync_operation(&mut op)?;
+                    let updated_json = serde_json::to_string(&op).ok()?;
+                    Some((new_kind, new_field, updated_json))
+                });
+            if let Some((new_kind, new_field, updated_json)) = migrated {
+                tx.execute(
+                    "UPDATE sync_outbox SET entity_kind = ?1, field_name = ?2, operation_json = ?3 WHERE operation_id = ?4",
+                    rusqlite::params![new_kind, new_field, updated_json, operation_id],
+                )?;
+            } else {
+                tx.execute(
+                    "DELETE FROM sync_outbox WHERE operation_id = ?1",
+                    [&operation_id],
+                )?;
+            }
+        }
+    }
+
+    if has_table(tx, "sync_conflicts")? {
+        let rows: Vec<(String, String)> = {
+            let mut stmt = tx.prepare(
+                "SELECT conflict_id, conflict_json
+                 FROM sync_conflicts
+                 WHERE entity_kind = '\"tag\"' OR field_name = 'tagIds'",
+            )?;
+            let mapped = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            mapped.collect::<Result<Vec<_>, _>>()?
+        };
+        for (conflict_id, conflict_json) in rows {
+            let migrated = serde_json::from_str::<serde_json::Value>(&conflict_json)
+                .ok()
+                .and_then(|mut conflict| {
+                    let (new_kind, new_field) =
+                        normalize_legacy_sync_operation(conflict.get_mut("winner")?)?;
+                    normalize_legacy_sync_operation(conflict.get_mut("loser")?)?;
+                    let updated_json = serde_json::to_string(&conflict).ok()?;
+                    Some((new_kind, new_field, updated_json))
+                });
+            if let Some((new_kind, new_field, updated_json)) = migrated {
+                tx.execute(
+                    "UPDATE sync_conflicts SET entity_kind = ?1, field_name = ?2, conflict_json = ?3 WHERE conflict_id = ?4",
+                    rusqlite::params![new_kind, new_field, updated_json, conflict_id],
+                )?;
+            } else {
+                tx.execute(
+                    "DELETE FROM sync_conflicts WHERE conflict_id = ?1",
+                    [&conflict_id],
+                )?;
+            }
+        }
+    }
+
+    Ok(())
 }
 fn bootstrap_schema_version(tx: &rusqlite::Transaction) -> Result<(), rusqlite::Error> {
     tx.execute_batch(
@@ -1094,7 +1264,7 @@ mod tests {
         // Migrations already ran during open_in_memory. Running again should be a no-op.
         run_migrations(&db).unwrap();
 
-        assert_eq!(schema_versions(&db), vec![11]);
+        assert_eq!(schema_versions(&db), vec![12]);
     }
 
     #[test]
@@ -1275,7 +1445,7 @@ mod tests {
     fn test_future_schema_version_is_rejected() {
         let db = Database::open_in_memory().unwrap();
         db.with_connection(|conn| {
-            conn.execute("INSERT INTO schema_version (version) VALUES (12)", [])?;
+            conn.execute("INSERT INTO schema_version (version) VALUES (13)", [])?;
             Ok(())
         })
         .unwrap();
@@ -1284,11 +1454,11 @@ mod tests {
         assert!(matches!(
             err,
             DatabaseError::UnsupportedSchemaVersion {
-                found: 12,
-                current: 11
+                found: 13,
+                current: 12
             }
         ));
-        assert_eq!(schema_versions(&db), vec![11, 12]);
+        assert_eq!(schema_versions(&db), vec![12, 13]);
     }
 
     #[test]
@@ -1306,13 +1476,13 @@ mod tests {
             err,
             DatabaseError::UnsupportedLegacySchemaVersion {
                 found: 6,
-                minimum: 8
+                minimum: 11
             }
         ));
     }
 
     #[test]
-    fn test_v7_schema_is_rejected_as_legacy_and_v8_migrates_to_v11() {
+    fn test_v7_and_v8_schemas_are_rejected_as_legacy() {
         let mut connection = rusqlite::Connection::open_in_memory().unwrap();
         connection
             .execute_batch("ATTACH DATABASE ':memory:' AS analytics; PRAGMA foreign_keys = ON;")
@@ -1345,13 +1515,13 @@ mod tests {
         drop(backup);
         drop(disk_conn);
 
-        // v7 database must be rejected since minimum supported version is 8
+        // v7 database must be rejected because legacy upgrades are unsupported.
         let err = Database::open(temp.path()).unwrap_err();
         assert!(matches!(
             err,
             DatabaseError::UnsupportedLegacySchemaVersion {
                 found: 7,
-                minimum: 8
+                minimum: 11
             }
         ));
 
@@ -1372,8 +1542,14 @@ mod tests {
         drop(backup_v8);
         drop(disk_conn_v8);
 
-        let db_v8 = Database::open(temp_v8.path()).unwrap();
-        assert_eq!(schema_versions(&db_v8), vec![7, 8, 9, 10, 11]);
+        let err = Database::open(temp_v8.path()).unwrap_err();
+        assert!(matches!(
+            err,
+            DatabaseError::UnsupportedLegacySchemaVersion {
+                found: 8,
+                minimum: 11
+            }
+        ));
     }
 
     #[test]
@@ -1632,7 +1808,7 @@ mod tests {
                     "template_id",
                     "target_language",
                     "version",
-                    "tag_ids",
+                    "project_id",
                 ]
             );
 
@@ -1650,6 +1826,155 @@ mod tests {
                 );
             }
 
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn schema_v12_keeps_only_the_first_legacy_task_project_id() {
+        let db = Database::open_in_memory().unwrap();
+        db.with_rw_transaction(|tx| {
+            tx.execute("ALTER TABLE task_ledger DROP COLUMN project_id", [])?;
+            tx.execute(
+                "ALTER TABLE task_ledger ADD COLUMN tag_ids TEXT NOT NULL DEFAULT '[]'",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO task_ledger (id, kind, status, title, tag_ids)
+                 VALUES ('legacy-task', 'batchImport', 'pending', 'Legacy task', '[\"project-a\", \"project-b\"]')",
+                [],
+            )?;
+            tx.execute("DELETE FROM schema_version", [])?;
+            tx.execute("INSERT INTO schema_version (version) VALUES (11)", [])?;
+            Ok(())
+        })
+        .unwrap();
+
+        run_migrations(&db).unwrap();
+
+        db.with_connection(|conn| {
+            let project_id: Option<String> = conn.query_row(
+                "SELECT project_id FROM task_ledger WHERE id = 'legacy-task'",
+                [],
+                |row| row.get(0),
+            )?;
+            let version: i64 = conn.query_row(
+                "SELECT version FROM task_ledger WHERE id = 'legacy-task'",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(project_id.as_deref(), Some("project-a"));
+            assert_eq!(
+                version,
+                sona_core::task_ledger::types::TASK_LEDGER_VERSION as i64
+            );
+            assert!(
+                !table_columns(conn, "task_ledger")
+                    .iter()
+                    .any(|column| column == "tag_ids")
+            );
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn schema_v12_migrates_legacy_tag_sync_rows() {
+        let db = Database::open_in_memory().unwrap();
+        db.with_rw_transaction(|tx| {
+            tx.execute("ALTER TABLE task_ledger DROP COLUMN project_id", [])?;
+            tx.execute(
+                "ALTER TABLE task_ledger ADD COLUMN tag_ids TEXT NOT NULL DEFAULT '[]'",
+                [],
+            )?;
+            let tag_op = serde_json::json!({
+                "operationId": "op-tag",
+                "sourceDeviceId": "dev-1",
+                "sourceSequence": 1,
+                "causalContext": { "deviceFrontiers": {} },
+                "version": { "clock": { "physical_ms": 100, "logical": 0 }, "deviceId": "dev-1" },
+                "entity": { "kind": "tag", "id": "proj-1" },
+                "kind": { "kind": "set_field", "field": "name", "value": "Work" }
+            })
+            .to_string();
+            let history_tag_ids_op = serde_json::json!({
+                "operationId": "op-hist",
+                "sourceDeviceId": "dev-1",
+                "sourceSequence": 2,
+                "causalContext": { "deviceFrontiers": {} },
+                "version": { "clock": { "physical_ms": 101, "logical": 0 }, "deviceId": "dev-1" },
+                "entity": { "kind": "history_item", "id": "hist-1" },
+                "kind": { "kind": "set_field", "field": "tagIds", "value": ["proj-1"] }
+            })
+            .to_string();
+            let rule_empty_op = serde_json::json!({
+                "operationId": "op-rule-empty",
+                "sourceDeviceId": "dev-1",
+                "sourceSequence": 3,
+                "causalContext": { "deviceFrontiers": {} },
+                "version": { "clock": { "physical_ms": 102, "logical": 0 }, "deviceId": "dev-1" },
+                "entity": { "kind": "automation_rule", "id": "rule-1" },
+                "kind": { "kind": "set_field", "field": "tagIds", "value": ["inbox"] }
+            })
+            .to_string();
+            tx.execute(
+                "INSERT INTO sync_entity_versions (entity_kind, entity_id, field_name, operation_json)
+                 VALUES ('\"tag\"', 'proj-1', 'name', ?1), ('\"history_item\"', 'hist-1', 'tagIds', ?2), ('\"automation_rule\"', 'rule-1', 'tagIds', ?3)",
+                rusqlite::params![tag_op, history_tag_ids_op, rule_empty_op],
+            )?;
+            tx.execute(
+                "INSERT INTO sync_outbox (operation_id, entity_kind, entity_id, field_name, operation_json, created_at)
+                 VALUES ('op-tag', '\"tag\"', 'proj-1', 'name', ?1, 100),
+                        ('op-hist', '\"history_item\"', 'hist-1', 'tagIds', ?2, 101),
+                        ('op-rule-empty', '\"automation_rule\"', 'rule-1', 'tagIds', ?3, 102)",
+                rusqlite::params![tag_op, history_tag_ids_op, rule_empty_op],
+            )?;
+            tx.execute("DELETE FROM schema_version", [])?;
+            tx.execute("INSERT INTO schema_version (version) VALUES (11)", [])?;
+            Ok(())
+        })
+        .unwrap();
+
+        run_migrations(&db).unwrap();
+
+        db.with_connection(|conn| {
+            let (kind, op_json): (String, String) = conn.query_row(
+                "SELECT entity_kind, operation_json FROM sync_entity_versions WHERE entity_id = 'proj-1' AND field_name = 'name'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            assert_eq!(kind, "\"project\"");
+            let parsed: serde_json::Value = serde_json::from_str(&op_json).unwrap();
+            assert_eq!(parsed["entity"]["kind"], "project");
+
+            let hist_json: String = conn.query_row(
+                "SELECT operation_json FROM sync_outbox WHERE operation_id = 'op-hist'",
+                [],
+                |row| row.get(0),
+            )?;
+            let hist_parsed: serde_json::Value = serde_json::from_str(&hist_json).unwrap();
+            assert_eq!(hist_parsed["kind"]["field"], "projectId");
+            assert_eq!(hist_parsed["kind"]["value"], "proj-1");
+
+            let (rule_kind, rule_field, rule_json): (String, String, String) = conn.query_row(
+                "SELECT entity_kind, field_name, operation_json FROM sync_outbox WHERE operation_id = 'op-rule-empty'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+            assert_eq!(rule_kind, "\"automation_rule\"");
+            assert_eq!(rule_field, "projectId");
+            let rule_parsed: serde_json::Value = serde_json::from_str(&rule_json).unwrap();
+            assert_eq!(rule_parsed["kind"]["field"], "projectId");
+            assert_eq!(rule_parsed["kind"]["value"], "");
+
+            let (rule_version_kind, rule_version_field): (String, String) = conn.query_row(
+                "SELECT entity_kind, field_name FROM sync_entity_versions WHERE entity_id = 'rule-1'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            assert_eq!(rule_version_kind, "\"automation_rule\"");
+            assert_eq!(rule_version_field, "projectId");
             Ok(())
         })
         .unwrap();

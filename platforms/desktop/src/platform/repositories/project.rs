@@ -1,5 +1,7 @@
 use sona_application::project::ProjectService as ApplicationProjectService;
-use sona_core::project::{ProjectCreateInput, ProjectError, ProjectRecord, ProjectUpdateInput};
+use sona_core::project::{
+    ProjectCascadeAction, ProjectCreateInput, ProjectError, ProjectRecord, ProjectUpdateInput,
+};
 use sona_runtime_fs::{SystemClock, UuidGenerator};
 use std::sync::Arc;
 
@@ -61,8 +63,12 @@ impl ProjectService {
         project_id: String,
         cascade_action: String,
     ) -> Result<(), String> {
-        self.run_service(move |service| service.delete_with_cascade(&project_id, &cascade_action))
-            .await
+        self.run_service(move |service| {
+            let action = ProjectCascadeAction::try_from(cascade_action.as_str())
+                .map_err(ProjectError::InvalidInput)?;
+            service.delete_with_cascade(&project_id, action)
+        })
+        .await
     }
 
     pub async fn reorder(&self, project_ids: Vec<String>) -> Result<Vec<ProjectRecord>, String> {
@@ -78,14 +84,6 @@ impl ProjectService {
     pub async fn set_active_project_id(&self, project_id: Option<String>) -> Result<(), String> {
         self.run_service(move |service| service.set_active_project_id(project_id))
             .await
-    }
-
-    pub async fn get_active_tag_id(&self) -> Result<Option<String>, String> {
-        self.get_active_project_id().await
-    }
-
-    pub async fn set_active_tag_id(&self, tag_id: Option<String>) -> Result<(), String> {
-        self.set_active_project_id(tag_id).await
     }
 }
 

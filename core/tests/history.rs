@@ -50,7 +50,6 @@ fn history_item_factory_uses_supplied_id_and_timestamp_for_recordings() {
             recording_title: "Recording From Adapter".to_string(),
         },
         12.5,
-        vec!["tag-1".to_string()],
         Some(".WEBM!"),
         None,
         Some("tag-1".to_string()),
@@ -61,7 +60,7 @@ fn history_item_factory_uses_supplied_id_and_timestamp_for_recordings() {
     assert_eq!(item.audio_path, "recording-1.webm");
     assert_eq!(item.transcript_path, "recording-1.json");
     assert_eq!(item.title, "Recording From Adapter");
-    assert_eq!(item.tag_ids, vec!["tag-1"]);
+    assert_eq!(item.project_id.as_deref(), Some("tag-1"));
     assert_eq!(item.kind, HistoryItemKind::Recording);
 }
 
@@ -71,7 +70,6 @@ fn history_item_factory_prefers_request_ids_over_generated_fallback_ids() {
         sona_core::history::HistoryCreateLiveDraftRequest {
             id: Some("draft-request-id".to_string()),
             audio_extension: "wav".to_string(),
-            tag_ids: Vec::new(),
             project_id: None,
             icon: Some("Mic".to_string()),
         },
@@ -94,7 +92,6 @@ fn history_item_factory_prefers_request_ids_over_generated_fallback_ids() {
         "C:/audio/Meeting.MP3".to_string(),
         None,
         7.0,
-        Vec::new(),
         HistoryItemGeneratedValues {
             fallback_id: "unused-import-fallback".to_string(),
             timestamp: 43,

@@ -67,7 +67,7 @@ export function ProjectCreateModal({
             {t('common.cancel', { defaultValue: 'Cancel' })}
           </Button>
           <Button tier="primary" onClick={() => void onCreate()} disabled={!name.trim()}>
-            {t('projects.create_tag_action', { defaultValue: 'Create Tag' })}
+            {t('projects.create_action', { defaultValue: 'Create Project' })}
           </Button>
         </>
       }

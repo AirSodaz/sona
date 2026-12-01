@@ -278,7 +278,6 @@ describe('createRecordingPersistence', () => {
       icon: 'system:mic',
       status: 'complete',
       projectId: 'proj-1',
-      tagIds: ['proj-1'],
     };
 
     const persistence = createRecordingPersistence({

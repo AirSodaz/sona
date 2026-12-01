@@ -237,7 +237,7 @@ mod tests {
         let err = open_and_migrate_sqlite_for_path_with_prompt(temp.path(), |found, minimum| {
             prompt_called = true;
             assert_eq!(found, 6);
-            assert_eq!(minimum, 8);
+            assert_eq!(minimum, 11);
             LegacyDatabaseAction::Exit
         })
         .unwrap_err();
@@ -248,7 +248,7 @@ mod tests {
             db_err,
             sona_sqlite::DatabaseError::UnsupportedLegacySchemaVersion {
                 found: 6,
-                minimum: 8,
+                minimum: 11,
             }
         ));
 
@@ -277,7 +277,7 @@ mod tests {
         let db = open_and_migrate_sqlite_for_path_with_prompt(temp.path(), |found, minimum| {
             prompt_called = true;
             assert_eq!(found, 6);
-            assert_eq!(minimum, 8);
+            assert_eq!(minimum, 11);
             LegacyDatabaseAction::BackupAndReset
         })
         .unwrap();
@@ -346,66 +346,51 @@ mod tests {
     }
 
     #[test]
-    fn test_v7_legacy_database_triggers_prompt_and_v8_is_auto_migrated_to_v9() {
+    fn test_v10_legacy_database_triggers_prompt_and_v11_is_auto_migrated_to_v12() {
         let temp = tempfile::tempdir().unwrap();
         let db_path = temp.path().join("sona.db");
         let conn = Connection::open(&db_path).unwrap();
         conn.execute_batch(
             "CREATE TABLE schema_version (version INTEGER PRIMARY KEY);
-             INSERT INTO schema_version (version) VALUES (7);",
+             INSERT INTO schema_version (version) VALUES (10);",
         )
         .unwrap();
         drop(conn);
 
         let mut prompted = false;
         let _ = open_and_migrate_sqlite_for_path_with_prompt(temp.path(), |found, min| {
-            assert_eq!(found, 7);
-            assert_eq!(min, 8);
+            assert_eq!(found, 10);
+            assert_eq!(min, 11);
             prompted = true;
             LegacyDatabaseAction::Exit
         });
-        assert!(prompted, "v7 legacy database must trigger migration prompt");
+        assert!(
+            prompted,
+            "v10 legacy database must trigger migration prompt"
+        );
 
-        // Now test v8 database auto-migrating to v9
-        let temp_v8 = tempfile::tempdir().unwrap();
-        let db_path_v8 = temp_v8.path().join("sona.db");
-        let conn_v8 = Connection::open(&db_path_v8).unwrap();
-        conn_v8
+        // Now test v11 database auto-migrating to v12
+        let temp_v11 = tempfile::tempdir().unwrap();
+        let db_path_v11 = temp_v11.path().join("sona.db");
+        let conn_v11 = Connection::open(&db_path_v11).unwrap();
+        conn_v11
             .execute_batch(
                 "CREATE TABLE schema_version (version INTEGER PRIMARY KEY);
-                 INSERT INTO schema_version (version) VALUES (8);
-                 CREATE TABLE tags (
+                 INSERT INTO schema_version (version) VALUES (11);
+                 CREATE TABLE task_ledger (
                      id TEXT PRIMARY KEY,
-                     name TEXT NOT NULL,
-                     description TEXT NOT NULL DEFAULT '',
-                     icon TEXT,
-                     color TEXT,
-                     sort_order INTEGER NOT NULL DEFAULT 0,
-                     created_at INTEGER NOT NULL DEFAULT 0,
-                     updated_at INTEGER NOT NULL DEFAULT 0
-                 );
-                 CREATE TABLE project_pipelines (
-                     project_id TEXT PRIMARY KEY REFERENCES tags(id) ON DELETE CASCADE,
-                     pipeline_json TEXT NOT NULL DEFAULT '{}',
-                     updated_at INTEGER NOT NULL DEFAULT 0
-                 );
-                 CREATE TABLE history_items (
-                     id TEXT PRIMARY KEY,
-                     timestamp INTEGER NOT NULL,
-                     duration REAL NOT NULL DEFAULT 0.0,
-                     title TEXT NOT NULL DEFAULT '',
-                     project_id TEXT REFERENCES tags(id) ON DELETE SET NULL
-                 );
-                 CREATE TABLE speaker_profiles (
-                     id TEXT PRIMARY KEY,
-                     name TEXT NOT NULL
+                     kind TEXT NOT NULL,
+                     status TEXT NOT NULL,
+                     title TEXT NOT NULL,
+                     tag_ids TEXT NOT NULL DEFAULT '[]',
+                     version INTEGER NOT NULL DEFAULT 3
                  );",
             )
             .unwrap();
-        drop(conn_v8);
+        drop(conn_v11);
 
-        let db = open_and_migrate_sqlite_for_path_with_prompt(temp_v8.path(), |_found, _min| {
-            panic!("Prompt must NOT be called for a v8 database since it can be migrated!");
+        let db = open_and_migrate_sqlite_for_path_with_prompt(temp_v11.path(), |_found, _min| {
+            panic!("Prompt must NOT be called for a v11 database since it can be migrated!");
         })
         .unwrap();
 

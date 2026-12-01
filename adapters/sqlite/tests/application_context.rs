@@ -1,13 +1,14 @@
 ﻿use std::sync::Arc;
 
 use sona_core::ports::time::{ClockError, ClockPort};
-use sona_core::tag::{TagCreateInput, TagError, TagIdGenerator, TagListOptions};
+use sona_core::project::ports::{ProjectIdGenerator, ProjectRepository};
+use sona_core::project::{ProjectCreateInput, ProjectError};
 use sona_sqlite::{Database, SqliteApplicationContext};
 
 #[derive(Debug)]
 struct FixedRuntime;
 
-impl TagIdGenerator for FixedRuntime {
+impl ProjectIdGenerator for FixedRuntime {
     fn generate_id(&self) -> String {
         "tag-from-context".to_string()
     }
@@ -39,22 +40,23 @@ fn adapters_created_by_one_context_share_the_same_database_state() {
     let context = SqliteApplicationContext::open(root.path()).unwrap();
 
     context
-        .tag_adapter(Arc::new(FixedRuntime), Arc::new(FixedRuntime))
-        .create_tag(TagCreateInput {
+        .project_adapter(Arc::new(FixedRuntime), Arc::new(FixedRuntime))
+        .create_project(ProjectCreateInput {
             name: "Shared".to_string(),
             description: None,
             icon: None,
             color: Some("#2563EB".to_string()),
+            pipeline: None,
         })
         .unwrap();
 
-    let tags = context
-        .tag_adapter(Arc::new(FixedRuntime), Arc::new(FixedRuntime))
-        .list_tags(TagListOptions::default())
+    let projects = context
+        .project_adapter(Arc::new(FixedRuntime), Arc::new(FixedRuntime))
+        .list_projects()
         .unwrap();
-    assert_eq!(tags.len(), 1);
-    assert_eq!(tags[0].id, "tag-from-context");
-    assert_eq!(tags[0].created_at, 42);
+    assert_eq!(projects.len(), 1);
+    assert_eq!(projects[0].id, "tag-from-context");
+    assert_eq!(projects[0].created_at, 42);
 }
 
 #[test]
@@ -62,35 +64,37 @@ fn read_only_context_reads_the_snapshot_and_rejects_writes() {
     let root = tempfile::tempdir().unwrap();
     let writer = SqliteApplicationContext::open(root.path()).unwrap();
     writer
-        .tag_adapter(Arc::new(FixedRuntime), Arc::new(FixedRuntime))
-        .create_tag(TagCreateInput {
+        .project_adapter(Arc::new(FixedRuntime), Arc::new(FixedRuntime))
+        .create_project(ProjectCreateInput {
             name: "Existing".to_string(),
             description: None,
             icon: None,
             color: None,
+            pipeline: None,
         })
         .unwrap();
 
     let reader = SqliteApplicationContext::open_read_only(root.path()).unwrap();
     assert_eq!(
         reader
-            .tag_adapter(Arc::new(FixedRuntime), Arc::new(FixedRuntime))
-            .list_tags(TagListOptions::default())
+            .project_adapter(Arc::new(FixedRuntime), Arc::new(FixedRuntime))
+            .list_projects()
             .unwrap()
             .len(),
         1
     );
 
     let error = reader
-        .tag_adapter(Arc::new(FixedRuntime), Arc::new(FixedRuntime))
-        .create_tag(TagCreateInput {
+        .project_adapter(Arc::new(FixedRuntime), Arc::new(FixedRuntime))
+        .create_project(ProjectCreateInput {
             name: "Rejected".to_string(),
             description: None,
             icon: None,
             color: None,
+            pipeline: None,
         })
         .unwrap_err();
-    assert!(matches!(error, TagError::Repository(_)));
+    assert!(matches!(error, ProjectError::Repository(_)));
 }
 
 #[test]

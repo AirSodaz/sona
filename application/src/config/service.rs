@@ -69,7 +69,7 @@ impl<'a> AppConfigRepositoryService<'a> {
     }
 
     pub fn save_config(&self, config: &Value) -> Result<(), ConfigError> {
-        let updated_at = self.clock.now_ms().unwrap_or_default() as i64;
+        let updated_at = self.clock.now_ms()? as i64;
         self.store
             .replace_state(app_config_stored_state_from_value(config, updated_at)?)
     }

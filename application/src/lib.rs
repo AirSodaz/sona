@@ -11,5 +11,4 @@ pub mod local_asr;
 pub mod project;
 pub mod recovery;
 pub mod storage_usage;
-pub mod tag;
 pub mod task_ledger;

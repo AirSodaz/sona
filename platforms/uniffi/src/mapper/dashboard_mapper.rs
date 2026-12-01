@@ -231,8 +231,8 @@ impl From<OverviewStats> for FfiOverviewStatsV1 {
         Self {
             item_count: value.item_count,
             item_count_display: value.item_count_display,
-            project_count: value.tag_count,
-            project_count_display: value.tag_count_display,
+            project_count: value.project_count,
+            project_count_display: value.project_count_display,
             total_duration_seconds: value.total_duration_seconds,
             total_duration_display: value.total_duration_display,
             transcript_character_count: value.transcript_character_count,
@@ -241,10 +241,10 @@ impl From<OverviewStats> for FfiOverviewStatsV1 {
             recording_count_display: value.recording_count_display,
             batch_count: value.batch_count,
             batch_count_display: value.batch_count_display,
-            unassigned_count: value.untagged_count,
-            unassigned_count_display: value.untagged_count_display,
-            assigned_count: value.tagged_count,
-            assigned_count_display: value.tagged_count_display,
+            unassigned_count: value.unassigned_count,
+            unassigned_count_display: value.unassigned_count_display,
+            assigned_count: value.assigned_count,
+            assigned_count_display: value.assigned_count_display,
             recent_daily_items: value
                 .recent_daily_items
                 .into_iter()

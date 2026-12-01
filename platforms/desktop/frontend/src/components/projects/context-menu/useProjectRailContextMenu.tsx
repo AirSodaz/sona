@@ -74,7 +74,7 @@ export function useProjectRailContextMenu({
           },
           {
             id: 'settings',
-            label: t('projects.tag_settings', { defaultValue: 'Tag Settings' }),
+            label: t('projects.project_settings', { defaultValue: 'Project Settings' }),
             icon: <SettingsIcon size={16} />,
             dividerBefore: true,
             disabled: false,

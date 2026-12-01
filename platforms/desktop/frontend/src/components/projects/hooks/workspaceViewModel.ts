@@ -57,11 +57,9 @@ export function buildWorkspaceViewModel({
 }: WorkspaceViewModelParams): WorkspaceViewModel {
   const isAllItemsScope = browseScope === ALL_ITEMS_SCOPE;
   const itemCounts = new Map<string | null, number>();
-  itemCounts.set(null, queryResult.itemCounts.untagged ?? queryResult.itemCounts.inbox ?? 0);
+  itemCounts.set(null, queryResult.itemCounts.inbox ?? 0);
   itemCounts.set(TRASH_SCOPE, queryResult.itemCounts.trash ?? 0);
-  Object.entries(
-    queryResult.itemCounts.byTagId ?? queryResult.itemCounts.byProjectId ?? {}
-  ).forEach(([tagId, count]) => {
+  Object.entries(queryResult.itemCounts.byProjectId ?? {}).forEach(([tagId, count]) => {
     itemCounts.set(tagId, count);
   });
 

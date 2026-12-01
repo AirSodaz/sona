@@ -1437,7 +1437,6 @@ export type HistoryCreateLiveDraftRequest = HistoryCreateLiveDraftRequest_Serial
 export type HistoryCreateLiveDraftRequest_Deserialize = {
 	id?: string | null,
 	audioExtension: string,
-	tagIds?: string[],
 	projectId?: string | null,
 	icon?: string | null,
 };
@@ -1445,7 +1444,6 @@ export type HistoryCreateLiveDraftRequest_Deserialize = {
 export type HistoryCreateLiveDraftRequest_Serialize = {
 	id: string | null,
 	audioExtension: string,
-	tagIds: string[],
 	projectId: string | null,
 	icon: string | null,
 };
@@ -1519,11 +1517,6 @@ export type HistoryItemRecord_Deserialize = {
 	type: HistoryItemKind,
 	searchContent: string,
 	projectId?: string | null,
-	/**
-	 *  Single project ownership. `tag_ids` is retained only for legacy backup
-	 *  decoding and is not used by new runtime code.
-	 */
-	tagIds?: string[],
 	deletedAt?: number | null,
 	status: HistoryItemStatus,
 	draftSource?: HistoryDraftSource | null,
@@ -1542,22 +1535,12 @@ export type HistoryItemRecord_Serialize = {
 	type: HistoryItemKind,
 	searchContent: string,
 	projectId: string | null,
-	/**
-	 *  Single project ownership. `tag_ids` is retained only for legacy backup
-	 *  decoding and is not used by new runtime code.
-	 */
-	tagIds: string[],
 	deletedAt: number | null,
 	status: HistoryItemStatus,
 	draftSource: HistoryDraftSource | null,
 };
 
 export type HistoryItemStatus = "draft" | "complete";
-
-export type HistoryReplaceTagAssignmentsRequest = {
-	ids: string[],
-	tagIds: string[],
-};
 
 export type HistorySaveImportedFileRequest = HistorySaveImportedFileRequest_Serialize | HistorySaveImportedFileRequest_Deserialize;
 
@@ -1566,7 +1549,6 @@ export type HistorySaveImportedFileRequest_Deserialize = {
 	sourcePath: string,
 	segments: TranscriptSegment_Deserialize[],
 	duration: number,
-	tagIds?: string[],
 	projectId?: string | null,
 	convertedSourcePath?: string | null,
 };
@@ -1576,7 +1558,6 @@ export type HistorySaveImportedFileRequest_Serialize = {
 	sourcePath: string,
 	segments: TranscriptSegment_Serialize[],
 	duration: number,
-	tagIds?: string[],
 	projectId: string | null,
 	convertedSourcePath?: string,
 };
@@ -1586,7 +1567,6 @@ export type HistorySaveRecordingRequest = HistorySaveRecordingRequest_Serialize 
 export type HistorySaveRecordingRequest_Deserialize = {
 	segments: TranscriptSegment_Deserialize[],
 	duration: number,
-	tagIds?: string[],
 	projectId?: string | null,
 	audioBytes?: number[] | null,
 	nativeAudioPath?: string | null,
@@ -1596,7 +1576,6 @@ export type HistorySaveRecordingRequest_Deserialize = {
 export type HistorySaveRecordingRequest_Serialize = {
 	segments: TranscriptSegment_Serialize[],
 	duration: number,
-	tagIds?: string[],
 	projectId: string | null,
 	audioBytes?: number[],
 	nativeAudioPath?: string,
@@ -1644,12 +1623,6 @@ export type HistoryUpdateProjectAssignmentsRequest_Serialize = {
 	projectId: string | null,
 };
 
-export type HistoryUpdateTagAssignmentsRequest = {
-	ids: string[],
-	addTagIds: string[],
-	removeTagIds: string[],
-};
-
 export type HistoryUpdateTranscriptRequest = HistoryUpdateTranscriptRequest_Serialize | HistoryUpdateTranscriptRequest_Deserialize;
 
 export type HistoryUpdateTranscriptRequest_Deserialize = {
@@ -1669,18 +1642,14 @@ export type HistoryWorkspaceFilterType = "all" | "recording" | "batch";
 export type HistoryWorkspaceItemCounts = HistoryWorkspaceItemCounts_Serialize | HistoryWorkspaceItemCounts_Deserialize;
 
 export type HistoryWorkspaceItemCounts_Deserialize = {
-	untagged: number,
 	inbox?: number,
 	trash: number,
-	byTagId: { [key in string]: number },
 	byProjectId?: { [key in string]: number },
 };
 
 export type HistoryWorkspaceItemCounts_Serialize = {
-	untagged: number,
 	inbox: number,
 	trash: number,
-	byTagId: { [key in string]: number },
 	byProjectId: { [key in string]: number },
 };
 
@@ -2798,8 +2767,8 @@ export type OverviewStats = OverviewStats_Serialize | OverviewStats_Deserialize;
 export type OverviewStats_Deserialize = {
 	itemCount: number,
 	itemCountDisplay: string,
-	tagCount: number,
-	tagCountDisplay: string,
+	projectCount: number,
+	projectCountDisplay: string,
 	totalDurationSeconds: number,
 	totalDurationDisplay: string,
 	transcriptCharacterCount?: number | null,
@@ -2808,10 +2777,10 @@ export type OverviewStats_Deserialize = {
 	recordingCountDisplay: string,
 	batchCount: number,
 	batchCountDisplay: string,
-	untaggedCount: number,
-	untaggedCountDisplay: string,
-	taggedCount: number,
-	taggedCountDisplay: string,
+	unassignedCount: number,
+	unassignedCountDisplay: string,
+	assignedCount: number,
+	assignedCountDisplay: string,
 	recentDailyItems: ContentTrendPoint[],
 	isDeepLoaded: boolean,
 };
@@ -2819,8 +2788,8 @@ export type OverviewStats_Deserialize = {
 export type OverviewStats_Serialize = {
 	itemCount: number,
 	itemCountDisplay: string,
-	tagCount: number,
-	tagCountDisplay: string,
+	projectCount: number,
+	projectCountDisplay: string,
 	totalDurationSeconds: number,
 	totalDurationDisplay: string,
 	transcriptCharacterCount?: number,
@@ -2829,10 +2798,10 @@ export type OverviewStats_Serialize = {
 	recordingCountDisplay: string,
 	batchCount: number,
 	batchCountDisplay: string,
-	untaggedCount: number,
-	untaggedCountDisplay: string,
-	taggedCount: number,
-	taggedCountDisplay: string,
+	unassignedCount: number,
+	unassignedCountDisplay: string,
+	assignedCount: number,
+	assignedCountDisplay: string,
 	recentDailyItems: ContentTrendPoint[],
 	isDeepLoaded: boolean,
 };
@@ -3120,7 +3089,7 @@ export type RecoveredQueueItem_Deserialize = {
 	resolution: RecoveryResolution,
 	progress: number,
 	segments: RecoveredTranscriptSegment_Deserialize[],
-	tagIds?: string[],
+	projectId?: string | null,
 	historyId?: string | null,
 	historyTitle?: string | null,
 	lastKnownStage: RecoveryItemStage,
@@ -3148,7 +3117,7 @@ export type RecoveredQueueItem_Serialize = {
 	resolution: RecoveryResolution,
 	progress: number,
 	segments: RecoveredTranscriptSegment_Serialize[],
-	tagIds: string[],
+	projectId?: string,
 	historyId?: string,
 	historyTitle?: string,
 	lastKnownStage: RecoveryItemStage,
@@ -3246,7 +3215,6 @@ export type RecoveryItemInput_Deserialize = {
 	status?: string | null,
 	progress?: number | null,
 	segments?: RecoveredTranscriptSegment_Deserialize[],
-	tagIds?: string[],
 	projectId?: string | null,
 	historyId?: string | null,
 	historyTitle?: string | null,
@@ -3278,7 +3246,6 @@ export type RecoveryItemInput_Serialize = {
 	status?: string,
 	progress?: number,
 	segments: RecoveredTranscriptSegment_Serialize[],
-	tagIds?: string[],
 	projectId?: string,
 	historyId?: string,
 	historyTitle?: string,
@@ -3641,7 +3608,7 @@ export type SyncEntityKey = {
 	id: string,
 };
 
-export type SyncEntityKind = "tag" | "project" | "history_item" | "history_transcript" | "history_summary" | "transcript_snapshot" | "setting" | "summary_template" | "polish_preset" | "vocabulary_set" | "vocabulary_rule" | "speaker_profile" | "automation_profile" | "automation_rule" | "credential_profile";
+export type SyncEntityKind = "project" | "history_item" | "history_transcript" | "history_summary" | "transcript_snapshot" | "setting" | "summary_template" | "polish_preset" | "vocabulary_set" | "vocabulary_rule" | "speaker_profile" | "automation_profile" | "automation_rule" | "credential_profile";
 
 export type SyncErrorSnapshot = {
 	code: string,
@@ -3718,61 +3685,6 @@ export type SyncVersion = {
 	operationId: string,
 };
 
-export type TagCreateInput = TagCreateInput_Serialize | TagCreateInput_Deserialize;
-
-export type TagCreateInput_Deserialize = {
-	name: string,
-	description?: string | null,
-	icon?: string | null,
-	color?: string | null,
-};
-
-export type TagCreateInput_Serialize = {
-	name: string,
-	description: string | null,
-	icon: string | null,
-	color: string | null,
-};
-
-export type TagRecord = {
-	id: string,
-	name: string,
-	description: string,
-	icon: string,
-	color: string,
-	sortOrder: number,
-	createdAt: number,
-	updatedAt: number,
-};
-
-export type TagRepositorySnapshot = TagRepositorySnapshot_Serialize | TagRepositorySnapshot_Deserialize;
-
-export type TagRepositorySnapshot_Deserialize = {
-	tags: TagRecord[],
-	activeTagId?: string | null,
-};
-
-export type TagRepositorySnapshot_Serialize = {
-	tags: TagRecord[],
-	activeTagId: string | null,
-};
-
-export type TagUpdateInput = TagUpdateInput_Serialize | TagUpdateInput_Deserialize;
-
-export type TagUpdateInput_Deserialize = {
-	name?: string | null,
-	icon?: string | null,
-	color?: string | null,
-	description?: string | null,
-};
-
-export type TagUpdateInput_Serialize = {
-	name: string | null,
-	icon: string | null,
-	color: string | null,
-	description: string | null,
-};
-
 export type TaskLedgerKind = "batchImport" | "automation" | "llmPolish" | "llmTranslate" | "llmSummary" | "recovery" | "update";
 
 export type TaskLedgerPatch = TaskLedgerPatch_Serialize | TaskLedgerPatch_Deserialize;
@@ -3789,7 +3701,7 @@ export type TaskLedgerPatch_Deserialize = {
 	recoverable?: boolean | null,
 	stage?: string | null,
 	historyId?: string | null,
-	tagIds?: string[] | null,
+	projectId?: string | null,
 	filePath?: string | null,
 	automationRuleId?: string | null,
 	sourceFingerprint?: string | null,
@@ -3810,7 +3722,7 @@ export type TaskLedgerPatch_Serialize = {
 	recoverable?: boolean,
 	stage?: string | null,
 	historyId?: string | null,
-	tagIds?: string[],
+	projectId?: string | null,
 	filePath?: string | null,
 	automationRuleId?: string | null,
 	sourceFingerprint?: string | null,
@@ -3834,7 +3746,7 @@ export type TaskLedgerRecord_Deserialize = {
 	recoverable: boolean,
 	stage?: string | null,
 	historyId?: string | null,
-	tagIds?: string[],
+	projectId?: string | null,
 	filePath?: string | null,
 	automationRuleId?: string | null,
 	sourceFingerprint?: string | null,
@@ -3856,7 +3768,7 @@ export type TaskLedgerRecord_Serialize = {
 	recoverable: boolean,
 	stage?: string,
 	historyId?: string,
-	tagIds?: string[],
+	projectId?: string,
 	filePath?: string,
 	automationRuleId?: string,
 	sourceFingerprint?: string,

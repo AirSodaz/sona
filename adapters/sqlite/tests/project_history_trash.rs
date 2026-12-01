@@ -13,10 +13,11 @@ use sona_core::history::{
     TranscriptSnapshotReason,
 };
 use sona_core::ports::time::{ClockError, ClockPort};
+use sona_core::project::ProjectCreateInput;
+use sona_core::project::ports::{ProjectIdGenerator, ProjectRepository};
 use sona_core::sync::{SyncLocalRepository, SyncPresetV1};
-use sona_core::tag::{TagRecord, TagStore};
 use sona_core::transcription::transcript::TranscriptSegment;
-use sona_sqlite::{Database, SqliteHistoryStore, SqliteSyncRepository, SqliteTagRepository};
+use sona_sqlite::{Database, SqliteHistoryStore, SqliteProjectAdapter, SqliteSyncRepository};
 
 struct TestClock;
 
@@ -44,17 +45,30 @@ fn history_store(root: &std::path::Path, db: Arc<Database>) -> SqliteHistoryStor
     )
 }
 
-fn tag(id: &str, sort_order: usize) -> TagRecord {
-    TagRecord {
-        id: id.to_string(),
-        name: id.to_string(),
-        description: String::new(),
-        icon: "Tag".to_string(),
-        color: "#2563EB".to_string(),
-        sort_order,
-        created_at: 1,
-        updated_at: 1,
+struct FixedProjectId(String);
+
+impl ProjectIdGenerator for FixedProjectId {
+    fn generate_id(&self) -> String {
+        self.0.clone()
     }
+}
+
+fn seed_project(db: Arc<Database>, id: &str) -> SqliteProjectAdapter {
+    let adapter = SqliteProjectAdapter::new(
+        db,
+        Arc::new(FixedProjectId(id.to_string())),
+        Arc::new(TestClock),
+    );
+    adapter
+        .create_project(ProjectCreateInput {
+            name: id.to_string(),
+            description: None,
+            icon: Some("folder".to_string()),
+            color: Some("#2563EB".to_string()),
+            pipeline: None,
+        })
+        .unwrap();
+    adapter
 }
 
 fn segment(text: &str) -> TranscriptSegment {
@@ -92,12 +106,11 @@ fn query(store: &SqliteHistoryStore, scope: HistoryWorkspaceScope) -> HistoryWor
 }
 
 #[test]
-fn multi_tag_scopes_and_trash_lifecycle_preserve_then_purge_children_and_audio() {
+fn project_scopes_and_trash_lifecycle_preserve_then_purge_children_and_audio() {
     let root = tempfile::tempdir().unwrap();
     let db = Arc::new(Database::open(root.path()).unwrap());
-    SqliteTagRepository::new(Arc::clone(&db))
-        .replace_tags(vec![tag("tag-priority", 0), tag("tag-secondary", 1)])
-        .unwrap();
+    seed_project(Arc::clone(&db), "tag-priority");
+    seed_project(Arc::clone(&db), "tag-secondary");
     let store = history_store(root.path(), Arc::clone(&db));
 
     let tagged = HistoryMutationRepository::save_recording(
@@ -105,7 +118,6 @@ fn multi_tag_scopes_and_trash_lifecycle_preserve_then_purge_children_and_audio()
         HistorySaveRecordingRequest {
             segments: vec![segment("tagged")],
             duration: 1.0,
-            tag_ids: vec!["tag-secondary".to_string(), "tag-priority".to_string()],
             project_id: Some("tag-secondary".to_string()),
             audio_bytes: Some(vec![1, 2, 3, 4]),
             native_audio_path: None,
@@ -127,7 +139,6 @@ fn multi_tag_scopes_and_trash_lifecycle_preserve_then_purge_children_and_audio()
         HistorySaveRecordingRequest {
             segments: vec![segment("untagged")],
             duration: 2.0,
-            tag_ids: Vec::new(),
             project_id: None,
             audio_bytes: Some(vec![5, 6]),
             native_audio_path: None,
@@ -138,9 +149,9 @@ fn multi_tag_scopes_and_trash_lifecycle_preserve_then_purge_children_and_audio()
 
     let all = query(&store, HistoryWorkspaceScope::All);
     assert_eq!(all.filtered_item_count, 2);
-    assert_eq!(all.item_counts.untagged, 1);
+    assert_eq!(all.item_counts.inbox, 1);
     assert_eq!(all.item_counts.trash, 0);
-    assert_eq!(all.item_counts.by_tag_id["tag-secondary"], 1);
+    assert_eq!(all.item_counts.by_project_id["tag-secondary"], 1);
     let reloaded = all
         .filtered_items
         .iter()
@@ -264,7 +275,6 @@ fn purging_items_removes_both_live_drafts_and_active_history_and_audio() {
         HistoryCreateLiveDraftRequest {
             id: Some("live-draft".to_string()),
             audio_extension: "wav".to_string(),
-            tag_ids: Vec::new(),
             project_id: None,
             icon: None,
         },
@@ -276,7 +286,6 @@ fn purging_items_removes_both_live_drafts_and_active_history_and_audio() {
         HistorySaveRecordingRequest {
             segments: vec![segment("active")],
             duration: 1.0,
-            tag_ids: Vec::new(),
             project_id: None,
             audio_bytes: Some(vec![4, 5, 6]),
             native_audio_path: None,
@@ -311,7 +320,6 @@ fn direct_purge_of_active_item_without_trashing_deletes_record_and_audio() {
         HistorySaveRecordingRequest {
             segments: vec![segment("active direct delete")],
             duration: 2.0,
-            tag_ids: Vec::new(),
             project_id: None,
             audio_bytes: Some(vec![1, 2, 3, 4]),
             native_audio_path: None,
@@ -355,7 +363,6 @@ fn trashing_unknown_or_already_trashed_items_does_not_enqueue_sync() {
         HistorySaveRecordingRequest {
             segments: vec![segment("sync")],
             duration: 1.0,
-            tag_ids: Vec::new(),
             project_id: None,
             audio_bytes: Some(vec![1]),
             native_audio_path: None,
@@ -418,7 +425,6 @@ fn restoring_unknown_or_active_items_does_not_enqueue_sync() {
         HistorySaveRecordingRequest {
             segments: vec![segment("active-sync")],
             duration: 1.0,
-            tag_ids: Vec::new(),
             project_id: None,
             audio_bytes: Some(vec![1]),
             native_audio_path: None,
@@ -445,19 +451,17 @@ fn restoring_unknown_or_active_items_does_not_enqueue_sync() {
 }
 
 #[test]
-fn deleting_tags_keeps_history_and_moves_items_without_tags_to_untagged() {
+fn deleting_project_keeps_history_and_moves_items_to_inbox() {
     let root = tempfile::tempdir().unwrap();
     let db = Arc::new(Database::open(root.path()).unwrap());
-    let tags = SqliteTagRepository::new(Arc::clone(&db));
-    tags.replace_tags(vec![tag("tag-a", 0), tag("tag-b", 1)])
-        .unwrap();
+    let tags = seed_project(Arc::clone(&db), "tag-a");
+    seed_project(Arc::clone(&db), "tag-b");
     let store = history_store(root.path(), db);
     let item = HistoryMutationRepository::save_recording(
         &store,
         HistorySaveRecordingRequest {
             segments: vec![segment("kept")],
             duration: 1.0,
-            tag_ids: vec!["tag-a".to_string(), "tag-b".to_string()],
             project_id: Some("tag-a".to_string()),
             audio_bytes: Some(vec![1]),
             native_audio_path: None,
@@ -466,13 +470,13 @@ fn deleting_tags_keeps_history_and_moves_items_without_tags_to_untagged() {
     )
     .unwrap();
 
-    tags.delete_tag("tag-a").unwrap();
+    tags.delete_project("tag-a").unwrap();
     let after_first_delete = query(&store, HistoryWorkspaceScope::All);
     assert_eq!(after_first_delete.filtered_item_count, 1);
-    assert!(after_first_delete.filtered_items[0].tag_ids.is_empty());
-    tags.delete_tag("tag-b").unwrap();
-    let untagged = query(&store, HistoryWorkspaceScope::Inbox);
-    assert_eq!(untagged.filtered_item_count, 1);
-    assert_eq!(untagged.filtered_items[0].id, item.id);
-    assert!(untagged.filtered_items[0].tag_ids.is_empty());
+    assert_eq!(after_first_delete.filtered_items[0].project_id, None);
+    tags.delete_project("tag-b").unwrap();
+    let inbox = query(&store, HistoryWorkspaceScope::Inbox);
+    assert_eq!(inbox.filtered_item_count, 1);
+    assert_eq!(inbox.filtered_items[0].id, item.id);
+    assert_eq!(inbox.filtered_items[0].project_id, None);
 }

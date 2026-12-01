@@ -142,7 +142,7 @@ describe('ProjectSelectorDropdown', () => {
     fireEvent.change(nameInput, { target: { value: 'Beta' } });
 
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /Create Tag/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Create Project/i }));
     });
 
     expect(createProjectMock).toHaveBeenCalledWith({

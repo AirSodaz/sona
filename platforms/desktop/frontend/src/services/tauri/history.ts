@@ -65,10 +65,7 @@ export type HistoryWorkspaceQueryResult = Omit<
   filteredItems: HistoryItem[];
   searchMatchByItemId: Record<string, WorkspaceItemSearchMatch | null>;
   itemCounts: {
-    untagged?: number;
     trash?: number;
-    byTagId?: Record<string, number>;
-    /** @deprecated Compatibility fields for old tests and cached payloads. */
     inbox?: number;
     byProjectId?: Record<string, number>;
   };
@@ -377,9 +374,7 @@ export async function historyQueryWorkspace(
     searchMatchByItemId,
     itemCounts: {
       ...result.itemCounts,
-      untagged: result.itemCounts.untagged,
       trash: result.itemCounts.trash,
-      byTagId: result.itemCounts.byTagId,
     },
   };
 }

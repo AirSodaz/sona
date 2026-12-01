@@ -130,20 +130,20 @@ export function ContentOverviewSection({
           }
         />
         <KpiCard
-          label={t('settings.dashboard.tags', { defaultValue: 'Tags' })}
-          value={overview.tagCountDisplay}
+          label={t('settings.dashboard.projects', { defaultValue: 'Projects' })}
+          value={overview.projectCountDisplay}
           detail={
             <div className="settings-dashboard-pill-row">
               <StatPill>
-                {t('settings.dashboard.untagged_pill', {
-                  defaultValue: '{{count}} untagged',
-                  count: overview.untaggedCountDisplay,
+                {t('settings.dashboard.inbox_pill', {
+                  defaultValue: '{{count}} in Inbox',
+                  count: overview.unassignedCountDisplay,
                 })}
               </StatPill>
               <StatPill>
-                {t('settings.dashboard.tagged_pill', {
-                  defaultValue: '{{count}} tagged',
-                  count: overview.taggedCountDisplay,
+                {t('settings.dashboard.assigned_pill', {
+                  defaultValue: '{{count}} assigned',
+                  count: overview.assignedCountDisplay,
                 })}
               </StatPill>
             </div>

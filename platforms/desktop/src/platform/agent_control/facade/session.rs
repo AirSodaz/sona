@@ -125,7 +125,6 @@ pub async fn start_recording(
     let draft_req = crate::platform::history_repository::HistoryCreateLiveDraftRequest {
         id: Some(history_id.clone()),
         audio_extension: "wav".to_string(),
-        tag_ids: req.project_id.clone().into_iter().collect(),
         project_id: req.project_id.clone(),
         icon: None,
     };
@@ -460,7 +459,6 @@ pub async fn stop_recording(
                     let save_req = sona_core::history::HistorySaveRecordingRequest {
                         segments,
                         duration: duration_seconds,
-                        tag_ids: Vec::new(),
                         project_id: None,
                         audio_bytes: None,
                         native_audio_path: Some(path),
@@ -488,7 +486,6 @@ pub async fn stop_recording(
                         crate::platform::history_repository::HistoryCreateLiveDraftRequest {
                             id: draft_id,
                             audio_extension: "wav".to_string(),
-                            tag_ids: Vec::new(),
                             project_id: None,
                             icon: None,
                         };

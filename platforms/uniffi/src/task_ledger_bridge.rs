@@ -318,7 +318,7 @@ mod tests {
             recoverable: false,
             stage: None,
             history_id: None,
-            project_ids: Vec::new(),
+            project_id: None,
             file_path: None,
             automation_rule_id: None,
             source_fingerprint: None,

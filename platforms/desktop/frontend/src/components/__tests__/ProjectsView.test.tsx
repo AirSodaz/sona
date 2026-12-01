@@ -124,7 +124,7 @@ vi.mock('../../services/tauri/history', () => {
       }
 
       const scopedItems = items.filter((item: any) => {
-        const projectId = item.projectId ?? item.tagIds?.[0] ?? null;
+        const projectId = item.projectId ?? null;
         const isDeleted = item.deletedAt != null;
         if (scope.kind === 'all') {
           return !isDeleted;
@@ -145,7 +145,7 @@ vi.mock('../../services/tauri/history', () => {
           trash += 1;
           return;
         }
-        const projectId = item.projectId ?? item.tagIds?.[0] ?? null;
+        const projectId = item.projectId ?? null;
         if (projectId) {
           byProjectId[projectId] = (byProjectId[projectId] || 0) + 1;
         } else {
@@ -407,7 +407,7 @@ describe('ProjectsView', () => {
         trash += 1;
         return;
       }
-      const projectId = item.projectId ?? item.tagIds?.[0] ?? null;
+      const projectId = item.projectId ?? null;
       if (projectId) {
         byProjectId[projectId] = (byProjectId[projectId] || 0) + 1;
       } else {
@@ -643,9 +643,9 @@ describe('ProjectsView', () => {
 
     screen.getByRole('menu', { name: 'Actions for Alpha' });
     screen.getByRole('menuitem', { name: 'Open' });
-    screen.getByRole('menuitem', { name: 'Tag Settings' });
+    screen.getByRole('menuitem', { name: 'Project Settings' });
 
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Tag Settings' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Project Settings' }));
 
     await waitFor(() => {
       expect(projectService.setActiveProjectId).not.toHaveBeenCalled();
@@ -944,11 +944,11 @@ describe('ProjectsView', () => {
       true
     );
     expect(
-      (screen.getByRole('menuitem', { name: 'Tag Settings' }) as HTMLButtonElement).disabled
+      (screen.getByRole('menuitem', { name: 'Project Settings' }) as HTMLButtonElement).disabled
     ).toBe(false);
   });
 
-  it('disables only delete for a project with an active live recording while keeping Open and Tag Settings enabled', async () => {
+  it('disables only delete for a project with an active live recording while keeping Open and Project Settings enabled', async () => {
     useProjectStore.setState({ activeProjectId: null });
     const liveItems: HistoryItemType[] = [
       {
@@ -981,7 +981,7 @@ describe('ProjectsView', () => {
       false
     );
     expect(
-      (screen.getByRole('menuitem', { name: 'Tag Settings' }) as HTMLButtonElement).disabled
+      (screen.getByRole('menuitem', { name: 'Project Settings' }) as HTMLButtonElement).disabled
     ).toBe(false);
     expect(
       (screen.getByRole('menuitem', { name: 'Delete Project' }) as HTMLButtonElement).disabled
@@ -1214,7 +1214,7 @@ describe('ProjectsView', () => {
     fireEvent.change(screen.getByPlaceholderText('Project name'), {
       target: { value: 'New Workspace' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Create Tag' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Create Project' }));
 
     await waitFor(() => {
       expect(projectService.create).toHaveBeenCalled();
@@ -1232,7 +1232,7 @@ describe('ProjectsView', () => {
 
     fireEvent.contextMenu(getButtonByContent('Alpha'), { clientX: 80, clientY: 120 });
     await act(async () => {
-      fireEvent.click(screen.getByRole('menuitem', { name: 'Tag Settings' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Project Settings' }));
       await Promise.resolve();
     });
     fireEvent.change(await screen.findByDisplayValue('Alpha'), {
@@ -1258,7 +1258,7 @@ describe('ProjectsView', () => {
 
     fireEvent.contextMenu(getButtonByContent('Alpha'), { clientX: 80, clientY: 120 });
     await act(async () => {
-      fireEvent.click(screen.getByRole('menuitem', { name: 'Tag Settings' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Project Settings' }));
       await Promise.resolve();
     });
     expect(screen.queryByRole('checkbox', { name: 'Brand Terms' })).toBeNull();
@@ -1290,7 +1290,7 @@ describe('ProjectsView', () => {
 
     fireEvent.contextMenu(getButtonByContent('Alpha'), { clientX: 80, clientY: 120 });
     await act(async () => {
-      fireEvent.click(screen.getByRole('menuitem', { name: 'Tag Settings' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Project Settings' }));
       await Promise.resolve();
     });
     fireEvent.click(await screen.findByRole('button', { name: '🧪' }));
@@ -1325,7 +1325,7 @@ describe('ProjectsView', () => {
 
     fireEvent.contextMenu(getButtonByContent('Alpha'), { clientX: 80, clientY: 120 });
     await act(async () => {
-      fireEvent.click(screen.getByRole('menuitem', { name: 'Tag Settings' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Project Settings' }));
       await Promise.resolve();
     });
     fireEvent.click(await screen.findByRole('button', { name: '🧪' }));
@@ -1371,7 +1371,7 @@ describe('ProjectsView', () => {
 
     fireEvent.contextMenu(getButtonByContent('Alpha'), { clientX: 80, clientY: 120 });
     await act(async () => {
-      fireEvent.click(screen.getByRole('menuitem', { name: 'Tag Settings' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Project Settings' }));
       await Promise.resolve();
     });
     fireEvent.click(await screen.findByRole('button', { name: '🧪' }));
@@ -1385,7 +1385,7 @@ describe('ProjectsView', () => {
 
     fireEvent.contextMenu(getButtonByContent('Beta'), { clientX: 80, clientY: 160 });
     await act(async () => {
-      fireEvent.click(screen.getByRole('menuitem', { name: 'Tag Settings' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Project Settings' }));
       await Promise.resolve();
     });
     expect(await screen.findByRole('button', { name: '🎯' })).toBeDefined();
@@ -2560,7 +2560,7 @@ describe('ProjectsView', () => {
     );
   });
 
-  it('keeps Open, Tag Settings, Set as Active, and selection mode unlocked during background recording while disabling delete only for active recording project', async () => {
+  it('keeps Open, Project Settings, Set as Active, and selection mode unlocked during background recording while disabling delete only for active recording project', async () => {
     useProjectStore.setState({
       projects: [
         {
@@ -2653,7 +2653,7 @@ describe('ProjectsView', () => {
       (screen.getByRole('menuitem', { name: 'Set as Active' }) as HTMLButtonElement).disabled
     ).toBe(false);
     expect(
-      (screen.getByRole('menuitem', { name: 'Tag Settings' }) as HTMLButtonElement).disabled
+      (screen.getByRole('menuitem', { name: 'Project Settings' }) as HTMLButtonElement).disabled
     ).toBe(false);
     expect(
       (screen.getByRole('menuitem', { name: 'Delete Project' }) as HTMLButtonElement).disabled
@@ -2964,7 +2964,7 @@ describe('ProjectsView', () => {
 
     fireEvent.contextMenu(getButtonByContent('Alpha'), { clientX: 80, clientY: 120 });
     await act(async () => {
-      fireEvent.click(screen.getByRole('menuitem', { name: 'Tag Settings' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Project Settings' }));
       await Promise.resolve();
     });
 
@@ -2995,7 +2995,7 @@ describe('ProjectsView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     fireEvent.contextMenu(getButtonByContent('Beta'), { clientX: 80, clientY: 160 });
     await act(async () => {
-      fireEvent.click(screen.getByRole('menuitem', { name: 'Tag Settings' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Project Settings' }));
       await Promise.resolve();
     });
     expect(
@@ -3223,7 +3223,7 @@ describe('ProjectsView', () => {
           retryable: true,
           cancelable: true,
           recoverable: false,
-          tagIds: ['proj-c'],
+          projectId: 'proj-c',
         },
       ],
     });
@@ -3257,7 +3257,7 @@ describe('ProjectsView', () => {
             retryable: false,
             cancelable: false,
             recoverable: false,
-            tagIds: ['proj-c'],
+            projectId: 'proj-c',
           },
         ],
       });
