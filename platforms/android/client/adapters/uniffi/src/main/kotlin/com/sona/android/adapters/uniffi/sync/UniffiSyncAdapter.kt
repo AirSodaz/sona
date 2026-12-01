@@ -1,20 +1,24 @@
 package com.sona.android.adapters.uniffi.sync
 
 import com.sona.android.application.sync.DiscoveredVaultSummary
+import com.sona.android.application.sync.S3SyncProvider
 import com.sona.android.application.sync.SyncConflict
-import com.sona.android.application.sync.SyncConflictResolution
 import com.sona.android.application.sync.SyncConflictDetail
-import com.sona.android.application.sync.SyncOperation
+import com.sona.android.application.sync.SyncConflictResolution
 import com.sona.android.application.sync.SyncCreateResult
 import com.sona.android.application.sync.SyncError
 import com.sona.android.application.sync.SyncJoinPreview
 import com.sona.android.application.sync.SyncLifecycleState
+import com.sona.android.application.sync.SyncOperation
 import com.sona.android.application.sync.SyncPairingInfo
 import com.sona.android.application.sync.SyncPort
 import com.sona.android.application.sync.SyncPreset
+import com.sona.android.application.sync.SyncProviderConfig
 import com.sona.android.application.sync.SyncRunResult
 import com.sona.android.application.sync.SyncStatus
+import com.sona.android.application.sync.SyncUrlValidationError
 import com.sona.android.application.sync.WebDavSyncProvider
+import com.sona.android.application.sync.validateSyncServerUrl
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import uniffi.sona_uniffi_bind.FfiDiscoveredVaultSummaryV1
@@ -53,19 +57,20 @@ import uniffi.sona_uniffi_bind.syncUnlockWithRecoveryV1
 
 class UniffiSyncAdapter(private val appDataDir: String) : SyncPort {
     init { require(appDataDir.isNotBlank()) { "Sync app data directory must not be blank." } }
-    override suspend fun testProvider(provider: WebDavSyncProvider): String =
+
+    override suspend fun testProvider(provider: SyncProviderConfig): String =
         syncTestProviderV1(provider.toFfi()).displayName
 
     override suspend fun status(): SyncStatus = syncGetStatusV1(appDataDir).toApplication()
 
-    override suspend fun discoverVaults(provider: WebDavSyncProvider): List<DiscoveredVaultSummary> =
+    override suspend fun discoverVaults(provider: SyncProviderConfig): List<DiscoveredVaultSummary> =
         syncDiscoverVaultsV1(appDataDir, provider.toFfi()).map { it.toApplication() }
 
     override suspend fun getPairingInfo(): SyncPairingInfo? =
         syncGetPairingInfoV1(appDataDir)?.toApplication()
 
     override suspend fun createVault(
-        provider: WebDavSyncProvider,
+        provider: SyncProviderConfig,
         preset: SyncPreset,
         masterPassword: String,
         vaultId: String?,
@@ -88,7 +93,7 @@ class UniffiSyncAdapter(private val appDataDir: String) : SyncPort {
     }
 
     override suspend fun previewJoin(
-        provider: WebDavSyncProvider,
+        provider: SyncProviderConfig,
         vaultId: String,
         masterPassword: String,
     ): SyncJoinPreview = joinRequest(provider, vaultId, masterPassword) { request ->
@@ -102,7 +107,7 @@ class UniffiSyncAdapter(private val appDataDir: String) : SyncPort {
     }
 
     override suspend fun join(
-        provider: WebDavSyncProvider,
+        provider: SyncProviderConfig,
         vaultId: String,
         masterPassword: String,
     ): SyncRunResult = joinRequest(provider, vaultId, masterPassword) {
@@ -179,7 +184,7 @@ class UniffiSyncAdapter(private val appDataDir: String) : SyncPort {
     }
 
     private suspend fun <T> joinRequest(
-        provider: WebDavSyncProvider,
+        provider: SyncProviderConfig,
         vaultId: String,
         masterPassword: String,
         block: suspend (FfiSyncJoinRequestV1) -> T,
@@ -203,12 +208,14 @@ class UniffiSyncAdapter(private val appDataDir: String) : SyncPort {
     }
 }
 
+internal fun SyncProviderConfig.toFfi(): FfiSyncProviderInputV1 = when (this) {
+    is WebDavSyncProvider -> toFfi()
+    is S3SyncProvider -> toFfi()
+}
+
 internal fun WebDavSyncProvider.toFfi(): FfiSyncProviderInputV1 {
     val trimmed = serverUrl.trim()
-    require(
-        trimmed.startsWith("https://", ignoreCase = true) ||
-            trimmed.startsWith("http://", ignoreCase = true)
-    ) { "WebDAV server URL must start with https://, or http:// for local and LAN addresses." }
+    requireValidSyncUrl(trimmed, "WebDAV server URL")
     val configuration = buildJsonObject {
         put("serverUrl", trimmed)
         put("remoteRoot", remoteRoot.trim())
@@ -216,6 +223,38 @@ internal fun WebDavSyncProvider.toFfi(): FfiSyncProviderInputV1 {
         put("password", password)
     }
     return FfiSyncProviderInputV1("webdav", configuration.toString())
+}
+
+internal fun S3SyncProvider.toFfi(): FfiSyncProviderInputV1 {
+    val trimmedEndpoint = endpoint.trim()
+    requireValidSyncUrl(trimmedEndpoint, "S3 endpoint URL")
+    require(bucket.isNotBlank()) { "S3 bucket name is required." }
+    require(region.isNotBlank()) { "S3 region is required." }
+    require(accessKeyId.isNotBlank()) { "S3 Access Key ID is required." }
+    require(secretAccessKey.isNotBlank()) { "S3 Secret Access Key is required." }
+    val configuration = buildJsonObject {
+        put("endpoint", trimmedEndpoint)
+        put("region", region.trim())
+        put("bucket", bucket.trim())
+        put("remoteRoot", remoteRoot.trim())
+        put("accessKeyId", accessKeyId.trim())
+        put("secretAccessKey", secretAccessKey)
+        put("forcePathStyle", forcePathStyle)
+    }
+    return FfiSyncProviderInputV1("s3", configuration.toString())
+}
+
+private fun requireValidSyncUrl(url: String, label: String) {
+    val result = validateSyncServerUrl(url)
+    require(result.valid) {
+        when (result.error) {
+            SyncUrlValidationError.HTTP_NOT_LOCAL -> "$label must use https:// unless it points to a local or LAN address."
+            SyncUrlValidationError.UNSUPPORTED_SCHEME,
+            SyncUrlValidationError.INVALID_URL,
+            null,
+            -> "$label must start with https://, or http:// for local and LAN addresses."
+        }
+    }
 }
 
 private fun SyncPreset.toFfi() = when (this) {
@@ -250,6 +289,7 @@ internal fun FfiSyncRunResultV1.toApplication() = SyncRunResult(
     publishedOperationCount.toLongChecked("Published operation count"),
     conflictCount.toLongChecked("Conflict count"),
 )
+
 internal fun FfiDiscoveredVaultSummaryV1.toApplication() = DiscoveredVaultSummary(
     vaultId = vaultId,
     preset = SyncPreset.valueOf(preset.name),
@@ -261,8 +301,12 @@ internal fun FfiSyncPairingInfoV1.toApplication() = SyncPairingInfo(
     serverUrl = serverUrl,
     remoteRoot = remoteRoot,
     username = username,
+    endpoint = endpoint,
+    region = region,
+    bucket = bucket,
+    accessKeyId = accessKeyId,
+    forcePathStyle = forcePathStyle,
 )
-
 
 private fun uniffi.sona_uniffi_bind.FfiSyncConflictSummaryV1.toApplication() = SyncConflict(
     id = conflictId,

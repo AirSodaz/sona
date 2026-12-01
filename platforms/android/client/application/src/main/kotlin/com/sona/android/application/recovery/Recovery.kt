@@ -1,7 +1,5 @@
 package com.sona.android.application.recovery
 
-import kotlinx.coroutines.flow.Flow
-
 enum class RecoverySource { BATCH_IMPORT, AUTOMATION, TRANSCRIPT_EDIT }
 enum class RecoveryResolution { PENDING, RESUMED, DISCARDED }
 enum class RecoveryStage { QUEUED, TRANSCODING, TRANSCRIBING, SAVING, EXPORTING }
@@ -78,13 +76,4 @@ interface RecoveryPort {
     suspend fun load(): RecoverySnapshot
     suspend fun save(items: List<RecoveryItemInput>): RecoverySnapshot
     suspend fun persistQueue(items: List<RecoveryItemInput>, resolvedIds: List<String>): RecoverySnapshot
-}
-
-interface RecoveryControllerPort {
-    val state: Flow<RecoverySnapshot>
-    suspend fun refresh()
-    suspend fun resume(itemId: String)
-    suspend fun resumeAll()
-    suspend fun discard(itemId: String)
-    suspend fun clearResolved()
 }

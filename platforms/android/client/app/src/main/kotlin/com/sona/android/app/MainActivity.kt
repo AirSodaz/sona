@@ -32,16 +32,12 @@ import com.sona.android.app.feature.settings.CloudTranscriptionSettingsViewModel
 import com.sona.android.app.feature.settings.RecognitionSettingsViewModel
 import com.sona.android.app.feature.settings.SyncSettingsViewModel
 import com.sona.android.app.feature.settings.LlmSettingsViewModel
-import com.sona.android.app.feature.settings.DataRecoveryViewModel
 import com.sona.android.app.feature.settings.GeneralDiagnosticsViewModel
 import com.sona.android.app.navigation.SonaApp
 import com.sona.android.app.notification.AndroidAppUpdateNotificationManager
 import com.sona.android.app.notification.SonaNotificationChannels
 import com.sona.android.app.ui.theme.resolveDarkTheme
-import com.sona.android.application.data.DataTransferBlocker
-import com.sona.android.application.recording.AudioImportJobState
 import com.sona.android.application.recording.LiveRecordingState
-import com.sona.android.application.recovery.RecoveryResolution
 import com.sona.android.application.sync.SyncLifecycleState
 import com.sona.android.application.settings.AppBuildInfo
 import com.sona.android.application.settings.AppUpdateChannel
@@ -143,16 +139,6 @@ class MainActivity : AppCompatActivity() {
                     container.fileTransfers,
                 ),
             )
-            val dataRecoveryViewModel: DataRecoveryViewModel = viewModel(
-                factory = DataRecoveryViewModel.factory(
-                    container.backups,
-                    container.fileTransfers,
-                    container.recoveryJobs,
-                    container.syncWork,
-                    BuildConfig.VERSION_NAME,
-                    container::rebindAfterBackupRestore,
-                ),
-            )
             val llmSettingsViewModel: LlmSettingsViewModel = viewModel(factory = LlmSettingsViewModel.factory(container.llmConfiguration))
             val bootstrapState by bootstrapViewModel.bootstrapState.collectAsStateWithLifecycle()
             val recordingState by recordingViewModel.state.collectAsStateWithLifecycle()
@@ -164,7 +150,6 @@ class MainActivity : AppCompatActivity() {
             val recognitionSettingsState by recognitionSettingsViewModel.uiState
                 .collectAsStateWithLifecycle()
             val syncState by syncSettingsViewModel.state.collectAsStateWithLifecycle()
-            val dataRecoveryState by dataRecoveryViewModel.state.collectAsStateWithLifecycle()
             val generalDiagnosticsState by generalDiagnosticsViewModel.state.collectAsStateWithLifecycle()
             val llmSettingsState by llmSettingsViewModel.state.collectAsStateWithLifecycle()
             val resolvedDarkTheme = resolveDarkTheme(
@@ -188,31 +173,7 @@ class MainActivity : AppCompatActivity() {
             }
             LaunchedEffect(Unit) {
                 syncSettingsViewModel.refresh()
-                dataRecoveryViewModel.refreshRecovery()
                 aboutSettingsViewModel.checkOnStartupIfEnabled()
-            }
-            LaunchedEffect(recordingState, libraryState.audioImport, syncState.status, dataRecoveryState.recovery) {
-                val blockers = buildSet {
-                    if (recordingState is LiveRecordingState.Preparing ||
-                        recordingState is LiveRecordingState.Recording ||
-                        recordingState is LiveRecordingState.Stopping
-                    ) add(DataTransferBlocker.LIVE_RECORDING)
-                    if (libraryState.audioImport is AudioImportJobState.Running) add(DataTransferBlocker.AUDIO_IMPORT)
-                    if (syncState.status.state == SyncLifecycleState.SYNCING) add(DataTransferBlocker.SYNC)
-                    if (libraryState.editor.active) add(DataTransferBlocker.TRANSCRIPT_EDIT)
-                    if (dataRecoveryState.recovery.items.any { it.resolution == RecoveryResolution.PENDING }) {
-                        add(DataTransferBlocker.RECOVERY)
-                    }
-                }
-                dataRecoveryViewModel.setBlockers(blockers)
-            }
-            LaunchedEffect(dataRecoveryState.restoreGeneration) {
-                if (dataRecoveryState.restoreGeneration > 0) {
-                    bootstrapViewModel.refresh()
-                    libraryViewModel.resetAfterRestore()
-                    syncSettingsViewModel.refresh()
-                    recognitionSettingsViewModel.refreshCatalog()
-                }
             }
             LaunchedEffect(recordingState) {
                 if (recordingState is LiveRecordingState.Completed) {
@@ -227,7 +188,6 @@ class MainActivity : AppCompatActivity() {
                 cloudTranscriptionState = cloudTranscriptionState,
                 recognitionSettingsState = recognitionSettingsState,
                 syncState = syncState,
-                dataRecoveryState = dataRecoveryState,
                 generalDiagnosticsState = generalDiagnosticsState,
                 llmState = llmSettingsState,
                 onLlmProvider = llmSettingsViewModel::provider,
@@ -345,7 +305,6 @@ class MainActivity : AppCompatActivity() {
                 onRefreshSync = syncSettingsViewModel::refresh,
                 onTestSyncProvider = syncSettingsViewModel::testProvider,
                 onCreateSync = syncSettingsViewModel::create,
-                onPreviewSyncJoin = syncSettingsViewModel::previewJoin,
                 onJoinSync = syncSettingsViewModel::join,
                 onUnlockSync = syncSettingsViewModel::unlock,
                 onUnlockSyncWithRecovery = syncSettingsViewModel::unlockWithRecovery,
@@ -365,15 +324,8 @@ class MainActivity : AppCompatActivity() {
                 onApplySyncPairingToken = syncSettingsViewModel::applyPairingToken,
                 onClearSyncPairingNotice = syncSettingsViewModel::clearPairingNotice,
                 onGetSyncPairingToken = syncSettingsViewModel::getPairingToken,
-                onExportBackup = dataRecoveryViewModel::exportBackup,
-                onInspectBackup = dataRecoveryViewModel::inspectBackup,
-                onConfirmBackupImport = dataRecoveryViewModel::confirmImport,
-                onCancelBackupImport = dataRecoveryViewModel::cancelPreparedBackup,
-                onRefreshRecovery = dataRecoveryViewModel::refreshRecovery,
-                onResumeRecovery = dataRecoveryViewModel::resume,
-                onResumeAllRecovery = dataRecoveryViewModel::resumeAll,
-                onDiscardRecovery = dataRecoveryViewModel::discard,
-                onClearResolvedRecovery = dataRecoveryViewModel::clearResolved,
+                onClearSyncTestStatus = syncSettingsViewModel::clearTestStatus,
+                onClearSyncPasswordChangedSuccess = syncSettingsViewModel::clearPasswordChangedSuccess,
             )
         }
     }

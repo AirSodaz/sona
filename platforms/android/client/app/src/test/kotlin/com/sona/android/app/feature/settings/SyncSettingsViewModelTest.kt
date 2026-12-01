@@ -1,21 +1,26 @@
 package com.sona.android.app.feature.settings
 
 import com.sona.android.app.MainDispatcherRule
+import com.sona.android.app.feature.settings.sync.prefillEndpointForPreset
 import com.sona.android.application.data.FileTransferPort
+import com.sona.android.application.sync.DiscoveredVaultSummary
+import com.sona.android.application.sync.S3SyncProvider
 import com.sona.android.application.sync.SyncConflict
 import com.sona.android.application.sync.SyncConflictResolution
 import com.sona.android.application.sync.SyncCreateResult
 import com.sona.android.application.sync.SyncJoinPreview
 import com.sona.android.application.sync.SyncLifecycleState
-import com.sona.android.application.sync.DiscoveredVaultSummary
 import com.sona.android.application.sync.SyncPairingInfo
 import com.sona.android.application.sync.SyncPairingPayload
 import com.sona.android.application.sync.SyncPort
 import com.sona.android.application.sync.SyncPreset
+import com.sona.android.application.sync.SyncProviderConfig
 import com.sona.android.application.sync.SyncRunResult
 import com.sona.android.application.sync.SyncSchedulerPort
 import com.sona.android.application.sync.SyncStatus
 import com.sona.android.application.sync.WebDavSyncProvider
+import com.sona.android.application.sync.decodeSyncPairingToken
+import com.sona.android.application.sync.encodeS3SyncPairingToken
 import com.sona.android.application.sync.encodeSyncPairingToken
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
@@ -23,6 +28,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
@@ -55,6 +61,51 @@ class SyncSettingsViewModelTest {
         assertEquals("recovery-key", viewModel.state.value.recoveryKey)
         viewModel.consumeRecoveryKey()
         assertNull(viewModel.state.value.recoveryKey)
+    }
+
+    @Test
+    fun `create works with s3 provider config`() = runTest {
+        val sync = FakeSyncPort()
+        val scheduler = FakeScheduler()
+        val viewModel = SyncSettingsViewModel(sync, scheduler, FakeFiles)
+        val s3 = S3SyncProvider(
+            endpoint = "https://acct.r2.cloudflarestorage.com",
+            region = "auto",
+            bucket = "sona-sync",
+            remoteRoot = "sona",
+            accessKeyId = "ak",
+            secretAccessKey = "sk",
+            forcePathStyle = false,
+        )
+
+        viewModel.create(s3, SyncPreset.STANDARD, "master")
+        advanceUntilIdle()
+
+        assertEquals(1, sync.createCalls)
+        assertEquals(s3, sync.lastProvider)
+        assertEquals(1, scheduler.periodic)
+    }
+
+    @Test
+    fun `testProvider records inline success and failure without leaking secrets`() = runTest {
+        val sync = FakeSyncPort()
+        val viewModel = SyncSettingsViewModel(sync, FakeScheduler(), FakeFiles)
+        val s3 = S3SyncProvider("https://acct.r2.cloudflarestorage.com", "auto", "sona-sync", "sona", "ak", "secret-key")
+
+        viewModel.testProvider(s3)
+        advanceUntilIdle()
+        assertEquals("S3 Storage", viewModel.state.value.testSuccessProviderName)
+        assertFalse(viewModel.state.value.testFailed)
+
+        viewModel.clearTestStatus()
+        assertNull(viewModel.state.value.testSuccessProviderName)
+
+        sync.failure = IllegalStateException("secret-key failed")
+        viewModel.testProvider(s3)
+        advanceUntilIdle()
+        assertNull(viewModel.state.value.testSuccessProviderName)
+        assertTrue(viewModel.state.value.testFailed)
+        assertFalse(viewModel.state.value.toString().contains("secret-key"))
     }
 
     @Test
@@ -129,16 +180,105 @@ class SyncSettingsViewModelTest {
     }
 
     @Test
-    fun `applyPairingToken decodes and populates notice`() = runTest {
+    fun `applyPairingToken decodes webdav and s3 tokens`() = runTest {
         val viewModel = SyncSettingsViewModel(FakeSyncPort(), FakeScheduler(), FakeFiles)
-        val token = encodeSyncPairingToken("https://dav.example", "Sona", "alice", "vault-9")
+        val webdavToken = encodeSyncPairingToken("https://dav.example", "Sona", "alice", "vault-9")
 
-        val payload = viewModel.applyPairingToken(token)
-        assertNotNull(payload)
-        assertEquals("https://dav.example", payload?.serverUrl)
-        assertEquals("vault-9", payload?.vaultId)
+        val webdavPayload = viewModel.applyPairingToken(webdavToken) as? SyncPairingPayload.WebDav
+        assertNotNull(webdavPayload)
+        assertEquals("https://dav.example", webdavPayload?.serverUrl)
+        assertEquals("vault-9", webdavPayload?.vaultId)
         assertEquals("vault-9", viewModel.state.value.pairingImportedVaultId)
         assertNotNull(viewModel.state.value.pairingSuccessNotice)
+
+        val s3Token = encodeS3SyncPairingToken(
+            endpoint = "https://acct.r2.cloudflarestorage.com",
+            region = "auto",
+            bucket = "sona-sync",
+            remoteRoot = "sona",
+            accessKeyId = "ak-1",
+            vaultId = "vault-s3",
+            forcePathStyle = true,
+        )
+        val s3Payload = viewModel.applyPairingToken(s3Token) as? SyncPairingPayload.S3
+        assertNotNull(s3Payload)
+        assertEquals("https://acct.r2.cloudflarestorage.com", s3Payload?.endpoint)
+        assertEquals("sona-sync", s3Payload?.bucket)
+        assertEquals("vault-s3", s3Payload?.vaultId)
+        assertEquals(true, s3Payload?.forcePathStyle)
+    }
+
+    @Test
+    fun `getPairingToken emits v2 token for s3 pairing info`() = runTest {
+        val sync = FakeSyncPort().apply {
+            pairingInfo = SyncPairingInfo(
+                providerId = "s3",
+                vaultId = "vault-s3",
+                serverUrl = null,
+                remoteRoot = "sona",
+                username = null,
+                endpoint = "https://acct.r2.cloudflarestorage.com",
+                region = "auto",
+                bucket = "sona-sync",
+                accessKeyId = "ak-123",
+                forcePathStyle = false,
+            )
+        }
+        val viewModel = SyncSettingsViewModel(sync, FakeScheduler(), FakeFiles)
+        viewModel.refresh()
+        advanceUntilIdle()
+
+        val token = viewModel.getPairingToken()
+        assertNotNull(token)
+        assertTrue(token!!.startsWith("sonasync://v2?data="))
+        val decoded = decodeSyncPairingToken(token) as? SyncPairingPayload.S3
+        assertEquals("vault-s3", decoded?.vaultId)
+        assertEquals("sona-sync", decoded?.bucket)
+        assertEquals("ak-123", decoded?.accessKeyId)
+    }
+
+    @Test
+    fun `join and disconnect clear pairing notice, discovered vaults, and test status`() = runTest {
+        val sync = FakeSyncPort().apply {
+            discovered = listOf(DiscoveredVaultSummary("vault-1", SyncPreset.STANDARD))
+        }
+        val viewModel = SyncSettingsViewModel(sync, FakeScheduler(), FakeFiles)
+        val provider = WebDavSyncProvider("https://dav.example", "Sona", "alice", "secret")
+
+        viewModel.applyPairingToken(encodeSyncPairingToken("https://dav.example", "Sona", "alice", "vault-1"))
+        viewModel.testProvider(provider)
+        advanceUntilIdle()
+        viewModel.discoverVaults(provider)
+        advanceUntilIdle()
+
+        assertNotNull(viewModel.state.value.pairingSuccessNotice)
+        assertNotNull(viewModel.state.value.pairingImportedVaultId)
+        assertNotNull(viewModel.state.value.testSuccessProviderName)
+        assertNotNull(viewModel.state.value.discoveredVaults)
+
+        viewModel.join(provider, "vault-1", "master")
+        advanceUntilIdle()
+
+        assertNull(viewModel.state.value.pairingSuccessNotice)
+        assertNull(viewModel.state.value.pairingImportedVaultId)
+        assertNull(viewModel.state.value.testSuccessProviderName)
+        assertFalse(viewModel.state.value.testFailed)
+        assertNull(viewModel.state.value.discoveredVaults)
+
+        viewModel.applyPairingToken(encodeSyncPairingToken("https://dav.example", "Sona", "alice", "vault-2"))
+        viewModel.disconnect()
+        advanceUntilIdle()
+
+        assertNull(viewModel.state.value.pairingSuccessNotice)
+        assertNull(viewModel.state.value.pairingImportedVaultId)
+        assertNull(viewModel.state.value.pairingInfo)
+    }
+
+    @Test
+    fun `prefillEndpointForPreset omits template placeholder endpoints`() {
+        assertEquals("", prefillEndpointForPreset("https://<account-id>.r2.cloudflarestorage.com"))
+        assertEquals("https://s3.us-east-1.amazonaws.com", prefillEndpointForPreset("https://s3.us-east-1.amazonaws.com"))
+        assertEquals("http://localhost:9000", prefillEndpointForPreset("http://localhost:9000"))
     }
 
     private class FakeScheduler : SyncSchedulerPort {
@@ -156,20 +296,22 @@ class SyncSettingsViewModelTest {
         var runCalls = 0
         var createCalls = 0
         var joinCalls = 0
+        var lastProvider: SyncProviderConfig? = null
         var failure: Exception? = null
         override suspend fun status(): SyncStatus = failure?.let { throw it } ?: current
         var discovered = emptyList<DiscoveredVaultSummary>()
         var pairingInfo: SyncPairingInfo? = SyncPairingInfo("webdav", "vault", "https://dav.example", "Sona", "alice")
-        override suspend fun discoverVaults(provider: WebDavSyncProvider) = discovered
+        override suspend fun discoverVaults(provider: SyncProviderConfig) = discovered
         override suspend fun getPairingInfo() = pairingInfo
         override suspend fun createVault(
-            provider: WebDavSyncProvider,
+            provider: SyncProviderConfig,
             preset: SyncPreset,
             masterPassword: String,
             vaultId: String?,
             createRecoveryKey: Boolean,
         ): SyncCreateResult {
             createCalls += 1
+            lastProvider = provider
             return SyncCreateResult(vaultId ?: "vault", "device", if (createRecoveryKey) "recovery-key" else null, current)
         }
         override suspend fun setPaused(paused: Boolean): SyncStatus = status(
@@ -179,10 +321,14 @@ class SyncSettingsViewModelTest {
             runCalls += 1
             return SyncRunResult(0, 0, 0, 0, 0)
         }
-        override suspend fun testProvider(provider: WebDavSyncProvider) = "WebDAV"
-        override suspend fun previewJoin(provider: WebDavSyncProvider, vaultId: String, masterPassword: String) = SyncJoinPreview(0, 0, 0)
-        override suspend fun join(provider: WebDavSyncProvider, vaultId: String, masterPassword: String): SyncRunResult {
+        override suspend fun testProvider(provider: SyncProviderConfig): String {
+            failure?.let { throw it }
+            return if (provider is S3SyncProvider) "S3 Storage" else "WebDAV"
+        }
+        override suspend fun previewJoin(provider: SyncProviderConfig, vaultId: String, masterPassword: String) = SyncJoinPreview(0, 0, 0)
+        override suspend fun join(provider: SyncProviderConfig, vaultId: String, masterPassword: String): SyncRunResult {
             joinCalls += 1
+            lastProvider = provider
             return SyncRunResult(0, 0, 0, 0, 0)
         }
         override suspend fun unlock(providerPassword: String, masterPassword: String) = current

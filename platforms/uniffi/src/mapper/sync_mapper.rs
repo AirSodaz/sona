@@ -107,6 +107,11 @@ pub struct FfiSyncPairingInfoV1 {
     pub server_url: Option<String>,
     pub remote_root: Option<String>,
     pub username: Option<String>,
+    pub endpoint: Option<String>,
+    pub region: Option<String>,
+    pub bucket: Option<String>,
+    pub access_key_id: Option<String>,
+    pub force_path_style: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -371,6 +376,11 @@ impl From<sona_sync::SyncPairingInfo> for FfiSyncPairingInfoV1 {
             server_url: value.server_url,
             remote_root: value.remote_root,
             username: value.username,
+            endpoint: value.endpoint,
+            region: value.region,
+            bucket: value.bucket,
+            access_key_id: value.access_key_id,
+            force_path_style: value.force_path_style,
         }
     }
 }
@@ -599,5 +609,31 @@ mod tests {
         };
 
         assert!(provider_configuration_from_ffi(&input).is_err());
+    }
+
+    #[test]
+    fn pairing_info_maps_s3_fields_across_ffi() {
+        let info = sona_sync::SyncPairingInfo {
+            provider_id: "s3".to_string(),
+            vault_id: "vault-s3".to_string(),
+            server_url: None,
+            remote_root: Some("sona".to_string()),
+            username: None,
+            endpoint: Some("https://r2.example.com".to_string()),
+            region: Some("auto".to_string()),
+            bucket: Some("sona-sync".to_string()),
+            access_key_id: Some("ak-123".to_string()),
+            force_path_style: Some(true),
+        };
+
+        let ffi: FfiSyncPairingInfoV1 = info.into();
+
+        assert_eq!(ffi.provider_id, "s3");
+        assert_eq!(ffi.vault_id, "vault-s3");
+        assert_eq!(ffi.endpoint.as_deref(), Some("https://r2.example.com"));
+        assert_eq!(ffi.region.as_deref(), Some("auto"));
+        assert_eq!(ffi.bucket.as_deref(), Some("sona-sync"));
+        assert_eq!(ffi.access_key_id.as_deref(), Some("ak-123"));
+        assert_eq!(ffi.force_path_style, Some(true));
     }
 }

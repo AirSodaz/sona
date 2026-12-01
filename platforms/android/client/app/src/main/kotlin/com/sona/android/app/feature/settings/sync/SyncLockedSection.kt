@@ -1,0 +1,210 @@
+package com.sona.android.app.feature.settings.sync
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.dp
+import com.sona.android.app.R
+import com.sona.android.app.feature.settings.SyncSettingsUiState
+import com.sona.android.app.ui.component.InsetGroupedCard
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun SyncLockedSection(
+    state: SyncSettingsUiState,
+    onUnlock: (String, String) -> Unit,
+    onUnlockWithRecovery: (String, String) -> Unit,
+    onRequestDisconnect: () -> Unit,
+) {
+    var unlockMethod by remember { mutableStateOf("password") }
+    var providerSecret by remember { mutableStateOf("") }
+    var masterOrRecovery by remember { mutableStateOf("") }
+    val isS3 = state.status.providerId == "s3" || state.pairingInfo?.endpoint != null
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    val canUnlock = !state.busy && providerSecret.isNotBlank() && masterOrRecovery.isNotBlank()
+    val submitUnlock = {
+        if (unlockMethod == "recovery") {
+            onUnlockWithRecovery(providerSecret, masterOrRecovery)
+        } else {
+            onUnlock(providerSecret, masterOrRecovery)
+        }
+    }
+
+    InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Lock,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(9.dp),
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.sync_locked_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        ) {
+                            Text(
+                                text = providerDisplayLabel(state.status.providerId),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                    state.status.vaultId?.let { id ->
+                        Text(
+                            text = id,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                SegmentedButton(
+                    selected = unlockMethod == "password",
+                    onClick = { unlockMethod = "password" },
+                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                    icon = {
+                        SegmentedButtonDefaults.Icon(active = unlockMethod == "password") {
+                            Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
+                    },
+                ) {
+                    Text(stringResource(R.string.sync_use_master_password), maxLines = 1)
+                }
+                SegmentedButton(
+                    selected = unlockMethod == "recovery",
+                    onClick = { unlockMethod = "recovery" },
+                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                    icon = {
+                        SegmentedButtonDefaults.Icon(active = unlockMethod == "recovery") {
+                            Icon(Icons.Rounded.Shield, contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
+                    },
+                ) {
+                    Text(stringResource(R.string.sync_recovery_key), maxLines = 1)
+                }
+            }
+
+            SecretField(
+                value = providerSecret,
+                onChange = { providerSecret = it },
+                labelRes = if (isS3) R.string.sync_s3_secret_access_key else R.string.sync_provider_password,
+                enabled = !state.busy,
+                imeAction = ImeAction.Next,
+                keyboardActions = KeyboardActions(
+                    onNext = { focusManager.moveFocus(FocusDirection.Down) },
+                ),
+            )
+
+            SecretField(
+                value = masterOrRecovery,
+                onChange = { masterOrRecovery = it },
+                labelRes = if (unlockMethod == "recovery") R.string.sync_recovery_key else R.string.sync_master_password,
+                enabled = !state.busy,
+                monospace = unlockMethod == "recovery",
+                imeAction = ImeAction.Done,
+                keyboardActions = KeyboardActions(
+                    onDone = {
+                        keyboardController?.hide()
+                        focusManager.clearFocus()
+                        if (canUnlock) submitUnlock()
+                    },
+                ),
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onRequestDisconnect,
+                    enabled = !state.busy,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(stringResource(R.string.sync_disconnect))
+                }
+                Button(
+                    onClick = submitUnlock,
+                    enabled = canUnlock,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    if (state.busy && state.busyAction in setOf("unlock", "unlockWithRecovery")) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                    Text(stringResource(R.string.sync_unlock))
+                }
+            }
+        }
+    }
+}

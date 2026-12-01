@@ -1,13 +1,15 @@
 package com.sona.android.application.sync
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SyncPairingTest {
     @Test
-    fun `encodes and decodes valid pairing token`() {
+    fun `encodes and decodes valid webdav pairing token`() {
         val token = encodeSyncPairingToken(
             serverUrl = "https://dav.jianguoyun.com/dav/",
             remoteRoot = "Sona",
@@ -16,9 +18,9 @@ class SyncPairingTest {
             providerPassword = "app-password-123",
         )
 
-        assert(token.startsWith("sonasync://v1?data="))
+        assertTrue(token.startsWith("sonasync://v1?data="))
 
-        val payload = decodeSyncPairingToken(token)
+        val payload = decodeSyncPairingToken(token) as? SyncPairingPayload.WebDav
         assertNotNull(payload)
         assertEquals(1, payload?.v)
         assertEquals("https://dav.jianguoyun.com/dav/", payload?.serverUrl)
@@ -29,7 +31,7 @@ class SyncPairingTest {
     }
 
     @Test
-    fun `encodes and decodes token without provider password`() {
+    fun `encodes and decodes webdav token without provider password`() {
         val token = encodeSyncPairingToken(
             serverUrl = "https://cloud.example.com/remote.php/dav/files/user/",
             remoteRoot = "SonaVault",
@@ -37,7 +39,7 @@ class SyncPairingTest {
             vaultId = "vault-99",
         )
 
-        val payload = decodeSyncPairingToken(token)
+        val payload = decodeSyncPairingToken(token) as? SyncPairingPayload.WebDav
         assertNotNull(payload)
         assertEquals(1, payload?.v)
         assertEquals("https://cloud.example.com/remote.php/dav/files/user/", payload?.serverUrl)
@@ -48,11 +50,39 @@ class SyncPairingTest {
     }
 
     @Test
+    fun `encodes and decodes valid s3 pairing token`() {
+        val token = encodeS3SyncPairingToken(
+            endpoint = "https://acct.r2.cloudflarestorage.com",
+            region = "auto",
+            bucket = "sona-sync",
+            remoteRoot = "sona",
+            accessKeyId = "ak-123",
+            vaultId = "vault-s3",
+            secretAccessKey = "sk-456",
+            forcePathStyle = true,
+        )
+
+        assertTrue(token.startsWith("sonasync://v2?data="))
+
+        val payload = decodeSyncPairingToken(token) as? SyncPairingPayload.S3
+        assertNotNull(payload)
+        assertEquals(2, payload?.v)
+        assertEquals("https://acct.r2.cloudflarestorage.com", payload?.endpoint)
+        assertEquals("auto", payload?.region)
+        assertEquals("sona-sync", payload?.bucket)
+        assertEquals("sona", payload?.remoteRoot)
+        assertEquals("ak-123", payload?.accessKeyId)
+        assertEquals("vault-s3", payload?.vaultId)
+        assertEquals("sk-456", payload?.secretAccessKey)
+        assertEquals(true, payload?.forcePathStyle)
+    }
+
+    @Test
     fun `decodes raw base64 string directly`() {
         val json = """{"v":1,"serverUrl":"https://example.com","remoteRoot":"Root","username":"bob","vaultId":"v1"}"""
         val rawBase64 = java.util.Base64.getEncoder().encodeToString(json.toByteArray())
 
-        val payload = decodeSyncPairingToken(rawBase64)
+        val payload = decodeSyncPairingToken(rawBase64) as? SyncPairingPayload.WebDav
         assertNotNull(payload)
         assertEquals("https://example.com", payload?.serverUrl)
         assertEquals("Root", payload?.remoteRoot)
@@ -77,5 +107,33 @@ class SyncPairingTest {
         assertEquals(WellKnownSyncProviderId.SYNOLOGY, detectProviderPresetId("https://nas.example.com:5006/home/"))
         assertEquals(WellKnownSyncProviderId.ALIST, detectProviderPresetId("https://alist.example.com/dav/"))
         assertEquals(WellKnownSyncProviderId.CUSTOM, detectProviderPresetId("https://webdav.myhost.com/files/"))
+    }
+
+    @Test
+    fun `detects s3 provider preset from endpoint URL`() {
+        assertEquals(WellKnownS3ProviderId.CLOUDFLARE_R2, detectS3ProviderPresetId("https://abc.r2.cloudflarestorage.com"))
+        assertEquals(WellKnownS3ProviderId.AWS_S3, detectS3ProviderPresetId("https://s3.us-east-1.amazonaws.com"))
+        assertEquals(WellKnownS3ProviderId.ALIYUN_OSS, detectS3ProviderPresetId("https://oss-cn-hangzhou.aliyuncs.com"))
+        assertEquals(WellKnownS3ProviderId.TENCENT_COS, detectS3ProviderPresetId("https://cos.ap-shanghai.myqcloud.com"))
+        assertEquals(WellKnownS3ProviderId.MINIO, detectS3ProviderPresetId("http://localhost:9000"))
+        assertEquals(WellKnownS3ProviderId.S3_CUSTOM, detectS3ProviderPresetId("https://s3.custom.example.com"))
+    }
+
+    @Test
+    fun `validates sync server urls against https and local lan policy`() {
+        assertTrue(validateSyncServerUrl("https://dav.example.com").valid)
+        assertTrue(validateSyncServerUrl("http://localhost:9000").valid)
+        assertTrue(validateSyncServerUrl("http://192.168.1.50:8080/dav").valid)
+        assertTrue(validateSyncServerUrl("http://10.0.0.1:9000").valid)
+        assertTrue(validateSyncServerUrl("http://100.64.1.2:9000").valid)
+        assertTrue(validateSyncServerUrl("http://nas.local:5005/").valid)
+
+        val remoteHttp = validateSyncServerUrl("http://s3.example.com")
+        assertFalse(remoteHttp.valid)
+        assertEquals(SyncUrlValidationError.HTTP_NOT_LOCAL, remoteHttp.error)
+
+        val ftp = validateSyncServerUrl("ftp://dav.example.com")
+        assertFalse(ftp.valid)
+        assertEquals(SyncUrlValidationError.UNSUPPORTED_SCHEME, ftp.error)
     }
 }
