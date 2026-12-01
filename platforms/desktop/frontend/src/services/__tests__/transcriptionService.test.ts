@@ -306,6 +306,7 @@ describe('TranscriptionService voice typing diagnostics', () => {
   it('sends null speakerProcessing for batch transcription when either speaker model is off', async () => {
     mocks.config = {
       ...mocks.config,
+      batchModelPath: '/models/batch',
       batchSpeakerDiarizationEnabled: true,
       batchSpeakerSegmentationModelPath: '/models/speaker-segmentation',
       speakerEmbeddingModelPath: '',
@@ -322,7 +323,6 @@ describe('TranscriptionService voice typing diagnostics', () => {
     const TranscriptionService = await loadTranscriptionService();
     await syncTranscriptConfig();
     const service = new TranscriptionService('record');
-    service.setModelPath('/models/batch');
 
     await service.transcribeFile('C:/audio/demo.wav');
 
@@ -334,9 +334,40 @@ describe('TranscriptionService voice typing diagnostics', () => {
     );
   });
 
+  it('keeps the live model path after batch transcription uses its own selection', async () => {
+    mocks.config = {
+      ...mocks.config,
+      streamingModelPath: '/models/sensevoice-int8',
+      batchModelPath: '/models/confucius4-r2t2',
+    };
+    mocks.invoke.mockImplementation((async (...args: any[]) => {
+      const [command] = args;
+      if (command === 'process_batch_file') {
+        return [];
+      }
+      return undefined;
+    }) as any);
+
+    const TranscriptionService = await loadTranscriptionService();
+    await syncTranscriptConfig();
+    const service = new TranscriptionService('record');
+    service.setModelPath('/models/sensevoice-int8');
+
+    await service.transcribeFile('C:/audio/demo.wav');
+    await service.prepare();
+
+    expect(getInvokePayload('process_batch_file')?.asrRequest).toEqual(
+      expect.objectContaining({ modelPath: '/models/confucius4-r2t2' })
+    );
+    expect(getInvokePayload('prepare_live_transcription')?.asrRequest).toEqual(
+      expect.objectContaining({ modelPath: '/models/sensevoice-int8' })
+    );
+  });
+
   it('sends speakerProcessing for batch transcription when both speaker models are configured', async () => {
     mocks.config = {
       ...mocks.config,
+      batchModelPath: '/models/batch',
       batchSpeakerDiarizationEnabled: true,
       batchSpeakerSegmentationModelPath: '/models/speaker-segmentation',
       batchSpeakerEmbeddingModelPath: '/models/speaker-embedding.onnx',
@@ -353,7 +384,6 @@ describe('TranscriptionService voice typing diagnostics', () => {
     const TranscriptionService = await loadTranscriptionService();
     await syncTranscriptConfig();
     const service = new TranscriptionService('record');
-    service.setModelPath('/models/batch');
 
     await service.transcribeFile('C:/audio/demo.wav');
 
@@ -385,6 +415,7 @@ describe('TranscriptionService voice typing diagnostics', () => {
 
     mocks.config = {
       ...mocks.config,
+      batchModelPath: '/models/batch',
       batchSpeakerDiarizationEnabled: true,
       batchSpeakerSegmentationModelPath: '',
       batchSpeakerEmbeddingModelPath: '',
@@ -401,7 +432,6 @@ describe('TranscriptionService voice typing diagnostics', () => {
     const TranscriptionService = await loadTranscriptionService();
     await syncTranscriptConfig();
     const service = new TranscriptionService('record');
-    service.setModelPath('/models/batch');
 
     await service.transcribeFile('C:/audio/demo.wav');
 
@@ -545,6 +575,7 @@ describe('TranscriptionService voice typing diagnostics', () => {
   it('passes postprocess options to batch and returns backend segments without local filtering', async () => {
     mocks.config = {
       ...mocks.config,
+      batchModelPath: '/models/batch',
       textReplacementSets: [
         {
           id: 'set-1',
@@ -587,7 +618,6 @@ describe('TranscriptionService voice typing diagnostics', () => {
     const TranscriptionService = await loadTranscriptionService();
     await syncTranscriptConfig();
     const service = new TranscriptionService('record');
-    service.setModelPath('/models/batch');
 
     const segments = await service.transcribeFile('C:/audio/demo.wav');
 
@@ -612,6 +642,7 @@ describe('TranscriptionService voice typing diagnostics', () => {
   });
 
   it('forwards correlated batch progress and incremental transcript events', async () => {
+    mocks.config = { ...mocks.config, batchModelPath: '/models/batch' };
     const onProgress = vi.fn();
     const onSegment = vi.fn();
     mocks.invoke.mockImplementation((async (...args: any[]) => {
@@ -652,7 +683,6 @@ describe('TranscriptionService voice typing diagnostics', () => {
     const TranscriptionService = await loadTranscriptionService();
     await syncTranscriptConfig();
     const service = new TranscriptionService('record');
-    service.setModelPath('/models/batch');
 
     await service.transcribeFile('C:/audio/demo.wav', onProgress, onSegment);
 

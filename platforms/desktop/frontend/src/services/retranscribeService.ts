@@ -90,10 +90,8 @@ export class RetranscribeService {
         throw new Error('Batch ASR is not configured.');
       }
 
-      // Configure transcription service for batch mode
-      if (batchAsr.engine === 'local') {
-        this.ports.transcriptionService.setModelPath(batchAsr.modelPath);
-      }
+      // Batch model selection is resolved from the request config so this shared
+      // service keeps its live model path for the next recording.
       this.ports.transcriptionService.setEnableITN(config.enableITN ?? false);
       const language = getScenarioLanguage(config, 'batch');
       const currentSegments = await resolveLatestSegmentsForTarget(

@@ -457,7 +457,6 @@ export class TranscriptionService {
       appConfig,
       filePath,
       saveToPath: _saveToPath || null,
-      modelPathOverride: this.modelPath,
       language: language || getScenarioLanguage(appConfig, 'batch'),
       enableItn: this.enableITN,
       instanceId,
