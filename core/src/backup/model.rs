@@ -198,7 +198,7 @@ pub fn build_backup_manifest(
 }
 
 pub fn validate_backup_manifest(manifest: &BackupManifest) -> Result<(), BackupError> {
-    if !matches!(manifest.schema_version, 1 | 2 | 3 | BACKUP_SCHEMA_VERSION) {
+    if manifest.schema_version != BACKUP_SCHEMA_VERSION {
         return Err(BackupError::InvalidBackup(format!(
             "Unsupported backup schema version: {}",
             manifest.schema_version

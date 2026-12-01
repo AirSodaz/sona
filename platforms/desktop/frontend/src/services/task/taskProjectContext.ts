@@ -267,7 +267,7 @@ function computeProjectsWithActiveTasks({
     if (!isTaskLedgerActiveStatus(task.status)) {
       continue;
     }
-    const explicitProjectId = task.projectId ?? task.tagIds?.[0];
+    const explicitProjectId = task.projectId;
     if (explicitProjectId) {
       result.add(explicitProjectId);
       continue;

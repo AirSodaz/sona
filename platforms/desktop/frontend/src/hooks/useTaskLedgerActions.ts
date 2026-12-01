@@ -57,8 +57,6 @@ export interface TaskCenterUpdateActionInput {
 type TaskCenterTranslate = (key: string, options?: Record<string, unknown>) => string;
 
 interface BatchAddOptions {
-  tagIds?: string[];
-  /** @deprecated */
   projectId?: string | null;
 }
 
@@ -267,7 +265,7 @@ async function retrySingleTask(
   }
   if (task.kind === 'batchImport' && task.filePath) {
     deps.addBatchFiles([task.filePath], {
-      projectId: task.projectId ?? task.tagIds?.[0] ?? null,
+      projectId: task.projectId ?? null,
     });
     await deps.removeTask(task.id);
     return;

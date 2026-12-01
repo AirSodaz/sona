@@ -67,9 +67,6 @@ export interface BatchQueueItem {
   audioUrl?: string | null;
   /** ID of the saved history item for this queue item. */
   historyId?: string;
-  /** Tag context captured when this queue item was created. */
-  tagIds?: string[];
-  /** @deprecated Single-tag compatibility alias. */
   projectId: string | null;
   /** Immutable project pipeline captured when queued. */
   pipelineSnapshot?: EffectivePipelineSnapshot;

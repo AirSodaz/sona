@@ -5,11 +5,11 @@ use rusqlite::types::Type;
 use serde_json::{Map, Value, json};
 use sona_application::tag::TagRepositoryService;
 use sona_core::dashboard::error::DashboardError;
-use sona_core::dashboard::ports::TagRepository;
+use sona_core::dashboard::ports::ProjectRepository as DashboardProjectRepository;
 use sona_core::ports::time::ClockPort;
 use sona_core::project::ports::ProjectRepository;
 use sona_core::project::{
-    ProjectCreateInput, ProjectError, ProjectPipelineConfig, ProjectRecord,
+    ProjectCascadeAction, ProjectCreateInput, ProjectError, ProjectPipelineConfig, ProjectRecord,
     ProjectRepositorySnapshot, ProjectUpdateInput,
 };
 use sona_core::sync::SyncEntityKind;
@@ -141,7 +141,7 @@ where
     pub fn delete_project_with_cascade(
         &self,
         project_id: &str,
-        cascade_action: &str,
+        cascade_action: ProjectCascadeAction,
     ) -> Result<(), TagError> {
         let now_ms = self
             .clock
@@ -160,7 +160,7 @@ where
                         })?;
                         rows.collect::<Result<Vec<_>, _>>()?
                     };
-                    if cascade_action == "deleteItems" {
+                    if cascade_action == ProjectCascadeAction::DeleteItems {
                         tx.execute(
                             "UPDATE history_items SET project_id = NULL, deleted_at = COALESCE(deleted_at, ?1) WHERE project_id = ?2",
                             rusqlite::params![now_ms as i64, project_id],
@@ -180,7 +180,7 @@ where
                             Value::Null,
                             now_ms,
                         )?;
-                        if cascade_action == "deleteItems" && existing_deleted_at.is_none() {
+                        if cascade_action == ProjectCascadeAction::DeleteItems && existing_deleted_at.is_none() {
                             record_local_field_change_in_transaction(
                                 tx,
                                 SyncEntityKind::HistoryItem,
@@ -711,6 +711,20 @@ where
         self.get_db()
             .and_then(|db| {
                 db.with_rw_transaction(|tx| {
+                    let existing_ids = {
+                        let mut stmt = tx.prepare_cached("SELECT id FROM projects")?;
+                        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+                        rows.collect::<Result<std::collections::HashSet<_>, _>>()?
+                    };
+                    let requested_ids = tag_ids
+                        .iter()
+                        .cloned()
+                        .collect::<std::collections::HashSet<_>>();
+                    if requested_ids.len() != tag_ids.len() || requested_ids != existing_ids {
+                        return Err(DatabaseError::Internal(
+                            "Project reorder must contain every project exactly once.".to_string(),
+                        ));
+                    }
                     let mut stmt =
                         tx.prepare_cached("UPDATE projects SET sort_order = ?1 WHERE id = ?2")?;
                     for (sort_order, id) in tag_ids.iter().enumerate() {
@@ -902,11 +916,11 @@ fn checked_usize_column(
 }
 
 #[async_trait::async_trait]
-impl<D> TagRepository for SqliteProjectRepository<D>
+impl<D> DashboardProjectRepository for SqliteProjectRepository<D>
 where
     D: DatabasePort,
 {
-    async fn count_tags(&self) -> Result<u64, DashboardError> {
+    async fn count_projects(&self) -> Result<u64, DashboardError> {
         let count: i64 = self
             .get_db()
             .and_then(|db| {
@@ -915,7 +929,7 @@ where
                         .map_err(DatabaseError::QueryError)
                 })
             })
-            .map_err(|error| DashboardError::TagRepository(error.to_string()))?;
+            .map_err(|error| DashboardError::ProjectRepository(error.to_string()))?;
         Ok(count as u64)
     }
 }
@@ -985,19 +999,52 @@ where
 
     fn create_project(&self, input: ProjectCreateInput) -> Result<ProjectRecord, ProjectError> {
         let pipeline = input.pipeline;
-        let tag = self
-            .create_tag(TagCreateInput {
-                name: input.name,
-                description: input.description,
-                icon: input.icon,
-                color: input.color,
+        let now_ms = self
+            .clock
+            .now_ms()
+            .map_err(|error| ProjectError::Repository(error.to_string()))?;
+        let mut project = TagRecord {
+            id: self.ids.generate_id(),
+            name: input.name,
+            description: input.description.unwrap_or_default(),
+            icon: input.icon.unwrap_or_default(),
+            color: input.color.unwrap_or_default(),
+            sort_order: 0,
+            created_at: now_ms,
+            updated_at: now_ms,
+        };
+        self.repository
+            .get_db()
+            .and_then(|db| {
+                db.with_rw_transaction(|tx| {
+                    project.sort_order = usize::try_from(
+                        tx.query_row("SELECT COUNT(*) FROM projects", [], |row| row.get::<_, i64>(0))?,
+                    )
+                    .map_err(|error| DatabaseError::Internal(error.to_string()))?;
+                    write_tag_row(tx, &project_insert_sql(), &project)?;
+                    record_project_sync_fields(tx, &project, Some(project.sort_order))?;
+                    if let Some(pipeline) = pipeline.as_ref() {
+                        let payload = serde_json::to_string(pipeline)
+                            .map_err(DatabaseError::SerializationError)?;
+                        tx.execute(
+                            "INSERT INTO project_pipelines (project_id, pipeline_json, updated_at) VALUES (?1, ?2, ?3)",
+                            rusqlite::params![project.id, payload, now_ms as i64],
+                        )?;
+                        record_local_field_change_in_transaction(
+                            tx,
+                            SyncEntityKind::Project,
+                            &project.id,
+                            "pipeline",
+                            serde_json::to_value(pipeline)
+                                .map_err(DatabaseError::SerializationError)?,
+                            now_ms,
+                        )?;
+                    }
+                    Ok(())
+                })
             })
-            .map_err(|e| ProjectError::Repository(e.to_string()))?;
-        if let Some(value) = pipeline.as_ref() {
-            self.set_project_pipeline(&tag.id, value)
-                .map_err(|e| ProjectError::Repository(e.to_string()))?;
-        }
-        Ok(ProjectRecord::from_tag(tag, pipeline))
+            .map_err(|error| ProjectError::Repository(error.to_string()))?;
+        Ok(ProjectRecord::from_tag(project, pipeline))
     }
 
     fn update_project(
@@ -1005,32 +1052,63 @@ where
         project_id: &str,
         updates: ProjectUpdateInput,
     ) -> Result<Option<ProjectRecord>, ProjectError> {
-        let pipeline_update = updates.pipeline;
-        let tag = self
-            .update_tag(
-                project_id,
-                TagUpdateInput {
-                    name: updates.name,
-                    description: updates.description,
-                    icon: updates.icon,
-                    color: updates.color,
-                },
-            )
-            .map_err(|e| ProjectError::Repository(e.to_string()))?;
-        let Some(tag) = tag else {
-            return Ok(None);
-        };
-        if let Some(value) = pipeline_update.as_ref() {
-            self.set_project_pipeline(project_id, value)
-                .map_err(|e| ProjectError::Repository(e.to_string()))?;
-        }
-        let pipeline = if pipeline_update.is_some() {
-            pipeline_update
-        } else {
-            self.get_project_pipeline(project_id)
-                .map_err(|e| ProjectError::Repository(e.to_string()))?
-        };
-        Ok(Some(ProjectRecord::from_tag(tag, pipeline)))
+        let now_ms = self
+            .clock
+            .now_ms()
+            .map_err(|error| ProjectError::Repository(error.to_string()))?;
+        self.repository
+            .get_db()
+            .and_then(|db| {
+                db.with_rw_transaction(|tx| {
+                    let Some(mut project) = SqliteProjectRepository::<D>::get_by_id_from_conn(tx, project_id)? else {
+                        return Ok(None);
+                    };
+                    apply_patch(
+                        &mut project,
+                        TagPatch {
+                            name: updates.name,
+                            icon: updates.icon,
+                            color: updates.color,
+                            description: updates.description,
+                        },
+                    );
+                    project.updated_at = now_ms;
+                    update_tag_row(tx, &project)?;
+                    record_project_sync_fields(tx, &project, None)?;
+                    if let Some(pipeline) = updates.pipeline.as_ref() {
+                        let payload = serde_json::to_string(pipeline)
+                            .map_err(DatabaseError::SerializationError)?;
+                        tx.execute(
+                            "INSERT INTO project_pipelines (project_id, pipeline_json, updated_at) VALUES (?1, ?2, ?3) ON CONFLICT(project_id) DO UPDATE SET pipeline_json = excluded.pipeline_json, updated_at = excluded.updated_at",
+                            rusqlite::params![project_id, payload, now_ms as i64],
+                        )?;
+                        record_local_field_change_in_transaction(
+                            tx,
+                            SyncEntityKind::Project,
+                            project_id,
+                            "pipeline",
+                            serde_json::to_value(pipeline)
+                                .map_err(DatabaseError::SerializationError)?,
+                            now_ms,
+                        )?;
+                    }
+                    let pipeline = if updates.pipeline.is_some() {
+                        updates.pipeline.clone()
+                    } else {
+                        tx.query_row(
+                            "SELECT pipeline_json FROM project_pipelines WHERE project_id = ?1",
+                            [project_id],
+                            |row| row.get::<_, String>(0),
+                        )
+                        .optional()?
+                        .map(|value| serde_json::from_str(&value))
+                        .transpose()
+                        .map_err(DatabaseError::SerializationError)?
+                    };
+                    Ok(Some(ProjectRecord::from_tag(project, pipeline)))
+                })
+            })
+            .map_err(|error| ProjectError::Repository(error.to_string()))
     }
 
     fn delete_project(&self, project_id: &str) -> Result<(), ProjectError> {
@@ -1041,7 +1119,7 @@ where
     fn delete_project_with_cascade(
         &self,
         project_id: &str,
-        cascade_action: &str,
+        cascade_action: ProjectCascadeAction,
     ) -> Result<(), ProjectError> {
         self.delete_project_with_cascade(project_id, cascade_action)
             .map_err(|e| ProjectError::Repository(e.to_string()))
@@ -1051,6 +1129,20 @@ where
         &self,
         project_ids: Vec<String>,
     ) -> Result<Vec<ProjectRecord>, ProjectError> {
+        let existing = self.list_projects()?;
+        let expected = existing
+            .iter()
+            .map(|project| project.id.as_str())
+            .collect::<std::collections::HashSet<_>>();
+        let actual = project_ids
+            .iter()
+            .map(String::as_str)
+            .collect::<std::collections::HashSet<_>>();
+        if actual.len() != project_ids.len() || actual != expected {
+            return Err(ProjectError::InvalidInput(
+                "Project reorder must contain every project exactly once.".to_string(),
+            ));
+        }
         self.reorder_tags(project_ids)
             .map_err(|e| ProjectError::Repository(e.to_string()))?;
         self.list_projects()

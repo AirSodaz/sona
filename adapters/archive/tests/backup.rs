@@ -62,7 +62,6 @@ fn history_item() -> HistoryItemRecord {
         icon: None,
         kind: HistoryItemKind::Recording,
         search_content: "hello".to_string(),
-        tag_ids: vec!["tag-1".to_string()],
         project_id: Some("tag-1".to_string()),
         deleted_at: None,
         status: HistoryItemStatus::Complete,
@@ -602,7 +601,7 @@ fn writes_prepares_loads_and_disposes_v2_archive_with_exact_layout() {
 }
 
 #[test]
-fn imports_v1_projects_and_single_assignments_as_tags() {
+fn rejects_v1_archive_schema() {
     let temp = tempfile::tempdir().unwrap();
     let archive_path = temp.path().join("legacy-v1.sona-backup");
     let mut entries = valid_entries();
@@ -658,21 +657,18 @@ fn imports_v1_projects_and_single_assignments_as_tags() {
     write_entries(&archive_path, &entries);
 
     let repository = FsBackupArchiveRepository::new();
-    let preview = repository
+    let error = repository
         .prepare_import(archive_path.to_str().unwrap())
-        .unwrap();
-    let session = repository.load_prepared(&preview.import_id).unwrap();
-
-    assert_eq!(session.manifest.schema_version, 1);
-    assert_eq!(session.dataset.tags, vec![tag()]);
-    assert_eq!(session.dataset.history.items[0].tag_ids, vec!["tag-1"]);
-    assert!(session.dataset.history.items[0].deleted_at.is_none());
-    assert!(session.dataset.automation.rules[0].save_history);
-    assert_eq!(session.dataset.automation.rules[0].project_id, "tag-1");
+        .expect_err("old backup schema must be rejected");
+    assert!(
+        error
+            .to_string()
+            .contains("Unsupported backup schema version: 1")
+    );
 }
 
 #[test]
-fn imports_v3_archive_dropping_profiles_and_tag_rules_and_mapping_tag_ids() {
+fn rejects_v3_archive_schema() {
     let temp = tempfile::tempdir().unwrap();
     let archive_path = temp.path().join("legacy-v3.sona-backup");
     let mut entries = valid_entries();
@@ -705,7 +701,7 @@ fn imports_v3_archive_dropping_profiles_and_tag_rules_and_mapping_tag_ids() {
                 {
                     "id": "tag-rule-1", "name": "Tag Rule", "kind": "tag", "priority": 0,
                     "profileId": "prof-1", "profileSource": "explicit", "saveHistory": true,
-                    "tagIds": ["tag-1"], "presetId": "custom", "watchDirectory": "",
+                    "projectId": "project-1", "presetId": "custom", "watchDirectory": "",
                     "recursive": false, "enabled": true,
                     "actions": {"autoPolish": true, "autoTranslate": false, "autoSummary": false},
                     "stageConfig": {"autoPolish": true, "polishPresetId": "general", "autoTranslate": false, "translationLanguage": "en", "exportEnabled": false},
@@ -715,7 +711,7 @@ fn imports_v3_archive_dropping_profiles_and_tag_rules_and_mapping_tag_ids() {
                 {
                     "id": "file-rule-1", "name": "File Rule", "kind": "file", "priority": 0,
                     "profileSource": "tag_match", "saveHistory": true,
-                    "tagIds": ["tag-1"], "presetId": "custom", "watchDirectory": "C:/watch",
+                    "projectId": "project-1", "presetId": "custom", "watchDirectory": "C:/watch",
                     "recursive": false, "enabled": true,
                     "actions": {"autoPolish": false, "autoTranslate": false, "autoSummary": false},
                     "stageConfig": {"autoPolish": false, "polishPresetId": "general", "autoTranslate": false, "translationLanguage": "en", "exportEnabled": false},
@@ -728,20 +724,18 @@ fn imports_v3_archive_dropping_profiles_and_tag_rules_and_mapping_tag_ids() {
     write_entries(&archive_path, &entries);
 
     let repository = FsBackupArchiveRepository::new();
-    let preview = repository
+    let error = repository
         .prepare_import(archive_path.to_str().unwrap())
-        .unwrap();
-    let session = repository.load_prepared(&preview.import_id).unwrap();
-    assert_eq!(session.dataset.automation.rules.len(), 1);
-    assert_eq!(session.dataset.automation.rules[0].id, "file-rule-1");
-    assert_eq!(session.dataset.automation.rules[0].project_id, "tag-1");
-    assert_eq!(preview.manifest.counts.automation_rules, 1);
-    assert_eq!(preview.manifest.counts.automation_processed_entries, 0);
-    assert_eq!(session.dataset.automation.processed_entries.len(), 0);
+        .expect_err("old backup schema must be rejected");
+    assert!(
+        error
+            .to_string()
+            .contains("Unsupported backup schema version: 3")
+    );
 }
 
 #[test]
-fn rejects_v3_archive_with_non_object_rule_entry() {
+fn rejects_v3_archive_schema_before_parsing_legacy_rule_shapes() {
     let temp = tempfile::tempdir().unwrap();
     let archive_path = temp.path().join("legacy-v3-null-rule.sona-backup");
     let mut entries = valid_entries();
@@ -776,8 +770,9 @@ fn rejects_v3_archive_with_non_object_rule_entry() {
         .prepare_import(archive_path.to_str().unwrap())
         .expect_err("non-object rule entry should fail the import");
     assert!(
-        error.to_string().contains("expected an object"),
-        "unexpected error: {error}"
+        error
+            .to_string()
+            .contains("Unsupported backup schema version: 3")
     );
 }
 

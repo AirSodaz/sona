@@ -5,9 +5,8 @@ use sona_core::history::mutation_repository::{
     HistoryCommitTranscriptEditRequest, HistoryCommitTranscriptEditResult,
     HistoryCompleteLiveDraftRequest, HistoryCreateTranscriptSnapshotRequest, HistoryItemMetaPatch,
     HistoryMutationError, HistoryMutationRepository, HistoryPurgeItemsRequest,
-    HistoryReplaceTagAssignmentsRequest, HistoryRestoreItemsRequest, HistoryTrashItemsRequest,
-    HistoryUpdateItemMetaRequest, HistoryUpdateProjectAssignmentsRequest,
-    HistoryUpdateTagAssignmentsRequest, HistoryUpdateTranscriptRequest,
+    HistoryRestoreItemsRequest, HistoryTrashItemsRequest, HistoryUpdateItemMetaRequest,
+    HistoryUpdateProjectAssignmentsRequest, HistoryUpdateTranscriptRequest,
 };
 use sona_core::history::transcript_payload::canonicalize_history_transcript_segments;
 use sona_core::history::{
@@ -35,7 +34,6 @@ impl HistoryMutationService {
     ) -> Result<LiveRecordingDraftResult, HistoryMutationError> {
         validate_optional_history_id("history ID", request.id.as_deref())?;
         validate_audio_extension("audio extension", &request.audio_extension)?;
-        validate_tag_ids(&request.tag_ids)?;
         self.repository.create_live_draft(request)
     }
 
@@ -54,7 +52,6 @@ impl HistoryMutationService {
         mut request: HistorySaveRecordingRequest,
     ) -> Result<HistoryItemRecord, HistoryMutationError> {
         validate_duration(request.duration)?;
-        validate_tag_ids(&request.tag_ids)?;
         if let Some(extension) = request.audio_extension.as_deref() {
             validate_audio_extension("audio extension", extension)?;
         }
@@ -94,7 +91,6 @@ impl HistoryMutationService {
                 .unwrap_or(&request.source_path),
         )?;
         validate_duration(request.duration)?;
-        validate_tag_ids(&request.tag_ids)?;
         request.segments = canonical_transcript(request.segments)?;
         self.repository.save_imported_file(request)
     }
@@ -175,31 +171,6 @@ impl HistoryMutationService {
         validate_history_id("history ID", &request.history_id)?;
         validate_metadata_updates(&request.updates)?;
         self.repository.update_item_meta(request)
-    }
-
-    pub fn update_tag_assignments(
-        &self,
-        request: HistoryUpdateTagAssignmentsRequest,
-    ) -> Result<(), HistoryMutationError> {
-        validate_ids(&request.ids)?;
-        validate_tag_ids(&request.add_tag_ids)?;
-        validate_tag_ids(&request.remove_tag_ids)?;
-        if request.ids.is_empty() {
-            return Ok(());
-        }
-        self.repository.update_tag_assignments(request)
-    }
-
-    pub fn replace_tag_assignments(
-        &self,
-        request: HistoryReplaceTagAssignmentsRequest,
-    ) -> Result<(), HistoryMutationError> {
-        validate_ids(&request.ids)?;
-        validate_tag_ids(&request.tag_ids)?;
-        if request.ids.is_empty() {
-            return Ok(());
-        }
-        self.repository.replace_tag_assignments(request)
     }
 
     pub fn update_project_assignments(
@@ -369,17 +340,6 @@ fn validate_metadata_updates(updates: &HistoryItemMetaPatch) -> Result<(), Histo
             transcript_path,
             MAX_MANAGED_FILE_NAME_UTF16_UNITS,
         )?;
-    }
-    Ok(())
-}
-
-fn validate_tag_ids(tag_ids: &[String]) -> Result<(), HistoryMutationError> {
-    let mut seen = std::collections::HashSet::new();
-    for tag_id in tag_ids {
-        validate_nonempty("tag ID", tag_id)?;
-        if !seen.insert(tag_id) {
-            return invalid(format!("duplicate tag ID: {tag_id}"));
-        }
     }
     Ok(())
 }

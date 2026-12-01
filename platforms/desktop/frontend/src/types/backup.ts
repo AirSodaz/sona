@@ -1,14 +1,19 @@
 import type {
   BackupManifest_Serialize as GeneratedBackupManifest,
   PreparedBackupImport_Serialize as GeneratedPreparedBackupImport,
-  TagRecord as GeneratedTagRecord,
 } from '../bindings';
 import type { AutomationProcessedEntry, AutomationRule } from './automation';
 import type { AppConfig } from './config';
 
-export type TagRecord = Omit<GeneratedTagRecord, 'color' | 'sortOrder'> & {
+export type LegacyBackupTag = {
+  id: string;
+  name: string;
+  description: string;
+  icon: string;
   color?: string;
   sortOrder?: number;
+  createdAt: number;
+  updatedAt: number;
 };
 
 export const BACKUP_SCHEMA_VERSION = 4 as const;
@@ -54,7 +59,7 @@ export type PreparedBackupImport = Omit<
   'config' | 'tags' | 'automationRules' | 'automationProcessedEntries'
 > & {
   config: AppConfig;
-  tags: TagRecord[];
+  tags: LegacyBackupTag[];
   automationRules: AutomationRule[];
   automationProcessedEntries: AutomationProcessedEntry[];
 };

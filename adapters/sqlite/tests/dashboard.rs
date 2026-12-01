@@ -1,4 +1,4 @@
-﻿use std::collections::BTreeMap;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -156,7 +156,6 @@ fn read_only_dashboard_composes_all_ports_without_mutating_active_wal() {
             }]))
             .unwrap(),
             duration: 2.5,
-            tag_ids: vec!["project-dashboard".to_string()],
             project_id: Some("project-dashboard".to_string()),
             audio_bytes: Some(vec![1, 2, 3]),
             native_audio_path: None,
@@ -180,7 +179,6 @@ fn read_only_dashboard_composes_all_ports_without_mutating_active_wal() {
             }]))
             .unwrap(),
             duration: 1.5,
-            tag_ids: Vec::new(),
             project_id: None,
             audio_bytes: Some(vec![4, 5]),
             native_audio_path: None,

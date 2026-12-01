@@ -44,7 +44,7 @@ pub(super) fn build_recording_title(timestamp: u64) -> String {
     format!("Recording {}", local_time.format("%Y-%m-%d %H-%M-%S"))
 }
 
-pub(crate) const HISTORY_ITEM_COLUMNS: [&str; 16] = [
+pub(crate) const HISTORY_ITEM_COLUMNS: [&str; 15] = [
     "id",
     "timestamp",
     "duration",
@@ -57,7 +57,6 @@ pub(crate) const HISTORY_ITEM_COLUMNS: [&str; 16] = [
     "kind",
     "search_content",
     "project_id",
-    "tag_ids",
     "deleted_at",
     "status",
     "draft_source",
@@ -102,10 +101,6 @@ pub(super) fn history_select_columns(alias: Option<&str>, overrides: &[(&str, &s
                 .find(|(override_column, _)| override_column == column)
             {
                 return format!("{expression} AS {column}");
-            }
-
-            if *column == "tag_ids" {
-                return "'[]' AS tag_ids".to_string();
             }
 
             match alias {
@@ -158,7 +153,7 @@ pub(crate) fn insert_history_item_row(
             ":icon": item.icon.as_deref(),
             ":kind": kind_str,
             ":search_content": &item.search_content,
-            ":project_id": item.project_id.as_deref().or_else(|| item.tag_ids.first().map(String::as_str)),
+            ":project_id": item.project_id.as_deref(),
             ":deleted_at": deleted_at,
             ":status": status_str,
             ":draft_source": draft_source_str.as_deref(),

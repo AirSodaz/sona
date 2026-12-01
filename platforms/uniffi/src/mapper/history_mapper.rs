@@ -373,11 +373,9 @@ impl Display for HistoryMapperError {
 
 impl From<FfiHistoryCreateLiveDraftRequestV1> for HistoryCreateLiveDraftRequest {
     fn from(value: FfiHistoryCreateLiveDraftRequestV1) -> Self {
-        let tag_ids = value.project_id.clone().into_iter().collect();
         Self {
             id: value.id,
             audio_extension: value.audio_extension,
-            tag_ids,
             project_id: value.project_id,
             icon: value.icon,
         }
@@ -501,11 +499,9 @@ impl TryFrom<FfiHistorySaveRecordingRequestV1> for HistorySaveRecordingRequest {
             Some(FfiAudioSourceV1::NativePath { path }) => (None, Some(path), None),
             None => (None, None, None),
         };
-        let tag_ids = value.project_id.clone().into_iter().collect();
         Ok(Self {
             segments: history_transcript_segments_from_ffi(value.segments)?,
             duration: value.duration,
-            tag_ids,
             project_id: value.project_id,
             audio_bytes,
             native_audio_path,
@@ -518,13 +514,11 @@ impl TryFrom<FfiHistorySaveImportedFileRequestV1> for HistorySaveImportedFileReq
     type Error = HistoryMapperError;
 
     fn try_from(value: FfiHistorySaveImportedFileRequestV1) -> Result<Self, Self::Error> {
-        let tag_ids = value.project_id.clone().into_iter().collect();
         Ok(Self {
             id: value.id,
             source_path: value.source_path,
             segments: history_transcript_segments_from_ffi(value.segments)?,
             duration: value.duration,
-            tag_ids,
             project_id: value.project_id,
             converted_source_path: value.converted_source_path,
         })
@@ -669,9 +663,7 @@ impl From<HistoryItemRecord> for FfiHistoryItemRecordV1 {
             icon: value.icon,
             kind: value.kind.into(),
             search_content: value.search_content,
-            project_id: value
-                .project_id
-                .or_else(|| value.tag_ids.into_iter().next()),
+            project_id: value.project_id,
             deleted_at: value.deleted_at,
             status: value.status.into(),
             draft_source: value.draft_source.map(Into::into),

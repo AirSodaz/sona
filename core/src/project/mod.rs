@@ -9,6 +9,26 @@ use serde_json::Value;
 
 use crate::config::AppConfig;
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub enum ProjectCascadeAction {
+    MoveToInbox,
+    DeleteItems,
+}
+
+impl TryFrom<&str> for ProjectCascadeAction {
+    type Error = String;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        match value {
+            "moveToInbox" => Ok(Self::MoveToInbox),
+            "deleteItems" => Ok(Self::DeleteItems),
+            _ => Err(format!("Unknown project cascade action: {value}")),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(default, rename_all = "camelCase")]

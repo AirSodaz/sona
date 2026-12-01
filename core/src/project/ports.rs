@@ -1,5 +1,5 @@
 use super::error::ProjectError;
-use super::{ProjectCreateInput, ProjectRecord, ProjectUpdateInput};
+use super::{ProjectCascadeAction, ProjectCreateInput, ProjectRecord, ProjectUpdateInput};
 
 pub use crate::tag::TagIdGenerator as ProjectIdGenerator;
 
@@ -15,7 +15,7 @@ pub trait ProjectRepository: Send + Sync {
     fn delete_project_with_cascade(
         &self,
         project_id: &str,
-        cascade_action: &str,
+        cascade_action: ProjectCascadeAction,
     ) -> Result<(), ProjectError>;
     fn reorder_projects(
         &self,

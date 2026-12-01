@@ -1,8 +1,8 @@
 use super::{Database, DatabaseError};
 use rusqlite::OptionalExtension;
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 11;
-const MIN_SUPPORTED_SCHEMA_VERSION: i64 = 8;
+pub const CURRENT_SCHEMA_VERSION: i64 = 12;
+const MIN_SUPPORTED_SCHEMA_VERSION: i64 = 11;
 
 /// Initializes a new database at the current schema baseline or upgrades supported legacy databases.
 pub fn run_migrations(db: &Database) -> Result<(), DatabaseError> {
@@ -30,20 +30,10 @@ pub fn run_migrations(db: &Database) -> Result<(), DatabaseError> {
                 "INSERT INTO schema_version (version) VALUES (?1)",
                 [CURRENT_SCHEMA_VERSION],
             )?;
-        } else {
-            // Legacy v7 and earlier schemas (the tag era) are deprecated and no longer
-            // auto-migrated. Only v8 -> v9 -> v10 -> v11 migrations remain active.
-            if applied_version < 9 {
-                migrate_v9(tx)?;
-                tx.execute("INSERT INTO schema_version (version) VALUES (?1)", [9])?;
-            }
-            if applied_version < 10 {
-                migrate_v10(tx)?;
-                tx.execute("INSERT INTO schema_version (version) VALUES (?1)", [10])?;
-            }
-            if applied_version < 11 {
-                migrate_v11(tx)?;
-                tx.execute("INSERT INTO schema_version (version) VALUES (?1)", [11])?;
+        } else if applied_version < CURRENT_SCHEMA_VERSION {
+            if applied_version < 12 {
+                migrate_v12(tx)?;
+                tx.execute("INSERT INTO schema_version (version) VALUES (?1)", [12])?;
             }
         }
         Ok(())
@@ -82,8 +72,7 @@ pub(crate) fn validate_current_schema(
 }
 
 fn initialize_current_schema(tx: &rusqlite::Transaction) -> Result<(), rusqlite::Error> {
-    // Keep the schema-building phases together so the baseline remains easy to
-    // audit while avoiding runtime support for pre-v0.8.0 databases.
+    // Keep the schema-building phases together so the fresh baseline stays easy to audit.
     migrate_v1(tx)?;
     migrate_v2(tx)?;
     migrate_v3(tx)?;
@@ -94,7 +83,25 @@ fn initialize_current_schema(tx: &rusqlite::Transaction) -> Result<(), rusqlite:
     migrate_v8(tx)?;
     migrate_v9(tx)?;
     migrate_v10(tx)?;
-    migrate_v11(tx)
+    migrate_v11(tx)?;
+    migrate_v12(tx)
+}
+
+fn migrate_v12(tx: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
+    tx.execute_batch(
+        "ALTER TABLE task_ledger ADD COLUMN project_id TEXT;
+         UPDATE task_ledger
+            SET project_id = CASE
+                WHEN json_valid(tag_ids) THEN NULLIF(trim(json_extract(tag_ids, '$[0]')), '')
+                ELSE NULL
+            END;
+         ALTER TABLE task_ledger DROP COLUMN tag_ids;",
+    )?;
+    tx.execute(
+        "UPDATE task_ledger SET version = ?1",
+        [sona_core::task_ledger::types::TASK_LEDGER_VERSION as i64],
+    )?;
+    Ok(())
 }
 fn bootstrap_schema_version(tx: &rusqlite::Transaction) -> Result<(), rusqlite::Error> {
     tx.execute_batch(
@@ -1094,7 +1101,7 @@ mod tests {
         // Migrations already ran during open_in_memory. Running again should be a no-op.
         run_migrations(&db).unwrap();
 
-        assert_eq!(schema_versions(&db), vec![11]);
+        assert_eq!(schema_versions(&db), vec![12]);
     }
 
     #[test]
@@ -1285,7 +1292,7 @@ mod tests {
             err,
             DatabaseError::UnsupportedSchemaVersion {
                 found: 12,
-                current: 11
+                current: 12
             }
         ));
         assert_eq!(schema_versions(&db), vec![11, 12]);
@@ -1306,13 +1313,13 @@ mod tests {
             err,
             DatabaseError::UnsupportedLegacySchemaVersion {
                 found: 6,
-                minimum: 8
+                minimum: 11
             }
         ));
     }
 
     #[test]
-    fn test_v7_schema_is_rejected_as_legacy_and_v8_migrates_to_v11() {
+    fn test_v7_and_v8_schemas_are_rejected_as_legacy() {
         let mut connection = rusqlite::Connection::open_in_memory().unwrap();
         connection
             .execute_batch("ATTACH DATABASE ':memory:' AS analytics; PRAGMA foreign_keys = ON;")
@@ -1345,13 +1352,13 @@ mod tests {
         drop(backup);
         drop(disk_conn);
 
-        // v7 database must be rejected since minimum supported version is 8
+        // v7 database must be rejected because legacy upgrades are unsupported.
         let err = Database::open(temp.path()).unwrap_err();
         assert!(matches!(
             err,
             DatabaseError::UnsupportedLegacySchemaVersion {
                 found: 7,
-                minimum: 8
+                minimum: 11
             }
         ));
 
@@ -1372,8 +1379,14 @@ mod tests {
         drop(backup_v8);
         drop(disk_conn_v8);
 
-        let db_v8 = Database::open(temp_v8.path()).unwrap();
-        assert_eq!(schema_versions(&db_v8), vec![7, 8, 9, 10, 11]);
+        let err = Database::open(temp_v8.path()).unwrap_err();
+        assert!(matches!(
+            err,
+            DatabaseError::UnsupportedLegacySchemaVersion {
+                found: 8,
+                minimum: 11
+            }
+        ));
     }
 
     #[test]
@@ -1625,6 +1638,7 @@ mod tests {
                     "recoverable",
                     "stage",
                     "history_id",
+                    "project_id",
                     "file_path",
                     "automation_rule_id",
                     "source_fingerprint",
@@ -1632,7 +1646,6 @@ mod tests {
                     "template_id",
                     "target_language",
                     "version",
-                    "tag_ids",
                 ]
             );
 
@@ -1650,6 +1663,54 @@ mod tests {
                 );
             }
 
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn schema_v12_keeps_only_the_first_legacy_task_project_id() {
+        let db = Database::open_in_memory().unwrap();
+        db.with_rw_transaction(|tx| {
+            tx.execute("ALTER TABLE task_ledger DROP COLUMN project_id", [])?;
+            tx.execute(
+                "ALTER TABLE task_ledger ADD COLUMN tag_ids TEXT NOT NULL DEFAULT '[]'",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO task_ledger (id, kind, status, title, tag_ids)
+                 VALUES ('legacy-task', 'batchImport', 'pending', 'Legacy task', '[\"project-a\", \"project-b\"]')",
+                [],
+            )?;
+            tx.execute("DELETE FROM schema_version", [])?;
+            tx.execute("INSERT INTO schema_version (version) VALUES (11)", [])?;
+            Ok(())
+        })
+        .unwrap();
+
+        run_migrations(&db).unwrap();
+
+        db.with_connection(|conn| {
+            let project_id: Option<String> = conn.query_row(
+                "SELECT project_id FROM task_ledger WHERE id = 'legacy-task'",
+                [],
+                |row| row.get(0),
+            )?;
+            let version: i64 = conn.query_row(
+                "SELECT version FROM task_ledger WHERE id = 'legacy-task'",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(project_id.as_deref(), Some("project-a"));
+            assert_eq!(
+                version,
+                sona_core::task_ledger::types::TASK_LEDGER_VERSION as i64
+            );
+            assert!(
+                !table_columns(conn, "task_ledger")
+                    .iter()
+                    .any(|column| column == "tag_ids")
+            );
             Ok(())
         })
         .unwrap();

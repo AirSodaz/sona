@@ -308,7 +308,6 @@ async fn test_summary_and_trash() {
                 source_path: dummy_path.to_string_lossy().to_string(),
                 segments: vec![],
                 duration: 1.0,
-                tag_ids: vec![],
                 project_id: None,
                 converted_source_path: None,
             })
@@ -405,7 +404,6 @@ async fn test_patch_segments() {
                     },
                 ],
                 duration: 4.0,
-                tag_ids: vec![],
                 project_id: None,
                 converted_source_path: None,
             })
@@ -502,7 +500,6 @@ async fn test_update_translations() {
                     },
                 ],
                 duration: 2.0,
-                tag_ids: vec![],
                 project_id: None,
                 converted_source_path: None,
             })
@@ -590,7 +587,6 @@ async fn test_summary_edit_and_delete() {
                 source_path: dummy_path.to_string_lossy().to_string(),
                 segments: vec![],
                 duration: 1.0,
-                tag_ids: vec![],
                 project_id: None,
                 converted_source_path: None,
             })
@@ -726,7 +722,6 @@ async fn test_recording_pause_and_resume() {
                 source_path: dummy_path.to_string_lossy().to_string(),
                 segments: vec![],
                 duration: 1.0,
-                tag_ids: vec![],
                 project_id: None,
                 converted_source_path: None,
             })
@@ -956,7 +951,6 @@ async fn test_history_meta_update() {
                 source_path: dummy_path.to_string_lossy().to_string(),
                 segments: vec![],
                 duration: 1.0,
-                tag_ids: vec![],
                 project_id: None,
                 converted_source_path: None,
             })
@@ -1037,7 +1031,6 @@ async fn test_snapshot_revert() {
                     speaker_attribution: None,
                 }],
                 duration: 2.0,
-                tag_ids: vec![],
                 project_id: None,
                 converted_source_path: None,
             })
@@ -1163,7 +1156,6 @@ async fn test_edit_transcript_preserves_speaker_and_timestamps() {
                     speaker_attribution: None,
                 }],
                 duration: 3.5,
-                tag_ids: vec![],
                 project_id: None,
                 converted_source_path: None,
             })
@@ -1384,7 +1376,6 @@ async fn test_read_transcript_windowing_pagination_and_task_status() {
                 source_path: dummy_path.to_string_lossy().to_string(),
                 segments,
                 duration: 10.0,
-                tag_ids: Vec::new(),
                 project_id: None,
                 converted_source_path: None,
             })
@@ -1469,7 +1460,7 @@ async fn test_read_transcript_windowing_pagination_and_task_status() {
         recoverable: false,
         stage: Some("transcribing".to_string()),
         history_id: Some(history_id.clone()),
-        tag_ids: Vec::new(),
+        project_id: None,
         file_path: None,
         automation_rule_id: None,
         source_fingerprint: None,
@@ -1542,7 +1533,7 @@ async fn test_read_transcript_returns_failed_status_when_history_item_purged() {
         recoverable: false,
         stage: Some("failed".to_string()),
         history_id: Some(history_id.clone()),
-        tag_ids: vec![],
+        project_id: None,
         file_path: Some("audio.mp3".to_string()),
         automation_rule_id: None,
         source_fingerprint: None,

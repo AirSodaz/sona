@@ -105,7 +105,6 @@ fn multi_tag_scopes_and_trash_lifecycle_preserve_then_purge_children_and_audio()
         HistorySaveRecordingRequest {
             segments: vec![segment("tagged")],
             duration: 1.0,
-            tag_ids: vec!["tag-secondary".to_string(), "tag-priority".to_string()],
             project_id: Some("tag-secondary".to_string()),
             audio_bytes: Some(vec![1, 2, 3, 4]),
             native_audio_path: None,
@@ -127,7 +126,6 @@ fn multi_tag_scopes_and_trash_lifecycle_preserve_then_purge_children_and_audio()
         HistorySaveRecordingRequest {
             segments: vec![segment("untagged")],
             duration: 2.0,
-            tag_ids: Vec::new(),
             project_id: None,
             audio_bytes: Some(vec![5, 6]),
             native_audio_path: None,
@@ -264,7 +262,6 @@ fn purging_items_removes_both_live_drafts_and_active_history_and_audio() {
         HistoryCreateLiveDraftRequest {
             id: Some("live-draft".to_string()),
             audio_extension: "wav".to_string(),
-            tag_ids: Vec::new(),
             project_id: None,
             icon: None,
         },
@@ -276,7 +273,6 @@ fn purging_items_removes_both_live_drafts_and_active_history_and_audio() {
         HistorySaveRecordingRequest {
             segments: vec![segment("active")],
             duration: 1.0,
-            tag_ids: Vec::new(),
             project_id: None,
             audio_bytes: Some(vec![4, 5, 6]),
             native_audio_path: None,
@@ -311,7 +307,6 @@ fn direct_purge_of_active_item_without_trashing_deletes_record_and_audio() {
         HistorySaveRecordingRequest {
             segments: vec![segment("active direct delete")],
             duration: 2.0,
-            tag_ids: Vec::new(),
             project_id: None,
             audio_bytes: Some(vec![1, 2, 3, 4]),
             native_audio_path: None,
@@ -355,7 +350,6 @@ fn trashing_unknown_or_already_trashed_items_does_not_enqueue_sync() {
         HistorySaveRecordingRequest {
             segments: vec![segment("sync")],
             duration: 1.0,
-            tag_ids: Vec::new(),
             project_id: None,
             audio_bytes: Some(vec![1]),
             native_audio_path: None,
@@ -418,7 +412,6 @@ fn restoring_unknown_or_active_items_does_not_enqueue_sync() {
         HistorySaveRecordingRequest {
             segments: vec![segment("active-sync")],
             duration: 1.0,
-            tag_ids: Vec::new(),
             project_id: None,
             audio_bytes: Some(vec![1]),
             native_audio_path: None,
@@ -445,7 +438,7 @@ fn restoring_unknown_or_active_items_does_not_enqueue_sync() {
 }
 
 #[test]
-fn deleting_tags_keeps_history_and_moves_items_without_tags_to_untagged() {
+fn deleting_project_keeps_history_and_moves_items_to_inbox() {
     let root = tempfile::tempdir().unwrap();
     let db = Arc::new(Database::open(root.path()).unwrap());
     let tags = SqliteTagRepository::new(Arc::clone(&db));
@@ -457,7 +450,6 @@ fn deleting_tags_keeps_history_and_moves_items_without_tags_to_untagged() {
         HistorySaveRecordingRequest {
             segments: vec![segment("kept")],
             duration: 1.0,
-            tag_ids: vec!["tag-a".to_string(), "tag-b".to_string()],
             project_id: Some("tag-a".to_string()),
             audio_bytes: Some(vec![1]),
             native_audio_path: None,
@@ -469,10 +461,10 @@ fn deleting_tags_keeps_history_and_moves_items_without_tags_to_untagged() {
     tags.delete_tag("tag-a").unwrap();
     let after_first_delete = query(&store, HistoryWorkspaceScope::All);
     assert_eq!(after_first_delete.filtered_item_count, 1);
-    assert!(after_first_delete.filtered_items[0].tag_ids.is_empty());
+    assert_eq!(after_first_delete.filtered_items[0].project_id, None);
     tags.delete_tag("tag-b").unwrap();
     let untagged = query(&store, HistoryWorkspaceScope::Inbox);
     assert_eq!(untagged.filtered_item_count, 1);
     assert_eq!(untagged.filtered_items[0].id, item.id);
-    assert!(untagged.filtered_items[0].tag_ids.is_empty());
+    assert_eq!(untagged.filtered_items[0].project_id, None);
 }

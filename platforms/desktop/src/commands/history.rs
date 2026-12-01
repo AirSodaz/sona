@@ -78,7 +78,6 @@ pub async fn history_create_live_draft(
     let request = HistoryCreateLiveDraftRequest {
         id,
         audio_extension,
-        tag_ids: Vec::new(),
         project_id,
         icon,
     };
@@ -122,7 +121,6 @@ pub async fn history_save_recording(
     let request = HistorySaveRecordingRequest {
         segments,
         duration,
-        tag_ids: Vec::new(),
         project_id,
         audio_bytes,
         native_audio_path,
@@ -153,7 +151,6 @@ pub async fn history_save_recording_to_project(
     let request = HistorySaveRecordingRequest {
         segments,
         duration,
-        tag_ids: Vec::new(),
         project_id,
         audio_bytes,
         native_audio_path,
@@ -186,7 +183,6 @@ pub async fn history_save_imported_file(
         source_path,
         segments,
         duration,
-        tag_ids: Vec::new(),
         project_id,
         converted_source_path,
     };
@@ -316,7 +312,6 @@ pub async fn history_save_imported_file_to_project(
         source_path,
         segments,
         duration,
-        tag_ids: Vec::new(),
         project_id,
         converted_source_path,
     };

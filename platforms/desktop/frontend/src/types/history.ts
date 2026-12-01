@@ -24,8 +24,6 @@ export interface HistoryItem {
   icon?: string;
   type?: 'recording' | 'batch';
   searchContent?: string;
-  /** @deprecated Legacy backup field; runtime ownership is projectId. */
-  tagIds?: string[];
   deletedAt?: number | null;
   projectId?: string | null;
   status?: HistoryItemStatus;
@@ -54,9 +52,6 @@ export function normalizeHistoryItemRecord(
     type: item?.type === 'batch' ? 'batch' : 'recording',
     searchContent: item?.searchContent || '',
     projectId: typeof item?.projectId === 'string' ? item.projectId : null,
-    tagIds: Array.isArray(item?.tagIds)
-      ? item.tagIds.filter((tagId): tagId is string => typeof tagId === 'string')
-      : [],
     deletedAt: typeof item?.deletedAt === 'number' ? item.deletedAt : null,
     status: item?.status === 'draft' ? 'draft' : 'complete',
     draftSource: item?.draftSource === 'live_record' ? 'live_record' : undefined,

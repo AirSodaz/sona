@@ -124,7 +124,7 @@ vi.mock('../../services/tauri/history', () => {
       }
 
       const scopedItems = items.filter((item: any) => {
-        const projectId = item.projectId ?? item.tagIds?.[0] ?? null;
+        const projectId = item.projectId ?? null;
         const isDeleted = item.deletedAt != null;
         if (scope.kind === 'all') {
           return !isDeleted;
@@ -145,7 +145,7 @@ vi.mock('../../services/tauri/history', () => {
           trash += 1;
           return;
         }
-        const projectId = item.projectId ?? item.tagIds?.[0] ?? null;
+        const projectId = item.projectId ?? null;
         if (projectId) {
           byProjectId[projectId] = (byProjectId[projectId] || 0) + 1;
         } else {
@@ -407,7 +407,7 @@ describe('ProjectsView', () => {
         trash += 1;
         return;
       }
-      const projectId = item.projectId ?? item.tagIds?.[0] ?? null;
+      const projectId = item.projectId ?? null;
       if (projectId) {
         byProjectId[projectId] = (byProjectId[projectId] || 0) + 1;
       } else {
@@ -3223,7 +3223,7 @@ describe('ProjectsView', () => {
           retryable: true,
           cancelable: true,
           recoverable: false,
-          tagIds: ['proj-c'],
+          projectId: 'proj-c',
         },
       ],
     });
@@ -3257,7 +3257,7 @@ describe('ProjectsView', () => {
             retryable: false,
             cancelable: false,
             recoverable: false,
-            tagIds: ['proj-c'],
+            projectId: 'proj-c',
           },
         ],
       });

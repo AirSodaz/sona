@@ -5,9 +5,8 @@ use sona_application::history::HistoryMutationService;
 use sona_core::history::mutation_repository::{
     HistoryCompleteLiveDraftRequest, HistoryCreateTranscriptSnapshotRequest,
     HistoryDeleteItemsRequest, HistoryItemMetaPatch, HistoryMutationError,
-    HistoryMutationRepository, HistoryReplaceTagAssignmentsRequest, HistoryTrashItemsRequest,
-    HistoryUpdateItemMetaRequest, HistoryUpdateProjectAssignmentsRequest,
-    HistoryUpdateTagAssignmentsRequest, HistoryUpdateTranscriptRequest,
+    HistoryMutationRepository, HistoryTrashItemsRequest, HistoryUpdateItemMetaRequest,
+    HistoryUpdateProjectAssignmentsRequest, HistoryUpdateTranscriptRequest,
 };
 use sona_core::history::{
     HistoryAudioStatus, HistoryCreateLiveDraftRequest, HistoryItemKind, HistoryItemRecord,
@@ -37,7 +36,7 @@ impl HistoryMutationRepository for RecordingHistoryMutationRepository {
         self.record("create_live_draft");
         self.forwarded_details.lock().unwrap().push(format!(
             "draft:{:?}:{}:{:?}",
-            request.id, request.audio_extension, request.tag_ids
+            request.id, request.audio_extension, request.project_id
         ));
         Ok(LiveRecordingDraftResult {
             item: history_item("draft-1"),
@@ -176,30 +175,6 @@ impl HistoryMutationRepository for RecordingHistoryMutationRepository {
         Ok(())
     }
 
-    fn update_tag_assignments(
-        &self,
-        request: HistoryUpdateTagAssignmentsRequest,
-    ) -> Result<(), HistoryMutationError> {
-        self.record("update_tag_assignments");
-        self.forwarded_details.lock().unwrap().push(format!(
-            "assign:{:?}:{:?}:{:?}",
-            request.ids, request.add_tag_ids, request.remove_tag_ids
-        ));
-        Ok(())
-    }
-
-    fn replace_tag_assignments(
-        &self,
-        request: HistoryReplaceTagAssignmentsRequest,
-    ) -> Result<(), HistoryMutationError> {
-        self.record("replace_tag_assignments");
-        self.forwarded_details
-            .lock()
-            .unwrap()
-            .push(format!("replace:{:?}:{:?}", request.ids, request.tag_ids));
-        Ok(())
-    }
-
     fn update_project_assignments(
         &self,
         request: HistoryUpdateProjectAssignmentsRequest,
@@ -226,7 +201,6 @@ fn history_item(id: &str) -> HistoryItemRecord {
         icon: None,
         kind: HistoryItemKind::Recording,
         search_content: "hello".to_string(),
-        tag_ids: Vec::new(),
         project_id: None,
         deleted_at: None,
         status: HistoryItemStatus::Complete,
@@ -256,7 +230,6 @@ fn recording_request() -> HistorySaveRecordingRequest {
     HistorySaveRecordingRequest {
         segments: segments(),
         duration: 1.0,
-        tag_ids: vec!["project-1".to_string()],
         project_id: Some("project-1".to_string()),
         audio_bytes: Some(vec![1, 2, 3]),
         native_audio_path: None,
@@ -270,7 +243,6 @@ fn imported_file_request() -> HistorySaveImportedFileRequest {
         source_path: "input.wav".to_string(),
         segments: segments(),
         duration: 1.0,
-        tag_ids: vec!["project-1".to_string()],
         project_id: Some("project-1".to_string()),
         converted_source_path: None,
     }
@@ -285,7 +257,6 @@ fn service_routes_every_history_mutation_through_the_focused_port() {
         .create_live_draft(HistoryCreateLiveDraftRequest {
             id: Some("draft-1".to_string()),
             audio_extension: "wav".to_string(),
-            tag_ids: vec!["project-1".to_string()],
             project_id: Some("project-1".to_string()),
             icon: Some("audio".to_string()),
         })
@@ -339,19 +310,6 @@ fn service_routes_every_history_mutation_through_the_focused_port() {
         })
         .unwrap();
     service
-        .update_tag_assignments(HistoryUpdateTagAssignmentsRequest {
-            ids: vec!["history-1".to_string()],
-            add_tag_ids: vec!["project-2".to_string()],
-            remove_tag_ids: vec!["project-1".to_string()],
-        })
-        .unwrap();
-    service
-        .replace_tag_assignments(HistoryReplaceTagAssignmentsRequest {
-            ids: vec!["history-1".to_string()],
-            tag_ids: Vec::new(),
-        })
-        .unwrap();
-    service
         .update_project_assignments(HistoryUpdateProjectAssignmentsRequest {
             ids: vec!["history-1".to_string()],
             project_id: Some("project-1".to_string()),
@@ -371,8 +329,6 @@ fn service_routes_every_history_mutation_through_the_focused_port() {
             "update_transcript",
             "create_transcript_snapshot",
             "update_item_meta",
-            "update_tag_assignments",
-            "replace_tag_assignments",
             "update_project_assignments",
         ]
     );
@@ -380,7 +336,7 @@ fn service_routes_every_history_mutation_through_the_focused_port() {
     assert_eq!(
         *repository.forwarded_details.lock().unwrap(),
         [
-            "draft:Some(\"draft-1\"):wav:[\"project-1\"]",
+            "draft:Some(\"draft-1\"):wav:Some(\"project-1\")",
             "complete:draft-1:1",
             "recording:1:Some(\"wav\"):Some(3)",
             "import:Some(\"import-1\"):input.wav:1",
@@ -390,8 +346,6 @@ fn service_routes_every_history_mutation_through_the_focused_port() {
             "update-transcript:history-1",
             "snapshot:history-1:Polish",
             "meta:history-1:{\"title\":\"Renamed\",\"icon\":null}",
-            "assign:[\"history-1\"]:[\"project-2\"]:[\"project-1\"]",
-            "replace:[\"history-1\"]:[]",
             "project_assign:[\"history-1\"]:Some(\"project-1\")",
         ]
     );
@@ -428,7 +382,6 @@ fn service_rejects_invalid_ids_tags_and_extensions_before_the_port() {
             .create_live_draft(HistoryCreateLiveDraftRequest {
                 id: Some(" ".to_string()),
                 audio_extension: "wav".to_string(),
-                tag_ids: Vec::new(),
                 project_id: None,
                 icon: None,
             })
@@ -437,7 +390,6 @@ fn service_rejects_invalid_ids_tags_and_extensions_before_the_port() {
             .create_live_draft(HistoryCreateLiveDraftRequest {
                 id: Some("CON".to_string()),
                 audio_extension: "wav".to_string(),
-                tag_ids: Vec::new(),
                 project_id: None,
                 icon: None,
             })
@@ -446,7 +398,6 @@ fn service_rejects_invalid_ids_tags_and_extensions_before_the_port() {
             .create_live_draft(HistoryCreateLiveDraftRequest {
                 id: Some("history:1".to_string()),
                 audio_extension: "wav".to_string(),
-                tag_ids: Vec::new(),
                 project_id: None,
                 icon: None,
             })
@@ -455,7 +406,6 @@ fn service_rejects_invalid_ids_tags_and_extensions_before_the_port() {
             .create_live_draft(HistoryCreateLiveDraftRequest {
                 id: Some("history-1.".to_string()),
                 audio_extension: "wav".to_string(),
-                tag_ids: Vec::new(),
                 project_id: None,
                 icon: None,
             })
@@ -464,7 +414,6 @@ fn service_rejects_invalid_ids_tags_and_extensions_before_the_port() {
             .create_live_draft(HistoryCreateLiveDraftRequest {
                 id: None,
                 audio_extension: "../wav".to_string(),
-                tag_ids: Vec::new(),
                 project_id: None,
                 icon: None,
             })
@@ -476,16 +425,9 @@ fn service_rejects_invalid_ids_tags_and_extensions_before_the_port() {
             })
             .unwrap_err(),
         service
-            .update_tag_assignments(HistoryUpdateTagAssignmentsRequest {
+            .update_project_assignments(HistoryUpdateProjectAssignmentsRequest {
                 ids: vec!["history-1".to_string()],
-                add_tag_ids: vec!["\t".to_string()],
-                remove_tag_ids: Vec::new(),
-            })
-            .unwrap_err(),
-        service
-            .replace_tag_assignments(HistoryReplaceTagAssignmentsRequest {
-                ids: vec!["history-1".to_string()],
-                tag_ids: vec!["".to_string()],
+                project_id: Some(" \t ".to_string()),
             })
             .unwrap_err(),
     ];
@@ -499,7 +441,7 @@ fn service_rejects_invalid_ids_tags_and_extensions_before_the_port() {
 }
 
 #[test]
-fn tag_ids_remain_opaque_while_history_ids_obey_file_name_limits() {
+fn project_ids_remain_opaque_while_history_ids_obey_file_name_limits() {
     let repository = Arc::new(RecordingHistoryMutationRepository::default());
     let service = HistoryMutationService::new(repository.clone());
 
@@ -507,7 +449,6 @@ fn tag_ids_remain_opaque_while_history_ids_obey_file_name_limits() {
         .create_live_draft(HistoryCreateLiveDraftRequest {
             id: Some("draft-1".to_string()),
             audio_extension: "wav".to_string(),
-            tag_ids: vec!["team:alpha".to_string()],
             project_id: Some("team:alpha".to_string()),
             icon: None,
         })
@@ -527,7 +468,6 @@ fn tag_ids_remain_opaque_while_history_ids_obey_file_name_limits() {
             .create_live_draft(HistoryCreateLiveDraftRequest {
                 id: Some("a".repeat(239)),
                 audio_extension: "wav".to_string(),
-                tag_ids: Vec::new(),
                 project_id: None,
                 icon: None,
             })
@@ -674,10 +614,9 @@ fn empty_bulk_mutations_remain_no_ops_without_opening_the_repository() {
         })
         .unwrap();
     service
-        .update_tag_assignments(HistoryUpdateTagAssignmentsRequest {
+        .update_project_assignments(HistoryUpdateProjectAssignmentsRequest {
             ids: Vec::new(),
-            add_tag_ids: vec!["project-1".to_string()],
-            remove_tag_ids: Vec::new(),
+            project_id: Some("project-1".to_string()),
         })
         .unwrap();
 

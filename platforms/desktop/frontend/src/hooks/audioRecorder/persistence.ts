@@ -101,7 +101,7 @@ export function createRecordingPersistence({
     // recording draft has been archived and metadata/sidecar keys have been rekeyed so
     // `stopRecording()` settles Channel 1 immediately.
     if (completedSegments?.length && postProcessSavedItem) {
-      const capturedProjectId = newItem.tagIds?.[0] ?? newItem.projectId ?? null;
+      const capturedProjectId = newItem.projectId ?? null;
       void trackQuitBlockingTask(
         postProcessSavedItem(newItem.id, completedSegments, capturedProjectId).catch((error) => {
           logger.error('[useAudioRecorder] Detached post-process pipeline failed:', error);

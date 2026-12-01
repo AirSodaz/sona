@@ -41,7 +41,6 @@ pub fn create_live_draft_item(
         &audio_extension,
         recording_title,
         HistoryItemKind::Recording,
-        request.tag_ids,
         request.project_id,
         request.icon,
     );
@@ -53,7 +52,6 @@ pub fn create_live_draft_item(
 pub fn create_recording_item(
     generated: HistoryItemGeneratedValues,
     duration: f64,
-    tag_ids: Vec<String>,
     audio_extension: Option<&str>,
     native_audio_path: Option<&str>,
     project_id: Option<String>,
@@ -73,7 +71,6 @@ pub fn create_recording_item(
         &audio_extension,
         recording_title,
         HistoryItemKind::Recording,
-        tag_ids,
         project_id,
         None,
     )
@@ -89,7 +86,6 @@ pub fn create_imported_file_item(
     source_path: String,
     converted_source_path: Option<String>,
     duration: f64,
-    tag_ids: Vec<String>,
     generated: HistoryItemGeneratedValues,
     project_id: Option<String>,
 ) -> ImportedFileItem {
@@ -116,7 +112,6 @@ pub fn create_imported_file_item(
         &audio_extension,
         format!("Batch {title_file_name}"),
         HistoryItemKind::Batch,
-        tag_ids,
         project_id,
         None,
     );
@@ -193,7 +188,6 @@ fn build_history_item_record(
     audio_extension: &str,
     title: String,
     kind: HistoryItemKind,
-    tag_ids: Vec<String>,
     project_id: Option<String>,
     icon: Option<String>,
 ) -> HistoryItemRecord {
@@ -210,7 +204,6 @@ fn build_history_item_record(
         kind,
         search_content: String::new(),
         project_id,
-        tag_ids,
         deleted_at: None,
         status: HistoryItemStatus::Complete,
         draft_source: None,
@@ -282,7 +275,6 @@ mod tests {
             "https://example.com/audio/podcast.mp3?token=secret".to_string(),
             None,
             120.0,
-            vec![],
             generated,
             None,
         );

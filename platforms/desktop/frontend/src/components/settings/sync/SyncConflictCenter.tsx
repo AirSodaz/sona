@@ -76,7 +76,6 @@ function EntityKindIcon({ kind }: { kind: SyncEntityKind }): React.JSX.Element {
     case 'vocabulary_set':
     case 'vocabulary_rule':
       return <BookOpen size={15} />;
-    case 'tag':
     case 'project':
       return <Tag size={15} />;
     case 'automation_rule':

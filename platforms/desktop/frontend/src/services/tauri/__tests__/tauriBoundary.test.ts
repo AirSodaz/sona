@@ -325,7 +325,6 @@ describe('tauri boundary wrappers', () => {
       resolution: 'pending',
       progress: 10,
       segments: [segment],
-      tagIds: [],
       lastKnownStage: 'queued',
       updatedAt: 100,
       hasSourceFile: true,
@@ -357,14 +356,14 @@ describe('tauri boundary wrappers', () => {
       retryable: true,
       cancelable: true,
       recoverable: false,
-      projectId: 'tag-1',
+      projectId: 'project-1',
     };
     const { projectId, ...recordWithoutProjectId } = record;
     const wireRecord = {
       ...recordWithoutProjectId,
       stage: null,
       historyId: null,
-      tagIds: projectId ? [projectId] : [],
+      projectId,
       filePath: null,
       automationRuleId: null,
       sourceFingerprint: null,
@@ -614,7 +613,7 @@ describe('tauri boundary wrappers', () => {
             TauriCommand.taskLedger.patchTask,
             {
               id: 'task-1',
-              patch: { status: 'cancelRequested', tagIds: ['tag-2'] },
+              patch: { status: 'cancelRequested', projectId: 'project-2' },
             },
           ],
           [TauriCommand.taskLedger.removeTask, { id: 'task-1' }],
@@ -627,8 +626,7 @@ describe('tauri boundary wrappers', () => {
             tasks: [
               {
                 ...record,
-                projectId: undefined,
-                tagIds: ['tag-1'],
+                projectId: 'project-1',
               },
             ],
           }),

@@ -1,4 +1,4 @@
-﻿use std::collections::VecDeque;
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use sona_core::history::HistoryIdGenerator;
@@ -36,7 +36,6 @@ fn recording_request() -> HistorySaveRecordingRequest {
     HistorySaveRecordingRequest {
         segments: Vec::new(),
         duration: 1.25,
-        tag_ids: Vec::new(),
         project_id: None,
         audio_bytes: Some(vec![1, 2, 3]),
         native_audio_path: None,

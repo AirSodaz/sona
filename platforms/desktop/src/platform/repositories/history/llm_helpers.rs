@@ -167,7 +167,6 @@ mod tests {
             .save_recording(HistorySaveRecordingRequest {
                 segments: vec![segment("seg-1", "before")],
                 duration: 1.0,
-                tag_ids: Vec::new(),
                 project_id: None,
                 audio_bytes: Some(vec![]),
                 native_audio_path: None,
@@ -281,7 +280,6 @@ mod tests {
             .create_live_draft(HistoryCreateLiveDraftRequest {
                 id: None,
                 audio_extension: "wav".to_string(),
-                tag_ids: Vec::new(),
                 project_id: None,
                 icon: None,
             })
@@ -313,7 +311,6 @@ mod tests {
             .save_recording(HistorySaveRecordingRequest {
                 segments: vec![segment("seg-1", "test")],
                 duration: 1.0,
-                tag_ids: Vec::new(),
                 project_id: None,
                 audio_bytes: Some(vec![]),
                 native_audio_path: None,

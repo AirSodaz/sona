@@ -6,7 +6,7 @@ use sona_core::automation::repository::{
 };
 use sona_core::ports::time::{ClockError, ClockPort};
 use sona_core::project::ports::ProjectRepository;
-use sona_core::project::{ProjectCreateInput, ProjectPipelineConfig};
+use sona_core::project::{ProjectCascadeAction, ProjectCreateInput, ProjectPipelineConfig};
 use sona_core::sync::{SyncEntityKind, SyncLocalRepository, SyncOperationKind, SyncPresetV1};
 use sona_core::tag::{TagError, TagIdGenerator, TagRecord, TagStore};
 use sona_sqlite::{
@@ -151,7 +151,7 @@ fn project_adapter_full_lifecycle_and_cascade_delete() {
 
     // 5. Cascade delete with "deleteItems"
     adapter
-        .delete_project_with_cascade("fixed-id-1", "deleteItems")
+        .delete_project_with_cascade("fixed-id-1", ProjectCascadeAction::DeleteItems)
         .unwrap();
 
     // Verify project deleted
@@ -301,7 +301,7 @@ fn project_cascade_disables_rules_that_lose_their_project() {
     AutomationStore::replace_rules(&automation, &[affected, survivor]).unwrap();
 
     adapter
-        .delete_project_with_cascade("proj-1", "moveToInbox")
+        .delete_project_with_cascade("proj-1", ProjectCascadeAction::MoveToInbox)
         .unwrap();
 
     let state = AutomationStore::load_state(&automation).unwrap();
@@ -368,7 +368,12 @@ fn delete_project_with_cascade_records_sync_outbox_for_items_and_rules() {
     })
     .unwrap();
 
-    ProjectRepository::delete_project_with_cascade(&adapter, "fixed-id-1", "deleteItems").unwrap();
+    ProjectRepository::delete_project_with_cascade(
+        &adapter,
+        "fixed-id-1",
+        ProjectCascadeAction::DeleteItems,
+    )
+    .unwrap();
 
     let ops = sync
         .load_pending_operations(SyncPresetV1::Full, 256, usize::MAX)
@@ -379,7 +384,7 @@ fn delete_project_with_cascade_records_sync_outbox_for_items_and_rules() {
     }));
 
     assert!(ops.iter().any(|op| {
-        op.entity.kind == SyncEntityKind::Tag
+        op.entity.kind == SyncEntityKind::Project
             && op.entity.id == "fixed-id-1"
             && matches!(op.kind, SyncOperationKind::DeleteEntity)
     }));

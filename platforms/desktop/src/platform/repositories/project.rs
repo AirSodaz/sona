@@ -1,5 +1,7 @@
 use sona_application::project::ProjectService as ApplicationProjectService;
-use sona_core::project::{ProjectCreateInput, ProjectError, ProjectRecord, ProjectUpdateInput};
+use sona_core::project::{
+    ProjectCascadeAction, ProjectCreateInput, ProjectError, ProjectRecord, ProjectUpdateInput,
+};
 use sona_runtime_fs::{SystemClock, UuidGenerator};
 use std::sync::Arc;
 
@@ -61,8 +63,12 @@ impl ProjectService {
         project_id: String,
         cascade_action: String,
     ) -> Result<(), String> {
-        self.run_service(move |service| service.delete_with_cascade(&project_id, &cascade_action))
-            .await
+        self.run_service(move |service| {
+            let action = ProjectCascadeAction::try_from(cascade_action.as_str())
+                .map_err(ProjectError::InvalidInput)?;
+            service.delete_with_cascade(&project_id, action)
+        })
+        .await
     }
 
     pub async fn reorder(&self, project_ids: Vec<String>) -> Result<Vec<ProjectRecord>, String> {

@@ -619,14 +619,14 @@ fn save_repairs_whitespace_missing_and_duplicate_ids_with_exact_legacy_hashes() 
 }
 
 #[test]
-fn save_preserves_zero_timestamp_when_clock_fails() {
+fn save_returns_clock_error_without_writing_when_clock_fails() {
     let store = MemoryAppConfigStore::default();
 
-    AppConfigRepositoryService::new(&store, &FailingClock)
-        .save_config(&json!({"theme": "dark"}))
-        .unwrap();
+    let result = AppConfigRepositoryService::new(&store, &FailingClock)
+        .save_config(&json!({"theme": "dark"}));
 
-    assert_eq!(store.state.lock().unwrap().as_ref().unwrap().updated_at, 0);
+    assert!(result.is_err());
+    assert!(store.state.lock().unwrap().is_none());
 }
 
 #[test]

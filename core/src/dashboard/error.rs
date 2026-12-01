@@ -6,7 +6,7 @@ pub enum DashboardError {
     HistoryRepository(String),
 
     #[error("Tag repository error: {0}")]
-    TagRepository(String),
+    ProjectRepository(String),
 
     #[error("Analytics repository error: {0}")]
     AnalyticsRepository(String),

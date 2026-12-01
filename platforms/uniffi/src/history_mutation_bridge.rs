@@ -41,8 +41,6 @@ struct HistorySaveRecordingMetadata {
     segments: Value,
     duration: f64,
     #[serde(default)]
-    tag_ids: Vec<String>,
-    #[serde(default)]
     project_id: Option<String>,
     audio_extension: Option<String>,
 }
@@ -62,8 +60,6 @@ struct HistorySaveImportedFileJsonRequest {
     source_path: String,
     segments: Value,
     duration: f64,
-    #[serde(default)]
-    tag_ids: Vec<String>,
     #[serde(default)]
     project_id: Option<String>,
     converted_source_path: Option<String>,
@@ -143,7 +139,6 @@ pub(crate) async fn save_history_recording_json(
     let request = HistorySaveRecordingRequest {
         segments: parse_legacy_segments(metadata.segments)?,
         duration: metadata.duration,
-        tag_ids: normalized_tag_ids(metadata.tag_ids, metadata.project_id.clone()),
         project_id: metadata.project_id,
         audio_bytes,
         native_audio_path,
@@ -172,7 +167,6 @@ pub(crate) async fn save_history_imported_file_json(
         source_path: request.source_path,
         segments: parse_legacy_segments(request.segments)?,
         duration: request.duration,
-        tag_ids: normalized_tag_ids(request.tag_ids, request.project_id.clone()),
         project_id: request.project_id,
         converted_source_path: request.converted_source_path,
     };
@@ -449,7 +443,9 @@ async fn reassign_history_tag_compat(
                 ids.extend(
                     page.filtered_items
                         .iter()
-                        .filter(|item| item.tag_ids.contains(&request.current_project_id))
+                        .filter(|item| {
+                            item.project_id.as_deref() == Some(&request.current_project_id)
+                        })
                         .map(|item| item.id.clone()),
                 );
                 if !page.has_more {
@@ -469,14 +465,6 @@ async fn reassign_history_tag_compat(
     })
     .await
     .map_err(history_mutation_error)?
-}
-
-fn normalized_tag_ids(tag_ids: Vec<String>, project_id: Option<String>) -> Vec<String> {
-    if tag_ids.is_empty() {
-        project_id.into_iter().collect()
-    } else {
-        tag_ids
-    }
 }
 
 fn parse_request<T: DeserializeOwned>(request_json: &str) -> SonaCoreBindingResult<T> {

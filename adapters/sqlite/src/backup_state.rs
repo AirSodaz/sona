@@ -138,6 +138,10 @@ fn apply_backup_restore(
     dataset: &BackupRestoreDataset,
     prepared: &PreparedBackupRestore,
 ) -> Result<(), DatabaseError> {
+    tx.execute("DELETE FROM sync_outbox", [])?;
+    tx.execute("DELETE FROM sync_entity_versions", [])?;
+    tx.execute("DELETE FROM sync_conflicts", [])?;
+    tx.execute("DELETE FROM sync_device_cursors", [])?;
     delete_automation_in_transaction(tx)?;
     delete_history_in_transaction(tx)?;
     delete_tags_in_transaction(tx)?;
@@ -196,38 +200,38 @@ fn carry_rule_export_dirs_into_pipelines(
 }
 
 fn validate_restore_relationships(dataset: &BackupRestoreDataset) -> Result<(), BackupError> {
-    let tag_ids = dataset
+    let project_ids = dataset
         .tags
         .iter()
-        .map(|tag| {
-            i64::try_from(tag.created_at).map_err(|_| {
+        .map(|project| {
+            i64::try_from(project.created_at).map_err(|_| {
                 BackupError::InvalidBackup(format!(
-                    "Tag created timestamp exceeds SQLite range: {}",
-                    tag.id
+                    "Project created timestamp exceeds SQLite range: {}",
+                    project.id
                 ))
             })?;
-            i64::try_from(tag.updated_at).map_err(|_| {
+            i64::try_from(project.updated_at).map_err(|_| {
                 BackupError::InvalidBackup(format!(
-                    "Tag updated timestamp exceeds SQLite range: {}",
-                    tag.id
+                    "Project updated timestamp exceeds SQLite range: {}",
+                    project.id
                 ))
             })?;
-            Ok(tag.id.as_str())
+            Ok(project.id.as_str())
         })
         .collect::<Result<HashSet<_>, BackupError>>()?;
-    if tag_ids.len() != dataset.tags.len() {
+    if project_ids.len() != dataset.tags.len() {
         return Err(BackupError::InvalidBackup(
-            "Backup contains duplicate tag IDs.".to_string(),
+            "Backup contains duplicate project IDs.".to_string(),
         ));
     }
     for item in &dataset.history.items {
-        for tag_id in &item.tag_ids {
-            if !tag_ids.contains(tag_id.as_str()) {
-                return Err(BackupError::InvalidBackup(format!(
-                    "History item references an unknown tag: {}",
-                    item.id
-                )));
-            }
+        if let Some(project_id) = item.project_id.as_deref()
+            && !project_ids.contains(project_id)
+        {
+            return Err(BackupError::InvalidBackup(format!(
+                "History item references an unknown project: {}",
+                item.id
+            )));
         }
     }
     Ok(())

@@ -305,7 +305,7 @@ describe('taskProjectContext', () => {
             retryable: true,
             cancelable: true,
             recoverable: false,
-            tagIds: ['proj-ledger-tag'],
+            projectId: 'proj-ledger-tag',
           },
           {
             id: 'llm-2',
@@ -343,7 +343,7 @@ describe('taskProjectContext', () => {
             retryable: false,
             cancelable: false,
             recoverable: false,
-            tagIds: ['proj-ledger-done'],
+            projectId: 'proj-ledger-done',
           },
         ],
       });
@@ -384,7 +384,7 @@ describe('taskProjectContext', () => {
             retryable: true,
             cancelable: true,
             recoverable: false,
-            tagIds: ['proj-c'],
+            projectId: 'proj-c',
           },
         ],
       });
@@ -407,7 +407,7 @@ describe('taskProjectContext', () => {
               retryable: false,
               cancelable: false,
               recoverable: false,
-              tagIds: ['proj-c'],
+              projectId: 'proj-c',
             },
           ],
         });

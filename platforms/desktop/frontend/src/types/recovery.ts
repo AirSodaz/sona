@@ -20,14 +20,12 @@ export interface RecoveredQueueItem
     | 'exportConfig'
     | 'stageConfig'
     | 'sourceFingerprint'
+    | 'projectId'
     | 'fileStat'
     | 'exportFileNamePrefix'
-    | 'tagIds'
     | 'lastError'
   > {
   segments: TranscriptSegment[];
-  tagIds?: string[];
-  /** @deprecated Single-tag compatibility alias. */
   projectId?: string | null;
   historyId?: string;
   historyTitle?: string;

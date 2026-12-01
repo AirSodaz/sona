@@ -66,8 +66,6 @@ function normalizeRecoveredSegment(
 }
 
 function normalizeRecoveredItem(item: CoreRecoveredQueueItem): RecoveredQueueItem {
-  const legacyProjectId = (item as { projectId?: string | null }).projectId ?? null;
-  const tagIds = item.tagIds ?? (legacyProjectId ? [legacyProjectId] : []);
   return {
     id: item.id,
     filename: item.filename,
@@ -76,8 +74,7 @@ function normalizeRecoveredItem(item: CoreRecoveredQueueItem): RecoveredQueueIte
     resolution: item.resolution,
     progress: item.progress,
     segments: item.segments.map(normalizeRecoveredSegment),
-    tagIds,
-    projectId: legacyProjectId ?? tagIds[0] ?? null,
+    projectId: item.projectId ?? null,
     ...(item.historyId != null ? { historyId: item.historyId } : {}),
     ...(item.historyTitle != null ? { historyTitle: item.historyTitle } : {}),
     lastKnownStage: item.lastKnownStage,
@@ -119,7 +116,6 @@ function normalizeRecoverySnapshot(snapshot: CoreRecoverySnapshot): RecoverySnap
 }
 
 function recoveredItemInput(item: RecoveredQueueItem): RecoveryItemInput_Deserialize {
-  const tagIds = item.tagIds ?? (item.projectId ? [item.projectId] : []);
   return {
     id: item.id,
     filename: item.filename,
@@ -128,7 +124,7 @@ function recoveredItemInput(item: RecoveredQueueItem): RecoveryItemInput_Deseria
     resolution: item.resolution,
     progress: item.progress,
     segments: item.segments.map((segment) => ({ ...segment })),
-    tagIds,
+    projectId: item.projectId ?? null,
     ...(item.historyId != null ? { historyId: item.historyId } : {}),
     ...(item.historyTitle != null ? { historyTitle: item.historyTitle } : {}),
     lastKnownStage: item.lastKnownStage,
@@ -154,7 +150,6 @@ function recoveredItemInput(item: RecoveredQueueItem): RecoveryItemInput_Deseria
 }
 
 function queueItemInput(item: BatchQueueItem): RecoveryItemInput_Deserialize {
-  const tagIds = item.tagIds ?? (item.projectId ? [item.projectId] : []);
   return {
     id: item.id,
     ...(item.recoveryId != null ? { recoveryId: item.recoveryId } : {}),
@@ -164,7 +159,7 @@ function queueItemInput(item: BatchQueueItem): RecoveryItemInput_Deserialize {
     status: item.status,
     progress: item.progress,
     segments: item.segments.map((segment) => ({ ...segment })),
-    tagIds,
+    projectId: item.projectId ?? null,
     ...(item.historyId != null ? { historyId: item.historyId } : {}),
     ...(item.historyTitle != null ? { historyTitle: item.historyTitle } : {}),
     ...(item.lastKnownStage != null ? { lastKnownStage: item.lastKnownStage } : {}),
@@ -291,7 +286,6 @@ export function toBatchQueueItem(item: RecoveredQueueItem): BatchQueueItem {
     historyId: item.historyId,
     historyTitle: item.historyTitle,
     projectId: item.projectId ?? null,
-    tagIds: item.tagIds ?? [],
     origin: item.source === 'automation' ? 'automation' : 'manual',
     automationRuleId: item.automationRuleId,
     automationRuleName: item.automationRuleName,

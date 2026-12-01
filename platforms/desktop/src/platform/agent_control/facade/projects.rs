@@ -1,5 +1,7 @@
 use crate::services::DesktopServices;
-use sona_core::project::{ProjectCreateInput, ProjectRecord, ProjectUpdateInput};
+use sona_core::project::{
+    ProjectCascadeAction, ProjectCreateInput, ProjectRecord, ProjectUpdateInput,
+};
 
 use super::types::{CreateProjectRequest, UpdateProjectRequest};
 
@@ -50,12 +52,20 @@ pub async fn delete_project(
     cascade_action: Option<String>,
 ) -> Result<bool, String> {
     let action = match cascade_action.as_deref() {
-        Some("trash") | Some("deleteItems") => "deleteItems",
-        _ => "moveToInbox",
+        Some("trash") | Some("deleteItems") => ProjectCascadeAction::DeleteItems,
+        None | Some("moveToInbox") => ProjectCascadeAction::MoveToInbox,
+        Some(value) => return Err(format!("Unknown project cascade action: {value}")),
     };
     services
         .projects
-        .delete_with_cascade(project_id, action.to_string())
+        .delete_with_cascade(
+            project_id,
+            match action {
+                ProjectCascadeAction::MoveToInbox => "moveToInbox",
+                ProjectCascadeAction::DeleteItems => "deleteItems",
+            }
+            .to_string(),
+        )
         .await?;
     Ok(true)
 }

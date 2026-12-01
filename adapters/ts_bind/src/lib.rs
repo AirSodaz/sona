@@ -46,9 +46,9 @@ pub use sona_core::export::{
 pub use sona_core::history::mutation_repository::{
     HistoryCommitTranscriptEditRequest, HistoryCommitTranscriptEditResult,
     HistoryCompleteLiveDraftRequest, HistoryCreateTranscriptSnapshotRequest,
-    HistoryDeleteItemsRequest, HistoryItemMetaPatch, HistoryReplaceTagAssignmentsRequest,
-    HistoryTrashItemsRequest, HistoryUpdateItemMetaRequest, HistoryUpdateProjectAssignmentsRequest,
-    HistoryUpdateTagAssignmentsRequest, HistoryUpdateTranscriptRequest,
+    HistoryDeleteItemsRequest, HistoryItemMetaPatch, HistoryTrashItemsRequest,
+    HistoryUpdateItemMetaRequest, HistoryUpdateProjectAssignmentsRequest,
+    HistoryUpdateTranscriptRequest,
 };
 pub use sona_core::history::{
     HistoryAudioCleanupReport, HistoryAudioCleanupRequest, HistoryAudioStatus,
@@ -133,7 +133,6 @@ pub use sona_core::sync::{
     SyncJoinPreview, SyncLifecycleState, SyncOperation, SyncOperationKind, SyncPresetV1,
     SyncProviderDescriptor, SyncRunResult, SyncStatusSnapshot, SyncVersion,
 };
-pub use sona_core::tag::{TagCreateInput, TagRecord, TagRepositorySnapshot, TagUpdateInput};
 pub use sona_core::task_ledger::types::{
     TaskLedgerKind, TaskLedgerPatch, TaskLedgerRecord, TaskLedgerSnapshot, TaskLedgerStatus,
 };
@@ -359,18 +358,6 @@ pub fn validate_task_ledger_record_for_typescript(
 ) -> Result<(), TypescriptBindingError> {
     validate_typescript_safe_integers(record)?;
     validate_task_ledger_record_numbers("$", record)
-}
-
-pub fn validate_tag_record_for_typescript(
-    record: &TagRecord,
-) -> Result<(), TypescriptBindingError> {
-    validate_typescript_safe_integers(record)
-}
-
-pub fn validate_tag_records_for_typescript(
-    records: &[TagRecord],
-) -> Result<(), TypescriptBindingError> {
-    validate_typescript_safe_integers(records)
 }
 
 pub fn validate_task_ledger_patch_for_typescript(
@@ -797,10 +784,6 @@ pub fn desktop_types() -> specta::Types {
         .register::<TaskLedgerRecord>()
         .register::<TaskLedgerPatch>()
         .register::<TaskLedgerSnapshot>()
-        .register::<TagCreateInput>()
-        .register::<TagUpdateInput>()
-        .register::<TagRecord>()
-        .register::<TagRepositorySnapshot>()
         .register::<ProjectPipelineConfig>()
         .register::<ProjectCreateInput>()
         .register::<ProjectUpdateInput>()
@@ -855,8 +838,6 @@ pub fn desktop_types() -> specta::Types {
         .register::<HistoryUpdateItemMetaRequest>()
         .register::<HistoryTrashItemsRequest>()
         .register::<HistoryUpdateProjectAssignmentsRequest>()
-        .register::<HistoryUpdateTagAssignmentsRequest>()
-        .register::<HistoryReplaceTagAssignmentsRequest>()
         .register::<HistoryAudioCleanupRequest>()
         .register::<HistoryAudioCleanupReport>()
         .register::<RecoverySource>()
@@ -1069,10 +1050,6 @@ const EXPORTED_CORE_TYPE_NAMES: &[&str] = &[
     "TaskLedgerRecord",
     "TaskLedgerPatch",
     "TaskLedgerSnapshot",
-    "TagCreateInput",
-    "TagUpdateInput",
-    "TagRecord",
-    "TagRepositorySnapshot",
     "ProjectPipelineConfig",
     "ProjectCreateInput",
     "ProjectUpdateInput",
@@ -1127,8 +1104,6 @@ const EXPORTED_CORE_TYPE_NAMES: &[&str] = &[
     "HistoryUpdateItemMetaRequest",
     "HistoryTrashItemsRequest",
     "HistoryUpdateProjectAssignmentsRequest",
-    "HistoryUpdateTagAssignmentsRequest",
-    "HistoryReplaceTagAssignmentsRequest",
     "HistoryAudioCleanupRequest",
     "HistoryAudioCleanupReport",
     "RecoverySource",
@@ -1637,7 +1612,6 @@ mod tests {
             icon: None,
             kind: HistoryItemKind::Recording,
             search_content: "hello".to_string(),
-            tag_ids: Vec::new(),
             project_id: None,
             deleted_at: None,
             status: HistoryItemStatus::Complete,
@@ -1921,10 +1895,6 @@ mod tests {
         assert_specta_type::<TaskLedgerRecord>();
         assert_specta_type::<TaskLedgerPatch>();
         assert_specta_type::<TaskLedgerSnapshot>();
-        assert_specta_type::<TagCreateInput>();
-        assert_specta_type::<TagUpdateInput>();
-        assert_specta_type::<TagRecord>();
-        assert_specta_type::<TagRepositorySnapshot>();
         assert_specta_type::<ProjectPipelineConfig>();
         assert_specta_type::<ProjectCreateInput>();
         assert_specta_type::<ProjectUpdateInput>();
@@ -1979,8 +1949,6 @@ mod tests {
         assert_specta_type::<HistoryUpdateItemMetaRequest>();
         assert_specta_type::<HistoryTrashItemsRequest>();
         assert_specta_type::<HistoryUpdateProjectAssignmentsRequest>();
-        assert_specta_type::<HistoryUpdateTagAssignmentsRequest>();
-        assert_specta_type::<HistoryReplaceTagAssignmentsRequest>();
         assert_specta_type::<HistoryAudioCleanupRequest>();
         assert_specta_type::<HistoryAudioCleanupReport>();
         assert_specta_type::<RecoverySource>();

@@ -580,7 +580,6 @@ fn seed_history_baseline_in_transaction(
     for (id, timestamp, duration, title, preview_text, icon, kind, project_id, deleted_at) in items
     {
         let now_ms = u64::try_from(timestamp).unwrap_or(0);
-        let tag_ids: Vec<String> = project_id.clone().into_iter().collect();
         for (field, value) in [
             ("timestamp", serde_json::json!(timestamp)),
             ("duration", serde_json::json!(duration)),
@@ -589,7 +588,6 @@ fn seed_history_baseline_in_transaction(
             ("icon", serde_json::json!(icon)),
             ("kind", serde_json::json!(kind)),
             ("projectId", serde_json::json!(project_id)),
-            ("tagIds", serde_json::json!(tag_ids)),
             ("deletedAt", serde_json::json!(deleted_at)),
         ] {
             record_local_field_change_in_transaction(
@@ -771,7 +769,7 @@ pub fn record_sync_operation_in_transaction(
     transaction: &Transaction<'_>,
     operation: &SyncOperation,
 ) -> Result<(), DatabaseError> {
-    let operation = canonicalize_operation(operation);
+    let operation = operation.clone();
     let configured_device = transaction
         .query_row("SELECT device_id FROM sync_state WHERE id = 1", [], |row| {
             row.get::<_, String>(0)
@@ -1020,7 +1018,7 @@ impl SyncLocalRepository for SqliteSyncRepository {
                 let mut encoded_bytes = 0_usize;
                 for row in rows {
                     let json = row?;
-                    let operation = canonicalize_operation(&serde_json::from_str(&json)?);
+                    let operation = serde_json::from_str(&json)?;
                     if !operation_allowed(preset, &operation)
                         && !matches!(operation.kind, SyncOperationKind::DeleteEntity)
                     {
@@ -1126,9 +1124,7 @@ impl SyncLocalRepository for SqliteSyncRepository {
                     .query_map([], |row| row.get::<_, String>(0))?
                     .map(|row| {
                         let json = row?;
-                        serde_json::from_str(&json)
-                            .map(|operation| canonicalize_operation(&operation))
-                            .map_err(DatabaseError::SerializationError)
+                        serde_json::from_str(&json).map_err(DatabaseError::SerializationError)
                     })
                     .collect::<Result<Vec<_>, _>>()?;
                 Ok(operations
@@ -1263,9 +1259,12 @@ fn apply_remote_segment_in_transaction(
 
     let mut result = SyncRemoteApplyResult::default();
     for operation in &segment.operations {
-        let Some(operation) = canonicalize_incoming_operation(operation) else {
-            continue;
-        };
+        let operation = operation.clone();
+        if operation.source_sequence == 0 {
+            return Err(DatabaseError::Internal(
+                "Invalid sync operation: remote source sequence must be positive.".to_string(),
+            ));
+        }
         validate_operation(&operation)
             .map_err(|error| DatabaseError::Internal(error.to_string()))?;
         if !operation_allowed_incoming(configured_preset, &operation)
@@ -1526,43 +1525,25 @@ fn validate_operation(operation: &SyncOperation) -> Result<(), SyncError> {
     if operation.operation_id.trim().is_empty()
         || operation.source_device_id.trim().is_empty()
         || operation.entity.id.trim().is_empty()
+        || operation.version.device_id != operation.source_device_id
+        || operation.version.operation_id != operation.operation_id
+        || operation
+            .causal_context
+            .observed_sequences
+            .get(&operation.source_device_id)
+            .is_some_and(|sequence| *sequence >= operation.source_sequence)
+        || operation
+            .causal_context
+            .observed_sequences
+            .iter()
+            .any(|(device_id, _)| device_id.trim().is_empty())
     {
         Err(SyncError::InvalidOperation(
-            "Sync operation IDs and entity ID must not be empty.".to_string(),
+            "Sync operation identity, sequence, version, or causal context is invalid.".to_string(),
         ))
     } else {
         Ok(())
     }
-}
-
-fn canonicalize_operation(operation: &SyncOperation) -> SyncOperation {
-    let mut operation = operation.clone();
-    if operation.entity.kind == SyncEntityKind::Project {
-        operation.entity.kind = SyncEntityKind::Tag;
-    }
-    operation
-}
-
-/// Translates retired wire fields into their current equivalents before the
-/// LWW merge reads the field version row.
-fn canonicalize_incoming_operation(operation: &SyncOperation) -> Option<SyncOperation> {
-    let mut operation = canonicalize_operation(operation);
-    if operation.entity.kind == SyncEntityKind::AutomationRule
-        && let SyncOperationKind::SetField { field, value } = &operation.kind
-        && field == "tagIds"
-    {
-        let project_id = value
-            .as_array()?
-            .iter()
-            .filter_map(Value::as_str)
-            .map(str::trim)
-            .find(|id| !matches!(*id, "" | "inbox" | "none"))?;
-        operation.kind = SyncOperationKind::SetField {
-            field: "projectId".to_string(),
-            value: Value::String(project_id.to_string()),
-        };
-    }
-    Some(operation)
 }
 
 fn operation_field(kind: &SyncOperationKind) -> &str {
@@ -1619,7 +1600,7 @@ fn operation_allowed(preset: SyncPresetV1, operation: &SyncOperation) -> bool {
         return true;
     };
     match operation.entity.kind {
-        SyncEntityKind::Tag | SyncEntityKind::Project => matches!(
+        SyncEntityKind::Project => matches!(
             field,
             "name"
                 | "description"
@@ -1638,7 +1619,6 @@ fn operation_allowed(preset: SyncPresetV1, operation: &SyncOperation) -> bool {
                 | "previewText"
                 | "icon"
                 | "kind"
-                | "tagIds"
                 | "deletedAt"
                 | "projectId"
         ),
@@ -1724,7 +1704,7 @@ fn apply_domain_delete(
     entity_id: &str,
 ) -> Result<(), DatabaseError> {
     match kind {
-        SyncEntityKind::Tag | SyncEntityKind::Project => {
+        SyncEntityKind::Project => {
             transaction.execute(
                 "UPDATE automation_rules SET project_id = '', enabled = 0 WHERE project_id = ?1",
                 [entity_id],
@@ -1796,9 +1776,7 @@ fn apply_domain_field(
     value: &Value,
 ) -> Result<(), DatabaseError> {
     match kind {
-        SyncEntityKind::Tag | SyncEntityKind::Project => {
-            apply_project_field(transaction, entity_id, field, value, kind)
-        }
+        SyncEntityKind::Project => apply_project_field(transaction, entity_id, field, value, kind),
         SyncEntityKind::HistoryItem => {
             apply_history_item_field(transaction, entity_id, field, value)
         }
@@ -1927,15 +1905,6 @@ fn apply_history_item_field(
         "INSERT OR IGNORE INTO history_items (id, timestamp) VALUES (?1, 0)",
         [entity_id],
     )?;
-    if field == "tagIds" {
-        let tag_ids = json_string_array(value, field)?;
-        let project_id = tag_ids.first();
-        transaction.execute(
-            "UPDATE history_items SET project_id = ?1 WHERE id = ?2",
-            params![project_id, entity_id],
-        )?;
-        return Ok(());
-    }
     if field == "projectId" {
         let project_id = value.as_str().filter(|pid| !pid.is_empty());
         transaction.execute(
@@ -2183,7 +2152,6 @@ fn apply_automation_rule_field(
             | "stageExportEnabled"
             | "actionAutoSummary"
             | "migrationNotice"
-            | "tagIds"
     ) {
         return Ok(());
     }
@@ -2314,19 +2282,6 @@ fn split_entity_id<'a>(
         .ok_or_else(|| DatabaseError::Internal(format!("Sync {label} ID is malformed.")))
 }
 
-fn json_string_array(value: &Value, field: &str) -> Result<Vec<String>, DatabaseError> {
-    value
-        .as_array()
-        .ok_or_else(|| DatabaseError::Internal(format!("Sync field {field} must be an array.")))?
-        .iter()
-        .map(|value| {
-            value.as_str().map(ToOwned::to_owned).ok_or_else(|| {
-                DatabaseError::Internal(format!("Sync field {field} must contain only strings."))
-            })
-        })
-        .collect()
-}
-
 fn unsupported_field<T>(kind: SyncEntityKind, field: &str) -> Result<T, DatabaseError> {
     Err(DatabaseError::Internal(format!(
         "Unsupported sync field {field} for {kind:?}."
@@ -2334,11 +2289,6 @@ fn unsupported_field<T>(kind: SyncEntityKind, field: &str) -> Result<T, Database
 }
 
 fn entity_kind_json(kind: SyncEntityKind) -> Result<String, DatabaseError> {
-    let kind = if kind == SyncEntityKind::Project {
-        SyncEntityKind::Tag
-    } else {
-        kind
-    };
     serde_json::to_string(&kind).map_err(DatabaseError::SerializationError)
 }
 
@@ -2350,8 +2300,7 @@ fn parse_preset(value: String) -> Result<SyncPresetV1, rusqlite::Error> {
 
 fn preset_allows(preset: SyncPresetV1, kind: SyncEntityKind) -> bool {
     match kind {
-        SyncEntityKind::Tag
-        | SyncEntityKind::Project
+        SyncEntityKind::Project
         | SyncEntityKind::HistoryItem
         | SyncEntityKind::HistoryTranscript
         | SyncEntityKind::HistorySummary

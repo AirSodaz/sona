@@ -167,23 +167,6 @@ pub struct HistoryUpdateItemMetaRequest {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "specta", derive(Type))]
 #[serde(rename_all = "camelCase")]
-pub struct HistoryUpdateTagAssignmentsRequest {
-    pub ids: Vec<String>,
-    pub add_tag_ids: Vec<String>,
-    pub remove_tag_ids: Vec<String>,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[cfg_attr(feature = "specta", derive(Type))]
-#[serde(rename_all = "camelCase")]
-pub struct HistoryReplaceTagAssignmentsRequest {
-    pub ids: Vec<String>,
-    pub tag_ids: Vec<String>,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[cfg_attr(feature = "specta", derive(Type))]
-#[serde(rename_all = "camelCase")]
 pub struct HistoryUpdateProjectAssignmentsRequest {
     pub ids: Vec<String>,
     pub project_id: Option<String>,
@@ -241,16 +224,6 @@ pub trait HistoryMutationRepository: Send + Sync {
     fn update_item_meta(
         &self,
         request: HistoryUpdateItemMetaRequest,
-    ) -> Result<(), HistoryMutationError>;
-
-    fn update_tag_assignments(
-        &self,
-        request: HistoryUpdateTagAssignmentsRequest,
-    ) -> Result<(), HistoryMutationError>;
-
-    fn replace_tag_assignments(
-        &self,
-        request: HistoryReplaceTagAssignmentsRequest,
     ) -> Result<(), HistoryMutationError>;
 
     fn update_project_assignments(

@@ -408,7 +408,7 @@ fn target_independent_restore_preflight_rejects_relationship_and_sql_constraints
     );
 
     let mut unknown_tag = source.clone();
-    unknown_tag.history.items[0].tag_ids = vec!["missing-tag".to_string()];
+    unknown_tag.history.items[0].project_id = Some("missing-project".to_string());
     assert_invalid_preflight(restore_dataset(unknown_tag, "unknown-tag"), "unknown tag");
 
     let mut duplicate_automation = source;
@@ -544,10 +544,50 @@ fn snapshot_and_replace_restore_all_scopes_and_clear_active_tag() {
     let replacement = restore_dataset(before, "import-round-trip");
     let expected_manifest = replacement.manifest.clone();
     fixture.seed("after");
+    fixture
+        .db
+        .with_rw_transaction(|tx| {
+            tx.execute(
+                "INSERT INTO sync_outbox (operation_id, entity_kind, entity_id, field_name, operation_json, created_at) VALUES ('old-op', 'history_item', 'old-item', 'title', '{}', 1)",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO sync_entity_versions (entity_kind, entity_id, field_name, operation_json) VALUES ('history_item', 'old-item', 'title', '{}')",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO sync_conflicts (conflict_id, entity_kind, entity_id, field_name, conflict_json, created_at) VALUES ('old-conflict', 'history_item', 'old-item', 'title', '{}', 1)",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO sync_device_cursors (device_id, sequence, cipher_hash) VALUES ('old-device', 1, 'hash')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
     let result = fixture.repository.replace_all(replacement).unwrap();
 
     assert_eq!(result.import_id, "import-round-trip");
     assert_eq!(result.manifest, expected_manifest);
+    fixture
+        .db
+        .with_connection(|conn| {
+            for table in [
+                "sync_outbox",
+                "sync_entity_versions",
+                "sync_conflicts",
+                "sync_device_cursors",
+            ] {
+                let count: i64 =
+                    conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                        row.get(0)
+                    })?;
+                assert_eq!(count, 0, "{table} should be reset by restore");
+            }
+            Ok(())
+        })
+        .unwrap();
     let config_store = SqliteConfigStore::new(Arc::clone(&fixture.db));
     assert_eq!(
         config_store.load_setting_json(ACTIVE_TAG_KEY).unwrap(),

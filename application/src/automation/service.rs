@@ -1,4 +1,4 @@
-﻿use serde_json::Value;
+use serde_json::Value;
 use sona_core::automation::repository::{
     AutomationProcessedInput, AutomationProcessedRecord, AutomationRepositoryInput,
     AutomationRepositoryState, AutomationRuleInput, AutomationRuleRecord,
@@ -87,13 +87,7 @@ impl<'a> AutomationValidationService<'a> {
             false
         };
         let export_directory_ready =
-            if should_prepare_export_directory(rule, projects, watch_directory_exists) {
-                let directory = rule.export_config.directory.trim();
-                self.fs.create_dir_all(directory)?;
-                true
-            } else {
-                false
-            };
+            should_prepare_export_directory(rule, projects, watch_directory_exists);
         let batch_model_path_exists = if safe_preconditions && watch_directory_exists {
             match resolve_batch_model_path(global_config) {
                 Some(path) => self.fs.path_exists(&path)?,
@@ -103,7 +97,7 @@ impl<'a> AutomationValidationService<'a> {
             false
         };
 
-        Ok(validate_rule_activation(
+        let validation = validate_rule_activation(
             rule,
             global_config,
             projects,
@@ -112,7 +106,16 @@ impl<'a> AutomationValidationService<'a> {
                 export_directory_ready,
                 batch_model_path_exists,
             },
-        ))
+        );
+
+        if validation.valid
+            && should_prepare_export_directory(rule, projects, watch_directory_exists)
+        {
+            self.fs
+                .create_dir_all(rule.export_config.directory.trim())?;
+        }
+
+        Ok(validation)
     }
 }
 

@@ -1,4 +1,4 @@
-﻿use std::sync::Arc;
+use std::sync::Arc;
 
 use sona_application::history::HistoryMutationService;
 use sona_core::history::mutation_repository::{HistoryMutationError, HistoryMutationRepository};
@@ -47,7 +47,6 @@ fn core_validation_precedes_lazy_database_open() {
         .create_live_draft(HistoryCreateLiveDraftRequest {
             id: None,
             audio_extension: "../wav".to_string(),
-            tag_ids: Vec::new(),
             project_id: None,
             icon: None,
         })
@@ -69,7 +68,6 @@ fn missing_native_copy_source_is_rejected_before_database_open() {
         .save_recording(HistorySaveRecordingRequest {
             segments: Vec::new(),
             duration: 1.0,
-            tag_ids: Vec::new(),
             project_id: None,
             audio_bytes: None,
             native_audio_path: Some(missing.to_string_lossy().into_owned()),
@@ -96,7 +94,6 @@ fn missing_import_copy_source_is_rejected_before_database_open() {
             source_path: missing.to_string_lossy().into_owned(),
             segments: Vec::new(),
             duration: 1.0,
-            tag_ids: Vec::new(),
             project_id: None,
             converted_source_path: None,
         })
@@ -118,7 +115,6 @@ fn valid_mutation_opens_sqlite_and_persists_the_result() {
         .create_live_draft(HistoryCreateLiveDraftRequest {
             id: Some("shared-adapter-draft".to_string()),
             audio_extension: "wav".to_string(),
-            tag_ids: Vec::new(),
             project_id: None,
             icon: None,
         })

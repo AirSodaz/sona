@@ -85,10 +85,6 @@ pub struct HistoryItemRecord {
     pub kind: HistoryItemKind,
     pub search_content: String,
     pub project_id: Option<String>,
-    /// Single project ownership. `tag_ids` is retained only for legacy backup
-    /// decoding and is not used by new runtime code.
-    #[serde(default)]
-    pub tag_ids: Vec<String>,
     #[cfg_attr(
         feature = "specta",
         specta(type = Option<specta_typescript::Number>)
@@ -262,8 +258,6 @@ pub struct LiveRecordingDraftResult {
 pub struct HistoryCreateLiveDraftRequest {
     pub id: Option<String>,
     pub audio_extension: String,
-    #[serde(default)]
-    pub tag_ids: Vec<String>,
     pub project_id: Option<String>,
     pub icon: Option<String>,
 }
@@ -275,8 +269,6 @@ pub struct HistorySaveRecordingRequest {
     pub segments: Vec<TranscriptSegment>,
     #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
     pub duration: f64,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tag_ids: Vec<String>,
     pub project_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_bytes: Option<Vec<u8>>,
@@ -296,8 +288,6 @@ pub struct HistorySaveImportedFileRequest {
     pub segments: Vec<TranscriptSegment>,
     #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
     pub duration: f64,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tag_ids: Vec<String>,
     pub project_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub converted_source_path: Option<String>,

@@ -9,31 +9,23 @@ import { TauriCommand } from './commands';
 import { invokeTauri } from './invoke';
 
 function toTaskLedgerRecordTransport(record: TaskLedgerRecord): TaskLedgerRecord_Deserialize {
-  const { projectId, ...current } = record;
   return {
-    ...current,
-    stage: current.stage ?? null,
-    historyId: current.historyId ?? null,
-    tagIds: current.tagIds ?? (projectId ? [projectId] : undefined),
-    filePath: current.filePath ?? null,
-    automationRuleId: current.automationRuleId ?? null,
-    sourceFingerprint: current.sourceFingerprint ?? null,
-    errorMessage: current.errorMessage ?? null,
-    templateId: current.templateId ?? null,
-    targetLanguage: current.targetLanguage ?? null,
+    ...record,
+    stage: record.stage ?? null,
+    historyId: record.historyId ?? null,
+    projectId: record.projectId ?? null,
+    filePath: record.filePath ?? null,
+    automationRuleId: record.automationRuleId ?? null,
+    sourceFingerprint: record.sourceFingerprint ?? null,
+    errorMessage: record.errorMessage ?? null,
+    templateId: record.templateId ?? null,
+    targetLanguage: record.targetLanguage ?? null,
   };
 }
 
 function toTaskLedgerPatchTransport(patch: TaskLedgerPatch): TaskLedgerPatch_Deserialize {
-  const { projectId, ...current } = patch;
-  const compatibilityTagIds = projectId === null ? [] : projectId ? [projectId] : undefined;
   return {
-    ...current,
-    ...(current.tagIds !== undefined
-      ? { tagIds: current.tagIds }
-      : compatibilityTagIds !== undefined
-        ? { tagIds: compatibilityTagIds }
-        : {}),
+    ...patch,
   };
 }
 
@@ -51,7 +43,7 @@ function normalizeTaskLedgerRecord(record: TaskLedgerRecord_Serialize): TaskLedg
     recoverable: record.recoverable,
     ...(record.stage != null ? { stage: record.stage } : {}),
     ...(record.historyId != null ? { historyId: record.historyId } : {}),
-    ...(record.tagIds !== undefined ? { tagIds: record.tagIds } : {}),
+    ...(record.projectId != null ? { projectId: record.projectId } : {}),
     ...(record.filePath != null ? { filePath: record.filePath } : {}),
     ...(record.automationRuleId != null ? { automationRuleId: record.automationRuleId } : {}),
     ...(record.sourceFingerprint != null ? { sourceFingerprint: record.sourceFingerprint } : {}),

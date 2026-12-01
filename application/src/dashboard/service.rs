@@ -5,7 +5,7 @@ use chrono::{Duration, FixedOffset, NaiveDate, TimeZone};
 
 use sona_core::dashboard::error::DashboardError;
 use sona_core::dashboard::models::*;
-use sona_core::dashboard::ports::{AnalyticsRepository, HistoryRepository, TagRepository};
+use sona_core::dashboard::ports::{AnalyticsRepository, HistoryRepository, ProjectRepository};
 use sona_core::history::{HistoryItemKind, HistoryItemRecord};
 
 const RECENT_DAILY_WINDOW: i64 = 30;
@@ -20,24 +20,24 @@ pub struct DashboardSnapshotTime {
 pub struct DashboardService<H, P, A>
 where
     H: HistoryRepository,
-    P: TagRepository,
+    P: ProjectRepository,
     A: AnalyticsRepository,
 {
     history_repo: Arc<H>,
-    tag_repo: Arc<P>,
+    project_repo: Arc<P>,
     analytics_repo: Arc<A>,
 }
 
 impl<H, P, A> DashboardService<H, P, A>
 where
     H: HistoryRepository,
-    P: TagRepository,
+    P: ProjectRepository,
     A: AnalyticsRepository,
 {
-    pub fn new(history_repo: Arc<H>, tag_repo: Arc<P>, analytics_repo: Arc<A>) -> Self {
+    pub fn new(history_repo: Arc<H>, project_repo: Arc<P>, analytics_repo: Arc<A>) -> Self {
         Self {
             history_repo,
-            tag_repo,
+            project_repo,
             analytics_repo,
         }
     }
@@ -48,12 +48,12 @@ where
         time: DashboardSnapshotTime,
     ) -> Result<DashboardSnapshotDomainModel, DashboardError> {
         let history_items = self.history_repo.list_items().await?;
-        let tag_count = self.tag_repo.count_tags().await?;
+        let project_count = self.project_repo.count_projects().await?;
         let llm_usage = self.analytics_repo.read_dashboard_stats().await?;
 
         let mut overview = create_overview(
             &history_items,
-            tag_count,
+            project_count,
             deep,
             time.today,
             time.local_utc_offset_seconds,
@@ -184,9 +184,7 @@ fn create_overview(
     let item_count = history_items.len() as u64;
     let untagged_count = history_items
         .iter()
-        .filter(|item| {
-            item.deleted_at.is_none() && item.project_id.is_none() && item.tag_ids.is_empty()
-        })
+        .filter(|item| item.deleted_at.is_none() && item.project_id.is_none())
         .count() as u64;
 
     let total_duration_seconds = history_items.iter().map(|item| item.duration).sum();
