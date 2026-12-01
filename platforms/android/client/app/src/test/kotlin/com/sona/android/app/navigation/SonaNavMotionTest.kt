@@ -1,5 +1,7 @@
 package com.sona.android.app.navigation
 
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.ui.graphics.TransformOrigin
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -254,6 +256,51 @@ class SonaNavMotionTest {
                 rawSectionArg = "recognition",
                 singlePaneListActive = true,
             ),
+        )
+    }
+
+    @Test
+    fun `peer tab transitions select vertical fade-through in rail mode, horizontal slide in dock mode, and none for idle`() {
+        assertEquals(
+            PeerTabTransitionStyle.NONE,
+            resolvePeerTabTransitionStyle(NavMotionDirection.NONE, useRailNavigation = true),
+        )
+        assertEquals(
+            PeerTabTransitionStyle.NONE,
+            resolvePeerTabTransitionStyle(NavMotionDirection.NONE, useRailNavigation = false),
+        )
+        assertEquals(
+            PeerTabTransitionStyle.VERTICAL_FADE_THROUGH,
+            resolvePeerTabTransitionStyle(NavMotionDirection.FORWARD, useRailNavigation = true),
+        )
+        assertEquals(
+            PeerTabTransitionStyle.VERTICAL_FADE_THROUGH,
+            resolvePeerTabTransitionStyle(NavMotionDirection.BACKWARD, useRailNavigation = true),
+        )
+        assertEquals(
+            PeerTabTransitionStyle.HORIZONTAL_SLIDE,
+            resolvePeerTabTransitionStyle(NavMotionDirection.FORWARD, useRailNavigation = false),
+        )
+        assertEquals(
+            PeerTabTransitionStyle.HORIZONTAL_SLIDE,
+            resolvePeerTabTransitionStyle(NavMotionDirection.BACKWARD, useRailNavigation = false),
+        )
+
+        assertEquals(
+            EnterTransition.None,
+            peerTabEnterTransition(NavMotionDirection.NONE, useRailNavigation = true),
+        )
+        assertEquals(
+            ExitTransition.None,
+            peerTabExitTransition(NavMotionDirection.NONE, useRailNavigation = true),
+        )
+        assertTrue(
+            peerTabEnterTransition(NavMotionDirection.FORWARD, useRailNavigation = true) !=
+                EnterTransition.None,
+        )
+        assertTrue(
+            peerTabExitTransition(NavMotionDirection.BACKWARD, useRailNavigation = true) !=
+                ExitTransition.None,
         )
     }
 }
