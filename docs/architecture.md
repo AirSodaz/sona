@@ -140,7 +140,7 @@ The free functions remain: this is additive, and the exported ABI kept every exi
 
 ### Application ownership today
 
-Use-case services (History, Tag, Project, Automation, Backup, Recovery, Config, Dashboard, Diagnostics, Export, StorageUsage, TaskLedger, LLM runtime, and LLM tasks) live in `sona-application` (`application/`). Each service holds only the port dependencies it needs and delegates to Core-owned port traits. Domain types, port trait definitions, and errors remain in `sona-core`.
+Use-case services (History, Project, Automation, Backup, Recovery, Config, Dashboard, Diagnostics, Export, StorageUsage, Task Ledger, LLM runtime, and LLM tasks) live in `sona-application` (`application/`). Each service holds only the port dependencies it needs and delegates to Core-owned port traits. Domain types, port trait definitions, and errors remain in `sona-core`.
 
 The other standalone Application-role package is `sona-sync` (`application/sync/`), isolated because Sync needs a provider-neutral vault and lifecycle. Do not create additional Application crates per domain; consolidate new use-case services into `sona-application` unless a clear isolation boundary warrants a separate crate.
 
@@ -148,7 +148,7 @@ Live transcription is coordinated by `sona-application` through `LiveTranscripti
 
 ### Core module map (orientation)
 
-- `core/src/domain/` holds shared **product identity enums** used across LLM and automation (for example `LlmProvider`, `PolishMode` directive modes, summary templates). It is not the home of all domain logic; History, Tag, Transcription, and other domains live in their own modules under `core/src/`.
+- `core/src/domain/` holds shared **product identity enums** used across LLM and automation (for example `LlmProvider`, `PolishMode` directive modes, summary templates). It is not the home of all domain logic; History, Project, Transcription, and other domains live in their own modules under `core/src/`.
 - `core/src/history/` owns history records, validation and editing rules, and the `HistoryStore` trait (`history/store.rs`, re-exported as `sona_core::history_store`); query and mutation use-case services live in `application/src/history/`.
 
 <a id="port-placement"></a>
@@ -163,14 +163,14 @@ Core owns every port, but not in one directory. Two placements exist and the dis
 
 **Capability ports** name an infrastructure capability, never a domain aggregate: `FileSystemPort`, `PathPort`, `ClockPort`, `EventEmitterPort`, `BatchTranscriberPort`, `LlmCompletionPort`, `GpuAvailabilityPort`. A trait belongs here only if moving it into a single domain would be wrong.
 
-**Domain-owned ports** are the stores, repositories, and collaborators that belong to one domain: `HistoryStore`, `TagStore`, `AutomationStore`, `BackupStateRepository`, `RecoverySnapshotStore`, `SyncObjectStore`. They live under their domain module so the domain stays self-describing.
+**Domain-owned ports** are the stores, repositories, and collaborators that belong to one domain: `HistoryStore`, `ProjectRepository`, `AutomationStore`, `BackupStateRepository`, `RecoverySnapshotStore`, `SyncObjectStore`. They live under their domain module so the domain stays self-describing.
 
 Two rules follow, and both are enforced by `scripts/core-port-placement.test.js`:
 
 1. No `*Store` or `*Repository` trait may be declared in `core/src/ports/`. A persistence-shaped trait is by definition owned by a domain.
-2. No trait in `core/src/ports/` may be named after a domain aggregate (History, Tag, Project, Sync, Export, Automation, Backup, Recovery, TaskLedger, Dashboard, StorageUsage, AppConfig).
+2. No trait in `core/src/ports/` may be named after a domain aggregate (History, Project, Sync, Export, Automation, Backup, Recovery, TaskLedger, Dashboard, StorageUsage, AppConfig).
 
-New domain ports should use `core/src/<domain>/ports.rs`, the form already used by `backup`, `dashboard`, `export`, `storage_usage`, and `sync`. Existing `repository.rs` / `store.rs` placements in `automation`, `config`, `history`, `recovery`, `tag`, and `task_ledger` are grandfathered: they satisfy both rules above, and consolidating their file names is a separate slice, not a free cleanup.
+New domain ports should use `core/src/<domain>/ports.rs`, the form already used by `backup`, `dashboard`, `export`, `project`, `storage_usage`, and `sync`. Existing `repository.rs` / `store.rs` placements in `automation`, `config`, `history`, `recovery`, and `task_ledger` satisfy both rules above, and consolidating their file names is a separate slice.
 
 <a id="host-capability-matrix"></a>
 ## Host capability matrix
@@ -179,7 +179,7 @@ Capabilities are derived from current workspace dependencies and product scope. 
 
 | Capability | Desktop (`sona`) | CLI (`sona-cli`) | UniFFI (`sona-uniffi-bind`) |
 | --- | --- | --- | --- |
-| SQLite / History / Tag | yes | out of scope | yes |
+| SQLite / History / Project | yes | out of scope | yes |
 | Local ASR (sherpa-onnx) | yes | yes | yes |
 | Local ASR (llama.cpp) | yes | yes | no |
 | Online ASR | yes | yes | yes |
@@ -198,7 +198,7 @@ The main GGUF and matching mmproj are downloaded into a staging directory and
 published together, so an incomplete pair is never reported as installed.
 UniFFI and Android continue to expose sherpa-onnx local ASR models only.
 
-CLI is a stateless transcription host: application persistence, History/Tag, Online LLM, archive/recovery, and Sync are intentional product boundaries. Online ASR credentials come from an environment variable and are never stored by the CLI. UniFFI's media detection gap is a current host wiring limit, not a Core port absence.
+CLI is a stateless transcription host: application persistence, History/Project, Online LLM, archive/recovery, and Sync are intentional product boundaries. Online ASR credentials come from an environment variable and are never stored by the CLI. UniFFI's media detection gap is a current host wiring limit, not a Core port absence.
 
 <a id="error-boundaries"></a>
 ## Error boundaries
@@ -263,10 +263,10 @@ These items are explicit public compatibility leaves. Remove them only when the
 owning public contract is intentionally versioned; they are separate from the
 removed pre-v0.8.0 storage migrations.
 
-### Project and Legacy Tag Cleanup
+### Project and legacy archive cleanup
 
 - **Canonical model:** Project (`ProjectService` / Project pipelines and indexed `project_id`).
-- **Legacy Tag command deprecation:** The legacy Tag command surface (`tag_*`, `history_*_tag_assignments`) and tags-to-projects auto-migration have been removed. Desktop commands directly update project assignments.
+- **Legacy Tag domain removal:** Tag repository services, SQLite aliases, and desktop `active_tag` forwarding methods have been removed. Historical backup archives retain their `tags/` entry and old record shape so they can still be restored.
 - **SQLite baseline:** Minimum supported schema version is 8 (`MIN_SUPPORTED_SCHEMA_VERSION = 8`); new databases are created directly at schema 11 (`CURRENT_SCHEMA_VERSION = 11`). Legacy schemas (< 8) from the multi-tag era are deprecated and trigger a backup-and-reset flow.
 - **Host surface:** Desktop Tauri commands operate on projects (`project_*`, `history_update_project_assignments`, `history_reassign_project`).
 
@@ -284,7 +284,7 @@ Every `*_json` UniFFI export is classified in `scripts/multisurface-contracts.te
 - **`dynamic-leaf`** — permanently allowed. The payload is arbitrary user config, a provider extension document, or the legacy Project compatibility surface, so this binding does not own its schema.
 - **`pending-migration`** — reviewed debt. The export transports a complete snapshot, record, request, or result as a JSON string and must gain a typed `_v1` sibling. All reviewed `pending-migration` exports (including `complete_llm_v1`) have now been migrated and no `pending-migration` entries remain.
 
-Typed domains keep both surfaces: `_json` stays as a compatibility delegate and `_v1` carries the typed contract. Every domain is migrated: Tag, History, Task Ledger, Recovery, Automation, Storage Usage, Export, Backup, Dashboard, Diagnostics, Sync, and LLM.
+Typed domains keep both surfaces: `_json` stays as a compatibility delegate and `_v1` carries the typed contract. Every domain is migrated: History, Task Ledger, Recovery, Automation, Storage Usage, Export, Backup, Dashboard, Diagnostics, Sync, and LLM.
 
 Some `*_json` exports are permanent by design rather than debt. Besides arbitrary config and the legacy Project surface, the **parser entry points** (`llm_config_from_json`, `polish_segments_request_from_json`, and their two siblings) exist precisely to turn the app's stored JSON into a typed record — the typed form is their *output*, so a typed input would make them identity functions.
 
@@ -307,7 +307,7 @@ Each client platform owns an update mechanism tailored to its operating environm
 - Resolved outbound edges: `model-downloads` and `recovery-fs` no longer depend on `runtime-fs`; completeness rules live in Core and I/O stays local to each adapter.
 - Sync legacy secret-store registration and raw WebDAV wire shapes as host delegates for older callers.
 - `sona-sqlite` depends on `tempfile` in production dependencies because `Database` owns a read-only snapshot `TempDir` lifecycle; this is not a mistaken dev-only dependency.
-- CLI persistence, History/Tag, Online LLM, archive/recovery, and Sync remain intentionally out of scope.
+- CLI persistence, History/Project, Online LLM, archive/recovery, and Sync remain intentionally out of scope.
 
 <a id="verification"></a>
 ## Verification

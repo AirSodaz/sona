@@ -11,13 +11,13 @@ use sona_core::models::preset_models::{DEFAULT_SILERO_VAD_MODEL_ID, find_preset_
 use sona_core::ports::fs::{FileSystemError, FileSystemOperation, FileSystemPort};
 use sona_core::ports::runtime::{BatchTranscribePlanPort, ModelCatalogPort};
 use sona_core::ports::time::ClockPort;
+use sona_core::project::ports::ProjectIdGenerator;
 use sona_core::recovery::normalization::{SourcePathStatus, SourcePathStatusProvider};
 use sona_core::runtime::diagnostics::{
     DiagnosticsConfigInput, DiagnosticsCoreInput, DiagnosticsEnrichmentRepository, DiagnosticsError,
 };
 use sona_core::runtime::environment::RuntimePathKind;
 use sona_core::runtime::error::RuntimeConfigError;
-use sona_core::tag::TagIdGenerator;
 use sona_core::transcription::runtime::{
     BatchInputSource, BatchTranscribeOptions, LiveTranscribeOptions,
 };
@@ -185,7 +185,7 @@ fn uuid_generator_returns_distinct_uuid_v4_strings() {
 
 #[test]
 fn uuid_generator_implements_tag_id_port() {
-    let id = TagIdGenerator::generate_id(&UuidGenerator);
+    let id = ProjectIdGenerator::generate_id(&UuidGenerator);
     assert_eq!(uuid::Uuid::parse_str(&id).unwrap().get_version_num(), 4);
 }
 

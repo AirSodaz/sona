@@ -169,7 +169,7 @@ fn history_row_mapper_reads_columns_by_name() {
             assert_eq!(item.icon.as_deref(), Some("sparkles"));
             assert_eq!(item.kind, HistoryItemKind::Batch);
             assert_eq!(item.search_content, "Mapped search");
-                    assert_eq!(item.project_id, None);
+            assert_eq!(item.project_id.as_deref(), Some("project-name-map"));
             assert_eq!(item.status, HistoryItemStatus::Draft);
             assert_eq!(item.draft_source, Some(HistoryDraftSource::LiveRecord));
             Ok(())
@@ -1571,7 +1571,7 @@ fn workspace_query_builds_metadata_and_page_from_one_read_snapshot() {
     assert_eq!(result.filtered_items.len(), 1);
     assert_eq!(result.filtered_items[0].id, "existing");
     assert_eq!(result.summary.total_items, 1);
-    assert_eq!(result.item_counts.untagged, 1);
+    assert_eq!(result.item_counts.inbox, 1);
 }
 
 #[test]

@@ -535,9 +535,9 @@ fn seed_sync_baseline_in_transaction(
     preset: SyncPresetV1,
     now_ms: u64,
 ) -> Result<(), DatabaseError> {
-    for tag in crate::project::load_tags_in_transaction(transaction)? {
-        let sort_order = tag.sort_order;
-        crate::project::record_project_sync_fields(transaction, &tag, Some(sort_order))?;
+    for project in crate::project::load_projects_in_transaction(transaction)? {
+        let sort_order = project.sort_order;
+        crate::project::record_project_sync_fields(transaction, &project, Some(sort_order))?;
     }
     seed_history_baseline_in_transaction(transaction, now_ms)?;
     if preset != SyncPresetV1::Content {

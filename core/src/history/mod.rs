@@ -215,17 +215,10 @@ pub struct HistoryWorkspaceSummary {
 #[serde(rename_all = "camelCase")]
 pub struct HistoryWorkspaceItemCounts {
     #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
-    pub untagged: usize,
-    #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
     #[serde(default)]
     pub inbox: usize,
     #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
     pub trash: usize,
-    #[cfg_attr(
-        feature = "specta",
-        specta(type = BTreeMap<String, specta_typescript::Number>)
-    )]
-    pub by_tag_id: BTreeMap<String, usize>,
     #[cfg_attr(feature = "specta", specta(type = BTreeMap<String, specta_typescript::Number>))]
     #[serde(default)]
     pub by_project_id: BTreeMap<String, usize>,

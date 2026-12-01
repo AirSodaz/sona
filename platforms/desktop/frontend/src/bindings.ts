@@ -1642,18 +1642,14 @@ export type HistoryWorkspaceFilterType = "all" | "recording" | "batch";
 export type HistoryWorkspaceItemCounts = HistoryWorkspaceItemCounts_Serialize | HistoryWorkspaceItemCounts_Deserialize;
 
 export type HistoryWorkspaceItemCounts_Deserialize = {
-	untagged: number,
 	inbox?: number,
 	trash: number,
-	byTagId: { [key in string]: number },
 	byProjectId?: { [key in string]: number },
 };
 
 export type HistoryWorkspaceItemCounts_Serialize = {
-	untagged: number,
 	inbox: number,
 	trash: number,
-	byTagId: { [key in string]: number },
 	byProjectId: { [key in string]: number },
 };
 
@@ -2771,8 +2767,8 @@ export type OverviewStats = OverviewStats_Serialize | OverviewStats_Deserialize;
 export type OverviewStats_Deserialize = {
 	itemCount: number,
 	itemCountDisplay: string,
-	tagCount: number,
-	tagCountDisplay: string,
+	projectCount: number,
+	projectCountDisplay: string,
 	totalDurationSeconds: number,
 	totalDurationDisplay: string,
 	transcriptCharacterCount?: number | null,
@@ -2781,10 +2777,10 @@ export type OverviewStats_Deserialize = {
 	recordingCountDisplay: string,
 	batchCount: number,
 	batchCountDisplay: string,
-	untaggedCount: number,
-	untaggedCountDisplay: string,
-	taggedCount: number,
-	taggedCountDisplay: string,
+	unassignedCount: number,
+	unassignedCountDisplay: string,
+	assignedCount: number,
+	assignedCountDisplay: string,
 	recentDailyItems: ContentTrendPoint[],
 	isDeepLoaded: boolean,
 };
@@ -2792,8 +2788,8 @@ export type OverviewStats_Deserialize = {
 export type OverviewStats_Serialize = {
 	itemCount: number,
 	itemCountDisplay: string,
-	tagCount: number,
-	tagCountDisplay: string,
+	projectCount: number,
+	projectCountDisplay: string,
 	totalDurationSeconds: number,
 	totalDurationDisplay: string,
 	transcriptCharacterCount?: number,
@@ -2802,10 +2798,10 @@ export type OverviewStats_Serialize = {
 	recordingCountDisplay: string,
 	batchCount: number,
 	batchCountDisplay: string,
-	untaggedCount: number,
-	untaggedCountDisplay: string,
-	taggedCount: number,
-	taggedCountDisplay: string,
+	unassignedCount: number,
+	unassignedCountDisplay: string,
+	assignedCount: number,
+	assignedCountDisplay: string,
 	recentDailyItems: ContentTrendPoint[],
 	isDeepLoaded: boolean,
 };

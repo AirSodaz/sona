@@ -5,17 +5,17 @@ use sona_core::automation::repository::{
     AutomationStore,
 };
 use sona_core::ports::time::{ClockError, ClockPort};
-use sona_core::project::ports::ProjectRepository;
-use sona_core::project::{ProjectCascadeAction, ProjectCreateInput, ProjectPipelineConfig};
+use sona_core::project::ports::{ProjectIdGenerator, ProjectRepository};
+use sona_core::project::{
+    ProjectCascadeAction, ProjectCreateInput, ProjectError, ProjectPipelineConfig, ProjectRecord,
+};
 use sona_core::sync::{SyncEntityKind, SyncLocalRepository, SyncOperationKind, SyncPresetV1};
-use sona_core::tag::{TagError, TagIdGenerator, TagRecord, TagStore};
 use sona_sqlite::{
-    Database, SqliteAutomationRepository, SqliteProjectAdapter, SqliteProjectRepository,
-    SqliteSyncRepository,
+    Database, SqliteAutomationRepository, SqliteProjectAdapter, SqliteSyncRepository,
 };
 
 struct FixedIds;
-impl TagIdGenerator for FixedIds {
+impl ProjectIdGenerator for FixedIds {
     fn generate_id(&self) -> String {
         "fixed-id-1".to_string()
     }
@@ -28,50 +28,51 @@ impl ClockPort for FixedClock {
     }
 }
 
-fn tag(id: &str, name: &str, color: &str, sort_order: usize) -> TagRecord {
-    TagRecord {
+fn project(id: &str, name: &str, color: &str, sort_order: usize) -> ProjectRecord {
+    ProjectRecord {
         id: id.to_string(),
         name: name.to_string(),
         description: format!("{name} description"),
-        icon: "Tag".to_string(),
-        color: color.to_string(),
+        icon: Some("folder".to_string()),
+        color: Some(color.to_string()),
         sort_order,
         created_at: 10,
         updated_at: 20,
+        pipeline: None,
     }
 }
 
 #[test]
 fn project_repository_round_trips_metadata_and_reordering() {
     let db = Arc::new(Database::open_in_memory().unwrap());
-    let repository = SqliteProjectRepository::new(db);
+    let repository = SqliteProjectAdapter::new(db, Arc::new(FixedIds), Arc::new(FixedClock));
 
     repository
-        .replace_tags(vec![
-            tag("project-b", "Beta", "#2563EB", 1),
-            tag("project-a", "Alpha", "#DC2626", 0),
+        .replace_projects(vec![
+            project("project-b", "Beta", "#2563EB", 1),
+            project("project-a", "Alpha", "#DC2626", 0),
         ])
         .unwrap();
 
-    let state = repository.load_state().unwrap();
+    let state = repository.load_project_state().unwrap();
     assert_eq!(
         state
-            .tags
+            .projects
             .iter()
-            .map(|tag| tag.id.as_str())
+            .map(|project| project.id.as_str())
             .collect::<Vec<_>>(),
         ["project-a", "project-b"]
     );
-    assert_eq!(state.tags[0].color, "#DC2626");
-    assert_eq!(state.tags[0].sort_order, 0);
+    assert_eq!(state.projects[0].color.as_deref(), Some("#DC2626"));
+    assert_eq!(state.projects[0].sort_order, 0);
 
     let reordered = repository
-        .reorder_tags(vec!["project-b".to_string(), "project-a".to_string()])
+        .reorder_projects(vec!["project-b".to_string(), "project-a".to_string()])
         .unwrap();
     assert_eq!(
         reordered
             .iter()
-            .map(|tag| tag.id.as_str())
+            .map(|project| project.id.as_str())
             .collect::<Vec<_>>(),
         ["project-b", "project-a"]
     );
@@ -82,18 +83,18 @@ fn project_repository_round_trips_metadata_and_reordering() {
 #[test]
 fn project_repository_maps_database_errors_to_repository_variant() {
     let db = Arc::new(Database::open_in_memory().unwrap());
-    let repository = SqliteProjectRepository::new(db);
+    let repository = SqliteProjectAdapter::new(db, Arc::new(FixedIds), Arc::new(FixedClock));
 
     let error = repository
-        .replace_tags(vec![
-            tag("duplicate", "First", "#000000", 0),
-            tag("duplicate", "Last", "#111111", 1),
+        .replace_projects(vec![
+            project("duplicate", "First", "#000000", 0),
+            project("duplicate", "Last", "#111111", 1),
         ])
         .unwrap_err();
 
     assert!(matches!(
         error,
-        TagError::Repository(message) if message.contains("UNIQUE constraint failed")
+        ProjectError::Repository(message) if message.contains("UNIQUE constraint failed")
     ));
 }
 
@@ -230,7 +231,8 @@ fn seed_rules(automation: &SqliteAutomationRepository, rules: &[AutomationRuleRe
 #[test]
 fn project_deletion_and_replacement_clear_rule_project_ids() {
     let db = Arc::new(Database::open_in_memory().unwrap());
-    let repository = SqliteProjectRepository::new(Arc::clone(&db));
+    let repository =
+        SqliteProjectAdapter::new(Arc::clone(&db), Arc::new(FixedIds), Arc::new(FixedClock));
     let automation = SqliteAutomationRepository::new(Arc::clone(&db));
 
     let loaded_project_id = || {
@@ -242,35 +244,35 @@ fn project_deletion_and_replacement_clear_rule_project_ids() {
 
     // Deleting every project clears every rule link and disables the rule.
     assert_eq!(seed_rule(&automation, "proj-1"), "proj-1");
-    repository.replace_tags(Vec::new()).unwrap();
+    repository.replace_projects(Vec::new()).unwrap();
     assert_eq!(loaded_project_id(), "");
     assert!(!loaded_rules()[0].enabled);
 
     // Replacing projects keeps links to surviving projects only.
     repository
-        .replace_tags(vec![tag("proj-1", "Kept", "#2563EB", 0)])
+        .replace_projects(vec![project("proj-1", "Kept", "#2563EB", 0)])
         .unwrap();
     assert_eq!(seed_rule(&automation, "proj-1"), "proj-1");
     repository
-        .replace_tags(vec![tag("proj-1", "Kept", "#2563EB", 0)])
+        .replace_projects(vec![project("proj-1", "Kept", "#2563EB", 0)])
         .unwrap();
     assert_eq!(loaded_project_id(), "proj-1");
     assert!(loaded_rules()[0].enabled);
     repository
-        .replace_tags(vec![tag("proj-2", "Other", "#DC2626", 0)])
+        .replace_projects(vec![project("proj-2", "Other", "#DC2626", 0)])
         .unwrap();
     assert_eq!(loaded_project_id(), "");
     assert!(!loaded_rules()[0].enabled);
 
     // Deleting a single project clears only that project's links.
     repository
-        .replace_tags(vec![
-            tag("proj-1", "Kept", "#2563EB", 0),
-            tag("proj-2", "Other", "#DC2626", 1),
+        .replace_projects(vec![
+            project("proj-1", "Kept", "#2563EB", 0),
+            project("proj-2", "Other", "#DC2626", 1),
         ])
         .unwrap();
     seed_rules(&automation, &[automation_rule("proj-1"), keeper_rule()]);
-    repository.delete_tag("proj-1").unwrap();
+    repository.delete_project("proj-1").unwrap();
     let rules = loaded_rules();
     let cleared = rules.iter().find(|rule| rule.id == "rule-1").unwrap();
     assert_eq!(cleared.project_id, "");
@@ -288,9 +290,9 @@ fn project_cascade_disables_rules_that_lose_their_project() {
     let automation = SqliteAutomationRepository::new(Arc::clone(&db));
 
     adapter
-        .replace_tags(vec![
-            tag("proj-1", "One", "#2563EB", 0),
-            tag("proj-2", "Two", "#DC2626", 1),
+        .replace_projects(vec![
+            project("proj-1", "One", "#2563EB", 0),
+            project("proj-2", "Two", "#DC2626", 1),
         ])
         .unwrap();
 
@@ -428,7 +430,7 @@ fn delete_project_with_cascade_records_sync_outbox_for_items_and_rules() {
 }
 
 #[test]
-fn delete_tag_and_replace_tags_record_sync_outbox_for_items_and_rules() {
+fn delete_and_replace_projects_record_sync_outbox_for_items_and_rules() {
     let db = Arc::new(Database::open_in_memory().unwrap());
     let sync = SqliteSyncRepository::initialize(
         Arc::clone(&db),
@@ -438,13 +440,14 @@ fn delete_tag_and_replace_tags_record_sync_outbox_for_items_and_rules() {
         SyncPresetV1::Full,
     )
     .unwrap();
-    let repository = SqliteProjectRepository::new(Arc::clone(&db));
+    let repository =
+        SqliteProjectAdapter::new(Arc::clone(&db), Arc::new(FixedIds), Arc::new(FixedClock));
     let automation = SqliteAutomationRepository::new(Arc::clone(&db));
 
     repository
-        .replace_tags(vec![
-            tag("proj-del", "DeleteMe", "#2563EB", 0),
-            tag("proj-rep", "ReplaceMe", "#DC2626", 1),
+        .replace_projects(vec![
+            project("proj-del", "DeleteMe", "#2563EB", 0),
+            project("proj-rep", "ReplaceMe", "#DC2626", 1),
         ])
         .unwrap();
     let mut rule_del = automation_rule("proj-del");
@@ -470,8 +473,8 @@ fn delete_tag_and_replace_tags_record_sync_outbox_for_items_and_rules() {
     })
     .unwrap();
 
-    repository.delete_tag("proj-del").unwrap();
-    repository.replace_tags(vec![]).unwrap();
+    repository.delete_project("proj-del").unwrap();
+    repository.replace_projects(vec![]).unwrap();
 
     let ops = sync
         .load_pending_operations(SyncPresetV1::Full, 512, usize::MAX)

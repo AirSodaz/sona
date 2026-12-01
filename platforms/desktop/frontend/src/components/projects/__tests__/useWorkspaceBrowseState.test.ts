@@ -429,7 +429,7 @@ describe('useWorkspaceBrowseState', () => {
           batchCount: 0,
         },
         itemCounts: {
-          untagged: 0,
+          inbox: 0,
           trash: 0,
           byProjectId: { 'project-1': 1 },
         },
@@ -476,7 +476,7 @@ describe('useWorkspaceBrowseState', () => {
           batchCount: 0,
         },
         itemCounts: {
-          untagged: 0,
+          inbox: 0,
           trash: 0,
           byProjectId: { 'project-1': 1 },
         },

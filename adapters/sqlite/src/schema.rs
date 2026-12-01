@@ -1282,7 +1282,7 @@ mod tests {
     fn test_future_schema_version_is_rejected() {
         let db = Database::open_in_memory().unwrap();
         db.with_connection(|conn| {
-            conn.execute("INSERT INTO schema_version (version) VALUES (12)", [])?;
+            conn.execute("INSERT INTO schema_version (version) VALUES (13)", [])?;
             Ok(())
         })
         .unwrap();
@@ -1291,11 +1291,11 @@ mod tests {
         assert!(matches!(
             err,
             DatabaseError::UnsupportedSchemaVersion {
-                found: 12,
+                found: 13,
                 current: 12
             }
         ));
-        assert_eq!(schema_versions(&db), vec![11, 12]);
+        assert_eq!(schema_versions(&db), vec![12, 13]);
     }
 
     #[test]
@@ -1638,7 +1638,6 @@ mod tests {
                     "recoverable",
                     "stage",
                     "history_id",
-                    "project_id",
                     "file_path",
                     "automation_rule_id",
                     "source_fingerprint",
@@ -1646,6 +1645,7 @@ mod tests {
                     "template_id",
                     "target_language",
                     "version",
+                    "project_id",
                 ]
             );
 

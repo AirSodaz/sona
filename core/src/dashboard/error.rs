@@ -5,7 +5,7 @@ pub enum DashboardError {
     #[error("History repository error: {0}")]
     HistoryRepository(String),
 
-    #[error("Tag repository error: {0}")]
+    #[error("Project repository error: {0}")]
     ProjectRepository(String),
 
     #[error("Analytics repository error: {0}")]

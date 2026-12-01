@@ -12,6 +12,7 @@ use sona_core::automation::repository::{
     AutomationProcessedRecord, AutomationRepositoryState, AutomationRuleRecord,
     AutomationRuleRecordExportConfig, AutomationRuleRecordStageConfig,
 };
+use sona_core::backup::LegacyBackupProjectRecord;
 use sona_core::backup::{
     BackupApplyResult, BackupArchivePort, BackupDataset, BackupError, BackupExportRequest,
     BackupInspectRequest, BackupManifest, BackupManifestCounts, BackupManifestScopes,
@@ -22,7 +23,6 @@ use sona_core::history::{
     HistoryItemStatus,
 };
 use sona_core::ports::time::{ClockError, ClockPort};
-use sona_core::tag::TagRecord;
 use tar::{EntryType, Header};
 use uuid::Uuid;
 
@@ -36,8 +36,8 @@ struct TestEntry {
     entry_type: EntryType,
 }
 
-fn tag() -> TagRecord {
-    TagRecord {
+fn tag() -> LegacyBackupProjectRecord {
+    LegacyBackupProjectRecord {
         id: "tag-1".to_string(),
         name: "Tag One".to_string(),
         description: "Test tag".to_string(),

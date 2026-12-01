@@ -4,7 +4,7 @@ pub mod backup;
 pub mod config;
 pub mod dashboard;
 /// Shared product-identity enums (LLM providers, polish presets, summary templates).
-/// Full domain modules live alongside this one (`history`, `tag`, `transcription`, …).
+/// Full domain modules live alongside this one (`history`, `transcription`, …).
 pub mod domain;
 pub mod export;
 pub mod history;
@@ -22,7 +22,6 @@ pub mod runtime;
 pub use runtime::app_update;
 pub mod storage_usage;
 pub mod sync;
-pub mod tag;
 pub mod task_ledger;
 pub mod text;
 pub mod transcription;

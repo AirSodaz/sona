@@ -3,23 +3,19 @@ use crate::ports::Database as DatabasePort;
 use rusqlite::OptionalExtension;
 use rusqlite::types::Type;
 use serde_json::{Map, Value, json};
-use sona_application::tag::TagRepositoryService;
+use sona_core::backup::LegacyBackupProjectRecord;
 use sona_core::dashboard::error::DashboardError;
 use sona_core::dashboard::ports::ProjectRepository as DashboardProjectRepository;
 use sona_core::ports::time::ClockPort;
+use sona_core::project::ports::ProjectIdGenerator;
 use sona_core::project::ports::ProjectRepository;
 use sona_core::project::{
     ProjectCascadeAction, ProjectCreateInput, ProjectError, ProjectPipelineConfig, ProjectRecord,
     ProjectRepositorySnapshot, ProjectUpdateInput,
 };
 use sona_core::sync::SyncEntityKind;
-use sona_core::tag::{
-    ActiveTagSelection, TagCreateInput, TagError, TagIdGenerator, TagListOptions, TagPatch,
-    TagRecord, TagRepositorySnapshot, TagStore, TagStoredState, TagUpdateInput,
-};
 use std::sync::Arc;
 
-use crate::legacy_change_time;
 use crate::sync_repository::{
     record_local_delete_in_transaction, record_local_field_change_in_transaction,
 };
@@ -36,24 +32,20 @@ where
 
 crate::impl_db_repository!(SqliteProjectRepository);
 
-pub type SqliteTagRepository<D = crate::Database> = SqliteProjectRepository<D>;
-
 pub struct SqliteProjectAdapter<D = crate::Database>
 where
     D: DatabasePort,
 {
     repository: SqliteProjectRepository<D>,
-    ids: Arc<dyn TagIdGenerator>,
+    ids: Arc<dyn ProjectIdGenerator>,
     clock: Arc<dyn ClockPort>,
 }
-
-pub type SqliteTagAdapter<D = crate::Database> = SqliteProjectAdapter<D>;
 
 impl<D> SqliteProjectAdapter<D>
 where
     D: DatabasePort,
 {
-    pub fn new(db: Arc<D>, ids: Arc<dyn TagIdGenerator>, clock: Arc<dyn ClockPort>) -> Self {
+    pub fn new(db: Arc<D>, ids: Arc<dyn ProjectIdGenerator>, clock: Arc<dyn ClockPort>) -> Self {
         Self {
             repository: SqliteProjectRepository::new(db),
             ids,
@@ -61,9 +53,6 @@ where
         }
     }
 
-    pub fn load_state(&self) -> Result<TagRepositorySnapshot, TagError> {
-        self.service().load_state()
-    }
     pub fn load_project_state(&self) -> Result<ProjectRepositorySnapshot, ProjectError>
     where
         D: 'static,
@@ -77,76 +66,110 @@ where
     }
 
     pub fn replace_projects(&self, projects: Vec<ProjectRecord>) -> Result<(), ProjectError> {
-        let tags = projects
-            .into_iter()
-            .map(|p| TagRecord {
-                id: p.id,
-                name: p.name,
-                description: p.description,
-                icon: p.icon.unwrap_or_default(),
-                color: p.color.unwrap_or_default(),
-                sort_order: p.sort_order,
-                created_at: p.created_at,
-                updated_at: p.updated_at,
+        let stored_projects = projects
+            .iter()
+            .map(|project| LegacyBackupProjectRecord {
+                id: project.id.clone(),
+                name: project.name.clone(),
+                description: project.description.clone(),
+                icon: project.icon.clone().unwrap_or_default(),
+                color: project.color.clone().unwrap_or_default(),
+                sort_order: project.sort_order,
+                created_at: project.created_at,
+                updated_at: project.updated_at,
             })
-            .collect();
-        self.replace_tags(tags)
-            .map_err(|e| ProjectError::Repository(e.to_string()))
+            .collect::<Vec<_>>();
+        let now_ms = self
+            .clock
+            .now_ms()
+            .map_err(|error| ProjectError::Repository(error.to_string()))?;
+        self.repository
+            .get_db()
+            .and_then(|db| {
+                db.with_rw_transaction(|tx| {
+                    let existing_ids: std::collections::BTreeSet<String> = {
+                        let mut stmt = tx.prepare_cached("SELECT id FROM projects")?;
+                        let rows = stmt.query_map([], |row| row.get(0))?;
+                        rows.collect::<Result<_, _>>()?
+                    };
+                    let removed_ids = existing_ids
+                        .iter()
+                        .filter(|id| !projects.iter().any(|project| &project.id == *id))
+                        .cloned()
+                        .collect::<std::collections::BTreeSet<_>>();
+                    let affected_history_ids = load_affected_project_ids(
+                        tx,
+                        "SELECT id, project_id FROM history_items WHERE project_id IS NOT NULL AND status = 'complete'",
+                        &removed_ids,
+                    )?;
+                    let affected_rule_ids = load_affected_project_ids(
+                        tx,
+                        "SELECT id, project_id FROM automation_rules WHERE project_id != ''",
+                        &removed_ids,
+                    )?;
+                    replace_projects_in_transaction(tx, &stored_projects)?;
+                    for item_id in &affected_history_ids {
+                        record_history_project_clear_in_transaction(tx, item_id, now_ms)?;
+                    }
+                    for rule_id in &affected_rule_ids {
+                        record_rule_project_clear_in_transaction(tx, rule_id, now_ms)?;
+                    }
+                    for project_id in &removed_ids {
+                        record_local_delete_in_transaction(
+                            tx,
+                            SyncEntityKind::Project,
+                            project_id,
+                            now_ms,
+                        )?;
+                    }
+                    for (project, stored_project) in projects.iter().zip(&stored_projects) {
+                        record_project_sync_fields(tx, stored_project, Some(project.sort_order))?;
+                        if let Some(pipeline) = project.pipeline.as_ref() {
+                            let payload = serde_json::to_string(pipeline)
+                                .map_err(DatabaseError::SerializationError)?;
+                            tx.execute(
+                                "INSERT INTO project_pipelines (project_id, pipeline_json, updated_at) VALUES (?1, ?2, ?3) ON CONFLICT(project_id) DO UPDATE SET pipeline_json = excluded.pipeline_json, updated_at = excluded.updated_at",
+                                rusqlite::params![project.id, payload, project.updated_at as i64],
+                            )?;
+                            record_local_field_change_in_transaction(
+                                tx,
+                                SyncEntityKind::Project,
+                                &project.id,
+                                "pipeline",
+                                serde_json::to_value(pipeline)
+                                    .map_err(DatabaseError::SerializationError)?,
+                                now_ms,
+                            )?;
+                        } else {
+                            tx.execute(
+                                "DELETE FROM project_pipelines WHERE project_id = ?1",
+                                [&project.id],
+                            )?;
+                        }
+                    }
+                    Ok(())
+                })
+            })
+            .map_err(|error| ProjectError::Repository(error.to_string()))
     }
 
-    pub fn replace_projects_json(
-        &self,
-        projects: Vec<serde_json::Value>,
-    ) -> Result<(), ProjectError> {
-        self.replace_tags_json(projects)
-            .map_err(|e| ProjectError::Repository(e.to_string()))
-    }
-
-    pub fn list_tags(&self, options: TagListOptions) -> Result<Vec<TagRecord>, TagError> {
-        self.service().list_tags(options)
-    }
-
-    pub fn replace_tags_json(&self, tags: Vec<Value>) -> Result<(), TagError> {
-        self.service().replace_tags_json(tags)
-    }
-
-    pub fn replace_tags(&self, tags: Vec<TagRecord>) -> Result<(), TagError> {
-        self.service().replace_tags(tags)
-    }
-
-    pub fn create_tag(&self, input: TagCreateInput) -> Result<TagRecord, TagError> {
-        self.service().create_tag(input)
-    }
-
-    pub fn update_tag_json(
-        &self,
-        tag_id: &str,
-        updates: Value,
-    ) -> Result<Option<TagRecord>, TagError> {
-        self.service().update_tag_json(tag_id, updates)
-    }
-
-    pub fn update_tag(
-        &self,
-        tag_id: &str,
-        updates: TagUpdateInput,
-    ) -> Result<Option<TagRecord>, TagError> {
-        self.service().update_tag(tag_id, updates)
-    }
-
-    pub fn delete_tag(&self, tag_id: &str) -> Result<(), TagError> {
-        self.service().delete_tag(tag_id)
+    pub fn replace_projects_json(&self, values: Vec<Value>) -> Result<(), ProjectError> {
+        let projects = values
+            .into_iter()
+            .map(serde_json::from_value)
+            .collect::<Result<Vec<ProjectRecord>, _>>()?;
+        self.replace_projects(projects)
     }
 
     pub fn delete_project_with_cascade(
         &self,
         project_id: &str,
         cascade_action: ProjectCascadeAction,
-    ) -> Result<(), TagError> {
+    ) -> Result<(), ProjectError> {
         let now_ms = self
             .clock
             .now_ms()
-            .map_err(|error| TagError::Repository(error.to_string()))?;
+            .map_err(|error| ProjectError::Repository(error.to_string()))?;
         self.repository
             .get_db()
             .and_then(|db| {
@@ -223,19 +246,7 @@ where
                     Ok(())
                 })
             })
-            .map_err(|error| TagError::Repository(error.to_string()))
-    }
-
-    pub fn reorder_tags(&self, tag_ids: Vec<String>) -> Result<Vec<TagRecord>, TagError> {
-        self.service().reorder_tags(tag_ids)
-    }
-
-    pub fn get_active_tag_selection(&self) -> Result<ActiveTagSelection, TagError> {
-        self.service().get_active_tag_selection()
-    }
-
-    pub fn set_active_tag_id(&self, tag_id: Option<String>) -> Result<(), TagError> {
-        self.service().set_active_tag_id(tag_id)
+            .map_err(|error| ProjectError::Repository(error.to_string()))
     }
 
     /// Loads the deterministic pipeline attached to a project. Pipelines are
@@ -243,7 +254,7 @@ where
     pub fn get_project_pipeline(
         &self,
         project_id: &str,
-    ) -> Result<Option<ProjectPipelineConfig>, TagError> {
+    ) -> Result<Option<ProjectPipelineConfig>, ProjectError> {
         self.repository
             .get_db()
             .and_then(|db| {
@@ -261,7 +272,7 @@ where
                     .transpose()
                 })
             })
-            .map_err(|error| TagError::Repository(error.to_string()))
+            .map_err(|error| ProjectError::Repository(error.to_string()))
     }
 
     /// Persists (or replaces) a project's pipeline snapshot.
@@ -269,13 +280,13 @@ where
         &self,
         project_id: &str,
         pipeline: &ProjectPipelineConfig,
-    ) -> Result<(), TagError> {
+    ) -> Result<(), ProjectError> {
         let payload = serde_json::to_string(pipeline)
-            .map_err(|error| TagError::Repository(error.to_string()))?;
+            .map_err(|error| ProjectError::Repository(error.to_string()))?;
         let now_ms = self
             .clock
             .now_ms()
-            .map_err(|error| TagError::Repository(error.to_string()))?;
+            .map_err(|error| ProjectError::Repository(error.to_string()))?;
         self.repository
             .get_db()
             .and_then(|db| {
@@ -297,11 +308,7 @@ where
                     Ok(())
                 })
             })
-            .map_err(|error| TagError::Repository(error.to_string()))
-    }
-
-    fn service(&self) -> TagRepositoryService<'_> {
-        TagRepositoryService::new(&self.repository, self.ids.as_ref(), self.clock.as_ref())
+            .map_err(|error| ProjectError::Repository(error.to_string()))
     }
 }
 
@@ -394,21 +401,6 @@ fn project_insert_sql() -> String {
     )
 }
 
-fn project_upsert_sql() -> String {
-    let update_assignments = PROJECT_COLUMNS
-        .iter()
-        .filter(|&&col| col != "id")
-        .map(|col| format!("{col} = excluded.{col}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!(
-        "INSERT INTO projects ({}) VALUES ({}) ON CONFLICT(id) DO UPDATE SET {}",
-        project_column_list(&PROJECT_COLUMNS),
-        project_named_param_list(&PROJECT_COLUMNS),
-        update_assignments
-    )
-}
-
 fn project_update_sql() -> String {
     let assignments = PROJECT_UPDATE_COLUMNS
         .iter()
@@ -418,48 +410,39 @@ fn project_update_sql() -> String {
     format!("UPDATE projects SET {assignments} WHERE id = :id")
 }
 
-fn load_projects(conn: &rusqlite::Connection) -> Result<Vec<TagRecord>, DatabaseError> {
+fn load_projects(
+    conn: &rusqlite::Connection,
+) -> Result<Vec<LegacyBackupProjectRecord>, DatabaseError> {
     let columns = project_select_columns();
     let mut stmt = conn.prepare_cached(&format!(
         "SELECT {columns} FROM projects ORDER BY sort_order, id"
     ))?;
-    let rows = stmt.query_map([], map_row_to_tag)?;
-    let mut tags = Vec::new();
+    let rows = stmt.query_map([], map_row_to_project)?;
+    let mut projects = Vec::new();
     for row in rows {
-        tags.push(row?);
+        projects.push(row?);
     }
-    Ok(tags)
+    Ok(projects)
 }
 
-pub(crate) fn load_tags_in_transaction(
+pub(crate) fn load_projects_in_transaction(
     tx: &rusqlite::Transaction<'_>,
-) -> Result<Vec<TagRecord>, DatabaseError> {
+) -> Result<Vec<LegacyBackupProjectRecord>, DatabaseError> {
     load_projects(tx)
 }
 
-pub(crate) fn insert_tags_in_transaction(
+pub(crate) fn insert_projects_in_transaction(
     tx: &rusqlite::Transaction<'_>,
-    tags: &[TagRecord],
+    projects: &[LegacyBackupProjectRecord],
 ) -> Result<(), DatabaseError> {
     let sql = project_insert_sql();
-    for tag in tags {
-        write_tag_row(tx, &sql, tag)?;
+    for project in projects {
+        write_project_row(tx, &sql, project)?;
     }
     Ok(())
 }
 
-fn upsert_tags_in_transaction(
-    tx: &rusqlite::Transaction<'_>,
-    tags: &[TagRecord],
-) -> Result<(), DatabaseError> {
-    let sql = project_upsert_sql();
-    for tag in tags {
-        write_tag_row(tx, &sql, tag)?;
-    }
-    Ok(())
-}
-
-pub(crate) fn delete_tags_in_transaction(
+pub(crate) fn delete_projects_in_transaction(
     tx: &rusqlite::Transaction<'_>,
 ) -> Result<(), DatabaseError> {
     tx.execute(
@@ -470,9 +453,9 @@ pub(crate) fn delete_tags_in_transaction(
     Ok(())
 }
 
-pub(crate) fn replace_tags_in_transaction(
+fn replace_projects_in_transaction(
     tx: &rusqlite::Transaction<'_>,
-    tags: &[TagRecord],
+    projects: &[LegacyBackupProjectRecord],
 ) -> Result<(), DatabaseError> {
     tx.execute(
         "CREATE TEMPORARY TABLE keep_projects (id TEXT PRIMARY KEY)",
@@ -480,8 +463,8 @@ pub(crate) fn replace_tags_in_transaction(
     )?;
     {
         let mut keep = tx.prepare_cached("INSERT INTO keep_projects (id) VALUES (?1)")?;
-        for tag in tags.iter().filter(|tag| !tag.id.is_empty()) {
-            keep.execute([tag.id.as_str()])?;
+        for project in projects.iter().filter(|project| !project.id.is_empty()) {
+            keep.execute([project.id.as_str()])?;
         }
     }
     tx.execute(
@@ -495,274 +478,41 @@ pub(crate) fn replace_tags_in_transaction(
         [],
     )?;
     tx.execute("DROP TABLE keep_projects", [])?;
-    upsert_tags_in_transaction(tx, tags)
+
+    let assignments = PROJECT_COLUMNS
+        .iter()
+        .filter(|&&column| column != "id")
+        .map(|column| format!("{column} = excluded.{column}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        "INSERT INTO projects ({}) VALUES ({}) ON CONFLICT(id) DO UPDATE SET {assignments}",
+        project_column_list(&PROJECT_COLUMNS),
+        project_named_param_list(&PROJECT_COLUMNS)
+    );
+    for project in projects {
+        write_project_row(tx, &sql, project)?;
+    }
+    Ok(())
 }
 
-impl<D> SqliteProjectRepository<D>
-where
-    D: DatabasePort,
-{
-    fn list_tags(conn: &rusqlite::Connection) -> Result<Vec<TagRecord>, DatabaseError> {
-        load_projects(conn)
-    }
-
-    fn get_by_id_from_conn(
-        conn: &rusqlite::Connection,
-        tag_id: &str,
-    ) -> Result<Option<TagRecord>, DatabaseError> {
-        let columns = project_select_columns();
-        let mut stmt =
-            conn.prepare_cached(&format!("SELECT {columns} FROM projects WHERE id = ?1"))?;
-        let mut rows = stmt.query([tag_id])?;
-        if let Some(row) = rows.next()? {
-            Ok(Some(map_row_to_tag(row)?))
-        } else {
-            Ok(None)
+fn load_affected_project_ids(
+    tx: &rusqlite::Transaction<'_>,
+    query: &str,
+    removed_project_ids: &std::collections::BTreeSet<String>,
+) -> Result<Vec<String>, DatabaseError> {
+    let mut stmt = tx.prepare(query)?;
+    let rows = stmt.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut affected_ids = Vec::new();
+    for row in rows {
+        let (entity_id, project_id) = row?;
+        if removed_project_ids.contains(&project_id) {
+            affected_ids.push(entity_id);
         }
     }
-}
-
-impl<D> TagStore for SqliteProjectRepository<D>
-where
-    D: DatabasePort,
-{
-    fn load_state(&self) -> Result<TagStoredState, TagError> {
-        self.get_db()
-            .and_then(|db| {
-                db.with_read_connection(|conn| {
-                    let tx = conn
-                        .unchecked_transaction()
-                        .map_err(DatabaseError::QueryError)?;
-                    let tags = Self::list_tags(&tx)?;
-                    let active_tag_setting_json = tx
-                        .query_row(
-                            "SELECT value FROM app_settings WHERE key = ?1",
-                            [ACTIVE_PROJECT_SETTINGS_KEY],
-                            |row| row.get(0),
-                        )
-                        .optional()?;
-                    tx.commit().map_err(DatabaseError::QueryError)?;
-                    Ok(TagStoredState {
-                        tags,
-                        active_tag_setting_json,
-                    })
-                })
-            })
-            .map_err(|error| TagError::Repository(error.to_string()))
-    }
-
-    fn insert_tag(&self, tag: TagRecord) -> Result<TagRecord, TagError> {
-        self.get_db()
-            .and_then(|db| {
-                db.with_transaction(|tx| {
-                    write_tag_row(tx, &project_insert_sql(), &tag)?;
-                    record_project_sync_fields(tx, &tag, None)?;
-                    Ok(())
-                })
-            })
-            .map_err(|error| TagError::Repository(error.to_string()))?;
-        Ok(tag)
-    }
-
-    fn update_tag(
-        &self,
-        tag_id: &str,
-        patch: TagPatch,
-        updated_at: u64,
-    ) -> Result<Option<TagRecord>, TagError> {
-        self.get_db()
-            .and_then(|db| {
-                db.with_rw_transaction(|tx| {
-                    let Some(mut tag) = Self::get_by_id_from_conn(tx, tag_id)? else {
-                        return Ok(None);
-                    };
-                    apply_patch(&mut tag, patch);
-                    tag.updated_at = updated_at;
-                    update_tag_row(tx, &tag)?;
-                    record_project_sync_fields(tx, &tag, None)?;
-                    Ok(Some(tag))
-                })
-            })
-            .map_err(|error| TagError::Repository(error.to_string()))
-    }
-
-    fn delete_tag(&self, tag_id: &str) -> Result<(), TagError> {
-        let now_ms = legacy_change_time::now_ms();
-        self.get_db()
-            .and_then(|db| {
-                db.with_rw_transaction(|tx| {
-                    let affected_item_ids: Vec<String> = {
-                        let mut stmt = tx.prepare(
-                            "SELECT id FROM history_items WHERE project_id = ?1 AND status = 'complete'",
-                        )?;
-                        let rows = stmt.query_map([tag_id], |row| row.get::<_, String>(0))?;
-                        rows.collect::<Result<Vec<_>, _>>()?
-                    };
-                    tx.execute(
-                        "UPDATE history_items SET project_id = NULL WHERE project_id = ?1",
-                        [tag_id],
-                    )?;
-                    for item_id in &affected_item_ids {
-                        record_history_project_clear_in_transaction(tx, item_id, now_ms)?;
-                    }
-                    let affected_rule_ids: Vec<String> = {
-                        let mut stmt = tx.prepare(
-                            "SELECT id FROM automation_rules WHERE project_id = ?1",
-                        )?;
-                        let rows = stmt.query_map([tag_id], |row| row.get::<_, String>(0))?;
-                        rows.collect::<Result<Vec<_>, _>>()?
-                    };
-                    tx.execute(
-                        "UPDATE automation_rules SET project_id = '', enabled = 0 WHERE project_id = ?1",
-                        [tag_id],
-                    )?;
-                    for rule_id in &affected_rule_ids {
-                        record_rule_project_clear_in_transaction(tx, rule_id, now_ms)?;
-                    }
-                    tx.execute("DELETE FROM projects WHERE id = ?1", [tag_id])?;
-                    record_local_delete_in_transaction(
-                        tx,
-                        SyncEntityKind::Project,
-                        tag_id,
-                        now_ms,
-                    )?;
-                    Ok(())
-                })
-            })
-            .map_err(|error| TagError::Repository(error.to_string()))
-    }
-
-    fn replace_tags(&self, tags: Vec<TagRecord>) -> Result<(), TagError> {
-        let now_ms = legacy_change_time::now_ms();
-        self.get_db()
-            .and_then(|db| {
-                db.with_rw_transaction(|tx| {
-                    let existing_ids = load_projects(tx)?
-                        .into_iter()
-                        .map(|tag| tag.id)
-                        .collect::<Vec<_>>();
-                    let removed_ids: std::collections::BTreeSet<&str> = existing_ids
-                        .iter()
-                        .map(String::as_str)
-                        .filter(|existing_id| !tags.iter().any(|tag| tag.id == *existing_id))
-                        .collect();
-                    let (affected_item_ids, affected_rule_ids) = if removed_ids.is_empty() {
-                        (Vec::new(), Vec::new())
-                    } else {
-                        let item_ids: Vec<String> = {
-                            let mut stmt = tx.prepare(
-                                "SELECT id, project_id FROM history_items WHERE project_id IS NOT NULL AND status = 'complete'",
-                            )?;
-                            let rows = stmt.query_map([], |row| {
-                                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                            })?;
-                            let mut matched = Vec::new();
-                            for row in rows {
-                                let (item_id, project_id) = row?;
-                                if removed_ids.contains(project_id.as_str()) {
-                                    matched.push(item_id);
-                                }
-                            }
-                            matched
-                        };
-                        let rule_ids: Vec<String> = {
-                            let mut stmt = tx.prepare(
-                                "SELECT id, project_id FROM automation_rules WHERE project_id != ''",
-                            )?;
-                            let rows = stmt.query_map([], |row| {
-                                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                            })?;
-                            let mut matched = Vec::new();
-                            for row in rows {
-                                let (rule_id, project_id) = row?;
-                                if removed_ids.contains(project_id.as_str()) {
-                                    matched.push(rule_id);
-                                }
-                            }
-                            matched
-                        };
-                        (item_ids, rule_ids)
-                    };
-                    replace_tags_in_transaction(tx, &tags)?;
-                    for item_id in &affected_item_ids {
-                        record_history_project_clear_in_transaction(tx, item_id, now_ms)?;
-                    }
-                    for rule_id in &affected_rule_ids {
-                        record_rule_project_clear_in_transaction(tx, rule_id, now_ms)?;
-                    }
-                    for existing_id in &removed_ids {
-                        record_local_delete_in_transaction(
-                            tx,
-                            SyncEntityKind::Project,
-                            existing_id,
-                            now_ms,
-                        )?;
-                    }
-                    for tag in &tags {
-                        record_project_sync_fields(tx, tag, Some(tag.sort_order))?;
-                    }
-                    Ok(())
-                })
-            })
-            .map_err(|error| TagError::Repository(error.to_string()))
-    }
-
-    fn reorder_tags(&self, tag_ids: Vec<String>) -> Result<Vec<TagRecord>, TagError> {
-        self.get_db()
-            .and_then(|db| {
-                db.with_rw_transaction(|tx| {
-                    let existing_ids = {
-                        let mut stmt = tx.prepare_cached("SELECT id FROM projects")?;
-                        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
-                        rows.collect::<Result<std::collections::HashSet<_>, _>>()?
-                    };
-                    let requested_ids = tag_ids
-                        .iter()
-                        .cloned()
-                        .collect::<std::collections::HashSet<_>>();
-                    if requested_ids.len() != tag_ids.len() || requested_ids != existing_ids {
-                        return Err(DatabaseError::Internal(
-                            "Project reorder must contain every project exactly once.".to_string(),
-                        ));
-                    }
-                    let mut stmt =
-                        tx.prepare_cached("UPDATE projects SET sort_order = ?1 WHERE id = ?2")?;
-                    for (sort_order, id) in tag_ids.iter().enumerate() {
-                        stmt.execute(rusqlite::params![sort_order as i64, id])?;
-                    }
-                    drop(stmt);
-                    let tags = Self::list_tags(tx)?;
-                    let now_ms = legacy_change_time::now_ms();
-                    for tag in &tags {
-                        record_local_field_change_in_transaction(
-                            tx,
-                            SyncEntityKind::Project,
-                            &tag.id,
-                            "sortOrder",
-                            serde_json::json!(tag.sort_order),
-                            now_ms,
-                        )?;
-                    }
-                    Ok(tags)
-                })
-            })
-            .map_err(|error| TagError::Repository(error.to_string()))
-    }
-
-    fn set_active_tag_setting_json(&self, setting_json: String) -> Result<(), TagError> {
-        self.get_db()
-            .and_then(|db| {
-                db.with_transaction(|tx| {
-                    tx.execute(
-                        "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
-                         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                        rusqlite::params![ACTIVE_PROJECT_SETTINGS_KEY, setting_json],
-                    )?;
-                    Ok(())
-                })
-            })
-            .map_err(|error| TagError::Repository(error.to_string()))
-    }
+    Ok(affected_ids)
 }
 
 fn record_history_project_clear_in_transaction(
@@ -778,6 +528,26 @@ fn record_history_project_clear_in_transaction(
         Value::Null,
         now_ms,
     )
+}
+
+impl<D> SqliteProjectRepository<D>
+where
+    D: DatabasePort,
+{
+    fn get_by_id_from_conn(
+        conn: &rusqlite::Connection,
+        project_id: &str,
+    ) -> Result<Option<LegacyBackupProjectRecord>, DatabaseError> {
+        let columns = project_select_columns();
+        let mut stmt =
+            conn.prepare_cached(&format!("SELECT {columns} FROM projects WHERE id = ?1"))?;
+        let mut rows = stmt.query([project_id])?;
+        if let Some(row) = rows.next()? {
+            Ok(Some(map_row_to_project(row)?))
+        } else {
+            Ok(None)
+        }
+    }
 }
 
 fn record_rule_project_clear_in_transaction(
@@ -797,17 +567,17 @@ fn record_rule_project_clear_in_transaction(
 
 pub(crate) fn record_project_sync_fields(
     tx: &rusqlite::Transaction<'_>,
-    tag: &TagRecord,
+    project: &LegacyBackupProjectRecord,
     sort_order: Option<usize>,
 ) -> Result<(), DatabaseError> {
-    let now_ms = tag.updated_at.max(tag.created_at);
+    let now_ms = project.updated_at.max(project.created_at);
     let mut fields = vec![
-        ("name", serde_json::json!(tag.name)),
-        ("description", serde_json::json!(tag.description)),
-        ("icon", serde_json::json!(tag.icon)),
-        ("color", serde_json::json!(tag.color)),
-        ("createdAt", serde_json::json!(tag.created_at)),
-        ("updatedAt", serde_json::json!(tag.updated_at)),
+        ("name", serde_json::json!(project.name)),
+        ("description", serde_json::json!(project.description)),
+        ("icon", serde_json::json!(project.icon)),
+        ("color", serde_json::json!(project.color)),
+        ("createdAt", serde_json::json!(project.created_at)),
+        ("updatedAt", serde_json::json!(project.updated_at)),
     ];
     if let Some(sort_order) = sort_order {
         fields.push(("sortOrder", serde_json::json!(sort_order)));
@@ -816,7 +586,7 @@ pub(crate) fn record_project_sync_fields(
         record_local_field_change_in_transaction(
             tx,
             SyncEntityKind::Project,
-            &tag.id,
+            &project.id,
             field,
             value,
             now_ms,
@@ -825,58 +595,61 @@ pub(crate) fn record_project_sync_fields(
     Ok(())
 }
 
-fn write_tag_row(
+fn write_project_row(
     conn: &rusqlite::Connection,
     sql: &str,
-    tag: &TagRecord,
+    project: &LegacyBackupProjectRecord,
 ) -> Result<(), rusqlite::Error> {
     conn.execute(
         sql,
         rusqlite::named_params! {
-            ":id": &tag.id,
-            ":name": &tag.name,
-            ":description": &tag.description,
-            ":icon": &tag.icon,
-            ":color": &tag.color,
-            ":sort_order": tag.sort_order as i64,
-            ":created_at": tag.created_at as i64,
-            ":updated_at": tag.updated_at as i64,
+            ":id": &project.id,
+            ":name": &project.name,
+            ":description": &project.description,
+            ":icon": &project.icon,
+            ":color": &project.color,
+            ":sort_order": project.sort_order as i64,
+            ":created_at": project.created_at as i64,
+            ":updated_at": project.updated_at as i64,
         },
     )?;
     Ok(())
 }
 
-fn update_tag_row(conn: &rusqlite::Connection, tag: &TagRecord) -> Result<(), rusqlite::Error> {
+fn update_project_row(
+    conn: &rusqlite::Connection,
+    project: &LegacyBackupProjectRecord,
+) -> Result<(), rusqlite::Error> {
     conn.execute(
         &project_update_sql(),
         rusqlite::named_params! {
-            ":name": &tag.name,
-            ":icon": &tag.icon,
-            ":color": &tag.color,
-            ":description": &tag.description,
-            ":updated_at": tag.updated_at as i64,
-            ":id": &tag.id,
+            ":name": &project.name,
+            ":icon": &project.icon,
+            ":color": &project.color,
+            ":description": &project.description,
+            ":updated_at": project.updated_at as i64,
+            ":id": &project.id,
         },
     )?;
     Ok(())
 }
 
-fn apply_patch(tag: &mut TagRecord, patch: TagPatch) {
-    if let Some(value) = patch.name {
-        tag.name = value;
+fn apply_project_update(project: &mut LegacyBackupProjectRecord, updates: ProjectUpdateInput) {
+    if let Some(value) = updates.name {
+        project.name = value;
     }
-    if let Some(value) = patch.icon {
-        tag.icon = value;
+    if let Some(value) = updates.icon {
+        project.icon = value;
     }
-    if let Some(value) = patch.color {
-        tag.color = value;
+    if let Some(value) = updates.color {
+        project.color = value;
     }
-    if let Some(value) = patch.description {
-        tag.description = value;
+    if let Some(value) = updates.description {
+        project.description = value;
     }
 }
 
-fn map_row_to_tag(row: &rusqlite::Row) -> rusqlite::Result<TagRecord> {
+fn map_row_to_project(row: &rusqlite::Row) -> rusqlite::Result<LegacyBackupProjectRecord> {
     let id: String = row.get("id")?;
     let name: String = row.get("name")?;
     let description: String = row.get("description")?;
@@ -885,7 +658,7 @@ fn map_row_to_tag(row: &rusqlite::Row) -> rusqlite::Result<TagRecord> {
     let sort_order: i64 = row.get("sort_order")?;
     let created_at: i64 = row.get("created_at")?;
     let updated_at: i64 = row.get("updated_at")?;
-    Ok(TagRecord {
+    Ok(LegacyBackupProjectRecord {
         id,
         name,
         description,
@@ -895,6 +668,23 @@ fn map_row_to_tag(row: &rusqlite::Row) -> rusqlite::Result<TagRecord> {
         created_at: checked_u64_column(row, "created_at", created_at)?,
         updated_at: checked_u64_column(row, "updated_at", updated_at)?,
     })
+}
+
+fn project_record_from_legacy(
+    legacy_project: LegacyBackupProjectRecord,
+    pipeline: Option<ProjectPipelineConfig>,
+) -> ProjectRecord {
+    ProjectRecord {
+        id: legacy_project.id,
+        name: legacy_project.name,
+        description: legacy_project.description,
+        icon: (!legacy_project.icon.is_empty()).then_some(legacy_project.icon),
+        color: (!legacy_project.color.is_empty()).then_some(legacy_project.color),
+        sort_order: legacy_project.sort_order,
+        created_at: legacy_project.created_at,
+        updated_at: legacy_project.updated_at,
+        pipeline,
+    }
 }
 
 fn checked_u64_column(row: &rusqlite::Row<'_>, column: &str, value: i64) -> rusqlite::Result<u64> {
@@ -1003,7 +793,7 @@ where
             .clock
             .now_ms()
             .map_err(|error| ProjectError::Repository(error.to_string()))?;
-        let mut project = TagRecord {
+        let mut project = LegacyBackupProjectRecord {
             id: self.ids.generate_id(),
             name: input.name,
             description: input.description.unwrap_or_default(),
@@ -1021,7 +811,7 @@ where
                         tx.query_row("SELECT COUNT(*) FROM projects", [], |row| row.get::<_, i64>(0))?,
                     )
                     .map_err(|error| DatabaseError::Internal(error.to_string()))?;
-                    write_tag_row(tx, &project_insert_sql(), &project)?;
+                    write_project_row(tx, &project_insert_sql(), &project)?;
                     record_project_sync_fields(tx, &project, Some(project.sort_order))?;
                     if let Some(pipeline) = pipeline.as_ref() {
                         let payload = serde_json::to_string(pipeline)
@@ -1044,7 +834,7 @@ where
                 })
             })
             .map_err(|error| ProjectError::Repository(error.to_string()))?;
-        Ok(ProjectRecord::from_tag(project, pipeline))
+        Ok(project_record_from_legacy(project, pipeline))
     }
 
     fn update_project(
@@ -1063,17 +853,9 @@ where
                     let Some(mut project) = SqliteProjectRepository::<D>::get_by_id_from_conn(tx, project_id)? else {
                         return Ok(None);
                     };
-                    apply_patch(
-                        &mut project,
-                        TagPatch {
-                            name: updates.name,
-                            icon: updates.icon,
-                            color: updates.color,
-                            description: updates.description,
-                        },
-                    );
+                    apply_project_update(&mut project, updates.clone());
                     project.updated_at = now_ms;
-                    update_tag_row(tx, &project)?;
+                    update_project_row(tx, &project)?;
                     record_project_sync_fields(tx, &project, None)?;
                     if let Some(pipeline) = updates.pipeline.as_ref() {
                         let payload = serde_json::to_string(pipeline)
@@ -1105,15 +887,18 @@ where
                         .transpose()
                         .map_err(DatabaseError::SerializationError)?
                     };
-                    Ok(Some(ProjectRecord::from_tag(project, pipeline)))
+                    Ok(Some(project_record_from_legacy(project, pipeline)))
                 })
             })
             .map_err(|error| ProjectError::Repository(error.to_string()))
     }
 
     fn delete_project(&self, project_id: &str) -> Result<(), ProjectError> {
-        self.delete_tag(project_id)
-            .map_err(|e| ProjectError::Repository(e.to_string()))
+        SqliteProjectAdapter::delete_project_with_cascade(
+            self,
+            project_id,
+            ProjectCascadeAction::MoveToInbox,
+        )
     }
 
     fn delete_project_with_cascade(
@@ -1121,8 +906,7 @@ where
         project_id: &str,
         cascade_action: ProjectCascadeAction,
     ) -> Result<(), ProjectError> {
-        self.delete_project_with_cascade(project_id, cascade_action)
-            .map_err(|e| ProjectError::Repository(e.to_string()))
+        SqliteProjectAdapter::delete_project_with_cascade(self, project_id, cascade_action)
     }
 
     fn reorder_projects(
@@ -1143,20 +927,74 @@ where
                 "Project reorder must contain every project exactly once.".to_string(),
             ));
         }
-        self.reorder_tags(project_ids)
-            .map_err(|e| ProjectError::Repository(e.to_string()))?;
+        let now_ms = self
+            .clock
+            .now_ms()
+            .map_err(|error| ProjectError::Repository(error.to_string()))?;
+        self.repository
+            .get_db()
+            .and_then(|db| {
+                db.with_rw_transaction(|tx| {
+                    let mut stmt =
+                        tx.prepare_cached("UPDATE projects SET sort_order = ?1 WHERE id = ?2")?;
+                    for (sort_order, project_id) in project_ids.iter().enumerate() {
+                        stmt.execute(rusqlite::params![sort_order as i64, project_id])?;
+                    }
+                    drop(stmt);
+                    for (sort_order, project_id) in project_ids.iter().enumerate() {
+                        record_local_field_change_in_transaction(
+                            tx,
+                            SyncEntityKind::Project,
+                            project_id,
+                            "sortOrder",
+                            serde_json::json!(sort_order),
+                            now_ms,
+                        )?;
+                    }
+                    Ok(())
+                })
+            })
+            .map_err(|error| ProjectError::Repository(error.to_string()))?;
         self.list_projects()
     }
 
     fn get_active_project_id(&self) -> Result<Option<String>, ProjectError> {
-        Ok(self
-            .get_active_tag_selection()
-            .map_err(|e| ProjectError::Repository(e.to_string()))?
-            .tag_id)
+        self.repository
+            .get_db()
+            .and_then(|db| {
+                db.with_read_connection(|conn| {
+                    let value = conn
+                        .query_row(
+                            "SELECT value FROM app_settings WHERE key = ?1",
+                            [ACTIVE_PROJECT_SETTINGS_KEY],
+                            |row| row.get::<_, String>(0),
+                        )
+                        .optional()?;
+                    value
+                        .map(|value| serde_json::from_str::<Value>(&value))
+                        .transpose()
+                        .map(|value| value.as_ref().and_then(Value::as_str).map(str::to_owned))
+                        .map_err(DatabaseError::SerializationError)
+                })
+            })
+            .map_err(|error| ProjectError::Repository(error.to_string()))
     }
 
     fn set_active_project_id(&self, project_id: Option<String>) -> Result<(), ProjectError> {
-        self.set_active_tag_id(project_id)
-            .map_err(|e| ProjectError::Repository(e.to_string()))
+        let value = serde_json::to_string(&project_id)
+            .map_err(|error| ProjectError::Repository(error.to_string()))?;
+        self.repository
+            .get_db()
+            .and_then(|db| {
+                db.with_transaction(|tx| {
+                    tx.execute(
+                        "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
+                         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                        rusqlite::params![ACTIVE_PROJECT_SETTINGS_KEY, value],
+                    )?;
+                    Ok(())
+                })
+            })
+            .map_err(|error| ProjectError::Repository(error.to_string()))
     }
 }

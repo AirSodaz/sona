@@ -293,7 +293,7 @@ export function IconPicker({
                     letterSpacing: '0.025em',
                   }}
                 >
-                  {t('projects.tag_color', { defaultValue: 'Color' })}
+                  {t('projects.project_color', { defaultValue: 'Color' })}
                 </div>
                 <ColorSwatchPicker
                   color={color}

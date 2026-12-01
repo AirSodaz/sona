@@ -197,9 +197,9 @@ describe('useWorkspaceQuery', () => {
       .mockResolvedValueOnce({
         ...page([items[0]], 1, false),
         itemCounts: {
-          untagged: 1,
+          inbox: 1,
           trash: 0,
-          byTagId: { 'project-a': 2 },
+          byProjectId: { 'project-a': 2 },
         },
       })
       .mockReturnValueOnce(pendingQuery.promise);
@@ -216,8 +216,8 @@ describe('useWorkspaceQuery', () => {
     );
 
     await waitFor(() => {
-      expect(result.current.itemCounts.untagged).toBe(1);
-      expect(result.current.itemCounts.byTagId?.['project-a']).toBe(2);
+      expect(result.current.itemCounts.inbox).toBe(1);
+      expect(result.current.itemCounts.byProjectId?.['project-a']).toBe(2);
     });
 
     // Switch scope to project-a (query is now in-flight via pendingQuery)
@@ -229,8 +229,8 @@ describe('useWorkspaceQuery', () => {
 
     // During loading of the new scope, itemCounts and summary must remain stable (not 0)
     expect(result.current.isInitialLoading).toBe(true);
-    expect(result.current.itemCounts.untagged).toBe(1);
-    expect(result.current.itemCounts.byTagId?.['project-a']).toBe(2);
+    expect(result.current.itemCounts.inbox).toBe(1);
+    expect(result.current.itemCounts.byProjectId?.['project-a']).toBe(2);
     expect(result.current.summary.totalItems).toBe(2);
     expect(result.current.filteredItemCount).toBe(2);
 
@@ -239,9 +239,9 @@ describe('useWorkspaceQuery', () => {
       pendingQuery.resolve({
         ...page([items[1], items[2]], 2, false),
         itemCounts: {
-          untagged: 1,
+          inbox: 1,
           trash: 0,
-          byTagId: { 'project-a': 2 },
+          byProjectId: { 'project-a': 2 },
         },
       });
     });

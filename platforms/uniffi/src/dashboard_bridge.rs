@@ -127,7 +127,7 @@ mod tests {
 
         assert_eq!(serde_json::to_string(&snapshot).unwrap(), output);
         assert_eq!(snapshot["content"]["overview"]["itemCount"], 0);
-        assert_eq!(snapshot["content"]["overview"]["tagCount"], 0);
+        assert_eq!(snapshot["content"]["overview"]["projectCount"], 0);
         assert_eq!(snapshot["content"]["overview"]["isDeepLoaded"], false);
         assert!(snapshot["content"].get("speakers").unwrap().is_null());
         assert!(!output.contains('\n'));

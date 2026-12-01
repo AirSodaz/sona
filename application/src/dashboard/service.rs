@@ -172,7 +172,7 @@ where
 
 fn create_overview(
     history_items: &[HistoryItemRecord],
-    tag_count: u64,
+    project_count: u64,
     is_deep_loaded: bool,
     today: NaiveDate,
     local_utc_offset_seconds: i32,
@@ -182,20 +182,20 @@ fn create_overview(
         .filter(|item| item.kind != HistoryItemKind::Batch)
         .count() as u64;
     let item_count = history_items.len() as u64;
-    let untagged_count = history_items
+    let unassigned_count = history_items
         .iter()
         .filter(|item| item.deleted_at.is_none() && item.project_id.is_none())
         .count() as u64;
 
     let total_duration_seconds = history_items.iter().map(|item| item.duration).sum();
     let batch_count = item_count.saturating_sub(recording_count);
-    let tagged_count = item_count.saturating_sub(untagged_count);
+    let assigned_count = item_count.saturating_sub(unassigned_count);
 
     OverviewStats {
         item_count,
         item_count_display: format_number(item_count),
-        tag_count,
-        tag_count_display: format_number(tag_count),
+        project_count,
+        project_count_display: format_number(project_count),
         total_duration_seconds,
         total_duration_display: format_duration(total_duration_seconds),
         transcript_character_count: None,
@@ -204,10 +204,10 @@ fn create_overview(
         recording_count_display: format_number(recording_count),
         batch_count,
         batch_count_display: format_number(batch_count),
-        untagged_count,
-        untagged_count_display: format_number(untagged_count),
-        tagged_count,
-        tagged_count_display: format_number(tagged_count),
+        unassigned_count,
+        unassigned_count_display: format_number(unassigned_count),
+        assigned_count,
+        assigned_count_display: format_number(assigned_count),
         recent_daily_items: create_recent_daily_trend(
             history_items,
             today,

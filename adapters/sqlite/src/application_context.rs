@@ -1,18 +1,17 @@
-﻿use std::fmt;
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use sona_core::automation::AutomationIdGenerator;
 use sona_core::history::HistoryIdGenerator;
 use sona_core::ports::time::ClockPort;
-use sona_core::tag::TagIdGenerator;
+use sona_core::project::ports::ProjectIdGenerator;
 
 use crate::{
     Database, DatabaseError, SqliteAppConfigAdapter, SqliteAutomationAdapter,
     SqliteAutomationRepository, SqliteBackupStateRepository, SqliteDashboardService,
     SqliteHistoryStore, SqliteLedgerRepository, SqliteProjectAdapter, SqliteProjectRepository,
-    SqliteSyncRepositoryFactory, SqliteTagAdapter, SqliteTagRepository, SqliteTaskLedgerAdapter,
-    create_dashboard_service,
+    SqliteSyncRepositoryFactory, SqliteTaskLedgerAdapter, create_dashboard_service,
 };
 
 /// Shared SQLite composition root for one application-data directory.
@@ -99,7 +98,7 @@ impl SqliteApplicationContext {
 
     pub fn project_adapter(
         &self,
-        ids: Arc<dyn TagIdGenerator>,
+        ids: Arc<dyn ProjectIdGenerator>,
         clock: Arc<dyn ClockPort>,
     ) -> SqliteProjectAdapter {
         SqliteProjectAdapter::new(self.database(), ids, clock)
@@ -107,18 +106,6 @@ impl SqliteApplicationContext {
 
     pub fn project_repository(&self) -> SqliteProjectRepository {
         SqliteProjectRepository::new(self.database())
-    }
-
-    pub fn tag_adapter(
-        &self,
-        ids: Arc<dyn TagIdGenerator>,
-        clock: Arc<dyn ClockPort>,
-    ) -> SqliteTagAdapter {
-        self.project_adapter(ids, clock)
-    }
-
-    pub fn tag_repository(&self) -> SqliteTagRepository {
-        self.project_repository()
     }
 
     pub fn task_ledger_adapter(&self, clock: Arc<dyn ClockPort>) -> SqliteTaskLedgerAdapter {

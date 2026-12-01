@@ -140,7 +140,7 @@ pnpm run generate:sona-context
 
 ### 当前的 Application 归属
 
-用例服务（History、Tag、Project、Automation、Backup、Recovery、Config、Dashboard、Diagnostics、Export、StorageUsage、TaskLedger、LLM runtime 和 LLM tasks）位于 `sona-application`（`application/`）。每个服务只持有自身需要的端口依赖，并委托给 Core 所有的端口 trait。领域类型、端口 trait 定义和错误类型保留在 `sona-core`。
+用例服务（History、Project、Automation、Backup、Recovery、Config、Dashboard、Diagnostics、Export、StorageUsage、TaskLedger、LLM runtime 和 LLM tasks）位于 `sona-application`（`application/`）。每个服务只持有自身需要的端口依赖，并委托给 Core 所有的端口 trait。领域类型、端口 trait 定义和错误类型保留在 `sona-core`。
 
 另一个独立的 Application 角色包是 `sona-sync`（路径 `application/sync/`），因为 Sync 需要与具体网络/数据库适配器解耦的、提供商中立的 vault 与生命周期。除非存在明确的隔离边界，否则不要为每个领域再造 Application crate；新的用例服务应集中到 `sona-application`。
 
@@ -148,7 +148,7 @@ pnpm run generate:sona-context
 
 ### Core 模块导航
 
-- `core/src/domain/` 存放跨 LLM/自动化使用的**产品身份枚举**（例如 `LlmProvider`、`PolishMode` 润色模式、摘要模板）。它不是全部领域逻辑的入口；History、 Tag、Transcription 等各自在 `core/src/` 下的独立模块中。
+- `core/src/domain/` 存放跨 LLM/自动化使用的**产品身份枚举**（例如 `LlmProvider`、`PolishMode` 润色模式、摘要模板）。它不是全部领域逻辑的入口；History、Project、Transcription 等各自在 `core/src/` 下的独立模块中。
 - `core/src/history/` 拥有历史记录、校验与编辑规则，以及 `HistoryStore` trait（`history/store.rs`，对外仍通过 `sona_core::history_store` 重导出）；查询/变更用例服务位于 `application/src/history/`。
 
 <a id="port-placement"></a>
@@ -163,14 +163,14 @@ pnpm run generate:sona-context
 
 **能力端口**以基础设施能力命名，绝不以领域聚合命名：`FileSystemPort`、`PathPort`、`ClockPort`、`EventEmitterPort`、`BatchTranscriberPort`、`LlmCompletionPort`、`GpuAvailabilityPort`。只有当"把它移进某一个领域"是错的时候，这个 trait 才属于这里。
 
-**领域自有端口**是归属单一领域的 store、repository 与协作者：`HistoryStore`、 `TagStore`、`AutomationStore`、`BackupStateRepository`、`RecoverySnapshotStore`、 `SyncObjectStore`。它们放在各自领域模块下，使领域保持自描述。
+**领域自有端口**是归属单一领域的 store、repository 与协作者：`HistoryStore`、`ProjectRepository`、`AutomationStore`、`BackupStateRepository`、`RecoverySnapshotStore`、`SyncObjectStore`。它们放在各自领域模块下，使领域保持自描述。
 
 由此得出两条规则，均由 `scripts/core-port-placement.test.js` 强制执行：
 
 1. `core/src/ports/` 中不得声明任何 `*Store` 或 `*Repository` trait。持久化形态的 trait 按定义就归属某个领域。
-2. `core/src/ports/` 中的 trait 不得以领域聚合命名（History、Tag、Project、Sync、Export、Automation、 Backup、Recovery、TaskLedger、Dashboard、StorageUsage、AppConfig）。
+2. `core/src/ports/` 中的 trait 不得以领域聚合命名（History、Project、Sync、Export、Automation、Backup、Recovery、TaskLedger、Dashboard、StorageUsage、AppConfig）。
 
-新增领域端口应使用 `core/src/<domain>/ports.rs`——`backup`、`dashboard`、 `export`、`storage_usage`、`sync` 已采用该形式。`automation`、`config`、 `history`、`recovery`、`tag`、`task_ledger` 中现有的 `repository.rs` / `store.rs` 放置属于历史沿用：它们满足上述两条规则，统一文件命名是独立的迁移切片，不是顺手可做的清理。
+新增领域端口应使用 `core/src/<domain>/ports.rs`——`backup`、`dashboard`、`export`、`project`、`storage_usage`、`sync` 已采用该形式。`automation`、`config`、`history`、`recovery`、`task_ledger` 中现有的 `repository.rs` / `store.rs` 放置满足上述两条规则，统一文件命名是独立迁移切片。
 
 <a id="host-capability-matrix"></a>
 ## Host 能力矩阵
@@ -179,7 +179,7 @@ pnpm run generate:sona-context
 
 | 能力 | Desktop (`sona`) | CLI (`sona-cli`) | UniFFI (`sona-uniffi-bind`) |
 | --- | --- | --- | --- |
-| SQLite / History / Tag | yes | out of scope | yes |
+| SQLite / History / Project | yes | out of scope | yes |
 | Local ASR (sherpa-onnx) | yes | yes | yes |
 | Local ASR (llama.cpp) | yes | yes | no |
 | Online ASR | yes | yes | yes |
@@ -197,7 +197,7 @@ Desktop 与 CLI 的模型下载器会将 `ggml-org/Qwen3-ASR-0.6B-GGUF` 与
 主 GGUF 与匹配的 mmproj 会先下载到暂存目录，再整体发布，因此文件不完整时不会被标记为已安装。
 UniFFI 与 Android 仍只暴露 sherpa-onnx 本地 ASR 模型。
 
-CLI 定位为无状态转写 Host：应用持久化、History/Tag、Online LLM、archive/recovery 与 Sync 均属于有意的产品边界。Online ASR 凭据只从环境变量读取，CLI 不会持久化。UniFFI 缺少 media detector 属于当前 Host 接线限制，不是 Core 端口缺失。
+CLI 定位为无状态转写 Host：应用持久化、History/Project、Online LLM、archive/recovery 与 Sync 均属于有意的产品边界。Online ASR 凭据只从环境变量读取，CLI 不会持久化。UniFFI 缺少 media detector 属于当前 Host 接线限制，不是 Core 端口缺失。
 
 <a id="error-boundaries"></a>
 ## 错误边界
@@ -248,10 +248,10 @@ macOS 与 Linux 在此为 no-op：它们的边框由平台层负责主题，而 
 下列项是显式保留的公开兼容叶节点。只有在有意版本化对应公开契约时才移除；它们与已删除的
 v0.8.0 之前存储迁移无关。
 
-### Project 与遗留 Tag 清理
+### Project 与遗留备份清理
 
 - **规范模型：** Project（`ProjectService` / Project 流水线与索引化 `project_id`）。
-- **遗留 Tag 命令废弃：** 遗留 Tag 命令接口（`tag_*`、`history_*_tag_assignments`）及从 tags 到 projects 的自动迁移已被清理废弃。桌面命令直接操作项目分配。
+- **遗留 Tag 领域移除：** Tag 仓储服务、SQLite 别名和 Desktop 的 `active_tag` 转发方法已移除。历史备份归档仍保留 `tags/` 条目和旧记录结构，以便继续恢复。
 - **SQLite 基线：** 最小支持架构版本已提升为 8（`MIN_SUPPORTED_SCHEMA_VERSION = 8`）；新数据库直接创建为 schema 11（`CURRENT_SCHEMA_VERSION = 11`）。多标签时期的遗留架构（< 8）已废弃，并触发备份与重置流程。
 - **Host 接口：** Desktop Tauri 命令直接操作 Project（`project_*`、`history_update_project_assignments`、`history_reassign_project`）。
 
@@ -269,7 +269,7 @@ v0.8.0 之前存储迁移无关。
 - **`dynamic-leaf`**（动态叶子）——永久允许。载荷是任意用户配置、提供商扩展文档，或遗留 Project 兼容面，其 schema 不由本绑定拥有。
 - **`pending-migration`**（待迁移）——已评审债务。该导出把完整的快照、记录、请求或结果作为 JSON 字符串传输，必须补上类型化的 `_v1` 兄弟函数。目前所有已评审的 `pending-migration` 导出（包括 `complete_llm_v1`）均已迁移完成，不再保留待迁移项。
 
-已类型化的域保留两套接口：`_json` 作为兼容委托保留，`_v1` 承载类型化契约。所有域均已迁移：Tag、History、Task Ledger、Recovery、Automation、Storage Usage、Export、Backup、Dashboard、Diagnostics、Sync、LLM。
+已类型化的域保留两套接口：`_json` 作为兼容委托保留，`_v1` 承载类型化契约。所有域均已迁移：History、Task Ledger、Recovery、Automation、Storage Usage、Export、Backup、Dashboard、Diagnostics、Sync、LLM。
 
 部分 `*_json` 导出是设计使然而非债务。除了任意配置与遗留 Project 接口外， **解析入口**（`llm_config_from_json`、`polish_segments_request_from_json` 及另两个兄弟函数）的存在意义正是把应用存储的 JSON 转成类型化记录——类型化形式是它们的**输出**，因此把入参改成类型化会让它们变成恒等函数。
 
@@ -292,7 +292,7 @@ UniFFI 把 `Record` 生成为 Kotlin `data class`，其自动派生的 `toString
 - 已消除的 outbound 互依：`model-downloads` 与 `recovery-fs` 不再依赖 `runtime-fs`；完整性规则在 Core，I/O 由各适配器本地完成。
 - Sync 遗留 secret-store 注册与原始 WebDAV 线格式，作为面向旧调用方的 Host 委托。
 - `sona-sqlite` 在生产依赖中使用 `tempfile`，因为 `Database` 拥有只读快照 `TempDir` 生命周期；这不是误放的 dev-only 依赖。
-- CLI 的持久化、History/Tag、Online LLM、archive/recovery 与 Sync 均有意保持 out of scope。
+- CLI 的持久化、History/Project、Online LLM、archive/recovery 与 Sync 均有意保持 out of scope。
 
 <a id="verification"></a>
 ## 验证

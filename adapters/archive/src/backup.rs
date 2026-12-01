@@ -9,6 +9,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use sona_application::backup::BackupService;
 use sona_core::automation::repository::{AutomationRepositoryState, AutomationRuleRecord};
+use sona_core::backup::LegacyBackupProjectRecord;
 use sona_core::backup::{
     BackupApplyPreparedImportRequest, BackupApplyResult, BackupArchivePort, BackupDataset,
     BackupError, BackupExportRequest, BackupImportRequest, BackupInspectRequest, BackupManifest,
@@ -20,7 +21,6 @@ use sona_core::history::{
     TranscriptSnapshotRecord,
 };
 use sona_core::ports::time::ClockPort;
-use sona_core::tag::TagRecord;
 use uuid::Uuid;
 
 pub const MAX_BACKUP_ENTRIES: usize = 100_000;
@@ -239,7 +239,7 @@ impl BackupArchivePort for FsBackupArchiveRepository {
     ) -> Result<(), BackupError> {
         let output = Path::new(archive_path);
         log::info!(
-            "[Backup] Writing backup archive (history_items={}, tag_count={})",
+            "[Backup] Writing backup archive (history_items={}, project_count={})",
             dataset.history.items.len(),
             dataset.tags.len()
         );
@@ -683,7 +683,7 @@ fn parse_prepared_session(
     if !config.is_object() {
         return Err(invalid_backup("Backup config must be an object."));
     }
-    let tags: Vec<TagRecord> = read_json(root, TAGS_PATH)?;
+    let tags: Vec<LegacyBackupProjectRecord> = read_json(root, TAGS_PATH)?;
     let history_items: Vec<HistoryItemRecord> = read_json(root, HISTORY_INDEX_PATH)?;
     let (raw_rule_count, automation_rules) = read_backup_automation_rules(root)?;
     ensure_count(

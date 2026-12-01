@@ -976,20 +976,11 @@ fn history_summary_to_ffi(
 fn history_item_counts_to_ffi(
     value: HistoryWorkspaceItemCounts,
 ) -> Result<FfiHistoryWorkspaceItemCountsV1, HistoryMapperError> {
-    let inbox_count = if value.inbox > 0 || value.untagged == 0 {
-        value.inbox
-    } else {
-        value.untagged
-    };
-    let by_project = if !value.by_project_id.is_empty() {
-        value.by_project_id
-    } else {
-        value.by_tag_id
-    };
     Ok(FfiHistoryWorkspaceItemCountsV1 {
-        inbox: output_u64("inbox history count", inbox_count)?,
+        inbox: output_u64("inbox history count", value.inbox)?,
         trash: output_u64("trash history count", value.trash)?,
-        by_project_id: by_project
+        by_project_id: value
+            .by_project_id
             .into_iter()
             .map(|(project_id, count)| {
                 Ok(FfiHistoryProjectCountEntryV1 {

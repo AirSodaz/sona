@@ -15,10 +15,11 @@ use sona_core::history::{HistoryIdGenerator, HistorySaveRecordingRequest};
 use sona_core::history_store::HistoryStore;
 use sona_core::llm::usage::{LlmUsageCategory, TokenUsage, UsageRecord};
 use sona_core::ports::time::{ClockError, ClockPort};
-use sona_core::tag::{TagRecord, TagStore};
+use sona_core::project::ProjectCreateInput;
+use sona_core::project::ports::{ProjectIdGenerator, ProjectRepository};
 use sona_sqlite::llm_usage::{read_stats, record_usage};
 use sona_sqlite::{
-    Database, SqliteHistoryStore, SqliteTagRepository, create_dashboard_service,
+    Database, SqliteHistoryStore, SqliteProjectAdapter, create_dashboard_service,
     load_dashboard_snapshot,
 };
 
@@ -51,16 +52,11 @@ fn history_store(path: &Path, database: Arc<Database>) -> SqliteHistoryStore {
     )
 }
 
-fn tag() -> TagRecord {
-    TagRecord {
-        id: "project-dashboard".to_string(),
-        name: "Dashboard".to_string(),
-        description: String::new(),
-        icon: String::new(),
-        color: String::new(),
-        sort_order: 0,
-        created_at: 1,
-        updated_at: 1,
+struct ProjectId;
+
+impl ProjectIdGenerator for ProjectId {
+    fn generate_id(&self) -> String {
+        "project-dashboard".to_string()
     }
 }
 
@@ -135,8 +131,20 @@ fn read_only_dashboard_composes_all_ports_without_mutating_active_wal() {
     let writer = Arc::new(Database::open(dir.path()).unwrap());
     let history = history_store(dir.path(), Arc::clone(&writer));
     history.ensure_ready().unwrap();
-    let tags = SqliteTagRepository::new(Arc::clone(&writer));
-    TagStore::insert_tag(&tags, tag()).unwrap();
+    let projects = SqliteProjectAdapter::new(
+        Arc::clone(&writer),
+        Arc::new(ProjectId),
+        Arc::new(HistoryClock),
+    );
+    projects
+        .create_project(ProjectCreateInput {
+            name: "Dashboard".to_string(),
+            description: None,
+            icon: None,
+            color: None,
+            pipeline: None,
+        })
+        .unwrap();
 
     let unicode_text = "你好, dashboard 🌍";
     history
@@ -241,10 +249,10 @@ fn read_only_dashboard_composes_all_ports_without_mutating_active_wal() {
 
     assert_eq!(shallow.generated_at, "2026-07-13T08:00:00.000Z");
     assert_eq!(shallow.content.overview.item_count, 2);
-    assert_eq!(shallow.content.overview.tag_count, 1);
+    assert_eq!(shallow.content.overview.project_count, 1);
     assert_eq!(shallow.content.overview.total_duration_seconds, 4.0);
-    assert_eq!(shallow.content.overview.untagged_count, 1);
-    assert_eq!(shallow.content.overview.tagged_count, 1);
+    assert_eq!(shallow.content.overview.unassigned_count, 1);
+    assert_eq!(shallow.content.overview.assigned_count, 1);
     assert_eq!(shallow.llm_usage.totals.total_tokens, 25);
     assert!(!shallow.content.overview.is_deep_loaded);
     assert!(shallow.content.speakers.is_none());

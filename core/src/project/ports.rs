@@ -1,7 +1,9 @@
 use super::error::ProjectError;
 use super::{ProjectCascadeAction, ProjectCreateInput, ProjectRecord, ProjectUpdateInput};
 
-pub use crate::tag::TagIdGenerator as ProjectIdGenerator;
+pub trait ProjectIdGenerator: Send + Sync {
+    fn generate_id(&self) -> String;
+}
 
 pub trait ProjectRepository: Send + Sync {
     fn list_projects(&self) -> Result<Vec<ProjectRecord>, ProjectError>;

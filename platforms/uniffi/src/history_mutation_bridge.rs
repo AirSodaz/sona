@@ -412,10 +412,10 @@ pub(crate) async fn reassign_history_project_json(
     request_json: String,
 ) -> SonaCoreBindingResult<String> {
     let request: LegacyHistoryReassignProjectRequest = parse_request(&request_json)?;
-    reassign_history_tag_compat(context, request).await
+    reassign_history_project(context, request).await
 }
 
-async fn reassign_history_tag_compat(
+async fn reassign_history_project(
     context: impl Into<ContextSource>,
     request: LegacyHistoryReassignProjectRequest,
 ) -> SonaCoreBindingResult<String> {

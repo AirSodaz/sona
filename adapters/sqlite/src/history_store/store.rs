@@ -802,20 +802,18 @@ where
                 let mut stmt = tx.prepare_cached(
                     "SELECT project_id, COUNT(*) FROM history_items WHERE deleted_at IS NULL AND project_id IS NOT NULL GROUP BY project_id",
                 )?;
-                let mut by_tag_id = BTreeMap::new();
+                let mut by_project_id = BTreeMap::new();
                 let rows = stmt.query_map([], |row| {
                     Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as usize))
                 })?;
                 for row in rows {
-                    let (tag_id, count) = row?;
-                    by_tag_id.insert(tag_id, count);
+                    let (project_id, count) = row?;
+                    by_project_id.insert(project_id, count);
                 }
                 HistoryWorkspaceItemCounts {
-                    untagged: inbox,
                     inbox,
                     trash,
-                    by_tag_id,
-                    by_project_id: BTreeMap::new(),
+                    by_project_id,
                 }
             };
 

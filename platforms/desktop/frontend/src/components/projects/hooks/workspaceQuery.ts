@@ -24,33 +24,31 @@ export const EMPTY_WORKSPACE_QUERY_RESULT: WorkspaceQueryResult = {
     batchCount: 0,
   },
   itemCounts: {
-    untagged: 0,
+    inbox: 0,
     trash: 0,
-    byTagId: {},
+    byProjectId: {},
   },
 };
 
 export function deriveFallbackItemCounts(
   historyItems: HistoryItemType[]
 ): HistoryWorkspaceItemCounts {
-  const byTagId: Record<string, number> = {};
-  let untagged = 0;
+  const byProjectId: Record<string, number> = {};
+  let inbox = 0;
   let trash = 0;
   for (const item of historyItems) {
     if (item.deletedAt != null) {
       trash += 1;
     } else if (!item.projectId) {
-      untagged += 1;
+      inbox += 1;
     } else {
-      byTagId[item.projectId] = (byTagId[item.projectId] || 0) + 1;
+      byProjectId[item.projectId] = (byProjectId[item.projectId] || 0) + 1;
     }
   }
   return {
-    untagged,
-    inbox: untagged,
+    inbox,
     trash,
-    byTagId,
-    byProjectId: byTagId,
+    byProjectId,
   };
 }
 

@@ -85,14 +85,6 @@ impl ProjectService {
         self.run_service(move |service| service.set_active_project_id(project_id))
             .await
     }
-
-    pub async fn get_active_tag_id(&self) -> Result<Option<String>, String> {
-        self.get_active_project_id().await
-    }
-
-    pub async fn set_active_tag_id(&self, tag_id: Option<String>) -> Result<(), String> {
-        self.set_active_project_id(tag_id).await
-    }
 }
 
 // Standalone functions for convenience or transition

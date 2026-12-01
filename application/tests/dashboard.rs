@@ -127,9 +127,9 @@ async fn dashboard_service_uses_core_ports_for_shallow_snapshot() {
     assert_eq!(snapshot.content.overview.item_count, 2);
     assert_eq!(snapshot.content.overview.recording_count, 1);
     assert_eq!(snapshot.content.overview.batch_count, 1);
-    assert_eq!(snapshot.content.overview.tag_count, 3);
-    assert_eq!(snapshot.content.overview.untagged_count, 1);
-    assert_eq!(snapshot.content.overview.tagged_count, 1);
+    assert_eq!(snapshot.content.overview.project_count, 3);
+    assert_eq!(snapshot.content.overview.unassigned_count, 1);
+    assert_eq!(snapshot.content.overview.assigned_count, 1);
     assert_eq!(snapshot.llm_usage.totals.total_tokens, 30);
     assert!(snapshot.content.speakers.is_none());
     assert_eq!(
