@@ -19,11 +19,18 @@ function patternMatches(source, pattern) {
 }
 
 test('host production sources wire every yes capability and omit non-yes capabilities', () => {
+  const hostInputs = new Map(HOST_PACKAGE_NAMES.map((packageName) => [
+    packageName,
+    {
+      source: hostProductionSource(packageName),
+      runtimeDependencies: hostRuntimeDependencySet(packageName),
+    },
+  ]));
+
   for (const capability of HOST_CAPABILITY_MATRIX) {
     for (const packageName of HOST_PACKAGE_NAMES) {
       const status = capability.status[packageName];
-      const source = hostProductionSource(packageName);
-      const runtimeDependencies = hostRuntimeDependencySet(packageName);
+      const { source, runtimeDependencies } = hostInputs.get(packageName);
       const matched = capability.wiringPatterns.filter((pattern) =>
         patternMatches(source, pattern),
       );

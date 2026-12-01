@@ -378,31 +378,35 @@ describe('Settings', () => {
     expect(modelService.getModelCatalogSnapshot).not.toHaveBeenCalled();
   });
 
-  it('prewarms hidden tab panes without running active-only settings services', async () => {
-    const { container } = render(
-      <Settings isOpen={false} prewarm onClose={onClose} initialTab="models" />
-    );
+  it(
+    'prewarms hidden tab panes without running active-only settings services',
+    async () => {
+      const { container } = render(
+        <Settings isOpen={false} prewarm onClose={onClose} initialTab="models" />
+      );
 
-    await waitFor(
-      () => {
-        expect(container.querySelector('[data-settings-tab-pane="sync"]')).not.toBeNull();
-      },
-      { timeout: MODEL_TAB_LOAD_TIMEOUT_MS }
-    );
+      await waitFor(
+        () => {
+          expect(container.querySelector('[data-settings-tab-pane="sync"]')).not.toBeNull();
+        },
+        { timeout: MODEL_TAB_LOAD_TIMEOUT_MS }
+      );
 
-    expect(container.querySelector('[data-settings-tab-pane="dashboard"]')).not.toBeNull();
-    expect(container.querySelector('[data-settings-tab-pane="microphone"]')).not.toBeNull();
-    expect(container.querySelector('[data-settings-tab-pane="models"]')).not.toBeNull();
-    expect(container.querySelector('[data-settings-tab-pane="llm_service"]')).not.toBeNull();
+      expect(container.querySelector('[data-settings-tab-pane="dashboard"]')).not.toBeNull();
+      expect(container.querySelector('[data-settings-tab-pane="microphone"]')).not.toBeNull();
+      expect(container.querySelector('[data-settings-tab-pane="models"]')).not.toBeNull();
+      expect(container.querySelector('[data-settings-tab-pane="llm_service"]')).not.toBeNull();
 
-    expect(modelService.getModelCatalogSnapshot).not.toHaveBeenCalled();
-    expect(modelService.getModelPath).not.toHaveBeenCalled();
-    expect(dashboardService.getFastSnapshot).not.toHaveBeenCalled();
-    expect(dashboardService.getDeepSnapshot).not.toHaveBeenCalled();
-    expect(mockListMicrophoneDeviceOptions).not.toHaveBeenCalled();
-    expect(mockListSystemAudioDeviceOptions).not.toHaveBeenCalled();
-    expect(mockListLlmModels).not.toHaveBeenCalled();
-  });
+      expect(modelService.getModelCatalogSnapshot).not.toHaveBeenCalled();
+      expect(modelService.getModelPath).not.toHaveBeenCalled();
+      expect(dashboardService.getFastSnapshot).not.toHaveBeenCalled();
+      expect(dashboardService.getDeepSnapshot).not.toHaveBeenCalled();
+      expect(mockListMicrophoneDeviceOptions).not.toHaveBeenCalled();
+      expect(mockListSystemAudioDeviceOptions).not.toHaveBeenCalled();
+      expect(mockListLlmModels).not.toHaveBeenCalled();
+    },
+    MODEL_TAB_LOAD_TIMEOUT_MS + 1000
+  );
 
   it(
     'checks installed models only after the model settings tab is opened',
