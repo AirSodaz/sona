@@ -101,6 +101,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -992,10 +993,31 @@ private fun DockedAudioPlayer(
 ) {
     val duration = state.durationMillis.coerceAtLeast(0L)
     val position = state.positionMillis.coerceIn(0L, duration.coerceAtLeast(1L))
+    val sliderEnabled = duration > 0 && state.status !is AudioPlaybackStatus.Failed
     var speedDialogVisible by rememberSaveable { mutableStateOf(false) }
-    var isScrubbing by remember { mutableStateOf(false) }
-    var scrubPositionMs by remember { mutableLongStateOf(position) }
-    val displayedPosition = if (isScrubbing) scrubPositionMs else position
+    var isScrubbing by remember(state.historyId) { mutableStateOf(false) }
+    var scrubPositionMs by remember(state.historyId) { mutableLongStateOf(position) }
+    var pendingSeekPositionMs by remember(state.historyId) { mutableStateOf<Long?>(null) }
+    val pendingSeek = pendingSeekPositionMs
+    val displayedPosition = when {
+        isScrubbing -> scrubPositionMs
+        pendingSeek != null -> pendingSeek
+        else -> position
+    }
+
+    LaunchedEffect(sliderEnabled) {
+        if (!sliderEnabled) {
+            isScrubbing = false
+            pendingSeekPositionMs = null
+        }
+    }
+
+    LaunchedEffect(pendingSeekPositionMs) {
+        if (pendingSeekPositionMs != null) {
+            delay(300L)
+            pendingSeekPositionMs = null
+        }
+    }
 
     Surface(
         modifier = modifier
@@ -1020,14 +1042,16 @@ private fun DockedAudioPlayer(
                 value = displayedPosition.toFloat(),
                 onValueChange = { value ->
                     isScrubbing = true
+                    pendingSeekPositionMs = null
                     scrubPositionMs = value.toLong()
                 },
                 onValueChangeFinished = {
-                    onSeek(scrubPositionMs)
+                    pendingSeekPositionMs = scrubPositionMs
                     isScrubbing = false
+                    onSeek(scrubPositionMs)
                 },
                 valueRange = 0f..duration.coerceAtLeast(1L).toFloat(),
-                enabled = duration > 0 && state.status !is AudioPlaybackStatus.Failed,
+                enabled = sliderEnabled,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(24.dp)

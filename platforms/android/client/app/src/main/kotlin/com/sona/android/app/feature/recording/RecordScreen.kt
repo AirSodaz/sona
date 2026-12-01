@@ -38,6 +38,7 @@ import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -563,6 +564,7 @@ internal fun RecordScreen(
     val predictiveDropPx = with(density) { 48.dp.toPx() }
     val sheetElevationPx = with(density) { 8.dp.toPx() }
     val dragDismissThresholdPx = with(density) { 120.dp.toPx() }
+    val dragDismissVelocityThresholdPx = with(density) { 400.dp.toPx() }
     val sheetCornerShape = remember {
         RoundedCornerShape(
             object : CornerSize {
@@ -627,7 +629,7 @@ internal fun RecordScreen(
                                 }
                             },
                             onDragStopped = { velocity ->
-                                if (sheetDragOffsetY.value > dragDismissThresholdPx || velocity > 900f) {
+                                if (sheetDragOffsetY.value > dragDismissThresholdPx || velocity > dragDismissVelocityThresholdPx) {
                                     minimizeRecordScreen()
                                 } else {
                                     sheetCoroutineScope.launch {
@@ -913,25 +915,26 @@ private fun FlowingTranscriptStream(
     }
     var autoFollow by remember { mutableStateOf(true) }
 
+    LaunchedEffect(listState.interactionSource) {
+        listState.interactionSource.interactions.collect { interaction ->
+            if (interaction is DragInteraction.Start) {
+                autoFollow = false
+            }
+        }
+    }
+
     LaunchedEffect(listState.isScrollInProgress, isAtBottom) {
-        if (listState.isScrollInProgress) {
-            autoFollow = isAtBottom
-        } else if (isAtBottom) {
+        if (!listState.isScrollInProgress && isAtBottom) {
             autoFollow = true
         }
     }
 
-    LaunchedEffect(segments.size) {
-        if (segments.isNotEmpty() && autoFollow) {
-            listState.animateScrollToItem(segments.lastIndex)
-        }
-    }
-
-    LaunchedEffect(lastSegment?.id, lastSegment?.text) {
+    LaunchedEffect(segments.size, lastSegment?.id, lastSegment?.text) {
         if (segments.isNotEmpty() && autoFollow) {
             val lastItem = listState.layoutInfo.visibleItemsInfo.lastOrNull { it.index == segments.lastIndex }
             if (lastItem != null) {
-                val overflow = (lastItem.offset + lastItem.size) - listState.layoutInfo.viewportEndOffset
+                val viewportBottom = listState.layoutInfo.viewportEndOffset - listState.layoutInfo.afterContentPadding
+                val overflow = (lastItem.offset + lastItem.size) - viewportBottom
                 if (overflow > 0) {
                     listState.scrollBy(overflow.toFloat())
                 }
@@ -979,7 +982,7 @@ private fun FlowingTranscriptStream(
             }
 
             androidx.compose.animation.AnimatedVisibility(
-                visible = !isAtBottom,
+                visible = !autoFollow && !isAtBottom,
                 enter = fadeIn(animationSpec = motionScheme.fastEffectsSpec()),
                 exit = fadeOut(animationSpec = motionScheme.fastEffectsSpec()),
                 modifier = Modifier

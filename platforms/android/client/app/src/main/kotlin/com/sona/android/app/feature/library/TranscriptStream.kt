@@ -41,6 +41,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -87,10 +88,12 @@ internal fun TranscriptStream(
         }.takeIf { it >= 0 }
     }
     var followPlayback by remember { mutableStateOf(true) }
+    val currentActiveIndex by rememberUpdatedState(activeIndex)
+    val currentEditing by rememberUpdatedState(editor?.active == true)
 
     LaunchedEffect(listState.interactionSource) {
         listState.interactionSource.interactions.collect { interaction ->
-            if (interaction is DragInteraction.Start && activeIndex != null && editor?.active != true) {
+            if (interaction is DragInteraction.Start && currentActiveIndex != null && !currentEditing) {
                 followPlayback = false
             }
         }

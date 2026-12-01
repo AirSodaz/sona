@@ -16,7 +16,6 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -109,12 +108,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
@@ -148,6 +149,7 @@ import java.util.Locale
 import java.util.TimeZone
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -389,7 +391,14 @@ internal fun LibraryScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .graphicsLayer { alpha = baseHeaderAlpha },
+                        .graphicsLayer { alpha = baseHeaderAlpha }
+                        .then(
+                            if (isSelecting) {
+                                Modifier.clearAndSetSemantics {}
+                            } else {
+                                Modifier
+                            },
+                        ),
                 ) {
                     SonaCollapsibleTopAppBar(
                         title = stringResource(R.string.destination_library),
@@ -406,6 +415,7 @@ internal fun LibraryScreen(
                             onQueryChange = onSearchChanged,
                             activeFilterCount = activeFilterCount,
                             onOpenFilters = { filterSheetVisible = true },
+                            enabled = !isSelecting,
                         )
                     }
                 }
@@ -414,11 +424,13 @@ internal fun LibraryScreen(
                     Box(
                         modifier = Modifier
                             .matchParentSize()
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                onClick = {},
-                            ),
+                            .pointerInput(Unit) {
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        awaitPointerEvent().changes.forEach { it.consume() }
+                                    }
+                                }
+                            },
                     )
                 }
 
@@ -850,6 +862,7 @@ private fun LibrarySearchPill(
     onQueryChange: (String) -> Unit,
     activeFilterCount: Int,
     onOpenFilters: () -> Unit,
+    enabled: Boolean = true,
 ) {
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -890,6 +903,7 @@ private fun LibrarySearchPill(
                 BasicTextField(
                     value = query,
                     onValueChange = onQueryChange,
+                    enabled = enabled,
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodyLarge.copy(
                         color = MaterialTheme.colorScheme.onSurface,
@@ -906,7 +920,10 @@ private fun LibrarySearchPill(
                 )
             }
             if (query.isNotEmpty()) {
-                IconButton(onClick = { onQueryChange("") }) {
+                IconButton(
+                    onClick = { onQueryChange("") },
+                    enabled = enabled,
+                ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = stringResource(R.string.action_clear_search),
@@ -914,7 +931,10 @@ private fun LibrarySearchPill(
                     )
                 }
             }
-            IconButton(onClick = onOpenFilters) {
+            IconButton(
+                onClick = onOpenFilters,
+                enabled = enabled,
+            ) {
                 BadgedBox(
                     badge = {
                         if (activeFilterCount > 0) {
@@ -1124,24 +1144,20 @@ private fun SwipeableLibraryItemRow(
 ) {
     val currentOnSwipeAction by rememberUpdatedState(onSwipeAction)
     val currentOperationInProgress by rememberUpdatedState(operationInProgress)
-    var actionTriggered by remember(item.historyId) { mutableStateOf(false) }
     val dismissState = rememberSwipeToDismissBoxState()
 
-    LaunchedEffect(dismissState.currentValue, operationInProgress) {
+    LaunchedEffect(dismissState.currentValue) {
         if (dismissState.currentValue == SwipeToDismissBoxValue.EndToStart) {
-            if (!actionTriggered && !currentOperationInProgress) {
-                actionTriggered = true
+            snapshotFlow { currentOperationInProgress }.first { !it }
+            if (dismissState.currentValue == SwipeToDismissBoxValue.EndToStart) {
                 currentOnSwipeAction()
-            } else if (actionTriggered && !currentOperationInProgress) {
                 // Only reset if the item remained in the list after the operation finished/failed.
                 delay(280L)
+                snapshotFlow { currentOperationInProgress }.first { !it }
                 if (dismissState.currentValue == SwipeToDismissBoxValue.EndToStart) {
-                    actionTriggered = false
                     dismissState.reset()
                 }
             }
-        } else {
-            actionTriggered = false
         }
     }
 
