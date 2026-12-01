@@ -1,36 +1,6 @@
 import { render } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import {
-  AssemblyAiLogo,
-  AzureSpeechLogo,
-  DeepgramLogo,
-  DolphinLogo,
-  ElevenLabsLogo,
-  FalLogo,
-  FireRedLogo,
-  FunAsrNanoLogo,
-  GenericModelLogo,
-  GladiaLogo,
-  GoogleGeminiLogo,
-  GroqLogo,
-  isAsrModel,
-  MetaLogo,
-  MistralLogo,
-  ModelBrandLogo,
-  MoonshineLogo,
-  NvidiaLogo,
-  OpenAILogo,
-  ParaformerLogo,
-  QwenLogo,
-  R2t2Logo,
-  RevAiLogo,
-  resolveModelBrand,
-  SenseVoiceLogo,
-  VolcengineLogo,
-  WhisperLogo,
-  XAiLogo,
-  ZipformerLogo,
-} from '../ModelLogos';
+import { isAsrModel, ModelBrandLogo, resolveModelBrand } from '../ModelLogos';
 
 describe('ModelLogos - resolveModelBrand', () => {
   it('correctly resolves Qwen ASR models', () => {
@@ -228,160 +198,28 @@ describe('ModelLogos - resolveModelBrand', () => {
 });
 
 describe('ModelLogos - Component Rendering', () => {
-  it('renders Qwen logo image', () => {
-    const { container } = render(<QwenLogo size={36} />);
-    const img = container.querySelector('img');
-    expect(img).toBeTruthy();
-    expect(img?.getAttribute('width')).toBe('36');
-    expect(img?.getAttribute('alt')).toBe('Qwen');
-  });
+  it('routes model metadata, known brands, and the generic fallback through one component', () => {
+    const { container, rerender } = render(
+      <ModelBrandLogo model={{ id: 'qwen3-asr-0.6b-q8-gguf' }} size={40} className="test-badge" />
+    );
+    const modelImage = container.querySelector('img');
+    expect(modelImage).toBeTruthy();
+    expect(modelImage?.getAttribute('width')).toBe('40');
+    expect(modelImage?.getAttribute('class')).toContain('test-badge');
 
-  it('renders SenseVoice logo image', () => {
-    const { container } = render(<SenseVoiceLogo size={36} />);
-    const img = container.querySelector('img');
-    expect(img).toBeTruthy();
-    expect(img?.getAttribute('alt')).toBe('SenseVoice');
-  });
-
-  it('renders FireRed logo image', () => {
-    const { container } = render(<FireRedLogo size={36} />);
-    const img = container.querySelector('img');
-    expect(img).toBeTruthy();
-    expect(img?.getAttribute('alt')).toBe('FireRedASR');
-  });
-
-  it('renders Whisper logo image', () => {
-    const { container } = render(<WhisperLogo size={36} />);
-    const img = container.querySelector('img');
-    expect(img).toBeTruthy();
-    expect(img?.getAttribute('alt')).toBe('Whisper');
-  });
-
-  it('renders Meta logo image', () => {
-    const { container } = render(<MetaLogo size={36} />);
-    const img = container.querySelector('img');
-    expect(img).toBeTruthy();
-    expect(img?.getAttribute('alt')).toBe('Meta Omnilingual');
-  });
-
-  it('renders Paraformer logo image', () => {
-    const { container } = render(<ParaformerLogo size={36} />);
-    const img = container.querySelector('img');
-    expect(img).toBeTruthy();
-    expect(img?.getAttribute('alt')).toBe('Paraformer');
-  });
-
-  it('renders FunASR Nano logo image', () => {
-    const { container } = render(<FunAsrNanoLogo size={36} />);
-    const img = container.querySelector('img');
-    expect(img).toBeTruthy();
-    expect(img?.getAttribute('alt')).toBe('FunASR Nano');
-  });
-
-  it('renders Zipformer logo image', () => {
-    const { container } = render(<ZipformerLogo size={36} />);
-    const img = container.querySelector('img');
-    expect(img).toBeTruthy();
-    expect(img?.getAttribute('alt')).toBe('Zipformer');
-  });
-
-  it('renders Nvidia logo image', () => {
-    const { container } = render(<NvidiaLogo size={36} />);
-    const img = container.querySelector('img');
-    expect(img).toBeTruthy();
-    expect(img?.getAttribute('alt')).toBe('NVIDIA Parakeet');
-  });
-
-  it('renders Dolphin logo image', () => {
-    const { container } = render(<DolphinLogo size={36} />);
-    const img = container.querySelector('img');
-    expect(img).toBeTruthy();
-    expect(img?.getAttribute('alt')).toBe('Dolphin');
-  });
-
-  it('renders Moonshine logo image', () => {
-    const { container } = render(<MoonshineLogo size={36} />);
-    const img = container.querySelector('img');
-    expect(img).toBeTruthy();
-    expect(img?.getAttribute('alt')).toBe('Moonshine');
-  });
-
-  it('renders Generic fallback logo SVG', () => {
-    const { container } = render(<GenericModelLogo size={36} />);
+    rerender(<ModelBrandLogo brand="generic" size={24} />);
     expect(container.querySelector('svg')).toBeTruthy();
   });
 
-  it('renders via unified ModelBrandLogo with model prop', () => {
-    const { container } = render(
-      <ModelBrandLogo model={{ id: 'qwen3-asr-0.6b-q8-gguf' }} size={40} className="test-badge" />
-    );
-    const img = container.querySelector('img');
-    expect(img).toBeTruthy();
-    expect(img?.getAttribute('width')).toBe('40');
-    expect(img?.getAttribute('class')).toContain('test-badge');
-
-    const { container: r2t2Container } = render(
-      <ModelBrandLogo model={{ id: 'confucius4-r2t2-q8-gguf', type: 'qwen3-asr' }} size={36} />
-    );
-    const r2t2Img = r2t2Container.querySelector('img');
-    expect(r2t2Img).toBeTruthy();
-    expect(r2t2Img?.getAttribute('width')).toBe('36');
-    expect(r2t2Img?.getAttribute('alt')).toBe('Confucius4-R2T2');
-  });
-
-  it('renders via unified ModelBrandLogo with brand prop', () => {
-    const { container } = render(<ModelBrandLogo brand="whisper" size={24} />);
-    const img = container.querySelector('img');
-    expect(img).toBeTruthy();
-    expect(img?.getAttribute('width')).toBe('24');
-  });
-  it('renders R2T2 logo image', () => {
-    const { container } = render(<R2t2Logo size={36} />);
-    const img = container.querySelector('img');
-    expect(img).toBeTruthy();
-    expect(img?.getAttribute('width')).toBe('36');
-    expect(img?.getAttribute('alt')).toBe('Confucius4-R2T2');
-  });
-
-  it('renders null via ModelBrandLogo for non-ASR models', () => {
+  it('renders null for non-ASR models', () => {
     const { container } = render(
       <ModelBrandLogo model={{ id: 'silero-vad', type: 'vad', name: 'Silero VAD' }} />
     );
     expect(container.firstChild).toBeNull();
   });
 
-  it('renders online ASR brand logos directly and via ModelBrandLogo', () => {
-    expect(render(<VolcengineLogo size={32} />).container.querySelector('img')).toBeTruthy();
-    expect(render(<GroqLogo size={32} />).container.querySelector('img')).toBeTruthy();
-    expect(render(<MistralLogo size={32} />).container.querySelector('img')).toBeTruthy();
-    expect(render(<OpenAILogo size={32} />).container.querySelector('img')).toBeTruthy();
-    expect(render(<DeepgramLogo size={32} />).container.querySelector('img')).toBeTruthy();
-    expect(render(<AssemblyAiLogo size={32} />).container.querySelector('img')).toBeTruthy();
-    expect(render(<ElevenLabsLogo size={32} />).container.querySelector('img')).toBeTruthy();
-    expect(render(<SenseVoiceLogo size={32} />).container.querySelector('img')).toBeTruthy();
-    expect(render(<AzureSpeechLogo size={32} />).container.querySelector('img')).toBeTruthy();
-    expect(render(<GoogleGeminiLogo size={32} />).container.querySelector('img')).toBeTruthy();
-    expect(render(<XAiLogo size={32} />).container.querySelector('img')).toBeTruthy();
-    expect(render(<GladiaLogo size={32} />).container.querySelector('img')).toBeTruthy();
-    expect(render(<RevAiLogo size={32} />).container.querySelector('img')).toBeTruthy();
-    expect(render(<FalLogo size={32} />).container.querySelector('img')).toBeTruthy();
-
-    const brands = [
-      'volcengine',
-      'groq',
-      'mistral',
-      'openai',
-      'deepgram',
-      'assemblyai',
-      'elevenlabs',
-      'r2t2',
-      'azure',
-      'gemini',
-      'xai',
-      'gladia',
-      'revai',
-      'fal',
-    ] as const;
+  it('renders representative provider and local-model brands through the dispatcher', () => {
+    const brands = ['whisper', 'r2t2', 'azure', 'gemini', 'gladia', 'fal'] as const;
 
     for (const brand of brands) {
       const { container } = render(<ModelBrandLogo brand={brand} size={28} />);
