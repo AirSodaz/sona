@@ -20,8 +20,8 @@ use sona_core::ports::punctuation::{
 use sona_core::ports::vad::{VadDetectionOptions, VadEngineSet};
 use sona_core::runtime::logging::diagnostic_label;
 use sona_core::runtime::model_memory::{
-    LeaseCounter, LoadedModelGuard, ModelFamily, ModelMemoryEstimationHint, ModelMemoryRegistry,
-    RegisteredModelSpec, path_size_mb,
+    CompletedLoadMeasurement, LeaseCounter, LoadedModelGuard, ModelFamily,
+    ModelMemoryEstimationHint, ModelMemoryRegistry, RegisteredModelSpec, path_size_mb,
 };
 use sona_core::transcription::runtime::BatchTranscribePlan;
 use sona_core::transcription::segmentation::{BATCH_SEGMENTATION_SAMPLE_RATE, segment_batch_audio};
@@ -30,6 +30,7 @@ use sona_core::transcription::transcript::{
     normalize_recognizer_text, synthesize_durations,
 };
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,6 +93,14 @@ struct CachedOfflineRecognizer {
     entry: GuardedBatchModel<SafeOfflineRecognizer>,
     model_entry_id: String,
     pinned_for_live: bool,
+    shared_recognizer_refs: Arc<AtomicUsize>,
+    is_cached: Arc<AtomicBool>,
+}
+
+impl Drop for CachedOfflineRecognizer {
+    fn drop(&mut self) {
+        self.is_cached.store(false, Ordering::Release);
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -105,6 +114,8 @@ pub(crate) struct AcquiredOfflineRecognizer {
     pub provider: Option<String>,
     pub created: bool,
     pub model_entry_id: String,
+    pub load_measurement: Option<CompletedLoadMeasurement>,
+    pub shared_recognizer_refs: Arc<AtomicUsize>,
 }
 
 type OfflineRecognizerCache = Vec<CachedOfflineRecognizer>;
@@ -124,6 +135,29 @@ static OFFLINE_FALLBACK_PROVIDER: LazyLock<Mutex<OfflineFallbackCache>> =
 static PUNCTUATION_CACHE: LazyLock<Mutex<CachedPunctuation>> = LazyLock::new(|| Mutex::new(None));
 
 static ALIGNER_CACHE: LazyLock<Mutex<CachedAligner>> = LazyLock::new(|| Mutex::new(None));
+
+fn offline_model_lease_counter<T: Send + Sync + 'static>(
+    recognizer: &Arc<T>,
+    shared_recognizer_refs: &Arc<AtomicUsize>,
+    is_cached: &Arc<AtomicBool>,
+) -> LeaseCounter {
+    let weak_recognizer = Arc::downgrade(recognizer);
+    let weak_shared_recognizer_refs = Arc::downgrade(shared_recognizer_refs);
+    let weak_is_cached = Arc::downgrade(is_cached);
+    LeaseCounter::from_fn(move || {
+        let cache_ref = weak_is_cached
+            .upgrade()
+            .is_some_and(|is_cached| is_cached.load(Ordering::Acquire))
+            as usize;
+        let shared_refs = weak_shared_recognizer_refs
+            .upgrade()
+            .map(|counter| counter.load(Ordering::Relaxed))
+            .unwrap_or(0);
+        weak_recognizer
+            .strong_count()
+            .saturating_sub(cache_ref + shared_refs)
+    })
+}
 
 pub(crate) fn offline_model_entry_id(
     key: &OfflineRecognizerCacheKey,
@@ -170,17 +204,14 @@ pub(crate) fn get_or_create_offline_recognizer(
     let mut cache = OFFLINE_RECOGNIZER_CACHE
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    if usage == OfflineRecognizerUse::Live {
-        let registry = ModelMemoryRegistry::global();
-        for cached in cache.iter_mut() {
-            cached.pinned_for_live = false;
-            registry.set_model_family(&cached.model_entry_id, ModelFamily::AsrBatch);
-        }
-    }
-    if let Some(cached) = cache.iter_mut().find(|cached| cached.key == key) {
+    if cache.iter().any(|cached| cached.key == key) {
         if usage == OfflineRecognizerUse::Live {
-            cached.pinned_for_live = true;
+            pin_live_offline_recognizer(&mut cache, &key);
         }
+        let cached = cache
+            .iter_mut()
+            .find(|cached| cached.key == key)
+            .expect("cache entry checked above");
         let cached_model_entry_id = cached.model_entry_id.clone();
         let registry = ModelMemoryRegistry::global();
         registry.touch_model(&cached_model_entry_id);
@@ -197,21 +228,10 @@ pub(crate) fn get_or_create_offline_recognizer(
             provider: key.provider.clone(),
             created: false,
             model_entry_id: cached_model_entry_id,
+            load_measurement: None,
+            shared_recognizer_refs: Arc::clone(&cached.shared_recognizer_refs),
         });
     }
-
-    cache.retain(|cached| cached.pinned_for_live || Arc::strong_count(&cached.entry.model) > 1);
-    let cached_keys: Vec<_> = cache.iter().map(|cached| &cached.key).collect();
-    OFFLINE_FALLBACK_PROVIDER
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .retain(|entry| {
-            cached_keys.iter().any(|cached| {
-                cached.matches_config(&entry.base_key)
-                    && cached.provider == entry.fallback_provider
-                    && cached.cuda_addon_epoch == entry.cuda_addon_epoch
-            })
-        });
 
     let registry = ModelMemoryRegistry::global();
     let window = registry.begin_load_window();
@@ -248,6 +268,10 @@ pub(crate) fn get_or_create_offline_recognizer(
             gpu_offload_ratio: Some(if is_gpu { 0.8 } else { 0.0 }),
         },
     );
+    let shared_recognizer_refs = Arc::new(AtomicUsize::new(0));
+    let is_cached = Arc::new(AtomicBool::new(true));
+    let lease_counter =
+        offline_model_lease_counter(&recognizer, &shared_recognizer_refs, &is_cached);
     let guard = registry.register_model(RegisteredModelSpec {
         id: model_entry_id.clone(),
         family: if usage == OfflineRecognizerUse::Live {
@@ -271,10 +295,14 @@ pub(crate) fn get_or_create_offline_recognizer(
         estimated_vram_mb: measured.estimated_vram_mb,
         attribution_confidence: measured.attribution_confidence,
         active_leases: None,
-        lease_counter: Some(LeaseCounter::from_arc_refs(&recognizer)),
+        lease_counter: Some(lease_counter),
         default_leases: 0,
     });
 
+    if usage == OfflineRecognizerUse::Live {
+        unpin_live_offline_recognizers(&mut cache);
+    }
+    cache.retain(|cached| keep_offline_cache_entry(Arc::strong_count(&cached.entry.model)));
     cache.push(CachedOfflineRecognizer {
         key: key.clone(),
         entry: GuardedBatchModel {
@@ -283,12 +311,17 @@ pub(crate) fn get_or_create_offline_recognizer(
         },
         model_entry_id: model_entry_id.clone(),
         pinned_for_live: usage == OfflineRecognizerUse::Live,
+        shared_recognizer_refs: Arc::clone(&shared_recognizer_refs),
+        is_cached,
     });
+    prune_offline_fallback_entries(&cache);
     Ok(AcquiredOfflineRecognizer {
         recognizer,
         provider: key.provider.clone(),
         created: true,
         model_entry_id,
+        load_measurement: Some(measured),
+        shared_recognizer_refs,
     })
 }
 
@@ -440,24 +473,8 @@ pub fn prune_idle_offline_batch_caches() {
     let mut cache = OFFLINE_RECOGNIZER_CACHE
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    cache.retain(|cached| {
-        keep_offline_cache_entry(
-            cached.pinned_for_live,
-            Arc::strong_count(&cached.entry.model),
-        )
-    });
-    let cached_keys: Vec<_> = cache.iter().map(|cached| &cached.key).collect();
-    let mut fallback = OFFLINE_FALLBACK_PROVIDER
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    fallback.retain(|entry| {
-        cached_keys.iter().any(|key| {
-            key.matches_config(&entry.base_key)
-                && key.provider == entry.fallback_provider
-                && key.cuda_addon_epoch == entry.cuda_addon_epoch
-        })
-    });
-    drop(fallback);
+    cache.retain(|cached| keep_offline_cache_entry(Arc::strong_count(&cached.entry.model)));
+    prune_offline_fallback_entries(&cache);
     drop(cache);
     let mut punct = PUNCTUATION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if punct
@@ -475,8 +492,71 @@ pub fn prune_idle_offline_batch_caches() {
     }
 }
 
-fn keep_offline_cache_entry(pinned_for_live: bool, strong_count: usize) -> bool {
-    pinned_for_live || strong_count > 1
+fn keep_offline_cache_entry(strong_count: usize) -> bool {
+    strong_count > 1
+}
+
+fn unpin_live_offline_recognizers(cache: &mut [CachedOfflineRecognizer]) {
+    let registry = ModelMemoryRegistry::global();
+    for cached in cache.iter_mut().filter(|cached| cached.pinned_for_live) {
+        cached.pinned_for_live = false;
+        registry.set_model_family(&cached.model_entry_id, ModelFamily::AsrBatch);
+    }
+}
+
+fn pin_live_offline_recognizer(
+    cache: &mut [CachedOfflineRecognizer],
+    key: &OfflineRecognizerCacheKey,
+) {
+    unpin_live_offline_recognizers(cache);
+    if let Some(cached) = cache.iter_mut().find(|cached| cached.key == *key) {
+        cached.pinned_for_live = true;
+        ModelMemoryRegistry::global()
+            .set_model_family(&cached.model_entry_id, ModelFamily::AsrStreaming);
+        ModelMemoryRegistry::global().touch_model(&cached.model_entry_id);
+    }
+}
+
+pub(crate) fn mark_offline_recognizer_live(
+    key: &OfflineRecognizerCacheKey,
+) -> Option<LeaseCounter> {
+    let mut cache = OFFLINE_RECOGNIZER_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    pin_live_offline_recognizer(&mut cache, key);
+    let lease_counter = cache
+        .iter()
+        .find(|cached| cached.key == *key)
+        .map(|cached| {
+            offline_model_lease_counter(
+                &cached.entry.model,
+                &cached.shared_recognizer_refs,
+                &cached.is_cached,
+            )
+        });
+    drop(cache);
+    prune_idle_offline_batch_caches();
+    lease_counter
+}
+
+pub(crate) fn unpin_live_offline_models() {
+    let mut cache = OFFLINE_RECOGNIZER_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    unpin_live_offline_recognizers(&mut cache);
+}
+
+fn prune_offline_fallback_entries(cache: &[CachedOfflineRecognizer]) {
+    let mut fallback = OFFLINE_FALLBACK_PROVIDER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    fallback.retain(|entry| {
+        cache.iter().any(|cached| {
+            cached.key.matches_config(&entry.base_key)
+                && cached.key.provider == entry.fallback_provider
+                && cached.key.cuda_addon_epoch == entry.cuda_addon_epoch
+        })
+    });
 }
 
 pub fn prune_offline_batch_caches() {
@@ -1355,11 +1435,29 @@ mod tests {
     }
 
     #[test]
-    fn idle_pruning_keeps_live_models_and_models_with_active_callers() {
-        assert!(keep_offline_cache_entry(true, 1));
-        assert!(keep_offline_cache_entry(false, 2));
-        assert!(!keep_offline_cache_entry(false, 1));
+    fn idle_pruning_releases_live_models_and_keeps_models_with_active_callers() {
+        assert!(!keep_offline_cache_entry(1));
+        assert!(keep_offline_cache_entry(2));
     }
+
+    #[test]
+    fn offline_model_lease_counter_excludes_cache_and_pool_recognizer_refs() {
+        let cached_model = Arc::new(42usize);
+        let shared_recognizer_refs = Arc::new(AtomicUsize::new(0));
+        let is_cached = Arc::new(AtomicBool::new(true));
+        let leases =
+            offline_model_lease_counter(&cached_model, &shared_recognizer_refs, &is_cached);
+
+        assert_eq!(leases.current(), 0);
+        let batch_lease = Arc::clone(&cached_model);
+        assert_eq!(leases.current(), 1);
+        let _pool_recognizer = Arc::clone(&cached_model);
+        shared_recognizer_refs.fetch_add(1, Ordering::Relaxed);
+        assert_eq!(leases.current(), 1);
+        drop(batch_lease);
+        assert_eq!(leases.current(), 0);
+    }
+
     #[test]
     fn batch_segment_transcription_prioritizes_native_durations_over_synthesized() {
         let raw_result = crate::recognizer::OfflineDecodeResult {

@@ -26,8 +26,8 @@ use sona_core::ports::asr::{
 };
 use sona_core::ports::vad::{VadDetectionOptions, VadEngineSet, VadStreamEvent};
 use sona_core::runtime::model_memory::{
-    LeaseCounter, ModelFamily, ModelMemoryEstimationHint, ModelMemoryRegistry, RegisteredModelSpec,
-    path_size_mb,
+    CompletedLoadMeasurement, LeaseCounter, ModelFamily, ModelMemoryEstimationHint,
+    ModelMemoryRegistry, RegisteredModelSpec, path_size_mb,
 };
 use sona_core::transcription::asr_metrics::{
     AsrModelLoadMetric, calculate_rss_delta_mb, duration_to_ms,
@@ -282,6 +282,8 @@ async fn load_streaming_resources(
     let mut cold_window = None;
     let mut resolved_provider = matched_provider;
     let mut shared_model_entry_id = None;
+    let mut shared_load_measurement: Option<CompletedLoadMeasurement> = None;
+    let mut shared_offline_lease_counter = None;
     let mut cold_loaded = false;
     let recognizer = cell
         .get_or_try_init(|| async {
@@ -318,7 +320,11 @@ async fn load_streaming_resources(
                 resolved_provider = acquired.provider.clone();
                 cold_loaded = acquired.created;
                 shared_model_entry_id = Some(acquired.model_entry_id);
-                Arc::new(Recognizer::from_shared_offline(acquired.recognizer))
+                shared_load_measurement = acquired.load_measurement;
+                Arc::new(Recognizer::from_shared_offline(
+                    acquired.recognizer,
+                    acquired.shared_recognizer_refs,
+                ))
             } else {
                 cold_window = Some(registry.begin_load_window());
                 let create_result = create_recognizer_with_gpu_plan(
@@ -371,6 +377,24 @@ async fn load_streaming_resources(
             .unwrap_or(resolved_provider);
     }
 
+    if recognizer.is_offline() {
+        let offline_key = OfflineRecognizerCacheKey {
+            model_path: Path::new(&request.model_path).to_path_buf(),
+            model_type: request.model_type.clone(),
+            file_config: request.file_config.clone(),
+            enable_itn: request.enable_itn,
+            language: request.language.clone(),
+            hotwords: request.hotwords.clone(),
+            num_threads: request.num_threads,
+            provider: resolved_provider.clone(),
+            cuda_addon_epoch: sona_core::runtime::cuda_addon::cuda_addon_epoch(),
+        };
+        shared_offline_lease_counter = crate::batch::mark_offline_recognizer_live(&offline_key);
+    } else {
+        crate::batch::unpin_live_offline_models();
+        crate::batch::prune_idle_offline_batch_caches();
+    }
+
     let provider_label = resolved_provider
         .clone()
         .unwrap_or_else(|| "cpu".to_string());
@@ -395,6 +419,14 @@ async fn load_streaming_resources(
             streaming_model_entry_id(&config_key, &provider_label)
         }
     });
+
+    if recognizer.is_offline() {
+        let mut lease_counters = vec![LeaseCounter::from_arc_refs(&recognizer)];
+        if let Some(shared_lease_counter) = shared_offline_lease_counter {
+            lease_counters.push(shared_lease_counter);
+        }
+        registry.set_model_lease_counter(&model_entry_id, LeaseCounter::combine(lease_counters));
+    }
 
     let (
         rss_before_mb,
@@ -459,6 +491,22 @@ async fn load_streaming_resources(
                 reused_from_pool,
             ),
             measured.after.preferred_ram_mb(),
+            measured.before.resident_working_set_mb,
+            measured.after.resident_working_set_mb,
+            measured.working_set_delta_mb,
+            measured.before.process_vram_mb,
+            measured.after.process_vram_mb,
+            measured.vram_delta_mb,
+            measured.after.process_vram_mb,
+        )
+    } else if let Some(measured) = shared_load_measurement {
+        let before_ram_mb = measured.before.preferred_ram_mb();
+        let after_ram_mb = measured.after.preferred_ram_mb();
+        (
+            before_ram_mb,
+            after_ram_mb,
+            calculate_rss_delta_mb(before_ram_mb, after_ram_mb, reused_from_pool),
+            after_ram_mb,
             measured.before.resident_working_set_mb,
             measured.after.resident_working_set_mb,
             measured.working_set_delta_mb,
