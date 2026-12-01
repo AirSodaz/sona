@@ -11,9 +11,9 @@ import com.sona.android.application.sync.SyncJoinPreview
 import com.sona.android.application.sync.SyncLifecycleState
 import com.sona.android.application.sync.SyncPort
 import com.sona.android.application.sync.SyncPreset
+import com.sona.android.application.sync.SyncProviderConfig
 import com.sona.android.application.sync.SyncRunResult
 import com.sona.android.application.sync.SyncStatus
-import com.sona.android.application.sync.WebDavSyncProvider
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -76,18 +76,18 @@ class SyncWorkerPolicyTest {
             runCount += 1
             return SyncRunResult(0, 0, 0, 0, 0)
         }
-        override suspend fun testProvider(provider: WebDavSyncProvider) = "WebDAV"
-        override suspend fun discoverVaults(provider: WebDavSyncProvider): List<DiscoveredVaultSummary> = emptyList()
+        override suspend fun testProvider(provider: SyncProviderConfig) = "WebDAV"
+        override suspend fun discoverVaults(provider: SyncProviderConfig): List<DiscoveredVaultSummary> = emptyList()
         override suspend fun getPairingInfo(): SyncPairingInfo? = null
         override suspend fun createVault(
-            provider: WebDavSyncProvider,
+            provider: SyncProviderConfig,
             preset: SyncPreset,
             masterPassword: String,
             vaultId: String?,
             createRecoveryKey: Boolean,
         ): SyncCreateResult = error("unused")
-        override suspend fun previewJoin(provider: WebDavSyncProvider, vaultId: String, masterPassword: String): SyncJoinPreview = error("unused")
-        override suspend fun join(provider: WebDavSyncProvider, vaultId: String, masterPassword: String): SyncRunResult = error("unused")
+        override suspend fun previewJoin(provider: SyncProviderConfig, vaultId: String, masterPassword: String): SyncJoinPreview = error("unused")
+        override suspend fun join(provider: SyncProviderConfig, vaultId: String, masterPassword: String): SyncRunResult = error("unused")
         override suspend fun unlock(providerPassword: String, masterPassword: String) = current
         override suspend fun unlockWithRecovery(providerPassword: String, recoveryKey: String) = current
         override suspend fun lock() = Unit

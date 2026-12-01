@@ -196,8 +196,6 @@ internal fun LibraryScreen(
     onCancelAudioImportJob: (String) -> Unit,
     onDismissFailedImport: (String?) -> Unit = {},
     onConfigureRecognition: () -> Unit,
-    recoveryPendingCount: Int,
-    onOpenRecovery: () -> Unit,
     startupUpdateVersionName: String? = null,
     startupUpdateReadyToInstall: Boolean = false,
     onOpenAppUpdate: () -> Unit = {},
@@ -714,43 +712,6 @@ internal fun LibraryScreen(
                                     )
                                 }
                             }
-                        }
-                    }
-                }
-
-                AnimatedVisibility(
-                    visible = recoveryPendingCount > 0,
-                    enter = fadeIn(animationSpec = noticesMotionScheme.fastEffectsSpec()) +
-                        expandVertically(animationSpec = noticesMotionScheme.fastSpatialSpec()),
-                    exit = fadeOut(animationSpec = noticesMotionScheme.fastEffectsSpec()) +
-                        shrinkVertically(animationSpec = noticesMotionScheme.fastSpatialSpec()),
-                ) {
-                    Surface(
-                        onClick = onOpenRecovery,
-                        shape = RoundedCornerShape(18.dp),
-                        color = MaterialTheme.colorScheme.tertiaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 6.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Icon(Icons.Rounded.WarningAmber, contentDescription = null, modifier = Modifier.size(20.dp))
-                            Text(
-                                text = pluralStringResource(
-                                    R.plurals.recovery_pending_notice,
-                                    recoveryPendingCount,
-                                    recoveryPendingCount,
-                                ),
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
                         }
                     }
                 }

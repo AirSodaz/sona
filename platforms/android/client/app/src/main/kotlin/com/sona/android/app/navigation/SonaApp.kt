@@ -61,7 +61,6 @@ import com.sona.android.app.feature.settings.AboutUpdateStatus
 import com.sona.android.app.feature.settings.AppLanguage
 import com.sona.android.app.feature.settings.AppearanceSettingsUiState
 import com.sona.android.app.feature.settings.CloudTranscriptionSettingsUiState
-import com.sona.android.app.feature.settings.DataRecoveryUiState
 import com.sona.android.app.feature.settings.GeneralDiagnosticsUiState
 import com.sona.android.app.feature.settings.LlmSettingsUiState
 import com.sona.android.app.feature.settings.RecognitionSettingsUiState
@@ -87,13 +86,11 @@ import com.sona.android.application.recording.AsrSelectionSlot
 import com.sona.android.application.recording.LiveRecordingState
 import com.sona.android.application.recording.OnlineAsrProvider
 import com.sona.android.application.recording.TranscriptSegment
-import com.sona.android.application.recovery.RecoveryResolution
-import com.sona.android.application.recovery.RecoverySource
 import com.sona.android.application.sync.DiscoveredVaultSummary
 import com.sona.android.application.sync.SyncConflictResolution
 import com.sona.android.application.sync.SyncPairingPayload
 import com.sona.android.application.sync.SyncPreset
-import com.sona.android.application.sync.WebDavSyncProvider
+import com.sona.android.application.sync.SyncProviderConfig
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import kotlinx.coroutines.delay
@@ -108,7 +105,6 @@ internal fun SonaApp(
     cloudTranscriptionState: CloudTranscriptionSettingsUiState,
     recognitionSettingsState: RecognitionSettingsUiState,
     syncState: SyncSettingsUiState,
-    dataRecoveryState: DataRecoveryUiState,
     generalDiagnosticsState: GeneralDiagnosticsUiState = GeneralDiagnosticsUiState(),
     llmState: LlmSettingsUiState = LlmSettingsUiState(),
     aboutState: AboutSettingsUiState,
@@ -214,10 +210,10 @@ internal fun SonaApp(
     onDeleteLocalModel: (String) -> Unit,
     onRefreshRecognitionCatalog: () -> Unit,
     onRefreshSync: () -> Unit,
-    onTestSyncProvider: (WebDavSyncProvider) -> Unit,
-    onCreateSync: (WebDavSyncProvider, SyncPreset, String) -> Unit,
-    onPreviewSyncJoin: (WebDavSyncProvider, String, String) -> Unit,
-    onJoinSync: (WebDavSyncProvider, String, String) -> Unit,
+    onTestSyncProvider: (SyncProviderConfig) -> Unit,
+    onCreateSync: (SyncProviderConfig, SyncPreset, String) -> Unit,
+    onPreviewSyncJoin: (SyncProviderConfig, String, String) -> Unit,
+    onJoinSync: (SyncProviderConfig, String, String) -> Unit,
     onUnlockSync: (String, String) -> Unit,
     onUnlockSyncWithRecovery: (String, String) -> Unit,
     onRunSync: () -> Unit,
@@ -231,20 +227,13 @@ internal fun SonaApp(
     onLoadSyncConflict: (String) -> Unit,
     onChangeSyncPreset: (SyncPreset) -> Unit,
     onChangeSyncPassword: (String, String) -> Unit,
-    onDiscoverSyncVaults: ((WebDavSyncProvider, ((List<DiscoveredVaultSummary>) -> Unit)?) -> Unit)? = null,
-    onCreateSyncWithVaultId: ((WebDavSyncProvider, SyncPreset, String, String?, Boolean) -> Unit)? = null,
+    onDiscoverSyncVaults: ((SyncProviderConfig, ((List<DiscoveredVaultSummary>) -> Unit)?) -> Unit)? = null,
+    onCreateSyncWithVaultId: ((SyncProviderConfig, SyncPreset, String, String?, Boolean) -> Unit)? = null,
     onApplySyncPairingToken: ((String) -> SyncPairingPayload?)? = null,
     onClearSyncPairingNotice: (() -> Unit)? = null,
     onGetSyncPairingToken: ((Boolean, String) -> String?)? = null,
-    onExportBackup: (String) -> Unit,
-    onInspectBackup: (String) -> Unit,
-    onConfirmBackupImport: () -> Unit,
-    onCancelBackupImport: () -> Unit,
-    onRefreshRecovery: () -> Unit,
-    onResumeRecovery: (String) -> Unit,
-    onResumeAllRecovery: () -> Unit,
-    onDiscardRecovery: (String) -> Unit,
-    onClearResolvedRecovery: () -> Unit,
+    onClearSyncTestStatus: () -> Unit = {},
+    onClearSyncPasswordChangedSuccess: () -> Unit = {},
     onLlmProvider: (String) -> Unit = {},
     onLlmModel: (String) -> Unit = {},
     onLlmBaseUrl: (String) -> Unit = {},
@@ -275,10 +264,6 @@ internal fun SonaApp(
     var miniBarHeightPx by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
     val miniBarOverlayPadding = with(density) { miniBarHeightPx.toDp() }
-
-    val recoveryPendingCount = dataRecoveryState.recovery.items.count {
-        it.resolution == RecoveryResolution.PENDING
-    }
 
     LaunchedEffect(recordingState) {
         when (recordingState) {
@@ -561,10 +546,6 @@ internal fun SonaApp(
                                 onCancelAudioImportJob = onCancelAudioImportJob,
                                 onDismissFailedImport = onDismissFailedAudioImport,
                                 onConfigureRecognition = onConfigureRecognition,
-                                recoveryPendingCount = recoveryPendingCount,
-                                onOpenRecovery = {
-                                    navigateToSettingsSection(SettingsSection.DATA_RECOVERY, false)
-                                },
                                 startupUpdateVersionName = if (aboutState.showStartupBanner) {
                                     when (val update = aboutState.updateStatus) {
                                         is AboutUpdateStatus.UpdateAvailable -> update.release.versionName
@@ -698,7 +679,6 @@ internal fun SonaApp(
                                 cloudTranscriptionState = cloudTranscriptionState,
                                 recognitionSettingsState = recognitionSettingsState,
                                 syncState = syncState,
-                                dataRecoveryState = dataRecoveryState,
                                 generalDiagnosticsState = generalDiagnosticsState,
                                 llmState = llmState,
                                 aboutState = aboutState,
@@ -767,26 +747,8 @@ internal fun SonaApp(
                                 onApplySyncPairingToken = onApplySyncPairingToken,
                                 onClearSyncPairingNotice = onClearSyncPairingNotice,
                                 onGetSyncPairingToken = onGetSyncPairingToken,
-                                onExportBackup = onExportBackup,
-                                onInspectBackup = onInspectBackup,
-                                onConfirmBackupImport = onConfirmBackupImport,
-                                onCancelBackupImport = onCancelBackupImport,
-                                onRefreshRecovery = onRefreshRecovery,
-                                onResumeRecovery = { itemId ->
-                                    val item = dataRecoveryState.recovery.items.firstOrNull { it.id == itemId }
-                                    val transcriptHistoryId = item?.historyId
-                                    if (item?.source == RecoverySource.TRANSCRIPT_EDIT && transcriptHistoryId != null) {
-                                        navController.navigate(libraryDetailRoute(transcriptHistoryId)) {
-                                            popUpTo(SonaDestination.LIBRARY.route) { saveState = true }
-                                            launchSingleTop = true
-                                        }
-                                    } else {
-                                        onResumeRecovery(itemId)
-                                    }
-                                },
-                                onResumeAllRecovery = onResumeAllRecovery,
-                                onDiscardRecovery = onDiscardRecovery,
-                                onClearResolvedRecovery = onClearResolvedRecovery,
+                                onClearSyncTestStatus = onClearSyncTestStatus,
+                                onClearSyncPasswordChangedSuccess = onClearSyncPasswordChangedSuccess,
                                 onLlmProvider = onLlmProvider,
                                 onLlmModel = onLlmModel,
                                 onLlmBaseUrl = onLlmBaseUrl,

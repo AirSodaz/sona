@@ -164,12 +164,10 @@ test('Android public beta data capabilities stay behind typed application ports'
   );
 
   assert.equal(fs.existsSync(oldPort), false);
-  assert.match(dataPort, /interface BackupPort/u);
   assert.match(dataPort, /fun interface TranscriptExportPort/u);
   assert.match(recoveryPort, /interface RecoveryPort/u);
   assert.match(syncPort, /interface SyncPort/u);
   assert.match(dataAdapter, /exportTranscriptFileV1/u);
-  assert.match(dataAdapter, /inspectBackupArchiveV1/u);
   assert.match(recoveryAdapter, /persistRecoveryQueueSnapshotV1/u);
   assert.match(syncAdapter, /syncGetConflictV1/u);
   assert.match(saf, /ContentResolver\.SCHEME_CONTENT/u);

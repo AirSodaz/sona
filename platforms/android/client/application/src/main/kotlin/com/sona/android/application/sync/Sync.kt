@@ -1,15 +1,30 @@
 package com.sona.android.application.sync
 
+import java.net.URI
+
 enum class SyncPreset { CONTENT, STANDARD, FULL }
 enum class SyncLifecycleState { DISABLED, LOCKED, IDLE, SYNCING, PAUSED, ERROR }
 enum class SyncConflictResolution { KEEP_CURRENT, USE_CONFLICTING, KEEP_BOTH }
+enum class SyncProtocolType { WEBDAV, S3 }
+
+sealed interface SyncProviderConfig
 
 data class WebDavSyncProvider(
     val serverUrl: String,
     val remoteRoot: String,
     val username: String,
     val password: String,
-)
+) : SyncProviderConfig
+
+data class S3SyncProvider(
+    val endpoint: String,
+    val region: String,
+    val bucket: String,
+    val remoteRoot: String,
+    val accessKeyId: String,
+    val secretAccessKey: String,
+    val forcePathStyle: Boolean = false,
+) : SyncProviderConfig
 
 data class SyncError(val code: String, val message: String, val retryable: Boolean)
 
@@ -31,6 +46,7 @@ data class SyncCreateResult(
     val recoveryKey: String?,
     val status: SyncStatus,
 )
+
 data class DiscoveredVaultSummary(
     val vaultId: String,
     val preset: SyncPreset,
@@ -42,16 +58,39 @@ data class SyncPairingInfo(
     val serverUrl: String?,
     val remoteRoot: String?,
     val username: String?,
+    val endpoint: String? = null,
+    val region: String? = null,
+    val bucket: String? = null,
+    val accessKeyId: String? = null,
+    val forcePathStyle: Boolean? = null,
 )
 
-data class SyncPairingPayload(
-    val v: Int = 1,
-    val serverUrl: String,
-    val remoteRoot: String,
-    val username: String,
-    val vaultId: String,
-    val providerPassword: String? = null,
-)
+sealed interface SyncPairingPayload {
+    val v: Int
+    val vaultId: String
+    val remoteRoot: String
+
+    data class WebDav(
+        override val v: Int = 1,
+        val serverUrl: String,
+        override val remoteRoot: String,
+        val username: String,
+        override val vaultId: String,
+        val providerPassword: String? = null,
+    ) : SyncPairingPayload
+
+    data class S3(
+        override val v: Int = 2,
+        val endpoint: String,
+        val region: String,
+        val bucket: String,
+        override val remoteRoot: String,
+        val accessKeyId: String,
+        override val vaultId: String,
+        val secretAccessKey: String? = null,
+        val forcePathStyle: Boolean = false,
+    ) : SyncPairingPayload
+}
 
 enum class WellKnownSyncProviderId {
     NUTSTORE,
@@ -84,7 +123,7 @@ val SYNC_PROVIDER_PRESETS: List<SyncProviderPreset> = listOf(
     ),
     SyncProviderPreset(
         id = WellKnownSyncProviderId.NEXTCLOUD,
-        defaultName = "Nextcloud",
+        defaultName = "Nextcloud / ownCloud",
         defaultServerUrl = "https://cloud.example.com/remote.php/dav/files/USERNAME/",
         defaultRemoteRoot = "Sona",
         usernamePlaceholder = "username",
@@ -93,11 +132,11 @@ val SYNC_PROVIDER_PRESETS: List<SyncProviderPreset> = listOf(
     ),
     SyncProviderPreset(
         id = WellKnownSyncProviderId.INFINICLOUD,
-        defaultName = "InfiniCloud",
+        defaultName = "InfiniCLOUD",
         defaultServerUrl = "https://teracloud.jp/dav/",
         defaultRemoteRoot = "Sona",
-        usernamePlaceholder = "username",
-        helpText = "Enable WebDAV connection in InfiniCloud account settings and use the generated connection password.",
+        usernamePlaceholder = "account-name",
+        helpText = "Enable Apps Connection in InfiniCLOUD My Page to get an app password.",
         authDocUrl = "https://infinicloud.com/en/support.html",
     ),
     SyncProviderPreset(
@@ -105,36 +144,243 @@ val SYNC_PROVIDER_PRESETS: List<SyncProviderPreset> = listOf(
         defaultName = "Synology NAS",
         defaultServerUrl = "https://nas.example.com:5006/home/",
         defaultRemoteRoot = "Sona",
-        usernamePlaceholder = "dsm_user",
-        helpText = "Enable WebDAV Server package in DSM with HTTPS port 5006.",
+        usernamePlaceholder = "dsm_username",
+        helpText = "Ensure WebDAV Server is installed on DSM with HTTPS enabled (default port 5006).",
     ),
     SyncProviderPreset(
         id = WellKnownSyncProviderId.ALIST,
-        defaultName = "Alist",
+        defaultName = "Alist / OpenList",
         defaultServerUrl = "https://alist.example.com/dav/",
         defaultRemoteRoot = "Sona",
         usernamePlaceholder = "admin",
-        helpText = "Use the WebDAV path configured in Alist with account credentials.",
+        helpText = "Verify WebDAV policy is enabled in Alist and connect with an authorized account.",
     ),
     SyncProviderPreset(
         id = WellKnownSyncProviderId.CUSTOM,
         defaultName = "Custom WebDAV",
-        defaultServerUrl = "https://",
+        defaultServerUrl = "",
         defaultRemoteRoot = "Sona",
         usernamePlaceholder = "username",
-        helpText = "Standard WebDAV server with HTTPS and Digest/Basic authentication.",
+        helpText = "Supports any RFC 4918 compliant WebDAV server (HTTPS or local/LAN HTTP).",
     ),
 )
 
+enum class WellKnownS3ProviderId {
+    CLOUDFLARE_R2,
+    AWS_S3,
+    ALIYUN_OSS,
+    TENCENT_COS,
+    MINIO,
+    S3_CUSTOM,
+}
+
+data class S3ProviderPreset(
+    val id: WellKnownS3ProviderId,
+    val defaultName: String,
+    val defaultEndpoint: String,
+    val defaultRegion: String,
+    val defaultBucket: String,
+    val defaultRemoteRoot: String,
+    val defaultForcePathStyle: Boolean,
+    val accessKeyPlaceholder: String,
+    val helpText: String,
+    val authDocUrl: String? = null,
+)
+
+val S3_PROVIDER_PRESETS: List<S3ProviderPreset> = listOf(
+    S3ProviderPreset(
+        id = WellKnownS3ProviderId.CLOUDFLARE_R2,
+        defaultName = "Cloudflare R2",
+        defaultEndpoint = "https://<account-id>.r2.cloudflarestorage.com",
+        defaultRegion = "auto",
+        defaultBucket = "sona-sync",
+        defaultRemoteRoot = "sona",
+        defaultForcePathStyle = false,
+        accessKeyPlaceholder = "Cloudflare R2 Access Key ID",
+        helpText = "In Cloudflare Dashboard -> R2 -> Manage R2 API Tokens, create a token with Object Read & Write permissions.",
+        authDocUrl = "https://developers.cloudflare.com/r2/api/s3/tokens/",
+    ),
+    S3ProviderPreset(
+        id = WellKnownS3ProviderId.AWS_S3,
+        defaultName = "AWS S3",
+        defaultEndpoint = "https://s3.us-east-1.amazonaws.com",
+        defaultRegion = "us-east-1",
+        defaultBucket = "sona-sync",
+        defaultRemoteRoot = "sona",
+        defaultForcePathStyle = false,
+        accessKeyPlaceholder = "AKIA...",
+        helpText = "Provide IAM Access Key with s3:GetObject, s3:PutObject, s3:DeleteObject, and s3:ListBucket permissions.",
+        authDocUrl = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/security-iam.html",
+    ),
+    S3ProviderPreset(
+        id = WellKnownS3ProviderId.ALIYUN_OSS,
+        defaultName = "Aliyun OSS / 阿里云",
+        defaultEndpoint = "https://oss-cn-hangzhou.aliyuncs.com",
+        defaultRegion = "oss-cn-hangzhou",
+        defaultBucket = "sona-sync",
+        defaultRemoteRoot = "sona",
+        defaultForcePathStyle = false,
+        accessKeyPlaceholder = "LTAI...",
+        helpText = "Create AccessKey in Aliyun RAM console and ensure the user has AliyunOSSFullAccess or custom bucket permissions.",
+    ),
+    S3ProviderPreset(
+        id = WellKnownS3ProviderId.TENCENT_COS,
+        defaultName = "Tencent COS / 腾讯云",
+        defaultEndpoint = "https://cos.ap-shanghai.myqcloud.com",
+        defaultRegion = "ap-shanghai",
+        defaultBucket = "sona-sync",
+        defaultRemoteRoot = "sona",
+        defaultForcePathStyle = false,
+        accessKeyPlaceholder = "AKID...",
+        helpText = "Obtain SecretId and SecretKey from Tencent Cloud CAM console with COS bucket read/write permissions.",
+    ),
+    S3ProviderPreset(
+        id = WellKnownS3ProviderId.MINIO,
+        defaultName = "MinIO",
+        defaultEndpoint = "http://localhost:9000",
+        defaultRegion = "us-east-1",
+        defaultBucket = "sona-sync",
+        defaultRemoteRoot = "sona",
+        defaultForcePathStyle = true,
+        accessKeyPlaceholder = "minioadmin",
+        helpText = "Self-hosted MinIO instance. Path-style addressing is enabled by default for localhost and private IP addresses.",
+    ),
+    S3ProviderPreset(
+        id = WellKnownS3ProviderId.S3_CUSTOM,
+        defaultName = "Custom S3",
+        defaultEndpoint = "https://s3.example.com",
+        defaultRegion = "us-east-1",
+        defaultBucket = "sona-sync",
+        defaultRemoteRoot = "sona",
+        defaultForcePathStyle = false,
+        accessKeyPlaceholder = "Access Key ID",
+        helpText = "Compatible with any S3 API provider (Backblaze B2, Wasabi, Supabase, Garage, etc.).",
+    ),
+)
+
+private data class ParsedUrlComponents(
+    val hostname: String,
+    val port: String,
+    val pathname: String,
+)
+
+private fun parseUrlComponents(input: String): ParsedUrlComponents {
+    val trimmed = input.trim()
+    if (trimmed.isEmpty()) return ParsedUrlComponents("", "", "")
+    return try {
+        val normalized = if ("://" in trimmed) trimmed else "https://$trimmed"
+        val uri = URI(normalized)
+        ParsedUrlComponents(
+            hostname = (uri.host ?: "").lowercase(),
+            port = if (uri.port > 0) uri.port.toString() else "",
+            pathname = (uri.path ?: "").lowercase(),
+        )
+    } catch (_: Exception) {
+        ParsedUrlComponents(trimmed.lowercase(), "", "")
+    }
+}
+
+private fun matchesDomain(hostname: String, domain: String): Boolean =
+    hostname == domain || hostname.endsWith(".$domain")
+
 fun detectProviderPresetId(serverUrl: String): WellKnownSyncProviderId {
-    val normalized = serverUrl.trim().lowercase()
+    val (hostname, port, pathname) = parseUrlComponents(serverUrl)
     return when {
-        "jianguoyun.com" in normalized -> WellKnownSyncProviderId.NUTSTORE
-        "teracloud.jp" in normalized || "infinicloud" in normalized -> WellKnownSyncProviderId.INFINICLOUD
-        "remote.php/dav" in normalized || "nextcloud" in normalized || "owncloud" in normalized -> WellKnownSyncProviderId.NEXTCLOUD
-        ":5006" in normalized || "synology" in normalized -> WellKnownSyncProviderId.SYNOLOGY
-        "/dav" in normalized && "alist" in normalized -> WellKnownSyncProviderId.ALIST
+        matchesDomain(hostname, "jianguoyun.com") -> WellKnownSyncProviderId.NUTSTORE
+        matchesDomain(hostname, "teracloud.jp") || "infinicloud" in hostname -> WellKnownSyncProviderId.INFINICLOUD
+        "remote.php/dav" in pathname || "nextcloud" in hostname || "owncloud" in hostname -> WellKnownSyncProviderId.NEXTCLOUD
+        port == "5006" || "synology" in hostname -> WellKnownSyncProviderId.SYNOLOGY
+        "/dav" in pathname && "alist" in hostname -> WellKnownSyncProviderId.ALIST
         else -> WellKnownSyncProviderId.CUSTOM
+    }
+}
+
+fun detectS3ProviderPresetId(endpoint: String): WellKnownS3ProviderId {
+    val (hostname, port, _) = parseUrlComponents(endpoint)
+    return when {
+        matchesDomain(hostname, "r2.cloudflarestorage.com") -> WellKnownS3ProviderId.CLOUDFLARE_R2
+        matchesDomain(hostname, "amazonaws.com") -> WellKnownS3ProviderId.AWS_S3
+        matchesDomain(hostname, "aliyuncs.com") -> WellKnownS3ProviderId.ALIYUN_OSS
+        matchesDomain(hostname, "myqcloud.com") -> WellKnownS3ProviderId.TENCENT_COS
+        port == "9000" || hostname == "minio" || "minio" in hostname -> WellKnownS3ProviderId.MINIO
+        else -> WellKnownS3ProviderId.S3_CUSTOM
+    }
+}
+
+enum class SyncUrlValidationError { INVALID_URL, UNSUPPORTED_SCHEME, HTTP_NOT_LOCAL }
+
+data class SyncUrlValidationResult(
+    val valid: Boolean,
+    val error: SyncUrlValidationError? = null,
+)
+
+fun isLocalOrLanHost(host: String): Boolean {
+    var hostname = host.trim().lowercase()
+    if (hostname.isEmpty()) return false
+    if (hostname.startsWith("[") && hostname.endsWith("]")) {
+        hostname = hostname.substring(1, hostname.length - 1)
+    }
+    if ('%' in hostname) {
+        hostname = hostname.substringBefore('%')
+    }
+    if (hostname.endsWith(".")) {
+        hostname = hostname.dropLast(1)
+    }
+    if (hostname.isEmpty() || hostname.startsWith(".")) return false
+
+    if (':' in hostname) {
+        if (hostname == "::1" || hostname == "::") return true
+        if (Regex("^[fF][cCdD][0-9a-fA-F]{2}:").containsMatchIn(hostname)) return true
+        if (Regex("^[fF][eE][89aAbB][0-9a-fA-F]:").containsMatchIn(hostname)) return true
+        if (hostname.startsWith("::ffff:")) {
+            return isLocalOrLanHost(hostname.removePrefix("::ffff:"))
+        }
+        return false
+    }
+
+    val ipv4 = Regex("""^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$""").matchEntire(hostname)
+    if (ipv4 != null) {
+        val parts = ipv4.groupValues.drop(1).mapNotNull { it.toIntOrNull() }
+        if (parts.size != 4 || parts.any { it > 255 }) return false
+        val (a, b, c, d) = parts
+        if (a == 127 || (a == 0 && b == 0 && c == 0 && d == 0) || (a == 255 && b == 255 && c == 255 && d == 255)) {
+            return true
+        }
+        if (a == 10 || (a == 172 && b in 16..31) || (a == 192 && b == 168)) return true
+        if (a == 169 && b == 254) return true
+        if (a == 100 && b in 64..127) return true
+        return false
+    }
+
+    return hostname == "localhost" ||
+        hostname == "localhost.localdomain" ||
+        hostname.endsWith(".localhost") ||
+        hostname.endsWith(".local") ||
+        hostname.endsWith(".localdomain") ||
+        hostname.endsWith(".lan") ||
+        hostname.endsWith(".home.arpa") ||
+        hostname.endsWith(".internal") ||
+        '.' !in hostname
+}
+
+fun validateSyncServerUrl(urlString: String): SyncUrlValidationResult {
+    val trimmed = urlString.trim()
+    if (trimmed.isEmpty()) return SyncUrlValidationResult(false, SyncUrlValidationError.INVALID_URL)
+    val uri = try {
+        URI(trimmed)
+    } catch (_: Exception) {
+        return SyncUrlValidationResult(false, SyncUrlValidationError.INVALID_URL)
+    }
+    val scheme = uri.scheme?.lowercase() ?: return SyncUrlValidationResult(false, SyncUrlValidationError.INVALID_URL)
+    val host = uri.host?.takeIf { it.isNotBlank() } ?: return SyncUrlValidationResult(false, SyncUrlValidationError.INVALID_URL)
+    return when (scheme) {
+        "https" -> SyncUrlValidationResult(true)
+        "http" -> if (isLocalOrLanHost(host)) {
+            SyncUrlValidationResult(true)
+        } else {
+            SyncUrlValidationResult(false, SyncUrlValidationError.HTTP_NOT_LOCAL)
+        }
+        else -> SyncUrlValidationResult(false, SyncUrlValidationError.UNSUPPORTED_SCHEME)
     }
 }
 
@@ -150,12 +396,33 @@ fun encodeSyncPairingToken(
     val escapedUser = escapeJson(username.trim())
     val escapedVault = escapeJson(vaultId.trim())
     val passwordField = if (!providerPassword.isNullOrEmpty()) {
-        ",\"providerPassword\":\"${escapeJson(providerPassword)}\""
+        ""","providerPassword":"${escapeJson(providerPassword)}""""
     } else ""
-    val json = """{"v":1,"serverUrl":"$escapedServer","remoteRoot":"$escapedRoot","username":"$escapedUser","vaultId":"$escapedVault"$passwordField}"""
+    val json = """{"v":1,"providerId":"webdav","serverUrl":"$escapedServer","remoteRoot":"$escapedRoot","username":"$escapedUser","vaultId":"$escapedVault"$passwordField}"""
+    return encodeTokenJson(json, "v1")
+}
+
+fun encodeS3SyncPairingToken(
+    endpoint: String,
+    region: String,
+    bucket: String,
+    remoteRoot: String,
+    accessKeyId: String,
+    vaultId: String,
+    secretAccessKey: String? = null,
+    forcePathStyle: Boolean = false,
+): String {
+    val secretField = if (!secretAccessKey.isNullOrEmpty()) {
+        ""","secretAccessKey":"${escapeJson(secretAccessKey)}""""
+    } else ""
+    val json = """{"v":2,"providerId":"s3","endpoint":"${escapeJson(endpoint.trim())}","region":"${escapeJson(region.trim())}","bucket":"${escapeJson(bucket.trim())}","remoteRoot":"${escapeJson(remoteRoot.trim())}","accessKeyId":"${escapeJson(accessKeyId.trim())}","vaultId":"${escapeJson(vaultId.trim())}","forcePathStyle":$forcePathStyle$secretField}"""
+    return encodeTokenJson(json, "v2")
+}
+
+private fun encodeTokenJson(json: String, protocolVersion: String): String {
     val base64 = java.util.Base64.getEncoder().encodeToString(json.toByteArray(Charsets.UTF_8))
     val encodedData = java.net.URLEncoder.encode(base64, "UTF-8")
-    return "sonasync://v1?data=$encodedData"
+    return "sonasync://$protocolVersion?data=$encodedData"
 }
 
 fun decodeSyncPairingToken(token: String): SyncPairingPayload? {
@@ -182,15 +449,38 @@ fun decodeSyncPairingToken(token: String): SyncPairingPayload? {
         return null
     }
 
-    val v = extractJsonInt(json, "v") ?: return null
-    if (v != 1) return null
+    val providerId = extractJsonString(json, "providerId")
+    if (providerId == "s3") {
+        val endpoint = extractJsonString(json, "endpoint") ?: return null
+        val bucket = extractJsonString(json, "bucket") ?: return null
+        val accessKeyId = extractJsonString(json, "accessKeyId") ?: return null
+        val vaultId = extractJsonString(json, "vaultId") ?: return null
+        val region = extractJsonString(json, "region") ?: "us-east-1"
+        val remoteRoot = extractJsonString(json, "remoteRoot") ?: "sona"
+        val secretAccessKey = extractJsonString(json, "secretAccessKey")?.takeIf { it.isNotEmpty() }
+        val forcePathStyle = extractJsonBoolean(json, "forcePathStyle") ?: false
+        return SyncPairingPayload.S3(
+            v = 2,
+            endpoint = endpoint,
+            region = region,
+            bucket = bucket,
+            remoteRoot = remoteRoot,
+            accessKeyId = accessKeyId,
+            vaultId = vaultId,
+            secretAccessKey = secretAccessKey,
+            forcePathStyle = forcePathStyle,
+        )
+    }
+
+    val v = extractJsonInt(json, "v") ?: 1
+    if (v != 1 && v != 2) return null
     val serverUrl = extractJsonString(json, "serverUrl") ?: return null
     val remoteRoot = extractJsonString(json, "remoteRoot") ?: return null
     val username = extractJsonString(json, "username") ?: return null
     val vaultId = extractJsonString(json, "vaultId") ?: return null
-    val providerPassword = extractJsonString(json, "providerPassword")
+    val providerPassword = extractJsonString(json, "providerPassword")?.takeIf { it.isNotEmpty() }
 
-    return SyncPairingPayload(
+    return SyncPairingPayload.WebDav(
         v = v,
         serverUrl = serverUrl,
         remoteRoot = remoteRoot,
@@ -263,6 +553,12 @@ private fun extractJsonInt(json: String, key: String): Int? {
     return match.groupValues[1].toIntOrNull()
 }
 
+private fun extractJsonBoolean(json: String, key: String): Boolean? {
+    val pattern = Regex(""""$key"\s*:\s*(true|false)""")
+    val match = pattern.find(json) ?: return null
+    return match.groupValues[1].toBooleanStrictOrNull()
+}
+
 data class SyncJoinPreview(
     val localOperationCount: Long,
     val remoteOperationCount: Long,
@@ -302,19 +598,19 @@ data class SyncConflictDetail(
 )
 
 interface SyncPort {
-    suspend fun testProvider(provider: WebDavSyncProvider): String
+    suspend fun testProvider(provider: SyncProviderConfig): String
     suspend fun status(): SyncStatus
-    suspend fun discoverVaults(provider: WebDavSyncProvider): List<DiscoveredVaultSummary>
+    suspend fun discoverVaults(provider: SyncProviderConfig): List<DiscoveredVaultSummary>
     suspend fun getPairingInfo(): SyncPairingInfo?
     suspend fun createVault(
-        provider: WebDavSyncProvider,
+        provider: SyncProviderConfig,
         preset: SyncPreset,
         masterPassword: String,
         vaultId: String? = null,
         createRecoveryKey: Boolean = true,
     ): SyncCreateResult
-    suspend fun previewJoin(provider: WebDavSyncProvider, vaultId: String, masterPassword: String): SyncJoinPreview
-    suspend fun join(provider: WebDavSyncProvider, vaultId: String, masterPassword: String): SyncRunResult
+    suspend fun previewJoin(provider: SyncProviderConfig, vaultId: String, masterPassword: String): SyncJoinPreview
+    suspend fun join(provider: SyncProviderConfig, vaultId: String, masterPassword: String): SyncRunResult
     suspend fun unlock(providerPassword: String, masterPassword: String): SyncStatus
     suspend fun unlockWithRecovery(providerPassword: String, recoveryKey: String): SyncStatus
     suspend fun lock()

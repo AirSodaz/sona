@@ -9,7 +9,6 @@ import com.sona.android.adapters.android.audio.AndroidAudioPlaybackAdapter
 import com.sona.android.adapters.android.audio.AudioImportWorkerFactory
 import com.sona.android.adapters.android.audio.FrameworkAudioRecordBackend
 import com.sona.android.adapters.android.data.AndroidSafFileTransferAdapter
-import com.sona.android.adapters.android.recovery.AndroidRecoveryController
 import com.sona.android.adapters.android.recovery.AndroidTranscriptEditRecoveryAdapter
 import com.sona.android.adapters.android.recovery.RecoveryCoordinator
 import com.sona.android.adapters.android.sync.AndroidSyncScheduler
@@ -28,7 +27,6 @@ import com.sona.android.adapters.android.sync.AndroidSyncSecretStore
 import com.sona.android.adapters.android.system.AndroidMonotonicClock
 import com.sona.android.adapters.android.system.UuidRecordingIdPort
 import com.sona.android.adapters.uniffi.bootstrap.UniffiSonaBootstrapAdapter
-import com.sona.android.adapters.uniffi.data.UniffiBackupAdapter
 import com.sona.android.adapters.uniffi.data.UniffiTranscriptExportAdapter
 import com.sona.android.adapters.uniffi.library.UniffiProjectWorkspaceAdapter
 import com.sona.android.adapters.uniffi.library.UniffiTranscriptEditorAdapter
@@ -56,12 +54,9 @@ import com.sona.android.application.library.ProjectWorkspacePort
 import com.sona.android.application.library.HistoryMediaSourcePort
 import com.sona.android.application.library.TranscriptEditorPort
 import com.sona.android.application.media.AudioPlaybackPort
-import com.sona.android.application.data.BackupPort
 import com.sona.android.application.data.FileTransferPort
 import com.sona.android.application.data.TranscriptExportPort
-import com.sona.android.application.recovery.RecoveryControllerPort
 import com.sona.android.application.recovery.TranscriptEditRecoveryPort
-import com.sona.android.application.recovery.RecoveryUnavailableReason
 import com.sona.android.application.recording.AudioImportEngine
 import com.sona.android.application.sync.SyncPort
 import com.sona.android.application.sync.SyncSchedulerPort
@@ -137,7 +132,6 @@ class SonaAppContainer(context: Context) {
     private val syncScheduler = AndroidSyncScheduler.create(appContext)
     private val recovery = UniffiRecoveryAdapter(appDataDir)
     private val recoveryCoordinator = RecoveryCoordinator(recovery)
-    private val backup = UniffiBackupAdapter(appDataDir)
     private val transcriptExporter = UniffiTranscriptExportAdapter()
     private val fileTransfer = AndroidSafFileTransferAdapter.create(appContext)
     private val projects = UniffiProjectWorkspaceAdapter(appDataDir, syncScheduler::scheduleAfterLocalChange)
@@ -157,22 +151,6 @@ class SonaAppContainer(context: Context) {
     private val transcriptEditRecoveryAdapter = AndroidTranscriptEditRecoveryAdapter(recoveryCoordinator)
     private val audioPlaybackAdapter = AndroidAudioPlaybackAdapter.create(appContext)
     private val audioImportJobs = AndroidAudioImportJobAdapter.create(appContext, recoveryCoordinator)
-    private val recoveryController = AndroidRecoveryController(
-        appContext,
-        recoveryCoordinator,
-        audioImportJobs,
-        unavailableReason = { job ->
-            when (val engine = job.engine) {
-                is AudioImportEngine.Local -> if (
-                    localAsrModelStorage.listInstalledModels().none { it.id == engine.modelId }
-                ) RecoveryUnavailableReason.MODEL_MISSING else null
-                is AudioImportEngine.Online -> if (
-                    batchCredentialRepository.load(engine.provider) == null
-                ) RecoveryUnavailableReason.CREDENTIAL_MISSING else null
-            }
-        },
-        transcriptHistory = history,
-    )
     private val audioTranscoder = AndroidAudioTranscoder.create(appContext)
     private val monotonicClock = AndroidMonotonicClock()
     private val recordingIds = UuidRecordingIdPort()
@@ -216,10 +194,8 @@ class SonaAppContainer(context: Context) {
     val syncSecrets: SyncSecretStorePort = syncSecretStore
     val syncOperations: SyncPort = sync
     val syncWork: SyncSchedulerPort = syncScheduler
-    val backups: BackupPort = backup
     val transcriptExports: TranscriptExportPort = transcriptExporter
     val fileTransfers: FileTransferPort = fileTransfer
-    val recoveryJobs: RecoveryControllerPort = recoveryController
     val projectWorkspace: ProjectWorkspacePort = projects
     val recordingLibrary: HistoryWorkspacePort = history
     val llmHistory: com.sona.android.application.llm.LlmHistorySummaryPort = history
@@ -262,11 +238,6 @@ class SonaAppContainer(context: Context) {
         launcher = AndroidRecordingServiceCommandLauncher(appContext),
         scope = processScope,
     )
-
-    fun rebindAfterBackupRestore() {
-        syncSecretStoreRegistration.register(appDataDir, syncSecretStore)
-        syncScheduler.schedulePeriodic()
-    }
 
     fun createLiveRecording(scope: CoroutineScope): LiveRecordingController =
         LiveRecordingCoordinator(
