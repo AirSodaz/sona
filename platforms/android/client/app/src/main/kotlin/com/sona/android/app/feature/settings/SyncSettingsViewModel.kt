@@ -121,6 +121,10 @@ class SyncSettingsViewModel(
                 status = result.status,
                 recoveryKey = result.recoveryKey,
                 pairingInfo = pairing,
+                discoveredVaults = null,
+                joinPreview = null,
+                pairingSuccessNotice = null,
+                pairingImportedVaultId = null,
                 testSuccessProviderName = null,
                 testFailed = false,
             )
@@ -207,6 +211,16 @@ class SyncSettingsViewModel(
     fun join(provider: SyncProviderConfig, vaultId: String, password: String) = launchAction("join") {
         sync.join(provider, vaultId, password)
         scheduler.schedulePeriodic()
+        mutableState.update {
+            it.copy(
+                discoveredVaults = null,
+                joinPreview = null,
+                pairingSuccessNotice = null,
+                pairingImportedVaultId = null,
+                testSuccessProviderName = null,
+                testFailed = false,
+            )
+        }
         refreshState()
     }
 
@@ -246,7 +260,13 @@ class SyncSettingsViewModel(
             it.copy(
                 status = sync.disconnect(),
                 conflicts = emptyList(),
+                joinPreview = null,
                 pairingInfo = null,
+                discoveredVaults = null,
+                pairingSuccessNotice = null,
+                pairingImportedVaultId = null,
+                testSuccessProviderName = null,
+                testFailed = false,
                 recoveryKey = null,
                 conflictDetail = null,
                 passwordChangedSuccess = false,

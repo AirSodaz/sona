@@ -64,7 +64,6 @@ internal fun SyncSettingsPane(
     onRefresh: () -> Unit,
     onTestProvider: (SyncProviderConfig) -> Unit,
     onCreate: (SyncProviderConfig, SyncPreset, String) -> Unit,
-    onPreviewJoin: (SyncProviderConfig, String, String) -> Unit,
     onJoin: (SyncProviderConfig, String, String) -> Unit,
     onUnlock: (String, String) -> Unit,
     onUnlockWithRecovery: (String, String) -> Unit,
@@ -94,11 +93,21 @@ internal fun SyncSettingsPane(
     }
 
     var setupForm by remember { mutableStateOf(SyncSetupFormState()) }
+    var externalSetupErrorRes by remember { mutableStateOf<Int?>(null) }
     var showImportPairingDialog by remember { mutableStateOf(false) }
     var showPairDeviceModal by remember { mutableStateOf(false) }
     var showDisconnectConfirm by remember { mutableStateOf(false) }
     var discoveredVaultsToResolve by remember { mutableStateOf<List<DiscoveredVaultSummary>?>(null) }
     var pendingConnectProvider by remember { mutableStateOf<SyncProviderConfig?>(null) }
+
+    LaunchedEffect(state.status.state) {
+        if (state.status.state != SyncLifecycleState.DISABLED) {
+            setupForm = SyncSetupFormState()
+            externalSetupErrorRes = null
+            pendingConnectProvider = null
+            discoveredVaultsToResolve = null
+        }
+    }
 
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
@@ -196,25 +205,37 @@ internal fun SyncSettingsPane(
             when (state.status.state) {
                 SyncLifecycleState.DISABLED -> SyncSetupSection(
                     form = setupForm,
-                    onFormChange = { setupForm = it },
+                    onFormChange = {
+                        externalSetupErrorRes = null
+                        setupForm = it
+                    },
                     state = state,
+                    externalErrorRes = externalSetupErrorRes,
                     onOpenImportPairing = { showImportPairingDialog = true },
                     onTestProvider = onTestProvider,
                     onClearTestStatus = onClearTestStatus,
                     onSubmitConnect = { providerConfig ->
+                        externalSetupErrorRes = null
+                        val isRecoveryMode = setupForm.unlockMethod == "recovery"
                         val trimmedVault = setupForm.vaultId.trim()
                         if (trimmedVault.isNotEmpty()) {
                             onJoin(providerConfig, trimmedVault, setupForm.masterPassword)
                         } else if (onDiscoverVaults != null) {
                             onDiscoverVaults(providerConfig) { vaults ->
                                 when {
-                                    vaults.isEmpty() -> createVaultHelper(
-                                        providerConfig,
-                                        "default",
-                                        setupForm.selectedPresetScope,
-                                        setupForm.masterPassword,
-                                        setupForm.createRecoveryKey,
-                                    )
+                                    vaults.isEmpty() -> {
+                                        if (isRecoveryMode) {
+                                            externalSetupErrorRes = R.string.sync_recovery_no_vault_found
+                                        } else {
+                                            createVaultHelper(
+                                                providerConfig,
+                                                "default",
+                                                setupForm.selectedPresetScope,
+                                                setupForm.masterPassword,
+                                                setupForm.createRecoveryKey,
+                                            )
+                                        }
+                                    }
                                     vaults.size == 1 -> onJoin(
                                         providerConfig,
                                         vaults.first().vaultId,
@@ -226,6 +247,8 @@ internal fun SyncSettingsPane(
                                     }
                                 }
                             }
+                        } else if (isRecoveryMode) {
+                            externalSetupErrorRes = R.string.sync_recovery_no_vault_found
                         } else {
                             createVaultHelper(
                                 providerConfig,
@@ -311,6 +334,7 @@ internal fun SyncSettingsPane(
         val provider = pendingConnectProvider ?: setupForm.activeProviderConfig()
         MultiVaultSelectionDialog(
             vaults = vaults,
+            allowCreateNew = setupForm.unlockMethod != "recovery",
             onDismiss = {
                 discoveredVaultsToResolve = null
                 pendingConnectProvider = null

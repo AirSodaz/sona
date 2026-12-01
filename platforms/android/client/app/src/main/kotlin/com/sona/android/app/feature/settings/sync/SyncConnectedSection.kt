@@ -60,6 +60,7 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -611,16 +612,22 @@ internal fun SyncConnectedSection(
                         !state.busy &&
                         !isSyncing
 
+                    LaunchedEffect(state.passwordChangedSuccess) {
+                        if (state.passwordChangedSuccess) {
+                            currentPasswordInput = ""
+                            nextPasswordInput = ""
+                            confirmPasswordInput = ""
+                            passwordError = null
+                        }
+                    }
+
                     val mismatchMessage = stringResource(R.string.sync_password_mismatch)
                     val submitPasswordChange = {
                         if (nextPasswordInput != confirmPasswordInput) {
                             passwordError = mismatchMessage
                         } else {
-                            onChangePassword(currentPasswordInput, nextPasswordInput)
-                            currentPasswordInput = ""
-                            nextPasswordInput = ""
-                            confirmPasswordInput = ""
                             passwordError = null
+                            onChangePassword(currentPasswordInput, nextPasswordInput)
                         }
                     }
 

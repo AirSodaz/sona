@@ -305,7 +305,6 @@ class MainActivity : AppCompatActivity() {
                 onRefreshSync = syncSettingsViewModel::refresh,
                 onTestSyncProvider = syncSettingsViewModel::testProvider,
                 onCreateSync = syncSettingsViewModel::create,
-                onPreviewSyncJoin = syncSettingsViewModel::previewJoin,
                 onJoinSync = syncSettingsViewModel::join,
                 onUnlockSync = syncSettingsViewModel::unlock,
                 onUnlockSyncWithRecovery = syncSettingsViewModel::unlockWithRecovery,

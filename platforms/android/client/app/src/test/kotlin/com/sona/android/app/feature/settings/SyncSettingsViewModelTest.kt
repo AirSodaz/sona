@@ -1,6 +1,7 @@
 package com.sona.android.app.feature.settings
 
 import com.sona.android.app.MainDispatcherRule
+import com.sona.android.app.feature.settings.sync.prefillEndpointForPreset
 import com.sona.android.application.data.FileTransferPort
 import com.sona.android.application.sync.DiscoveredVaultSummary
 import com.sona.android.application.sync.S3SyncProvider
@@ -234,6 +235,50 @@ class SyncSettingsViewModelTest {
         assertEquals("vault-s3", decoded?.vaultId)
         assertEquals("sona-sync", decoded?.bucket)
         assertEquals("ak-123", decoded?.accessKeyId)
+    }
+
+    @Test
+    fun `join and disconnect clear pairing notice, discovered vaults, and test status`() = runTest {
+        val sync = FakeSyncPort().apply {
+            discovered = listOf(DiscoveredVaultSummary("vault-1", SyncPreset.STANDARD))
+        }
+        val viewModel = SyncSettingsViewModel(sync, FakeScheduler(), FakeFiles)
+        val provider = WebDavSyncProvider("https://dav.example", "Sona", "alice", "secret")
+
+        viewModel.applyPairingToken(encodeSyncPairingToken("https://dav.example", "Sona", "alice", "vault-1"))
+        viewModel.testProvider(provider)
+        advanceUntilIdle()
+        viewModel.discoverVaults(provider)
+        advanceUntilIdle()
+
+        assertNotNull(viewModel.state.value.pairingSuccessNotice)
+        assertNotNull(viewModel.state.value.pairingImportedVaultId)
+        assertNotNull(viewModel.state.value.testSuccessProviderName)
+        assertNotNull(viewModel.state.value.discoveredVaults)
+
+        viewModel.join(provider, "vault-1", "master")
+        advanceUntilIdle()
+
+        assertNull(viewModel.state.value.pairingSuccessNotice)
+        assertNull(viewModel.state.value.pairingImportedVaultId)
+        assertNull(viewModel.state.value.testSuccessProviderName)
+        assertFalse(viewModel.state.value.testFailed)
+        assertNull(viewModel.state.value.discoveredVaults)
+
+        viewModel.applyPairingToken(encodeSyncPairingToken("https://dav.example", "Sona", "alice", "vault-2"))
+        viewModel.disconnect()
+        advanceUntilIdle()
+
+        assertNull(viewModel.state.value.pairingSuccessNotice)
+        assertNull(viewModel.state.value.pairingImportedVaultId)
+        assertNull(viewModel.state.value.pairingInfo)
+    }
+
+    @Test
+    fun `prefillEndpointForPreset omits template placeholder endpoints`() {
+        assertEquals("", prefillEndpointForPreset("https://<account-id>.r2.cloudflarestorage.com"))
+        assertEquals("https://s3.us-east-1.amazonaws.com", prefillEndpointForPreset("https://s3.us-east-1.amazonaws.com"))
+        assertEquals("http://localhost:9000", prefillEndpointForPreset("http://localhost:9000"))
     }
 
     private class FakeScheduler : SyncSchedulerPort {

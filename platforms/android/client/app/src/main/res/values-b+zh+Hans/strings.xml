@@ -369,10 +369,12 @@
     <string name="sync_recommended">推荐</string>
     <string name="sync_save_and_enable">保存并启用同步</string>
     <string name="sync_error_https_required">服务器 URL 必须使用 HTTPS 或本地/局域网地址。</string>
+    <string name="sync_error_invalid_url">请输入以 https:// 开头的有效 URL（本地/局域网地址可使用 http://）。</string>
     <string name="sync_validation_fill_all">请填写完整的服务商连接凭据。</string>
     <string name="sync_validation_master_password">请输入主密码。</string>
     <string name="sync_validation_recovery_key">请输入紧急恢复密钥。</string>
     <string name="sync_validation_password_match">两次输入的主密码不一致。</string>
+    <string name="sync_recovery_no_vault_found">在此存储上未发现已有同步保险库。请使用主密码创建新保险库，或填写保险库 ID。</string>
     <string name="sync_locked_title">同步保险库已锁定</string>
     <string name="sync_metric_last_sync">上次同步</string>
     <string name="sync_metric_pending">待上传</string>

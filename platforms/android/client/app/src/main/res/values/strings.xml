@@ -385,10 +385,12 @@
     <string name="sync_recommended">Recommended</string>
     <string name="sync_save_and_enable">Save &amp; Enable Sync</string>
     <string name="sync_error_https_required">Server URL must use HTTPS or a local/LAN address.</string>
+    <string name="sync_error_invalid_url">Enter a valid URL starting with https://, or http:// for local/LAN addresses.</string>
     <string name="sync_validation_fill_all">Fill in all provider credentials.</string>
     <string name="sync_validation_master_password">Enter a master password.</string>
     <string name="sync_validation_recovery_key">Enter your emergency recovery key.</string>
     <string name="sync_validation_password_match">The master password confirmation does not match.</string>
+    <string name="sync_recovery_no_vault_found">No existing sync vault was found on this storage. Use a master password to create a new vault, or enter a Vault ID.</string>
     <string name="sync_locked_title">Sync vault locked</string>
     <string name="sync_metric_last_sync">Last sync</string>
     <string name="sync_metric_pending">Pending upload</string>

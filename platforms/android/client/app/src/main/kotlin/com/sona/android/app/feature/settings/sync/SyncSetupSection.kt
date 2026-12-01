@@ -84,6 +84,9 @@ import com.sona.android.application.sync.detectProviderPresetId
 import com.sona.android.application.sync.detectS3ProviderPresetId
 import com.sona.android.application.sync.validateSyncServerUrl
 
+internal fun prefillEndpointForPreset(defaultEndpoint: String): String =
+    if ('<' in defaultEndpoint) "" else defaultEndpoint
+
 internal data class SyncSetupFormState(
     val protocolType: SyncProtocolType = SyncProtocolType.WEBDAV,
     val selectedWebDavPreset: WellKnownSyncProviderId = WellKnownSyncProviderId.NUTSTORE,
@@ -92,7 +95,7 @@ internal data class SyncSetupFormState(
     val username: String = "",
     val webDavPassword: String = "",
     val selectedS3Preset: WellKnownS3ProviderId = WellKnownS3ProviderId.CLOUDFLARE_R2,
-    val s3Endpoint: String = S3_PROVIDER_PRESETS.first().defaultEndpoint,
+    val s3Endpoint: String = prefillEndpointForPreset(S3_PROVIDER_PRESETS.first().defaultEndpoint),
     val s3Region: String = S3_PROVIDER_PRESETS.first().defaultRegion,
     val s3Bucket: String = S3_PROVIDER_PRESETS.first().defaultBucket,
     val s3RemoteRoot: String = S3_PROVIDER_PRESETS.first().defaultRemoteRoot,
@@ -131,6 +134,7 @@ internal fun SyncSetupSection(
     form: SyncSetupFormState,
     onFormChange: (SyncSetupFormState) -> Unit,
     state: SyncSettingsUiState,
+    externalErrorRes: Int? = null,
     onOpenImportPairing: () -> Unit,
     onTestProvider: (SyncProviderConfig) -> Unit,
     onClearTestStatus: () -> Unit,
@@ -163,22 +167,22 @@ internal fun SyncSetupSection(
             SyncProtocolType.S3 -> {
                 val urlResult = validateSyncServerUrl(form.s3Endpoint)
                 when {
+                    form.s3Endpoint.isBlank() || form.s3Bucket.isBlank() || form.s3Region.isBlank() || form.s3AccessKeyId.isBlank() || form.s3SecretAccessKey.isBlank() ->
+                        R.string.sync_validation_fill_all
                     !urlResult.valid && (urlResult.error == SyncUrlValidationError.HTTP_NOT_LOCAL || urlResult.error == SyncUrlValidationError.UNSUPPORTED_SCHEME) ->
                         R.string.sync_error_https_required
-                    !urlResult.valid -> R.string.sync_validation_fill_all
-                    form.s3Bucket.isBlank() || form.s3Region.isBlank() || form.s3AccessKeyId.isBlank() || form.s3SecretAccessKey.isBlank() ->
-                        R.string.sync_validation_fill_all
+                    !urlResult.valid -> R.string.sync_error_invalid_url
                     else -> null
                 }
             }
             SyncProtocolType.WEBDAV -> {
                 val urlResult = validateSyncServerUrl(form.serverUrl)
                 when {
+                    form.serverUrl.isBlank() || form.webDavRemoteRoot.isBlank() || form.username.isBlank() || form.webDavPassword.isBlank() ->
+                        R.string.sync_validation_fill_all
                     !urlResult.valid && (urlResult.error == SyncUrlValidationError.HTTP_NOT_LOCAL || urlResult.error == SyncUrlValidationError.UNSUPPORTED_SCHEME) ->
                         R.string.sync_error_https_required
-                    !urlResult.valid -> R.string.sync_validation_fill_all
-                    form.webDavRemoteRoot.isBlank() || form.username.isBlank() || form.webDavPassword.isBlank() ->
-                        R.string.sync_validation_fill_all
+                    !urlResult.valid -> R.string.sync_error_invalid_url
                     else -> null
                 }
             }
@@ -876,7 +880,7 @@ internal fun SyncSetupSection(
     }
 
     // 5. Validation Error & Save & Enable Button
-    validationErrorRes?.let { errRes ->
+    (validationErrorRes ?: externalErrorRes)?.let { errRes ->
         Surface(
             shape = RoundedCornerShape(14.dp),
             color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
@@ -980,7 +984,11 @@ internal fun SyncSetupSection(
                     updateForm(
                         form.copy(
                             selectedS3Preset = presetId,
-                            s3Endpoint = if (presetId == WellKnownS3ProviderId.S3_CUSTOM) form.s3Endpoint else meta.defaultEndpoint,
+                            s3Endpoint = if (presetId == WellKnownS3ProviderId.S3_CUSTOM) {
+                                form.s3Endpoint
+                            } else {
+                                prefillEndpointForPreset(meta.defaultEndpoint)
+                            },
                             s3Region = meta.defaultRegion.ifBlank { form.s3Region },
                             s3Bucket = meta.defaultBucket.ifBlank { form.s3Bucket },
                             s3RemoteRoot = meta.defaultRemoteRoot.ifBlank { form.s3RemoteRoot },

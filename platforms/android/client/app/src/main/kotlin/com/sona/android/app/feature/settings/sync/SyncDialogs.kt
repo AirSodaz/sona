@@ -283,12 +283,13 @@ internal fun PairNewDeviceDialog(
 @Composable
 internal fun MultiVaultSelectionDialog(
     vaults: List<DiscoveredVaultSummary>,
+    allowCreateNew: Boolean = true,
     onDismiss: () -> Unit,
     onCreateNew: () -> Unit,
     onJoinSelected: (String) -> Unit,
 ) {
     var selectedVaultToJoin by remember(vaults) { mutableStateOf(vaults.firstOrNull()?.vaultId ?: "default") }
-    var isCreatingNew by remember(vaults) { mutableStateOf(false) }
+    var isCreatingNew by remember(vaults, allowCreateNew) { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -329,28 +330,30 @@ internal fun MultiVaultSelectionDialog(
                     }
                 }
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { isCreatingNew = true },
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    RadioButton(
-                        selected = isCreatingNew,
-                        onClick = { isCreatingNew = true },
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(stringResource(R.string.sync_create_new_vault_option), fontWeight = FontWeight.Medium)
+                if (allowCreateNew) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { isCreatingNew = true },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = isCreatingNew,
+                            onClick = { isCreatingNew = true },
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(stringResource(R.string.sync_create_new_vault_option), fontWeight = FontWeight.Medium)
+                    }
                 }
             }
         },
         confirmButton = {
             Button(
                 onClick = {
-                    if (isCreatingNew) onCreateNew() else onJoinSelected(selectedVaultToJoin)
+                    if (allowCreateNew && isCreatingNew) onCreateNew() else onJoinSelected(selectedVaultToJoin)
                 },
             ) {
-                Text(stringResource(if (isCreatingNew) R.string.sync_create else R.string.sync_join_selected_vault))
+                Text(stringResource(if (allowCreateNew && isCreatingNew) R.string.sync_create else R.string.sync_join_selected_vault))
             }
         },
         dismissButton = {
