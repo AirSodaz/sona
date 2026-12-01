@@ -139,13 +139,14 @@ fn normalize_legacy_sync_operation(op: &mut serde_json::Value) -> Option<(String
                 );
                 "projectId".to_string()
             } else if entity_kind_str == "automation_rule" {
-                let project_id = value_arr.and_then(|arr| {
-                    arr.iter()
-                        .filter_map(serde_json::Value::as_str)
-                        .map(str::trim)
-                        .find(|s| !matches!(*s, "" | "inbox" | "none"))
-                        .map(str::to_string)
-                })?;
+                let values = value_arr?;
+                let project_id = values
+                    .iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .find(|s| !matches!(*s, "" | "inbox" | "none"))
+                    .unwrap_or_default()
+                    .to_string();
                 kind_obj.insert(
                     "field".to_string(),
                     serde_json::Value::String("projectId".to_string()),
@@ -1956,12 +1957,24 @@ mod tests {
             assert_eq!(hist_parsed["kind"]["field"], "projectId");
             assert_eq!(hist_parsed["kind"]["value"], "proj-1");
 
-            let remaining_rule_ops: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM sync_outbox WHERE operation_id = 'op-rule-empty'",
+            let (rule_kind, rule_field, rule_json): (String, String, String) = conn.query_row(
+                "SELECT entity_kind, field_name, operation_json FROM sync_outbox WHERE operation_id = 'op-rule-empty'",
                 [],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )?;
-            assert_eq!(remaining_rule_ops, 0);
+            assert_eq!(rule_kind, "\"automation_rule\"");
+            assert_eq!(rule_field, "projectId");
+            let rule_parsed: serde_json::Value = serde_json::from_str(&rule_json).unwrap();
+            assert_eq!(rule_parsed["kind"]["field"], "projectId");
+            assert_eq!(rule_parsed["kind"]["value"], "");
+
+            let (rule_version_kind, rule_version_field): (String, String) = conn.query_row(
+                "SELECT entity_kind, field_name FROM sync_entity_versions WHERE entity_id = 'rule-1'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            assert_eq!(rule_version_kind, "\"automation_rule\"");
+            assert_eq!(rule_version_field, "projectId");
             Ok(())
         })
         .unwrap();
