@@ -32,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -182,7 +183,7 @@ internal fun RecordingPulseDot(
     color: Color,
     modifier: Modifier = Modifier,
 ) {
-    val pulseAlpha = if (!isPaused) {
+    val pulseAlphaState = if (!isPaused) {
         val transition = rememberInfiniteTransition(label = "capturePulse")
         transition.animateFloat(
             initialValue = 1f,
@@ -192,14 +193,15 @@ internal fun RecordingPulseDot(
                 repeatMode = RepeatMode.Reverse,
             ),
             label = "capturePulseAlpha",
-        ).value
+        )
     } else {
-        0.6f
+        null
     }
     Box(
         modifier = modifier
             .size(10.dp)
-            .background(color.copy(alpha = pulseAlpha), CircleShape),
+            .graphicsLayer { alpha = pulseAlphaState?.value ?: 0.6f }
+            .background(color, CircleShape),
     )
 }
 

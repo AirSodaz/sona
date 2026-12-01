@@ -1,11 +1,28 @@
 package com.sona.android.app.feature.library
 
-import androidx.activity.compose.BackHandler
+import androidx.activity.BackEventCompat
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -61,6 +78,7 @@ import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import com.sona.android.app.ui.component.SonaOptionItem
 import com.sona.android.app.ui.component.SonaSingleChoiceDialog
 import com.sona.android.app.ui.component.SonaTextInputDialog
@@ -84,8 +102,10 @@ import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -94,14 +114,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -113,8 +141,8 @@ import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
 import com.sona.android.app.feature.recording.formatRecordingTimer
 import com.sona.android.app.feature.settings.RecognitionSettingsUiState
+import com.sona.android.app.navigation.SonaNavMotion
 import com.sona.android.app.ui.component.SonaCollapsibleTopAppBar
-import com.sona.android.app.ui.component.springOverscroll
 import com.sona.android.application.library.HistoryDateFilter
 import com.sona.android.application.library.HistoryFilterType
 import com.sona.android.application.library.HistoryItem
@@ -133,9 +161,13 @@ import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun LibraryScreen(
     state: LibraryUiState,
@@ -336,9 +368,36 @@ internal fun LibraryScreen(
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val isSelecting = state.selectedIds.isNotEmpty()
     val hasActiveFilter = state.query.query.isNotBlank() || activeFilterCount > 0
+    val selectionBackScope = rememberCoroutineScope()
+    val selectionBackProgress = remember { Animatable(0f) }
+    var selectionBackEdge by remember { mutableIntStateOf(0) }
 
-    BackHandler(enabled = isSelecting) {
-        onClearSelection()
+    LaunchedEffect(isSelecting) {
+        if (isSelecting) {
+            selectionBackProgress.snapTo(0f)
+        }
+    }
+
+    val resetSelectionBack = {
+        selectionBackScope.launch {
+            selectionBackProgress.animateTo(
+                targetValue = 0f,
+                animationSpec = SonaNavMotion.predictiveBackCancelSpringSpec(),
+            )
+        }
+    }
+
+    PredictiveBackHandler(enabled = isSelecting) { progress ->
+        try {
+            progress.collect { backEvent ->
+                selectionBackEdge = backEvent.swipeEdge
+                selectionBackProgress.snapTo(backEvent.progress)
+            }
+            resetSelectionBack()
+            onClearSelection()
+        } catch (_: CancellationException) {
+            resetSelectionBack()
+        }
     }
 
     LaunchedEffect(state.items.isEmpty()) {
@@ -358,12 +417,86 @@ internal fun LibraryScreen(
                 .fillMaxSize()
                 .widthIn(max = 840.dp),
         ) {
-            // 1. Contextual Selection Bar OR Collapsible Top Bar + Search Pill Header
-            AnimatedContent(
-                targetState = isSelecting,
-                label = "libraryHeaderMode",
-            ) { selecting ->
-                if (selecting) {
+            // 1. Collapsible Top Bar + Search Pill Header with Overlay Selection Bar
+            val headerMotionScheme = MaterialTheme.motionScheme
+            val headerFocusManager = LocalFocusManager.current
+            LaunchedEffect(isSelecting) {
+                if (isSelecting) {
+                    headerFocusManager.clearFocus()
+                }
+            }
+            val baseHeaderAlpha by animateFloatAsState(
+                targetValue = if (isSelecting) 0f else 1f,
+                animationSpec = headerMotionScheme.fastEffectsSpec(),
+                label = "libraryHeaderBaseAlpha",
+            )
+            Box(modifier = Modifier.fillMaxWidth()) {
+                val selectionBackDensity = LocalDensity.current
+                val selectionShiftMaxPx = with(selectionBackDensity) { 28.dp.toPx() }
+                val selectionLiftMaxPx = with(selectionBackDensity) { 14.dp.toPx() }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer {
+                            val p = selectionBackProgress.value.coerceIn(0f, 1f)
+                            alpha = maxOf(baseHeaderAlpha, p * 0.7f)
+                        }
+                        .then(
+                            if (isSelecting) {
+                                Modifier.clearAndSetSemantics {}
+                            } else {
+                                Modifier
+                            },
+                        ),
+                ) {
+                    SonaCollapsibleTopAppBar(
+                        title = stringResource(R.string.destination_library),
+                        scrollBehavior = scrollBehavior,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp)
+                            .padding(top = 8.dp, bottom = 8.dp),
+                    ) {
+                        LibrarySearchPill(
+                            query = state.query.query,
+                            onQueryChange = onSearchChanged,
+                            activeFilterCount = activeFilterCount,
+                            onOpenFilters = { filterSheetVisible = true },
+                            enabled = !isSelecting,
+                        )
+                    }
+                }
+
+                if (isSelecting) {
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .pointerInput(Unit) {
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        awaitPointerEvent().changes.forEach { it.consume() }
+                                    }
+                                }
+                            },
+                    )
+                }
+
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = isSelecting,
+                    enter = fadeIn(animationSpec = headerMotionScheme.fastEffectsSpec()) +
+                        slideInVertically(
+                            initialOffsetY = { -it / 4 },
+                            animationSpec = headerMotionScheme.fastSpatialSpec(),
+                        ),
+                    exit = fadeOut(animationSpec = headerMotionScheme.fastEffectsSpec()) +
+                        slideOutVertically(
+                            targetOffsetY = { -it / 4 },
+                            animationSpec = headerMotionScheme.fastSpatialSpec(),
+                        ),
+                    modifier = Modifier.align(Alignment.TopCenter),
+                ) {
                     Surface(
                         color = MaterialTheme.colorScheme.secondaryContainer,
                         contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -371,7 +504,19 @@ internal fun LibraryScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .statusBarsPadding()
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                            .graphicsLayer {
+                                val p = selectionBackProgress.value.coerceIn(0f, 1f)
+                                if (p > 0.005f) {
+                                    val scale = 1f - (p * 0.08f)
+                                    val edgeSign = if (selectionBackEdge == BackEventCompat.EDGE_RIGHT) -1f else 1f
+                                    scaleX = scale
+                                    scaleY = scale
+                                    alpha = 1f - (p * 0.65f)
+                                    translationX = p * selectionShiftMaxPx * edgeSign
+                                    translationY = -p * selectionLiftMaxPx
+                                }
+                            },
                     ) {
                         Row(
                             modifier = Modifier
@@ -435,28 +580,6 @@ internal fun LibraryScreen(
                                     Icon(Icons.Rounded.Delete, stringResource(R.string.history_move_to_trash))
                                 }
                             }
-                        }
-                    }
-                } else {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        SonaCollapsibleTopAppBar(
-                            title = stringResource(R.string.destination_library),
-                            scrollBehavior = scrollBehavior,
-                        )
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp)
-                                .padding(top = 8.dp, bottom = 8.dp),
-                        ) {
-                            LibrarySearchPill(
-                                query = state.query.query,
-                                onQueryChange = onSearchChanged,
-                                activeFilterCount = activeFilterCount,
-                                onOpenFilters = { filterSheetVisible = true },
-                            )
                         }
                     }
                 }
@@ -537,56 +660,71 @@ internal fun LibraryScreen(
             }
 
             // 3. Inline Notices (Update + Recovery + Audio Import Queue)
+            val noticesMotionScheme = MaterialTheme.motionScheme
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (startupUpdateVersionName != null) {
-                    Surface(
-                        onClick = onOpenAppUpdate,
-                        shape = RoundedCornerShape(18.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 6.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                AnimatedVisibility(
+                    visible = startupUpdateVersionName != null,
+                    enter = fadeIn(animationSpec = noticesMotionScheme.fastEffectsSpec()) +
+                        expandVertically(animationSpec = noticesMotionScheme.fastSpatialSpec()),
+                    exit = fadeOut(animationSpec = noticesMotionScheme.fastEffectsSpec()) +
+                        shrinkVertically(animationSpec = noticesMotionScheme.fastSpatialSpec()),
+                ) {
+                    if (startupUpdateVersionName != null) {
+                        Surface(
+                            onClick = onOpenAppUpdate,
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp),
                         ) {
-                            Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(20.dp))
-                            Text(
-                                text = stringResource(
-                                    if (startupUpdateReadyToInstall) {
-                                        R.string.about_update_ready_to_install
-                                    } else {
-                                        R.string.about_update_available
-                                    },
-                                    startupUpdateVersionName,
-                                ),
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.weight(1f),
-                            )
-                            IconButton(
-                                onClick = onDismissAppUpdate,
-                                modifier = Modifier.size(32.dp),
+                            Row(
+                                modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Icon(
-                                    Icons.Rounded.Close,
-                                    contentDescription = stringResource(R.string.action_dismiss),
-                                    modifier = Modifier.size(16.dp),
+                                Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(20.dp))
+                                Text(
+                                    text = stringResource(
+                                        if (startupUpdateReadyToInstall) {
+                                            R.string.about_update_ready_to_install
+                                        } else {
+                                            R.string.about_update_available
+                                        },
+                                        startupUpdateVersionName,
+                                    ),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.weight(1f),
                                 )
+                                IconButton(
+                                    onClick = onDismissAppUpdate,
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Close,
+                                        contentDescription = stringResource(R.string.action_dismiss),
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
                             }
                         }
                     }
                 }
 
-                if (recoveryPendingCount > 0) {
+                AnimatedVisibility(
+                    visible = recoveryPendingCount > 0,
+                    enter = fadeIn(animationSpec = noticesMotionScheme.fastEffectsSpec()) +
+                        expandVertically(animationSpec = noticesMotionScheme.fastSpatialSpec()),
+                    exit = fadeOut(animationSpec = noticesMotionScheme.fastEffectsSpec()) +
+                        shrinkVertically(animationSpec = noticesMotionScheme.fastSpatialSpec()),
+                ) {
                     Surface(
                         onClick = onOpenRecovery,
                         shape = RoundedCornerShape(18.dp),
@@ -681,16 +819,22 @@ internal fun LibraryScreen(
                     .weight(1f)
                     .imePadding(),
             ) {
+                val listBackDensity = LocalDensity.current
+                val listBackShiftMaxPx = with(listBackDensity) { 16.dp.toPx() }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .then(
-                            if (isSelecting) {
-                                Modifier
-                            } else {
-                                Modifier.nestedScroll(scrollBehavior.nestedScrollConnection)
-                            },
-                        ),
+                        .nestedScroll(scrollBehavior.nestedScrollConnection)
+                        .graphicsLayer {
+                            val p = selectionBackProgress.value.coerceIn(0f, 1f)
+                            if (p > 0.005f) {
+                                val scale = 1f - (p * 0.03f)
+                                val edgeSign = if (selectionBackEdge == BackEventCompat.EDGE_RIGHT) -1f else 1f
+                                scaleX = scale
+                                scaleY = scale
+                                translationX = p * listBackShiftMaxPx * edgeSign
+                            }
+                        },
                 ) {
                     when {
                         state.isInitialLoading -> LibraryLoading(modifier = Modifier.fillMaxSize())
@@ -710,16 +854,163 @@ internal fun LibraryScreen(
                                     )
                                 }
                                 val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-                                val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+                                val density = LocalDensity.current
+                                val imeVisible = WindowInsets.ime.getBottom(density) > 0
+                                val haptic = LocalHapticFeedback.current
+                                val dragCoroutineScope = rememberCoroutineScope()
+                                val currentItems by rememberUpdatedState(state.items)
+                                val currentSelectedIds by rememberUpdatedState(state.selectedIds)
+                                val currentToggleSelection by rememberUpdatedState(onToggleSelection)
+                                val edgeZonePx = with(density) { 56.dp.toPx() }
+                                val maxAutoScrollStepPx = with(density) { 14.dp.toPx() }
                                 LazyColumn(
                                     state = listState,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .weight(1f)
-                                        .springOverscroll(
-                                            scrollBehavior = scrollBehavior,
-                                            enableTopOverscroll = false,
-                                        ),
+                                        .pointerInput(listState) {
+                                            fun findItemAtY(y: Float, snapToNearest: Boolean): Pair<Int, String>? {
+                                                val layoutInfo = listState.layoutInfo
+                                                val contentY = y + layoutInfo.viewportStartOffset
+                                                val candidates = layoutInfo.visibleItemsInfo
+                                                    .filter { it.index < currentItems.size }
+                                                if (candidates.isEmpty()) return null
+                                                val direct = candidates.firstOrNull {
+                                                    contentY >= it.offset && contentY <= it.offset + it.size
+                                                }
+                                                val chosen = direct ?: if (!snapToNearest) {
+                                                    null
+                                                } else {
+                                                    candidates.minByOrNull { info ->
+                                                        when {
+                                                            contentY < info.offset -> info.offset - contentY
+                                                            contentY > info.offset + info.size -> contentY - (info.offset + info.size)
+                                                            else -> 0f
+                                                        }
+                                                    }
+                                                }
+                                                return chosen?.let { info ->
+                                                    currentItems.getOrNull(info.index)?.let { item ->
+                                                        info.index to item.historyId
+                                                    }
+                                                }
+                                            }
+
+                                            awaitEachGesture {
+                                                val down = awaitFirstDown(requireUnconsumed = false)
+                                                if (currentItems.isEmpty()) return@awaitEachGesture
+
+                                                val timedOut = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                                                    while (true) {
+                                                        val event = awaitPointerEvent(PointerEventPass.Main)
+                                                        val change = event.changes.firstOrNull { it.id == down.id }
+                                                            ?: event.changes.firstOrNull()
+                                                        if (change == null ||
+                                                            change.changedToUpIgnoreConsumed() ||
+                                                            change.isConsumed
+                                                        ) {
+                                                            return@withTimeoutOrNull false
+                                                        }
+                                                        if ((change.position - down.position).getDistance() >
+                                                            viewConfiguration.touchSlop
+                                                        ) {
+                                                            return@withTimeoutOrNull false
+                                                        }
+                                                    }
+                                                }
+                                                if (timedOut != null) return@awaitEachGesture
+
+                                                val hit = findItemAtY(down.position.y, snapToNearest = false)
+                                                    ?: return@awaitEachGesture
+                                                val (startIdx, startId) = hit
+                                                val preSelectedIds = currentSelectedIds
+                                                val localSelectedIds = currentSelectedIds.toMutableSet()
+                                                val targetSelected = startId !in preSelectedIds
+                                                var lastIndex = startIdx
+                                                val visitedIndices = mutableSetOf<Int>()
+                                                var dragPointerY = down.position.y
+
+                                                fun updateRange(toIndex: Int) {
+                                                    if (currentItems.isEmpty()) return
+                                                    val clamped = toIndex.coerceIn(0, currentItems.lastIndex)
+                                                    val rangeStart = minOf(startIdx, clamped)
+                                                    val rangeEnd = maxOf(startIdx, clamped)
+                                                    for (idx in rangeStart..rangeEnd) {
+                                                        visitedIndices.add(idx)
+                                                    }
+                                                    for (idx in visitedIndices) {
+                                                        val item = currentItems.getOrNull(idx) ?: continue
+                                                        val id = item.historyId
+                                                        val desired = if (idx in rangeStart..rangeEnd) {
+                                                            targetSelected
+                                                        } else {
+                                                            id in preSelectedIds
+                                                        }
+                                                        if ((id in localSelectedIds) != desired) {
+                                                            if (desired) localSelectedIds.add(id) else localSelectedIds.remove(id)
+                                                            currentToggleSelection(id)
+                                                        }
+                                                    }
+                                                }
+
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                updateRange(startIdx)
+
+                                                val autoScrollJob = dragCoroutineScope.launch {
+                                                    while (true) {
+                                                        delay(16L)
+                                                        val viewportHeight = listState.layoutInfo.viewportSize.height.toFloat()
+                                                        if (viewportHeight <= 0f || edgeZonePx <= 0f) continue
+                                                        val scrollDelta = when {
+                                                            dragPointerY < edgeZonePx && listState.canScrollBackward -> {
+                                                                val factor = ((edgeZonePx - dragPointerY) / edgeZonePx)
+                                                                    .coerceIn(0f, 1f)
+                                                                -maxAutoScrollStepPx * factor
+                                                            }
+                                                            dragPointerY > viewportHeight - edgeZonePx &&
+                                                                listState.canScrollForward -> {
+                                                                val factor = ((dragPointerY - (viewportHeight - edgeZonePx)) /
+                                                                    edgeZonePx).coerceIn(0f, 1f)
+                                                                maxAutoScrollStepPx * factor
+                                                            }
+                                                            else -> 0f
+                                                        }
+                                                        if (scrollDelta != 0f) {
+                                                            listState.scrollBy(scrollDelta)
+                                                            findItemAtY(dragPointerY, snapToNearest = true)?.let { (idx, _) ->
+                                                                if (idx != lastIndex) {
+                                                                    updateRange(idx)
+                                                                    lastIndex = idx
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+
+                                                try {
+                                                    while (true) {
+                                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                        // Consume all pointer updates & final UP on Initial pass so child
+                                                        // clickable rows never toggle selection back off on release.
+                                                        event.changes.forEach { it.consume() }
+                                                        val tracked = event.changes.firstOrNull { it.id == down.id }
+                                                            ?: event.changes.firstOrNull()
+                                                        if (tracked == null || !tracked.pressed) {
+                                                            break
+                                                        }
+                                                        dragPointerY = tracked.position.y
+                                                        findItemAtY(tracked.position.y, snapToNearest = true)?.let { (idx, _) ->
+                                                            if (idx != lastIndex) {
+                                                                updateRange(idx)
+                                                                lastIndex = idx
+                                                            }
+                                                        }
+                                                    }
+                                                } finally {
+                                                    autoScrollJob.cancel()
+                                                }
+                                            }
+                                        },
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                     contentPadding = PaddingValues(
                                         start = 20.dp,
@@ -758,6 +1049,7 @@ internal fun LibraryScreen(
                                                     onTrashItem(item.historyId)
                                                 }
                                             },
+                                            modifier = Modifier.animateItem(),
                                         )
                                     }
                                     if (state.isLoadingMore) {
@@ -788,6 +1080,7 @@ private fun LibrarySearchPill(
     onQueryChange: (String) -> Unit,
     activeFilterCount: Int,
     onOpenFilters: () -> Unit,
+    enabled: Boolean = true,
 ) {
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -828,6 +1121,7 @@ private fun LibrarySearchPill(
                 BasicTextField(
                     value = query,
                     onValueChange = onQueryChange,
+                    enabled = enabled,
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodyLarge.copy(
                         color = MaterialTheme.colorScheme.onSurface,
@@ -844,7 +1138,10 @@ private fun LibrarySearchPill(
                 )
             }
             if (query.isNotEmpty()) {
-                IconButton(onClick = { onQueryChange("") }) {
+                IconButton(
+                    onClick = { onQueryChange("") },
+                    enabled = enabled,
+                ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = stringResource(R.string.action_clear_search),
@@ -852,7 +1149,10 @@ private fun LibrarySearchPill(
                     )
                 }
             }
-            IconButton(onClick = onOpenFilters) {
+            IconButton(
+                onClick = onOpenFilters,
+                enabled = enabled,
+            ) {
                 BadgedBox(
                     badge = {
                         if (activeFilterCount > 0) {
@@ -1046,7 +1346,7 @@ private fun AudioImportTaskCard(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun SwipeableLibraryItemRow(
     item: HistoryItem,
@@ -1058,6 +1358,7 @@ private fun SwipeableLibraryItemRow(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onSwipeAction: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val currentOnSwipeAction by rememberUpdatedState(onSwipeAction)
     val currentOperationInProgress by rememberUpdatedState(operationInProgress)
@@ -1065,25 +1366,51 @@ private fun SwipeableLibraryItemRow(
 
     LaunchedEffect(dismissState.currentValue) {
         if (dismissState.currentValue == SwipeToDismissBoxValue.EndToStart) {
-            if (!currentOperationInProgress) {
+            snapshotFlow { currentOperationInProgress }.first { !it }
+            if (dismissState.currentValue == SwipeToDismissBoxValue.EndToStart) {
                 currentOnSwipeAction()
+                // Only reset if the item remained in the list after the operation finished/failed.
+                delay(280L)
+                snapshotFlow { currentOperationInProgress }.first { !it }
+                if (dismissState.currentValue == SwipeToDismissBoxValue.EndToStart) {
+                    dismissState.reset()
+                }
             }
-            dismissState.snapTo(SwipeToDismissBoxValue.Settled)
         }
     }
 
+    val motionScheme = MaterialTheme.motionScheme
     SwipeToDismissBox(
         state = dismissState,
+        modifier = modifier,
         enableDismissFromStartToEnd = false,
         enableDismissFromEndToStart = !selectionActive,
+        gesturesEnabled = !selectionActive,
         backgroundContent = {
+            val thresholdReached = dismissState.targetValue == SwipeToDismissBoxValue.EndToStart
             val bgColor by animateColorAsState(
-                targetValue = if (inTrash) {
-                    MaterialTheme.colorScheme.primaryContainer
-                } else {
-                    MaterialTheme.colorScheme.errorContainer
+                targetValue = when {
+                    inTrash && thresholdReached -> MaterialTheme.colorScheme.primaryContainer
+                    inTrash -> MaterialTheme.colorScheme.surfaceContainerHigh
+                    thresholdReached -> MaterialTheme.colorScheme.errorContainer
+                    else -> MaterialTheme.colorScheme.surfaceContainerHigh
                 },
+                animationSpec = motionScheme.fastEffectsSpec(),
                 label = "swipeBgColor",
+            )
+            val iconScale by animateFloatAsState(
+                targetValue = if (thresholdReached) 1.15f else 0.85f,
+                animationSpec = motionScheme.fastSpatialSpec(),
+                label = "swipeIconScale",
+            )
+            val iconTint by animateColorAsState(
+                targetValue = when {
+                    inTrash && thresholdReached -> MaterialTheme.colorScheme.onPrimaryContainer
+                    thresholdReached -> MaterialTheme.colorScheme.onErrorContainer
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                animationSpec = motionScheme.fastEffectsSpec(),
+                label = "swipeIconTint",
             )
             Box(
                 modifier = Modifier
@@ -1097,10 +1424,10 @@ private fun SwipeableLibraryItemRow(
                     contentDescription = stringResource(
                         if (inTrash) R.string.history_restore else R.string.history_move_to_trash,
                     ),
-                    tint = if (inTrash) {
-                        MaterialTheme.colorScheme.onPrimaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.onErrorContainer
+                    tint = iconTint,
+                    modifier = Modifier.graphicsLayer {
+                        scaleX = iconScale
+                        scaleY = iconScale
                     },
                 )
             }
@@ -1116,7 +1443,7 @@ private fun SwipeableLibraryItemRow(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun LibraryItemRow(
     item: HistoryItem,
@@ -1126,11 +1453,34 @@ internal fun LibraryItemRow(
     onLongClick: () -> Unit = {},
 ) {
     val fallbackTitle = stringResource(R.string.library_detail_heading)
-    val containerColor = when {
-        selected -> MaterialTheme.colorScheme.secondaryContainer
-        item.status == HistoryItemStatus.DRAFT -> MaterialTheme.colorScheme.surfaceContainerLow
-        else -> MaterialTheme.colorScheme.surfaceContainer
-    }
+    val motionScheme = MaterialTheme.motionScheme
+    val containerColor by animateColorAsState(
+        targetValue = when {
+            selected -> MaterialTheme.colorScheme.secondaryContainer
+            item.status == HistoryItemStatus.DRAFT -> MaterialTheme.colorScheme.surfaceContainerLow
+            else -> MaterialTheme.colorScheme.surfaceContainer
+        },
+        animationSpec = motionScheme.fastEffectsSpec(),
+        label = "libraryItemContainerColor",
+    )
+    val avatarColor by animateColorAsState(
+        targetValue = when {
+            selected -> MaterialTheme.colorScheme.primary
+            item.status == HistoryItemStatus.DRAFT -> MaterialTheme.colorScheme.tertiaryContainer
+            else -> MaterialTheme.colorScheme.primaryContainer
+        },
+        animationSpec = motionScheme.fastEffectsSpec(),
+        label = "libraryItemAvatarColor",
+    )
+    val avatarContentColor by animateColorAsState(
+        targetValue = when {
+            selected -> MaterialTheme.colorScheme.onPrimary
+            item.status == HistoryItemStatus.DRAFT -> MaterialTheme.colorScheme.onTertiaryContainer
+            else -> MaterialTheme.colorScheme.onPrimaryContainer
+        },
+        animationSpec = motionScheme.fastEffectsSpec(),
+        label = "libraryItemAvatarContentColor",
+    )
 
     val status = if (item.status == HistoryItemStatus.DRAFT) {
         stringResource(R.string.library_status_draft)
@@ -1152,14 +1502,17 @@ internal fun LibraryItemRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(22.dp))
-            .combinedClickable(
+            .clickable(
                 interactionSource = interactionSource,
                 indication = ripple(bounded = true),
                 onClick = onClick,
-                onLongClick = onLongClick,
             )
             .semantics {
                 contentDescription = accessibilityDescription
+                onLongClick {
+                    onLongClick()
+                    true
+                }
             },
     ) {
         Row(
@@ -1170,28 +1523,34 @@ internal fun LibraryItemRow(
         ) {
             Surface(
                 shape = CircleShape,
-                color = when {
-                    selected -> MaterialTheme.colorScheme.primary
-                    item.status == HistoryItemStatus.DRAFT -> MaterialTheme.colorScheme.tertiaryContainer
-                    else -> MaterialTheme.colorScheme.primaryContainer
-                },
-                contentColor = when {
-                    selected -> MaterialTheme.colorScheme.onPrimary
-                    item.status == HistoryItemStatus.DRAFT -> MaterialTheme.colorScheme.onTertiaryContainer
-                    else -> MaterialTheme.colorScheme.onPrimaryContainer
-                },
+                color = avatarColor,
+                contentColor = avatarContentColor,
                 modifier = Modifier.size(42.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = when {
-                            selected -> Icons.Rounded.Check
-                            item.kind == HistoryItemKind.BATCH -> Icons.Rounded.AudioFile
-                            else -> Icons.Rounded.Mic
+                    AnimatedContent(
+                        targetState = selected,
+                        transitionSpec = {
+                            (
+                                fadeIn(animationSpec = motionScheme.fastEffectsSpec()) +
+                                    scaleIn(initialScale = 0.7f, animationSpec = motionScheme.fastSpatialSpec())
+                                ) togetherWith (
+                                fadeOut(animationSpec = motionScheme.fastEffectsSpec()) +
+                                    scaleOut(targetScale = 0.7f, animationSpec = motionScheme.fastSpatialSpec())
+                                )
                         },
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp),
-                    )
+                        label = "libraryItemAvatarIcon",
+                    ) { isSelected ->
+                        Icon(
+                            imageVector = when {
+                                isSelected -> Icons.Rounded.Check
+                                item.kind == HistoryItemKind.BATCH -> Icons.Rounded.AudioFile
+                                else -> Icons.Rounded.Mic
+                            },
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
             }
 

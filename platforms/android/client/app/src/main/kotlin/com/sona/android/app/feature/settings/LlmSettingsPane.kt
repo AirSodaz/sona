@@ -34,7 +34,6 @@ import com.sona.android.app.ui.component.SonaCardDefaults
 import com.sona.android.app.ui.component.SonaOptionItem
 import com.sona.android.app.ui.component.SonaOptionSettingRow
 import com.sona.android.app.ui.component.SonaSingleChoiceDialog
-import com.sona.android.app.ui.component.springOverscroll
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -99,7 +98,6 @@ internal fun LlmSettingsPane(
                 .widthIn(max = 720.dp)
                 .fillMaxWidth()
                 .imePadding()
-                .springOverscroll()
                 .verticalScroll(rememberScrollState())
                 .padding(
                     start = 24.dp,

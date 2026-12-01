@@ -425,6 +425,7 @@
     <string name="project_delete_confirm_title">删除项目“%1$s”？</string>
     <string name="project_delete_confirm_body">该项目中的记录将保留并移回收件箱。</string>
     <string name="record_jump_to_latest">回到底部</string>
+    <string name="playback_follow">回到播放位置</string>
     <string name="record_setup_sheet_title">配置实时语音识别</string>
     <string name="record_setup_sheet_body">开始录音前，请先选择或下载本地流式模型，或配置云端 API Key。</string>
     <string name="transcript_split_hint">拖动滑块选择将此段落拆分为两段的位置。</string>

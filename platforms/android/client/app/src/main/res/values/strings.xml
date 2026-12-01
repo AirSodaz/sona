@@ -436,6 +436,7 @@
     <string name="project_delete_confirm_title">Delete project “%1$s”?</string>
     <string name="project_delete_confirm_body">Recordings in this project will be moved back to Inbox.</string>
     <string name="record_jump_to_latest">Jump to latest</string>
+    <string name="playback_follow">Follow playback</string>
     <string name="record_setup_sheet_title">Set up live transcription</string>
     <string name="record_setup_sheet_body">Select a local streaming model or add a cloud API key before recording.</string>
     <string name="transcript_split_hint">Drag the slider to choose where to split this segment.</string>

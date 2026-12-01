@@ -425,6 +425,7 @@
     <string name="project_delete_confirm_title">プロジェクト「%1$s」を削除しますか？</string>
     <string name="project_delete_confirm_body">このプロジェクト内の記録は受信トレイへ移動されます。</string>
     <string name="record_jump_to_latest">最新へ移動</string>
+    <string name="playback_follow">再生位置へ</string>
     <string name="record_setup_sheet_title">リアルタイム認識を設定</string>
     <string name="record_setup_sheet_body">録音を開始する前に、ローカルモデルまたはクラウド API キーを設定してください。</string>
     <string name="transcript_split_hint">スライダーを動かして分割位置を選択してください。</string>

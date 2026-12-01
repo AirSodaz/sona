@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LargeTopAppBar
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarColors
@@ -12,7 +13,6 @@ import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.lerp
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 
@@ -48,7 +48,6 @@ fun SonaCollapsibleTopAppBar(
     colors: TopAppBarColors = sonaCollapsibleTopAppBarColors(),
     windowInsets: WindowInsets = TopAppBarDefaults.windowInsets,
 ) {
-    val collapsedFraction = (scrollBehavior?.state?.collapsedFraction ?: 0f).coerceIn(0f, 1f)
     val expandedStyle = MaterialTheme.typography.headlineLarge.copy(
         fontSize = 34.sp,
         lineHeight = 40.sp,
@@ -62,11 +61,12 @@ fun SonaCollapsibleTopAppBar(
 
     LargeTopAppBar(
         title = {
+            val isExpandedSlot = LocalTextStyle.current.fontSize >= 24.sp
             Text(
                 text = title,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                style = lerp(expandedStyle, collapsedStyle, collapsedFraction),
+                style = if (isExpandedSlot) expandedStyle else collapsedStyle,
             )
         },
         modifier = modifier,

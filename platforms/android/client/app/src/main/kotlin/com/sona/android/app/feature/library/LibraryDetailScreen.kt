@@ -1,9 +1,16 @@
 package com.sona.android.app.feature.library
 
-import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -54,6 +61,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
@@ -79,6 +87,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -93,6 +103,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -101,6 +113,9 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.sona.android.app.R
 import com.sona.android.app.feature.settings.AppLanguage
+import com.sona.android.app.navigation.SonaNavMotion
+import com.sona.android.app.navigation.predictiveBackCardLayer
+import com.sona.android.app.navigation.sonaTwoPaneSectionTransition
 import com.sona.android.app.ui.component.SonaBackButton
 import com.sona.android.app.ui.component.SonaTopAppBar
 import com.sona.android.application.data.TranscriptExportFormat
@@ -225,7 +240,7 @@ private fun ProjectPickerSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun LibraryDetailScreen(
     historyId: String,
@@ -301,7 +316,29 @@ internal fun LibraryDetailScreen(
     val requestExit = {
         if (editor.dirty) exitPending = true else onNavigateBack()
     }
-    BackHandler(enabled = editor.dirty, onBack = requestExit)
+    val detailCoroutineScope = rememberCoroutineScope()
+    val dirtyBackProgress = remember { Animatable(0f) }
+    var dirtyBackEdge by remember { mutableIntStateOf(0) }
+    val resetDirtyBack = {
+        detailCoroutineScope.launch {
+            dirtyBackProgress.animateTo(
+                targetValue = 0f,
+                animationSpec = SonaNavMotion.predictiveBackCancelSpringSpec(),
+            )
+        }
+    }
+    PredictiveBackHandler(enabled = editor.dirty) { progress ->
+        try {
+            progress.collect { backEvent ->
+                dirtyBackEdge = backEvent.swipeEdge
+                dirtyBackProgress.snapTo(backEvent.progress)
+            }
+            resetDirtyBack()
+            requestExit()
+        } catch (_: CancellationException) {
+            resetDirtyBack()
+        }
+    }
 
     LaunchedEffect(exitRequestToken) {
         if (exitRequestToken > 0) {
@@ -581,6 +618,10 @@ internal fun LibraryDetailScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .predictiveBackCardLayer(
+                progressProvider = { dirtyBackProgress.value },
+                swipeEdgeProvider = { dirtyBackEdge },
+            )
             .background(MaterialTheme.colorScheme.background),
         contentAlignment = Alignment.TopCenter,
     ) {
@@ -804,33 +845,45 @@ internal fun LibraryDetailScreen(
                     .padding(horizontal = 12.dp)
                     .padding(bottom = contentBottomPadding),
             ) {
-                if (selectedTab == DetailWorkspaceTab.AI_SUMMARY && !isEditingThis) {
-                    AiWorkspacePane(
-                        llm = llm,
-                        editorDirty = editor.dirty,
-                        appLanguage = appLanguage,
-                        onSummarize = onSummarize,
-                        onTranslate = onTranslate,
-                        onPolish = onPolish,
-                        onRetryLlm = onRetryLlm,
-                        modifier = Modifier.padding(horizontal = 4.dp),
-                    )
+                val activeWorkspaceTab = if (selectedTab == DetailWorkspaceTab.AI_SUMMARY && !isEditingThis) {
+                    DetailWorkspaceTab.AI_SUMMARY
                 } else {
-                    when (resolvedDetail) {
-                        is LibraryDetailUiState.Loading -> LibraryLoading(modifier = Modifier.fillMaxSize())
-                        is LibraryDetailUiState.Failed -> LibraryTranscriptError(
-                            onRetry = onRetry,
-                            modifier = Modifier.fillMaxSize(),
+                    DetailWorkspaceTab.TRANSCRIPT
+                }
+                AnimatedContent(
+                    targetState = activeWorkspaceTab,
+                    transitionSpec = { sonaTwoPaneSectionTransition() },
+                    label = "detailWorkspaceTab",
+                    modifier = Modifier.fillMaxSize(),
+                ) { tab ->
+                    if (tab == DetailWorkspaceTab.AI_SUMMARY) {
+                        AiWorkspacePane(
+                            llm = llm,
+                            editorDirty = editor.dirty,
+                            appLanguage = appLanguage,
+                            onSummarize = onSummarize,
+                            onTranslate = onTranslate,
+                            onPolish = onPolish,
+                            onRetryLlm = onRetryLlm,
+                            modifier = Modifier.padding(horizontal = 4.dp),
                         )
-                        is LibraryDetailUiState.Ready -> TranscriptStream(
-                            segments = if (editor.historyId == historyId) editor.draftSegments else resolvedDetail.segments,
-                            editor = editor.takeIf { it.historyId == historyId },
-                            playbackPositionMillis = playback.takeIf { it.historyId == historyId }?.positionMillis,
-                            onSeek = onSeekPlayback,
-                            onEditSegment = onEditSegment,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                        LibraryDetailUiState.None -> Unit
+                    } else {
+                        when (resolvedDetail) {
+                            is LibraryDetailUiState.Loading -> LibraryLoading(modifier = Modifier.fillMaxSize())
+                            is LibraryDetailUiState.Failed -> LibraryTranscriptError(
+                                onRetry = onRetry,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            is LibraryDetailUiState.Ready -> TranscriptStream(
+                                segments = if (editor.historyId == historyId) editor.draftSegments else resolvedDetail.segments,
+                                editor = editor.takeIf { it.historyId == historyId },
+                                playbackPositionMillis = playback.takeIf { it.historyId == historyId }?.positionMillis,
+                                onSeek = onSeekPlayback,
+                                onEditSegment = onEditSegment,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            LibraryDetailUiState.None -> Unit
+                        }
                     }
                 }
             }
@@ -841,36 +894,63 @@ internal fun LibraryDetailScreen(
             } else {
                 Modifier.navigationBarsPadding()
             }
-            if (isEditingThis) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .then(bottomDockInsetsModifier),
-                ) {
-                    if (hasAudioPlayer) {
-                        CompactProofreadAudioBar(
-                            state = playback,
-                            onToggle = onTogglePlayback,
-                            onSkip = onSkipPlayback,
+            val bottomDockMode = when {
+                isEditingThis -> 2
+                hasAudioPlayer -> 1
+                else -> 0
+            }
+            val dockMotionScheme = MaterialTheme.motionScheme
+            AnimatedContent(
+                targetState = bottomDockMode,
+                transitionSpec = {
+                    (
+                        fadeIn(animationSpec = dockMotionScheme.fastEffectsSpec()) +
+                            slideInVertically(
+                                initialOffsetY = { it / 2 },
+                                animationSpec = dockMotionScheme.fastSpatialSpec(),
+                            )
+                        ) togetherWith (
+                        fadeOut(animationSpec = dockMotionScheme.fastEffectsSpec()) +
+                            slideOutVertically(
+                                targetOffsetY = { it / 2 },
+                                animationSpec = dockMotionScheme.fastSpatialSpec(),
+                            )
+                        )
+                },
+                label = "detailBottomWorkspaceBar",
+                modifier = Modifier.fillMaxWidth(),
+            ) { mode ->
+                when (mode) {
+                    2 -> Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(bottomDockInsetsModifier),
+                    ) {
+                        if (hasAudioPlayer) {
+                            CompactProofreadAudioBar(
+                                state = playback,
+                                onToggle = onTogglePlayback,
+                                onSkip = onSkipPlayback,
+                            )
+                        }
+                        DockedEditToolbar(
+                            editor = editor,
+                            onUndo = onUndoEdit,
+                            onRedo = onRedoEdit,
+                            onSave = onSaveEdit,
+                            onDiscard = onDiscardEdit,
                         )
                     }
-                    DockedEditToolbar(
-                        editor = editor,
-                        onUndo = onUndoEdit,
-                        onRedo = onRedoEdit,
-                        onSave = onSaveEdit,
-                        onDiscard = onDiscardEdit,
+                    1 -> DockedAudioPlayer(
+                        state = playback,
+                        onToggle = onTogglePlayback,
+                        onSeek = onSeekPlayback,
+                        onSkip = onSkipPlayback,
+                        onSetSpeed = onSetPlaybackSpeed,
+                        modifier = bottomDockInsetsModifier,
                     )
+                    else -> Spacer(modifier = Modifier.fillMaxWidth())
                 }
-            } else if (hasAudioPlayer) {
-                DockedAudioPlayer(
-                    state = playback,
-                    onToggle = onTogglePlayback,
-                    onSeek = onSeekPlayback,
-                    onSkip = onSkipPlayback,
-                    onSetSpeed = onSetPlaybackSpeed,
-                    modifier = bottomDockInsetsModifier,
-                )
             }
         }
     }
@@ -924,7 +1004,9 @@ private fun CompactProofreadAudioBar(
             Spacer(Modifier.weight(1f))
             Text(
                 text = "${formatMediaTime(position)} / ${formatMediaTime(duration)}",
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontFeatureSettings = "tnum",
+                ),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
@@ -942,7 +1024,31 @@ private fun DockedAudioPlayer(
 ) {
     val duration = state.durationMillis.coerceAtLeast(0L)
     val position = state.positionMillis.coerceIn(0L, duration.coerceAtLeast(1L))
+    val sliderEnabled = duration > 0 && state.status !is AudioPlaybackStatus.Failed
     var speedDialogVisible by rememberSaveable { mutableStateOf(false) }
+    var isScrubbing by remember(state.historyId) { mutableStateOf(false) }
+    var scrubPositionMs by remember(state.historyId) { mutableLongStateOf(position) }
+    var pendingSeekPositionMs by remember(state.historyId) { mutableStateOf<Long?>(null) }
+    val pendingSeek = pendingSeekPositionMs
+    val displayedPosition = when {
+        isScrubbing -> scrubPositionMs
+        pendingSeek != null -> pendingSeek
+        else -> position
+    }
+
+    LaunchedEffect(sliderEnabled) {
+        if (!sliderEnabled) {
+            isScrubbing = false
+            pendingSeekPositionMs = null
+        }
+    }
+
+    LaunchedEffect(pendingSeekPositionMs) {
+        if (pendingSeekPositionMs != null) {
+            delay(300L)
+            pendingSeekPositionMs = null
+        }
+    }
 
     Surface(
         modifier = modifier
@@ -960,14 +1066,23 @@ private fun DockedAudioPlayer(
         ) {
             val playbackDescription = stringResource(
                 R.string.playback_position_description,
-                formatMediaTime(position),
+                formatMediaTime(displayedPosition),
                 formatMediaTime(duration),
             )
             Slider(
-                value = position.toFloat(),
-                onValueChange = { onSeek(it.toLong()) },
+                value = displayedPosition.toFloat(),
+                onValueChange = { value ->
+                    isScrubbing = true
+                    pendingSeekPositionMs = null
+                    scrubPositionMs = value.toLong()
+                },
+                onValueChangeFinished = {
+                    pendingSeekPositionMs = scrubPositionMs
+                    isScrubbing = false
+                    onSeek(scrubPositionMs)
+                },
                 valueRange = 0f..duration.coerceAtLeast(1L).toFloat(),
-                enabled = duration > 0 && state.status !is AudioPlaybackStatus.Failed,
+                enabled = sliderEnabled,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(24.dp)
@@ -981,13 +1096,20 @@ private fun DockedAudioPlayer(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = "${formatMediaTime(position)} / ${formatMediaTime(duration)}",
-                    style = MaterialTheme.typography.labelMedium,
+                    text = "${formatMediaTime(displayedPosition)} / ${formatMediaTime(duration)}",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontFeatureSettings = "tnum",
+                    ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { onSkip(-5_000) }) {
+                    IconButton(
+                        onClick = {
+                            pendingSeekPositionMs = null
+                            onSkip(-5_000)
+                        },
+                    ) {
                         Icon(
                             imageVector = Icons.Rounded.Replay5,
                             contentDescription = stringResource(R.string.playback_back_five),
@@ -1018,7 +1140,12 @@ private fun DockedAudioPlayer(
                             modifier = Modifier.size(24.dp),
                         )
                     }
-                    IconButton(onClick = { onSkip(5_000) }) {
+                    IconButton(
+                        onClick = {
+                            pendingSeekPositionMs = null
+                            onSkip(5_000)
+                        },
+                    ) {
                         Icon(
                             imageVector = Icons.Rounded.Forward5,
                             contentDescription = stringResource(R.string.playback_forward_five),

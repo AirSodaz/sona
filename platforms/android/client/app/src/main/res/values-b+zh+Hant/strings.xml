@@ -425,6 +425,7 @@
     <string name="project_delete_confirm_title">刪除專案「%1$s」？</string>
     <string name="project_delete_confirm_body">此專案中的記錄將保留並移回收件匣。</string>
     <string name="record_jump_to_latest">跳至最新</string>
+    <string name="playback_follow">回到播放位置</string>
     <string name="record_setup_sheet_title">設定即時語音辨識</string>
     <string name="record_setup_sheet_body">開始錄音前，請先選擇或下載本機串流模型，或設定雲端 API Key。</string>
     <string name="transcript_split_hint">拖動滑桿選擇將此段落拆分為兩段的位置。</string>

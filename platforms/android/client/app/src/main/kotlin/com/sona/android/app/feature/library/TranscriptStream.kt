@@ -1,14 +1,21 @@
 package com.sona.android.app.feature.library
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -20,6 +27,9 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.MyLocation
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -28,6 +38,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -41,6 +55,7 @@ import com.sona.android.app.R
 import com.sona.android.application.recording.TranscriptSegment
 import java.util.Locale
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun TranscriptStream(
     segments: List<TranscriptSegment>,
@@ -62,24 +77,37 @@ internal fun TranscriptStream(
     }
 
     val listState = rememberLazyListState()
+    val motionScheme = MaterialTheme.motionScheme
     val activeIndex = playbackPositionMillis?.let { position ->
         segments.indexOfFirst { segment ->
             position >= (segment.startSeconds * 1_000).toLong() &&
                 position < (segment.endSeconds * 1_000).toLong()
         }.takeIf { it >= 0 }
     }
+    var followPlayback by remember { mutableStateOf(true) }
+    val currentActiveIndex by rememberUpdatedState(activeIndex)
+    val currentEditing by rememberUpdatedState(editor?.active == true)
 
-    LaunchedEffect(activeIndex, editor?.active) {
-        if (activeIndex != null && editor?.active != true) {
+    LaunchedEffect(listState.interactionSource) {
+        listState.interactionSource.interactions.collect { interaction ->
+            if (interaction is DragInteraction.Start && currentActiveIndex != null && !currentEditing) {
+                followPlayback = false
+            }
+        }
+    }
+
+    LaunchedEffect(activeIndex, editor?.active, followPlayback) {
+        if (activeIndex != null && editor?.active != true && followPlayback) {
             listState.animateScrollToItem(activeIndex)
         }
     }
 
-    LazyColumn(
-        state = listState,
-        modifier = modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(vertical = 8.dp),
-    ) {
+    Box(modifier = modifier.fillMaxWidth()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(vertical = 8.dp),
+        ) {
         items(segments, key = TranscriptSegment::id) { segment ->
             val active = playbackPositionMillis?.let { position ->
                 position >= (segment.startSeconds * 1_000).toLong() &&
@@ -131,7 +159,9 @@ internal fun TranscriptStream(
                     ) {
                         Text(
                             text = formatMediaTime((segment.startSeconds * 1_000).toLong()),
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFeatureSettings = "tnum",
+                            ),
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                         )
@@ -178,13 +208,14 @@ internal fun TranscriptStream(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .height(IntrinsicSize.Min)
                             .padding(top = 2.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Box(
                             modifier = Modifier
                                 .width(2.5.dp)
-                                .height(18.dp)
+                                .fillMaxHeight()
                                 .background(
                                     color = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
                                     shape = RoundedCornerShape(2.dp),
@@ -205,6 +236,29 @@ internal fun TranscriptStream(
                 thickness = 0.5.dp,
                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
             )
+        }
+    }
+
+        AnimatedVisibility(
+            visible = !followPlayback && activeIndex != null && editor?.active != true,
+            enter = fadeIn(animationSpec = motionScheme.fastEffectsSpec()),
+            exit = fadeOut(animationSpec = motionScheme.fastEffectsSpec()),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 12.dp),
+        ) {
+            FilledTonalButton(
+                onClick = { followPlayback = true },
+                shape = RoundedCornerShape(20.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MyLocation,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(stringResource(R.string.playback_follow))
+            }
         }
     }
 }

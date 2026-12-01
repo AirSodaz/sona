@@ -10,6 +10,7 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.animateDp
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -21,17 +22,23 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MotionScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavBackStackEntry
@@ -97,6 +104,11 @@ internal object SonaNavMotion {
     fun predictivePopFadeOutSpec(): FiniteAnimationSpec<Float> = tween(
         durationMillis = PREDICTIVE_FADE_DURATION_MS,
         easing = PredictiveFadeEasing,
+    )
+
+    fun predictiveBackCancelSpringSpec(): FiniteAnimationSpec<Float> = spring(
+        dampingRatio = 0.85f,
+        stiffness = 400f,
     )
 
     fun isSettingsSubSection(route: String?, sectionArg: String? = null): Boolean {
@@ -456,24 +468,11 @@ internal fun AnimatedContentTransitionScope<NavBackStackEntry>.sonaPopExitTransi
 
 internal fun AnimatedContentTransitionScope<NavBackStackEntry>.sonaPredictivePopEnterTransition(
     swipeEdge: Int,
-    useRailNavigation: Boolean = false,
     sectionArgResolver: (NavBackStackEntry) -> String? = {
         it.arguments?.getString(SETTINGS_SECTION_ARGUMENT)
     },
 ): EnterTransition {
     val direction = resolveMotionDirection(isPop = true, sectionArgResolver = sectionArgResolver)
-    if (isPeerTabTransition(sectionArgResolver = sectionArgResolver)) {
-        val mirrored = if (swipeEdge == SonaNavMotion.SWIPE_EDGE_RIGHT) {
-            when (direction) {
-                NavMotionDirection.BACKWARD -> NavMotionDirection.FORWARD
-                NavMotionDirection.FORWARD -> NavMotionDirection.BACKWARD
-                NavMotionDirection.NONE -> NavMotionDirection.NONE
-            }
-        } else {
-            direction
-        }
-        return peerTabEnterTransition(mirrored, useRailNavigation = useRailNavigation)
-    }
     val sign = SonaNavMotion.resolvePredictiveBackSign(swipeEdge)
     return when (direction) {
         NavMotionDirection.BACKWARD,
@@ -487,24 +486,11 @@ internal fun AnimatedContentTransitionScope<NavBackStackEntry>.sonaPredictivePop
 
 internal fun AnimatedContentTransitionScope<NavBackStackEntry>.sonaPredictivePopExitTransition(
     swipeEdge: Int,
-    useRailNavigation: Boolean = false,
     sectionArgResolver: (NavBackStackEntry) -> String? = {
         it.arguments?.getString(SETTINGS_SECTION_ARGUMENT)
     },
 ): ExitTransition {
     val direction = resolveMotionDirection(isPop = true, sectionArgResolver = sectionArgResolver)
-    if (isPeerTabTransition(sectionArgResolver = sectionArgResolver)) {
-        val mirrored = if (swipeEdge == SonaNavMotion.SWIPE_EDGE_RIGHT) {
-            when (direction) {
-                NavMotionDirection.BACKWARD -> NavMotionDirection.FORWARD
-                NavMotionDirection.FORWARD -> NavMotionDirection.BACKWARD
-                NavMotionDirection.NONE -> NavMotionDirection.NONE
-            }
-        } else {
-            direction
-        }
-        return peerTabExitTransition(mirrored, useRailNavigation = useRailNavigation)
-    }
     val sign = SonaNavMotion.resolvePredictiveBackSign(swipeEdge)
     val origin = SonaNavMotion.resolvePredictiveBackTransformOrigin(swipeEdge)
     return when (direction) {
@@ -519,6 +505,60 @@ internal fun AnimatedContentTransitionScope<NavBackStackEntry>.sonaPredictivePop
     }
 }
 
+@Composable
+internal fun rememberDynamicRoundedCornerShape(
+    key: Any? = Unit,
+    cornerPx: Density.() -> Float,
+): RoundedCornerShape {
+    val currentCornerPx by rememberUpdatedState(cornerPx)
+    return remember(key) {
+        RoundedCornerShape(
+            object : CornerSize {
+                override fun toPx(shapeSize: Size, density: Density): Float =
+                    density.currentCornerPx().coerceAtLeast(0f)
+            },
+        )
+    }
+}
+
+@Composable
+internal fun Modifier.predictiveBackCardLayer(
+    progressProvider: () -> Float,
+    swipeEdgeProvider: () -> Int,
+    maxScaleLoss: Float = 0.08f,
+    maxShiftX: Dp = 32.dp,
+    maxDropY: Dp = 20.dp,
+    maxCornerRadius: Dp = SonaNavMotion.PREDICTIVE_BACK_CORNER_RADIUS_DP.dp,
+    maxElevation: Dp = SonaNavMotion.PREDICTIVE_BACK_ELEVATION_DP.dp,
+): Modifier {
+    val density = LocalDensity.current
+    val maxCornerPx = with(density) { maxCornerRadius.toPx() }
+    val maxShiftPx = with(density) { maxShiftX.toPx() }
+    val maxDropPx = with(density) { maxDropY.toPx() }
+    val maxElevationPx = with(density) { maxElevation.toPx() }
+    val currentProgressProvider by rememberUpdatedState(progressProvider)
+    val currentSwipeEdgeProvider by rememberUpdatedState(swipeEdgeProvider)
+    val cornerShape = rememberDynamicRoundedCornerShape(maxCornerRadius) {
+        currentProgressProvider().coerceIn(0f, 1f) * maxCornerRadius.toPx()
+    }
+    return graphicsLayer {
+        val p = currentProgressProvider().coerceIn(0f, 1f)
+        if (p > 0.005f) {
+            val scale = 1f - (p * maxScaleLoss)
+            val edgeSign = SonaNavMotion.resolvePredictiveBackSign(currentSwipeEdgeProvider())
+            scaleX = scale
+            scaleY = scale
+            translationX = p * maxShiftPx * edgeSign
+            translationY = p * maxDropPx
+            if (maxCornerPx > 0f) {
+                shape = cornerShape
+                clip = true
+                shadowElevation = maxElevationPx * p
+            }
+        }
+    }
+}
+
 /**
  * Applies rounded-corner clipping and smoothly interpolated elevation shadow to foreground sub-pages
  * during enter, exit, and predictive back gestures while keeping a stable composition tree and
@@ -528,13 +568,19 @@ internal fun AnimatedContentTransitionScope<NavBackStackEntry>.sonaPredictivePop
 internal fun SonaSubPageTransitionContainer(
     scope: AnimatedVisibilityScope,
     enabled: Boolean = true,
+    enableOnEnter: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val cornerRadiusState = scope.transition.animateDp(
         transitionSpec = { SonaNavMotion.spatialSpringSpec() },
         label = "subPageCornerRadius",
     ) { state ->
-        if (enabled && state != EnterExitState.Visible) {
+        val shouldRound = when (state) {
+            EnterExitState.PreEnter -> enabled && enableOnEnter
+            EnterExitState.Visible -> false
+            EnterExitState.PostExit -> enabled
+        }
+        if (shouldRound) {
             SonaNavMotion.PREDICTIVE_BACK_CORNER_RADIUS_DP.dp
         } else {
             0.dp
@@ -543,6 +589,9 @@ internal fun SonaSubPageTransitionContainer(
     val density = LocalDensity.current
     val maxCornerPx = with(density) { SonaNavMotion.PREDICTIVE_BACK_CORNER_RADIUS_DP.dp.toPx() }
     val elevationPx = with(density) { SonaNavMotion.PREDICTIVE_BACK_ELEVATION_DP.dp.toPx() }
+    val cornerShape = rememberDynamicRoundedCornerShape(cornerRadiusState) {
+        cornerRadiusState.value.toPx()
+    }
 
     Box(
         modifier = Modifier
@@ -556,7 +605,7 @@ internal fun SonaSubPageTransitionContainer(
                         } else {
                             0f
                         }
-                        shape = RoundedCornerShape(cornerPx)
+                        shape = cornerShape
                         clip = true
                         shadowElevation = elevationPx * progress
                     }

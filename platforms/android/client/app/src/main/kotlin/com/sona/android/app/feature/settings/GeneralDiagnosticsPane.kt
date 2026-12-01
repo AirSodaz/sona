@@ -7,6 +7,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -61,12 +63,12 @@ import com.sona.android.app.ui.component.SonaOptionSettingRow
 import com.sona.android.app.ui.component.SonaSingleChoiceDialog
 import com.sona.android.app.ui.component.SonaSwitch
 import com.sona.android.app.ui.component.TwoLineItemDivider
-import com.sona.android.app.ui.component.springOverscroll
 import com.sona.android.application.settings.AppLogLevel
 import com.sona.android.application.settings.DownloadMirror
 import java.util.Locale
 import kotlinx.coroutines.delay
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun GeneralDiagnosticsPane(
     state: GeneralDiagnosticsUiState,
@@ -107,7 +109,6 @@ internal fun GeneralDiagnosticsPane(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .springOverscroll()
             .verticalScroll(rememberScrollState())
             .padding(
                 start = 24.dp,
@@ -244,14 +245,13 @@ internal fun GeneralDiagnosticsPane(
                         onClick = { logLevelDialogVisible = true },
                     )
                     TwoLineItemDivider(startIndent = 18.dp)
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 18.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            .padding(horizontal = 18.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 text = stringResource(R.string.general_log_file_title),
                                 style = MaterialTheme.typography.bodyLarge,
@@ -265,21 +265,27 @@ internal fun GeneralDiagnosticsPane(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        OutlinedButton(
-                            onClick = onClearLogs,
-                            enabled = state.logSizeBytes > 0L && !state.exportingLogs,
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.general_logs_clear))
-                        }
-                        FilledTonalButton(
-                            onClick = { logExporter.launch("sona-android-logs.txt") },
-                            enabled = !state.exportingLogs,
-                        ) {
-                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.general_logs_export))
+                            OutlinedButton(
+                                onClick = onClearLogs,
+                                enabled = state.logSizeBytes > 0L && !state.exportingLogs,
+                            ) {
+                                Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.general_logs_clear))
+                            }
+                            FilledTonalButton(
+                                onClick = { logExporter.launch("sona-android-logs.txt") },
+                                enabled = !state.exportingLogs,
+                            ) {
+                                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.general_logs_export))
+                            }
                         }
                     }
                 }

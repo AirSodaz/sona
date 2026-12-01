@@ -35,7 +35,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
 import com.sona.android.app.ui.component.InsetGroupedCard
-import com.sona.android.app.ui.component.springOverscroll
 import com.sona.android.application.recovery.RecoveryResolution
 import com.sona.android.application.recovery.RecoveryStage
 import com.sona.android.application.recovery.RecoveryUnavailableReason
@@ -69,7 +68,6 @@ internal fun DataRecoveryPane(
             modifier = Modifier
                 .widthIn(max = 720.dp)
                 .fillMaxWidth()
-                .springOverscroll()
                 .verticalScroll(rememberScrollState())
                 .padding(
                     start = 24.dp,

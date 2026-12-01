@@ -8,26 +8,38 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
-import androidx.activity.compose.BackHandler
+import androidx.activity.BackEventCompat
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitVerticalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.gestures.verticalDrag
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -90,14 +102,22 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
@@ -111,6 +131,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.sona.android.app.R
 import com.sona.android.app.feature.bootstrap.SonaBootstrapUiState
 import com.sona.android.app.feature.settings.RecognitionSettingsUiState
+import com.sona.android.app.navigation.SonaNavMotion
+import com.sona.android.app.navigation.rememberDynamicRoundedCornerShape
 import com.sona.android.app.notification.SonaNotificationChannels
 import com.sona.android.app.ui.component.SonaMiniWaveform
 import com.sona.android.app.ui.component.SonaWaveform
@@ -127,6 +149,7 @@ import com.sona.android.application.recording.OnlineAsrProvider
 import com.sona.android.application.recording.StreamingStatus
 import com.sona.android.application.recording.TranscriptSegment
 import kotlinx.coroutines.launch
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * Persistent floating mini-bar displayed above the dock when a live recording
@@ -193,7 +216,9 @@ internal fun RecordMiniBar(
                 ) {
                     Text(
                         text = formatRecordingTimer(elapsedMillis),
-                        style = MaterialTheme.typography.titleSmall,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontFeatureSettings = "tnum",
+                        ),
                         fontWeight = FontWeight.Bold,
                         color = if (isRecording && !isPaused) recordingColor else MaterialTheme.colorScheme.onSurface,
                     )
@@ -285,7 +310,35 @@ internal fun RecordScreen(
         onMinimize()
     }
 
-    BackHandler(enabled = isExpanded, onBack = minimizeRecordScreen)
+    val sheetCoroutineScope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val sheetDragOffsetY = remember { Animatable(0f) }
+    val predictiveProgress = remember { Animatable(0f) }
+    var predictiveSwipeEdge by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(isExpanded) {
+        if (isExpanded) {
+            sheetDragOffsetY.snapTo(0f)
+            predictiveProgress.snapTo(0f)
+        }
+    }
+
+    PredictiveBackHandler(enabled = isExpanded) { progress ->
+        try {
+            progress.collect { backEvent ->
+                predictiveSwipeEdge = backEvent.swipeEdge
+                predictiveProgress.snapTo(backEvent.progress)
+            }
+            minimizeRecordScreen()
+        } catch (_: CancellationException) {
+            sheetCoroutineScope.launch {
+                predictiveProgress.animateTo(
+                    targetValue = 0f,
+                    animationSpec = SonaNavMotion.predictiveBackCancelSpringSpec(),
+                )
+            }
+        }
+    }
 
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
@@ -515,261 +568,364 @@ internal fun RecordScreen(
         )
     }
 
-    Surface(
-        modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.background,
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding(),
-            contentAlignment = Alignment.TopCenter,
-        ) {
-            Column(
-                modifier = Modifier
-                    .widthIn(max = 720.dp)
-                    .fillMaxSize(),
-            ) {
-                // 1. Minimalist Single-Row Top Bar (Engine Selector or Live Status + Timer)
-                val recordingColor = LocalSonaRecordingColor.current
-                val isRecording = recordingState is LiveRecordingState.Recording
-                val isPaused = (recordingState as? LiveRecordingState.Recording)?.isPaused == true
-                val statusCategory = recordingStatusForDisplay(recordingState, configurationMissing)
+    val maxPredictiveCornerPx = with(density) { 28.dp.toPx() }
+    val predictiveShiftPx = with(density) { 36.dp.toPx() }
+    val predictiveDropPx = with(density) { 48.dp.toPx() }
+    val sheetElevationPx = with(density) { 8.dp.toPx() }
+    val dragDismissThresholdPx = with(density) { 120.dp.toPx() }
+    val dragDismissVelocityThresholdPx = with(density) { 400.dp.toPx() }
+    val dragCancelVelocityThresholdPx = with(density) { 250.dp.toPx() }
+    val sheetCornerShape = rememberDynamicRoundedCornerShape {
+        val p = predictiveProgress.value
+        val dragRatio = (sheetDragOffsetY.value / 120.dp.toPx()).coerceIn(0f, 1f)
+        val activeRatio = maxOf(p, dragRatio)
+        28.dp.toPx() * activeRatio
+    }
+    var containerCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var topBarCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val currentMinimizeRecordScreen by rememberUpdatedState(minimizeRecordScreen)
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    IconButton(onClick = minimizeRecordScreen) {
-                        Icon(
-                            imageVector = Icons.Rounded.KeyboardArrowDown,
-                            contentDescription = stringResource(R.string.action_back),
-                            modifier = Modifier.size(28.dp),
-                        )
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .onGloballyPositioned { containerCoords = it }
+            .pointerInput(density) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val container = containerCoords
+                    val bar = topBarCoords
+                    if (container == null || !container.isAttached || bar == null || !bar.isAttached) {
+                        return@awaitEachGesture
+                    }
+                    val topBarBounds = container.localBoundingBoxOf(bar, clipBounds = false)
+                    if (!topBarBounds.contains(down.position)) {
+                        return@awaitEachGesture
                     }
 
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(horizontal = 8.dp),
-                        contentAlignment = Alignment.Center,
+                    val velocityTracker = VelocityTracker()
+                    velocityTracker.addPosition(down.uptimeMillis, down.position)
+                    var currentDragY = sheetDragOffsetY.value
+                    var started = false
+                    val dragStart = awaitVerticalTouchSlopOrCancellation(down.id) { change, overSlop ->
+                        if (overSlop > 0f) {
+                            change.consume()
+                            started = true
+                            velocityTracker.addPosition(change.uptimeMillis, change.position)
+                            currentDragY = (currentDragY + overSlop).coerceAtLeast(0f)
+                            sheetCoroutineScope.launch {
+                                sheetDragOffsetY.snapTo(currentDragY)
+                            }
+                        }
+                    }
+                    if (!started || dragStart == null) return@awaitEachGesture
+
+                    val completed = verticalDrag(dragStart.id) { dragChange ->
+                        val deltaY = dragChange.positionChange().y
+                        dragChange.consume()
+                        velocityTracker.addPosition(dragChange.uptimeMillis, dragChange.position)
+                        currentDragY = (currentDragY + deltaY).coerceAtLeast(0f)
+                        sheetCoroutineScope.launch {
+                            sheetDragOffsetY.snapTo(currentDragY)
+                        }
+                    }
+                    val velocityY = if (completed) velocityTracker.calculateVelocity().y else 0f
+                    if (
+                        completed &&
+                        shouldDismissRecordSheetDrag(
+                            dragOffsetPx = currentDragY,
+                            velocityY = velocityY,
+                            distanceThresholdPx = dragDismissThresholdPx,
+                            dismissVelocityThresholdPx = dragDismissVelocityThresholdPx,
+                            cancelVelocityThresholdPx = dragCancelVelocityThresholdPx,
+                        )
                     ) {
-                        val topBarMotionScheme = MaterialTheme.motionScheme
-                        AnimatedContent(
-                            targetState = isActive,
-                            transitionSpec = {
-                                fadeIn(animationSpec = topBarMotionScheme.fastEffectsSpec()) togetherWith
-                                    fadeOut(animationSpec = topBarMotionScheme.fastEffectsSpec())
-                            },
-                            label = "topBarCenter",
-                        ) { active ->
-                            if (!active) {
-                                Row(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .clickable { engineSheetVisible = true }
-                                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.GraphicEq,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                        tint = if (configurationMissing) {
-                                            MaterialTheme.colorScheme.error
-                                        } else {
-                                            MaterialTheme.colorScheme.primary
-                                        },
-                                    )
-                                    Text(
-                                        text = liveSelection.liveModelSummary(recognitionSettings),
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = if (configurationMissing) {
-                                            MaterialTheme.colorScheme.error
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurface
-                                        },
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Icon(
-                                        imageVector = Icons.Rounded.ExpandMore,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                        tint = if (configurationMissing) {
-                                            MaterialTheme.colorScheme.error
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                    )
-                                }
-                            } else {
-                                val pulseAlpha = if (isRecording && !isPaused) {
-                                    rememberInfiniteTransition(label = "topBarPulse").animateFloat(
-                                        initialValue = 1f,
-                                        targetValue = 0.28f,
-                                        animationSpec = infiniteRepeatable(
-                                            animation = tween(680),
-                                            repeatMode = RepeatMode.Reverse,
-                                        ),
-                                        label = "topBarPulseAlpha",
-                                    ).value
-                                } else {
-                                    0.85f
-                                }
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    if (recordingState is LiveRecordingState.Preparing ||
-                                        recordingState is LiveRecordingState.Stopping
+                        currentMinimizeRecordScreen()
+                    } else {
+                        sheetCoroutineScope.launch {
+                            sheetDragOffsetY.animateTo(
+                                targetValue = 0f,
+                                animationSpec = spring(dampingRatio = 0.8f, stiffness = 380f),
+                            )
+                        }
+                    }
+                }
+            },
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val p = predictiveProgress.value.coerceIn(0f, 1f)
+                    val dragY = sheetDragOffsetY.value.coerceAtLeast(0f)
+                    val dragRatio = (dragY / dragDismissThresholdPx).coerceIn(0f, 1f)
+                    val scale = 1f - (p * 0.10f) - (dragRatio * 0.04f)
+                    val edgeSign = if (predictiveSwipeEdge == BackEventCompat.EDGE_RIGHT) -1f else 1f
+                    scaleX = scale
+                    scaleY = scale
+                    translationX = p * predictiveShiftPx * edgeSign
+                    translationY = dragY + (p * predictiveDropPx)
+                    val activeRatio = maxOf(p, dragRatio)
+                    if (activeRatio > 0.01f && maxPredictiveCornerPx > 0f) {
+                        shape = sheetCornerShape
+                        clip = true
+                        shadowElevation = sheetElevationPx * activeRatio
+                    }
+                },
+            color = MaterialTheme.colorScheme.background,
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding(),
+                contentAlignment = Alignment.TopCenter,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 720.dp)
+                        .fillMaxSize(),
+                ) {
+                    // 1. Minimalist Single-Row Top Bar (Engine Selector or Live Status + Timer)
+                    val recordingColor = LocalSonaRecordingColor.current
+                    val isRecording = recordingState is LiveRecordingState.Recording
+                    val isPaused = (recordingState as? LiveRecordingState.Recording)?.isPaused == true
+                    val statusCategory = recordingStatusForDisplay(recordingState, configurationMissing)
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onGloballyPositioned { topBarCoords = it }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        IconButton(onClick = minimizeRecordScreen) {
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = stringResource(R.string.action_back),
+                                modifier = Modifier.size(28.dp),
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            val topBarMotionScheme = MaterialTheme.motionScheme
+                            AnimatedContent(
+                                targetState = isActive,
+                                transitionSpec = {
+                                    fadeIn(animationSpec = topBarMotionScheme.fastEffectsSpec()) togetherWith
+                                        fadeOut(animationSpec = topBarMotionScheme.fastEffectsSpec())
+                                },
+                                label = "topBarCenter",
+                            ) { active ->
+                                if (!active) {
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .clickable { engineSheetVisible = true }
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(14.dp),
-                                            strokeWidth = 2.dp,
+                                        Icon(
+                                            imageVector = Icons.Rounded.GraphicEq,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                            tint = if (configurationMissing) {
+                                                MaterialTheme.colorScheme.error
+                                            } else {
+                                                MaterialTheme.colorScheme.primary
+                                            },
                                         )
-                                    } else {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(8.dp)
-                                                .alpha(pulseAlpha)
-                                                .background(
-                                                    color = if (isPaused) {
-                                                        MaterialTheme.colorScheme.tertiary
-                                                    } else {
-                                                        recordingColor
-                                                    },
-                                                    shape = CircleShape,
-                                                ),
-                                        )
-                                    }
-                                    if (isRecording) {
                                         Text(
-                                            text = formatRecordingTimer(elapsedMillis),
-                                            style = MaterialTheme.typography.titleMedium.copy(
-                                                fontFamily = FontFamily.Monospace,
-                                                fontFeatureSettings = "tnum",
-                                                fontWeight = FontWeight.Bold,
-                                            ),
-                                            color = if (!isPaused) {
-                                                recordingColor
+                                            text = liveSelection.liveModelSummary(recognitionSettings),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = if (configurationMissing) {
+                                                MaterialTheme.colorScheme.error
                                             } else {
                                                 MaterialTheme.colorScheme.onSurface
                                             },
                                             maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
-                                    }
-                                    if (statusCategory != null) {
-                                        Text(
-                                            text = stringResource(statusCategory.labelRes()),
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = if (isPaused) {
-                                                MaterialTheme.colorScheme.tertiary
+                                        Icon(
+                                            imageVector = Icons.Rounded.ExpandMore,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                            tint = if (configurationMissing) {
+                                                MaterialTheme.colorScheme.error
                                             } else {
                                                 MaterialTheme.colorScheme.onSurfaceVariant
                                             },
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
                                         )
+                                    }
+                                } else {
+                                    val pulseAlphaState = if (isRecording && !isPaused) {
+                                        rememberInfiniteTransition(label = "topBarPulse").animateFloat(
+                                            initialValue = 1f,
+                                            targetValue = 0.28f,
+                                            animationSpec = infiniteRepeatable(
+                                                animation = tween(680),
+                                                repeatMode = RepeatMode.Reverse,
+                                            ),
+                                            label = "topBarPulseAlpha",
+                                        )
+                                    } else {
+                                        null
+                                    }
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        if (recordingState is LiveRecordingState.Preparing ||
+                                            recordingState is LiveRecordingState.Stopping
+                                        ) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(14.dp),
+                                                strokeWidth = 2.dp,
+                                            )
+                                        } else {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(8.dp)
+                                                    .graphicsLayer { alpha = pulseAlphaState?.value ?: 0.85f }
+                                                    .background(
+                                                        color = if (isPaused) {
+                                                            MaterialTheme.colorScheme.tertiary
+                                                        } else {
+                                                            recordingColor
+                                                        },
+                                                        shape = CircleShape,
+                                                    ),
+                                            )
+                                        }
+                                        if (isRecording) {
+                                            Text(
+                                                text = formatRecordingTimer(elapsedMillis),
+                                                style = MaterialTheme.typography.titleMedium.copy(
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontFeatureSettings = "tnum",
+                                                    fontWeight = FontWeight.Bold,
+                                                ),
+                                                color = if (!isPaused) {
+                                                    recordingColor
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurface
+                                                },
+                                                maxLines = 1,
+                                            )
+                                        }
+                                        if (statusCategory != null) {
+                                            Text(
+                                                text = stringResource(statusCategory.labelRes()),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = if (isPaused) {
+                                                    MaterialTheme.colorScheme.tertiary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
 
-                    if (!isActive) {
-                        IconButton(onClick = onConfigureRecognition) {
-                            Icon(
-                                imageVector = Icons.Rounded.Settings,
-                                contentDescription = stringResource(R.string.action_configure),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                        if (!isActive) {
+                            IconButton(onClick = onConfigureRecognition) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Settings,
+                                    contentDescription = stringResource(R.string.action_configure),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        } else {
+                            Spacer(modifier = Modifier.size(48.dp))
                         }
-                    } else {
-                        Spacer(modifier = Modifier.size(48.dp))
                     }
-                }
 
-                // 2. Notices (Failures / AudioOnly / Mic silenced / Notification rationale)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    BootstrapStatus(bootstrapState, onRetryBootstrap)
-                    RecordingNotices(
-                        state = recordingState,
-                        configurationMissing = configurationMissing,
-                        permissionIssue = permissionIssue,
-                        onOpenSetup = { setupSheetVisible = true },
-                        showNotificationNotice = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                            !notificationPermissionGranted &&
-                            effectiveHasRequestedNotificationPermission,
-                        onOpenNotificationSettings = { SonaNotificationChannels.openNotificationSettings(context) },
-                        shouldShowNotificationRationale = shouldShowNotificationRationale,
-                    )
-                }
-
-                // 3. Dominant Flowing Live Transcript Stream + Non-intrusive Auto-dismiss Completed Toast
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                ) {
-                    FlowingTranscriptStream(
-                        segments = displayedSegments,
-                        isRecording = isRecording,
-                        toastVisible = completedToast != null,
+                    // 2. Notices (Failures / AudioOnly / Mic silenced / Notification rationale)
+                    Column(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 24.dp),
-                    )
-
-                    val toastMotionScheme = MaterialTheme.motionScheme
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = completedToast != null,
-                        enter = slideInVertically(
-                            initialOffsetY = { it / 2 },
-                            animationSpec = toastMotionScheme.defaultSpatialSpec(),
-                        ) + fadeIn(
-                            animationSpec = toastMotionScheme.defaultEffectsSpec(),
-                        ),
-                        exit = slideOutVertically(
-                            targetOffsetY = { it / 2 },
-                            animationSpec = toastMotionScheme.fastSpatialSpec(),
-                        ) + fadeOut(
-                            animationSpec = toastMotionScheme.fastEffectsSpec(),
-                        ),
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(horizontal = 20.dp, vertical = 10.dp),
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        if (completedToast != null) {
-                            RecordingCompletedToast(
-                                completed = completedToast,
-                                onView = { onViewCompleted(completedToast.historyId) },
-                            )
+                        BootstrapStatus(bootstrapState, onRetryBootstrap)
+                        RecordingNotices(
+                            state = recordingState,
+                            configurationMissing = configurationMissing,
+                            permissionIssue = permissionIssue,
+                            onOpenSetup = { setupSheetVisible = true },
+                            showNotificationNotice = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                !notificationPermissionGranted &&
+                                effectiveHasRequestedNotificationPermission,
+                            onOpenNotificationSettings = { SonaNotificationChannels.openNotificationSettings(context) },
+                            shouldShowNotificationRationale = shouldShowNotificationRationale,
+                        )
+                    }
+
+                    // 3. Dominant Flowing Live Transcript Stream + Non-intrusive Auto-dismiss Completed Toast
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                    ) {
+                        FlowingTranscriptStream(
+                            segments = displayedSegments,
+                            isRecording = isRecording,
+                            toastVisible = completedToast != null,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 24.dp),
+                        )
+
+                        val toastMotionScheme = MaterialTheme.motionScheme
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = completedToast != null,
+                            enter = slideInVertically(
+                                initialOffsetY = { it / 2 },
+                                animationSpec = toastMotionScheme.defaultSpatialSpec(),
+                            ) + fadeIn(
+                                animationSpec = toastMotionScheme.defaultEffectsSpec(),
+                            ),
+                            exit = slideOutVertically(
+                                targetOffsetY = { it / 2 },
+                                animationSpec = toastMotionScheme.fastSpatialSpec(),
+                            ) + fadeOut(
+                                animationSpec = toastMotionScheme.fastEffectsSpec(),
+                            ),
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(horizontal = 20.dp, vertical = 10.dp),
+                        ) {
+                            if (completedToast != null) {
+                                RecordingCompletedToast(
+                                    completed = completedToast,
+                                    onView = { onViewCompleted(completedToast.historyId) },
+                                )
+                            }
                         }
                     }
-                }
 
-                // 4. Compact Wave-Backed Control Island
-                RecordControlDeck(
-                    state = recordingState,
-                    presentation = presentation,
-                    bootstrapReady = bootstrapReady && !configurationMissing,
-                    onStart = requestRecording,
-                    onPause = onPauseRecording,
-                    onResume = onResumeRecording,
-                    onStop = onStopRecording,
-                )
+                    // 4. Compact Wave-Backed Control Island
+                    RecordControlDeck(
+                        state = recordingState,
+                        presentation = presentation,
+                        bootstrapReady = bootstrapReady && !configurationMissing,
+                        onStart = requestRecording,
+                        onPause = onPauseRecording,
+                        onResume = onResumeRecording,
+                        onStop = onStopRecording,
+                    )
+                }
             }
         }
     }
@@ -809,15 +965,38 @@ private fun FlowingTranscriptStream(
 
     val isAtBottom by remember {
         derivedStateOf {
-            val layout = listState.layoutInfo
-            val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: 0
-            layout.totalItemsCount == 0 || lastVisible >= layout.totalItemsCount - 2
+            !listState.canScrollForward
+        }
+    }
+    var autoFollow by remember { mutableStateOf(true) }
+
+    LaunchedEffect(listState.interactionSource) {
+        listState.interactionSource.interactions.collect { interaction ->
+            if (interaction is DragInteraction.Start) {
+                autoFollow = false
+            }
         }
     }
 
-    LaunchedEffect(lastSegment?.id, lastSegment?.text) {
-        if (segments.isNotEmpty() && isAtBottom) {
-            listState.animateScrollToItem(segments.lastIndex)
+    LaunchedEffect(listState.isScrollInProgress, isAtBottom) {
+        if (!listState.isScrollInProgress && isAtBottom) {
+            autoFollow = true
+        }
+    }
+
+    LaunchedEffect(segments.size, lastSegment?.id, lastSegment?.text) {
+        if (segments.isNotEmpty() && autoFollow) {
+            withFrameNanos { }
+            val lastItem = listState.layoutInfo.visibleItemsInfo.lastOrNull { it.index == segments.lastIndex }
+            if (lastItem != null) {
+                val viewportBottom = listState.layoutInfo.viewportEndOffset - listState.layoutInfo.afterContentPadding
+                val overflow = (lastItem.offset + lastItem.size) - viewportBottom
+                if (overflow > 0) {
+                    listState.scrollBy(overflow.toFloat())
+                }
+            } else {
+                listState.animateScrollToItem(segments.lastIndex)
+            }
         }
     }
 
@@ -859,15 +1038,16 @@ private fun FlowingTranscriptStream(
             }
 
             androidx.compose.animation.AnimatedVisibility(
-                visible = !isAtBottom,
+                visible = !autoFollow && !isAtBottom,
                 enter = fadeIn(animationSpec = motionScheme.fastEffectsSpec()),
                 exit = fadeOut(animationSpec = motionScheme.fastEffectsSpec()),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = jumpButtonBottomPadding),
+                    .padding(bottom = jumpButtonBottomPadding.coerceAtLeast(0.dp)),
             ) {
                 FilledTonalButton(
                     onClick = {
+                        autoFollow = true
                         coroutineScope.launch {
                             listState.animateScrollToItem(segments.lastIndex)
                         }
@@ -887,23 +1067,50 @@ private fun FlowingTranscriptStream(
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun FlowingTranscriptSegmentRow(segment: TranscriptSegment) {
     val isPartial = !segment.isFinal
+    val motionScheme = MaterialTheme.motionScheme
+    val backgroundColor by animateColorAsState(
+        targetValue = if (isPartial) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.48f)
+        } else {
+            Color.Transparent
+        },
+        animationSpec = motionScheme.fastEffectsSpec(),
+        label = "liveSegmentBg",
+    )
+    val horizontalPadding by animateDpAsState(
+        targetValue = if (isPartial) 14.dp else 4.dp,
+        animationSpec = motionScheme.fastSpatialSpec(),
+        label = "liveSegmentHorizontalPad",
+    )
+    val verticalPadding by animateDpAsState(
+        targetValue = if (isPartial) 10.dp else 2.dp,
+        animationSpec = motionScheme.fastSpatialSpec(),
+        label = "liveSegmentVerticalPad",
+    )
+    val textColor by animateColorAsState(
+        targetValue = if (isPartial) {
+            MaterialTheme.colorScheme.onPrimaryContainer
+        } else {
+            MaterialTheme.colorScheme.onSurface
+        },
+        animationSpec = motionScheme.fastEffectsSpec(),
+        label = "liveSegmentTextColor",
+    )
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .then(
-                if (isPartial) {
-                    Modifier
-                        .background(
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.48f),
-                            shape = RoundedCornerShape(16.dp),
-                        )
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
-                } else {
-                    Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-                },
+            .background(
+                color = backgroundColor,
+                shape = RoundedCornerShape(16.dp),
+            )
+            .padding(
+                horizontal = horizontalPadding.coerceAtLeast(0.dp),
+                vertical = verticalPadding.coerceAtLeast(0.dp),
             ),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -924,16 +1131,19 @@ private fun FlowingTranscriptSegmentRow(segment: TranscriptSegment) {
         Text(
             text = segment.text,
             style = MaterialTheme.typography.bodyLarge,
-            color = if (isPartial) {
-                MaterialTheme.colorScheme.onPrimaryContainer
-            } else {
-                MaterialTheme.colorScheme.onSurface
-            },
+            color = textColor,
             fontWeight = if (isPartial) FontWeight.Medium else FontWeight.Normal,
         )
     }
 }
 
+private enum class RecordControlDeckMode {
+    IDLE,
+    BUSY,
+    RECORDING,
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun RecordControlDeck(
     state: LiveRecordingState,
@@ -944,11 +1154,19 @@ private fun RecordControlDeck(
     onResume: () -> Unit,
     onStop: () -> Unit,
 ) {
-    val recording = state is LiveRecordingState.Recording
+    val deckMode = when {
+        state is LiveRecordingState.Preparing || state is LiveRecordingState.Stopping ->
+            RecordControlDeckMode.BUSY
+        state is LiveRecordingState.Recording ->
+            RecordControlDeckMode.RECORDING
+        else ->
+            RecordControlDeckMode.IDLE
+    }
     val isPaused = (state as? LiveRecordingState.Recording)?.isPaused == true
     val recordingColor = LocalSonaRecordingColor.current
     val audioBands = (state as? LiveRecordingState.Recording)?.audioBands ?: AudioEnergyBands()
     val waveMode = state.toWaveformVisualMode()
+    val motionScheme = MaterialTheme.motionScheme
 
     Box(
         modifier = Modifier
@@ -957,117 +1175,137 @@ private fun RecordControlDeck(
             .height(52.dp),
         contentAlignment = Alignment.Center,
     ) {
-        when {
-            state is LiveRecordingState.Preparing || state is LiveRecordingState.Stopping -> {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.2.dp)
-                    Text(
-                        text = stringResource(
-                            if (state is LiveRecordingState.Preparing) {
-                                R.string.recording_preparing
-                            } else {
-                                R.string.recording_stopping
-                            },
-                        ),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+        AnimatedContent(
+            targetState = deckMode,
+            transitionSpec = {
+                (
+                    fadeIn(animationSpec = motionScheme.fastEffectsSpec()) +
+                        scaleIn(
+                            initialScale = 0.94f,
+                            animationSpec = motionScheme.fastSpatialSpec(),
+                        )
+                    ) togetherWith (
+                    fadeOut(animationSpec = motionScheme.fastEffectsSpec()) +
+                        scaleOut(
+                            targetScale = 0.94f,
+                            animationSpec = motionScheme.fastSpatialSpec(),
+                        )
                     )
-                }
-            }
-            recording -> {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    SonaWaveform(
-                        audioBands = audioBands,
-                        mode = waveMode,
-                        peakCenterFraction = 0.5f,
-                        modifier = Modifier.weight(1f),
-                        height = 48.dp,
-                    )
-
-                    FilledTonalIconButton(
-                        onClick = { if (isPaused) onResume() else onPause() },
-                        modifier = Modifier.size(48.dp),
-                        shape = CircleShape,
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = if (isPaused) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerHigh
-                            },
-                        ),
+            },
+            label = "recordControlDeckMode",
+        ) { mode ->
+            when (mode) {
+                RecordControlDeckMode.BUSY -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Icon(
-                            imageVector = if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                            contentDescription = stringResource(
-                                if (isPaused) {
-                                    R.string.record_resume_description
+                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.2.dp)
+                        Text(
+                            text = stringResource(
+                                if (state is LiveRecordingState.Preparing) {
+                                    R.string.recording_preparing
                                 } else {
-                                    R.string.record_pause_description
+                                    R.string.recording_stopping
                                 },
                             ),
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
-
-                    FilledIconButton(
-                        onClick = onStop,
-                        modifier = Modifier.size(48.dp),
-                        shape = CircleShape,
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = recordingColor,
-                            contentColor = LocalSonaSemanticColors.current.onRecording,
-                        ),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Stop,
-                            contentDescription = stringResource(R.string.record_stop_description),
-                            modifier = Modifier.size(22.dp),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
                         )
                     }
                 }
-            }
-            else -> {
-                val enabled = presentation.isStartAvailable
-                Button(
-                    onClick = onStart,
-                    enabled = enabled,
-                    shape = CircleShape,
-                    contentPadding = PaddingValues(horizontal = 24.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (bootstrapReady) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.secondaryContainer
-                        },
-                        contentColor = if (bootstrapReady) {
-                            MaterialTheme.colorScheme.onPrimary
-                        } else {
-                            MaterialTheme.colorScheme.onSecondaryContainer
-                        },
-                    ),
-                    modifier = Modifier.height(48.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Mic,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = stringResource(R.string.record_action_description),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                    )
+                RecordControlDeckMode.RECORDING -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        SonaWaveform(
+                            audioBands = audioBands,
+                            mode = waveMode,
+                            peakCenterFraction = 0.5f,
+                            modifier = Modifier.weight(1f),
+                            height = 48.dp,
+                        )
+
+                        FilledTonalIconButton(
+                            onClick = { if (isPaused) onResume() else onPause() },
+                            modifier = Modifier.size(48.dp),
+                            shape = CircleShape,
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = if (isPaused) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                },
+                            ),
+                        ) {
+                            Icon(
+                                imageVector = if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                                contentDescription = stringResource(
+                                    if (isPaused) {
+                                        R.string.record_resume_description
+                                    } else {
+                                        R.string.record_pause_description
+                                    },
+                                ),
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+
+                        FilledIconButton(
+                            onClick = onStop,
+                            modifier = Modifier.size(48.dp),
+                            shape = CircleShape,
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = recordingColor,
+                                contentColor = LocalSonaSemanticColors.current.onRecording,
+                            ),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Stop,
+                                contentDescription = stringResource(R.string.record_stop_description),
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                    }
+                }
+                RecordControlDeckMode.IDLE -> {
+                    val enabled = presentation.isStartAvailable
+                    Button(
+                        onClick = onStart,
+                        enabled = enabled,
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 24.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (bootstrapReady) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.secondaryContainer
+                            },
+                            contentColor = if (bootstrapReady) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            },
+                        ),
+                        modifier = Modifier.height(48.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Mic,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.record_action_description),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
         }
@@ -1599,4 +1837,15 @@ private fun Context.openAppSettings() {
             ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         )
     }
+}
+
+internal fun shouldDismissRecordSheetDrag(
+    dragOffsetPx: Float,
+    velocityY: Float,
+    distanceThresholdPx: Float,
+    dismissVelocityThresholdPx: Float,
+    cancelVelocityThresholdPx: Float,
+): Boolean {
+    if (velocityY < -cancelVelocityThresholdPx) return false
+    return dragOffsetPx > distanceThresholdPx || velocityY > dismissVelocityThresholdPx
 }
