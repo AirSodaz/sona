@@ -300,6 +300,29 @@ mod tests {
     }
 
     #[test]
+    fn auto_plan_uses_only_sherpa_supported_cuda_or_cpu_providers() {
+        let environments = [
+            (PlatformEnv::windows(false), vec![Some("cpu".to_string())]),
+            (
+                PlatformEnv::linux(true),
+                vec![Some("cuda".to_string()), Some("cpu".to_string())],
+            ),
+            (PlatformEnv::macos(), vec![Some("cpu".to_string())]),
+        ];
+
+        for (environment, expected) in environments {
+            let plan = GpuAccelerationPlan::for_platform(Some("auto"), environment, false);
+            assert_eq!(plan.provider_options(), expected);
+            assert!(
+                plan.provider_options()
+                    .iter()
+                    .flatten()
+                    .all(|provider| provider == "cuda" || provider == "cpu")
+            );
+        }
+    }
+
+    #[test]
     fn macos_strictly_uses_cpu_for_all_accelerations() {
         let env = PlatformEnv::macos();
 

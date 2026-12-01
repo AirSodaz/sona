@@ -5,6 +5,9 @@ use super::inference::{
 use super::telemetry::{
     build_live_metric, current_time_millis, log_model_load_metric, record_live_metric,
 };
+use crate::batch::{
+    OfflineRecognizerCacheKey, OfflineRecognizerUse, acquire_offline_recognizer_for_gpu_plan,
+};
 use crate::gpu::{is_int8_model, resolve_gpu_acceleration_plan};
 use crate::punctuation::{Punctuation, load_punctuation};
 use crate::recognizer::{
@@ -278,11 +281,11 @@ async fn load_streaming_resources(
         .await;
     let mut cold_window = None;
     let mut resolved_provider = matched_provider;
+    let mut shared_model_entry_id = None;
     let mut cold_loaded = false;
     let recognizer = cell
         .get_or_try_init(|| async {
             cold_loaded = true;
-            cold_window = Some(registry.begin_load_window());
             info!("[Streaming ASR] loading pooled local recognizer");
             let config_type = build_model_config(
                 Path::new(&request.model_path),
@@ -292,28 +295,56 @@ async fn load_streaming_resources(
                 &request.language,
                 request.hotwords.clone(),
             )?;
-            let create_result = create_recognizer_with_gpu_plan(
-                config_type,
-                request.num_threads,
-                gpu_plan.clone(),
-            )?;
-            if let Some(notice) = create_result.fallback_notice.as_ref() {
-                log::warn!(
-                    "[Streaming ASR] {} provider failed, retrying with {}: {}",
-                    notice.from_provider,
-                    notice.to_provider,
-                    notice.error
-                );
-            }
-            let actual_provider = create_result.provider.clone();
-            resolved_provider = actual_provider.clone();
-            let recognizer = Arc::new(create_result.recognizer);
+            let recognizer = if config_type.is_offline() {
+                let base_key = OfflineRecognizerCacheKey {
+                    model_path: Path::new(&request.model_path).to_path_buf(),
+                    model_type: request.model_type.clone(),
+                    file_config: request.file_config.clone(),
+                    enable_itn: request.enable_itn,
+                    language: request.language.clone(),
+                    hotwords: request.hotwords.clone(),
+                    num_threads: request.num_threads,
+                    provider: None,
+                    cuda_addon_epoch: 0,
+                };
+                let acquired = acquire_offline_recognizer_for_gpu_plan(
+                    base_key,
+                    request.gpu_acceleration.as_deref(),
+                    "live recognizer",
+                    || false,
+                    OfflineRecognizerUse::Live,
+                )
+                .await?;
+                resolved_provider = acquired.provider.clone();
+                cold_loaded = acquired.created;
+                shared_model_entry_id = Some(acquired.model_entry_id);
+                Arc::new(Recognizer::from_shared_offline(acquired.recognizer))
+            } else {
+                cold_window = Some(registry.begin_load_window());
+                let create_result = create_recognizer_with_gpu_plan(
+                    config_type,
+                    request.num_threads,
+                    gpu_plan.clone(),
+                )?;
+                if let Some(notice) = create_result.fallback_notice.as_ref() {
+                    log::warn!(
+                        "[Streaming ASR] {} provider failed, retrying with {}: {}",
+                        notice.from_provider,
+                        notice.to_provider,
+                        notice.error
+                    );
+                }
+                let actual_provider = create_result.provider.clone();
+                resolved_provider = actual_provider.clone();
+                Arc::new(create_result.recognizer)
+            };
+            let actual_provider = resolved_provider.clone();
             if actual_provider != primary_provider {
                 recognizer_pool
                     .rekey_recognizer_gpu_provider(
                         &config_key,
                         &primary_provider,
-                        actual_provider,
+                        actual_provider.clone(),
                         cell.clone(),
                     )
                     .await;
@@ -343,7 +374,27 @@ async fn load_streaming_resources(
     let provider_label = resolved_provider
         .clone()
         .unwrap_or_else(|| "cpu".to_string());
-    let model_entry_id = streaming_model_entry_id(&config_key, &provider_label);
+    let model_entry_id = shared_model_entry_id.unwrap_or_else(|| {
+        if recognizer.is_offline() {
+            let offline_key = OfflineRecognizerCacheKey {
+                model_path: Path::new(&request.model_path).to_path_buf(),
+                model_type: request.model_type.clone(),
+                file_config: request.file_config.clone(),
+                enable_itn: request.enable_itn,
+                language: request.language.clone(),
+                hotwords: request.hotwords.clone(),
+                num_threads: request.num_threads,
+                provider: resolved_provider.clone(),
+                cuda_addon_epoch: sona_core::runtime::cuda_addon::cuda_addon_epoch(),
+            };
+            crate::batch::offline_model_entry_id(
+                &offline_key,
+                resolved_provider.as_deref().unwrap_or("cpu"),
+            )
+        } else {
+            streaming_model_entry_id(&config_key, &provider_label)
+        }
+    });
 
     let (
         rss_before_mb,

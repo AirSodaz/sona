@@ -425,6 +425,16 @@ impl ModelMemoryRegistry {
         }
     }
 
+    pub fn set_model_family(&self, model_id: &str, family: ModelFamily) {
+        if let Ok(mut entries) = self.entries.lock() {
+            for record in entries.values_mut() {
+                if record.spec.id == model_id {
+                    record.spec.family = family;
+                }
+            }
+        }
+    }
+
     pub fn entry_summary_for_id(&self, model_id: &str) -> Option<EvictedModelSummary> {
         let entries = self.entries.lock().ok()?;
         entries
