@@ -42,6 +42,12 @@ internal enum class NavMotionDirection {
     NONE,
 }
 
+internal enum class PeerTabTransitionStyle {
+    NONE,
+    HORIZONTAL_SLIDE,
+    VERTICAL_FADE_THROUGH,
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 internal object SonaNavMotion {
     const val ENTER_OFFSET_FRACTION = 0.22f
@@ -327,20 +333,32 @@ internal fun sonaTwoPaneSectionTransition(): ContentTransform =
             )
     ) togetherWith fadeOut(animationSpec = SonaNavMotion.fastEffectsSpringSpec())
 
-internal fun peerTabEnterTransition(
+internal fun resolvePeerTabTransitionStyle(
     direction: NavMotionDirection,
     useRailNavigation: Boolean = false,
-): EnterTransition = when (direction) {
-    NavMotionDirection.NONE -> EnterTransition.None
+): PeerTabTransitionStyle = when (direction) {
+    NavMotionDirection.NONE -> PeerTabTransitionStyle.NONE
     NavMotionDirection.FORWARD,
     NavMotionDirection.BACKWARD,
     -> if (useRailNavigation) {
-        fadeIn(animationSpec = SonaNavMotion.effectsSpringSpec()) +
-            slideInVertically(
-                initialOffsetY = { fullHeight -> (fullHeight * 0.03f).toInt() },
-                animationSpec = SonaNavMotion.spatialSpringSpec(),
-            )
+        PeerTabTransitionStyle.VERTICAL_FADE_THROUGH
     } else {
+        PeerTabTransitionStyle.HORIZONTAL_SLIDE
+    }
+}
+
+internal fun peerTabEnterTransition(
+    direction: NavMotionDirection,
+    useRailNavigation: Boolean = false,
+): EnterTransition = when (resolvePeerTabTransitionStyle(direction, useRailNavigation)) {
+    PeerTabTransitionStyle.NONE -> EnterTransition.None
+    PeerTabTransitionStyle.VERTICAL_FADE_THROUGH -> fadeIn(
+        animationSpec = SonaNavMotion.effectsSpringSpec(),
+    ) + slideInVertically(
+        initialOffsetY = { fullHeight -> (fullHeight * 0.03f).toInt() },
+        animationSpec = SonaNavMotion.spatialSpringSpec(),
+    )
+    PeerTabTransitionStyle.HORIZONTAL_SLIDE -> {
         val sign = if (direction == NavMotionDirection.FORWARD) 1 else -1
         slideInHorizontally(
             initialOffsetX = { fullWidth -> sign * fullWidth },
@@ -352,13 +370,12 @@ internal fun peerTabEnterTransition(
 internal fun peerTabExitTransition(
     direction: NavMotionDirection,
     useRailNavigation: Boolean = false,
-): ExitTransition = when (direction) {
-    NavMotionDirection.NONE -> ExitTransition.None
-    NavMotionDirection.FORWARD,
-    NavMotionDirection.BACKWARD,
-    -> if (useRailNavigation) {
-        fadeOut(animationSpec = SonaNavMotion.fastEffectsSpringSpec())
-    } else {
+): ExitTransition = when (resolvePeerTabTransitionStyle(direction, useRailNavigation)) {
+    PeerTabTransitionStyle.NONE -> ExitTransition.None
+    PeerTabTransitionStyle.VERTICAL_FADE_THROUGH -> fadeOut(
+        animationSpec = SonaNavMotion.fastEffectsSpringSpec(),
+    )
+    PeerTabTransitionStyle.HORIZONTAL_SLIDE -> {
         val sign = if (direction == NavMotionDirection.FORWARD) -1 else 1
         slideOutHorizontally(
             targetOffsetX = { fullWidth -> sign * fullWidth },

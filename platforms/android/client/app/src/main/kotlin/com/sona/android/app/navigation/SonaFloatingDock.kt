@@ -2,8 +2,10 @@ package com.sona.android.app.navigation
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
@@ -228,6 +230,16 @@ fun SonaFloatingDock(
                     onClick = onImportAudioClick,
                     buttonSize = importButtonSize,
                     iconSize = if (isNarrow) 20.dp else 22.dp,
+                    enter = fadeIn(animationSpec = motionScheme.fastEffectsSpec()) +
+                        expandHorizontally(
+                            expandFrom = Alignment.End,
+                            animationSpec = motionScheme.fastSpatialSpec(),
+                        ),
+                    exit = fadeOut(animationSpec = motionScheme.fastEffectsSpec()) +
+                        shrinkHorizontally(
+                            shrinkTowards = Alignment.End,
+                            animationSpec = motionScheme.fastSpatialSpec(),
+                        ),
                 )
 
                 // Expressive Record Capsule
@@ -348,6 +360,7 @@ private fun RecordCaptureCapsule(
     val colors = rememberCaptureCapsuleColors(isActive = isActive, isPaused = isPaused)
 
     val recordActionLabel = stringResource(R.string.action_record)
+    val longClickLabel = stringResource(R.string.file_select_audio)
     val capsuleDescription = if (isActive) {
         stringResource(R.string.recording_active)
     } else {
@@ -374,6 +387,7 @@ private fun RecordCaptureCapsule(
                 role = Role.Button,
                 onClick = onClick,
                 onLongClick = onLongClick,
+                onLongClickLabel = longClickLabel,
             )
             .semantics { contentDescription = capsuleDescription },
         shape = SonaFloatingDockDefaults.CaptureShape,
@@ -387,16 +401,17 @@ private fun RecordCaptureCapsule(
                     fadeOut(animationSpec = motionScheme.fastEffectsSpec())
             },
             label = "captureCapsuleContent",
-        ) { (active, iconOnlyIdle) ->
+        ) { (active, isCompactLayout) ->
+            val iconOnlyIdle = !active && isCompactLayout
             val horizontalPadding = when {
-                active && compactIdle -> 14.dp
+                active && isCompactLayout -> 14.dp
                 iconOnlyIdle -> 16.dp
                 else -> 20.dp
             }
             Row(
                 modifier = Modifier
                     .defaultMinSize(
-                        minWidth = if (!active && iconOnlyIdle) {
+                        minWidth = if (iconOnlyIdle) {
                             SonaFloatingDockDefaults.NarrowActionSize
                         } else {
                             0.dp
@@ -414,9 +429,12 @@ private fun RecordCaptureCapsule(
                     )
                     Text(
                         text = formatRecordingTimer(elapsedMillis),
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontFeatureSettings = "tnum",
+                        ),
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
+                        softWrap = false,
                     )
                 } else {
                     Icon(

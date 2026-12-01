@@ -13,20 +13,21 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
-import androidx.window.core.layout.WindowSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -378,14 +379,8 @@ internal fun SonaApp(
         val isRecordingActive = recordingState.isCaptureActive()
         val miniBarVisible = isRecordingActive && !recordingSheetExpanded
         val windowSizeClass = currentWindowAdaptiveInfoV2().windowSizeClass
-        val useRailNavigation = windowSizeClass.isWidthAtLeastBreakpoint(
-            WindowSizeClass.WIDTH_DP_MEDIUM_LOWER_BOUND,
-        )
-        val chromeMode = if (useRailNavigation) {
-            SonaNavigationChromeMode.NAVIGATION_RAIL
-        } else {
-            SonaNavigationChromeMode.FLOATING_DOCK
-        }
+        val chromeMode = SonaAdaptiveNavigationPolicy.resolveChromeMode(windowSizeClass)
+        val useRailNavigation = chromeMode == SonaNavigationChromeMode.NAVIGATION_RAIL
 
         LaunchedEffect(pendingOpenHistoryId) {
             val targetId = pendingOpenHistoryId?.takeIf(String::isNotBlank) ?: return@LaunchedEffect
@@ -465,7 +460,9 @@ internal fun SonaApp(
                             .then(
                                 if (showNavigationRail) {
                                     Modifier.consumeWindowInsets(
-                                        WindowInsets.safeDrawing.only(WindowInsetsSides.Start),
+                                        WindowInsets.systemBars
+                                            .union(WindowInsets.displayCutout)
+                                            .only(WindowInsetsSides.Start),
                                     )
                                 } else {
                                     Modifier

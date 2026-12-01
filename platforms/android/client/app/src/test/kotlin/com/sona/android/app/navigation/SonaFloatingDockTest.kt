@@ -2,6 +2,7 @@ package com.sona.android.app.navigation
 
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.unit.dp
+import androidx.window.core.layout.WindowSizeClass
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -59,6 +60,14 @@ class SonaFloatingDockTest {
         assertEquals(
             SonaNavigationChromeMode.NAVIGATION_RAIL,
             SonaAdaptiveNavigationPolicy.resolveChromeMode(840.dp),
+        )
+        assertEquals(
+            SonaNavigationChromeMode.FLOATING_DOCK,
+            SonaAdaptiveNavigationPolicy.resolveChromeMode(WindowSizeClass(412, 915)),
+        )
+        assertEquals(
+            SonaNavigationChromeMode.NAVIGATION_RAIL,
+            SonaAdaptiveNavigationPolicy.resolveChromeMode(WindowSizeClass(600, 960)),
         )
     }
 

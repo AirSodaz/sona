@@ -1,6 +1,8 @@
 package com.sona.android.app.navigation
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -36,6 +38,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.window.core.layout.WindowSizeClass
 import com.sona.android.app.R
 import com.sona.android.app.ui.theme.LocalSonaSemanticColors
 import com.sona.android.application.recording.LiveRecordingState
@@ -51,9 +54,16 @@ enum class SonaDockLayoutMode {
 }
 
 internal object SonaAdaptiveNavigationPolicy {
-    val RailBreakpointWidth = 600.dp
+    val RailBreakpointWidth = WindowSizeClass.WIDTH_DP_MEDIUM_LOWER_BOUND.dp
     val NarrowDockIdleThreshold = 410.dp
     val NarrowDockActiveThreshold = 390.dp
+
+    fun resolveChromeMode(windowSizeClass: WindowSizeClass): SonaNavigationChromeMode =
+        if (windowSizeClass.isWidthAtLeastBreakpoint(WindowSizeClass.WIDTH_DP_MEDIUM_LOWER_BOUND)) {
+            SonaNavigationChromeMode.NAVIGATION_RAIL
+        } else {
+            SonaNavigationChromeMode.FLOATING_DOCK
+        }
 
     fun resolveChromeMode(windowWidthDp: Dp): SonaNavigationChromeMode =
         if (windowWidthDp >= RailBreakpointWidth) {
@@ -202,12 +212,14 @@ internal fun ImportAudioQuickButton(
     modifier: Modifier = Modifier,
     iconSize: Dp = 22.dp,
     elevation: Dp = SonaFloatingDockDefaults.Elevation,
+    enter: EnterTransition? = null,
+    exit: ExitTransition? = null,
 ) {
     val motionScheme = MaterialTheme.motionScheme
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(animationSpec = motionScheme.fastEffectsSpec()),
-        exit = fadeOut(animationSpec = motionScheme.fastEffectsSpec()),
+        enter = enter ?: fadeIn(animationSpec = motionScheme.fastEffectsSpec()),
+        exit = exit ?: fadeOut(animationSpec = motionScheme.fastEffectsSpec()),
         modifier = modifier,
     ) {
         val importDesc = stringResource(R.string.file_select_audio)

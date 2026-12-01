@@ -260,7 +260,32 @@ class SonaNavMotionTest {
     }
 
     @Test
-    fun `peer tab transitions return distinct fade-through specs in rail mode and none for idle`() {
+    fun `peer tab transitions select vertical fade-through in rail mode, horizontal slide in dock mode, and none for idle`() {
+        assertEquals(
+            PeerTabTransitionStyle.NONE,
+            resolvePeerTabTransitionStyle(NavMotionDirection.NONE, useRailNavigation = true),
+        )
+        assertEquals(
+            PeerTabTransitionStyle.NONE,
+            resolvePeerTabTransitionStyle(NavMotionDirection.NONE, useRailNavigation = false),
+        )
+        assertEquals(
+            PeerTabTransitionStyle.VERTICAL_FADE_THROUGH,
+            resolvePeerTabTransitionStyle(NavMotionDirection.FORWARD, useRailNavigation = true),
+        )
+        assertEquals(
+            PeerTabTransitionStyle.VERTICAL_FADE_THROUGH,
+            resolvePeerTabTransitionStyle(NavMotionDirection.BACKWARD, useRailNavigation = true),
+        )
+        assertEquals(
+            PeerTabTransitionStyle.HORIZONTAL_SLIDE,
+            resolvePeerTabTransitionStyle(NavMotionDirection.FORWARD, useRailNavigation = false),
+        )
+        assertEquals(
+            PeerTabTransitionStyle.HORIZONTAL_SLIDE,
+            resolvePeerTabTransitionStyle(NavMotionDirection.BACKWARD, useRailNavigation = false),
+        )
+
         assertEquals(
             EnterTransition.None,
             peerTabEnterTransition(NavMotionDirection.NONE, useRailNavigation = true),
@@ -271,11 +296,11 @@ class SonaNavMotionTest {
         )
         assertTrue(
             peerTabEnterTransition(NavMotionDirection.FORWARD, useRailNavigation = true) !=
-                peerTabEnterTransition(NavMotionDirection.FORWARD, useRailNavigation = false),
+                EnterTransition.None,
         )
         assertTrue(
             peerTabExitTransition(NavMotionDirection.BACKWARD, useRailNavigation = true) !=
-                peerTabExitTransition(NavMotionDirection.BACKWARD, useRailNavigation = false),
+                ExitTransition.None,
         )
     }
 }

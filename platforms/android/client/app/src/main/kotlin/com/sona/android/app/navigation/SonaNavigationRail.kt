@@ -3,9 +3,11 @@ package com.sona.android.app.navigation
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -22,15 +24,18 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -128,9 +133,9 @@ fun SonaNavigationRail(
             modifier = Modifier
                 .fillMaxHeight()
                 .windowInsetsPadding(
-                    WindowInsets.safeDrawing.only(
-                        WindowInsetsSides.Start + WindowInsetsSides.Vertical,
-                    ),
+                    WindowInsets.systemBars
+                        .union(WindowInsets.displayCutout)
+                        .only(WindowInsetsSides.Start + WindowInsetsSides.Vertical),
                 )
                 .padding(
                     start = SonaNavigationRailDefaults.OuterStartMargin,
@@ -175,6 +180,16 @@ fun SonaNavigationRail(
                         buttonSize = SonaNavigationRailDefaults.ImportButtonSize,
                         iconSize = 20.dp,
                         elevation = 2.dp,
+                        enter = fadeIn(animationSpec = motionScheme.fastEffectsSpec()) +
+                            expandVertically(
+                                expandFrom = Alignment.Top,
+                                animationSpec = motionScheme.fastSpatialSpec(),
+                            ),
+                        exit = fadeOut(animationSpec = motionScheme.fastEffectsSpec()) +
+                            shrinkVertically(
+                                shrinkTowards = Alignment.Top,
+                                animationSpec = motionScheme.fastSpatialSpec(),
+                            ),
                         modifier = Modifier.padding(top = 10.dp),
                     )
 
@@ -218,10 +233,11 @@ private fun RailRecordFab(
     } else {
         stringResource(R.string.record_action_description)
     }
+    val longClickLabel = stringResource(R.string.file_select_audio)
 
     Surface(
         modifier = modifier
-            .width(SonaNavigationRailDefaults.FabWidth)
+            .widthIn(min = SonaNavigationRailDefaults.FabWidth)
             .defaultMinSize(minHeight = SonaNavigationRailDefaults.FabMinHeight)
             .shadow(
                 elevation = 4.dp,
@@ -233,6 +249,7 @@ private fun RailRecordFab(
                 role = Role.Button,
                 onClick = onClick,
                 onLongClick = onLongClick,
+                onLongClickLabel = longClickLabel,
             )
             .semantics { contentDescription = description },
         shape = SonaNavigationRailDefaults.FabShape,
@@ -249,8 +266,10 @@ private fun RailRecordFab(
         ) { active ->
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = SonaNavigationRailDefaults.FabMinHeight)
+                    .defaultMinSize(
+                        minWidth = SonaNavigationRailDefaults.FabWidth,
+                        minHeight = SonaNavigationRailDefaults.FabMinHeight,
+                    )
                     .padding(horizontal = 6.dp, vertical = 8.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -265,9 +284,13 @@ private fun RailRecordFab(
                         )
                         Text(
                             text = formatRecordingTimer(elapsedMillis),
-                            style = MaterialTheme.typography.labelMedium,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontFeatureSettings = "tnum",
+                            ),
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 } else {
