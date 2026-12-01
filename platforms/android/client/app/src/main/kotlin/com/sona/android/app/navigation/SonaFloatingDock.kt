@@ -2,19 +2,11 @@ package com.sona.android.app.navigation
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -23,6 +15,8 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -37,26 +31,24 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -64,12 +56,11 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sona.android.app.R
 import com.sona.android.app.feature.recording.formatRecordingTimer
-import com.sona.android.app.ui.theme.LocalSonaRecordingColor
-import com.sona.android.app.ui.theme.LocalSonaSemanticColors
 import com.sona.android.application.recording.LiveRecordingState
 
 /**
@@ -85,14 +76,33 @@ object SonaFloatingDockDefaults {
     val MaxWidth = 480.dp
     val DockHeight = 62.dp
 
+    val NarrowHorizontalMargin = 12.dp
+    val NarrowBottomMargin = 10.dp
+    val NarrowItemSpacing = 8.dp
+    val NarrowActionSize = 56.dp
+
     fun shouldShow(route: String?, sectionArg: String? = null): Boolean =
         SonaNavMotion.isRootTab(route, sectionArg)
+
+    fun resolveDockLayoutMode(
+        availableWidthDp: Dp,
+        fontScale: Float = 1f,
+        isActiveRecording: Boolean = false,
+    ): SonaDockLayoutMode = SonaAdaptiveNavigationPolicy.resolveDockLayoutMode(
+        availableWidthDp = availableWidthDp,
+        fontScale = fontScale,
+        isActiveRecording = isActiveRecording,
+    )
 }
 
 /**
  * Material 3 Expressive floating dock pairing the 2-destination navigation pill
  * (`Library` + `Settings`) with a global quick-capture capsule (tap to record immediately,
  * long-press or tap the adjacent file-import button to transcribe an audio file).
+ *
+ * On narrow widths or elevated font scales, switches automatically to [SonaDockLayoutMode.COMPACT_NARROW]
+ * (vertical icon-above-label tabs and an icon-only idle capture pill) so destination labels remain legible
+ * without truncation.
  */
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -107,9 +117,7 @@ fun SonaFloatingDock(
     destinations: List<SonaDestination> = SonaDestination.entries,
     visible: Boolean = SonaFloatingDockDefaults.shouldShow(currentRoute, currentSectionArg),
 ) {
-    val isActiveRecording = recordingState is LiveRecordingState.Preparing ||
-        recordingState is LiveRecordingState.Recording ||
-        recordingState is LiveRecordingState.Stopping
+    val isActiveRecording = recordingState.isCaptureActive()
     val motionScheme = MaterialTheme.motionScheme
 
     AnimatedVisibility(
@@ -128,23 +136,48 @@ fun SonaFloatingDock(
         ),
         modifier = modifier,
     ) {
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.navigationBars)
-                .padding(
-                    horizontal = SonaFloatingDockDefaults.HorizontalMargin,
-                    vertical = SonaFloatingDockDefaults.BottomMargin,
-                ),
+                .windowInsetsPadding(WindowInsets.navigationBars),
             contentAlignment = Alignment.BottomCenter,
         ) {
+            val fontScale = LocalDensity.current.fontScale
+            val layoutMode = SonaFloatingDockDefaults.resolveDockLayoutMode(
+                availableWidthDp = maxWidth,
+                fontScale = fontScale,
+                isActiveRecording = isActiveRecording,
+            )
+            val isNarrow = layoutMode == SonaDockLayoutMode.COMPACT_NARROW
+            val horizontalMargin = if (isNarrow) {
+                SonaFloatingDockDefaults.NarrowHorizontalMargin
+            } else {
+                SonaFloatingDockDefaults.HorizontalMargin
+            }
+            val bottomMargin = if (isNarrow) {
+                SonaFloatingDockDefaults.NarrowBottomMargin
+            } else {
+                SonaFloatingDockDefaults.BottomMargin
+            }
+            val rowSpacing = if (isNarrow) {
+                SonaFloatingDockDefaults.NarrowItemSpacing
+            } else {
+                10.dp
+            }
+            val importButtonSize = if (isNarrow) {
+                SonaFloatingDockDefaults.NarrowActionSize
+            } else {
+                SonaFloatingDockDefaults.DockHeight
+            }
+
             Row(
                 modifier = Modifier
+                    .padding(horizontal = horizontalMargin, vertical = bottomMargin)
                     .widthIn(max = SonaFloatingDockDefaults.MaxWidth)
                     .fillMaxWidth()
                     .height(IntrinsicSize.Min)
                     .defaultMinSize(minHeight = SonaFloatingDockDefaults.DockHeight),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(rowSpacing),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 // Navigation Pill (Library + Settings)
@@ -179,6 +212,7 @@ fun SonaFloatingDock(
                             SonaFloatingDockItem(
                                 destination = destination,
                                 isSelected = isSelected,
+                                isCompactVertical = isNarrow,
                                 onClick = { onDestinationSelected(destination) },
                                 modifier = Modifier
                                     .weight(1f)
@@ -189,54 +223,17 @@ fun SonaFloatingDock(
                 }
 
                 // File Import Quick Button (shown when not actively recording)
-                AnimatedVisibility(
+                ImportAudioQuickButton(
                     visible = !isActiveRecording,
-                    enter = fadeIn(animationSpec = motionScheme.fastEffectsSpec()),
-                    exit = fadeOut(animationSpec = motionScheme.fastEffectsSpec()),
-                ) {
-                    val importDesc = stringResource(R.string.file_select_audio)
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .defaultMinSize(
-                                minWidth = SonaFloatingDockDefaults.DockHeight,
-                                minHeight = SonaFloatingDockDefaults.DockHeight,
-                            )
-                            .shadow(
-                                elevation = SonaFloatingDockDefaults.Elevation,
-                                shape = CircleShape,
-                                clip = false,
-                            )
-                            .clip(CircleShape)
-                            .clickable(
-                                role = Role.Button,
-                                onClick = onImportAudioClick,
-                            )
-                            .semantics { contentDescription = importDesc },
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        border = BorderStroke(
-                            width = 0.8.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-                        ),
-                    ) {
-                        Box(
-                            modifier = Modifier.padding(horizontal = 18.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.AudioFile,
-                                contentDescription = null,
-                                modifier = Modifier.size(22.dp),
-                            )
-                        }
-                    }
-                }
+                    onClick = onImportAudioClick,
+                    buttonSize = importButtonSize,
+                    iconSize = if (isNarrow) 20.dp else 22.dp,
+                )
 
                 // Expressive Record Capsule
                 RecordCaptureCapsule(
                     recordingState = recordingState,
+                    compactIdle = isNarrow,
                     onClick = onRecordClick,
                     onLongClick = onImportAudioClick,
                     modifier = Modifier.fillMaxHeight(),
@@ -246,49 +243,23 @@ fun SonaFloatingDock(
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun SonaFloatingDockItem(
     destination: SonaDestination,
     isSelected: Boolean,
+    isCompactVertical: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val label = stringResource(destination.labelRes)
-    val motionScheme = MaterialTheme.motionScheme
-
-    val containerColor by animateColorAsState(
-        targetValue = if (isSelected) {
-            MaterialTheme.colorScheme.primaryContainer
-        } else {
-            Color.Transparent
-        },
-        animationSpec = motionScheme.fastEffectsSpec(),
-        label = "dockItemContainerColor",
-    )
-
-    val contentColor by animateColorAsState(
-        targetValue = if (isSelected) {
-            MaterialTheme.colorScheme.onPrimaryContainer
-        } else {
-            MaterialTheme.colorScheme.onSurfaceVariant
-        },
-        animationSpec = motionScheme.fastEffectsSpec(),
-        label = "dockItemContentColor",
-    )
-
-    val pillScale by animateFloatAsState(
-        targetValue = if (isSelected) 1f else 0.94f,
-        animationSpec = motionScheme.fastSpatialSpec(),
-        label = "dockItemPillScale",
-    )
+    val appearance = rememberNavItemAppearance(isSelected)
 
     Box(
         modifier = modifier
             .clip(SonaFloatingDockDefaults.PillShape)
             .background(
-                color = containerColor,
+                color = appearance.containerColor,
                 shape = SonaFloatingDockDefaults.PillShape,
             )
             .clickable(
@@ -298,34 +269,65 @@ private fun SonaFloatingDockItem(
                 onClick = onClick,
             )
             .semantics { selected = isSelected }
-            .padding(horizontal = 10.dp),
+            .padding(
+                horizontal = if (isCompactVertical) 6.dp else 10.dp,
+                vertical = if (isCompactVertical) 4.dp else 0.dp,
+            ),
         contentAlignment = Alignment.Center,
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
-            modifier = Modifier
-                .graphicsLayer {
-                    scaleX = pillScale
-                    scaleY = pillScale
-                }
-                .alpha(if (isSelected) 1f else 0.86f),
-        ) {
-            Icon(
-                imageVector = destination.icon,
-                contentDescription = null,
-                tint = contentColor,
-                modifier = Modifier.size(20.dp),
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-                text = label,
-                color = contentColor,
-                fontSize = 13.sp,
-                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+        val animatedModifier = Modifier
+            .graphicsLayer {
+                scaleX = appearance.scale
+                scaleY = appearance.scale
+            }
+            .alpha(if (isSelected) 1f else 0.86f)
+
+        if (isCompactVertical) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+                modifier = animatedModifier,
+            ) {
+                Icon(
+                    imageVector = destination.icon,
+                    contentDescription = null,
+                    tint = appearance.contentColor,
+                    modifier = Modifier.size(19.dp),
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = label,
+                    color = appearance.contentColor,
+                    fontSize = 11.sp,
+                    lineHeight = 13.sp,
+                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        } else {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+                modifier = animatedModifier,
+            ) {
+                Icon(
+                    imageVector = destination.icon,
+                    contentDescription = null,
+                    tint = appearance.contentColor,
+                    modifier = Modifier.size(20.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = label,
+                    color = appearance.contentColor,
+                    fontSize = 13.sp,
+                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
@@ -334,37 +336,16 @@ private fun SonaFloatingDockItem(
 @Composable
 private fun RecordCaptureCapsule(
     recordingState: LiveRecordingState,
+    compactIdle: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val semanticColors = LocalSonaSemanticColors.current
-    val recordingColor = semanticColors.recording
-    val isActive = recordingState is LiveRecordingState.Preparing ||
-        recordingState is LiveRecordingState.Recording ||
-        recordingState is LiveRecordingState.Stopping
+    val isActive = recordingState.isCaptureActive()
     val isPaused = (recordingState as? LiveRecordingState.Recording)?.isPaused == true
     val elapsedMillis = (recordingState as? LiveRecordingState.Recording)?.elapsedMillis ?: 0L
     val motionScheme = MaterialTheme.motionScheme
-
-    val containerColor by animateColorAsState(
-        targetValue = when {
-            isActive && !isPaused -> recordingColor
-            isActive && isPaused -> MaterialTheme.colorScheme.tertiaryContainer
-            else -> MaterialTheme.colorScheme.primary
-        },
-        animationSpec = motionScheme.fastEffectsSpec(),
-        label = "captureCapsuleBg",
-    )
-    val contentColor by animateColorAsState(
-        targetValue = when {
-            isActive && !isPaused -> semanticColors.onRecording
-            isActive && isPaused -> MaterialTheme.colorScheme.onTertiaryContainer
-            else -> MaterialTheme.colorScheme.onPrimary
-        },
-        animationSpec = motionScheme.fastEffectsSpec(),
-        label = "captureCapsuleFg",
-    )
+    val colors = rememberCaptureCapsuleColors(isActive = isActive, isPaused = isPaused)
 
     val recordActionLabel = stringResource(R.string.action_record)
     val capsuleDescription = if (isActive) {
@@ -375,7 +356,14 @@ private fun RecordCaptureCapsule(
 
     Surface(
         modifier = modifier
-            .defaultMinSize(minHeight = SonaFloatingDockDefaults.DockHeight)
+            .defaultMinSize(
+                minWidth = if (compactIdle && !isActive) {
+                    SonaFloatingDockDefaults.NarrowActionSize
+                } else {
+                    0.dp
+                },
+                minHeight = SonaFloatingDockDefaults.DockHeight,
+            )
             .shadow(
                 elevation = SonaFloatingDockDefaults.Elevation,
                 shape = SonaFloatingDockDefaults.CaptureShape,
@@ -389,44 +377,40 @@ private fun RecordCaptureCapsule(
             )
             .semantics { contentDescription = capsuleDescription },
         shape = SonaFloatingDockDefaults.CaptureShape,
-        color = containerColor,
-        contentColor = contentColor,
+        color = colors.containerColor,
+        contentColor = colors.contentColor,
     ) {
         AnimatedContent(
-            targetState = isActive,
+            targetState = isActive to compactIdle,
             transitionSpec = {
                 fadeIn(animationSpec = motionScheme.fastEffectsSpec()) togetherWith
                     fadeOut(animationSpec = motionScheme.fastEffectsSpec())
             },
             label = "captureCapsuleContent",
-        ) { active ->
+        ) { (active, iconOnlyIdle) ->
+            val horizontalPadding = when {
+                active && compactIdle -> 14.dp
+                iconOnlyIdle -> 16.dp
+                else -> 20.dp
+            }
             Row(
                 modifier = Modifier
-                    .defaultMinSize(minHeight = SonaFloatingDockDefaults.DockHeight)
-                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                    .defaultMinSize(
+                        minWidth = if (!active && iconOnlyIdle) {
+                            SonaFloatingDockDefaults.NarrowActionSize
+                        } else {
+                            0.dp
+                        },
+                        minHeight = SonaFloatingDockDefaults.DockHeight,
+                    )
+                    .padding(horizontal = horizontalPadding, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
             ) {
                 if (active) {
-                    val pulseAlpha = if (!isPaused) {
-                        val transition = rememberInfiniteTransition(label = "dockPulse")
-                        transition.animateFloat(
-                            initialValue = 1f,
-                            targetValue = 0.3f,
-                            animationSpec = infiniteRepeatable(
-                                animation = tween(700),
-                                repeatMode = RepeatMode.Reverse,
-                            ),
-                            label = "dockPulseAlpha",
-                        ).value
-                    } else {
-                        0.6f
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(10.dp)
-                            .alpha(pulseAlpha)
-                            .background(contentColor, CircleShape),
+                    RecordingPulseDot(
+                        isPaused = isPaused,
+                        color = colors.contentColor,
                     )
                     Text(
                         text = formatRecordingTimer(elapsedMillis),
@@ -440,13 +424,15 @@ private fun RecordCaptureCapsule(
                         contentDescription = null,
                         modifier = Modifier.size(22.dp),
                     )
-                    Text(
-                        text = recordActionLabel,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    if (!iconOnlyIdle) {
+                        Text(
+                            text = recordActionLabel,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }

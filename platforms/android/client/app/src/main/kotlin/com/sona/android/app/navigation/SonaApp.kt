@@ -9,16 +9,24 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
+import androidx.window.core.layout.WindowSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -367,10 +375,17 @@ internal fun SonaApp(
             navigateToSettingsSection(SettingsSection.LLM, false)
         }
 
-        val isRecordingActive = recordingState is LiveRecordingState.Preparing ||
-            recordingState is LiveRecordingState.Recording ||
-            recordingState is LiveRecordingState.Stopping
+        val isRecordingActive = recordingState.isCaptureActive()
         val miniBarVisible = isRecordingActive && !recordingSheetExpanded
+        val windowSizeClass = currentWindowAdaptiveInfoV2().windowSizeClass
+        val useRailNavigation = windowSizeClass.isWidthAtLeastBreakpoint(
+            WindowSizeClass.WIDTH_DP_MEDIUM_LOWER_BOUND,
+        )
+        val chromeMode = if (useRailNavigation) {
+            SonaNavigationChromeMode.NAVIGATION_RAIL
+        } else {
+            SonaNavigationChromeMode.FLOATING_DOCK
+        }
 
         LaunchedEffect(pendingOpenHistoryId) {
             val targetId = pendingOpenHistoryId?.takeIf(String::isNotBlank) ?: return@LaunchedEffect
@@ -397,41 +412,109 @@ internal fun SonaApp(
                 autoStartRequestToken += 1
             }
         }
+        val onDestinationSelected: (SonaDestination) -> Unit = { destination ->
+            if (isLibraryDetail && libraryState.editor.dirty) {
+                pendingDetailDestination = destination.route
+                detailExitRequestToken += 1
+            } else {
+                if (destination == SonaDestination.SETTINGS) {
+                    requestedSettingsSection = null
+                }
+                navController.navigate(destination.route) {
+                    popUpTo(SonaDestination.LIBRARY.route) { saveState = true }
+                    launchSingleTop = true
+                    restoreState = true
+                }
+            }
+        }
+        val onImportAudioClick: () -> Unit = { audioPicker.launch(arrayOf("audio/*")) }
+
+        val inSettings = SonaDestination.SETTINGS.matches(currentRoute)
+        val showDockForDestination = if (inSettings) {
+            !settingsSinglePaneDetailActive
+        } else {
+            SonaFloatingDockDefaults.shouldShow(currentRoute, currentSectionArg)
+        }
+        val showNavigationChrome = showDockForDestination &&
+            !recordingSheetExpanded &&
+            libraryState.selectedIds.isEmpty()
+        val showFloatingDock = showNavigationChrome &&
+            chromeMode == SonaNavigationChromeMode.FLOATING_DOCK
+        val showNavigationRail = showNavigationChrome &&
+            chromeMode == SonaNavigationChromeMode.NAVIGATION_RAIL
 
         Box(modifier = Modifier.fillMaxSize()) {
             Surface(
                 modifier = Modifier.fillMaxSize(),
                 color = MaterialTheme.colorScheme.background,
             ) {
-                NavHost(
-                    navController = navController,
-                    startDestination = SonaDestination.LIBRARY.route,
-                    modifier = Modifier.fillMaxSize(),
-                    enterTransition = {
-                        sonaEnterTransition(sectionArgResolver = resolveEffectiveSectionArg)
-                    },
-                    exitTransition = {
-                        sonaExitTransition(sectionArgResolver = resolveEffectiveSectionArg)
-                    },
-                    popEnterTransition = {
-                        sonaPopEnterTransition(sectionArgResolver = resolveEffectiveSectionArg)
-                    },
-                    popExitTransition = {
-                        sonaPopExitTransition(sectionArgResolver = resolveEffectiveSectionArg)
-                    },
-                    predictivePopEnterTransition = { swipeEdge ->
-                        sonaPredictivePopEnterTransition(
-                            swipeEdge = swipeEdge,
-                            sectionArgResolver = resolveEffectiveSectionArg,
-                        )
-                    },
-                    predictivePopExitTransition = { swipeEdge ->
-                        sonaPredictivePopExitTransition(
-                            swipeEdge = swipeEdge,
-                            sectionArgResolver = resolveEffectiveSectionArg,
-                        )
-                    },
-                ) {
+                Row(modifier = Modifier.fillMaxSize()) {
+                    SonaNavigationRail(
+                        currentRoute = currentRoute,
+                        onDestinationSelected = onDestinationSelected,
+                        onRecordClick = onRecordCapsuleClick,
+                        onImportAudioClick = onImportAudioClick,
+                        recordingState = recordingState,
+                        visible = showNavigationRail,
+                    )
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .then(
+                                if (showNavigationRail) {
+                                    Modifier.consumeWindowInsets(
+                                        WindowInsets.safeDrawing.only(WindowInsetsSides.Start),
+                                    )
+                                } else {
+                                    Modifier
+                                },
+                            ),
+                    ) {
+                        NavHost(
+                            navController = navController,
+                            startDestination = SonaDestination.LIBRARY.route,
+                            modifier = Modifier.fillMaxSize(),
+                            enterTransition = {
+                                sonaEnterTransition(
+                                    useRailNavigation = useRailNavigation,
+                                    sectionArgResolver = resolveEffectiveSectionArg,
+                                )
+                            },
+                            exitTransition = {
+                                sonaExitTransition(
+                                    useRailNavigation = useRailNavigation,
+                                    sectionArgResolver = resolveEffectiveSectionArg,
+                                )
+                            },
+                            popEnterTransition = {
+                                sonaPopEnterTransition(
+                                    useRailNavigation = useRailNavigation,
+                                    sectionArgResolver = resolveEffectiveSectionArg,
+                                )
+                            },
+                            popExitTransition = {
+                                sonaPopExitTransition(
+                                    useRailNavigation = useRailNavigation,
+                                    sectionArgResolver = resolveEffectiveSectionArg,
+                                )
+                            },
+                            predictivePopEnterTransition = { swipeEdge ->
+                                sonaPredictivePopEnterTransition(
+                                    swipeEdge = swipeEdge,
+                                    useRailNavigation = useRailNavigation,
+                                    sectionArgResolver = resolveEffectiveSectionArg,
+                                )
+                            },
+                            predictivePopExitTransition = { swipeEdge ->
+                                sonaPredictivePopExitTransition(
+                                    swipeEdge = swipeEdge,
+                                    useRailNavigation = useRailNavigation,
+                                    sectionArgResolver = resolveEffectiveSectionArg,
+                                )
+                            },
+                        ) {
                     composable(SonaDestination.LIBRARY.route) {
                         LaunchedEffect(Unit) { onRefreshLibrary() }
                         SonaParentPageTransitionContainer(
@@ -713,116 +796,94 @@ internal fun SonaApp(
                         }
                     }
                 }
-            }
 
-            // Bottom Dock Area (Mini-Bar when recording minimized + Floating Capture/Nav Dock)
-            val inSettings = SonaDestination.SETTINGS.matches(currentRoute)
-            val showDockForDestination = if (inSettings) {
-                !settingsSinglePaneDetailActive
-            } else {
-                SonaFloatingDockDefaults.shouldShow(currentRoute, currentSectionArg)
-            }
-            val showFloatingDock = showDockForDestination &&
-                !recordingSheetExpanded &&
-                libraryState.selectedIds.isEmpty()
+                        // Bottom Dock Area (Mini-Bar when recording minimized + Floating Capture/Nav Dock)
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .onSizeChanged { size -> bottomOverlayHeightPx = size.height },
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            val motionScheme = MaterialTheme.motionScheme
+                            val toast = visibleCompletedToast
+                            AnimatedVisibility(
+                                visible = toast != null && !recordingSheetExpanded,
+                                enter = slideInVertically(
+                                    initialOffsetY = { it },
+                                    animationSpec = motionScheme.defaultSpatialSpec(),
+                                ) + fadeIn(
+                                    animationSpec = motionScheme.defaultEffectsSpec(),
+                                ),
+                                exit = slideOutVertically(
+                                    targetOffsetY = { it },
+                                    animationSpec = motionScheme.fastSpatialSpec(),
+                                ) + fadeOut(
+                                    animationSpec = motionScheme.fastEffectsSpec(),
+                                ),
+                            ) {
+                                if (toast != null) {
+                                    RecordingCompletedToast(
+                                        completed = toast,
+                                        onView = { openCompletedHistory(toast.historyId) },
+                                        modifier = if (showFloatingDock) {
+                                            Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
+                                        } else {
+                                            Modifier
+                                                .windowInsetsPadding(WindowInsets.navigationBars)
+                                                .padding(horizontal = 16.dp, vertical = 12.dp)
+                                        },
+                                    )
+                                }
+                            }
 
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .onSizeChanged { size -> bottomOverlayHeightPx = size.height },
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                val motionScheme = MaterialTheme.motionScheme
-                val toast = visibleCompletedToast
-                AnimatedVisibility(
-                    visible = toast != null && !recordingSheetExpanded,
-                    enter = slideInVertically(
-                        initialOffsetY = { it },
-                        animationSpec = motionScheme.defaultSpatialSpec(),
-                    ) + fadeIn(
-                        animationSpec = motionScheme.defaultEffectsSpec(),
-                    ),
-                    exit = slideOutVertically(
-                        targetOffsetY = { it },
-                        animationSpec = motionScheme.fastSpatialSpec(),
-                    ) + fadeOut(
-                        animationSpec = motionScheme.fastEffectsSpec(),
-                    ),
-                ) {
-                    if (toast != null) {
-                        RecordingCompletedToast(
-                            completed = toast,
-                            onView = { openCompletedHistory(toast.historyId) },
-                            modifier = if (showFloatingDock) {
-                                Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
-                            } else {
-                                Modifier
-                                    .windowInsetsPadding(WindowInsets.navigationBars)
-                                    .padding(horizontal = 16.dp, vertical = 12.dp)
-                            },
-                        )
+                            AnimatedVisibility(
+                                visible = isRecordingActive && !recordingSheetExpanded,
+                                enter = slideInVertically(
+                                    initialOffsetY = { it },
+                                    animationSpec = motionScheme.defaultSpatialSpec(),
+                                ) + fadeIn(
+                                    animationSpec = motionScheme.defaultEffectsSpec(),
+                                ),
+                                exit = slideOutVertically(
+                                    targetOffsetY = { it },
+                                    animationSpec = motionScheme.fastSpatialSpec(),
+                                ) + fadeOut(
+                                    animationSpec = motionScheme.fastEffectsSpec(),
+                                ),
+                            ) {
+                                RecordMiniBar(
+                                    recordingState = recordingState,
+                                    onExpand = { recordingSheetExpanded = true },
+                                    onPause = onPauseRecording,
+                                    onResume = onResumeRecording,
+                                    onStop = onStopRecording,
+                                    modifier = Modifier
+                                        .onSizeChanged { size -> miniBarHeightPx = size.height }
+                                        .then(
+                                            if (showFloatingDock) {
+                                                Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
+                                            } else {
+                                                Modifier
+                                                    .windowInsetsPadding(WindowInsets.navigationBars)
+                                                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                                            },
+                                        ),
+                                )
+                            }
+
+                            SonaFloatingDock(
+                                currentRoute = currentRoute,
+                                currentSectionArg = currentSectionArg,
+                                recordingState = recordingState,
+                                visible = showFloatingDock,
+                                onDestinationSelected = onDestinationSelected,
+                                onRecordClick = onRecordCapsuleClick,
+                                onImportAudioClick = onImportAudioClick,
+                            )
+                        }
                     }
                 }
-
-                AnimatedVisibility(
-                    visible = isRecordingActive && !recordingSheetExpanded,
-                    enter = slideInVertically(
-                        initialOffsetY = { it },
-                        animationSpec = motionScheme.defaultSpatialSpec(),
-                    ) + fadeIn(
-                        animationSpec = motionScheme.defaultEffectsSpec(),
-                    ),
-                    exit = slideOutVertically(
-                        targetOffsetY = { it },
-                        animationSpec = motionScheme.fastSpatialSpec(),
-                    ) + fadeOut(
-                        animationSpec = motionScheme.fastEffectsSpec(),
-                    ),
-                ) {
-                    RecordMiniBar(
-                        recordingState = recordingState,
-                        onExpand = { recordingSheetExpanded = true },
-                        onPause = onPauseRecording,
-                        onResume = onResumeRecording,
-                        onStop = onStopRecording,
-                        modifier = Modifier
-                            .onSizeChanged { size -> miniBarHeightPx = size.height }
-                            .then(
-                                if (showFloatingDock) {
-                                    Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
-                                } else {
-                                    Modifier
-                                        .windowInsetsPadding(WindowInsets.navigationBars)
-                                        .padding(horizontal = 16.dp, vertical = 12.dp)
-                                },
-                            ),
-                    )
-                }
-
-                SonaFloatingDock(
-                    currentRoute = currentRoute,
-                    currentSectionArg = currentSectionArg,
-                    recordingState = recordingState,
-                    visible = showFloatingDock,
-                    onDestinationSelected = { destination ->
-                        if (isLibraryDetail && libraryState.editor.dirty) {
-                            pendingDetailDestination = destination.route
-                            detailExitRequestToken += 1
-                        } else {
-                            if (destination == SonaDestination.SETTINGS) {
-                                requestedSettingsSection = null
-                            }
-                            navController.navigate(destination.route) {
-                                popUpTo(SonaDestination.LIBRARY.route) { saveState = true }
-                                launchSingleTop = true
-                                restoreState = true
-                            }
-                        }
-                    },
-                    onRecordClick = onRecordCapsuleClick,
-                    onImportAudioClick = { audioPicker.launch(arrayOf("audio/*")) },
-                )
             }
 
             // Full-Screen Live Recording Sheet Overlay

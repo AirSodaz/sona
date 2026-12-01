@@ -1,5 +1,7 @@
 package com.sona.android.app.navigation
 
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.ui.graphics.TransformOrigin
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -254,6 +256,26 @@ class SonaNavMotionTest {
                 rawSectionArg = "recognition",
                 singlePaneListActive = true,
             ),
+        )
+    }
+
+    @Test
+    fun `peer tab transitions return distinct fade-through specs in rail mode and none for idle`() {
+        assertEquals(
+            EnterTransition.None,
+            peerTabEnterTransition(NavMotionDirection.NONE, useRailNavigation = true),
+        )
+        assertEquals(
+            ExitTransition.None,
+            peerTabExitTransition(NavMotionDirection.NONE, useRailNavigation = true),
+        )
+        assertTrue(
+            peerTabEnterTransition(NavMotionDirection.FORWARD, useRailNavigation = true) !=
+                peerTabEnterTransition(NavMotionDirection.FORWARD, useRailNavigation = false),
+        )
+        assertTrue(
+            peerTabExitTransition(NavMotionDirection.BACKWARD, useRailNavigation = true) !=
+                peerTabExitTransition(NavMotionDirection.BACKWARD, useRailNavigation = false),
         )
     }
 }
