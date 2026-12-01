@@ -72,7 +72,6 @@ import com.sona.android.app.ui.component.SonaOptionSettingRow
 import com.sona.android.app.ui.component.SonaSingleChoiceDialog
 import com.sona.android.app.ui.component.SonaSwitch
 import com.sona.android.app.ui.component.TwoLineItemDivider
-import com.sona.android.app.ui.component.springOverscroll
 import com.sona.android.app.ui.theme.SonaColorEngine
 import com.sona.android.app.ui.theme.resolveDarkTheme
 import com.sona.android.app.ui.theme.resolveSonaColorScheme
@@ -133,7 +132,6 @@ internal fun AppearanceSettingsPane(
             modifier = Modifier
                 .widthIn(max = 720.dp)
                 .fillMaxWidth()
-                .springOverscroll()
                 .verticalScroll(rememberScrollState())
                 .padding(
                     start = 24.dp,

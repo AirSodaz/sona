@@ -21,17 +21,21 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MotionScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavBackStackEntry
@@ -543,6 +547,14 @@ internal fun SonaSubPageTransitionContainer(
     val density = LocalDensity.current
     val maxCornerPx = with(density) { SonaNavMotion.PREDICTIVE_BACK_CORNER_RADIUS_DP.dp.toPx() }
     val elevationPx = with(density) { SonaNavMotion.PREDICTIVE_BACK_ELEVATION_DP.dp.toPx() }
+    val cornerShape = remember(cornerRadiusState) {
+        RoundedCornerShape(
+            object : CornerSize {
+                override fun toPx(shapeSize: Size, density: Density): Float =
+                    with(density) { cornerRadiusState.value.toPx().coerceAtLeast(0f) }
+            },
+        )
+    }
 
     Box(
         modifier = Modifier
@@ -556,7 +568,7 @@ internal fun SonaSubPageTransitionContainer(
                         } else {
                             0f
                         }
-                        shape = RoundedCornerShape(cornerPx)
+                        shape = cornerShape
                         clip = true
                         shadowElevation = elevationPx * progress
                     }

@@ -30,6 +30,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -269,10 +270,9 @@ internal fun SonaApp(
     var lastRecordingSegments by remember { mutableStateOf<List<TranscriptSegment>>(emptyList()) }
     var dismissedCompletedId by rememberSaveable { mutableStateOf<String?>(null) }
     var visibleCompletedToast by remember { mutableStateOf<LiveRecordingState.Completed?>(null) }
-    var bottomOverlayHeightPx by remember { mutableIntStateOf(0) }
+    var dockHeightPx by remember { mutableIntStateOf(0) }
     var miniBarHeightPx by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
-    val bottomOverlayPadding = with(density) { bottomOverlayHeightPx.toDp() }
     val miniBarOverlayPadding = with(density) { miniBarHeightPx.toDp() }
 
     val recoveryPendingCount = dataRecoveryState.recovery.items.count {
@@ -307,6 +307,7 @@ internal fun SonaApp(
     SonaTheme(appearanceSettings = appearanceState.toDomainSettings()) {
         val navController = rememberNavController()
         val backStackEntry by navController.currentBackStackEntryAsState()
+        val visibleEntries by navController.visibleEntries.collectAsState()
         val currentRoute = backStackEntry?.destination?.route ?: SonaDestination.LIBRARY.route
         val resolveEffectiveSectionArg: (NavBackStackEntry) -> String? = { entry ->
             SonaNavMotion.resolveEffectiveSettingsSectionArg(
@@ -316,6 +317,9 @@ internal fun SonaApp(
             )
         }
         val currentSectionArg = backStackEntry?.let(resolveEffectiveSectionArg)
+        val hasVisibleSubPage = visibleEntries.any { entry ->
+            SonaNavMotion.isSubPage(entry.destination.route, resolveEffectiveSectionArg(entry))
+        }
         val registeredRoute = backStackEntry?.destination?.route
         val isLibraryDetail = registeredRoute == LIBRARY_DETAIL_ROUTE ||
             (currentRoute.startsWith("${SonaDestination.LIBRARY.route}/") && currentRoute != SonaDestination.LIBRARY.route)
@@ -430,13 +434,14 @@ internal fun SonaApp(
         } else {
             SonaFloatingDockDefaults.shouldShow(currentRoute, currentSectionArg)
         }
-        val showNavigationChrome = showDockForDestination &&
+        val showFloatingDock = showDockForDestination &&
             !recordingSheetExpanded &&
-            libraryState.selectedIds.isEmpty()
-        val showFloatingDock = showNavigationChrome &&
+            libraryState.selectedIds.isEmpty() &&
             chromeMode == SonaNavigationChromeMode.FLOATING_DOCK
-        val showNavigationRail = showNavigationChrome &&
-            chromeMode == SonaNavigationChromeMode.NAVIGATION_RAIL
+        val showNavigationRail = chromeMode == SonaNavigationChromeMode.NAVIGATION_RAIL
+        val bottomOverlayPadding = with(density) {
+            ((if (showFloatingDock) dockHeightPx else 0) + (if (miniBarVisible) miniBarHeightPx else 0)).toDp()
+        }
 
         Box(modifier = Modifier.fillMaxSize()) {
             Surface(
@@ -516,7 +521,7 @@ internal fun SonaApp(
                         LaunchedEffect(Unit) { onRefreshLibrary() }
                         SonaParentPageTransitionContainer(
                             scope = this,
-                            enableScrim = SonaNavMotion.isSubPage(currentRoute, currentSectionArg),
+                            enableScrim = hasVisibleSubPage,
                         ) {
                             LibraryScreen(
                                 state = libraryState,
@@ -798,8 +803,7 @@ internal fun SonaApp(
                         Column(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
-                                .fillMaxWidth()
-                                .onSizeChanged { size -> bottomOverlayHeightPx = size.height },
+                                .fillMaxWidth(),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             val motionScheme = MaterialTheme.motionScheme
@@ -877,6 +881,11 @@ internal fun SonaApp(
                                 onDestinationSelected = onDestinationSelected,
                                 onRecordClick = onRecordCapsuleClick,
                                 onImportAudioClick = onImportAudioClick,
+                                modifier = Modifier.onSizeChanged { size ->
+                                    if (size.height > 0) {
+                                        dockHeightPx = size.height
+                                    }
+                                },
                             )
                         }
                     }

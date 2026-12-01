@@ -61,7 +61,6 @@ import com.sona.android.app.ui.component.SonaOptionSettingRow
 import com.sona.android.app.ui.component.SonaSingleChoiceDialog
 import com.sona.android.app.ui.component.SonaSwitch
 import com.sona.android.app.ui.component.TwoLineItemDivider
-import com.sona.android.app.ui.component.springOverscroll
 import com.sona.android.application.settings.AppLogLevel
 import com.sona.android.application.settings.DownloadMirror
 import java.util.Locale
@@ -107,7 +106,6 @@ internal fun GeneralDiagnosticsPane(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .springOverscroll()
             .verticalScroll(rememberScrollState())
             .padding(
                 start = 24.dp,

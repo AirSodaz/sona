@@ -8,26 +8,36 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
-import androidx.activity.compose.BackHandler
+import androidx.activity.BackEventCompat
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,6 +58,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -94,15 +105,18 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
@@ -127,6 +141,7 @@ import com.sona.android.application.recording.OnlineAsrProvider
 import com.sona.android.application.recording.StreamingStatus
 import com.sona.android.application.recording.TranscriptSegment
 import kotlinx.coroutines.launch
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * Persistent floating mini-bar displayed above the dock when a live recording
@@ -193,7 +208,9 @@ internal fun RecordMiniBar(
                 ) {
                     Text(
                         text = formatRecordingTimer(elapsedMillis),
-                        style = MaterialTheme.typography.titleSmall,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontFeatureSettings = "tnum",
+                        ),
                         fontWeight = FontWeight.Bold,
                         color = if (isRecording && !isPaused) recordingColor else MaterialTheme.colorScheme.onSurface,
                     )
@@ -285,7 +302,33 @@ internal fun RecordScreen(
         onMinimize()
     }
 
-    BackHandler(enabled = isExpanded, onBack = minimizeRecordScreen)
+    val sheetCoroutineScope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val sheetDragOffsetY = remember { Animatable(0f) }
+    val predictiveProgress = remember { Animatable(0f) }
+    var predictiveSwipeEdge by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(isExpanded) {
+        if (isExpanded) {
+            sheetDragOffsetY.snapTo(0f)
+            predictiveProgress.snapTo(0f)
+        }
+    }
+
+    PredictiveBackHandler(enabled = isExpanded) { progress ->
+        try {
+            progress.collect { backEvent ->
+                predictiveSwipeEdge = backEvent.swipeEdge
+                predictiveProgress.snapTo(backEvent.progress)
+            }
+            minimizeRecordScreen()
+        } catch (_: CancellationException) {
+            predictiveProgress.animateTo(
+                targetValue = 0f,
+                animationSpec = spring(dampingRatio = 0.85f, stiffness = 400f),
+            )
+        }
+    }
 
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
@@ -515,8 +558,44 @@ internal fun RecordScreen(
         )
     }
 
+    val maxPredictiveCornerPx = with(density) { 28.dp.toPx() }
+    val predictiveShiftPx = with(density) { 36.dp.toPx() }
+    val predictiveDropPx = with(density) { 48.dp.toPx() }
+    val sheetElevationPx = with(density) { 8.dp.toPx() }
+    val dragDismissThresholdPx = with(density) { 120.dp.toPx() }
+    val sheetCornerShape = remember {
+        RoundedCornerShape(
+            object : CornerSize {
+                override fun toPx(shapeSize: Size, density: Density): Float {
+                    val p = predictiveProgress.value
+                    val dragRatio = (sheetDragOffsetY.value / with(density) { 120.dp.toPx() }).coerceIn(0f, 1f)
+                    val activeRatio = maxOf(p, dragRatio)
+                    return with(density) { 28.dp.toPx() } * activeRatio
+                }
+            },
+        )
+    }
+
     Surface(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                val p = predictiveProgress.value.coerceIn(0f, 1f)
+                val dragY = sheetDragOffsetY.value.coerceAtLeast(0f)
+                val dragRatio = (dragY / dragDismissThresholdPx).coerceIn(0f, 1f)
+                val scale = 1f - (p * 0.10f) - (dragRatio * 0.04f)
+                val edgeSign = if (predictiveSwipeEdge == BackEventCompat.EDGE_RIGHT) -1f else 1f
+                scaleX = scale
+                scaleY = scale
+                translationX = p * predictiveShiftPx * edgeSign
+                translationY = dragY + (p * predictiveDropPx)
+                val activeRatio = maxOf(p, dragRatio)
+                if (activeRatio > 0.01f && maxPredictiveCornerPx > 0f) {
+                    shape = sheetCornerShape
+                    clip = true
+                    shadowElevation = sheetElevationPx * activeRatio
+                }
+            },
         color = MaterialTheme.colorScheme.background,
     ) {
         Box(
@@ -540,6 +619,26 @@ internal fun RecordScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .draggable(
+                            orientation = Orientation.Vertical,
+                            state = rememberDraggableState { delta ->
+                                sheetCoroutineScope.launch {
+                                    sheetDragOffsetY.snapTo((sheetDragOffsetY.value + delta).coerceAtLeast(0f))
+                                }
+                            },
+                            onDragStopped = { velocity ->
+                                if (sheetDragOffsetY.value > dragDismissThresholdPx || velocity > 900f) {
+                                    minimizeRecordScreen()
+                                } else {
+                                    sheetCoroutineScope.launch {
+                                        sheetDragOffsetY.animateTo(
+                                            targetValue = 0f,
+                                            animationSpec = spring(dampingRatio = 0.8f, stiffness = 380f),
+                                        )
+                                    }
+                                }
+                            },
+                        )
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -609,7 +708,7 @@ internal fun RecordScreen(
                                     )
                                 }
                             } else {
-                                val pulseAlpha = if (isRecording && !isPaused) {
+                                val pulseAlphaState = if (isRecording && !isPaused) {
                                     rememberInfiniteTransition(label = "topBarPulse").animateFloat(
                                         initialValue = 1f,
                                         targetValue = 0.28f,
@@ -618,9 +717,9 @@ internal fun RecordScreen(
                                             repeatMode = RepeatMode.Reverse,
                                         ),
                                         label = "topBarPulseAlpha",
-                                    ).value
+                                    )
                                 } else {
-                                    0.85f
+                                    null
                                 }
                                 Row(
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
@@ -638,7 +737,7 @@ internal fun RecordScreen(
                                         Box(
                                             modifier = Modifier
                                                 .size(8.dp)
-                                                .alpha(pulseAlpha)
+                                                .graphicsLayer { alpha = pulseAlphaState?.value ?: 0.85f }
                                                 .background(
                                                     color = if (isPaused) {
                                                         MaterialTheme.colorScheme.tertiary
@@ -809,15 +908,36 @@ private fun FlowingTranscriptStream(
 
     val isAtBottom by remember {
         derivedStateOf {
-            val layout = listState.layoutInfo
-            val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: 0
-            layout.totalItemsCount == 0 || lastVisible >= layout.totalItemsCount - 2
+            !listState.canScrollForward
+        }
+    }
+    var autoFollow by remember { mutableStateOf(true) }
+
+    LaunchedEffect(listState.isScrollInProgress, isAtBottom) {
+        if (listState.isScrollInProgress) {
+            autoFollow = isAtBottom
+        } else if (isAtBottom) {
+            autoFollow = true
+        }
+    }
+
+    LaunchedEffect(segments.size) {
+        if (segments.isNotEmpty() && autoFollow) {
+            listState.animateScrollToItem(segments.lastIndex)
         }
     }
 
     LaunchedEffect(lastSegment?.id, lastSegment?.text) {
-        if (segments.isNotEmpty() && isAtBottom) {
-            listState.animateScrollToItem(segments.lastIndex)
+        if (segments.isNotEmpty() && autoFollow) {
+            val lastItem = listState.layoutInfo.visibleItemsInfo.lastOrNull { it.index == segments.lastIndex }
+            if (lastItem != null) {
+                val overflow = (lastItem.offset + lastItem.size) - listState.layoutInfo.viewportEndOffset
+                if (overflow > 0) {
+                    listState.scrollBy(overflow.toFloat())
+                }
+            } else {
+                listState.animateScrollToItem(segments.lastIndex)
+            }
         }
     }
 
@@ -868,6 +988,7 @@ private fun FlowingTranscriptStream(
             ) {
                 FilledTonalButton(
                     onClick = {
+                        autoFollow = true
                         coroutineScope.launch {
                             listState.animateScrollToItem(segments.lastIndex)
                         }
@@ -887,24 +1008,48 @@ private fun FlowingTranscriptStream(
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun FlowingTranscriptSegmentRow(segment: TranscriptSegment) {
     val isPartial = !segment.isFinal
+    val motionScheme = MaterialTheme.motionScheme
+    val backgroundColor by animateColorAsState(
+        targetValue = if (isPartial) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.48f)
+        } else {
+            Color.Transparent
+        },
+        animationSpec = motionScheme.fastEffectsSpec(),
+        label = "liveSegmentBg",
+    )
+    val horizontalPadding by animateDpAsState(
+        targetValue = if (isPartial) 14.dp else 4.dp,
+        animationSpec = motionScheme.fastSpatialSpec(),
+        label = "liveSegmentHorizontalPad",
+    )
+    val verticalPadding by animateDpAsState(
+        targetValue = if (isPartial) 10.dp else 2.dp,
+        animationSpec = motionScheme.fastSpatialSpec(),
+        label = "liveSegmentVerticalPad",
+    )
+    val textColor by animateColorAsState(
+        targetValue = if (isPartial) {
+            MaterialTheme.colorScheme.onPrimaryContainer
+        } else {
+            MaterialTheme.colorScheme.onSurface
+        },
+        animationSpec = motionScheme.fastEffectsSpec(),
+        label = "liveSegmentTextColor",
+    )
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .then(
-                if (isPartial) {
-                    Modifier
-                        .background(
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.48f),
-                            shape = RoundedCornerShape(16.dp),
-                        )
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
-                } else {
-                    Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-                },
-            ),
+            .background(
+                color = backgroundColor,
+                shape = RoundedCornerShape(16.dp),
+            )
+            .padding(horizontal = horizontalPadding, vertical = verticalPadding),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         segment.speaker?.label?.takeIf(String::isNotBlank)?.let { speaker ->
@@ -924,16 +1069,19 @@ private fun FlowingTranscriptSegmentRow(segment: TranscriptSegment) {
         Text(
             text = segment.text,
             style = MaterialTheme.typography.bodyLarge,
-            color = if (isPartial) {
-                MaterialTheme.colorScheme.onPrimaryContainer
-            } else {
-                MaterialTheme.colorScheme.onSurface
-            },
+            color = textColor,
             fontWeight = if (isPartial) FontWeight.Medium else FontWeight.Normal,
         )
     }
 }
 
+private enum class RecordControlDeckMode {
+    IDLE,
+    BUSY,
+    RECORDING,
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun RecordControlDeck(
     state: LiveRecordingState,
@@ -944,11 +1092,19 @@ private fun RecordControlDeck(
     onResume: () -> Unit,
     onStop: () -> Unit,
 ) {
-    val recording = state is LiveRecordingState.Recording
+    val deckMode = when {
+        state is LiveRecordingState.Preparing || state is LiveRecordingState.Stopping ->
+            RecordControlDeckMode.BUSY
+        state is LiveRecordingState.Recording ->
+            RecordControlDeckMode.RECORDING
+        else ->
+            RecordControlDeckMode.IDLE
+    }
     val isPaused = (state as? LiveRecordingState.Recording)?.isPaused == true
     val recordingColor = LocalSonaRecordingColor.current
     val audioBands = (state as? LiveRecordingState.Recording)?.audioBands ?: AudioEnergyBands()
     val waveMode = state.toWaveformVisualMode()
+    val motionScheme = MaterialTheme.motionScheme
 
     Box(
         modifier = Modifier
@@ -957,8 +1113,27 @@ private fun RecordControlDeck(
             .height(52.dp),
         contentAlignment = Alignment.Center,
     ) {
-        when {
-            state is LiveRecordingState.Preparing || state is LiveRecordingState.Stopping -> {
+        AnimatedContent(
+            targetState = deckMode,
+            transitionSpec = {
+                (
+                    fadeIn(animationSpec = motionScheme.fastEffectsSpec()) +
+                        scaleIn(
+                            initialScale = 0.94f,
+                            animationSpec = motionScheme.fastSpatialSpec(),
+                        )
+                    ) togetherWith (
+                    fadeOut(animationSpec = motionScheme.fastEffectsSpec()) +
+                        scaleOut(
+                            targetScale = 0.94f,
+                            animationSpec = motionScheme.fastSpatialSpec(),
+                        )
+                    )
+            },
+            label = "recordControlDeckMode",
+        ) { mode ->
+            when (mode) {
+                RecordControlDeckMode.BUSY -> {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -979,7 +1154,7 @@ private fun RecordControlDeck(
                     )
                 }
             }
-            recording -> {
+                RecordControlDeckMode.RECORDING -> {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1035,7 +1210,7 @@ private fun RecordControlDeck(
                     }
                 }
             }
-            else -> {
+                RecordControlDeckMode.IDLE -> {
                 val enabled = presentation.isStartAvailable
                 Button(
                     onClick = onStart,
@@ -1070,6 +1245,7 @@ private fun RecordControlDeck(
                     )
                 }
             }
+        }
         }
     }
 }

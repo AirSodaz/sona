@@ -35,7 +35,6 @@ import com.sona.android.app.ui.component.SonaCardDefaults
 import com.sona.android.app.ui.component.SonaCollapsibleTopAppBar
 import com.sona.android.app.ui.component.TwoLineItemDivider
 import com.sona.android.app.ui.component.TwoLineItemRow
-import com.sona.android.app.ui.component.springOverscroll
 import androidx.compose.material3.adaptive.ExperimentalMaterial3AdaptiveApi
 import androidx.compose.material3.adaptive.layout.AnimatedPane
 import androidx.compose.material3.adaptive.layout.ListDetailPaneScaffoldRole
@@ -511,8 +510,7 @@ private fun SettingsSectionList(
         val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         LazyColumn(
             modifier = Modifier
-                .fillMaxSize()
-                .springOverscroll(scrollBehavior = scrollBehavior),
+                .fillMaxSize(),
             contentPadding = PaddingValues(
                 start = 20.dp,
                 end = 20.dp,
@@ -690,10 +688,12 @@ private fun SettingsDetailPane(
     onLlmClear: () -> Unit,
     extraBottomPadding: Dp = 0.dp,
 ) {
+    val detailScrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+            .background(MaterialTheme.colorScheme.background)
+            .nestedScroll(detailScrollBehavior.nestedScrollConnection),
     ) {
         SonaTopAppBar(
             title = stringResource(section.labelRes),
@@ -702,6 +702,7 @@ private fun SettingsDetailPane(
                     SonaBackButton(onClick = onBack)
                 }
             },
+            scrollBehavior = detailScrollBehavior,
         )
         val renderSectionContent: @Composable (SettingsSection, Modifier) -> Unit = { activeSection, contentModifier ->
             when (activeSection) {

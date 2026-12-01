@@ -2,9 +2,21 @@ package com.sona.android.app.feature.library
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -61,6 +73,7 @@ import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import com.sona.android.app.ui.component.SonaOptionItem
 import com.sona.android.app.ui.component.SonaSingleChoiceDialog
 import com.sona.android.app.ui.component.SonaTextInputDialog
@@ -94,6 +107,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -114,7 +128,6 @@ import com.sona.android.app.R
 import com.sona.android.app.feature.recording.formatRecordingTimer
 import com.sona.android.app.feature.settings.RecognitionSettingsUiState
 import com.sona.android.app.ui.component.SonaCollapsibleTopAppBar
-import com.sona.android.app.ui.component.springOverscroll
 import com.sona.android.application.library.HistoryDateFilter
 import com.sona.android.application.library.HistoryFilterType
 import com.sona.android.application.library.HistoryItem
@@ -133,9 +146,10 @@ import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun LibraryScreen(
     state: LibraryUiState,
@@ -358,12 +372,70 @@ internal fun LibraryScreen(
                 .fillMaxSize()
                 .widthIn(max = 840.dp),
         ) {
-            // 1. Contextual Selection Bar OR Collapsible Top Bar + Search Pill Header
-            AnimatedContent(
-                targetState = isSelecting,
-                label = "libraryHeaderMode",
-            ) { selecting ->
-                if (selecting) {
+            // 1. Collapsible Top Bar + Search Pill Header with Overlay Selection Bar
+            val headerMotionScheme = MaterialTheme.motionScheme
+            val headerFocusManager = LocalFocusManager.current
+            LaunchedEffect(isSelecting) {
+                if (isSelecting) {
+                    headerFocusManager.clearFocus()
+                }
+            }
+            val baseHeaderAlpha by animateFloatAsState(
+                targetValue = if (isSelecting) 0f else 1f,
+                animationSpec = headerMotionScheme.fastEffectsSpec(),
+                label = "libraryHeaderBaseAlpha",
+            )
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer { alpha = baseHeaderAlpha },
+                ) {
+                    SonaCollapsibleTopAppBar(
+                        title = stringResource(R.string.destination_library),
+                        scrollBehavior = scrollBehavior,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp)
+                            .padding(top = 8.dp, bottom = 8.dp),
+                    ) {
+                        LibrarySearchPill(
+                            query = state.query.query,
+                            onQueryChange = onSearchChanged,
+                            activeFilterCount = activeFilterCount,
+                            onOpenFilters = { filterSheetVisible = true },
+                        )
+                    }
+                }
+
+                if (isSelecting) {
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {},
+                            ),
+                    )
+                }
+
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = isSelecting,
+                    enter = fadeIn(animationSpec = headerMotionScheme.fastEffectsSpec()) +
+                        slideInVertically(
+                            initialOffsetY = { -it / 4 },
+                            animationSpec = headerMotionScheme.fastSpatialSpec(),
+                        ),
+                    exit = fadeOut(animationSpec = headerMotionScheme.fastEffectsSpec()) +
+                        slideOutVertically(
+                            targetOffsetY = { -it / 4 },
+                            animationSpec = headerMotionScheme.fastSpatialSpec(),
+                        ),
+                    modifier = Modifier.align(Alignment.Center),
+                ) {
                     Surface(
                         color = MaterialTheme.colorScheme.secondaryContainer,
                         contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -435,28 +507,6 @@ internal fun LibraryScreen(
                                     Icon(Icons.Rounded.Delete, stringResource(R.string.history_move_to_trash))
                                 }
                             }
-                        }
-                    }
-                } else {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        SonaCollapsibleTopAppBar(
-                            title = stringResource(R.string.destination_library),
-                            scrollBehavior = scrollBehavior,
-                        )
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp)
-                                .padding(top = 8.dp, bottom = 8.dp),
-                        ) {
-                            LibrarySearchPill(
-                                query = state.query.query,
-                                onQueryChange = onSearchChanged,
-                                activeFilterCount = activeFilterCount,
-                                onOpenFilters = { filterSheetVisible = true },
-                            )
                         }
                     }
                 }
@@ -537,56 +587,71 @@ internal fun LibraryScreen(
             }
 
             // 3. Inline Notices (Update + Recovery + Audio Import Queue)
+            val noticesMotionScheme = MaterialTheme.motionScheme
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (startupUpdateVersionName != null) {
-                    Surface(
-                        onClick = onOpenAppUpdate,
-                        shape = RoundedCornerShape(18.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 6.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                AnimatedVisibility(
+                    visible = startupUpdateVersionName != null,
+                    enter = fadeIn(animationSpec = noticesMotionScheme.fastEffectsSpec()) +
+                        expandVertically(animationSpec = noticesMotionScheme.fastSpatialSpec()),
+                    exit = fadeOut(animationSpec = noticesMotionScheme.fastEffectsSpec()) +
+                        shrinkVertically(animationSpec = noticesMotionScheme.fastSpatialSpec()),
+                ) {
+                    if (startupUpdateVersionName != null) {
+                        Surface(
+                            onClick = onOpenAppUpdate,
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp),
                         ) {
-                            Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(20.dp))
-                            Text(
-                                text = stringResource(
-                                    if (startupUpdateReadyToInstall) {
-                                        R.string.about_update_ready_to_install
-                                    } else {
-                                        R.string.about_update_available
-                                    },
-                                    startupUpdateVersionName,
-                                ),
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.weight(1f),
-                            )
-                            IconButton(
-                                onClick = onDismissAppUpdate,
-                                modifier = Modifier.size(32.dp),
+                            Row(
+                                modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Icon(
-                                    Icons.Rounded.Close,
-                                    contentDescription = stringResource(R.string.action_dismiss),
-                                    modifier = Modifier.size(16.dp),
+                                Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(20.dp))
+                                Text(
+                                    text = stringResource(
+                                        if (startupUpdateReadyToInstall) {
+                                            R.string.about_update_ready_to_install
+                                        } else {
+                                            R.string.about_update_available
+                                        },
+                                        startupUpdateVersionName,
+                                    ),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.weight(1f),
                                 )
+                                IconButton(
+                                    onClick = onDismissAppUpdate,
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Close,
+                                        contentDescription = stringResource(R.string.action_dismiss),
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
                             }
                         }
                     }
                 }
 
-                if (recoveryPendingCount > 0) {
+                AnimatedVisibility(
+                    visible = recoveryPendingCount > 0,
+                    enter = fadeIn(animationSpec = noticesMotionScheme.fastEffectsSpec()) +
+                        expandVertically(animationSpec = noticesMotionScheme.fastSpatialSpec()),
+                    exit = fadeOut(animationSpec = noticesMotionScheme.fastEffectsSpec()) +
+                        shrinkVertically(animationSpec = noticesMotionScheme.fastSpatialSpec()),
+                ) {
                     Surface(
                         onClick = onOpenRecovery,
                         shape = RoundedCornerShape(18.dp),
@@ -715,11 +780,7 @@ internal fun LibraryScreen(
                                     state = listState,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .weight(1f)
-                                        .springOverscroll(
-                                            scrollBehavior = scrollBehavior,
-                                            enableTopOverscroll = false,
-                                        ),
+                                        .weight(1f),
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                     contentPadding = PaddingValues(
                                         start = 20.dp,
@@ -758,6 +819,7 @@ internal fun LibraryScreen(
                                                     onTrashItem(item.historyId)
                                                 }
                                             },
+                                            modifier = Modifier.animateItem(),
                                         )
                                     }
                                     if (state.isLoadingMore) {
@@ -1046,7 +1108,7 @@ private fun AudioImportTaskCard(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun SwipeableLibraryItemRow(
     item: HistoryItem,
@@ -1058,32 +1120,62 @@ private fun SwipeableLibraryItemRow(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onSwipeAction: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val currentOnSwipeAction by rememberUpdatedState(onSwipeAction)
     val currentOperationInProgress by rememberUpdatedState(operationInProgress)
+    var actionTriggered by remember(item.historyId) { mutableStateOf(false) }
     val dismissState = rememberSwipeToDismissBoxState()
 
-    LaunchedEffect(dismissState.currentValue) {
+    LaunchedEffect(dismissState.currentValue, operationInProgress) {
         if (dismissState.currentValue == SwipeToDismissBoxValue.EndToStart) {
-            if (!currentOperationInProgress) {
+            if (!actionTriggered && !currentOperationInProgress) {
+                actionTriggered = true
                 currentOnSwipeAction()
+            } else if (actionTriggered && !currentOperationInProgress) {
+                // Only reset if the item remained in the list after the operation finished/failed.
+                delay(280L)
+                if (dismissState.currentValue == SwipeToDismissBoxValue.EndToStart) {
+                    actionTriggered = false
+                    dismissState.reset()
+                }
             }
-            dismissState.snapTo(SwipeToDismissBoxValue.Settled)
+        } else {
+            actionTriggered = false
         }
     }
 
+    val motionScheme = MaterialTheme.motionScheme
     SwipeToDismissBox(
         state = dismissState,
+        modifier = modifier,
         enableDismissFromStartToEnd = false,
         enableDismissFromEndToStart = !selectionActive,
         backgroundContent = {
+            val thresholdReached = dismissState.targetValue == SwipeToDismissBoxValue.EndToStart
             val bgColor by animateColorAsState(
-                targetValue = if (inTrash) {
-                    MaterialTheme.colorScheme.primaryContainer
-                } else {
-                    MaterialTheme.colorScheme.errorContainer
+                targetValue = when {
+                    inTrash && thresholdReached -> MaterialTheme.colorScheme.primaryContainer
+                    inTrash -> MaterialTheme.colorScheme.surfaceContainerHigh
+                    thresholdReached -> MaterialTheme.colorScheme.errorContainer
+                    else -> MaterialTheme.colorScheme.surfaceContainerHigh
                 },
+                animationSpec = motionScheme.fastEffectsSpec(),
                 label = "swipeBgColor",
+            )
+            val iconScale by animateFloatAsState(
+                targetValue = if (thresholdReached) 1.15f else 0.85f,
+                animationSpec = motionScheme.fastSpatialSpec(),
+                label = "swipeIconScale",
+            )
+            val iconTint by animateColorAsState(
+                targetValue = when {
+                    inTrash && thresholdReached -> MaterialTheme.colorScheme.onPrimaryContainer
+                    thresholdReached -> MaterialTheme.colorScheme.onErrorContainer
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                animationSpec = motionScheme.fastEffectsSpec(),
+                label = "swipeIconTint",
             )
             Box(
                 modifier = Modifier
@@ -1097,10 +1189,10 @@ private fun SwipeableLibraryItemRow(
                     contentDescription = stringResource(
                         if (inTrash) R.string.history_restore else R.string.history_move_to_trash,
                     ),
-                    tint = if (inTrash) {
-                        MaterialTheme.colorScheme.onPrimaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.onErrorContainer
+                    tint = iconTint,
+                    modifier = Modifier.graphicsLayer {
+                        scaleX = iconScale
+                        scaleY = iconScale
                     },
                 )
             }
@@ -1116,7 +1208,7 @@ private fun SwipeableLibraryItemRow(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun LibraryItemRow(
     item: HistoryItem,
@@ -1126,11 +1218,34 @@ internal fun LibraryItemRow(
     onLongClick: () -> Unit = {},
 ) {
     val fallbackTitle = stringResource(R.string.library_detail_heading)
-    val containerColor = when {
-        selected -> MaterialTheme.colorScheme.secondaryContainer
-        item.status == HistoryItemStatus.DRAFT -> MaterialTheme.colorScheme.surfaceContainerLow
-        else -> MaterialTheme.colorScheme.surfaceContainer
-    }
+    val motionScheme = MaterialTheme.motionScheme
+    val containerColor by animateColorAsState(
+        targetValue = when {
+            selected -> MaterialTheme.colorScheme.secondaryContainer
+            item.status == HistoryItemStatus.DRAFT -> MaterialTheme.colorScheme.surfaceContainerLow
+            else -> MaterialTheme.colorScheme.surfaceContainer
+        },
+        animationSpec = motionScheme.fastEffectsSpec(),
+        label = "libraryItemContainerColor",
+    )
+    val avatarColor by animateColorAsState(
+        targetValue = when {
+            selected -> MaterialTheme.colorScheme.primary
+            item.status == HistoryItemStatus.DRAFT -> MaterialTheme.colorScheme.tertiaryContainer
+            else -> MaterialTheme.colorScheme.primaryContainer
+        },
+        animationSpec = motionScheme.fastEffectsSpec(),
+        label = "libraryItemAvatarColor",
+    )
+    val avatarContentColor by animateColorAsState(
+        targetValue = when {
+            selected -> MaterialTheme.colorScheme.onPrimary
+            item.status == HistoryItemStatus.DRAFT -> MaterialTheme.colorScheme.onTertiaryContainer
+            else -> MaterialTheme.colorScheme.onPrimaryContainer
+        },
+        animationSpec = motionScheme.fastEffectsSpec(),
+        label = "libraryItemAvatarContentColor",
+    )
 
     val status = if (item.status == HistoryItemStatus.DRAFT) {
         stringResource(R.string.library_status_draft)
@@ -1170,28 +1285,34 @@ internal fun LibraryItemRow(
         ) {
             Surface(
                 shape = CircleShape,
-                color = when {
-                    selected -> MaterialTheme.colorScheme.primary
-                    item.status == HistoryItemStatus.DRAFT -> MaterialTheme.colorScheme.tertiaryContainer
-                    else -> MaterialTheme.colorScheme.primaryContainer
-                },
-                contentColor = when {
-                    selected -> MaterialTheme.colorScheme.onPrimary
-                    item.status == HistoryItemStatus.DRAFT -> MaterialTheme.colorScheme.onTertiaryContainer
-                    else -> MaterialTheme.colorScheme.onPrimaryContainer
-                },
+                color = avatarColor,
+                contentColor = avatarContentColor,
                 modifier = Modifier.size(42.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = when {
-                            selected -> Icons.Rounded.Check
-                            item.kind == HistoryItemKind.BATCH -> Icons.Rounded.AudioFile
-                            else -> Icons.Rounded.Mic
+                    AnimatedContent(
+                        targetState = selected,
+                        transitionSpec = {
+                            (
+                                fadeIn(animationSpec = motionScheme.fastEffectsSpec()) +
+                                    scaleIn(initialScale = 0.7f, animationSpec = motionScheme.fastSpatialSpec())
+                                ) togetherWith (
+                                fadeOut(animationSpec = motionScheme.fastEffectsSpec()) +
+                                    scaleOut(targetScale = 0.7f, animationSpec = motionScheme.fastSpatialSpec())
+                                )
                         },
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp),
-                    )
+                        label = "libraryItemAvatarIcon",
+                    ) { isSelected ->
+                        Icon(
+                            imageVector = when {
+                                isSelected -> Icons.Rounded.Check
+                                item.kind == HistoryItemKind.BATCH -> Icons.Rounded.AudioFile
+                                else -> Icons.Rounded.Mic
+                            },
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
             }
 

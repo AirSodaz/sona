@@ -1,6 +1,7 @@
 package com.sona.android.app.ui.component
 
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.layout.Box
@@ -62,8 +63,8 @@ fun SonaSwitch(
                 Crossfade(
                     targetState = checked,
                     animationSpec = spring(
-                        dampingRatio = 0.75f,
-                        stiffness = 380f,
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow,
                     ),
                     label = "switchThumbMorph",
                 ) { isChecked ->

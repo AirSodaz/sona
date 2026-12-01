@@ -60,7 +60,6 @@ import com.sona.android.app.ui.component.SonaOptionItem
 import com.sona.android.app.ui.component.SonaSingleChoiceDialog
 import com.sona.android.app.ui.component.TwoLineItemDivider
 import com.sona.android.app.ui.component.TwoLineItemRow
-import com.sona.android.app.ui.component.springOverscroll
 import com.sona.android.application.settings.AppUpdateChannel
 import com.sona.android.application.settings.AppUpdateErrorCategory
 import com.sona.android.application.settings.DownloadMirror
@@ -96,7 +95,6 @@ internal fun AboutSettingsPane(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .springOverscroll()
             .verticalScroll(rememberScrollState())
             .padding(
                 start = 24.dp,

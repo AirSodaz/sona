@@ -72,7 +72,6 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import com.sona.android.app.ui.component.InsetGroupedCard
 import com.sona.android.app.ui.component.SonaSwitch
-import com.sona.android.app.ui.component.springOverscroll
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -200,7 +199,6 @@ internal fun SyncSettingsPane(
                 .widthIn(max = 720.dp)
                 .fillMaxWidth()
                 .imePadding()
-                .springOverscroll()
                 .verticalScroll(rememberScrollState())
                 .padding(
                     start = 24.dp,
