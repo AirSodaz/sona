@@ -5,7 +5,6 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -91,7 +90,7 @@ import com.sona.android.application.sync.SyncConflictResolution
 import com.sona.android.application.sync.SyncPreset
 import com.sona.android.application.sync.WebDavSyncProvider
 import kotlin.coroutines.cancellation.CancellationException
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3AdaptiveApi::class)
@@ -345,8 +344,10 @@ internal fun SettingsScreen(
                 boundsAnimationSpec = SonaNavMotion.boundsSpringSpec(),
             ) {
                 val currentConsumeCloudFocus by rememberUpdatedState(consumeCloudCredentialFocusSession)
+                var cancelSeekJob by remember { mutableStateOf<Job?>(null) }
 
                 PredictiveBackHandler(enabled = canNavigateBack) { progress ->
+                    cancelSeekJob?.cancel()
                     var lastSeekFraction = 0f
                     try {
                         progress.collect { backEvent ->
@@ -359,8 +360,8 @@ internal fun SettingsScreen(
                         currentConsumeCloudFocus()
                         navigator.navigateBack(BackNavigationBehavior.PopUntilScaffoldValueChange)
                     } catch (_: CancellationException) {
-                        val cancelAnim = Animatable(lastSeekFraction)
-                        coroutineScope {
+                        cancelSeekJob = scope.launch {
+                            val cancelAnim = Animatable(lastSeekFraction)
                             val seekUpdater = launch {
                                 snapshotFlow { cancelAnim.value }.collect { fraction ->
                                     navigator.seekBack(
@@ -372,16 +373,16 @@ internal fun SettingsScreen(
                             try {
                                 cancelAnim.animateTo(
                                     targetValue = 0f,
-                                    animationSpec = spring(dampingRatio = 0.85f, stiffness = 400f),
+                                    animationSpec = SonaNavMotion.predictiveBackCancelSpringSpec(),
                                 )
                             } finally {
                                 seekUpdater.cancel()
                             }
+                            navigator.seekBack(
+                                BackNavigationBehavior.PopUntilScaffoldValueChange,
+                                fraction = 0f,
+                            )
                         }
-                        navigator.seekBack(
-                            BackNavigationBehavior.PopUntilScaffoldValueChange,
-                            fraction = 0f,
-                        )
                     }
                 }
                 SonaSubPageTransitionContainer(

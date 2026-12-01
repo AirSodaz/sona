@@ -261,6 +261,7 @@ internal fun SonaApp(
     var settingsSectionRequestToken by remember { mutableIntStateOf(0) }
     var settingsSinglePaneDetailActive by remember { mutableStateOf(false) }
     var settingsSinglePaneListActive by remember { mutableStateOf(false) }
+    var settingsExitingByPeerTab by remember { mutableStateOf(false) }
     var detailExitRequestToken by remember { mutableIntStateOf(0) }
     var pendingDetailDestination by remember { mutableStateOf<String?>(null) }
     var recordingSheetExpanded by rememberSaveable { mutableStateOf(false) }
@@ -345,6 +346,7 @@ internal fun SonaApp(
             cloudCredentialFocusRequested = focusCloud
             requestedSettingsSection = section
             settingsSinglePaneListActive = false
+            settingsExitingByPeerTab = false
             settingsSectionRequestToken += 1
             navController.navigate(settingsRoute(section)) {
                 popUpTo(SonaDestination.LIBRARY.route) { saveState = true }
@@ -418,6 +420,9 @@ internal fun SonaApp(
             } else {
                 if (destination == SonaDestination.SETTINGS) {
                     requestedSettingsSection = null
+                    settingsExitingByPeerTab = false
+                } else if (destination == SonaDestination.LIBRARY) {
+                    settingsExitingByPeerTab = true
                 }
                 navController.navigate(destination.route) {
                     popUpTo(SonaDestination.LIBRARY.route) { saveState = true }
@@ -668,10 +673,16 @@ internal fun SonaApp(
                             },
                         ),
                     ) { entry ->
+                        LaunchedEffect(entry) {
+                            settingsExitingByPeerTab = false
+                        }
                         val entrySection = entry.arguments?.getString(SETTINGS_SECTION_ARGUMENT)
+                        val isSettingsSubPageEntry = !entrySection.isNullOrBlank() && !settingsSinglePaneListActive
                         SonaSubPageTransitionContainer(
                             scope = this,
-                            enabled = !entrySection.isNullOrBlank() || settingsSinglePaneListActive,
+                            enabled = isSettingsSubPageEntry ||
+                                (settingsSinglePaneListActive && !settingsExitingByPeerTab),
+                            enableOnEnter = isSettingsSubPageEntry,
                         ) {
                             SettingsScreen(
                                 initialSection = SettingsSection.fromRoute(entrySection),

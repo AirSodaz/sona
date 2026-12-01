@@ -7,7 +7,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -142,6 +141,7 @@ import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
 import com.sona.android.app.feature.recording.formatRecordingTimer
 import com.sona.android.app.feature.settings.RecognitionSettingsUiState
+import com.sona.android.app.navigation.SonaNavMotion
 import com.sona.android.app.ui.component.SonaCollapsibleTopAppBar
 import com.sona.android.application.library.HistoryDateFilter
 import com.sona.android.application.library.HistoryFilterType
@@ -378,24 +378,25 @@ internal fun LibraryScreen(
         }
     }
 
+    val resetSelectionBack = {
+        selectionBackScope.launch {
+            selectionBackProgress.animateTo(
+                targetValue = 0f,
+                animationSpec = SonaNavMotion.predictiveBackCancelSpringSpec(),
+            )
+        }
+    }
+
     PredictiveBackHandler(enabled = isSelecting) { progress ->
         try {
             progress.collect { backEvent ->
                 selectionBackEdge = backEvent.swipeEdge
                 selectionBackProgress.snapTo(backEvent.progress)
             }
-            selectionBackScope.launch {
-                selectionBackProgress.animateTo(
-                    targetValue = 0f,
-                    animationSpec = spring(dampingRatio = 0.85f, stiffness = 400f),
-                )
-            }
+            resetSelectionBack()
             onClearSelection()
         } catch (_: CancellationException) {
-            selectionBackProgress.animateTo(
-                targetValue = 0f,
-                animationSpec = spring(dampingRatio = 0.85f, stiffness = 400f),
-            )
+            resetSelectionBack()
         }
     }
 

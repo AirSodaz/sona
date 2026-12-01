@@ -10,6 +10,7 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.animateDp
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -28,6 +29,7 @@ import androidx.compose.material3.MotionScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Size
@@ -102,6 +104,11 @@ internal object SonaNavMotion {
     fun predictivePopFadeOutSpec(): FiniteAnimationSpec<Float> = tween(
         durationMillis = PREDICTIVE_FADE_DURATION_MS,
         easing = PredictiveFadeEasing,
+    )
+
+    fun predictiveBackCancelSpringSpec(): FiniteAnimationSpec<Float> = spring(
+        dampingRatio = 0.85f,
+        stiffness = 400f,
     )
 
     fun isSettingsSubSection(route: String?, sectionArg: String? = null): Boolean {
@@ -502,13 +509,16 @@ internal fun AnimatedContentTransitionScope<NavBackStackEntry>.sonaPredictivePop
 internal fun rememberDynamicRoundedCornerShape(
     key: Any? = Unit,
     cornerPx: Density.() -> Float,
-): RoundedCornerShape = remember(key) {
-    RoundedCornerShape(
-        object : CornerSize {
-            override fun toPx(shapeSize: Size, density: Density): Float =
-                density.cornerPx().coerceAtLeast(0f)
-        },
-    )
+): RoundedCornerShape {
+    val currentCornerPx by rememberUpdatedState(cornerPx)
+    return remember(key) {
+        RoundedCornerShape(
+            object : CornerSize {
+                override fun toPx(shapeSize: Size, density: Density): Float =
+                    density.currentCornerPx().coerceAtLeast(0f)
+            },
+        )
+    }
 }
 
 @Composable
@@ -526,14 +536,16 @@ internal fun Modifier.predictiveBackCardLayer(
     val maxShiftPx = with(density) { maxShiftX.toPx() }
     val maxDropPx = with(density) { maxDropY.toPx() }
     val maxElevationPx = with(density) { maxElevation.toPx() }
+    val currentProgressProvider by rememberUpdatedState(progressProvider)
+    val currentSwipeEdgeProvider by rememberUpdatedState(swipeEdgeProvider)
     val cornerShape = rememberDynamicRoundedCornerShape(maxCornerRadius) {
-        progressProvider().coerceIn(0f, 1f) * maxCornerRadius.toPx()
+        currentProgressProvider().coerceIn(0f, 1f) * maxCornerRadius.toPx()
     }
     return graphicsLayer {
-        val p = progressProvider().coerceIn(0f, 1f)
+        val p = currentProgressProvider().coerceIn(0f, 1f)
         if (p > 0.005f) {
             val scale = 1f - (p * maxScaleLoss)
-            val edgeSign = SonaNavMotion.resolvePredictiveBackSign(swipeEdgeProvider())
+            val edgeSign = SonaNavMotion.resolvePredictiveBackSign(currentSwipeEdgeProvider())
             scaleX = scale
             scaleY = scale
             translationX = p * maxShiftPx * edgeSign
@@ -556,13 +568,19 @@ internal fun Modifier.predictiveBackCardLayer(
 internal fun SonaSubPageTransitionContainer(
     scope: AnimatedVisibilityScope,
     enabled: Boolean = true,
+    enableOnEnter: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val cornerRadiusState = scope.transition.animateDp(
         transitionSpec = { SonaNavMotion.spatialSpringSpec() },
         label = "subPageCornerRadius",
     ) { state ->
-        if (enabled && state != EnterExitState.Visible) {
+        val shouldRound = when (state) {
+            EnterExitState.PreEnter -> enabled && enableOnEnter
+            EnterExitState.Visible -> false
+            EnterExitState.PostExit -> enabled
+        }
+        if (shouldRound) {
             SonaNavMotion.PREDICTIVE_BACK_CORNER_RADIUS_DP.dp
         } else {
             0.dp

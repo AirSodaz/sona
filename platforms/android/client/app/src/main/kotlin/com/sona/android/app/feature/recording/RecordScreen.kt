@@ -105,6 +105,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -130,6 +131,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.sona.android.app.R
 import com.sona.android.app.feature.bootstrap.SonaBootstrapUiState
 import com.sona.android.app.feature.settings.RecognitionSettingsUiState
+import com.sona.android.app.navigation.SonaNavMotion
 import com.sona.android.app.navigation.rememberDynamicRoundedCornerShape
 import com.sona.android.app.notification.SonaNotificationChannels
 import com.sona.android.app.ui.component.SonaMiniWaveform
@@ -329,10 +331,12 @@ internal fun RecordScreen(
             }
             minimizeRecordScreen()
         } catch (_: CancellationException) {
-            predictiveProgress.animateTo(
-                targetValue = 0f,
-                animationSpec = spring(dampingRatio = 0.85f, stiffness = 400f),
-            )
+            sheetCoroutineScope.launch {
+                predictiveProgress.animateTo(
+                    targetValue = 0f,
+                    animationSpec = SonaNavMotion.predictiveBackCancelSpringSpec(),
+                )
+            }
         }
     }
 
@@ -972,6 +976,7 @@ private fun FlowingTranscriptStream(
 
     LaunchedEffect(segments.size, lastSegment?.id, lastSegment?.text) {
         if (segments.isNotEmpty() && autoFollow) {
+            withFrameNanos { }
             val lastItem = listState.layoutInfo.visibleItemsInfo.lastOrNull { it.index == segments.lastIndex }
             if (lastItem != null) {
                 val viewportBottom = listState.layoutInfo.viewportEndOffset - listState.layoutInfo.afterContentPadding
@@ -1028,7 +1033,7 @@ private fun FlowingTranscriptStream(
                 exit = fadeOut(animationSpec = motionScheme.fastEffectsSpec()),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = jumpButtonBottomPadding),
+                    .padding(bottom = jumpButtonBottomPadding.coerceAtLeast(0.dp)),
             ) {
                 FilledTonalButton(
                     onClick = {
@@ -1093,7 +1098,10 @@ private fun FlowingTranscriptSegmentRow(segment: TranscriptSegment) {
                 color = backgroundColor,
                 shape = RoundedCornerShape(16.dp),
             )
-            .padding(horizontal = horizontalPadding, vertical = verticalPadding),
+            .padding(
+                horizontal = horizontalPadding.coerceAtLeast(0.dp),
+                vertical = verticalPadding.coerceAtLeast(0.dp),
+            ),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         segment.speaker?.label?.takeIf(String::isNotBlank)?.let { speaker ->

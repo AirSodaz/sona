@@ -6,7 +6,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -114,6 +113,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.sona.android.app.R
 import com.sona.android.app.feature.settings.AppLanguage
+import com.sona.android.app.navigation.SonaNavMotion
 import com.sona.android.app.navigation.predictiveBackCardLayer
 import com.sona.android.app.navigation.sonaTwoPaneSectionTransition
 import com.sona.android.app.ui.component.SonaBackButton
@@ -319,24 +319,24 @@ internal fun LibraryDetailScreen(
     val detailCoroutineScope = rememberCoroutineScope()
     val dirtyBackProgress = remember { Animatable(0f) }
     var dirtyBackEdge by remember { mutableIntStateOf(0) }
+    val resetDirtyBack = {
+        detailCoroutineScope.launch {
+            dirtyBackProgress.animateTo(
+                targetValue = 0f,
+                animationSpec = SonaNavMotion.predictiveBackCancelSpringSpec(),
+            )
+        }
+    }
     PredictiveBackHandler(enabled = editor.dirty) { progress ->
         try {
             progress.collect { backEvent ->
                 dirtyBackEdge = backEvent.swipeEdge
                 dirtyBackProgress.snapTo(backEvent.progress)
             }
-            detailCoroutineScope.launch {
-                dirtyBackProgress.animateTo(
-                    targetValue = 0f,
-                    animationSpec = spring(dampingRatio = 0.85f, stiffness = 400f),
-                )
-            }
+            resetDirtyBack()
             requestExit()
         } catch (_: CancellationException) {
-            dirtyBackProgress.animateTo(
-                targetValue = 0f,
-                animationSpec = spring(dampingRatio = 0.85f, stiffness = 400f),
-            )
+            resetDirtyBack()
         }
     }
 
@@ -1104,7 +1104,12 @@ private fun DockedAudioPlayer(
                 )
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { onSkip(-5_000) }) {
+                    IconButton(
+                        onClick = {
+                            pendingSeekPositionMs = null
+                            onSkip(-5_000)
+                        },
+                    ) {
                         Icon(
                             imageVector = Icons.Rounded.Replay5,
                             contentDescription = stringResource(R.string.playback_back_five),
@@ -1135,7 +1140,12 @@ private fun DockedAudioPlayer(
                             modifier = Modifier.size(24.dp),
                         )
                     }
-                    IconButton(onClick = { onSkip(5_000) }) {
+                    IconButton(
+                        onClick = {
+                            pendingSeekPositionMs = null
+                            onSkip(5_000)
+                        },
+                    ) {
                         Icon(
                             imageVector = Icons.Rounded.Forward5,
                             contentDescription = stringResource(R.string.playback_forward_five),
