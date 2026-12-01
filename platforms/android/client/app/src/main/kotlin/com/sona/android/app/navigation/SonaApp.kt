@@ -261,7 +261,7 @@ internal fun SonaApp(
     var settingsSectionRequestToken by remember { mutableIntStateOf(0) }
     var settingsSinglePaneDetailActive by remember { mutableStateOf(false) }
     var settingsSinglePaneListActive by remember { mutableStateOf(false) }
-    var settingsExitingByPeerTab by remember { mutableStateOf(false) }
+    var peerTabTransitionActive by remember { mutableStateOf(false) }
     var detailExitRequestToken by remember { mutableIntStateOf(0) }
     var pendingDetailDestination by remember { mutableStateOf<String?>(null) }
     var recordingSheetExpanded by rememberSaveable { mutableStateOf(false) }
@@ -321,6 +321,11 @@ internal fun SonaApp(
         val hasVisibleSubPage = visibleEntries.any { entry ->
             SonaNavMotion.isSubPage(entry.destination.route, resolveEffectiveSectionArg(entry))
         }
+        LaunchedEffect(visibleEntries.size) {
+            if (visibleEntries.size <= 1) {
+                peerTabTransitionActive = false
+            }
+        }
         val registeredRoute = backStackEntry?.destination?.route
         val isLibraryDetail = registeredRoute == LIBRARY_DETAIL_ROUTE ||
             (currentRoute.startsWith("${SonaDestination.LIBRARY.route}/") && currentRoute != SonaDestination.LIBRARY.route)
@@ -346,7 +351,7 @@ internal fun SonaApp(
             cloudCredentialFocusRequested = focusCloud
             requestedSettingsSection = section
             settingsSinglePaneListActive = false
-            settingsExitingByPeerTab = false
+            peerTabTransitionActive = false
             settingsSectionRequestToken += 1
             navController.navigate(settingsRoute(section)) {
                 popUpTo(SonaDestination.LIBRARY.route) { saveState = true }
@@ -420,9 +425,9 @@ internal fun SonaApp(
             } else {
                 if (destination == SonaDestination.SETTINGS) {
                     requestedSettingsSection = null
-                    settingsExitingByPeerTab = false
+                    peerTabTransitionActive = !SonaDestination.SETTINGS.matches(currentRoute)
                 } else if (destination == SonaDestination.LIBRARY) {
-                    settingsExitingByPeerTab = true
+                    peerTabTransitionActive = currentRoute != SonaDestination.LIBRARY.route
                 }
                 navController.navigate(destination.route) {
                     popUpTo(SonaDestination.LIBRARY.route) { saveState = true }
@@ -524,7 +529,8 @@ internal fun SonaApp(
                         LaunchedEffect(Unit) { onRefreshLibrary() }
                         SonaParentPageTransitionContainer(
                             scope = this,
-                            enableScrim = hasVisibleSubPage || visibleEntries.size > 1,
+                            enableScrim = hasVisibleSubPage ||
+                                (visibleEntries.size > 1 && !peerTabTransitionActive),
                         ) {
                             LibraryScreen(
                                 state = libraryState,
@@ -634,6 +640,9 @@ internal fun SonaApp(
                                     if (destination == null) {
                                         navController.popBackStack()
                                     } else {
+                                        if (destination == SonaDestination.SETTINGS.route) {
+                                            requestedSettingsSection = null
+                                        }
                                         navController.navigate(destination) {
                                             popUpTo(SonaDestination.LIBRARY.route) { saveState = true }
                                             launchSingleTop = true
@@ -673,15 +682,11 @@ internal fun SonaApp(
                             },
                         ),
                     ) { entry ->
-                        LaunchedEffect(entry) {
-                            settingsExitingByPeerTab = false
-                        }
                         val entrySection = entry.arguments?.getString(SETTINGS_SECTION_ARGUMENT)
                         val isSettingsSubPageEntry = !entrySection.isNullOrBlank() && !settingsSinglePaneListActive
                         SonaSubPageTransitionContainer(
                             scope = this,
-                            enabled = isSettingsSubPageEntry ||
-                                (settingsSinglePaneListActive && !settingsExitingByPeerTab),
+                            enabled = isSettingsSubPageEntry || !peerTabTransitionActive,
                             enableOnEnter = isSettingsSubPageEntry,
                         ) {
                             SettingsScreen(

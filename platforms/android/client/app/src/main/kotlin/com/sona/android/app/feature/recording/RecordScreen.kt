@@ -574,6 +574,7 @@ internal fun RecordScreen(
     val sheetElevationPx = with(density) { 8.dp.toPx() }
     val dragDismissThresholdPx = with(density) { 120.dp.toPx() }
     val dragDismissVelocityThresholdPx = with(density) { 400.dp.toPx() }
+    val dragCancelVelocityThresholdPx = with(density) { 250.dp.toPx() }
     val sheetCornerShape = rememberDynamicRoundedCornerShape {
         val p = predictiveProgress.value
         val dragRatio = (sheetDragOffsetY.value / 120.dp.toPx()).coerceIn(0f, 1f)
@@ -628,7 +629,16 @@ internal fun RecordScreen(
                         }
                     }
                     val velocityY = if (completed) velocityTracker.calculateVelocity().y else 0f
-                    if (completed && (currentDragY > dragDismissThresholdPx || velocityY > dragDismissVelocityThresholdPx)) {
+                    if (
+                        completed &&
+                        shouldDismissRecordSheetDrag(
+                            dragOffsetPx = currentDragY,
+                            velocityY = velocityY,
+                            distanceThresholdPx = dragDismissThresholdPx,
+                            dismissVelocityThresholdPx = dragDismissVelocityThresholdPx,
+                            cancelVelocityThresholdPx = dragCancelVelocityThresholdPx,
+                        )
+                    ) {
                         currentMinimizeRecordScreen()
                     } else {
                         sheetCoroutineScope.launch {
@@ -1827,4 +1837,15 @@ private fun Context.openAppSettings() {
             ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         )
     }
+}
+
+internal fun shouldDismissRecordSheetDrag(
+    dragOffsetPx: Float,
+    velocityY: Float,
+    distanceThresholdPx: Float,
+    dismissVelocityThresholdPx: Float,
+    cancelVelocityThresholdPx: Float,
+): Boolean {
+    if (velocityY < -cancelVelocityThresholdPx) return false
+    return dragOffsetPx > distanceThresholdPx || velocityY > dismissVelocityThresholdPx
 }
