@@ -1,8 +1,12 @@
 package com.sona.android.app.feature.settings
 
+import androidx.activity.BackEventCompat
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -21,6 +25,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Badge
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -40,6 +45,7 @@ import androidx.compose.material3.adaptive.layout.AnimatedPane
 import androidx.compose.material3.adaptive.layout.ListDetailPaneScaffoldRole
 import androidx.compose.material3.adaptive.layout.PaneAdaptedValue
 import androidx.compose.material3.adaptive.layout.ThreePaneScaffoldDestinationItem
+import androidx.compose.material3.adaptive.navigation.BackNavigationBehavior
 import androidx.compose.material3.adaptive.navigation.NavigableListDetailPaneScaffold
 import androidx.compose.material3.adaptive.navigation.rememberListDetailPaneScaffoldNavigator
 import androidx.compose.runtime.Composable
@@ -55,8 +61,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
@@ -85,6 +95,7 @@ import com.sona.android.application.sync.SyncPairingPayload
 import com.sona.android.application.sync.SyncConflictResolution
 import com.sona.android.application.sync.SyncPreset
 import com.sona.android.application.sync.WebDavSyncProvider
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3AdaptiveApi::class)
@@ -330,14 +341,81 @@ internal fun SettingsScreen(
         detailPane = {
             AnimatedPane(
                 enterTransition = sonaSubPageEnterFromRight(),
-                exitTransition = sonaSubPageExitToRight(),
+                exitTransition = sonaSubPageExitToRight(
+                    fadeSpec = SonaNavMotion.predictivePopFadeOutSpec(),
+                ),
                 boundsAnimationSpec = SonaNavMotion.boundsSpringSpec(),
             ) {
+                val currentConsumeCloudFocus by rememberUpdatedState(consumeCloudCredentialFocusSession)
+                val detailPredictiveProgress = remember { Animatable(0f) }
+                var detailPredictiveEdge by remember { mutableIntStateOf(0) }
+                val density = LocalDensity.current
+                val predictiveMaxCornerPx = with(density) { SonaNavMotion.PREDICTIVE_BACK_CORNER_RADIUS_DP.dp.toPx() }
+                val predictiveShiftMaxPx = with(density) { 36.dp.toPx() }
+                val predictiveDropMaxPx = with(density) { 20.dp.toPx() }
+                val predictiveElevationMaxPx = with(density) { SonaNavMotion.PREDICTIVE_BACK_ELEVATION_DP.dp.toPx() }
+                val predictiveCornerShape = remember {
+                    RoundedCornerShape(
+                        object : CornerSize {
+                            override fun toPx(shapeSize: Size, density: Density): Float =
+                                with(density) { SonaNavMotion.PREDICTIVE_BACK_CORNER_RADIUS_DP.dp.toPx() } *
+                                    detailPredictiveProgress.value.coerceIn(0f, 1f)
+                        },
+                    )
+                }
+
+                LaunchedEffect(showingSinglePaneDetail, activeSection) {
+                    detailPredictiveProgress.snapTo(0f)
+                }
+
+                PredictiveBackHandler(enabled = canNavigateBack) { progress ->
+                    try {
+                        progress.collect { backEvent ->
+                            detailPredictiveEdge = backEvent.swipeEdge
+                            detailPredictiveProgress.snapTo(backEvent.progress)
+                            navigator.seekBack(
+                                BackNavigationBehavior.PopUntilScaffoldValueChange,
+                                fraction = (backEvent.progress * 0.25f).coerceIn(0f, 1f),
+                            )
+                        }
+                        currentConsumeCloudFocus()
+                        navigator.navigateBack(BackNavigationBehavior.PopUntilScaffoldValueChange)
+                    } catch (_: CancellationException) {
+                        detailPredictiveProgress.animateTo(
+                            targetValue = 0f,
+                            animationSpec = spring(dampingRatio = 0.85f, stiffness = 400f),
+                        )
+                        navigator.seekBack(
+                            BackNavigationBehavior.PopUntilScaffoldValueChange,
+                            fraction = 0f,
+                        )
+                    }
+                }
                 SonaSubPageTransitionContainer(
                     scope = this,
                     enabled = !isTwoPane,
                 ) {
-                    SettingsDetailPane(
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                val p = detailPredictiveProgress.value.coerceIn(0f, 1f)
+                                if (p > 0.005f) {
+                                    val scale = 1f - (p * 0.10f)
+                                    val edgeSign = if (detailPredictiveEdge == BackEventCompat.EDGE_RIGHT) -1f else 1f
+                                    scaleX = scale
+                                    scaleY = scale
+                                    translationX = p * predictiveShiftMaxPx * edgeSign
+                                    translationY = p * predictiveDropMaxPx
+                                    if (predictiveMaxCornerPx > 0f) {
+                                        shape = predictiveCornerShape
+                                        clip = true
+                                        shadowElevation = predictiveElevationMaxPx * p
+                                    }
+                                }
+                            },
+                    ) {
+                        SettingsDetailPane(
                         section = activeSection,
                         isTwoPane = isTwoPane,
                         showBack = showDetailBack,
@@ -459,6 +537,7 @@ internal fun SettingsScreen(
                         onLlmClear = onLlmClear,
                         extraBottomPadding = bottomOverlayPadding,
                     )
+                    }
                 }
             }
         },

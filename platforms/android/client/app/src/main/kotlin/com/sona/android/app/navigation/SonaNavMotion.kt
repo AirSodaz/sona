@@ -466,18 +466,6 @@ internal fun AnimatedContentTransitionScope<NavBackStackEntry>.sonaPredictivePop
     },
 ): EnterTransition {
     val direction = resolveMotionDirection(isPop = true, sectionArgResolver = sectionArgResolver)
-    if (isPeerTabTransition(sectionArgResolver = sectionArgResolver)) {
-        val mirrored = if (swipeEdge == SonaNavMotion.SWIPE_EDGE_RIGHT) {
-            when (direction) {
-                NavMotionDirection.BACKWARD -> NavMotionDirection.FORWARD
-                NavMotionDirection.FORWARD -> NavMotionDirection.BACKWARD
-                NavMotionDirection.NONE -> NavMotionDirection.NONE
-            }
-        } else {
-            direction
-        }
-        return peerTabEnterTransition(mirrored, useRailNavigation = useRailNavigation)
-    }
     val sign = SonaNavMotion.resolvePredictiveBackSign(swipeEdge)
     return when (direction) {
         NavMotionDirection.BACKWARD,
@@ -497,18 +485,6 @@ internal fun AnimatedContentTransitionScope<NavBackStackEntry>.sonaPredictivePop
     },
 ): ExitTransition {
     val direction = resolveMotionDirection(isPop = true, sectionArgResolver = sectionArgResolver)
-    if (isPeerTabTransition(sectionArgResolver = sectionArgResolver)) {
-        val mirrored = if (swipeEdge == SonaNavMotion.SWIPE_EDGE_RIGHT) {
-            when (direction) {
-                NavMotionDirection.BACKWARD -> NavMotionDirection.FORWARD
-                NavMotionDirection.FORWARD -> NavMotionDirection.BACKWARD
-                NavMotionDirection.NONE -> NavMotionDirection.NONE
-            }
-        } else {
-            direction
-        }
-        return peerTabExitTransition(mirrored, useRailNavigation = useRailNavigation)
-    }
     val sign = SonaNavMotion.resolvePredictiveBackSign(swipeEdge)
     val origin = SonaNavMotion.resolvePredictiveBackTransformOrigin(swipeEdge)
     return when (direction) {

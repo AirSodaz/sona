@@ -1,10 +1,13 @@
 package com.sona.android.app.feature.library
 
-import androidx.activity.compose.BackHandler
+import androidx.activity.BackEventCompat
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -35,6 +38,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -86,6 +90,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -95,12 +100,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.ui.unit.Dp
@@ -311,7 +321,29 @@ internal fun LibraryDetailScreen(
     val requestExit = {
         if (editor.dirty) exitPending = true else onNavigateBack()
     }
-    BackHandler(enabled = editor.dirty, onBack = requestExit)
+    val detailCoroutineScope = rememberCoroutineScope()
+    val dirtyBackProgress = remember { Animatable(0f) }
+    var dirtyBackEdge by remember { mutableIntStateOf(0) }
+    PredictiveBackHandler(enabled = editor.dirty) { progress ->
+        try {
+            progress.collect { backEvent ->
+                dirtyBackEdge = backEvent.swipeEdge
+                dirtyBackProgress.snapTo(backEvent.progress)
+            }
+            detailCoroutineScope.launch {
+                dirtyBackProgress.animateTo(
+                    targetValue = 0f,
+                    animationSpec = spring(dampingRatio = 0.85f, stiffness = 400f),
+                )
+            }
+            requestExit()
+        } catch (_: CancellationException) {
+            dirtyBackProgress.animateTo(
+                targetValue = 0f,
+                animationSpec = spring(dampingRatio = 0.85f, stiffness = 400f),
+            )
+        }
+    }
 
     LaunchedEffect(exitRequestToken) {
         if (exitRequestToken > 0) {
@@ -588,9 +620,39 @@ internal fun LibraryDetailScreen(
         )
     }
 
+    val density = LocalDensity.current
+    val dirtyCornerMaxPx = with(density) { 28.dp.toPx() }
+    val dirtyShiftMaxPx = with(density) { 32.dp.toPx() }
+    val dirtyDropMaxPx = with(density) { 20.dp.toPx() }
+    val dirtyElevationMaxPx = with(density) { 8.dp.toPx() }
+    val dirtyCornerShape = remember {
+        RoundedCornerShape(
+            object : CornerSize {
+                override fun toPx(shapeSize: Size, density: Density): Float =
+                    with(density) { 28.dp.toPx() } * dirtyBackProgress.value.coerceIn(0f, 1f)
+            },
+        )
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .graphicsLayer {
+                val p = dirtyBackProgress.value.coerceIn(0f, 1f)
+                if (p > 0.005f) {
+                    val scale = 1f - (p * 0.08f)
+                    val edgeSign = if (dirtyBackEdge == BackEventCompat.EDGE_RIGHT) -1f else 1f
+                    scaleX = scale
+                    scaleY = scale
+                    translationX = p * dirtyShiftMaxPx * edgeSign
+                    translationY = p * dirtyDropMaxPx
+                    if (dirtyCornerMaxPx > 0f) {
+                        shape = dirtyCornerShape
+                        clip = true
+                        shadowElevation = dirtyElevationMaxPx * p
+                    }
+                }
+            }
             .background(MaterialTheme.colorScheme.background),
         contentAlignment = Alignment.TopCenter,
     ) {

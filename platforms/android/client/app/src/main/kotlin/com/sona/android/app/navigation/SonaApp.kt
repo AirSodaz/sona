@@ -521,7 +521,7 @@ internal fun SonaApp(
                         LaunchedEffect(Unit) { onRefreshLibrary() }
                         SonaParentPageTransitionContainer(
                             scope = this,
-                            enableScrim = hasVisibleSubPage,
+                            enableScrim = hasVisibleSubPage || visibleEntries.size > 1,
                         ) {
                             LibraryScreen(
                                 state = libraryState,
@@ -673,7 +673,8 @@ internal fun SonaApp(
                         val entrySection = entry.arguments?.getString(SETTINGS_SECTION_ARGUMENT)
                         SonaSubPageTransitionContainer(
                             scope = this,
-                            enabled = !entrySection.isNullOrBlank() && !settingsSinglePaneListActive,
+                            enabled = (!entrySection.isNullOrBlank() && !settingsSinglePaneListActive) ||
+                                settingsSinglePaneListActive,
                         ) {
                             SettingsScreen(
                                 initialSection = SettingsSection.fromRoute(entrySection),
