@@ -120,7 +120,14 @@ val sonaBuildSemver = (parsedBuildInfo?.get("semver") as? String)?.trim()?.takeI
 val sonaCommitSha = (parsedBuildInfo?.get("commitSha") as? String)?.trim()?.takeIf(String::isNotEmpty)
     ?: environmentValue("SONA_COMMIT_SHA").ifEmpty { "unknown" }
 val sonaIsDirty = (parsedBuildInfo?.get("isDirty") as? Boolean) ?: false
-val sonaBuildTimestamp = (parsedBuildInfo?.get("buildTimestamp") as? String)?.trim().orEmpty()
+val hasExplicitBuildTimestamp = environmentValue("SOURCE_DATE_EPOCH").isNotEmpty() ||
+    environmentValue("SONA_BUILD_TIMESTAMP").isNotEmpty()
+// Avoid invalidating BuildConfig / Kotlin compilation on every local Gradle invocation when no timestamp is pinned.
+val sonaBuildTimestamp = if (hasExplicitBuildTimestamp) {
+    (parsedBuildInfo?.get("buildTimestamp") as? String)?.trim().orEmpty()
+} else {
+    ""
+}
 
 val fallbackDisplayVersion = when (sonaAndroidChannel) {
     "stable" -> sonaBuildSemver

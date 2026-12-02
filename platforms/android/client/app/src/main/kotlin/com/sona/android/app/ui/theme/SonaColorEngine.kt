@@ -684,7 +684,7 @@ internal object SonaColorEngine {
         return adjustedAccent to adjustedLabel
     }
 
-    private fun ensureContrast(
+    internal fun ensureContrast(
         foreground: Color,
         background: Color,
         minRatio: Double,
