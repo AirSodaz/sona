@@ -388,9 +388,6 @@ export class BatchItemProcessor {
 
     item.errorStage = undefined;
     try {
-      if (batchAsr.engine === 'local') {
-        this.ports.transcriptionService.setModelPath(batchAsr.modelPath);
-      }
       this.ports.transcriptionService.setEnableITN(config.enableITN ?? false);
 
       const downloadFn = this.ports.downloadMediaServerAudio ?? downloadMediaServerAudio;

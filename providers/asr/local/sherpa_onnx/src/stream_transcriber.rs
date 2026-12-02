@@ -18,8 +18,8 @@ use std::sync::Arc;
 use crate::audio::{VadDetectorOptions, create_vad_config};
 use crate::audio_stream::{AudioStreamReader, AudioStreamSourceConfig, sanitize_stream_diagnostic};
 use crate::batch::{
-    OfflineRecognizerCacheKey, acquire_offline_recognizer_for_gpu_plan, finalize_transcript_text,
-    get_or_create_punctuation,
+    OfflineRecognizerCacheKey, OfflineRecognizerUse, acquire_offline_recognizer_for_gpu_plan,
+    finalize_transcript_text, get_or_create_punctuation,
 };
 use crate::recognizer::{SafeOfflineRecognizer, decode_offline_samples};
 
@@ -207,11 +207,13 @@ impl StreamTranscriptionJob {
             base_key,
             self.gpu_acceleration.as_deref(),
             "stream recognizer",
-            observer.as_ref(),
+            || observer.is_cancelled(),
+            OfflineRecognizerUse::Batch,
         )
         .await?;
 
-        self.transcribe_with_recognizer(recognizer, observer).await
+        self.transcribe_with_recognizer(recognizer.recognizer, observer)
+            .await
     }
 
     async fn transcribe_with_recognizer(

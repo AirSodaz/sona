@@ -209,6 +209,15 @@ impl Drop for LoadMeasurementWindow {
 pub struct LeaseCounter(Arc<dyn Fn() -> usize + Send + Sync>);
 
 impl LeaseCounter {
+    pub fn from_fn(counter: impl Fn() -> usize + Send + Sync + 'static) -> Self {
+        Self(Arc::new(counter))
+    }
+
+    pub fn combine(counters: impl IntoIterator<Item = Self>) -> Self {
+        let counters: Vec<_> = counters.into_iter().collect();
+        Self::from_fn(move || counters.iter().map(Self::current).sum())
+    }
+
     pub fn from_atomic(counter: &Arc<AtomicUsize>) -> Self {
         let weak = Arc::downgrade(counter);
         Self(Arc::new(move || {
@@ -219,8 +228,17 @@ impl LeaseCounter {
     }
 
     pub fn from_arc_refs<T: Send + Sync + ?Sized + 'static>(arc: &Arc<T>) -> Self {
+        Self::from_arc_refs_with_baseline(arc, 1)
+    }
+
+    pub fn from_arc_refs_with_baseline<T: Send + Sync + ?Sized + 'static>(
+        arc: &Arc<T>,
+        baseline_refs: usize,
+    ) -> Self {
         let weak = Arc::downgrade(arc);
-        Self(Arc::new(move || weak.strong_count().saturating_sub(1)))
+        Self(Arc::new(move || {
+            weak.strong_count().saturating_sub(baseline_refs)
+        }))
     }
 
     pub fn current(&self) -> usize {
@@ -420,6 +438,27 @@ impl ModelMemoryRegistry {
             for record in entries.values_mut() {
                 if record.spec.id == model_id {
                     record.last_used_at_ms = now;
+                }
+            }
+        }
+    }
+
+    pub fn set_model_family(&self, model_id: &str, family: ModelFamily) {
+        if let Ok(mut entries) = self.entries.lock() {
+            for record in entries.values_mut() {
+                if record.spec.id == model_id {
+                    record.spec.family = family;
+                }
+            }
+        }
+    }
+
+    pub fn set_model_lease_counter(&self, model_id: &str, lease_counter: LeaseCounter) {
+        if let Ok(mut entries) = self.entries.lock() {
+            for record in entries.values_mut() {
+                if record.spec.id == model_id {
+                    record.spec.active_leases = None;
+                    record.spec.lease_counter = Some(lease_counter.clone());
                 }
             }
         }
@@ -1031,6 +1070,21 @@ mod tests {
         assert_eq!(registry.snapshot().loaded_models[0].active_leases, 1);
         drop(active);
         assert_eq!(registry.snapshot().loaded_models[0].active_leases, 0);
+    }
+
+    #[test]
+    fn arc_ref_lease_counter_supports_a_pool_baseline() {
+        let cached = Arc::new(42usize);
+        let counter = LeaseCounter::from_arc_refs_with_baseline(&cached, 2);
+
+        assert_eq!(counter.current(), 0);
+        let active = Arc::clone(&cached);
+        assert_eq!(counter.current(), 0);
+        let active_session = Arc::clone(&cached);
+        assert_eq!(counter.current(), 1);
+        drop(active);
+        assert_eq!(counter.current(), 0);
+        drop(active_session);
     }
 
     #[test]

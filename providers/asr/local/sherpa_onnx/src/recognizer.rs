@@ -6,6 +6,8 @@ use sherpa_onnx::{
 use sona_core::models::config::ModelFileConfig;
 use sona_core::ports::asr::{AsrPortError, AsrPortErrorKind};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Debug, Clone)]
 pub enum ModelType {
@@ -420,8 +422,22 @@ pub struct OnlineDecodeResult {
 enum RecognizerInner {
     Online(SafeOnlineRecognizer),
     Offline(SafeOfflineRecognizer),
+    SharedOffline(SharedOfflineRecognizer),
     #[cfg(test)]
     TestDummy,
+}
+
+struct SharedOfflineRecognizer {
+    recognizer: Arc<SafeOfflineRecognizer>,
+    _lease: SharedOfflineRecognizerLease,
+}
+
+struct SharedOfflineRecognizerLease(Arc<AtomicUsize>);
+
+impl Drop for SharedOfflineRecognizerLease {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 pub struct Recognizer {
@@ -470,6 +486,19 @@ fn get_base_offline_config(
 }
 
 impl Recognizer {
+    pub(crate) fn from_shared_offline(
+        recognizer: Arc<SafeOfflineRecognizer>,
+        shared_recognizer_refs: Arc<AtomicUsize>,
+    ) -> Self {
+        shared_recognizer_refs.fetch_add(1, Ordering::Relaxed);
+        Self {
+            inner: RecognizerInner::SharedOffline(SharedOfflineRecognizer {
+                recognizer,
+                _lease: SharedOfflineRecognizerLease(shared_recognizer_refs),
+            }),
+        }
+    }
+
     #[cfg(test)]
     pub fn test_dummy() -> Self {
         Self {
@@ -481,6 +510,7 @@ impl Recognizer {
         match &self.inner {
             RecognizerInner::Online(_) => "online",
             RecognizerInner::Offline(_) => "offline",
+            RecognizerInner::SharedOffline(_) => "offline",
             #[cfg(test)]
             RecognizerInner::TestDummy => "test-dummy",
         }
@@ -488,7 +518,7 @@ impl Recognizer {
 
     pub fn is_offline(&self) -> bool {
         match &self.inner {
-            RecognizerInner::Offline(_) => true,
+            RecognizerInner::Offline(_) | RecognizerInner::SharedOffline(_) => true,
             RecognizerInner::Online(_) => false,
             #[cfg(test)]
             RecognizerInner::TestDummy => true,
@@ -498,6 +528,7 @@ impl Recognizer {
     pub fn offline(&self) -> Option<&SafeOfflineRecognizer> {
         match &self.inner {
             RecognizerInner::Offline(recognizer) => Some(recognizer),
+            RecognizerInner::SharedOffline(recognizer) => Some(recognizer.recognizer.as_ref()),
             RecognizerInner::Online(_) => None,
             #[cfg(test)]
             RecognizerInner::TestDummy => None,
@@ -507,7 +538,7 @@ impl Recognizer {
     pub fn online(&self) -> Option<&SafeOnlineRecognizer> {
         match &self.inner {
             RecognizerInner::Online(recognizer) => Some(recognizer),
-            RecognizerInner::Offline(_) => None,
+            RecognizerInner::Offline(_) | RecognizerInner::SharedOffline(_) => None,
             #[cfg(test)]
             RecognizerInner::TestDummy => None,
         }
@@ -870,6 +901,13 @@ pub fn create_offline_recognizer(
     .inner
     {
         RecognizerInner::Offline(recognizer) => Ok(recognizer),
+        RecognizerInner::SharedOffline(recognizer) => Arc::try_unwrap(recognizer.recognizer)
+            .map_err(|_| {
+                AsrPortError::new(
+                    AsrPortErrorKind::Model,
+                    "Shared recognizer cannot be returned as an owned recognizer.",
+                )
+            }),
         RecognizerInner::Online(_) => Err(AsrPortError::new(
             AsrPortErrorKind::Unsupported,
             "Unsupported offline model type",

@@ -5,6 +5,9 @@ use super::inference::{
 use super::telemetry::{
     build_live_metric, current_time_millis, log_model_load_metric, record_live_metric,
 };
+use crate::batch::{
+    OfflineRecognizerCacheKey, OfflineRecognizerUse, acquire_offline_recognizer_for_gpu_plan,
+};
 use crate::gpu::{is_int8_model, resolve_gpu_acceleration_plan};
 use crate::punctuation::{Punctuation, load_punctuation};
 use crate::recognizer::{
@@ -23,8 +26,8 @@ use sona_core::ports::asr::{
 };
 use sona_core::ports::vad::{VadDetectionOptions, VadEngineSet, VadStreamEvent};
 use sona_core::runtime::model_memory::{
-    LeaseCounter, ModelFamily, ModelMemoryEstimationHint, ModelMemoryRegistry, RegisteredModelSpec,
-    path_size_mb,
+    CompletedLoadMeasurement, LeaseCounter, ModelFamily, ModelMemoryEstimationHint,
+    ModelMemoryRegistry, RegisteredModelSpec, path_size_mb,
 };
 use sona_core::transcription::asr_metrics::{
     AsrModelLoadMetric, calculate_rss_delta_mb, duration_to_ms,
@@ -278,11 +281,13 @@ async fn load_streaming_resources(
         .await;
     let mut cold_window = None;
     let mut resolved_provider = matched_provider;
+    let mut shared_model_entry_id = None;
+    let mut shared_load_measurement: Option<CompletedLoadMeasurement> = None;
+    let mut shared_offline_lease_counter = None;
     let mut cold_loaded = false;
     let recognizer = cell
         .get_or_try_init(|| async {
             cold_loaded = true;
-            cold_window = Some(registry.begin_load_window());
             info!("[Streaming ASR] loading pooled local recognizer");
             let config_type = build_model_config(
                 Path::new(&request.model_path),
@@ -292,28 +297,60 @@ async fn load_streaming_resources(
                 &request.language,
                 request.hotwords.clone(),
             )?;
-            let create_result = create_recognizer_with_gpu_plan(
-                config_type,
-                request.num_threads,
-                gpu_plan.clone(),
-            )?;
-            if let Some(notice) = create_result.fallback_notice.as_ref() {
-                log::warn!(
-                    "[Streaming ASR] {} provider failed, retrying with {}: {}",
-                    notice.from_provider,
-                    notice.to_provider,
-                    notice.error
-                );
-            }
-            let actual_provider = create_result.provider.clone();
-            resolved_provider = actual_provider.clone();
-            let recognizer = Arc::new(create_result.recognizer);
+            let recognizer = if config_type.is_offline() {
+                let base_key = OfflineRecognizerCacheKey {
+                    model_path: Path::new(&request.model_path).to_path_buf(),
+                    model_type: request.model_type.clone(),
+                    file_config: request.file_config.clone(),
+                    enable_itn: request.enable_itn,
+                    language: request.language.clone(),
+                    hotwords: request.hotwords.clone(),
+                    num_threads: request.num_threads,
+                    provider: None,
+                    cuda_addon_epoch: 0,
+                };
+                let acquired = acquire_offline_recognizer_for_gpu_plan(
+                    base_key,
+                    request.gpu_acceleration.as_deref(),
+                    "live recognizer",
+                    || false,
+                    OfflineRecognizerUse::Live,
+                )
+                .await?;
+                resolved_provider = acquired.provider.clone();
+                cold_loaded = acquired.created;
+                shared_model_entry_id = Some(acquired.model_entry_id);
+                shared_load_measurement = acquired.load_measurement;
+                Arc::new(Recognizer::from_shared_offline(
+                    acquired.recognizer,
+                    acquired.shared_recognizer_refs,
+                ))
+            } else {
+                cold_window = Some(registry.begin_load_window());
+                let create_result = create_recognizer_with_gpu_plan(
+                    config_type,
+                    request.num_threads,
+                    gpu_plan.clone(),
+                )?;
+                if let Some(notice) = create_result.fallback_notice.as_ref() {
+                    log::warn!(
+                        "[Streaming ASR] {} provider failed, retrying with {}: {}",
+                        notice.from_provider,
+                        notice.to_provider,
+                        notice.error
+                    );
+                }
+                let actual_provider = create_result.provider.clone();
+                resolved_provider = actual_provider.clone();
+                Arc::new(create_result.recognizer)
+            };
+            let actual_provider = resolved_provider.clone();
             if actual_provider != primary_provider {
                 recognizer_pool
                     .rekey_recognizer_gpu_provider(
                         &config_key,
                         &primary_provider,
-                        actual_provider,
+                        actual_provider.clone(),
                         cell.clone(),
                     )
                     .await;
@@ -340,10 +377,56 @@ async fn load_streaming_resources(
             .unwrap_or(resolved_provider);
     }
 
+    if recognizer.is_offline() {
+        let offline_key = OfflineRecognizerCacheKey {
+            model_path: Path::new(&request.model_path).to_path_buf(),
+            model_type: request.model_type.clone(),
+            file_config: request.file_config.clone(),
+            enable_itn: request.enable_itn,
+            language: request.language.clone(),
+            hotwords: request.hotwords.clone(),
+            num_threads: request.num_threads,
+            provider: resolved_provider.clone(),
+            cuda_addon_epoch: sona_core::runtime::cuda_addon::cuda_addon_epoch(),
+        };
+        shared_offline_lease_counter = crate::batch::mark_offline_recognizer_live(&offline_key);
+    } else {
+        crate::batch::unpin_live_offline_models();
+        crate::batch::prune_idle_offline_batch_caches();
+    }
+
     let provider_label = resolved_provider
         .clone()
         .unwrap_or_else(|| "cpu".to_string());
-    let model_entry_id = streaming_model_entry_id(&config_key, &provider_label);
+    let model_entry_id = shared_model_entry_id.unwrap_or_else(|| {
+        if recognizer.is_offline() {
+            let offline_key = OfflineRecognizerCacheKey {
+                model_path: Path::new(&request.model_path).to_path_buf(),
+                model_type: request.model_type.clone(),
+                file_config: request.file_config.clone(),
+                enable_itn: request.enable_itn,
+                language: request.language.clone(),
+                hotwords: request.hotwords.clone(),
+                num_threads: request.num_threads,
+                provider: resolved_provider.clone(),
+                cuda_addon_epoch: sona_core::runtime::cuda_addon::cuda_addon_epoch(),
+            };
+            crate::batch::offline_model_entry_id(
+                &offline_key,
+                resolved_provider.as_deref().unwrap_or("cpu"),
+            )
+        } else {
+            streaming_model_entry_id(&config_key, &provider_label)
+        }
+    });
+
+    if recognizer.is_offline() {
+        let mut lease_counters = vec![LeaseCounter::from_arc_refs(&recognizer)];
+        if let Some(shared_lease_counter) = shared_offline_lease_counter {
+            lease_counters.push(shared_lease_counter);
+        }
+        registry.set_model_lease_counter(&model_entry_id, LeaseCounter::combine(lease_counters));
+    }
 
     let (
         rss_before_mb,
@@ -408,6 +491,22 @@ async fn load_streaming_resources(
                 reused_from_pool,
             ),
             measured.after.preferred_ram_mb(),
+            measured.before.resident_working_set_mb,
+            measured.after.resident_working_set_mb,
+            measured.working_set_delta_mb,
+            measured.before.process_vram_mb,
+            measured.after.process_vram_mb,
+            measured.vram_delta_mb,
+            measured.after.process_vram_mb,
+        )
+    } else if let Some(measured) = shared_load_measurement {
+        let before_ram_mb = measured.before.preferred_ram_mb();
+        let after_ram_mb = measured.after.preferred_ram_mb();
+        (
+            before_ram_mb,
+            after_ram_mb,
+            calculate_rss_delta_mb(before_ram_mb, after_ram_mb, reused_from_pool),
+            after_ram_mb,
             measured.before.resident_working_set_mb,
             measured.after.resident_working_set_mb,
             measured.working_set_delta_mb,
