@@ -47,7 +47,7 @@ sona-sync-s3 = { workspace = true }
 sona-translation-onnx = { workspace = true }
 sona-ts-bind = { workspace = true }
 tauri = { version = "2", features = ["protocol-asset", "tray-icon", "image-png"] }
-rfd = { version = "0.17", default-features = false, features = ["common-controls-v6"] }
+rfd = { version = "0.18", default-features = false, features = ["common-controls-v6"] }
 tauri-plugin-opener = "2"
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -83,7 +83,7 @@ tauri-plugin-window-state = "2"
 
 
 [target.'cfg(target_os = "linux")'.dependencies]
-rfd = { version = "0.17", default-features = false, features = ["gtk3"] }
+rfd = { version = "0.18", default-features = false, features = ["gtk3"] }
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
 windows = { version = "0.62", features = [

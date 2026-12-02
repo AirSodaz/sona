@@ -1,7 +1,7 @@
 {
   "name": "sona",
   "private": true,
-  "version": "0.10.7",
+  "version": "0.10.8",
   "license": "MIT",
   "type": "module",
   "packageManager": "pnpm@12.23.0",
@@ -39,10 +39,10 @@
     "version:bump": "node scripts/bump-version.js"
   },
   "devDependencies": {
-    "@commitlint/cli": "^21.2.4",
-    "@commitlint/config-conventional": "^21.2.4",
+    "@commitlint/cli": "^21.3.0",
+    "@commitlint/config-conventional": "^21.3.0",
     "husky": "^9.1.7",
-    "lint-staged": "^17.6.2"
+    "lint-staged": "^17.6.3"
   },
   "lint-staged": {
     "*.{cjs,css,html,js,json,jsx,md,mjs,ps1,rs,sh,ts,tsx,toml,yaml,yml}": "pnpm run lint:staged --"
