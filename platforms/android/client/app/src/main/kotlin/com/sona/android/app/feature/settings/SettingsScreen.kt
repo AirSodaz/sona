@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Badge
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -36,10 +37,13 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import com.sona.android.app.ui.component.InsetGroupedCard
+import com.sona.android.app.ui.component.SettingsCategoryHeader
+import com.sona.android.app.ui.component.SingleLineSettingRow
 import com.sona.android.app.ui.component.SonaCardDefaults
 import com.sona.android.app.ui.component.SonaCollapsibleTopAppBar
+import com.sona.android.app.ui.component.SonaOptionItem
+import com.sona.android.app.ui.component.SonaSingleChoiceDialog
 import com.sona.android.app.ui.component.TwoLineItemDivider
-import com.sona.android.app.ui.component.TwoLineItemRow
 import androidx.compose.material3.adaptive.ExperimentalMaterial3AdaptiveApi
 import androidx.compose.material3.adaptive.layout.AnimatedPane
 import androidx.compose.material3.adaptive.layout.ListDetailPaneScaffoldRole
@@ -86,7 +90,6 @@ import com.sona.android.application.settings.ContrastLevel
 import com.sona.android.application.settings.DownloadMirror
 import com.sona.android.application.settings.PaletteStyle
 import com.sona.android.application.settings.ThemeMode
-import com.sona.android.application.recording.OnlineAsrProvider
 import com.sona.android.application.recording.AsrModelSelection
 import com.sona.android.application.recording.AsrSelectionSlot
 import com.sona.android.application.sync.DiscoveredVaultSummary
@@ -106,7 +109,7 @@ internal fun SettingsScreen(
     sectionRequestToken: Int = 0,
     bootstrapState: SonaBootstrapUiState,
     appearanceState: AppearanceSettingsUiState,
-    cloudTranscriptionState: CloudTranscriptionSettingsUiState,
+    onlineModelsState: OnlineModelsUiState = OnlineModelsUiState(),
     recognitionSettingsState: RecognitionSettingsUiState,
     syncState: SyncSettingsUiState,
     generalDiagnosticsState: GeneralDiagnosticsUiState = GeneralDiagnosticsUiState(),
@@ -146,12 +149,14 @@ internal fun SettingsScreen(
     onClearLogs: () -> Unit = {},
     onBuildDiagnosticReport: () -> String = { "" },
     onDismissGeneralNotice: () -> Unit = {},
-    onOpenRecognitionSettings: () -> Unit = {},
-    onOpenGeneralSettings: () -> Unit = {},
-    onCloudProviderSelected: (OnlineAsrProvider) -> Unit,
+    onCloudProviderSelected: (String) -> Unit = {},
+    onOpenOnlineProvider: (String) -> Unit = onCloudProviderSelected,
     onCloudApiKeyInputChanged: (String) -> Unit,
-    onSaveCloudApiKey: () -> Unit,
-    onClearCloudApiKey: () -> Unit,
+    onSaveCloudApiKey: (String) -> Unit,
+    onClearCloudApiKey: (String) -> Unit,
+    onUpdateOnlineProviderField: (String, String, String) -> Unit = { _, _, _ -> },
+    onSetOnlineModelAdded: (String, String, Boolean) -> Unit = { _, _, _ -> },
+    onTestOnlineModelConnection: (String, String) -> Unit = { _, _ -> },
     onSelectModel: (AsrSelectionSlot, AsrModelSelection?) -> Unit,
     onDownloadLocalModel: (String) -> Unit,
     onValidateLocalModel: (String) -> Unit,
@@ -358,10 +363,14 @@ internal fun SettingsScreen(
                     SettingsSectionList(
                         selectedSection = activeSection,
                         showSelection = isTwoPane,
+                        appLanguage = appLanguage,
+                        onAppLanguageChanged = onAppLanguageChanged,
+                        storageBytes = generalDiagnosticsState.storageSummary?.totalAppBytes,
+                        versionName = aboutState.build.versionName,
                         hasUpdateBadge = aboutState.hasActionableUpdateBadge,
                         extraBottomPadding = bottomOverlayPadding,
                         onSectionSelected = { section ->
-                            if (section != SettingsSection.RECOGNITION) {
+                            if (section != SettingsSection.ONLINE_MODELS) {
                                 consumeCloudCredentialFocusSession()
                             }
                             pushDetailSection(section, true)
@@ -472,16 +481,15 @@ internal fun SettingsScreen(
                         showBack = showDetailBack,
                         bootstrapState = bootstrapState,
                         appearanceState = appearanceState,
-                        cloudTranscriptionState = cloudTranscriptionState,
+                        onlineModelsState = onlineModelsState,
                         recognitionSettingsState = recognitionSettingsState,
                         syncState = syncState,
                         generalDiagnosticsState = generalDiagnosticsState,
                         aboutState = aboutState,
                         llmState = llmState,
-                        appLanguage = appLanguage,
                         requestCloudCredentialFocus = cloudCredentialFocusSessionActive,
+                        onCloudCredentialFocusConsumed = consumeCloudCredentialFocusSession,
                         onBack = navigateBack,
-                        onAppLanguageChanged = onAppLanguageChanged,
                         onThemeModeChanged = onThemeModeChanged,
                         onPureBlackDarkChanged = onPureBlackDarkChanged,
                         onSelectSystemDynamicColor = onSelectSystemDynamicColor,
@@ -512,16 +520,16 @@ internal fun SettingsScreen(
                         onClearLogs = onClearLogs,
                         onBuildDiagnosticReport = onBuildDiagnosticReport,
                         onDismissGeneralNotice = onDismissGeneralNotice,
-                        onOpenRecognitionSettings = {
-                            pushDetailSection(SettingsSection.RECOGNITION, false)
+                        onOpenModelsSettings = { target ->
+                            pushDetailSection(target, false)
                         },
-                        onOpenGeneralSettings = {
-                            pushDetailSection(SettingsSection.GENERAL_DIAGNOSTICS, false)
-                        },
-                        onCloudProviderSelected = onCloudProviderSelected,
+                        onOpenOnlineProvider = onOpenOnlineProvider,
                         onCloudApiKeyInputChanged = onCloudApiKeyInputChanged,
                         onSaveCloudApiKey = onSaveCloudApiKey,
                         onClearCloudApiKey = onClearCloudApiKey,
+                        onUpdateOnlineProviderField = onUpdateOnlineProviderField,
+                        onSetOnlineModelAdded = onSetOnlineModelAdded,
+                        onTestOnlineModelConnection = onTestOnlineModelConnection,
                         onSelectModel = onSelectModel,
                         onDownloadLocalModel = onDownloadLocalModel,
                         onValidateLocalModel = onValidateLocalModel,
@@ -593,11 +601,31 @@ internal fun settingsDestinationHistory(
 private fun SettingsSectionList(
     selectedSection: SettingsSection,
     showSelection: Boolean,
+    appLanguage: AppLanguage,
+    onAppLanguageChanged: (AppLanguage) -> Unit,
+    storageBytes: Long? = null,
+    versionName: String = "",
     hasUpdateBadge: Boolean = false,
     onSectionSelected: (SettingsSection) -> Unit,
     extraBottomPadding: Dp = 0.dp,
 ) {
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    var languageDialogVisible by rememberSaveable { mutableStateOf(false) }
+
+    if (languageDialogVisible) {
+        SonaSingleChoiceDialog(
+            title = stringResource(R.string.language_label),
+            options = AppLanguage.entries.map { language ->
+                SonaOptionItem(
+                    value = language,
+                    label = stringResource(language.labelRes),
+                )
+            },
+            selectedValue = appLanguage,
+            onSelect = onAppLanguageChanged,
+            onDismiss = { languageDialogVisible = false },
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -619,73 +647,120 @@ private fun SettingsSectionList(
                 top = 12.dp,
                 bottom = maxOf(navBarBottom + 16.dp, extraBottomPadding + 12.dp),
             ),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
-            item {
-                InsetGroupedCard(
-                    shape = SonaCardDefaults.CardShape,
-                ) {
-                    SettingsSection.entries.forEachIndexed { index, section ->
-                        val selected = showSelection && section == selectedSection
-                        TwoLineItemRow(
-                            headline = stringResource(section.labelRes),
-                            supportingText = stringResource(section.summaryRes),
-                            leadingContent = {
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = if (selected) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.primaryContainer
-                                    },
-                                    contentColor = if (selected) {
-                                        MaterialTheme.colorScheme.onPrimary
-                                    } else {
-                                        MaterialTheme.colorScheme.onPrimaryContainer
-                                    },
-                                    modifier = Modifier.size(42.dp),
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = section.icon,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(20.dp),
-                                        )
-                                    }
-                                }
-                            },
-                            trailingContent = if (hasUpdateBadge && section == SettingsSection.ABOUT) {
-                                {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Badge(
-                                            containerColor = MaterialTheme.colorScheme.error,
-                                            modifier = Modifier.size(8.dp),
-                                        )
-                                        if (!showSelection) {
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                                            )
-                                        }
-                                    }
-                                }
-                            } else {
-                                null
-                            },
-                            showDefaultTrailingChevron = !showSelection,
-                            onClick = { onSectionSelected(section) },
-                        )
-                        if (index < SettingsSection.entries.lastIndex) {
-                            TwoLineItemDivider(startIndent = 74.dp)
+            items(
+                items = SettingsCategory.entries,
+                key = { it.name },
+            ) { category ->
+                val sections = SettingsSection.entries.filter { it.category == category }
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    SettingsCategoryHeader(title = stringResource(category.labelRes))
+                    InsetGroupedCard(
+                        shape = SonaCardDefaults.CardShape,
+                    ) {
+                        sections.forEachIndexed { index, section ->
+                            val selected = showSelection && section == selectedSection
+                            val trailingValue = when (section) {
+                                SettingsSection.STORAGE -> storageBytes?.let(::formatByteSize)
+                                SettingsSection.ABOUT -> versionName.takeIf { it.isNotBlank() }?.let { "v$it" }
+                                else -> null
+                            }
+                            SettingsListEntryRow(
+                                headline = stringResource(section.labelRes),
+                                icon = section.icon,
+                                selected = selected,
+                                showChevron = !showSelection,
+                                trailingValue = trailingValue,
+                                showErrorDot = hasUpdateBadge && section == SettingsSection.ABOUT,
+                                onClick = { onSectionSelected(section) },
+                            )
+                            val hasNextRow = index < sections.lastIndex ||
+                                category == SettingsCategory.APPEARANCE_AND_LANGUAGE
+                            if (hasNextRow) {
+                                TwoLineItemDivider(startIndent = 72.dp)
+                            }
+                        }
+                        if (category == SettingsCategory.APPEARANCE_AND_LANGUAGE) {
+                            SettingsListEntryRow(
+                                headline = stringResource(R.string.language_label),
+                                icon = Icons.Rounded.Language,
+                                selected = false,
+                                showChevron = true,
+                                trailingValue = stringResource(appLanguage.labelRes),
+                                showErrorDot = false,
+                                onClick = { languageDialogVisible = true },
+                            )
                         }
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun SettingsListEntryRow(
+    headline: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    selected: Boolean,
+    showChevron: Boolean,
+    trailingValue: String? = null,
+    showErrorDot: Boolean = false,
+    onClick: () -> Unit,
+) {
+    SingleLineSettingRow(
+        headline = headline,
+        trailingValue = trailingValue,
+        leadingContent = {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = if (selected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.primaryContainer
+                },
+                contentColor = if (selected) {
+                    MaterialTheme.colorScheme.onPrimary
+                } else {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                },
+                modifier = Modifier.size(40.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+        },
+        trailingContent = if (showErrorDot) {
+            {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Badge(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(8.dp),
+                    )
+                    if (showChevron) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                        )
+                    }
+                }
+            }
+        } else {
+            null
+        },
+        showDefaultTrailingChevron = showChevron,
+        onClick = onClick,
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -702,16 +777,15 @@ private fun SettingsDetailPane(
     showBack: Boolean,
     bootstrapState: SonaBootstrapUiState,
     appearanceState: AppearanceSettingsUiState,
-    cloudTranscriptionState: CloudTranscriptionSettingsUiState,
+    onlineModelsState: OnlineModelsUiState = OnlineModelsUiState(),
     recognitionSettingsState: RecognitionSettingsUiState,
     syncState: SyncSettingsUiState,
     generalDiagnosticsState: GeneralDiagnosticsUiState,
     aboutState: AboutSettingsUiState,
     llmState: LlmSettingsUiState,
-    appLanguage: AppLanguage,
     requestCloudCredentialFocus: Boolean,
+    onCloudCredentialFocusConsumed: () -> Unit,
     onBack: () -> Unit,
-    onAppLanguageChanged: (AppLanguage) -> Unit,
     onThemeModeChanged: (ThemeMode) -> Unit = {},
     onPureBlackDarkChanged: (Boolean) -> Unit = {},
     onSelectSystemDynamicColor: () -> Unit = {},
@@ -742,12 +816,14 @@ private fun SettingsDetailPane(
     onClearLogs: () -> Unit = {},
     onBuildDiagnosticReport: () -> String = { "" },
     onDismissGeneralNotice: () -> Unit = {},
-    onOpenRecognitionSettings: () -> Unit = {},
-    onOpenGeneralSettings: () -> Unit = {},
-    onCloudProviderSelected: (OnlineAsrProvider) -> Unit,
+    onOpenModelsSettings: (SettingsSection) -> Unit = {},
+    onOpenOnlineProvider: (String) -> Unit,
     onCloudApiKeyInputChanged: (String) -> Unit,
-    onSaveCloudApiKey: () -> Unit,
-    onClearCloudApiKey: () -> Unit,
+    onSaveCloudApiKey: (String) -> Unit,
+    onClearCloudApiKey: (String) -> Unit,
+    onUpdateOnlineProviderField: (String, String, String) -> Unit = { _, _, _ -> },
+    onSetOnlineModelAdded: (String, String, Boolean) -> Unit = { _, _, _ -> },
+    onTestOnlineModelConnection: (String, String) -> Unit = { _, _ -> },
     onSelectModel: (AsrSelectionSlot, AsrModelSelection?) -> Unit,
     onDownloadLocalModel: (String) -> Unit,
     onValidateLocalModel: (String) -> Unit,
@@ -791,8 +867,6 @@ private fun SettingsDetailPane(
         when (activeSection) {
             SettingsSection.APPEARANCE -> AppearanceSettingsPane(
                 state = appearanceState,
-                appLanguage = appLanguage,
-                onAppLanguageChanged = onAppLanguageChanged,
                 onThemeModeChanged = onThemeModeChanged,
                 onPureBlackDarkChanged = onPureBlackDarkChanged,
                 onSelectSystemDynamicColor = onSelectSystemDynamicColor,
@@ -803,20 +877,30 @@ private fun SettingsDetailPane(
                 extraBottomPadding = extraBottomPadding,
                 modifier = contentModifier,
             )
-            SettingsSection.RECOGNITION -> RecognitionSettingsPane(
+            SettingsSection.LOCAL_MODELS -> LocalModelsSettingsPane(
                 bootstrapState = bootstrapState,
-                cloudTranscriptionState = cloudTranscriptionState,
-                recognitionSettingsState = recognitionSettingsState,
-                requestCloudCredentialFocus = requestCloudCredentialFocus,
-                onCloudProviderSelected = onCloudProviderSelected,
-                onCloudApiKeyInputChanged = onCloudApiKeyInputChanged,
-                onSaveCloudApiKey = onSaveCloudApiKey,
-                onClearCloudApiKey = onClearCloudApiKey,
+                state = recognitionSettingsState,
                 onSelectModel = onSelectModel,
-                onDownloadLocalModel = onDownloadLocalModel,
-                onValidateLocalModel = onValidateLocalModel,
-                onDeleteLocalModel = onDeleteLocalModel,
-                onRefreshRecognitionCatalog = onRefreshRecognitionCatalog,
+                onDownloadModel = onDownloadLocalModel,
+                onValidateModel = onValidateLocalModel,
+                onDeleteModel = onDeleteLocalModel,
+                onRefreshCatalog = onRefreshRecognitionCatalog,
+                extraBottomPadding = extraBottomPadding,
+                modifier = contentModifier,
+            )
+            SettingsSection.ONLINE_MODELS -> OnlineModelsSettingsPane(
+                state = onlineModelsState,
+                recognitionState = recognitionSettingsState,
+                requestCloudCredentialFocus = requestCloudCredentialFocus,
+                onCloudCredentialFocusConsumed = onCloudCredentialFocusConsumed,
+                onOpenProvider = onOpenOnlineProvider,
+                onApiKeyInputChanged = onCloudApiKeyInputChanged,
+                onSaveApiKey = onSaveCloudApiKey,
+                onClearApiKey = onClearCloudApiKey,
+                onUpdateProviderField = onUpdateOnlineProviderField,
+                onSetModelAdded = onSetOnlineModelAdded,
+                onTestModelConnection = onTestOnlineModelConnection,
+                onSelectModel = onSelectModel,
                 extraBottomPadding = extraBottomPadding,
                 modifier = contentModifier,
             )
@@ -862,19 +946,31 @@ private fun SettingsDetailPane(
                 extraBottomPadding = extraBottomPadding,
                 modifier = contentModifier,
             )
-            SettingsSection.GENERAL_DIAGNOSTICS -> GeneralDiagnosticsPane(
+            SettingsSection.STORAGE -> StorageSettingsPane(
                 state = generalDiagnosticsState,
                 onShown = onGeneralDiagnosticsShown,
+                onClearTempCaches = onClearTempCaches,
+                onDismissNotice = onDismissGeneralNotice,
+                extraBottomPadding = extraBottomPadding,
+                modifier = contentModifier,
+            )
+            SettingsSection.UPDATES_DOWNLOADS -> UpdatesDownloadsSettingsPane(
+                state = generalDiagnosticsState,
                 onAutoCheckUpdatesChanged = onAutoCheckUpdatesChanged,
                 onWifiOnlyUpdatesChanged = onWifiOnlyUpdatesChanged,
                 onDownloadMirrorChanged = onDownloadMirrorChanged,
-                onLogLevelChanged = onLogLevelChanged,
                 onClearIgnoredUpdate = onClearIgnoredUpdate,
+                extraBottomPadding = extraBottomPadding,
+                modifier = contentModifier,
+            )
+            SettingsSection.DIAGNOSTICS_LOGS -> DiagnosticsLogsSettingsPane(
+                state = generalDiagnosticsState,
+                onShown = onGeneralDiagnosticsShown,
+                onLogLevelChanged = onLogLevelChanged,
                 onRefreshDiagnostics = onRefreshDiagnostics,
-                onClearTempCaches = onClearTempCaches,
                 onExportLogs = onExportLogs,
                 onClearLogs = onClearLogs,
-                onOpenRecognitionSettings = onOpenRecognitionSettings,
+                onOpenModelsSettings = onOpenModelsSettings,
                 onBuildDiagnosticReport = onBuildDiagnosticReport,
                 onDismissNotice = onDismissGeneralNotice,
                 extraBottomPadding = extraBottomPadding,
@@ -894,7 +990,6 @@ private fun SettingsDetailPane(
                 onOpenInstallPermissionSettings = onOpenInstallPermissionSettings,
                 onDismissInstallPermissionDialog = onDismissInstallPermissionDialog,
                 onRetryWithMirror = onRetryUpdateWithMirror,
-                onOpenGeneralSettings = onOpenGeneralSettings,
                 extraBottomPadding = extraBottomPadding,
                 modifier = contentModifier,
             )

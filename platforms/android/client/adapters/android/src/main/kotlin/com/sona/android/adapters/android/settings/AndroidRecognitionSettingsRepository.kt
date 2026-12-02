@@ -18,7 +18,8 @@ import com.sona.android.application.recording.LocalAsrDownloadProgressListener
 import com.sona.android.application.recording.LocalAsrModel
 import com.sona.android.application.recording.LocalAsrModelStoragePort
 import com.sona.android.application.recording.LocalAsrModelValidation
-import com.sona.android.application.recording.OnlineAsrProvider
+import com.sona.android.application.recording.OnlineAsrCatalogPort
+import com.sona.android.application.recording.OnlineAsrProviderIds
 import com.sona.android.application.recording.RecognitionSettings
 import com.sona.android.application.recording.RecognitionSettingsPort
 import com.sona.android.application.settings.DownloadMirror
@@ -41,6 +42,7 @@ class AndroidRecognitionSettingsRepository internal constructor(
     private val storage: LocalAsrModelStoragePort,
     private val deviceCapabilities: LocalAsrDeviceCapabilitiesPort,
     private val generalSettings: GeneralSettingsPort? = null,
+    private val onlineCatalog: OnlineAsrCatalogPort? = null,
 ) : RecognitionSettingsPort {
     private val modelOperationMutex = Mutex()
 
@@ -99,7 +101,7 @@ class AndroidRecognitionSettingsRepository internal constructor(
         }
     }
 
-    private fun validateSelection(slot: AsrSelectionSlot, selection: AsrModelSelection) {
+    private suspend fun validateSelection(slot: AsrSelectionSlot, selection: AsrModelSelection) {
         val mode = slot.mode
         when (selection) {
             is AsrModelSelection.Local -> {
@@ -110,8 +112,27 @@ class AndroidRecognitionSettingsRepository internal constructor(
                     "The selected local model is incompatible or invalid."
                 }
             }
-            is AsrModelSelection.Online -> require(selection.provider.supports(mode)) {
-                "The selected online provider is incompatible."
+            is AsrModelSelection.Online -> {
+                val catalog = onlineCatalog?.loadProviders()
+                if (catalog != null) {
+                    val provider = catalog.firstOrNull { it.id == selection.providerId }
+                        ?: throw IllegalArgumentException("The selected online provider is unavailable.")
+                    require(provider.supports(mode)) {
+                        "The selected online provider is incompatible."
+                    }
+                    if (!selection.modelId.isNullOrBlank()) {
+                        val model = provider.models.firstOrNull { it.id == selection.modelId }
+                        if (model != null) {
+                            require(model.supports(mode)) {
+                                "The selected online model is incompatible."
+                            }
+                        }
+                    }
+                } else if (mode == AsrMode.STREAMING) {
+                    require(selection.providerId in DEFAULT_STREAMING_PROVIDERS) {
+                        "The selected online provider is incompatible."
+                    }
+                }
             }
         }
     }
@@ -138,6 +159,7 @@ class AndroidRecognitionSettingsRepository internal constructor(
             storage: LocalAsrModelStoragePort,
             deviceCapabilities: LocalAsrDeviceCapabilitiesPort,
             generalSettings: GeneralSettingsPort? = null,
+            onlineCatalog: OnlineAsrCatalogPort? = null,
         ): AndroidRecognitionSettingsRepository {
             val appContext = context.applicationContext
             return AndroidRecognitionSettingsRepository(
@@ -149,10 +171,19 @@ class AndroidRecognitionSettingsRepository internal constructor(
                 storage = storage,
                 deviceCapabilities = deviceCapabilities,
                 generalSettings = generalSettings,
+                onlineCatalog = onlineCatalog,
             )
         }
     }
 }
+
+private val DEFAULT_STREAMING_PROVIDERS = setOf(
+    OnlineAsrProviderIds.VOLCENGINE_DOUBAO,
+    OnlineAsrProviderIds.MISTRAL_VOXTRAL,
+    "deepgram",
+    "assemblyai",
+    "elevenlabs",
+)
 
 internal fun hasLocalModelDownloadStorage(availableBytes: Long, estimatedSizeBytes: Long): Boolean {
     if (estimatedSizeBytes <= 0) return true
@@ -172,13 +203,19 @@ private fun selectionKindKey(slot: AsrSelectionSlot) =
 private fun selectionValueKey(slot: AsrSelectionSlot) =
     if (slot == AsrSelectionSlot.LIVE) LIVE_SELECTION_VALUE else BATCH_SELECTION_VALUE
 
+private fun selectionModelKey(slot: AsrSelectionSlot) =
+    if (slot == AsrSelectionSlot.LIVE) LIVE_SELECTION_MODEL else BATCH_SELECTION_MODEL
+
 private fun readSelection(preferences: Preferences, slot: AsrSelectionSlot): AsrModelSelection? =
     when (preferences[selectionKindKey(slot)]) {
         "LOCAL" -> preferences[selectionValueKey(slot)]?.let(AsrModelSelection::Local)
-        "ONLINE" -> preferences[selectionValueKey(slot)]?.let { value ->
-            runCatching { OnlineAsrProvider.valueOf(value) }.getOrNull()
-                ?.let(AsrModelSelection::Online)
-        }
+        "ONLINE" -> OnlineAsrProviderIds.normalizeLegacyId(preferences[selectionValueKey(slot)])
+            ?.let { providerId ->
+                AsrModelSelection.Online(
+                    providerId = providerId,
+                    modelId = preferences[selectionModelKey(slot)]?.takeIf { it.isNotBlank() },
+                )
+            }
         else -> null
     }
 
@@ -189,23 +226,34 @@ private fun writeSelection(
 ) {
     val kindKey = selectionKindKey(slot)
     val valueKey = selectionValueKey(slot)
+    val modelKey = selectionModelKey(slot)
     when (selection) {
         null -> {
             preferences.remove(kindKey)
             preferences.remove(valueKey)
+            preferences.remove(modelKey)
         }
         is AsrModelSelection.Local -> {
             preferences[kindKey] = "LOCAL"
             preferences[valueKey] = selection.modelId
+            preferences.remove(modelKey)
         }
         is AsrModelSelection.Online -> {
             preferences[kindKey] = "ONLINE"
-            preferences[valueKey] = selection.provider.name
+            preferences[valueKey] = selection.providerId
+            val modelId = selection.modelId?.takeIf { it.isNotBlank() }
+            if (modelId != null) {
+                preferences[modelKey] = modelId
+            } else {
+                preferences.remove(modelKey)
+            }
         }
     }
 }
 
 private val LIVE_SELECTION_KIND = stringPreferencesKey("live_selection_kind")
 private val LIVE_SELECTION_VALUE = stringPreferencesKey("live_selection_value")
+private val LIVE_SELECTION_MODEL = stringPreferencesKey("live_selection_model")
 private val BATCH_SELECTION_KIND = stringPreferencesKey("batch_selection_kind")
 private val BATCH_SELECTION_VALUE = stringPreferencesKey("batch_selection_value")
+private val BATCH_SELECTION_MODEL = stringPreferencesKey("batch_selection_model")

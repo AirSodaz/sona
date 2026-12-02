@@ -1,3 +1,4 @@
+use crate::json_bridge::parse_core_json;
 use crate::mapper::transcript_segment_to_ffi;
 use crate::{FfiTranscriptSegment, SonaCoreBindingError, SonaCoreBindingResult};
 use serde_json::Value;
@@ -80,6 +81,16 @@ pub struct FfiOnlineAsrBatchRequest {
     pub provider: FfiOnlineAsrBatchProvider,
     pub api_key: Arc<FfiOnlineAsrApiKey>,
     pub language: String,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiOnlineAsrDynamicBatchRequest {
+    pub audio_path: String,
+    pub provider_id: String,
+    pub config_json: String,
+    pub api_key: Arc<FfiOnlineAsrApiKey>,
+    pub language: String,
+    pub enable_itn: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -212,6 +223,54 @@ pub(crate) async fn transcribe_local_asr_batch(
     .map_err(Into::into)
 }
 
+pub(crate) fn merge_online_provider_config(
+    provider_id: &str,
+    config_json: &str,
+    api_key: &FfiOnlineAsrApiKey,
+) -> SonaCoreBindingResult<(String, Value)> {
+    let provider_id = provider_id.trim();
+    if provider_id.is_empty() {
+        return Err(invalid_input("Online ASR provider id must not be empty."));
+    }
+    if api_key.expose().trim().is_empty() {
+        return Err(invalid_input("Online ASR API Key must not be empty."));
+    }
+    let manifest = find_online_asr_provider(provider_id).ok_or_else(|| {
+        invalid_input(format!(
+            "Online ASR provider manifest is missing {provider_id}."
+        ))
+    })?;
+    let mut config = manifest.defaults.clone();
+    let config_object = config.as_object_mut().ok_or_else(|| {
+        invalid_input(format!(
+            "Online ASR provider defaults for {provider_id} must be an object."
+        ))
+    })?;
+    if !config_json.trim().is_empty() {
+        let overrides: Value = parse_core_json(config_json, "Online ASR provider config")?;
+        let override_object = overrides.as_object().ok_or_else(|| {
+            invalid_input("Online ASR provider config overrides must be a JSON object.")
+        })?;
+        for (key, value) in override_object {
+            if key == "apiKey" {
+                continue;
+            }
+            if let Some(text) = value.as_str() {
+                if !text.trim().is_empty() {
+                    config_object.insert(key.clone(), Value::String(text.trim().to_string()));
+                }
+            } else if !value.is_null() {
+                config_object.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    config_object.insert(
+        "apiKey".to_string(),
+        Value::String(api_key.expose().trim().to_string()),
+    );
+    Ok((manifest.profile_id.clone(), config))
+}
+
 pub(crate) fn validate_request(request: &FfiOnlineAsrBatchRequest) -> SonaCoreBindingResult<()> {
     if request.audio_path.trim().is_empty() {
         return Err(invalid_input("Online ASR audio path must not be empty."));
@@ -229,30 +288,35 @@ pub(crate) fn build_core_request(
     request: &FfiOnlineAsrBatchRequest,
 ) -> SonaCoreBindingResult<OnlineBatchTranscriptionRequest> {
     validate_request(request)?;
+    build_dynamic_core_request(&FfiOnlineAsrDynamicBatchRequest {
+        audio_path: request.audio_path.clone(),
+        provider_id: request.provider.provider_id().to_string(),
+        config_json: String::new(),
+        api_key: request.api_key.clone(),
+        language: request.language.clone(),
+        enable_itn: false,
+    })
+}
 
-    let provider_id = request.provider.provider_id();
-    let manifest = find_online_asr_provider(provider_id).ok_or_else(|| {
-        invalid_input(format!(
-            "Online ASR provider manifest is missing {provider_id}."
-        ))
-    })?;
-    let mut config = manifest.defaults.clone();
-    let config_object = config.as_object_mut().ok_or_else(|| {
-        invalid_input(format!(
-            "Online ASR provider defaults for {provider_id} must be an object."
-        ))
-    })?;
-    config_object.insert(
-        "apiKey".to_string(),
-        Value::String(request.api_key.expose().trim().to_string()),
-    );
+pub(crate) fn build_dynamic_core_request(
+    request: &FfiOnlineAsrDynamicBatchRequest,
+) -> SonaCoreBindingResult<OnlineBatchTranscriptionRequest> {
+    if request.audio_path.trim().is_empty() {
+        return Err(invalid_input("Online ASR audio path must not be empty."));
+    }
+    if request.language.trim().is_empty() {
+        return Err(invalid_input("Online ASR language must not be empty."));
+    }
+    let provider_id = request.provider_id.trim();
+    let (profile_id, config) =
+        merge_online_provider_config(provider_id, &request.config_json, &request.api_key)?;
 
     Ok(OnlineBatchTranscriptionRequest {
         file_path: PathBuf::from(request.audio_path.trim()),
         request: AsrTranscriptionRequest {
             mode: AsrMode::Batch,
             language: request.language.trim().to_string(),
-            enable_itn: false,
+            enable_itn: request.enable_itn,
             normalization_options: TranscriptNormalizationOptions::default(),
             postprocess_options: TranscriptPostprocessOptions::default(),
             hotwords: None,
@@ -260,7 +324,7 @@ pub(crate) fn build_core_request(
             engine_config: AsrEngineConfig::Online {
                 provider: OnlineAsrProviderRequest {
                     provider_id: provider_id.to_string(),
-                    profile_id: manifest.profile_id.clone(),
+                    profile_id,
                     config,
                 },
             },
@@ -286,6 +350,17 @@ pub(crate) async fn transcribe_online_asr_batch(
     request: FfiOnlineAsrBatchRequest,
 ) -> SonaCoreBindingResult<FfiOnlineAsrBatchResult> {
     let request = build_core_request(&request)?;
+    sona_online_asr::OnlineAsrAdapter
+        .transcribe_batch(request)
+        .await
+        .map(output_to_ffi)
+        .map_err(Into::into)
+}
+
+pub(crate) async fn transcribe_online_asr_batch_with_config(
+    request: FfiOnlineAsrDynamicBatchRequest,
+) -> SonaCoreBindingResult<FfiOnlineAsrBatchResult> {
+    let request = build_dynamic_core_request(&request)?;
     sona_online_asr::OnlineAsrAdapter
         .transcribe_batch(request)
         .await
@@ -418,6 +493,52 @@ mod tests {
         assert_eq!(mapped.audio_duration_ms, 1_500.0);
         assert_eq!(mapped.buffered_samples, 24_000);
         assert_eq!(mapped.stage, "groq_batch_complete");
+    }
+
+    #[test]
+    fn dynamic_batch_request_merges_config_overrides_and_keeps_opaque_api_key() {
+        let req = FfiOnlineAsrDynamicBatchRequest {
+            audio_path: "sample.wav".to_string(),
+            provider_id: "deepgram".to_string(),
+            config_json: r#"{"model":"nova-3","apiKey":"spoofed","batchEndpoint":""}"#.to_string(),
+            api_key: FfiOnlineAsrApiKey::new("real-secret".to_string()),
+            language: "en".to_string(),
+            enable_itn: true,
+        };
+        let core = build_dynamic_core_request(&req).expect("dynamic batch request");
+        assert!(core.request.enable_itn);
+        let AsrEngineConfig::Online { provider } = core.request.engine_config else {
+            panic!("expected online engine");
+        };
+        assert_eq!(provider.provider_id, "deepgram");
+        assert_eq!(provider.profile_id, "deepgram-default");
+        assert_eq!(provider.config["model"], "nova-3");
+        assert_eq!(provider.config["apiKey"], "real-secret");
+    }
+
+    #[test]
+    fn provider_catalog_exposes_all_manifest_providers_with_models_and_spec() {
+        let providers = crate::online_asr_providers();
+        assert_eq!(providers.len(), 13);
+        let deepgram = providers
+            .iter()
+            .find(|p| p.id == "deepgram")
+            .expect("deepgram provider");
+        assert_eq!(deepgram.streaming.supported, Some(true));
+        assert!(
+            deepgram
+                .spec
+                .as_ref()
+                .and_then(|s| s.console_url.as_deref())
+                .is_some()
+        );
+        assert!(
+            deepgram
+                .models
+                .iter()
+                .any(|m| m.id == "nova-3" && m.is_default)
+        );
+        assert!(deepgram.fields.iter().any(|f| f.name == "model"));
     }
 
     #[test]

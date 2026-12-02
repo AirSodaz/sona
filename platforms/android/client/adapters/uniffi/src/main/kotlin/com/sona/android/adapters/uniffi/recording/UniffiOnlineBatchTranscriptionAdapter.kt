@@ -1,6 +1,5 @@
 package com.sona.android.adapters.uniffi.recording
 
-import com.sona.android.application.recording.OnlineAsrProvider
 import com.sona.android.application.recording.OnlineBatchTranscriptionPort
 import com.sona.android.application.recording.OnlineBatchTranscriptionRequest
 import com.sona.android.application.recording.OnlineBatchTranscriptionResult
@@ -17,9 +16,11 @@ class UniffiOnlineBatchTranscriptionAdapter internal constructor(
         val result = bindings.transcribe(
             UniffiOnlineBatchRequest(
                 audioPath = request.audioPath,
-                provider = request.provider.toUniffi(),
+                providerId = request.providerId,
+                configJson = onlineProviderConfigOverridesJson(request.config),
                 credential = request.credential,
                 language = request.language,
+                enableItn = request.enableItn,
             ),
         )
         return OnlineBatchTranscriptionResult(
@@ -29,10 +30,4 @@ class UniffiOnlineBatchTranscriptionAdapter internal constructor(
             stage = result.stage,
         )
     }
-}
-
-private fun OnlineAsrProvider.toUniffi(): UniffiOnlineAsrProvider = when (this) {
-    OnlineAsrProvider.VOLCENGINE_DOUBAO -> UniffiOnlineAsrProvider.VOLCENGINE_DOUBAO
-    OnlineAsrProvider.GROQ_WHISPER -> UniffiOnlineAsrProvider.GROQ_WHISPER
-    OnlineAsrProvider.MISTRAL_VOXTRAL -> UniffiOnlineAsrProvider.MISTRAL_VOXTRAL
 }

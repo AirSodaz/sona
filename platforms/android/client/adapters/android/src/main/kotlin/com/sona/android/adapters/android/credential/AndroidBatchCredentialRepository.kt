@@ -6,8 +6,8 @@ import com.sona.android.application.recording.BatchCredentialConfiguration
 import com.sona.android.application.recording.BatchCredentialResolverPort
 import com.sona.android.application.recording.BatchCredentialSettingsPort
 import com.sona.android.application.recording.CredentialStatus
+import com.sona.android.application.recording.OnlineAsrProviderIds
 import com.sona.android.application.recording.OnlineBatchCredential
-import com.sona.android.application.recording.OnlineAsrProvider
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 import kotlinx.coroutines.CancellationException
@@ -33,7 +33,7 @@ class BatchCredentialPersistenceException internal constructor(
 )
 
 internal fun interface BatchCredentialCipherFactory {
-    fun cipherFor(provider: OnlineAsrProvider): CredentialCipher
+    fun cipherFor(providerId: String): CredentialCipher
 }
 
 /**
@@ -68,10 +68,11 @@ class AndroidBatchCredentialRepository internal constructor(
             throw failure(CredentialErrorCode.STORAGE_UNAVAILABLE)
         }
 
-    override suspend fun selectProvider(provider: OnlineAsrProvider) {
+    override suspend fun selectProvider(providerId: String) {
+        val normalizedId = requireValidProviderId(providerId)
         operations.withLock {
             try {
-                store.writeSelectedProvider(provider.storageId)
+                store.writeSelectedProvider(normalizedId)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: BatchCredentialPersistenceException) {
@@ -83,44 +84,46 @@ class AndroidBatchCredentialRepository internal constructor(
     }
 
     override suspend fun save(
-        provider: OnlineAsrProvider,
+        providerId: String,
         credential: OnlineBatchCredential,
     ) {
+        val normalizedId = requireValidProviderId(providerId)
         val plaintext = credential.apiKey.encodeToByteArray()
         try {
             if (credential.apiKey.isBlank() || plaintext.size > MAX_API_KEY_UTF8_BYTES) {
                 throw failure(CredentialErrorCode.INVALID_CREDENTIAL)
             }
             operations.withLock {
-                when (CredentialEnvelope.inspect(readSlot(provider))) {
-                    CredentialEnvelopeState.Empty -> deleteKey(provider)
-                    CredentialEnvelopeState.Malformed -> cleanupInvalidSlot(provider)
+                when (CredentialEnvelope.inspect(readSlot(normalizedId))) {
+                    CredentialEnvelopeState.Empty -> deleteKey(normalizedId)
+                    CredentialEnvelopeState.Malformed -> cleanupInvalidSlot(normalizedId)
                     is CredentialEnvelopeState.Unsupported -> {
                         throw failure(CredentialErrorCode.UNSUPPORTED_FORMAT)
                     }
                     is CredentialEnvelopeState.Supported -> Unit
                 }
-                writeSlot(provider, encrypt(provider, plaintext).toRecord())
+                writeSlot(normalizedId, encrypt(normalizedId, plaintext).toRecord())
             }
         } finally {
             plaintext.fill(0)
         }
-        if (provider == DEFAULT_PROVIDER) {
+        if (normalizedId == DEFAULT_PROVIDER_ID) {
             migrateLegacyStreamingCredential()
         }
     }
 
-    override suspend fun clear(provider: OnlineAsrProvider) {
+    override suspend fun clear(providerId: String) {
+        val normalizedId = requireValidProviderId(providerId)
         operations.withLock {
-            if (provider == DEFAULT_PROVIDER) {
+            if (normalizedId == DEFAULT_PROVIDER_ID) {
                 val legacy = legacyStreamingCredential
                 if (legacy != null && !legacyMigrationComplete) {
                     clearLegacyCredentialOrThrow(legacy)
                     legacyMigrationComplete = true
                 }
             }
-            clearSlot(provider)
-            deleteKey(provider)
+            clearSlot(normalizedId)
+            deleteKey(normalizedId)
         }
     }
 
@@ -128,16 +131,17 @@ class AndroidBatchCredentialRepository internal constructor(
         migrateLegacyStreamingCredential()
         return operations.withLock {
             val records = readRecords()
-            val provider = selectedProvider(records)
-            loadCredential(provider, records)
-                ?.let { ActiveBatchCredential(provider = provider, credential = it) }
+            val providerId = selectedProviderId(records)
+            loadCredential(providerId, records)
+                ?.let { ActiveBatchCredential(providerId = providerId, credential = it) }
         }
     }
 
-    override suspend fun load(provider: OnlineAsrProvider): OnlineBatchCredential? {
+    override suspend fun load(providerId: String): OnlineBatchCredential? {
+        val normalizedId = requireValidProviderId(providerId)
         migrateLegacyStreamingCredential()
         return operations.withLock {
-            loadCredential(provider, readRecords())
+            loadCredential(normalizedId, readRecords())
         }
     }
 
@@ -147,11 +151,11 @@ class AndroidBatchCredentialRepository internal constructor(
 
         operations.withLock {
             if (legacyMigrationComplete) return@withLock
-            val targetRecord = readRecords().slotFor(DEFAULT_PROVIDER.storageId)
+            val targetRecord = readRecords().slotFor(DEFAULT_PROVIDER_ID)
             val targetConfigured = when (CredentialEnvelope.inspect(targetRecord)) {
                 CredentialEnvelopeState.Empty -> false
                 CredentialEnvelopeState.Malformed -> {
-                    cleanupInvalidSlot(DEFAULT_PROVIDER)
+                    cleanupInvalidSlot(DEFAULT_PROVIDER_ID)
                     false
                 }
                 is CredentialEnvelopeState.Supported,
@@ -167,7 +171,7 @@ class AndroidBatchCredentialRepository internal constructor(
                         if (credential.apiKey.isBlank() || plaintext.size > MAX_API_KEY_UTF8_BYTES) {
                             throw failure(CredentialErrorCode.INVALID_CREDENTIAL)
                         }
-                        writeSlot(DEFAULT_PROVIDER, encrypt(DEFAULT_PROVIDER, plaintext).toRecord())
+                        writeSlot(DEFAULT_PROVIDER_ID, encrypt(DEFAULT_PROVIDER_ID, plaintext).toRecord())
                     } finally {
                         plaintext.fill(0)
                     }
@@ -214,46 +218,45 @@ class AndroidBatchCredentialRepository internal constructor(
     }
 
     private suspend fun loadCredential(
-        provider: OnlineAsrProvider,
+        providerId: String,
         records: BatchCredentialRecords,
     ): OnlineBatchCredential? {
-        val slot = records.slotFor(provider.storageId)
-        val credential = when (val state = CredentialEnvelope.inspect(slot)) {
+        val slot = records.slotFor(providerId)
+        return when (val state = CredentialEnvelope.inspect(slot)) {
             CredentialEnvelopeState.Empty -> null
             CredentialEnvelopeState.Malformed -> {
-                cleanupInvalidSlot(provider)
+                cleanupInvalidSlot(providerId)
                 null
             }
             is CredentialEnvelopeState.Unsupported -> {
                 throw failure(CredentialErrorCode.UNSUPPORTED_FORMAT)
             }
-            is CredentialEnvelopeState.Supported -> loadSupported(provider, state.envelope)
+            is CredentialEnvelopeState.Supported -> loadSupported(providerId, state.envelope)
         }
-        return credential
     }
 
     private fun projectConfiguration(records: BatchCredentialRecords) = BatchCredentialConfiguration(
-        selectedProvider = selectedProvider(records),
-        configuredProviders = OnlineAsrProvider.entries
-            .filter {
-                CredentialEnvelope.projectStatus(records.slotFor(it.storageId)) ==
-                    CredentialStatus.CONFIGURED
+        selectedProviderId = selectedProviderId(records),
+        configuredProviderIds = records.slots.entries
+            .filter { (_, record) ->
+                CredentialEnvelope.projectStatus(record) == CredentialStatus.CONFIGURED
             }
+            .mapNotNull { (storageId, _) -> normalizeBatchProviderStorageId(storageId) }
             .toSet(),
     )
 
-    private fun selectedProvider(records: BatchCredentialRecords): OnlineAsrProvider =
-        batchProviderForStorageId(records.selectedProviderStorageId) ?: DEFAULT_PROVIDER
+    private fun selectedProviderId(records: BatchCredentialRecords): String =
+        normalizeBatchProviderStorageId(records.selectedProviderStorageId) ?: DEFAULT_PROVIDER_ID
 
     private suspend fun loadSupported(
-        provider: OnlineAsrProvider,
+        providerId: String,
         envelope: CredentialEnvelope,
     ): OnlineBatchCredential? {
         val plaintext = try {
-            ciphers.cipherFor(provider).decrypt(envelope)
+            ciphers.cipherFor(providerId).decrypt(envelope)
         } catch (error: CredentialCipherException) {
             if (error.kind == CredentialCipherFailureKind.PERMANENT) {
-                cleanupInvalidSlot(provider)
+                cleanupInvalidSlot(providerId)
                 return null
             }
             throw failure(CredentialErrorCode.STORAGE_UNAVAILABLE)
@@ -265,7 +268,7 @@ class AndroidBatchCredentialRepository internal constructor(
         return try {
             val apiKey = decodeUtf8(plaintext)
             if (apiKey == null || apiKey.isBlank() || plaintext.size > MAX_API_KEY_UTF8_BYTES) {
-                cleanupInvalidSlot(provider)
+                cleanupInvalidSlot(providerId)
                 null
             } else {
                 OnlineBatchCredential(apiKey)
@@ -276,24 +279,24 @@ class AndroidBatchCredentialRepository internal constructor(
     }
 
     private suspend fun encrypt(
-        provider: OnlineAsrProvider,
+        providerId: String,
         plaintext: ByteArray,
     ): CredentialEnvelope = try {
-        ciphers.cipherFor(provider).encrypt(plaintext)
+        ciphers.cipherFor(providerId).encrypt(plaintext)
     } catch (error: CancellationException) {
         throw error
     } catch (error: CredentialCipherException) {
         if (error.kind == CredentialCipherFailureKind.PERMANENT) {
-            cleanupInvalidSlot(provider)
+            cleanupInvalidSlot(providerId)
         }
         throw failure(CredentialErrorCode.STORAGE_UNAVAILABLE)
     } catch (_: Exception) {
         throw failure(CredentialErrorCode.STORAGE_UNAVAILABLE)
     }
 
-    private suspend fun cleanupInvalidSlot(provider: OnlineAsrProvider) {
-        clearSlot(provider)
-        deleteKey(provider)
+    private suspend fun cleanupInvalidSlot(providerId: String) {
+        clearSlot(providerId)
+        deleteKey(providerId)
     }
 
     private suspend fun readRecords(): BatchCredentialRecords = try {
@@ -306,12 +309,12 @@ class AndroidBatchCredentialRepository internal constructor(
         throw failure(CredentialErrorCode.STORAGE_UNAVAILABLE)
     }
 
-    private suspend fun readSlot(provider: OnlineAsrProvider): CredentialRecord =
-        readRecords().slotFor(provider.storageId)
+    private suspend fun readSlot(providerId: String): CredentialRecord =
+        readRecords().slotFor(providerId)
 
-    private suspend fun writeSlot(provider: OnlineAsrProvider, record: CredentialRecord) {
+    private suspend fun writeSlot(providerId: String, record: CredentialRecord) {
         try {
-            store.writeSlot(provider.storageId, record)
+            store.writeSlot(providerId, record)
         } catch (error: CancellationException) {
             throw error
         } catch (error: BatchCredentialPersistenceException) {
@@ -321,9 +324,9 @@ class AndroidBatchCredentialRepository internal constructor(
         }
     }
 
-    private suspend fun clearSlot(provider: OnlineAsrProvider) {
+    private suspend fun clearSlot(providerId: String) {
         try {
-            store.clearSlot(provider.storageId)
+            store.clearSlot(providerId)
         } catch (error: CancellationException) {
             throw error
         } catch (error: BatchCredentialPersistenceException) {
@@ -333,27 +336,36 @@ class AndroidBatchCredentialRepository internal constructor(
         }
     }
 
-    private fun deleteKey(provider: OnlineAsrProvider) {
+    private fun deleteKey(providerId: String) {
         try {
-            ciphers.cipherFor(provider).deleteKey()
+            ciphers.cipherFor(providerId).deleteKey()
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
             throw failure(CredentialErrorCode.STORAGE_UNAVAILABLE)
         }
+    }
+
+    private fun requireValidProviderId(providerId: String): String {
+        val normalized = normalizeBatchProviderStorageId(providerId)
+        if (normalized == null || !normalized.matches(SAFE_PROVIDER_ID)) {
+            throw failure(CredentialErrorCode.INVALID_CREDENTIAL)
+        }
+        return normalized
     }
 
     companion object {
         private const val MAX_API_KEY_UTF8_BYTES = 16_384
-        private val DEFAULT_PROVIDER = OnlineAsrProvider.VOLCENGINE_DOUBAO
+        private const val DEFAULT_PROVIDER_ID = OnlineAsrProviderIds.VOLCENGINE_DOUBAO
+        private val SAFE_PROVIDER_ID = Regex("[a-z0-9]+(?:-[a-z0-9]+)*")
 
         @JvmStatic
         fun create(context: Context): AndroidBatchCredentialRepository = try {
             AndroidBatchCredentialRepository(
                 store = BatchCredentialDataStore.create(context.applicationContext),
-                ciphers = { provider ->
+                ciphers = { providerId ->
                     AndroidKeyStoreCredentialCipher(
-                        AndroidKeyStoreCredentialPolicy.batch(provider.storageId),
+                        AndroidKeyStoreCredentialPolicy.batch(providerId),
                     )
                 },
                 legacyStreamingCredential =

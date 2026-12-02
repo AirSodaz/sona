@@ -12,7 +12,7 @@ enum class CredentialStatus {
  * secret it needs. Resolved only when a transcription actually starts.
  */
 data class ActiveBatchCredential(
-    val provider: OnlineAsrProvider,
+    val providerId: String,
     val credential: OnlineBatchCredential,
 )
 
@@ -21,14 +21,14 @@ data class ActiveBatchCredential(
  * which provider is active and which providers hold a key. Never the keys.
  */
 data class BatchCredentialConfiguration(
-    val selectedProvider: OnlineAsrProvider = OnlineAsrProvider.VOLCENGINE_DOUBAO,
-    val configuredProviders: Set<OnlineAsrProvider> = emptySet(),
+    val selectedProviderId: String = OnlineAsrProviderIds.VOLCENGINE_DOUBAO,
+    val configuredProviderIds: Set<String> = emptySet(),
 ) {
     val selectedStatus: CredentialStatus
-        get() = statusFor(selectedProvider)
+        get() = statusFor(selectedProviderId)
 
-    fun statusFor(provider: OnlineAsrProvider): CredentialStatus =
-        if (provider in configuredProviders) {
+    fun statusFor(providerId: String): CredentialStatus =
+        if (providerId in configuredProviderIds) {
             CredentialStatus.CONFIGURED
         } else {
             CredentialStatus.NOT_CONFIGURED
@@ -38,16 +38,16 @@ data class BatchCredentialConfiguration(
 interface BatchCredentialSettingsPort {
     val configuration: Flow<BatchCredentialConfiguration>
 
-    suspend fun selectProvider(provider: OnlineAsrProvider)
+    suspend fun selectProvider(providerId: String)
 
-    suspend fun save(provider: OnlineAsrProvider, credential: OnlineBatchCredential)
+    suspend fun save(providerId: String, credential: OnlineBatchCredential)
 
-    suspend fun clear(provider: OnlineAsrProvider)
+    suspend fun clear(providerId: String)
 }
 
 fun interface BatchCredentialResolverPort {
     suspend fun loadActive(): ActiveBatchCredential?
 
-    suspend fun load(provider: OnlineAsrProvider): OnlineBatchCredential? =
-        loadActive()?.takeIf { it.provider == provider }?.credential
+    suspend fun load(providerId: String): OnlineBatchCredential? =
+        loadActive()?.takeIf { it.providerId == providerId }?.credential
 }

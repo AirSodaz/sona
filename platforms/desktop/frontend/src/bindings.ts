@@ -2704,8 +2704,26 @@ export type OnlineAsrProviderRequest_Serialize = {
 	config: unknown,
 };
 
-export type OnlineAsrProviderSpec = {
+export type OnlineAsrProviderSpec = OnlineAsrProviderSpec_Serialize | OnlineAsrProviderSpec_Deserialize;
+
+export type OnlineAsrProviderSpec_Deserialize = {
 	modelName: string,
+	consoleUrl?: string | null,
+};
+
+export type OnlineAsrProviderSpec_Serialize = {
+	modelName: string,
+	consoleUrl: string | null,
+};
+
+export type OnlineAsrProviderUi = OnlineAsrProviderUi_Serialize | OnlineAsrProviderUi_Deserialize;
+
+export type OnlineAsrProviderUi_Deserialize = {
+	fields?: OnlineAsrUiField_Deserialize[],
+};
+
+export type OnlineAsrProviderUi_Serialize = {
+	fields: OnlineAsrUiField_Serialize[],
 };
 
 export type OnlineAsrProvider_Deserialize = {
@@ -2721,8 +2739,9 @@ export type OnlineAsrProvider_Deserialize = {
 	defaults: unknown,
 	streaming: OnlineAsrCapability_Deserialize,
 	batch: OnlineAsrBatchCapability,
-	spec?: OnlineAsrProviderSpec | null,
+	spec?: OnlineAsrProviderSpec_Deserialize | null,
 	models?: OnlineAsrSupportedModel_Deserialize[],
+	ui?: OnlineAsrProviderUi_Deserialize | null,
 };
 
 export type OnlineAsrProvider_Serialize = {
@@ -2738,8 +2757,9 @@ export type OnlineAsrProvider_Serialize = {
 	defaults: unknown,
 	streaming: OnlineAsrCapability_Serialize,
 	batch: OnlineAsrBatchCapability,
-	spec: OnlineAsrProviderSpec | null,
+	spec: OnlineAsrProviderSpec_Serialize | null,
 	models: OnlineAsrSupportedModel_Serialize[],
+	ui: OnlineAsrProviderUi_Serialize | null,
 };
 
 export type OnlineAsrSupportedModel = OnlineAsrSupportedModel_Serialize | OnlineAsrSupportedModel_Deserialize;
@@ -2750,6 +2770,7 @@ export type OnlineAsrSupportedModel_Deserialize = {
 	modes?: string[],
 	description?: string | null,
 	descriptionKey?: string | null,
+	tags?: string[],
 	isDefault?: boolean | null,
 };
 
@@ -2759,7 +2780,22 @@ export type OnlineAsrSupportedModel_Serialize = {
 	modes: string[],
 	description: string | null,
 	descriptionKey: string | null,
+	tags: string[],
 	isDefault: boolean | null,
+};
+
+export type OnlineAsrUiField = OnlineAsrUiField_Serialize | OnlineAsrUiField_Deserialize;
+
+export type OnlineAsrUiField_Deserialize = {
+	name: string,
+	type: string,
+	labelKey?: string | null,
+};
+
+export type OnlineAsrUiField_Serialize = {
+	name: string,
+	type: string,
+	labelKey: string | null,
 };
 
 export type OverviewStats = OverviewStats_Serialize | OverviewStats_Deserialize;

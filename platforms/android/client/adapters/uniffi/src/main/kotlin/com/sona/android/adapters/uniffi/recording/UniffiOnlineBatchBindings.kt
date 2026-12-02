@@ -2,22 +2,17 @@ package com.sona.android.adapters.uniffi.recording
 
 import com.sona.android.application.recording.OnlineBatchCredential
 import uniffi.sona_uniffi_bind.FfiOnlineAsrApiKey
-import uniffi.sona_uniffi_bind.FfiOnlineAsrBatchProvider
-import uniffi.sona_uniffi_bind.FfiOnlineAsrBatchRequest
+import uniffi.sona_uniffi_bind.FfiOnlineAsrDynamicBatchRequest
 import uniffi.sona_uniffi_bind.FfiTranscriptSegment
-import uniffi.sona_uniffi_bind.transcribeOnlineAsrBatch
-
-internal enum class UniffiOnlineAsrProvider {
-    VOLCENGINE_DOUBAO,
-    GROQ_WHISPER,
-    MISTRAL_VOXTRAL,
-}
+import uniffi.sona_uniffi_bind.transcribeOnlineAsrBatchWithConfig
 
 internal data class UniffiOnlineBatchRequest(
     val audioPath: String,
-    val provider: UniffiOnlineAsrProvider,
+    val providerId: String,
+    val configJson: String,
     val credential: OnlineBatchCredential,
     val language: String,
+    val enableItn: Boolean = false,
 )
 
 internal data class UniffiOnlineBatchResult(
@@ -35,12 +30,14 @@ internal object GeneratedUniffiOnlineBatchBindings : UniffiOnlineBatchBindings {
     override suspend fun transcribe(request: UniffiOnlineBatchRequest): UniffiOnlineBatchResult {
         val apiKey = FfiOnlineAsrApiKey(request.credential.apiKey)
         return try {
-            transcribeOnlineAsrBatch(
-                FfiOnlineAsrBatchRequest(
+            transcribeOnlineAsrBatchWithConfig(
+                FfiOnlineAsrDynamicBatchRequest(
                     audioPath = request.audioPath,
-                    provider = request.provider.toGenerated(),
+                    providerId = request.providerId,
+                    configJson = request.configJson,
                     apiKey = apiKey,
                     language = request.language,
+                    enableItn = request.enableItn,
                 ),
             ).let { result ->
                 UniffiOnlineBatchResult(
@@ -54,11 +51,4 @@ internal object GeneratedUniffiOnlineBatchBindings : UniffiOnlineBatchBindings {
             apiKey.close()
         }
     }
-}
-
-private fun UniffiOnlineAsrProvider.toGenerated(): FfiOnlineAsrBatchProvider = when (this) {
-    UniffiOnlineAsrProvider.VOLCENGINE_DOUBAO ->
-        FfiOnlineAsrBatchProvider.VOLCENGINE_DOUBAO
-    UniffiOnlineAsrProvider.GROQ_WHISPER -> FfiOnlineAsrBatchProvider.GROQ_WHISPER
-    UniffiOnlineAsrProvider.MISTRAL_VOXTRAL -> FfiOnlineAsrBatchProvider.MISTRAL_VOXTRAL
 }

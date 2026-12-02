@@ -1,0 +1,772 @@
+package com.sona.android.app.feature.settings
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import com.sona.android.app.R
+import com.sona.android.app.ui.component.InsetGroupedCard
+import com.sona.android.app.ui.component.SettingsCategoryHeader
+import com.sona.android.app.ui.component.SingleLineSettingRow
+import com.sona.android.app.ui.component.SonaSwitch
+import com.sona.android.app.ui.component.TwoLineItemDivider
+import com.sona.android.application.recording.AsrMode
+import com.sona.android.application.recording.AsrModelSelection
+import com.sona.android.application.recording.AsrSelectionSlot
+import com.sona.android.application.recording.CredentialStatus
+import com.sona.android.application.recording.OnlineAsrProviderConfig
+import com.sona.android.application.recording.OnlineAsrProviderDescriptor
+import com.sona.android.application.recording.OnlineAsrProviderIds
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun OnlineModelsSettingsPane(
+    state: OnlineModelsUiState,
+    recognitionState: RecognitionSettingsUiState,
+    requestCloudCredentialFocus: Boolean,
+    onCloudCredentialFocusConsumed: () -> Unit,
+    onOpenProvider: (String) -> Unit,
+    onApiKeyInputChanged: (String) -> Unit,
+    onSaveApiKey: (String) -> Unit,
+    onClearApiKey: (String) -> Unit,
+    onUpdateProviderField: (String, String, String) -> Unit,
+    onSetModelAdded: (String, String, Boolean) -> Unit,
+    onTestModelConnection: (String, String) -> Unit,
+    onSelectModel: (AsrSelectionSlot, AsrModelSelection?) -> Unit,
+    modifier: Modifier = Modifier,
+    extraBottomPadding: Dp = 0.dp,
+) {
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    var activeSheetProviderId by rememberSaveable { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(requestCloudCredentialFocus, state.providers) {
+        if (requestCloudCredentialFocus && state.providers.isNotEmpty()) {
+            val targetId = state.selectedProviderId
+            onOpenProvider(targetId)
+            activeSheetProviderId = targetId
+        }
+    }
+
+    val configuredProviders = remember(state.providers, state.configuredProviderIds) {
+        state.providers.filter { it.id in state.configuredProviderIds }
+    }
+    val otherProviders = remember(state.providers, state.configuredProviderIds) {
+        state.providers.filterNot { it.id in state.configuredProviderIds }
+    }
+
+    Box(modifier = modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .widthIn(max = 720.dp)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(
+                    start = 24.dp,
+                    end = 24.dp,
+                    top = 20.dp,
+                    bottom = maxOf(navBarBottom + 16.dp, extraBottomPadding + 12.dp),
+                ),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            if (state.catalogLoading && state.providers.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 32.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator()
+                }
+            } else {
+                if (configuredProviders.isNotEmpty()) {
+                    Column {
+                        SettingsCategoryHeader(
+                            title = stringResource(R.string.online_providers_configured_heading),
+                        )
+                        InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
+                            configuredProviders.forEachIndexed { index, provider ->
+                                OnlineProviderRow(
+                                    provider = provider,
+                                    isConfigured = true,
+                                    config = state.configFor(provider.id),
+                                    onClick = {
+                                        onOpenProvider(provider.id)
+                                        activeSheetProviderId = provider.id
+                                    },
+                                )
+                                if (index < configuredProviders.lastIndex) {
+                                    TwoLineItemDivider(startIndent = 18.dp)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (otherProviders.isNotEmpty()) {
+                    Column {
+                        SettingsCategoryHeader(
+                            title = stringResource(
+                                if (configuredProviders.isNotEmpty()) {
+                                    R.string.online_providers_more_heading
+                                } else {
+                                    R.string.online_providers_all_heading
+                                },
+                            ),
+                        )
+                        InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
+                            otherProviders.forEachIndexed { index, provider ->
+                                OnlineProviderRow(
+                                    provider = provider,
+                                    isConfigured = false,
+                                    config = state.configFor(provider.id),
+                                    onClick = {
+                                        onOpenProvider(provider.id)
+                                        activeSheetProviderId = provider.id
+                                    },
+                                )
+                                if (index < otherProviders.lastIndex) {
+                                    TwoLineItemDivider(startIndent = 18.dp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val sheetProvider = activeSheetProviderId?.let { state.providerById(it) }
+    if (sheetProvider != null) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = {
+                activeSheetProviderId = null
+                if (requestCloudCredentialFocus) {
+                    onCloudCredentialFocusConsumed()
+                }
+            },
+            sheetState = sheetState,
+        ) {
+            OnlineProviderConfigSheetContent(
+                provider = sheetProvider,
+                state = state,
+                recognitionState = recognitionState,
+                requestApiKeyFocus = requestCloudCredentialFocus && sheetProvider.id == state.selectedProviderId,
+                onFocusConsumed = onCloudCredentialFocusConsumed,
+                onApiKeyInputChanged = onApiKeyInputChanged,
+                onSaveApiKey = { onSaveApiKey(sheetProvider.id) },
+                onClearApiKey = { onClearApiKey(sheetProvider.id) },
+                onUpdateProviderField = onUpdateProviderField,
+                onSetModelAdded = onSetModelAdded,
+                onTestModelConnection = onTestModelConnection,
+                onSelectModel = onSelectModel,
+            )
+        }
+    }
+}
+
+@Composable
+private fun OnlineProviderRow(
+    provider: OnlineAsrProviderDescriptor,
+    isConfigured: Boolean,
+    config: OnlineAsrProviderConfig,
+    onClick: () -> Unit,
+) {
+    val enabledCount = config.resolvedAddedModels(provider, isConfigured).size
+    val statusText = when {
+        !isConfigured -> stringResource(R.string.online_provider_status_unconfigured)
+        enabledCount > 0 -> pluralStringResource(
+            R.plurals.online_provider_status_enabled_count,
+            enabledCount,
+            enabledCount,
+        )
+        else -> stringResource(R.string.online_provider_status_configured)
+    }
+    SingleLineSettingRow(
+        headline = onlineProviderDisplayName(provider.id),
+        trailingValue = statusText,
+        onClick = onClick,
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun OnlineProviderConfigSheetContent(
+    provider: OnlineAsrProviderDescriptor,
+    state: OnlineModelsUiState,
+    recognitionState: RecognitionSettingsUiState,
+    requestApiKeyFocus: Boolean,
+    onFocusConsumed: () -> Unit,
+    onApiKeyInputChanged: (String) -> Unit,
+    onSaveApiKey: () -> Unit,
+    onClearApiKey: () -> Unit,
+    onUpdateProviderField: (String, String, String) -> Unit,
+    onSetModelAdded: (String, String, Boolean) -> Unit,
+    onTestModelConnection: (String, String) -> Unit,
+    onSelectModel: (AsrSelectionSlot, AsrModelSelection?) -> Unit,
+) {
+    val uriHandler = LocalUriHandler.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val apiKeyFocusRequester = remember { FocusRequester() }
+    var apiKeyVisible by remember { mutableStateOf(false) }
+    var apiKeyFieldPlaced by remember { mutableStateOf(false) }
+
+    val hasApiKey = provider.id in state.configuredProviderIds
+    val config = state.configFor(provider.id)
+    val addedIds = config.resolvedAddedModels(provider, hasApiKey).toSet()
+
+    LaunchedEffect(requestApiKeyFocus, apiKeyFieldPlaced, state.operationInProgress) {
+        if (requestApiKeyFocus && apiKeyFieldPlaced && !state.operationInProgress) {
+            apiKeyFocusRequester.requestFocus()
+            keyboardController?.show()
+            onFocusConsumed()
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .imePadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = onlineProviderDisplayName(provider.id),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            provider.consoleUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                TextButton(onClick = { uriHandler.openUri(url) }) {
+                    Text(stringResource(R.string.online_provider_get_api_key))
+                    Spacer(Modifier.width(4.dp))
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        }
+
+        // Credentials & Endpoint Config
+        InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = stringResource(R.string.credential_api_key),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    val statusColor = if (hasApiKey) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.error
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = statusColor.copy(alpha = 0.12f),
+                    ) {
+                        Text(
+                            text = stringResource(
+                                if (hasApiKey) R.string.credential_configured else R.string.credential_not_configured,
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = statusColor,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = state.apiKeyInput,
+                    onValueChange = onApiKeyInputChanged,
+                    enabled = !state.operationInProgress,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(apiKeyFocusRequester)
+                        .onGloballyPositioned { apiKeyFieldPlaced = true },
+                    label = {
+                        Text(
+                            stringResource(
+                                if (hasApiKey && state.apiKeyInput.isBlank()) {
+                                    R.string.llm_api_key_stored
+                                } else {
+                                    R.string.credential_api_key
+                                },
+                            ),
+                        )
+                    },
+                    singleLine = true,
+                    shape = MaterialTheme.shapes.medium,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = {
+                            keyboardController?.hide()
+                            focusManager.clearFocus()
+                            if (state.apiKeyInput.isNotBlank() && !state.operationInProgress) {
+                                onSaveApiKey()
+                            }
+                        },
+                    ),
+                    visualTransformation = if (apiKeyVisible) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
+                    trailingIcon = {
+                        IconButton(onClick = { apiKeyVisible = !apiKeyVisible }) {
+                            Icon(
+                                imageVector = if (apiKeyVisible) {
+                                    Icons.Rounded.VisibilityOff
+                                } else {
+                                    Icons.Rounded.Visibility
+                                },
+                                contentDescription = stringResource(
+                                    if (apiKeyVisible) {
+                                        R.string.action_hide_credential
+                                    } else {
+                                        R.string.action_show_credential
+                                    },
+                                ),
+                            )
+                        }
+                    },
+                )
+
+                if (state.operationFailed) {
+                    Text(
+                        text = stringResource(R.string.credential_operation_failed),
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (state.operationInProgress) {
+                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(4.dp))
+                    }
+                    if (hasApiKey) {
+                        OutlinedButton(
+                            onClick = onClearApiKey,
+                            enabled = !state.operationInProgress,
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = MaterialTheme.colorScheme.error,
+                            ),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                            shape = MaterialTheme.shapes.medium,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.action_clear_credential))
+                        }
+                    }
+                    Button(
+                        onClick = onSaveApiKey,
+                        enabled = state.apiKeyInput.isNotBlank() && !state.operationInProgress,
+                        shape = MaterialTheme.shapes.medium,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Save,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.action_save_credential))
+                    }
+                }
+
+                // Dynamic non-secret fields (synced via AppConfig)
+                val editableFields = provider.fields.filter {
+                    it.name != "apiKey" && it.name != "model"
+                }
+                editableFields.forEach { field ->
+                    val currentValue = config.fieldValue(field.name, provider)
+                    var draftValue by remember(provider.id, field.name, currentValue) {
+                        mutableStateOf(currentValue)
+                    }
+                    OutlinedTextField(
+                        value = draftValue,
+                        onValueChange = { draftValue = it },
+                        label = { Text(onlineFieldLabel(field.name)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        keyboardOptions = KeyboardOptions(
+                            autoCorrectEnabled = false,
+                            imeAction = ImeAction.Done,
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = {
+                                keyboardController?.hide()
+                                focusManager.clearFocus()
+                                onUpdateProviderField(provider.id, field.name, draftValue)
+                            },
+                        ),
+                        trailingIcon = if (draftValue.trim() != currentValue.trim()) {
+                            {
+                                IconButton(
+                                    onClick = {
+                                        keyboardController?.hide()
+                                        focusManager.clearFocus()
+                                        onUpdateProviderField(provider.id, field.name, draftValue)
+                                    },
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = stringResource(R.string.action_save),
+                                    )
+                                }
+                            }
+                        } else null,
+                    )
+                }
+            }
+        }
+
+        // Supported Models
+        if (provider.models.isNotEmpty()) {
+            Text(
+                text = stringResource(R.string.online_provider_models_heading),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+
+            provider.models.forEach { model ->
+                val isAdded = model.id in addedIds
+                val testKey = "${provider.id}::${model.id}"
+                val testState = state.testStates[testKey]
+                val isLiveDefault = isOnlineModelSelected(
+                    selection = recognitionState.liveSelection,
+                    providerId = provider.id,
+                    modelId = model.id,
+                    isDefaultModel = model.isDefault,
+                )
+                val isBatchDefault = isOnlineModelSelected(
+                    selection = recognitionState.batchSelection,
+                    providerId = provider.id,
+                    modelId = model.id,
+                    isDefaultModel = model.isDefault,
+                )
+
+                InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = model.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    if (model.supports(AsrMode.STREAMING)) {
+                                        ModeTagChip(stringResource(R.string.model_mode_live))
+                                    }
+                                    if (model.supports(AsrMode.BATCH)) {
+                                        ModeTagChip(stringResource(R.string.model_mode_batch))
+                                    }
+                                    model.tags.take(2).forEach { tag ->
+                                        ModeTagChip(tag)
+                                    }
+                                }
+                            }
+
+                            val canTestConnection = OnlineAsrProviderIds.supportsConnectionTest(provider.id)
+                            if (canTestConnection) {
+                                IconButton(
+                                    onClick = { onTestModelConnection(provider.id, model.id) },
+                                    enabled = (hasApiKey || state.apiKeyInput.isNotBlank()) &&
+                                        testState !is OnlineModelTestState.Testing,
+                                ) {
+                                    when (testState) {
+                                        OnlineModelTestState.Testing -> CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.dp,
+                                        )
+                                        is OnlineModelTestState.Success -> Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                        )
+                                        is OnlineModelTestState.Error -> Icon(
+                                            imageVector = Icons.Rounded.ErrorOutline,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.error,
+                                        )
+                                        null -> Icon(
+                                            imageVector = Icons.Rounded.Bolt,
+                                            contentDescription = stringResource(R.string.online_model_test_connection),
+                                        )
+                                    }
+                                }
+
+                                Spacer(Modifier.width(4.dp))
+                            }
+
+                            SonaSwitch(
+                                checked = isAdded,
+                                enabled = hasApiKey,
+                                onCheckedChange = { checked ->
+                                    onSetModelAdded(provider.id, model.id, checked)
+                                },
+                            )
+                        }
+
+                        if (OnlineAsrProviderIds.supportsConnectionTest(provider.id)) {
+                            when (testState) {
+                                is OnlineModelTestState.Success -> {
+                                    Text(
+                                        text = stringResource(
+                                            R.string.online_model_test_success,
+                                            testState.latencyMs,
+                                        ),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                                is OnlineModelTestState.Error -> {
+                                    Text(
+                                        text = testState.message?.takeIf { it.isNotBlank() }
+                                            ?: stringResource(R.string.online_model_test_failed),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                }
+                                else -> Unit
+                            }
+                        }
+
+                        if (isAdded && hasApiKey) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                if (model.supports(AsrMode.STREAMING) && provider.supportsStreaming) {
+                                    FilterChip(
+                                        selected = isLiveDefault,
+                                        onClick = {
+                                            onSelectModel(
+                                                AsrSelectionSlot.LIVE,
+                                                if (isLiveDefault) null else AsrModelSelection.Online(provider.id, model.id),
+                                            )
+                                        },
+                                        leadingIcon = if (isLiveDefault) {
+                                            {
+                                                Icon(
+                                                    Icons.Rounded.Check,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
+                                        } else null,
+                                        label = {
+                                            Text(
+                                                stringResource(
+                                                    if (isLiveDefault) R.string.model_default_live_active
+                                                    else R.string.model_set_default_live,
+                                                ),
+                                            )
+                                        },
+                                    )
+                                }
+                                if (model.supports(AsrMode.BATCH) && provider.supportsBatch) {
+                                    FilterChip(
+                                        selected = isBatchDefault,
+                                        onClick = {
+                                            onSelectModel(
+                                                AsrSelectionSlot.BATCH,
+                                                if (isBatchDefault) null else AsrModelSelection.Online(provider.id, model.id),
+                                            )
+                                        },
+                                        leadingIcon = if (isBatchDefault) {
+                                            {
+                                                Icon(
+                                                    Icons.Rounded.Check,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
+                                        } else null,
+                                        label = {
+                                            Text(
+                                                stringResource(
+                                                    if (isBatchDefault) R.string.model_default_batch_active
+                                                    else R.string.model_set_default_batch,
+                                                ),
+                                            )
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+    }
+}
+
+@Composable
+private fun ModeTagChip(label: String) {
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSecondaryContainer,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+        )
+    }
+}
+
+private fun isOnlineModelSelected(
+    selection: AsrModelSelection?,
+    providerId: String,
+    modelId: String,
+    isDefaultModel: Boolean,
+): Boolean {
+    val online = selection as? AsrModelSelection.Online ?: return false
+    if (online.providerId != providerId) return false
+    return online.modelId == modelId || (online.modelId.isNullOrBlank() && isDefaultModel)
+}
+
+@Composable
+private fun onlineFieldLabel(fieldName: String): String = when (fieldName) {
+    "batchEndpoint", "endpoint" -> stringResource(R.string.online_field_endpoint)
+    else -> fieldName
+}
+
+@Composable
+internal fun onlineProviderDisplayName(providerId: String): String = when (OnlineAsrProviderIds.normalizeLegacyId(providerId) ?: providerId) {
+    OnlineAsrProviderIds.VOLCENGINE_DOUBAO -> stringResource(R.string.batch_provider_volcengine_doubao)
+    OnlineAsrProviderIds.GROQ_WHISPER -> stringResource(R.string.batch_provider_groq_whisper)
+    OnlineAsrProviderIds.MISTRAL_VOXTRAL -> stringResource(R.string.batch_provider_mistral_voxtral)
+    "openai-whisper" -> "OpenAI Whisper"
+    "deepgram" -> "Deepgram"
+    "assemblyai" -> "AssemblyAI"
+    "elevenlabs" -> "ElevenLabs"
+    "azure-speech" -> "Azure Speech"
+    "google-gemini" -> "Google Gemini"
+    "xai" -> "xAI Audio"
+    "gladia" -> "Gladia"
+    "revai" -> "Rev.ai"
+    "fal-whisper" -> "FAL AI Whisper"
+    else -> providerId
+}

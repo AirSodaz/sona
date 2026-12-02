@@ -13,7 +13,6 @@ import com.sona.android.application.recording.LocalAsrDownloadProgressListener
 import com.sona.android.application.recording.LocalAsrModel
 import com.sona.android.application.recording.LocalAsrModelValidation
 import com.sona.android.application.recording.LocalSherpaConfig
-import com.sona.android.application.recording.OnlineAsrProvider
 import com.sona.android.application.recording.OnlineBatchCredential
 import com.sona.android.application.recording.RecognitionSettings
 import com.sona.android.application.recording.RecognitionSettingsPort
@@ -180,9 +179,9 @@ class UniffiDiagnosticsAdapterTest {
     private class FakeBatchCredentialSettingsPort : BatchCredentialSettingsPort {
         override val configuration: Flow<BatchCredentialConfiguration> =
             MutableStateFlow(BatchCredentialConfiguration())
-        override suspend fun selectProvider(provider: OnlineAsrProvider) = Unit
-        override suspend fun save(provider: OnlineAsrProvider, credential: OnlineBatchCredential) = Unit
-        override suspend fun clear(provider: OnlineAsrProvider) = Unit
+        override suspend fun selectProvider(providerId: String) = Unit
+        override suspend fun save(providerId: String, credential: OnlineBatchCredential) = Unit
+        override suspend fun clear(providerId: String) = Unit
     }
 
     private class FakeAppLogPort : AppLogPort {

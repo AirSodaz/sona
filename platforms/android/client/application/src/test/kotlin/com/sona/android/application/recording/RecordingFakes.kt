@@ -21,15 +21,15 @@ class RecordingFakes {
         private val calls: MutableList<String>,
     ) : BatchCredentialResolverPort {
         var credential: OnlineBatchCredential? = OnlineBatchCredential("secret")
-        var requestedProviders = mutableListOf<OnlineAsrProvider>()
+        var requestedProviders = mutableListOf<String>()
         var loadFailure: Throwable? = null
         var loadBarrier: Pair<CompletableDeferred<Unit>, CompletableDeferred<Unit>>? = null
 
         override suspend fun loadActive(): ActiveBatchCredential? = null
 
-        override suspend fun load(provider: OnlineAsrProvider): OnlineBatchCredential? {
-            calls += "credential.load.${provider.name}"
-            requestedProviders += provider
+        override suspend fun load(providerId: String): OnlineBatchCredential? {
+            calls += "credential.load.$providerId"
+            requestedProviders += providerId
             loadBarrier?.let { (started, release) ->
                 started.complete(Unit)
                 release.await()
@@ -50,7 +50,10 @@ class RecordingFakes {
             streamingResourceId = "resource-id",
         )
 
-        override suspend fun loadVolcengineStreamingProfile(): StreamingProviderProfile {
+        override suspend fun loadStreamingProfile(
+            providerId: String,
+            modelId: String?,
+        ): StreamingProviderProfile {
             calls += "provider.load"
             failure?.let { throw it }
             return profile

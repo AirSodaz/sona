@@ -125,11 +125,6 @@ internal fun LlmSettingsPane(
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.primary,
                     )
-                    Text(
-                        text = stringResource(R.string.settings_llm_summary),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
 
                     Surface(
                         shape = SonaCardDefaults.SubGroupShape,

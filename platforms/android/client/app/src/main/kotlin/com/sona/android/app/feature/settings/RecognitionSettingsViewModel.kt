@@ -12,6 +12,7 @@ import com.sona.android.application.recording.LocalAsrModel
 import com.sona.android.application.recording.LocalAsrModelCatalogPort
 import com.sona.android.application.recording.AsrModelSelection
 import com.sona.android.application.recording.AsrSelectionSlot
+import com.sona.android.application.recording.OnlineAsrProviderIds
 import com.sona.android.application.recording.RecognitionSettingsPort
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,10 +24,10 @@ import kotlinx.coroutines.launch
 
 data class RecognitionSettingsUiState(
     val liveSelection: AsrModelSelection? = AsrModelSelection.Online(
-        com.sona.android.application.recording.OnlineAsrProvider.VOLCENGINE_DOUBAO,
+        OnlineAsrProviderIds.VOLCENGINE_DOUBAO,
     ),
     val batchSelection: AsrModelSelection? = AsrModelSelection.Online(
-        com.sona.android.application.recording.OnlineAsrProvider.VOLCENGINE_DOUBAO,
+        OnlineAsrProviderIds.VOLCENGINE_DOUBAO,
     ),
     val installedModels: List<LocalAsrModel> = emptyList(),
     val catalogModels: List<LocalAsrCatalogModel> = emptyList(),

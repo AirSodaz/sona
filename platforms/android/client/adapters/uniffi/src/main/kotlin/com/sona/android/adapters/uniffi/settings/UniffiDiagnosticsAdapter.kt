@@ -5,7 +5,6 @@ import com.sona.android.application.recording.AsrModelSelection
 import com.sona.android.application.recording.BatchCredentialSettingsPort
 import com.sona.android.application.recording.LocalAsrDeviceCapabilitiesPort
 import com.sona.android.application.recording.LocalAsrModel
-import com.sona.android.application.recording.OnlineAsrProvider
 import com.sona.android.application.recording.RecognitionSettingsPort
 import com.sona.android.application.settings.AppLogPort
 import com.sona.android.application.settings.DiagnosticsModelCheck
@@ -141,7 +140,7 @@ class UniffiDiagnosticsAdapter internal constructor(
         val snapshot = parseJsonObject(bindings.loadSnapshotJson(appDataDir, inputJson), "Diagnostics snapshot")
         val pathStatuses = snapshot["pathStatuses"] as? JsonObject
         val scannedAt = snapshot["scannedAt"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        val configuredProviders = batchCredentials.configuration.first().configuredProviders
+        val configuredProviders = batchCredentials.configuration.first().configuredProviderIds
         val liveCheck = checkSlot(
             "live",
             recognition.liveSelection,
@@ -190,15 +189,19 @@ class UniffiDiagnosticsAdapter internal constructor(
         slotName: String,
         selection: AsrModelSelection?,
         installedById: Map<String, LocalAsrModel>,
-        configuredProviders: Set<OnlineAsrProvider>,
+        configuredProviders: Set<String>,
         pathExists: Boolean?,
     ): DiagnosticsModelCheck = when (selection) {
         null -> DiagnosticsModelCheck(slotName, "None", false, "not_selected")
         is AsrModelSelection.Online -> {
-            val hasKey = selection.provider in configuredProviders
+            val hasKey = selection.providerId in configuredProviders
+            val label = listOfNotNull(
+                selection.providerId,
+                selection.modelId?.takeIf { it.isNotBlank() },
+            ).joinToString(" · ")
             DiagnosticsModelCheck(
                 slotName = slotName,
-                label = selection.provider.name,
+                label = label,
                 ready = hasKey,
                 detail = if (hasKey) "credential_configured" else "credential_missing",
             )

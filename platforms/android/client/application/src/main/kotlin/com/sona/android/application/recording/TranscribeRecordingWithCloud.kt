@@ -23,7 +23,7 @@ sealed interface CloudTranscriptionOutcome {
 
     data class Completed(
         override val historyId: String,
-        val provider: OnlineAsrProvider,
+        val providerId: String,
         val segments: List<TranscriptSegment>,
     ) : CloudTranscriptionOutcome
 
@@ -44,6 +44,8 @@ class TranscribeRecordingWithCloud(
     private val transcription: OnlineBatchTranscriptionPort,
     private val history: RecordingHistoryPort,
     private val language: String = DEFAULT_LANGUAGE,
+    private val onlineConfigs: OnlineAsrConfigPort? = null,
+    private val recognitionSettings: RecognitionSettingsPort? = null,
 ) {
     suspend operator fun invoke(request: CloudTranscriptionRequest): CloudTranscriptionOutcome {
         require(request.historyId.isNotBlank()) { "History ID must not be blank." }
@@ -51,8 +53,24 @@ class TranscribeRecordingWithCloud(
             return request.failed(CloudTranscriptionFailure.MISSING_AUDIO)
         }
 
+        val batchSelection = try {
+            recognitionSettings?.load()?.batchSelection as? AsrModelSelection.Online
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            null
+        }
         val active = try {
-            credentials.loadActive()
+            if (batchSelection != null) {
+                credentials.load(batchSelection.providerId)?.let { credential ->
+                    ActiveBatchCredential(
+                        providerId = batchSelection.providerId,
+                        credential = credential,
+                    )
+                }
+            } else {
+                credentials.loadActive()
+            }
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
@@ -62,13 +80,19 @@ class TranscribeRecordingWithCloud(
             return request.failed(CloudTranscriptionFailure.MISSING_CREDENTIAL)
         }
 
+        val providerConfig = onlineConfigs.loadProviderConfigOrDefault(
+            providerId = active.providerId,
+            modelId = batchSelection?.modelId,
+        )
+
         val result = try {
             transcription.transcribe(
                 OnlineBatchTranscriptionRequest(
                     audioPath = request.audioPath,
-                    provider = active.provider,
+                    providerId = active.providerId,
                     credential = active.credential,
                     language = language,
+                    config = providerConfig,
                 ),
             )
         } catch (error: CancellationException) {
@@ -102,7 +126,7 @@ class TranscribeRecordingWithCloud(
 
         return CloudTranscriptionOutcome.Completed(
             historyId = request.historyId,
-            provider = active.provider,
+            providerId = active.providerId,
             segments = result.segments,
         )
     }

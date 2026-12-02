@@ -44,7 +44,7 @@ class AudioImportTest {
         fixture.onlineResult = listOf(segment("cloud"))
 
         val outcome = fixture.run(
-            job = newJob(AudioImportEngine.Online(OnlineAsrProvider.GROQ_WHISPER)),
+            job = newJob(AudioImportEngine.Online(OnlineAsrProviderIds.GROQ_WHISPER)),
             allowWarning = false,
         )
 
@@ -76,7 +76,7 @@ class AudioImportTest {
         fixture.onlineFailure = IllegalStateException("provider detail")
 
         val outcome = fixture.run(
-            job = newJob(AudioImportEngine.Online(OnlineAsrProvider.VOLCENGINE_DOUBAO)),
+            job = newJob(AudioImportEngine.Online(OnlineAsrProviderIds.VOLCENGINE_DOUBAO)),
             allowWarning = true,
         )
 
@@ -225,7 +225,7 @@ class AudioImportTest {
                 displayName = "Meeting",
                 durationMillis = 4_000,
             ),
-            engine = AudioImportEngine.Online(OnlineAsrProvider.MISTRAL_VOXTRAL),
+            engine = AudioImportEngine.Online(OnlineAsrProviderIds.MISTRAL_VOXTRAL),
         )
 
         val outcome = fixture.run(job, allowWarning = false)
@@ -259,7 +259,7 @@ class AudioImportTest {
                 ),
                 batchCredentials = object : BatchCredentialResolverPort {
                     override suspend fun loadActive() = null
-                    override suspend fun load(provider: OnlineAsrProvider) =
+                    override suspend fun load(providerId: String) =
                         OnlineBatchCredential("secret")
                 },
                 localTranscription = LocalBatchTranscriptionPort { request ->
@@ -330,9 +330,9 @@ class AudioImportTest {
 
     private class FakeBatchSettings : BatchCredentialSettingsPort {
         override val configuration = MutableStateFlow(BatchCredentialConfiguration())
-        override suspend fun selectProvider(provider: OnlineAsrProvider) = Unit
-        override suspend fun save(provider: OnlineAsrProvider, credential: OnlineBatchCredential) = Unit
-        override suspend fun clear(provider: OnlineAsrProvider) = Unit
+        override suspend fun selectProvider(providerId: String) = Unit
+        override suspend fun save(providerId: String, credential: OnlineBatchCredential) = Unit
+        override suspend fun clear(providerId: String) = Unit
     }
 
     private class FakeRecognitionSettings(

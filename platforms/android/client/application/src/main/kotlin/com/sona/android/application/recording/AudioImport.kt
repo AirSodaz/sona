@@ -23,7 +23,10 @@ sealed interface AudioImportTarget {
 
 sealed interface AudioImportEngine {
     data class Local(val modelId: String) : AudioImportEngine
-    data class Online(val provider: OnlineAsrProvider) : AudioImportEngine
+    data class Online(
+        val providerId: String,
+        val modelId: String? = null,
+    ) : AudioImportEngine
 }
 
 data class AudioImportJob(
@@ -191,10 +194,10 @@ class ScheduleAudioImport(
                 }
                 is AsrModelSelection.Online -> {
                     val configuration = batchCredentials.configuration.first()
-                    if (configuration.statusFor(selection.provider) != CredentialStatus.CONFIGURED) {
+                    if (configuration.statusFor(selection.providerId) != CredentialStatus.CONFIGURED) {
                         return ScheduleAudioImportOutcome.NeedsConfiguration
                     }
-                    AudioImportEngine.Online(selection.provider)
+                    AudioImportEngine.Online(selection.providerId, selection.modelId)
                 }
                 null -> return ScheduleAudioImportOutcome.NeedsConfiguration
             }
@@ -237,10 +240,10 @@ class ScheduleAudioRetranscription(
                 }
                 is AsrModelSelection.Online -> {
                     val configuration = batchCredentials.configuration.first()
-                    if (configuration.statusFor(selection.provider) != CredentialStatus.CONFIGURED) {
+                    if (configuration.statusFor(selection.providerId) != CredentialStatus.CONFIGURED) {
                         return ScheduleAudioImportOutcome.NeedsConfiguration
                     }
-                    AudioImportEngine.Online(selection.provider)
+                    AudioImportEngine.Online(selection.providerId, selection.modelId)
                 }
                 null -> return ScheduleAudioImportOutcome.NeedsConfiguration
             }
@@ -287,6 +290,7 @@ class RunAudioImport(
     private val localTranscription: LocalBatchTranscriptionPort,
     private val onlineTranscription: OnlineBatchTranscriptionPort,
     private val history: ImportedRecordingHistoryPort,
+    private val onlineConfigs: OnlineAsrConfigPort? = null,
 ) {
     suspend operator fun invoke(
         job: AudioImportJob,
@@ -406,14 +410,19 @@ class RunAudioImport(
         engine: AudioImportEngine.Online,
         prepared: PreparedImportedAudio,
     ): List<TranscriptSegment> {
-        val credential = batchCredentials.load(engine.provider)
+        val credential = batchCredentials.load(engine.providerId)
             ?: throw AudioImportPortException(AudioImportFailure.CONFIGURATION)
+        val effectiveConfig = onlineConfigs.loadProviderConfigOrDefault(
+            providerId = engine.providerId,
+            modelId = engine.modelId,
+        )
         return onlineTranscription.transcribe(
             OnlineBatchTranscriptionRequest(
                 audioPath = prepared.sourcePath,
-                provider = engine.provider,
+                providerId = engine.providerId,
                 credential = credential,
                 language = "auto",
+                config = effectiveConfig,
             ),
         ).segments
     }

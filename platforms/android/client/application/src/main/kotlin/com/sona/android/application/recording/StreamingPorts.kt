@@ -6,8 +6,14 @@ data class StreamingProviderProfile(
     val providerId: String,
     val profileId: String,
     val streamingEndpoint: String,
-    val streamingResourceId: String,
+    val streamingResourceId: String = "",
+    val modelId: String? = null,
+    val extraFields: Map<String, String> = emptyMap(),
 )
+
+class UnsupportedStreamingProviderException(
+    message: String,
+) : IllegalStateException(message)
 
 class StreamingCredential(
     val apiKey: String,
@@ -79,8 +85,14 @@ sealed interface StreamingTranscriptionEvent {
     ) : StreamingTranscriptionEvent
 }
 
-fun interface StreamingProviderCatalogPort {
-    suspend fun loadVolcengineStreamingProfile(): StreamingProviderProfile
+interface StreamingProviderCatalogPort {
+    suspend fun loadStreamingProfile(
+        providerId: String,
+        modelId: String? = null,
+    ): StreamingProviderProfile
+
+    suspend fun loadVolcengineStreamingProfile(): StreamingProviderProfile =
+        loadStreamingProfile(OnlineAsrProviderIds.VOLCENGINE_DOUBAO)
 }
 
 interface StreamingTranscriptionPort {

@@ -44,7 +44,7 @@ import com.sona.android.application.recording.CompleteLiveDraftRequest
 import com.sona.android.application.recording.CreateLiveDraftRequest
 import com.sona.android.application.recording.HistoryRecordingSummary
 import com.sona.android.application.recording.OnlineBatchCredential
-import com.sona.android.application.recording.OnlineAsrProvider
+import com.sona.android.application.recording.OnlineAsrProviderIds
 import com.sona.android.application.recording.OnlineBatchTranscriptionResult
 import com.sona.android.application.recording.RecordingDraft
 import com.sona.android.application.recording.RecordingHistoryPort
@@ -687,7 +687,7 @@ class LibraryViewModelTest {
     )
 
     private fun activeCredential() = ActiveBatchCredential(
-        provider = OnlineAsrProvider.GROQ_WHISPER,
+        providerId = OnlineAsrProviderIds.GROQ_WHISPER,
         credential = OnlineBatchCredential("temporary-secret"),
     )
 

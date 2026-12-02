@@ -32,6 +32,8 @@ import com.sona.android.adapters.uniffi.library.UniffiProjectWorkspaceAdapter
 import com.sona.android.adapters.uniffi.library.UniffiTranscriptEditorAdapter
 import com.sona.android.adapters.uniffi.logging.UniffiMobileLoggerAdapter
 import com.sona.android.adapters.uniffi.recovery.UniffiRecoveryAdapter
+import com.sona.android.adapters.uniffi.recording.UniffiOnlineAsrCatalogAdapter
+import com.sona.android.adapters.uniffi.recording.UniffiOnlineAsrConfigAdapter
 import com.sona.android.adapters.uniffi.recording.UniffiOnlineBatchTranscriptionAdapter
 import com.sona.android.adapters.uniffi.recording.UniffiLocalAsrModelCatalogAdapter
 import com.sona.android.adapters.uniffi.recording.UniffiLocalAsrModelStorageAdapter
@@ -60,9 +62,13 @@ import com.sona.android.application.recovery.TranscriptEditRecoveryPort
 import com.sona.android.application.recording.AudioImportEngine
 import com.sona.android.application.sync.SyncPort
 import com.sona.android.application.sync.SyncSchedulerPort
+import com.sona.android.application.recording.BatchCredentialResolverPort
 import com.sona.android.application.recording.BatchCredentialSettingsPort
 import com.sona.android.application.recording.LiveRecordingController
 import com.sona.android.application.recording.LiveRecordingCoordinator
+import com.sona.android.application.recording.OnlineAsrCatalogPort
+import com.sona.android.application.recording.OnlineAsrConfigPort
+import com.sona.android.application.recording.OnlineAsrConnectionTestPort
 import com.sona.android.application.recording.RunAudioImport
 import com.sona.android.application.recording.ScheduleAudioImport
 import com.sona.android.application.recording.ScheduleAudioRetranscription
@@ -116,6 +122,12 @@ class SonaAppContainer(context: Context) {
     private val localAsrModelStorage = UniffiLocalAsrModelStorageAdapter(
         File(appContext.filesDir, "models").absolutePath,
     )
+    private val onlineAsrCatalogAdapter = UniffiOnlineAsrCatalogAdapter()
+    private val syncScheduler = AndroidSyncScheduler.create(appContext)
+    private val onlineAsrConfigAdapter = UniffiOnlineAsrConfigAdapter(
+        appDataDir = appDataDir,
+        onLocalChange = syncScheduler::scheduleAfterLocalChange,
+    )
     private val batchCredentialRepository = AndroidBatchCredentialRepository.create(appContext)
     private val llmConfigurationRepository = AndroidLlmConfigurationRepository.create(appContext, ::loadLlmProviders)
     private val recognitionSettingsRepository = AndroidRecognitionSettingsRepository.create(
@@ -123,19 +135,22 @@ class SonaAppContainer(context: Context) {
         localAsrModelStorage,
         localAsrDeviceCapabilities,
         generalSettingsRepository,
+        onlineAsrCatalogAdapter,
     )
     private val syncSecretStore = AndroidSyncSecretStore.create(appContext)
     private val syncSecretStoreRegistration = UniffiSyncSecretStoreRegistrar().apply {
         register(appDataDir, syncSecretStore)
     }
-    private val sync = UniffiSyncAdapter(appDataDir)
-    private val syncScheduler = AndroidSyncScheduler.create(appContext)
+    private val sync = UniffiSyncAdapter(
+        appDataDir = appDataDir,
+        onSyncDataChanged = onlineAsrConfigAdapter::refreshFromStore,
+    )
     private val recovery = UniffiRecoveryAdapter(appDataDir)
     private val recoveryCoordinator = RecoveryCoordinator(recovery)
     private val transcriptExporter = UniffiTranscriptExportAdapter()
     private val fileTransfer = AndroidSafFileTransferAdapter.create(appContext)
     private val projects = UniffiProjectWorkspaceAdapter(appDataDir, syncScheduler::scheduleAfterLocalChange)
-    private val providerCatalog = UniffiStreamingProviderCatalogAdapter()
+    private val providerCatalog = UniffiStreamingProviderCatalogAdapter(onlineAsrConfigAdapter)
     private val microphoneCapture = AndroidMicrophoneCapturePort(
         backendFactory = ::createAudioBackend,
         readerDispatcher = Dispatchers.IO,
@@ -175,7 +190,11 @@ class SonaAppContainer(context: Context) {
     val recognitionSettings = recognitionSettingsRepository
     val recognitionModelCatalog = localAsrModelCatalog
     val recognitionDeviceCapabilities = localAsrDeviceCapabilities
+    val onlineAsrCatalog: OnlineAsrCatalogPort = onlineAsrCatalogAdapter
+    val onlineAsrConnectionTest: OnlineAsrConnectionTestPort = onlineAsrCatalogAdapter
+    val onlineAsrConfig: OnlineAsrConfigPort = onlineAsrConfigAdapter
     val batchCredentialSettings: BatchCredentialSettingsPort = batchCredentialRepository
+    val batchCredentialResolver: BatchCredentialResolverPort = batchCredentialRepository
     val llmConfiguration: LlmConfigurationPort = llmConfigurationRepository
     val llmTasks: LlmTaskPort = object : LlmTaskPort {
         private suspend fun adapter(): UniffiLlmAdapter {
@@ -207,6 +226,8 @@ class SonaAppContainer(context: Context) {
         credentials = batchCredentialRepository,
         transcription = batchTranscription,
         history = history,
+        onlineConfigs = onlineAsrConfigAdapter,
+        recognitionSettings = recognitionSettingsRepository,
     )
     private val runAudioImport = RunAudioImport(
         transcoder = audioTranscoder,
@@ -215,6 +236,7 @@ class SonaAppContainer(context: Context) {
         localTranscription = localBatchTranscription,
         onlineTranscription = batchTranscription,
         history = history,
+        onlineConfigs = onlineAsrConfigAdapter,
     )
     val scheduleAudioImport = ScheduleAudioImport(
         recognitionSettings = recognitionSettingsRepository,

@@ -2,8 +2,7 @@
 <resources>
     <string name="destination_library">履歴</string>
     <string name="destination_settings">設定</string>
-    <string name="settings_llm_heading">LLM</string>
-    <string name="settings_llm_summary">要約、翻訳、推敲を設定</string>
+    <string name="settings_llm_heading">AI 要約と翻訳</string>
     <string name="llm_provider">プロバイダー</string>
     <string name="llm_provider_open_ai_compatible">OpenAI 互換</string>
     <string name="llm_provider_open_ai">OpenAI</string>
@@ -137,8 +136,6 @@
     <string name="action_close">閉じる</string>
     <string name="action_cloud_transcribe">クラウド文字起こし</string>
     <string name="action_transcribe_current_engine">現在のエンジンで再実行</string>
-    <string name="cloud_transcription_heading">クラウド文字起こし</string>
-    <string name="cloud_transcription_summary">保存済みの録音をクラウドプロバイダーで文字起こしし直します。</string>
     <string name="cloud_transcription_running">文字起こし中</string>
     <string name="cloud_transcription_completed">文字起こしを更新しました</string>
     <string name="cloud_transcription_missing_credential">先に設定でクラウドプロバイダーの API キーを登録してください</string>
@@ -155,11 +152,7 @@
     <string name="action_save_credential">保存</string>
     <string name="action_clear_credential">消去</string>
     <string name="appearance_heading">外観</string>
-    <string name="settings_appearance_summary">テーマ、配色、言語</string>
-    <string name="settings_recognition_heading">音声認識</string>
-    <string name="settings_recognition_summary">オンライン認証情報とローカルランタイム</string>
     <string name="about_heading">このアプリについて</string>
-    <string name="settings_about_summary">バージョン、更新、プロジェクトリンク</string>
     <string name="about_version_value">バージョン %1$s（%2$d）</string>
     <string name="about_channel_stable">安定版</string>
     <string name="about_channel_nightly">Nightly</string>
@@ -182,8 +175,7 @@
     <string name="theme_mode_system">システム</string>
     <string name="theme_mode_light">ライト</string>
     <string name="theme_mode_dark">ダーク</string>
-    <string name="appearance_pure_black_title">ピュアブラック（AMOLED）</string>
-    <string name="appearance_pure_black_description">ダークテーマで #000000 の背景を使用し、OLED 画面に最適化します</string>
+    <string name="appearance_pure_black_title">ピュアブラック (OLED)</string>
     <string name="appearance_color_heading">配色</string>
     <string name="color_source_system_dynamic">システム</string>
     <string name="color_source_custom">カスタム</string>
@@ -222,10 +214,7 @@
     <string name="custom_color_swatch_description">カラー #%1$s</string>
     <string name="custom_color_apply">適用</string>
     <string name="appearance_settings_error">外観設定を保存できませんでした</string>
-    <string name="credential_status_label">状態</string>
-    <string name="runtime_heading">ローカルランタイム</string>
     <string name="local_runtime_unavailable">利用できません</string>
-    <string name="local_recognition_heading">ローカル認識モデル</string>
     <string name="local_model_not_installed">ローカルモデルがありません</string>
     <string name="local_model_installed_heading">インストール済みモデル</string>
     <string name="local_model_catalog_heading">モデルをダウンロード</string>
@@ -240,7 +229,6 @@
     <string name="local_model_delete_title">モデルを削除しますか？</string>
     <string name="local_model_delete_message">このデバイスから %1$s を削除しますか？</string>
     <string name="local_model_recommended">おすすめ</string>
-    <string name="local_model_in_use">使用中</string>
     <string name="local_device_tier_limited">制限あり</string>
     <string name="local_device_tier_standard">標準</string>
     <string name="local_device_tier_high">高性能</string>
@@ -281,13 +269,10 @@
     <string name="action_cancel">キャンセル</string>
     <string name="action_configure">設定を開く</string>
     <string name="recognition_live_model">ライブ録音モデル</string>
-    <string name="recognition_batch_model">ファイル文字起こしモデル</string>
-    <string name="recognition_model_not_selected">未設定</string>
     <string name="home_status_processing">処理中</string>
     <string name="file_select_audio">音声ファイルを選択</string>
     <string name="file_view_result">結果を表示</string>
     <string name="settings_sync_heading">クラウド同期</string>
-    <string name="settings_sync_summary">WebDAV・S3 対応のエンドツーエンド暗号化同期</string>
     <string name="sync_create">ボールトを作成</string>
     <string name="sync_server_url">サーバー URL</string>
     <string name="sync_remote_root">リモート ルート</string>
@@ -326,9 +311,7 @@
     <string name="sync_use_master_password">マスター パスワード</string>
     <string name="sync_use_recovery_key">緊急復旧キー</string>
     <string name="sync_advanced_title">詳細設定</string>
-    <string name="sync_advanced_desc">リモート ルート、カスタム ボールト ID、同期範囲、復旧キー</string>
     <string name="sync_create_recovery_key_label">緊急復旧キー</string>
-    <string name="sync_create_recovery_key_hint">マスター パスワードを忘れた場合に備えて復旧キーを生成します。</string>
     <string name="sync_multi_vault_title">複数の同期ボールトを検出しました</string>
     <string name="sync_multi_vault_desc">既存のボールトが見つかりました。参加するか新規作成してください：</string>
     <string name="sync_create_new_vault_option">新しいボールトを作成</string>
@@ -336,9 +319,7 @@
     <string name="sync_danger_zone">危険なゾーン</string>
     <string name="sync_disconnect_warning">接続を解除するとローカル同期状態と認証情報が消去されます。ローカルの録音は残ります。</string>
     <string name="sync_security_title">ボールトのセキュリティと復旧</string>
-    <string name="sync_security_hint">暗号化パスワードと復旧キーを管理します。</string>
     <string name="sync_recovery_key_manage_title">緊急復旧キー</string>
-    <string name="sync_recovery_key_manage_hint">マスター パスワードを忘れた場合のデータ復旧に使用します。</string>
     <string name="sync_active_recovery_key">現在の復旧キー</string>
     <string name="sync_recovery_key_save_warning">安全な場所に保管してください。平文では保存されません。</string>
     <string name="sync_change_password_mode_current">現在のパスワードを使用</string>
@@ -347,7 +328,6 @@
     <string name="sync_password_mismatch">新しいマスター パスワードが一致しません。</string>
     <string name="sync_pair_btn">新しい端末をペアリング</string>
     <string name="sync_section_storage">クラウド ストレージ設定</string>
-    <string name="sync_section_storage_desc">暗号化同期用のストレージ エンドポイントと認証情報を設定します。</string>
     <string name="sync_protocol_s3">オブジェクト ストレージ (S3)</string>
     <string name="sync_protocol_webdav">WebDAV</string>
     <string name="sync_s3_provider_label">バケット プロバイダー</string>
@@ -358,13 +338,11 @@
     <string name="sync_s3_region_hint">Cloudflare R2 の場合は \"auto\"</string>
     <string name="sync_s3_access_key_id">Access Key ID</string>
     <string name="sync_s3_secret_access_key">Secret Access Key</string>
-    <string name="sync_s3_force_path_style">Path-style URL を強制</string>
-    <string name="sync_s3_force_path_style_hint">MinIO やプライベート IP ゲートウェイで必要です</string>
+    <string name="sync_s3_force_path_style">Path-style アドレス (MinIO / 内網)</string>
     <string name="sync_connected_badge">接続済み</string>
     <string name="sync_provider_ready">%1$s は同期の準備ができています。</string>
     <string name="sync_test_failed">接続に失敗しました。認証情報と URL を確認してください。</string>
     <string name="sync_section_encryption">エンドツーエンド暗号化</string>
-    <string name="sync_section_encryption_desc">文字起こしとデータはアップロード前にローカルで暗号化されます。</string>
     <string name="sync_confirm_password">マスター パスワード（確認）</string>
     <string name="sync_recommended">推奨</string>
     <string name="sync_save_and_enable">保存して同期を有効化</string>
@@ -386,7 +364,6 @@
     <string name="sync_hours_ago">%1$d 時間前</string>
     <string name="sync_never">未同期</string>
     <string name="sync_not_scheduled">未スケジュール</string>
-    <string name="sync_preset_hint">クラウド同期に含めるデータ範囲を選択します。</string>
     <string name="sync_scope_content_desc">文字起こしとプロジェクト</string>
     <string name="sync_scope_standard_desc">文字起こし・要約・ルール設定</string>
     <string name="sync_scope_full_desc">ワークスペース全体とプロファイル</string>
@@ -396,7 +373,6 @@
     <string name="sync_view_key">表示</string>
     <string name="sync_hide_key">非表示</string>
     <string name="sync_password_changed_success">マスター パスワードを更新しました。</string>
-    <string name="sync_conflict_center_hint">確認が必要な同時編集の競合を解決します。</string>
     <string name="sync_no_conflicts">未解決の競合はありません。すべてのデータが同期されています。</string>
     <string name="sync_inspect_conflict">詳細を見る</string>
     <string name="sync_pair_summary_endpoint">エンドポイント：%1$s</string>
@@ -505,8 +481,6 @@
     <string name="action_show_password">パスワードを表示</string>
     <string name="action_hide_password">パスワードを隠す</string>
     <string name="action_dismiss">閉じる</string>
-    <string name="settings_general_heading">一般・診断</string>
-    <string name="settings_general_summary">更新、ダウンロードミラー、ログ、ストレージ、環境診断</string>
     <string name="about_update_notification_title">Sona %1$s アップデート</string>
     <string name="about_update_downloading">アップデートをダウンロード中…</string>
     <string name="about_update_downloading_percent">アップデートをダウンロード中 (%1$d%%)</string>
@@ -524,8 +498,6 @@
     <string name="about_update_unignore">スキップ解除</string>
     <string name="about_switch_mirror">ミラー: %1$s</string>
     <string name="about_retry_download">ダウンロードを再試行</string>
-    <string name="about_update_preferences">アップデート・ダウンロード設定</string>
-    <string name="about_update_preferences_summary">ミラー: %1$s · 自動確認、Wi-Fi、ログ・診断</string>
     <string name="about_cellular_confirm_title">モバイル回線でダウンロードしますか？</string>
     <string name="about_cellular_confirm_body_size">従量制のモバイル回線に接続されています。アップデート（%1$s）を今すぐダウンロードしますか？</string>
     <string name="about_cellular_confirm_body">従量制のモバイル回線に接続されています。アップデートを今すぐダウンロードしますか？</string>
@@ -537,19 +509,14 @@
     <string name="general_logs_exported_notice">ログと診断レポートをエクスポートしました。</string>
     <string name="general_logs_cleared_notice">アプリログを消去しました。</string>
     <string name="general_operation_failed">操作に失敗しました。もう一度お試しください。</string>
-    <string name="general_updates_downloads_heading">アップデートとダウンロード</string>
     <string name="general_auto_check_updates">起動時にアップデートを自動確認</string>
-    <string name="general_auto_check_updates_desc">起動時に新しい Sona Android 版の有無をバックグラウンドで確認します</string>
     <string name="general_wifi_only_updates">Wi-Fi 接続時のみアップデートをダウンロード</string>
-    <string name="general_wifi_only_updates_desc">従量制のモバイル回線での APK ダウンロードを防止します</string>
     <string name="general_download_mirror">ダウンロードミラー</string>
     <string name="general_ignored_version_title">スキップ中のアップデート</string>
-    <string name="general_ignored_version_desc">ビルド番号 %1$d の更新通知を現在スキップしています</string>
     <string name="general_ignored_version_reset">リセット</string>
     <string name="general_logging_heading">ログ記録</string>
     <string name="general_log_level">ログレベル</string>
     <string name="general_log_file_title">診断ログバッファ</string>
-    <string name="general_log_file_size">現在のログサイズ: %1$s</string>
     <string name="general_logs_clear">消去</string>
     <string name="general_logs_export">エクスポート</string>
     <string name="general_diagnostics_heading">環境・モデル診断</string>
@@ -594,4 +561,33 @@
     <string name="log_level_info">Info</string>
     <string name="log_level_warn">Warn</string>
     <string name="log_level_error">Error</string>
+    <string name="settings_category_appearance_language">外観と言語</string>
+    <string name="settings_category_speech_ai">音声と AI</string>
+    <string name="settings_category_data_sync">データと同期</string>
+    <string name="settings_category_app_support">アプリとサポート</string>
+    <string name="settings_local_models_heading">ローカル音声モデル</string>
+    <string name="settings_online_models_heading">オンライン音声モデル</string>
+    <string name="settings_storage_heading">ストレージとキャッシュ</string>
+    <string name="settings_updates_heading">アップデートとダウンロード</string>
+    <string name="settings_diagnostics_heading">診断とログ</string>
+    <string name="model_mode_live">リアルタイム</string>
+    <string name="model_mode_batch">ファイル</string>
+    <string name="model_set_default_live">リアルタイム既定に設定</string>
+    <string name="model_set_default_batch">ファイル既定に設定</string>
+    <string name="model_default_live_active">リアルタイム既定</string>
+    <string name="model_default_batch_active">ファイル既定</string>
+    <string name="online_providers_configured_heading">設定済み</string>
+    <string name="online_providers_more_heading">その他のプロバイダー</string>
+    <string name="online_providers_all_heading">すべてのプロバイダー</string>
+    <string name="online_provider_status_unconfigured">未設定</string>
+    <string name="online_provider_status_configured">設定済み</string>
+    <string name="online_provider_get_api_key">API キーを取得</string>
+    <string name="online_provider_models_heading">モデル</string>
+    <string name="online_field_endpoint">エンドポイント</string>
+    <string name="online_model_test_connection">接続テスト</string>
+    <string name="online_model_test_success">接続成功 (%1$d ms)</string>
+    <string name="online_model_test_failed">接続失敗</string>
+    <plurals name="online_provider_status_enabled_count">
+        <item quantity="other">%1$d 件のモデル</item>
+    </plurals>
 </resources>

@@ -164,8 +164,8 @@ fun <T> SonaSingleChoiceDialog(
 }
 
 /**
- * Native Android setting row displaying a title, the currently selected value,
- * and a picker affordance that opens a [SonaSingleChoiceDialog].
+ * Native Android setting row displaying a single-line title with the currently
+ * selected value and a trailing picker affordance that opens a [SonaSingleChoiceDialog].
  */
 @Composable
 fun SonaOptionSettingRow(
@@ -176,9 +176,9 @@ fun SonaOptionSettingRow(
     enabled: Boolean = true,
     leadingContent: (@Composable () -> Unit)? = null,
 ) {
-    TwoLineItemRow(
+    SingleLineSettingRow(
         headline = headline,
-        supportingText = selectedValueText,
+        trailingValue = selectedValueText,
         leadingContent = leadingContent,
         trailingContent = {
             Icon(

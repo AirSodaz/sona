@@ -48,7 +48,7 @@ class LiveRecordingCoordinatorTest {
 
         val engine = fakes.transcription.openedRequests.single().engine
         assertEquals(StreamingEngineConfig.LocalSherpa(localConfig), engine)
-        assertFalse(fakes.calls.contains("credential.load.VOLCENGINE_DOUBAO"))
+        assertFalse(fakes.calls.contains("credential.load.volcengine-doubao"))
         assertFalse(fakes.calls.contains("provider.load"))
         coordinator.stop()
     }
@@ -515,7 +515,7 @@ class LiveRecordingCoordinatorTest {
         assertEquals("cancel start", cancellation?.message)
         assertEquals(LiveRecordingState.Idle, coordinator.state.value)
         assertEquals(
-            listOf("credential.load.VOLCENGINE_DOUBAO", "provider.load", "id.next", "history.create"),
+            listOf("credential.load.volcengine-doubao", "provider.load", "id.next", "history.create"),
             fakes.calls,
         )
     }
@@ -1037,7 +1037,7 @@ class LiveRecordingCoordinatorTest {
         coordinator.start()
 
         assertEquals(LiveRecordingState.NeedsConfiguration, coordinator.state.value)
-        assertEquals(listOf("credential.load.VOLCENGINE_DOUBAO"), fakes.calls)
+        assertEquals(listOf("credential.load.volcengine-doubao"), fakes.calls)
     }
 
     @Test
@@ -1201,7 +1201,7 @@ class LiveRecordingCoordinatorTest {
         )
         assertEquals(
             listOf(
-                "credential.load.VOLCENGINE_DOUBAO",
+                "credential.load.volcengine-doubao",
                 "provider.load",
                 "id.next",
                 "history.create",
@@ -1244,7 +1244,7 @@ class LiveRecordingCoordinatorTest {
             ),
             coordinator.state.value,
         )
-        assertEquals(listOf("credential.load.VOLCENGINE_DOUBAO", "provider.load"), fakes.calls)
+        assertEquals(listOf("credential.load.volcengine-doubao", "provider.load"), fakes.calls)
     }
 
     @Test
@@ -1265,8 +1265,35 @@ class LiveRecordingCoordinatorTest {
         coordinator.start()
 
         assertEquals(LiveRecordingState.NeedsConfiguration, coordinator.state.value)
-        assertEquals(listOf("credential.load.VOLCENGINE_DOUBAO"), fakes.calls)
+        assertEquals(listOf("credential.load.volcengine-doubao"), fakes.calls)
     }
+
+    @Test
+    fun `batch-only online provider transitions to NeedsConfiguration before creating recording resources`() =
+        runTest {
+            val fakes = RecordingFakes()
+            fakes.providerCatalog.failure = UnsupportedStreamingProviderException("batch only")
+            val coordinator = LiveRecordingCoordinator(
+                credentialResolver = fakes.credentialResolver,
+                providerCatalog = fakes.providerCatalog,
+                microphoneCapture = fakes.microphone,
+                streamingTranscription = fakes.transcription,
+                history = fakes.history,
+                monotonicClock = fakes.monotonicClock,
+                recordingIds = fakes.recordingIds,
+                scope = backgroundScope,
+                recognitionSettings = {
+                    RecognitionSettings(
+                        liveSelection = AsrModelSelection.Online(OnlineAsrProviderIds.GROQ_WHISPER),
+                    )
+                },
+            )
+
+            coordinator.start()
+
+            assertEquals(LiveRecordingState.NeedsConfiguration, coordinator.state.value)
+            assertEquals(listOf("credential.load.groq-whisper", "provider.load"), fakes.calls)
+        }
 
     @Test
     fun `starts streams and completes a recording in application order`() = runTest {
@@ -1285,7 +1312,7 @@ class LiveRecordingCoordinatorTest {
         coordinator.start()
         assertTrue(coordinator.state.value is LiveRecordingState.Recording)
         assertEquals(
-            listOf(OnlineAsrProvider.VOLCENGINE_DOUBAO),
+            listOf(OnlineAsrProviderIds.VOLCENGINE_DOUBAO),
             fakes.credentialResolver.requestedProviders,
         )
 
@@ -1311,7 +1338,7 @@ class LiveRecordingCoordinatorTest {
         assertEquals(LiveRecordingState.Completed("live-1"), coordinator.state.value)
         assertEquals(
             listOf(
-                "credential.load.VOLCENGINE_DOUBAO",
+                "credential.load.volcengine-doubao",
                 "provider.load",
                 "id.next",
                 "history.create",
@@ -1353,7 +1380,7 @@ class LiveRecordingCoordinatorTest {
         assertEquals(RecordingFailureCategory.STARTUP, failure.category)
         assertEquals("Unable to start live transcription.", failure.message)
         assertFalse(failure.message.contains("keystore alias and plaintext detail"))
-        assertEquals(listOf("credential.load.VOLCENGINE_DOUBAO"), fakes.calls)
+        assertEquals(listOf("credential.load.volcengine-doubao"), fakes.calls)
     }
 
     @Test

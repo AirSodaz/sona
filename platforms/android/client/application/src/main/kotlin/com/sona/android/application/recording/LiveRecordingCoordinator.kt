@@ -396,12 +396,8 @@ class LiveRecordingCoordinator(
             }
 
             is AsrModelSelection.Online -> {
-                if (!selection.provider.supportsStreaming) {
-                    mutableState.value = LiveRecordingState.NeedsConfiguration
-                    return null
-                }
                 val credential = try {
-                    credentialResolver.load(selection.provider)
+                    credentialResolver.load(selection.providerId)
                 } catch (error: CancellationException) {
                     throw error
                 } catch (_: Exception) {
@@ -418,9 +414,15 @@ class LiveRecordingCoordinator(
                     null
                 } else {
                     val profile = try {
-                        providerCatalog.loadVolcengineStreamingProfile()
+                        providerCatalog.loadStreamingProfile(
+                            providerId = selection.providerId,
+                            modelId = selection.modelId,
+                        )
                     } catch (error: CancellationException) {
                         throw error
+                    } catch (_: UnsupportedStreamingProviderException) {
+                        mutableState.value = LiveRecordingState.NeedsConfiguration
+                        return null
                     } catch (_: Exception) {
                         mutableState.value = LiveRecordingState.Failed(
                             RecordingFailure(
@@ -433,8 +435,10 @@ class LiveRecordingCoordinator(
                     if (
                         profile.providerId.isBlank() ||
                         profile.profileId.isBlank() ||
-                        profile.streamingEndpoint.isBlank() ||
-                        profile.streamingResourceId.isBlank()
+                        (
+                            profile.providerId == OnlineAsrProviderIds.VOLCENGINE_DOUBAO &&
+                                (profile.streamingEndpoint.isBlank() || profile.streamingResourceId.isBlank())
+                            )
                     ) {
                         mutableState.value = LiveRecordingState.Failed(
                             RecordingFailure(

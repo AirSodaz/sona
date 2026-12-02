@@ -15,7 +15,10 @@ enum class AsrMode {
 
 sealed interface AsrModelSelection {
     data class Local(val modelId: String) : AsrModelSelection
-    data class Online(val provider: OnlineAsrProvider) : AsrModelSelection
+    data class Online(
+        val providerId: String,
+        val modelId: String? = null,
+    ) : AsrModelSelection
 }
 
 data class LocalAsrModel(
@@ -116,10 +119,10 @@ data class LocalAsrDeviceCapabilities(
 
 data class RecognitionSettings(
     val liveSelection: AsrModelSelection? = AsrModelSelection.Online(
-        OnlineAsrProvider.VOLCENGINE_DOUBAO,
+        OnlineAsrProviderIds.VOLCENGINE_DOUBAO,
     ),
     val batchSelection: AsrModelSelection? = AsrModelSelection.Online(
-        OnlineAsrProvider.VOLCENGINE_DOUBAO,
+        OnlineAsrProviderIds.VOLCENGINE_DOUBAO,
     ),
     val installedModels: List<LocalAsrModel> = emptyList(),
 ) {

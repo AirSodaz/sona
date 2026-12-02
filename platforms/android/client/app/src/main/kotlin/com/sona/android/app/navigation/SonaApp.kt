@@ -60,9 +60,9 @@ import com.sona.android.app.feature.settings.AboutSettingsUiState
 import com.sona.android.app.feature.settings.AboutUpdateStatus
 import com.sona.android.app.feature.settings.AppLanguage
 import com.sona.android.app.feature.settings.AppearanceSettingsUiState
-import com.sona.android.app.feature.settings.CloudTranscriptionSettingsUiState
 import com.sona.android.app.feature.settings.GeneralDiagnosticsUiState
 import com.sona.android.app.feature.settings.LlmSettingsUiState
+import com.sona.android.app.feature.settings.OnlineModelsUiState
 import com.sona.android.app.feature.settings.RecognitionSettingsUiState
 import com.sona.android.app.feature.settings.SettingsScreen
 import com.sona.android.app.feature.settings.SettingsSection
@@ -84,7 +84,7 @@ import com.sona.android.application.library.HistorySortOrder
 import com.sona.android.application.recording.AsrModelSelection
 import com.sona.android.application.recording.AsrSelectionSlot
 import com.sona.android.application.recording.LiveRecordingState
-import com.sona.android.application.recording.OnlineAsrProvider
+import com.sona.android.application.recording.OnlineAsrProviderIds
 import com.sona.android.application.recording.TranscriptSegment
 import com.sona.android.application.sync.DiscoveredVaultSummary
 import com.sona.android.application.sync.SyncConflictResolution
@@ -102,7 +102,7 @@ internal fun SonaApp(
     recordingState: LiveRecordingState,
     libraryState: LibraryUiState,
     appearanceState: AppearanceSettingsUiState,
-    cloudTranscriptionState: CloudTranscriptionSettingsUiState,
+    onlineModelsState: OnlineModelsUiState = OnlineModelsUiState(),
     recognitionSettingsState: RecognitionSettingsUiState,
     syncState: SyncSettingsUiState,
     generalDiagnosticsState: GeneralDiagnosticsUiState = GeneralDiagnosticsUiState(),
@@ -200,10 +200,14 @@ internal fun SonaApp(
     onCancelAudioImportJob: (String) -> Unit = { onCancelAudioImport() },
     onDismissFailedAudioImport: (String?) -> Unit = {},
     onTranscribeWithCurrentEngine: (HistoryItem) -> Unit,
-    onCloudProviderSelected: (OnlineAsrProvider) -> Unit,
+    onCloudProviderSelected: (String) -> Unit,
+    onOpenOnlineProvider: (String) -> Unit = onCloudProviderSelected,
     onCloudApiKeyInputChanged: (String) -> Unit,
-    onSaveCloudApiKey: () -> Unit,
-    onClearCloudApiKey: () -> Unit,
+    onSaveCloudApiKey: (String) -> Unit,
+    onClearCloudApiKey: (String) -> Unit,
+    onUpdateOnlineProviderField: (String, String, String) -> Unit = { _, _, _ -> },
+    onSetOnlineModelAdded: (String, String, Boolean) -> Unit = { _, _, _ -> },
+    onTestOnlineModelConnection: (String, String) -> Unit = { _, _ -> },
     onSelectModel: (AsrSelectionSlot, AsrModelSelection?) -> Unit,
     onDownloadLocalModel: (String) -> Unit,
     onValidateLocalModel: (String) -> Unit,
@@ -327,10 +331,17 @@ internal fun SonaApp(
             }
         }
 
-        val navigateToSettingsSection: (SettingsSection, Boolean) -> Unit = { section, focusCloud ->
+        fun navigateToSettingsSection(
+            section: SettingsSection,
+            focusCloud: Boolean,
+            explicitProviderId: String? = null,
+        ) {
             recordingSheetExpanded = false
             if (focusCloud) {
-                onCloudProviderSelected(OnlineAsrProvider.VOLCENGINE_DOUBAO)
+                val targetProvider = explicitProviderId
+                    ?: (recognitionSettingsState.liveSelection as? AsrModelSelection.Online)?.providerId
+                    ?: OnlineAsrProviderIds.VOLCENGINE_DOUBAO
+                onCloudProviderSelected(targetProvider)
             }
             cloudCredentialFocusRequested = focusCloud
             requestedSettingsSection = section
@@ -362,13 +373,17 @@ internal fun SonaApp(
         }
 
         val onConfigureCredential = {
-            navigateToSettingsSection(SettingsSection.RECOGNITION, true)
+            navigateToSettingsSection(SettingsSection.ONLINE_MODELS, true, null)
         }
         val onConfigureRecognition = {
-            navigateToSettingsSection(SettingsSection.RECOGNITION, false)
+            val targetSection = when (recognitionSettingsState.liveSelection) {
+                is AsrModelSelection.Local -> SettingsSection.LOCAL_MODELS
+                else -> SettingsSection.ONLINE_MODELS
+            }
+            navigateToSettingsSection(targetSection, false, null)
         }
         val onConfigureLlm = {
-            navigateToSettingsSection(SettingsSection.LLM, false)
+            navigateToSettingsSection(SettingsSection.LLM, false, null)
         }
 
         val isRecordingActive = recordingState.isCaptureActive()
@@ -519,7 +534,6 @@ internal fun SonaApp(
                             LibraryScreen(
                                 state = libraryState,
                                 recognitionSettings = recognitionSettingsState,
-                                configuredProviders = cloudTranscriptionState.configuredProviders,
                                 onRefresh = onRefreshLibrary,
                                 onLoadMore = onLoadMoreLibrary,
                                 onRetry = onRetryLibrary,
@@ -675,7 +689,7 @@ internal fun SonaApp(
                                 sectionRequestToken = settingsSectionRequestToken,
                                 bootstrapState = bootstrapState,
                                 appearanceState = appearanceState,
-                                cloudTranscriptionState = cloudTranscriptionState,
+                                onlineModelsState = onlineModelsState,
                                 recognitionSettingsState = recognitionSettingsState,
                                 syncState = syncState,
                                 generalDiagnosticsState = generalDiagnosticsState,
@@ -715,9 +729,13 @@ internal fun SonaApp(
                                 onBuildDiagnosticReport = onBuildDiagnosticReport,
                                 onDismissGeneralNotice = onDismissGeneralNotice,
                                 onCloudProviderSelected = onCloudProviderSelected,
+                                onOpenOnlineProvider = onOpenOnlineProvider,
                                 onCloudApiKeyInputChanged = onCloudApiKeyInputChanged,
                                 onSaveCloudApiKey = onSaveCloudApiKey,
                                 onClearCloudApiKey = onClearCloudApiKey,
+                                onUpdateOnlineProviderField = onUpdateOnlineProviderField,
+                                onSetOnlineModelAdded = onSetOnlineModelAdded,
+                                onTestOnlineModelConnection = onTestOnlineModelConnection,
                                 onSelectModel = onSelectModel,
                                 onDownloadLocalModel = onDownloadLocalModel,
                                 onValidateLocalModel = onValidateLocalModel,
@@ -886,7 +904,7 @@ internal fun SonaApp(
                 RecordScreen(
                     bootstrapState = bootstrapState,
                     recordingState = recordingState,
-                    configuredProviders = cloudTranscriptionState.configuredProviders,
+                    onlineModelsState = onlineModelsState,
                     recognitionSettings = recognitionSettingsState,
                     isExpanded = recordingSheetExpanded,
                     persistedSegments = lastRecordingSegments,
@@ -905,6 +923,9 @@ internal fun SonaApp(
                         onSelectModel(AsrSelectionSlot.LIVE, selection)
                     },
                     onConfigureCredential = onConfigureCredential,
+                    onConfigureOnlineProvider = { providerId ->
+                        navigateToSettingsSection(SettingsSection.ONLINE_MODELS, true, providerId)
+                    },
                     onConfigureRecognition = onConfigureRecognition,
                     onViewCompleted = openCompletedHistory,
                     onMinimize = { recordingSheetExpanded = false },

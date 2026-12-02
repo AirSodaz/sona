@@ -28,7 +28,7 @@ import com.sona.android.app.feature.recording.RecordingViewModel
 import com.sona.android.app.feature.settings.AppLanguage
 import com.sona.android.app.feature.settings.AboutSettingsViewModel
 import com.sona.android.app.feature.settings.AppearanceSettingsViewModel
-import com.sona.android.app.feature.settings.CloudTranscriptionSettingsViewModel
+import com.sona.android.app.feature.settings.OnlineModelsViewModel
 import com.sona.android.app.feature.settings.RecognitionSettingsViewModel
 import com.sona.android.app.feature.settings.SyncSettingsViewModel
 import com.sona.android.app.feature.settings.LlmSettingsViewModel
@@ -119,9 +119,14 @@ class MainActivity : AppCompatActivity() {
                     onUpdateCacheCleared = aboutSettingsViewModel::onUpdateCacheCleared,
                 ),
             )
-            val cloudTranscriptionViewModel: CloudTranscriptionSettingsViewModel = viewModel(
-                factory = CloudTranscriptionSettingsViewModel.factory(
-                    container.batchCredentialSettings,
+            val onlineModelsViewModel: OnlineModelsViewModel = viewModel(
+                factory = OnlineModelsViewModel.factory(
+                    credentialSettings = container.batchCredentialSettings,
+                    credentialResolver = container.batchCredentialResolver,
+                    catalogPort = container.onlineAsrCatalog,
+                    configPort = container.onlineAsrConfig,
+                    connectionTestPort = container.onlineAsrConnectionTest,
+                    recognitionSettings = container.recognitionSettings,
                 ),
             )
             val recognitionSettingsViewModel: RecognitionSettingsViewModel = viewModel(
@@ -145,7 +150,7 @@ class MainActivity : AppCompatActivity() {
             val libraryState by libraryViewModel.state.collectAsStateWithLifecycle()
             val appearanceState by appearanceSettingsViewModel.state.collectAsStateWithLifecycle()
             val aboutState by aboutSettingsViewModel.state.collectAsStateWithLifecycle()
-            val cloudTranscriptionState by cloudTranscriptionViewModel.uiState
+            val onlineModelsState by onlineModelsViewModel.uiState
                 .collectAsStateWithLifecycle()
             val recognitionSettingsState by recognitionSettingsViewModel.uiState
                 .collectAsStateWithLifecycle()
@@ -185,7 +190,7 @@ class MainActivity : AppCompatActivity() {
                 recordingState = recordingState,
                 libraryState = libraryState,
                 appearanceState = appearanceState,
-                cloudTranscriptionState = cloudTranscriptionState,
+                onlineModelsState = onlineModelsState,
                 recognitionSettingsState = recognitionSettingsState,
                 syncState = syncState,
                 generalDiagnosticsState = generalDiagnosticsState,
@@ -293,10 +298,14 @@ class MainActivity : AppCompatActivity() {
                 onCancelAudioImportJob = libraryViewModel::cancelAudioImportJob,
                 onDismissFailedAudioImport = libraryViewModel::dismissAudioImportFailure,
                 onTranscribeWithCurrentEngine = libraryViewModel::transcribeWithCurrentEngine,
-                onCloudProviderSelected = cloudTranscriptionViewModel::selectProvider,
-                onCloudApiKeyInputChanged = cloudTranscriptionViewModel::onApiKeyInputChanged,
-                onSaveCloudApiKey = cloudTranscriptionViewModel::saveApiKey,
-                onClearCloudApiKey = cloudTranscriptionViewModel::clearApiKey,
+                onCloudProviderSelected = onlineModelsViewModel::selectProvider,
+                onOpenOnlineProvider = onlineModelsViewModel::openProvider,
+                onCloudApiKeyInputChanged = onlineModelsViewModel::onApiKeyInputChanged,
+                onSaveCloudApiKey = onlineModelsViewModel::saveApiKey,
+                onClearCloudApiKey = onlineModelsViewModel::clearApiKey,
+                onUpdateOnlineProviderField = onlineModelsViewModel::updateProviderField,
+                onSetOnlineModelAdded = onlineModelsViewModel::setModelAdded,
+                onTestOnlineModelConnection = onlineModelsViewModel::testModelConnection,
                 onSelectModel = recognitionSettingsViewModel::selectModel,
                 onDownloadLocalModel = recognitionSettingsViewModel::downloadLocalModel,
                 onValidateLocalModel = recognitionSettingsViewModel::validateLocalModel,
