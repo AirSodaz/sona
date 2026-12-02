@@ -69,7 +69,7 @@ test('bumpVersionFiles updates all 6 configuration files accurately in a reposit
     fs.mkdirSync(androidAppDir, { recursive: true });
     fs.writeFileSync(
       path.join(androidAppDir, 'build.gradle.kts'),
-      'val sonaAndroidVersionName = suppliedAndroidVersionName.ifEmpty { "0.8.1" }\n',
+      'val sonaFallbackSemver = "0.8.1"\n',
       'utf8',
     );
 
@@ -114,7 +114,7 @@ test('bumpVersionFiles updates all 6 configuration files accurately in a reposit
     // Verify Android app gradle
     assert.match(
       fs.readFileSync(path.join(androidAppDir, 'build.gradle.kts'), 'utf8'),
-      /suppliedAndroidVersionName\.ifEmpty \{ "0\.8\.2" \}/u,
+      /val sonaFallbackSemver = "0\.8\.2"/u,
     );
 
     // Verify Android sample-consumer gradle.properties

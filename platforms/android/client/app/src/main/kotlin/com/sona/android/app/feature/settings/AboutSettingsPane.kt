@@ -1,5 +1,6 @@
 package com.sona.android.app.feature.settings
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -40,16 +41,18 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -68,7 +71,7 @@ private const val PROJECT_URL = "https://github.com/AirSodaz/sona"
 @Composable
 internal fun AboutSettingsPane(
     state: AboutSettingsUiState,
-    onShown: () -> Unit,
+    onDisposed: () -> Unit,
     onCheckForUpdates: () -> Unit,
     modifier: Modifier = Modifier,
     onDownloadUpdate: () -> Unit = {},
@@ -87,7 +90,9 @@ internal fun AboutSettingsPane(
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     var mirrorPickerVisible by rememberSaveable { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) { onShown() }
+    DisposableEffect(Unit) {
+        onDispose { onDisposed() }
+    }
 
     Column(
         modifier = modifier
@@ -128,25 +133,20 @@ internal fun AboutSettingsPane(
                         )
                     }
                     Spacer(Modifier.width(16.dp))
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
                             text = state.build.appName,
                             style = MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.SemiBold,
                         )
-                        Text(
-                            text = stringResource(
-                                R.string.about_version_value,
-                                state.build.versionName,
-                                state.build.versionCode,
-                            ),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        VersionChannelBadge(
+                            displayVersion = state.build.displayVersion,
+                            channel = state.build.channel,
                         )
                         Text(
-                            text = stringResource(state.build.channel.labelRes),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
+                            text = stringResource(R.string.about_build_code, state.build.versionCode),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
@@ -163,7 +163,7 @@ internal fun AboutSettingsPane(
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.primary,
                     )
-                    if (state.build.channel.isUpdateSupported) {
+                    if (state.build.isUpdateSupported) {
                         UpdateStatus(
                             status = state.updateStatus,
                             downloadMirror = state.downloadMirror,
@@ -523,9 +523,9 @@ private fun UpdateStatus(
                         }
                     }
                 }
+                is AboutUpdateStatus.UpToDate -> Unit
                 AboutUpdateStatus.Idle,
-                AboutUpdateStatus.Checking,
-                is AboutUpdateStatus.UpToDate -> {
+                AboutUpdateStatus.Checking -> {
                     FilledTonalButton(
                         onClick = onCheckForUpdates,
                         enabled = status !is AboutUpdateStatus.Checking,
@@ -536,6 +536,52 @@ private fun UpdateStatus(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun VersionChannelBadge(
+    displayVersion: String,
+    channel: AppUpdateChannel,
+) {
+    val channelColor = when (channel) {
+        AppUpdateChannel.STABLE -> Color(0xFF16A34A)
+        AppUpdateChannel.NIGHTLY -> Color(0xFF8B5CF6)
+        AppUpdateChannel.CI -> Color(0xFF3B82F6)
+        AppUpdateChannel.DEV -> Color(0xFFF59E0B)
+    }
+    val borderColor = if (channel == AppUpdateChannel.STABLE) {
+        MaterialTheme.colorScheme.outlineVariant
+    } else {
+        channelColor.copy(alpha = 0.35f)
+    }
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+        border = BorderStroke(1.dp, borderColor),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = "v$displayVersion",
+                style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = "/",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+            )
+            Text(
+                text = stringResource(channel.labelRes),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = channelColor,
+            )
         }
     }
 }

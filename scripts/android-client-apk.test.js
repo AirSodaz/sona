@@ -126,14 +126,65 @@ test('APK verification rejects every required native library under a foreign ABI
   }
 });
 
-test('Android build identity resolves stable defaults and explicit nightly values', async () => {
-  const { resolveAndroidClientBuildIdentity } = await loadAndroidClientVerifier();
+test('Android build identity aligns channel and version defaults with desktop build info', async () => {
+  const {
+    resolveAndroidClientBuildIdentity,
+    resolveAndroidClientBuildInfo,
+  } = await loadAndroidClientVerifier();
+  const escapedVersion = projectVersion.replaceAll('.', '\\.');
 
-  assert.deepEqual(resolveAndroidClientBuildIdentity({}), {
-    channel: 'stable',
+  const localDev = resolveAndroidClientBuildIdentity({});
+  assert.equal(localDev.channel, 'dev');
+  assert.equal(localDev.applicationId, 'com.sona.android');
+  assert.equal(localDev.appName, 'Sona');
+  assert.equal(localDev.versionCode, 1);
+  assert.match(
+    localDev.versionName,
+    new RegExp(`^${escapedVersion}\\+dev\\.(?:[0-9a-f]+|unknown)(?:\\.dirty)?$`, 'u'),
+  );
+
+  assert.deepEqual(resolveAndroidClientBuildInfo({
+    SONA_COMMIT_SHA: 'abc1234',
+    SONA_IS_DIRTY: 'false',
+  }), {
+    channel: 'dev',
     applicationId: 'com.sona.android',
     appName: 'Sona',
     versionCode: 1,
+    versionName: `${projectVersion}+dev.abc1234`,
+    semver: projectVersion,
+    commitSha: 'abc1234',
+    isDirty: false,
+    buildNumber: null,
+    buildTimestamp: resolveAndroidClientBuildInfo({
+      SONA_COMMIT_SHA: 'abc1234',
+      SONA_IS_DIRTY: 'false',
+    }).buildTimestamp,
+    displayVersion: `${projectVersion}+dev.abc1234`,
+    isUpdateSupported: false,
+  });
+
+  assert.deepEqual(resolveAndroidClientBuildIdentity({
+    CI: 'true',
+    GITHUB_RUN_NUMBER: '42',
+    SONA_COMMIT_SHA: 'abc1234',
+  }), {
+    channel: 'ci',
+    applicationId: 'com.sona.android',
+    appName: 'Sona',
+    versionCode: 42,
+    versionName: `${projectVersion}+ci.42.abc1234`,
+  });
+
+  assert.deepEqual(resolveAndroidClientBuildIdentity({
+    GITHUB_REF: `refs/tags/v${projectVersion}`,
+    CI: 'true',
+    GITHUB_RUN_NUMBER: '77',
+  }), {
+    channel: 'stable',
+    applicationId: 'com.sona.android',
+    appName: 'Sona',
+    versionCode: 77,
     versionName: projectVersion,
   });
 

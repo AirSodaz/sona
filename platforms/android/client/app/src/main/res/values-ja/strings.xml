@@ -153,10 +153,10 @@
     <string name="action_clear_credential">消去</string>
     <string name="appearance_heading">外観</string>
     <string name="about_heading">このアプリについて</string>
-    <string name="about_version_value">バージョン %1$s（%2$d）</string>
+    <string name="about_build_code">ビルド %1$d</string>
     <string name="about_channel_stable">安定版</string>
     <string name="about_channel_nightly">Nightly</string>
-    <string name="about_channel_ci">CI</string>
+    <string name="about_channel_ci">CI Build</string>
     <string name="about_channel_dev">Dev</string>
     <string name="about_update_heading">更新</string>
     <string name="about_update_idle">新しいバージョンがあるか確認します</string>

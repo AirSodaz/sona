@@ -24,10 +24,19 @@ data class AppBuildInfo(
     val versionName: String,
     val versionCode: Int,
     val channel: AppUpdateChannel,
+    val semver: String = versionName,
+    val commitSha: String = "unknown",
+    val isDirty: Boolean = false,
+    val buildNumber: String? = null,
+    val buildTimestamp: String = "",
+    val displayVersion: String = versionName,
+    val isUpdateSupported: Boolean = channel.isUpdateSupported,
 ) {
     init {
         require(appName.isNotBlank())
         require(versionName.isNotBlank())
+        require(semver.isNotBlank())
+        require(displayVersion.isNotBlank())
         require(versionCode in 1..MAXIMUM_ANDROID_VERSION_CODE)
     }
 }
@@ -135,6 +144,9 @@ class CheckForAppUpdate(
         current: AppBuildInfo,
         mirror: DownloadMirror = DownloadMirror.AUTO,
     ): AppUpdateCheckResult {
+        require(current.isUpdateSupported) {
+            "Auto-update is not supported for ${current.channel.wireValue} channel"
+        }
         val latest = updates.latestRelease(current.channel, mirror)
         require(latest.channel == current.channel) {
             "The update channel does not match the current build"

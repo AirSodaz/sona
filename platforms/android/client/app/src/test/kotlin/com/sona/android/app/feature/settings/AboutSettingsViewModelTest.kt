@@ -35,12 +35,26 @@ class AboutSettingsViewModelTest {
     val mainDispatcherRule = MainDispatcherRule()
 
     @Test
-    fun `automatic check runs once and publishes an available update`() = runTest {
-        val updates = FakeUpdatePort(release(versionCode = 12))
-        val viewModel = viewModel(updates)
+    fun `startup check runs once and keeps silent check idle when already up to date`() = runTest {
+        val updates = FakeUpdatePort(release(versionCode = 11))
+        val settings = FakeGeneralSettingsPort(GeneralSettings(autoCheckUpdates = true))
+        val viewModel = viewModel(updates, settings = settings)
 
-        viewModel.checkIfNeeded()
-        viewModel.checkIfNeeded()
+        viewModel.checkOnStartupIfEnabled()
+        viewModel.checkOnStartupIfEnabled()
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+
+        assertEquals(1, updates.calls)
+        assertTrue(viewModel.state.value.updateStatus is AboutUpdateStatus.Idle)
+    }
+
+    @Test
+    fun `startup check publishes an available update when newer version exists`() = runTest {
+        val updates = FakeUpdatePort(release(versionCode = 12))
+        val settings = FakeGeneralSettingsPort(GeneralSettings(autoCheckUpdates = true))
+        val viewModel = viewModel(updates, settings = settings)
+
+        viewModel.checkOnStartupIfEnabled()
         mainDispatcherRule.dispatcher.scheduler.runCurrent()
 
         assertEquals(1, updates.calls)
@@ -71,13 +85,13 @@ class AboutSettingsViewModelTest {
     }
 
     @Test
-    fun `manual retry checks again after an error`() = runTest {
+    fun `manual retry checks again after a manual check error`() = runTest {
         val updates = FakeUpdatePort(release()).apply {
             failure = SocketTimeoutException("network detail")
         }
         val viewModel = viewModel(updates)
 
-        viewModel.checkIfNeeded()
+        viewModel.checkForUpdates()
         mainDispatcherRule.dispatcher.scheduler.runCurrent()
         assertTrue(viewModel.state.value.updateStatus is AboutUpdateStatus.Error)
 
@@ -105,33 +119,46 @@ class AboutSettingsViewModelTest {
         mainDispatcherRule.dispatcher.scheduler.runCurrent()
     }
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     @Test
-    fun `equal version is reported as current`() = runTest {
+    fun `equal version is reported as up to date and resets to idle after delay or dispose`() = runTest {
         val updates = FakeUpdatePort(release(versionCode = 11))
         val viewModel = viewModel(updates)
 
         viewModel.checkForUpdates()
         mainDispatcherRule.dispatcher.scheduler.runCurrent()
-
         assertTrue(viewModel.state.value.updateStatus is AboutUpdateStatus.UpToDate)
-    }
 
-    @Test
-    fun `update check is skipped when channel does not support updates`() = runTest {
-        val updates = FakeUpdatePort(release())
-        val devBuild = build().copy(channel = AppUpdateChannel.DEV)
-        val viewModel = AboutSettingsViewModel(
-            build = devBuild,
-            checkForAppUpdate = CheckForAppUpdate(updates),
-        )
-
-        viewModel.checkIfNeeded()
+        mainDispatcherRule.dispatcher.scheduler.advanceTimeBy(AboutSettingsViewModel.UPTODATE_RESET_DELAY_MS)
         mainDispatcherRule.dispatcher.scheduler.runCurrent()
-        assertEquals(0, updates.calls)
+        assertTrue(viewModel.state.value.updateStatus is AboutUpdateStatus.Idle)
 
         viewModel.checkForUpdates()
         mainDispatcherRule.dispatcher.scheduler.runCurrent()
-        assertEquals(0, updates.calls)
+        assertTrue(viewModel.state.value.updateStatus is AboutUpdateStatus.UpToDate)
+
+        viewModel.resetStatus()
+        assertTrue(viewModel.state.value.updateStatus is AboutUpdateStatus.Idle)
+    }
+
+    @Test
+    fun `update check is skipped when channel is dev or ci`() = runTest {
+        val updates = FakeUpdatePort(release())
+        for (channel in listOf(AppUpdateChannel.DEV, AppUpdateChannel.CI)) {
+            val unsupportedBuild = build().copy(channel = channel, isUpdateSupported = false)
+            val viewModel = AboutSettingsViewModel(
+                build = unsupportedBuild,
+                checkForAppUpdate = CheckForAppUpdate(updates),
+            )
+
+            viewModel.checkOnStartupIfEnabled()
+            mainDispatcherRule.dispatcher.scheduler.runCurrent()
+            assertEquals(0, updates.calls)
+
+            viewModel.checkForUpdates()
+            mainDispatcherRule.dispatcher.scheduler.runCurrent()
+            assertEquals(0, updates.calls)
+        }
     }
 
     @Test

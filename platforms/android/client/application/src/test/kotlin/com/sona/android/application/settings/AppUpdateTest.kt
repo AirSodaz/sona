@@ -2,6 +2,7 @@ package com.sona.android.application.settings
 
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -31,6 +32,36 @@ class AppUpdateTest {
     @Test(expected = IllegalArgumentException::class)
     fun `invalid build version code is rejected`() {
         build(versionCode = 0)
+    }
+
+    @Test
+    fun `channel update support and build metadata defaults match desktop specification`() {
+        assertTrue(AppUpdateChannel.STABLE.isUpdateSupported)
+        assertTrue(AppUpdateChannel.NIGHTLY.isUpdateSupported)
+        assertFalse(AppUpdateChannel.CI.isUpdateSupported)
+        assertFalse(AppUpdateChannel.DEV.isUpdateSupported)
+
+        val devBuild = AppBuildInfo(
+            appName = "Sona",
+            versionName = "1.2.3+dev.abc1234",
+            versionCode = 1,
+            channel = AppUpdateChannel.DEV,
+            semver = "1.2.3",
+            commitSha = "abc1234",
+            isDirty = true,
+            displayVersion = "1.2.3+dev.abc1234",
+        )
+        assertFalse(devBuild.isUpdateSupported)
+        assertEquals("1.2.3", devBuild.semver)
+        assertEquals("abc1234", devBuild.commitSha)
+        assertTrue(devBuild.isDirty)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `check for update rejects unsupported dev and ci builds`() = runTest {
+        checker(release(channel = AppUpdateChannel.DEV))(
+            build().copy(channel = AppUpdateChannel.DEV, isUpdateSupported = false),
+        )
     }
 
     @Test

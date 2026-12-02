@@ -1,5 +1,9 @@
 import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { getBuildInfo } from './get-build-info.mjs';
 
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const projectVersion = JSON.parse(
   fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
 ).version;
@@ -33,11 +37,20 @@ function parseAndroidVersionCode(value) {
 
 const validAndroidChannels = new Set(['stable', 'nightly', 'ci', 'dev']);
 
-function resolveAndroidClientBuildIdentity(environment = process.env) {
-  const channel = trimmedEnvironmentValue(environment, 'SONA_ANDROID_CHANNEL') || 'stable';
-  if (!validAndroidChannels.has(channel)) {
+function resolveAndroidClientBuildInfo(environment = process.env) {
+  const explicitChannel = trimmedEnvironmentValue(environment, 'SONA_ANDROID_CHANNEL').toLowerCase();
+  if (explicitChannel.length > 0 && !validAndroidChannels.has(explicitChannel)) {
     throw new Error('SONA_ANDROID_CHANNEL must be one of: stable, nightly, ci, dev');
   }
+
+  const buildInfo = getBuildInfo({
+    cwd: repoRoot,
+    packageVersion: projectVersion,
+    env: explicitChannel
+      ? { ...environment, SONA_CHANNEL: explicitChannel }
+      : environment,
+  });
+  const channel = buildInfo.channel;
 
   const suppliedVersionName = trimmedEnvironmentValue(
     environment,
@@ -47,19 +60,44 @@ function resolveAndroidClientBuildIdentity(environment = process.env) {
     environment,
     'SONA_ANDROID_VERSION_CODE',
   );
-  if (channel === 'nightly' && suppliedVersionName.length === 0) {
+  if (channel === 'nightly' && suppliedVersionName.length === 0 && !buildInfo.buildNumber) {
     throw new Error('SONA_ANDROID_VERSION_NAME is required for nightly builds');
   }
-  if (channel === 'nightly' && suppliedVersionCode.length === 0) {
+  if (channel === 'nightly' && suppliedVersionCode.length === 0 && !buildInfo.buildNumber) {
     throw new Error('SONA_ANDROID_VERSION_CODE is required for nightly builds');
   }
+
+  const versionName = suppliedVersionName || buildInfo.displayVersion;
+  const fallbackVersionCode =
+    channel === 'nightly' || channel === 'ci' || channel === 'stable'
+      ? (buildInfo.buildNumber ?? '1')
+      : '1';
+  const versionCode = parseAndroidVersionCode(suppliedVersionCode || fallbackVersionCode);
 
   return {
     channel,
     applicationId: channel === 'nightly' ? 'com.sona.android.nightly' : 'com.sona.android',
     appName: channel === 'nightly' ? 'Sona Nightly' : 'Sona',
-    versionCode: parseAndroidVersionCode(suppliedVersionCode || '1'),
-    versionName: suppliedVersionName || projectVersion,
+    versionCode,
+    versionName,
+    semver: buildInfo.semver,
+    commitSha: buildInfo.commitSha,
+    isDirty: buildInfo.isDirty,
+    buildNumber: buildInfo.buildNumber,
+    buildTimestamp: buildInfo.buildTimestamp,
+    displayVersion: versionName,
+    isUpdateSupported: buildInfo.isUpdateSupported,
+  };
+}
+
+function resolveAndroidClientBuildIdentity(environment = process.env) {
+  const info = resolveAndroidClientBuildInfo(environment);
+  return {
+    channel: info.channel,
+    applicationId: info.applicationId,
+    appName: info.appName,
+    versionCode: info.versionCode,
+    versionName: info.versionName,
   };
 }
 
@@ -191,9 +229,16 @@ function verifyAndroidClientOutputMetadata(metadataPath, expected) {
   }
 }
 
+const isDirectExecution = process.argv[1]
+  && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isDirectExecution && process.argv.includes('--print-build-info')) {
+  process.stdout.write(`${JSON.stringify(resolveAndroidClientBuildInfo())}\n`);
+}
+
 export {
   readZipEntries,
   resolveAndroidClientBuildIdentity,
+  resolveAndroidClientBuildInfo,
   verifyAndroidClientApk,
   verifyAndroidClientOutputMetadata,
 };

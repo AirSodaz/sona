@@ -9,10 +9,10 @@ on:
         type: string
         default: android-client
       channel:
-        description: Android build channel (stable, nightly, ci, or dev)
+        description: Android build channel override (stable, nightly, ci, or dev); empty resolves via get-build-info
         required: false
         type: string
-        default: stable
+        default: ""
       version_name:
         description: Android version name override
         required: false
@@ -31,10 +31,10 @@ on:
         type: string
         default: android-client
       channel:
-        description: Android build channel (stable, nightly, ci, or dev)
+        description: Android build channel override (stable, nightly, ci, or dev); empty resolves via get-build-info
         required: false
         type: string
-        default: stable
+        default: ""
       version_name:
         description: Android version name override
         required: false

@@ -297,14 +297,16 @@ use at least `0x4000` ELF load-segment alignment.
 GitHub Actions uses `.github/workflows/android-client.yml` as the reusable
 Android build entry point. Stable and nightly workflows call it with both ABIs
 and build debug-signed plus unsigned release APKs, producing four files for a
-tagged or nightly GitHub release. A manually dispatched Android workflow uses
-the stable channel by default and follows the same build and verification path.
+tagged or nightly GitHub release. Local builds default to the `dev` channel
+(`<semver>+dev.<sha>[.dirty]`) and CI/PR builds without an explicit channel
+resolve to `ci` (`<semver>+ci.<run>.<sha>`), matching the desktop client; both
+`dev` and `ci` builds disable update checks.
 
 Stable builds use the application ID `com.sona.android`, the application name
-`Sona`, and the version defaults from the app Gradle configuration. Nightly
-builds pass `SONA_ANDROID_CHANNEL=nightly` together with the workflow version
-and run number, producing `com.sona.android.nightly`, `Sona Nightly`, and a
-monotonically increasing nightly version. The separate application IDs let both
+`Sona`, and the tagged project version. Nightly builds pass
+`SONA_ANDROID_CHANNEL=nightly` together with the workflow version and run number,
+producing `com.sona.android.nightly`, `Sona Nightly`, and a monotonically
+increasing nightly version. The separate application IDs let stable and nightly
 channels be installed together, with independent Android app data and stored
 credentials.
 

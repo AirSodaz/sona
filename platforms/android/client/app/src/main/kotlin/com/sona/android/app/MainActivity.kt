@@ -84,14 +84,22 @@ class MainActivity : AppCompatActivity() {
             val appearanceSettingsViewModel: AppearanceSettingsViewModel = viewModel(
                 factory = AppearanceSettingsViewModel.factory(container.appearanceSettings),
             )
+            val buildInfo = AppBuildInfo(
+                appName = BuildConfig.APP_NAME,
+                versionName = BuildConfig.VERSION_NAME,
+                versionCode = BuildConfig.VERSION_CODE,
+                channel = AppUpdateChannel.fromWireValue(BuildConfig.UPDATE_CHANNEL),
+                semver = BuildConfig.BUILD_SEMVER,
+                commitSha = BuildConfig.COMMIT_SHA,
+                isDirty = BuildConfig.IS_DIRTY,
+                buildNumber = BuildConfig.BUILD_NUMBER.ifEmpty { null },
+                buildTimestamp = BuildConfig.BUILD_TIMESTAMP,
+                displayVersion = BuildConfig.DISPLAY_VERSION,
+                isUpdateSupported = BuildConfig.IS_UPDATE_SUPPORTED,
+            )
             val aboutSettingsViewModel: AboutSettingsViewModel = viewModel(
                 factory = AboutSettingsViewModel.factory(
-                    build = AppBuildInfo(
-                        appName = BuildConfig.APP_NAME,
-                        versionName = BuildConfig.VERSION_NAME,
-                        versionCode = BuildConfig.VERSION_CODE,
-                        channel = AppUpdateChannel.fromWireValue(BuildConfig.UPDATE_CHANNEL),
-                    ),
+                    build = buildInfo,
                     checkForAppUpdate = container.checkForAppUpdate,
                     updateDownloader = container.appUpdateDownloader,
                     apkInstaller = container.apkInstaller,
@@ -117,6 +125,7 @@ class MainActivity : AppCompatActivity() {
                     },
                     onBeforeClearTempCaches = aboutSettingsViewModel::cancelDownloadAndAwait,
                     onUpdateCacheCleared = aboutSettingsViewModel::onUpdateCacheCleared,
+                    build = buildInfo,
                 ),
             )
             val onlineModelsViewModel: OnlineModelsViewModel = viewModel(
@@ -213,7 +222,7 @@ class MainActivity : AppCompatActivity() {
                 onCustomSeedColorChanged = appearanceSettingsViewModel::setCustomSeedColor,
                 onPaletteStyleChanged = appearanceSettingsViewModel::setPaletteStyle,
                 onContrastLevelChanged = appearanceSettingsViewModel::setContrastLevel,
-                onAboutShown = aboutSettingsViewModel::checkIfNeeded,
+                onAboutDisposed = aboutSettingsViewModel::resetStatus,
                 onCheckForUpdates = aboutSettingsViewModel::checkForUpdates,
                 onDownloadUpdate = { aboutSettingsViewModel.startDownload() },
                 onCancelUpdateDownload = aboutSettingsViewModel::cancelDownload,

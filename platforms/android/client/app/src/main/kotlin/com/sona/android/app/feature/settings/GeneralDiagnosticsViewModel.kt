@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.sona.android.application.data.FileTransferPort
+import com.sona.android.application.settings.AppBuildInfo
 import com.sona.android.application.settings.AppLogLevel
 import com.sona.android.application.settings.AppLogPort
 import com.sona.android.application.settings.DiagnosticsPort
@@ -49,6 +50,7 @@ class GeneralDiagnosticsViewModel(
     private val permissionChecker: () -> Pair<Boolean, Boolean>,
     private val onBeforeClearTempCaches: (suspend () -> Unit)? = null,
     private val onUpdateCacheCleared: (() -> Unit)? = null,
+    private val build: AppBuildInfo? = null,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(GeneralDiagnosticsUiState())
     val state: StateFlow<GeneralDiagnosticsUiState> = mutableState.asStateFlow()
@@ -233,6 +235,13 @@ class GeneralDiagnosticsViewModel(
         val settings = mutableState.value.settings
         return buildString {
             appendLine("=== Sona Android Diagnostics ===")
+            build?.let { info ->
+                appendLine(
+                    "App: ${info.appName} v${info.displayVersion} (${info.channel.wireValue}, code ${info.versionCode})",
+                )
+                appendLine("Commit: ${info.commitSha}${if (info.isDirty) " (dirty)" else ""}")
+                appendLine("Update Supported: ${info.isUpdateSupported}")
+            }
             appendLine("Download Mirror: ${settings.downloadMirror.wireValue}")
             appendLine("Auto Check Updates: ${settings.autoCheckUpdates}")
             appendLine("Wi-Fi Only Updates: ${settings.wifiOnlyUpdates}")
@@ -264,6 +273,7 @@ class GeneralDiagnosticsViewModel(
             permissionChecker: () -> Pair<Boolean, Boolean>,
             onBeforeClearTempCaches: (suspend () -> Unit)? = null,
             onUpdateCacheCleared: (() -> Unit)? = null,
+            build: AppBuildInfo? = null,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -277,6 +287,7 @@ class GeneralDiagnosticsViewModel(
                     permissionChecker = permissionChecker,
                     onBeforeClearTempCaches = onBeforeClearTempCaches,
                     onUpdateCacheCleared = onUpdateCacheCleared,
+                    build = build,
                 ) as T
             }
         }
