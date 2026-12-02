@@ -1123,7 +1123,7 @@ describe('SettingsModelsTab speaker model selections', () => {
     });
   });
 
-  it('disables CUDA and skips its download flow when no NVIDIA GPU is detected', async () => {
+  it('disables CUDA, hides addon install prompt, and skips download flow when no NVIDIA GPU is detected', async () => {
     const confirmSpy = vi.spyOn(useDialogStore.getState(), 'confirm');
     vi.mocked(cudaAddonService.getGpuCapabilities).mockResolvedValueOnce({
       os: 'windows',
@@ -1137,13 +1137,25 @@ describe('SettingsModelsTab speaker model selections', () => {
         onnx: { cuda: false, vulkan: false, metal: false },
       },
     });
+    vi.mocked(cudaAddonService.getStatus).mockResolvedValueOnce(
+      cudaAddonInspection({
+        updateCheckError: 'offline',
+      })
+    );
     setTestConfig({ gpuAcceleration: 'auto' });
     renderTab(new Set());
     await activateBatchScenarioAndExpandAdvanced();
 
+    await waitFor(() => {
+      expect(cudaAddonService.getGpuCapabilities).toHaveBeenCalled();
+    });
+    expect(screen.queryByText(/Installed:/)).toBeNull();
+    expect(screen.queryByText(/Unable to check compatible addon version/)).toBeNull();
+
     fireEvent.click(screen.getByRole('button', { name: 'Auto' }));
     const cudaOption = screen.getByRole('option', { name: /^CUDA/ });
     expect((cudaOption as HTMLButtonElement).disabled).toBe(true);
+    expect(cudaOption.textContent).toContain('No NVIDIA GPU detected');
     fireEvent.click(cudaOption);
 
     expect(confirmSpy).not.toHaveBeenCalled();
@@ -1664,7 +1676,8 @@ describe('SettingsModelsTab speaker model selections', () => {
       cudaVersion: '12.4',
       llamaCppRef: 'b11429',
       sherpaOnnxVersion: '2.0.3',
-      updateAvailable: false,
+      updateAvailable: true,
+      updateCheckError: 'offline',
     });
     vi.mocked(cudaAddonService.getGpuCapabilities).mockResolvedValueOnce({
       os: 'windows',
@@ -1684,6 +1697,9 @@ describe('SettingsModelsTab speaker model selections', () => {
     await activateBatchScenarioAndExpandAdvanced();
 
     expect(await screen.findByRole('button', { name: 'Remove CUDA' })).toBeDefined();
+    expect(screen.getByText(/Installed: 0\.3\.0/)).toBeDefined();
+    expect(screen.queryByRole('button', { name: 'Update' })).toBeNull();
+    expect(screen.queryByText(/Unable to check compatible addon version/)).toBeNull();
   });
 
   it('uninstalls an installed CUDA addon and resets gpuAcceleration from cuda to auto', async () => {

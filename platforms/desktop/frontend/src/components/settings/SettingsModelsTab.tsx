@@ -1458,35 +1458,39 @@ export function SettingsModelsTab({
                   ]}
                   style={{ flex: 1 }}
                 />
-                <div
-                  style={{
-                    marginTop: '6px',
-                    fontSize: '0.75rem',
-                    color: 'var(--color-text-muted)',
-                  }}
-                >
-                  {cudaStatusLoading
-                    ? t('settings.cuda_addon_checking', { defaultValue: 'Checking CUDA addon...' })
-                    : t('settings.cuda_addon_version_status', {
-                        installedVersion:
-                          cudaStatus?.version ?? t('settings.cuda_addon_status_not_installed'),
-                        requiredVersion: cudaStatus?.requiredVersion ?? '—',
-                        defaultValue:
-                          'Installed: ' +
-                          (cudaStatus?.version ?? 'Not installed') +
-                          ' · Required: ' +
-                          (cudaStatus?.requiredVersion ?? '—'),
-                      })}
-                  {cudaStatusError && (
-                    <Tooltip content={cudaStatusError} placement="top" multiline>
-                      <span style={{ display: 'block', color: 'var(--color-warning)' }}>
-                        {t('settings.cuda_addon_update_unavailable', {
-                          defaultValue: 'Unable to check compatible addon version.',
+                {(!cudaUnsupported || cudaStatus?.isInstalled) && (
+                  <div
+                    style={{
+                      marginTop: '6px',
+                      fontSize: '0.75rem',
+                      color: 'var(--color-text-muted)',
+                    }}
+                  >
+                    {cudaStatusLoading
+                      ? t('settings.cuda_addon_checking', {
+                          defaultValue: 'Checking CUDA addon...',
+                        })
+                      : t('settings.cuda_addon_version_status', {
+                          installedVersion:
+                            cudaStatus?.version ?? t('settings.cuda_addon_status_not_installed'),
+                          requiredVersion: cudaStatus?.requiredVersion ?? '—',
+                          defaultValue:
+                            'Installed: ' +
+                            (cudaStatus?.version ?? 'Not installed') +
+                            ' · Required: ' +
+                            (cudaStatus?.requiredVersion ?? '—'),
                         })}
-                      </span>
-                    </Tooltip>
-                  )}
-                </div>
+                    {cudaStatusError && !cudaUnsupported && (
+                      <Tooltip content={cudaStatusError} placement="top" multiline>
+                        <span style={{ display: 'block', color: 'var(--color-warning)' }}>
+                          {t('settings.cuda_addon_update_unavailable', {
+                            defaultValue: 'Unable to check compatible addon version.',
+                          })}
+                        </span>
+                      </Tooltip>
+                    )}
+                  </div>
+                )}
                 {cudaStatus?.updateAvailable && cudaStatus.downloadUrl && !cudaUnsupported && (
                   <Button
                     tier="secondary"

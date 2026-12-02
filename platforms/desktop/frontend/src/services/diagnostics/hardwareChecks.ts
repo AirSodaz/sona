@@ -182,11 +182,16 @@ export function buildHardwareChecks(
 
   const cudaAddon = hardware?.cudaAddon;
   const os = hardware?.os?.toLowerCase() ?? '';
+  const arch = hardware?.arch?.toLowerCase() ?? '';
+  const supportsAddonPlatform =
+    (os === 'windows' || os === 'linux') && (arch === '' || arch === 'x86_64');
   const hasNvidiaOrCuda = hardware?.gpuBackends
-    ? Boolean(hardware.gpuBackends.nvidiaGpuDetected || hardware.gpuBackends.cuda)
-    : os === 'windows' || os === 'linux';
-  const supportsCudaAddon =
-    hasNvidiaOrCuda || gpuMode === 'cuda' || Boolean(cudaAddon?.isInstalled);
+    ? Boolean(
+        hardware.gpuBackends.cuda ||
+          (supportsAddonPlatform && hardware.gpuBackends.nvidiaGpuDetected)
+      )
+    : supportsAddonPlatform;
+  const supportsCudaAddon = hasNvidiaOrCuda || Boolean(cudaAddon?.isInstalled);
 
   const cudaAddonCheck: DiagnosticCheck | undefined =
     !supportsCudaAddon || !cudaAddon
