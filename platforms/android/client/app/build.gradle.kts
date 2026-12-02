@@ -26,6 +26,24 @@ if (suppliedAndroidChannel.isNotEmpty()) {
 val suppliedAndroidVersionName = environmentValue("SONA_ANDROID_VERSION_NAME")
 val suppliedAndroidVersionCode = environmentValue("SONA_ANDROID_VERSION_CODE")
 
+val buildInfoEnvNames = listOf(
+    "SONA_ANDROID_CHANNEL",
+    "SONA_ANDROID_VERSION_NAME",
+    "SONA_ANDROID_VERSION_CODE",
+    "SONA_CHANNEL",
+    "GITHUB_REF",
+    "SONA_NIGHTLY",
+    "GITHUB_WORKFLOW",
+    "CI",
+    "GITHUB_ACTIONS",
+    "SONA_COMMIT_SHA",
+    "SONA_IS_DIRTY",
+    "GITHUB_RUN_NUMBER",
+    "SONA_BUILD_NUMBER",
+    "SOURCE_DATE_EPOCH",
+    "SONA_BUILD_TIMESTAMP",
+)
+
 val repoRootDir = rootProject.projectDir.resolve("../../..")
 val nodeBuildInfoScript = repoRootDir.resolve("scripts/android-client-apk.js")
 val nodeExecOutput = if (nodeBuildInfoScript.isFile) {
@@ -33,6 +51,15 @@ val nodeExecOutput = if (nodeBuildInfoScript.isFile) {
         val exec = providers.exec {
             workingDir = repoRootDir
             isIgnoreExitValue = true
+            // Forward Gradle-tracked env vars explicitly so a warm daemon does not reuse stale startup env.
+            for (name in buildInfoEnvNames) {
+                val value = providers.environmentVariable(name).orNull
+                if (value != null) {
+                    environment(name, value)
+                } else {
+                    environment.remove(name)
+                }
+            }
             commandLine("node", nodeBuildInfoScript.absolutePath, "--print-build-info")
         }
         val exitCode = exec.result.get().exitValue
@@ -109,8 +136,10 @@ val sonaAndroidVersionName = suppliedAndroidVersionName.ifEmpty {
     (parsedBuildInfo?.get("versionName") as? String)?.trim()?.takeIf(String::isNotEmpty)
         ?: fallbackDisplayVersion
 }
-val sonaDisplayVersion = (parsedBuildInfo?.get("displayVersion") as? String)?.trim()?.takeIf(String::isNotEmpty)
-    ?: sonaAndroidVersionName
+val sonaDisplayVersion = suppliedAndroidVersionName.ifEmpty {
+    (parsedBuildInfo?.get("displayVersion") as? String)?.trim()?.takeIf(String::isNotEmpty)
+        ?: sonaAndroidVersionName
+}
 val sonaIsUpdateSupported = (parsedBuildInfo?.get("isUpdateSupported") as? Boolean)
     ?: (sonaAndroidChannel == "stable" || sonaAndroidChannel == "nightly")
 

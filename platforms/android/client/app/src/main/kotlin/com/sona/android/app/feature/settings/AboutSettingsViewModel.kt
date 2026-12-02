@@ -127,11 +127,13 @@ class AboutSettingsViewModel(
     }
 
     fun checkOnStartupIfEnabled() {
-        if (!mutableState.value.build.isUpdateSupported) return
         if (automaticCheckStarted) return
         automaticCheckStarted = true
+        val isUpdateSupported = mutableState.value.build.isUpdateSupported
+        val currentVersionCode = mutableState.value.build.versionCode
         viewModelScope.launch {
-            runCatching { updateDownloader?.cleanupStaleUpdates(mutableState.value.build.versionCode) }
+            runCatching { updateDownloader?.cleanupStaleUpdates(currentVersionCode) }
+            if (!isUpdateSupported) return@launch
             val settings = runCatching { generalSettings?.load() }.getOrNull()
             if (settings?.autoCheckUpdates != false) {
                 performUpdateCheck(silent = true)
@@ -180,6 +182,9 @@ class AboutSettingsViewModel(
         if (currentStatus is AboutUpdateStatus.Downloading ||
             currentStatus is AboutUpdateStatus.Verifying
         ) {
+            return
+        }
+        if (silent && currentStatus !is AboutUpdateStatus.Idle) {
             return
         }
         clearUptodateResetTimer()

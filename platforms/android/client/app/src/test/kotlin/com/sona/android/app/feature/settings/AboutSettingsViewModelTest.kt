@@ -145,15 +145,18 @@ class AboutSettingsViewModelTest {
     fun `update check is skipped when channel is dev or ci`() = runTest {
         val updates = FakeUpdatePort(release())
         for (channel in listOf(AppUpdateChannel.DEV, AppUpdateChannel.CI)) {
+            val downloader = FakeDownloader()
             val unsupportedBuild = build().copy(channel = channel, isUpdateSupported = false)
             val viewModel = AboutSettingsViewModel(
                 build = unsupportedBuild,
                 checkForAppUpdate = CheckForAppUpdate(updates),
+                updateDownloader = downloader,
             )
 
             viewModel.checkOnStartupIfEnabled()
             mainDispatcherRule.dispatcher.scheduler.runCurrent()
             assertEquals(0, updates.calls)
+            assertEquals(1, downloader.cleanupCalls)
 
             viewModel.checkForUpdates()
             mainDispatcherRule.dispatcher.scheduler.runCurrent()
@@ -375,6 +378,8 @@ class AboutSettingsViewModelTest {
     }
 
     private class FakeDownloader : AppUpdateDownloadPort {
+        var cleanupCalls = 0
+
         override suspend fun downloadApk(
             asset: AppApkAsset,
             versionCode: Int,
@@ -388,7 +393,9 @@ class AboutSettingsViewModelTest {
         }
 
         override fun findCachedApk(release: AppReleaseInfo, supportedAbis: List<String>) = null
-        override suspend fun cleanupStaleUpdates(currentVersionCode: Int) = Unit
+        override suspend fun cleanupStaleUpdates(currentVersionCode: Int) {
+            cleanupCalls += 1
+        }
         override suspend fun clearCachedUpdates(): Long = 0L
     }
 
