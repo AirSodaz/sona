@@ -81,6 +81,18 @@ function scheduleAfterFrame(callback: () => void): () => void {
   return () => window.clearTimeout(timeoutId);
 }
 
+function supportsCudaAddonForRuntime(caps: RuntimeGpuCapabilities | null): boolean {
+  if (!caps) {
+    return false;
+  }
+  const supportsAddonPlatform =
+    caps.arch === 'x86_64' && (caps.os === 'windows' || caps.os === 'linux');
+  return (
+    Boolean(caps.backends.cuda) ||
+    (supportsAddonPlatform && Boolean(caps.backends.nvidiaGpuDetected))
+  );
+}
+
 export function SettingsModelsTab({
   isActive: _isActive = true,
   initialScenario,
@@ -258,6 +270,9 @@ export function SettingsModelsTab({
   const handleGpuAccelerationChange = useCallback(
     async (value: string) => {
       if (value === 'cuda') {
+        if (!supportsCudaAddonForRuntime(runtimeGpuCaps)) {
+          return;
+        }
         let currentStatus = cudaStatus;
         if (!currentStatus || currentStatus.updateCheckError) {
           try {
@@ -315,7 +330,7 @@ export function SettingsModelsTab({
         gpuAcceleration: value as 'auto' | 'cpu' | 'vulkan' | 'metal' | 'cuda',
       });
     },
-    [cudaStatus, installCudaAddon, refreshCudaStatus, t, updateConfig]
+    [cudaStatus, installCudaAddon, refreshCudaStatus, runtimeGpuCaps, t, updateConfig]
   );
 
   const navContext = useOptionalSettingsNavigation();
@@ -1367,23 +1382,29 @@ export function SettingsModelsTab({
             const isX86_64 = runtimeGpuCaps
               ? runtimeGpuCaps.arch === 'x86_64'
               : !/arm64|aarch64/i.test(navPlatform);
-            const vulkanRuntimeSupported = runtimeGpuCaps ? runtimeGpuCaps.backends.vulkan : true;
-            const vulkanArchUnsupported = isMac || (!isX86_64 && !vulkanRuntimeSupported);
-            const vulkanUnsupported = vulkanArchUnsupported || !vulkanRuntimeSupported;
-            const metalRuntimeSupported = runtimeGpuCaps ? runtimeGpuCaps.backends.metal : true;
+            const backends = runtimeGpuCaps?.backends;
+            const vulkanRuntimeSupported = Boolean(backends?.vulkan);
+            const vulkanUnsupported = !vulkanRuntimeSupported;
+            const metalRuntimeSupported = Boolean(backends?.metal);
             const metalUnsupported = !isMac || !metalRuntimeSupported;
-            const cudaRuntimeSupported = runtimeGpuCaps ? runtimeGpuCaps.backends.cuda : true;
-            const cudaUnsupported = isMac || (!isX86_64 && !cudaRuntimeSupported);
-            const unsupportedReason = isMac
-              ? t('settings.gpu_acceleration_not_supported_on_macos', {
-                  defaultValue: 'Not supported on macOS',
-                })
-              : t('settings.gpu_acceleration_requires_x64', {
-                  defaultValue: 'Only supported on 64-bit x86 systems',
-                });
+            const cudaHardwareSupported = supportsCudaAddonForRuntime(runtimeGpuCaps);
+            const cudaUnsupported = !cudaHardwareSupported;
             const runtimeBackendUnavailable = t('settings.gpu_acceleration_backend_unavailable', {
               defaultValue: 'Not available on this runtime or device',
             });
+            const cudaUnavailableReason = !runtimeGpuCaps
+              ? runtimeBackendUnavailable
+              : isMac
+                ? t('settings.gpu_acceleration_not_supported_on_macos', {
+                    defaultValue: 'Not supported on macOS',
+                  })
+                : !isX86_64 || (runtimeGpuCaps.os !== 'windows' && runtimeGpuCaps.os !== 'linux')
+                  ? t('settings.gpu_acceleration_requires_x64', {
+                      defaultValue: 'Only supported on 64-bit x86 systems',
+                    })
+                  : t('settings.gpu_acceleration_requires_nvidia', {
+                      defaultValue: 'No NVIDIA GPU detected',
+                    });
             return (
               <div style={{ width: '140px' }}>
                 <Dropdown
@@ -1403,13 +1424,11 @@ export function SettingsModelsTab({
                     {
                       value: 'vulkan',
                       label: 'Vulkan',
-                      description: vulkanArchUnsupported
-                        ? unsupportedReason
-                        : !vulkanRuntimeSupported
-                          ? runtimeBackendUnavailable
-                          : t('settings.gpu_acceleration_vulkan_desc', {
-                              defaultValue: 'Cross-vendor GPU acceleration',
-                            }),
+                      description: !vulkanRuntimeSupported
+                        ? runtimeBackendUnavailable
+                        : t('settings.gpu_acceleration_vulkan_desc', {
+                            defaultValue: 'Cross-vendor GPU acceleration',
+                          }),
                       disabled: vulkanUnsupported,
                     },
                     {
@@ -1428,7 +1447,7 @@ export function SettingsModelsTab({
                       value: 'cuda',
                       label: 'CUDA',
                       description: cudaUnsupported
-                        ? unsupportedReason
+                        ? cudaUnavailableReason
                         : !cudaStatus?.isInstalled
                           ? `${t('settings.gpu_acceleration_cuda_desc', { defaultValue: 'NVIDIA dedicated acceleration' })} (${t('settings.cuda_addon_status_not_installed', { defaultValue: 'Not Installed (Click to Download)' })})`
                           : cudaStatus.isCompatible
@@ -1494,7 +1513,7 @@ export function SettingsModelsTab({
                     )}
                   </Button>
                 )}
-                {cudaStatus?.isInstalled && !cudaUnsupported && (
+                {cudaStatus?.isInstalled && (
                   <Button
                     tier="secondary"
                     style={{ marginTop: '6px' }}

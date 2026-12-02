@@ -35,10 +35,15 @@ impl sona_core::ports::runtime::GpuAvailabilityPort for CliGpuAvailabilityProvid
         let llama_caps = tokio::task::spawn_blocking(sona_llama_cpp::gpu_backend_capabilities)
             .await
             .unwrap_or_default();
+        let nvidia_gpu_detected =
+            tokio::task::spawn_blocking(sona_core::runtime::gpu::has_nvidia_gpu)
+                .await
+                .unwrap_or(false);
         sona_core::runtime::gpu::GpuBackendCapabilities {
             cuda: sherpa_cuda || llama_caps.cuda,
             vulkan: llama_caps.vulkan,
             metal: llama_caps.metal,
+            nvidia_gpu_detected: nvidia_gpu_detected || sherpa_cuda || llama_caps.cuda,
             llama_cpp: llama_caps,
             onnx: sona_core::runtime::gpu::EngineGpuBackends {
                 cuda: sherpa_cuda,

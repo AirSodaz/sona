@@ -182,8 +182,11 @@ export function buildHardwareChecks(
 
   const cudaAddon = hardware?.cudaAddon;
   const os = hardware?.os?.toLowerCase() ?? '';
+  const hasNvidiaOrCuda = hardware?.gpuBackends
+    ? Boolean(hardware.gpuBackends.nvidiaGpuDetected || hardware.gpuBackends.cuda)
+    : os === 'windows' || os === 'linux';
   const supportsCudaAddon =
-    os === 'windows' || os === 'linux' || gpuMode === 'cuda' || Boolean(cudaAddon?.isInstalled);
+    hasNvidiaOrCuda || gpuMode === 'cuda' || Boolean(cudaAddon?.isInstalled);
 
   const cudaAddonCheck: DiagnosticCheck | undefined =
     !supportsCudaAddon || !cudaAddon
@@ -272,7 +275,7 @@ export function buildHardwareChecks(
               'settings.diagnostics.cuda_addon_optional',
               'CUDA runtime addon is not installed (optional unless CUDA acceleration is selected).'
             ),
-            hardware?.gpuAvailable ? openModelSettingsAction(t) : undefined,
+            openModelSettingsAction(t),
             cudaAddon.path || undefined
           );
         })();

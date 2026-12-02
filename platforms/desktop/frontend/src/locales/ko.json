@@ -2319,6 +2319,7 @@
     "gpu_acceleration_auto": "자동",
     "gpu_acceleration_hint": "로컬 모델을 위한 하드웨어 가속입니다. Vulkan은 Windows/Linux용, Metal은 Apple Silicon용입니다.",
     "gpu_acceleration_vulkan_desc": "크로스 벤더 GPU 가속",
+    "gpu_acceleration_requires_nvidia": "NVIDIA GPU가 감지되지 않았습니다",
     "gpu_acceleration_metal_desc": "Apple 네이티브 GPU 가속",
     "gpu_acceleration_cuda_desc": "NVIDIA 전용 가속",
     "gpu_acceleration_macos_only": "macOS 전용",
