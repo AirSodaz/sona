@@ -15,7 +15,7 @@ import com.sona.android.application.recording.LocalAsrModelValidation
 import com.sona.android.application.recording.LocalSherpaConfig
 import com.sona.android.application.recording.AsrModelSelection
 import com.sona.android.application.recording.AsrSelectionSlot
-import com.sona.android.application.recording.OnlineAsrProvider
+import com.sona.android.application.recording.OnlineAsrProviderIds
 import com.sona.android.application.recording.RecognitionSettings
 import com.sona.android.application.recording.RecognitionSettingsPort
 import kotlinx.coroutines.flow.Flow
@@ -52,11 +52,11 @@ class RecognitionSettingsViewModelTest {
             advanceUntilIdle()
 
             assertEquals(
-                AsrModelSelection.Online(OnlineAsrProvider.VOLCENGINE_DOUBAO),
+                AsrModelSelection.Online(OnlineAsrProviderIds.VOLCENGINE_DOUBAO),
                 viewModel.uiState.value.liveSelection,
             )
             assertEquals(
-                AsrModelSelection.Online(OnlineAsrProvider.VOLCENGINE_DOUBAO),
+                AsrModelSelection.Online(OnlineAsrProviderIds.VOLCENGINE_DOUBAO),
                 viewModel.uiState.value.batchSelection,
             )
             assertEquals(1, viewModel.uiState.value.installedModels.size)
@@ -108,7 +108,7 @@ class RecognitionSettingsViewModelTest {
             advanceUntilIdle()
             assertEquals(emptyList<LocalAsrModel>(), viewModel.uiState.value.installedModels)
             assertEquals(
-                AsrModelSelection.Online(OnlineAsrProvider.VOLCENGINE_DOUBAO),
+                AsrModelSelection.Online(OnlineAsrProviderIds.VOLCENGINE_DOUBAO),
                 viewModel.uiState.value.liveSelection,
             )
         }

@@ -1,7 +1,7 @@
 package com.sona.android.adapters.uniffi.recording
 
 import com.sona.android.application.recording.OnlineBatchCredential
-import com.sona.android.application.recording.OnlineAsrProvider
+import com.sona.android.application.recording.OnlineAsrProviderIds
 import com.sona.android.application.recording.OnlineBatchTranscriptionRequest
 import com.sona.android.application.recording.TranscriptTimingLevel
 import com.sona.android.application.recording.TranscriptTimingSource
@@ -24,21 +24,23 @@ class UniffiOnlineBatchTranscriptionAdapterTest {
         val bindings = FakeOnlineBatchBindings()
         val adapter = UniffiOnlineBatchTranscriptionAdapter(bindings)
         val credential = OnlineBatchCredential("temporary-secret")
+        val providers = listOf(
+            OnlineAsrProviderIds.VOLCENGINE_DOUBAO,
+            OnlineAsrProviderIds.GROQ_WHISPER,
+            OnlineAsrProviderIds.MISTRAL_VOXTRAL,
+            "openai-whisper",
+        )
 
-        OnlineAsrProvider.entries.forEach { provider ->
-            adapter.transcribe(request(provider, credential))
+        providers.forEach { providerId ->
+            adapter.transcribe(request(providerId, credential))
         }
 
         assertEquals(
-            listOf(
-                UniffiOnlineAsrProvider.VOLCENGINE_DOUBAO,
-                UniffiOnlineAsrProvider.GROQ_WHISPER,
-                UniffiOnlineAsrProvider.MISTRAL_VOXTRAL,
-            ),
-            bindings.requests.map(UniffiOnlineBatchRequest::provider),
+            providers,
+            bindings.requests.map(UniffiOnlineBatchRequest::providerId),
         )
         assertFalse(bindings.requests.toString().contains("temporary-secret"))
-        assertEquals(List(3) { credential }, bindings.requests.map(UniffiOnlineBatchRequest::credential))
+        assertEquals(List(providers.size) { credential }, bindings.requests.map(UniffiOnlineBatchRequest::credential))
     }
 
     @Test
@@ -46,7 +48,7 @@ class UniffiOnlineBatchTranscriptionAdapterTest {
         val bindings = FakeOnlineBatchBindings()
 
         val result = UniffiOnlineBatchTranscriptionAdapter(bindings).transcribe(
-            request(OnlineAsrProvider.GROQ_WHISPER, OnlineBatchCredential("secret")),
+            request(OnlineAsrProviderIds.GROQ_WHISPER, OnlineBatchCredential("secret")),
         )
 
         val segment = result.segments.single()
@@ -89,11 +91,11 @@ class UniffiOnlineBatchTranscriptionAdapterTest {
     }
 
     private fun request(
-        provider: OnlineAsrProvider,
+        providerId: String,
         credential: OnlineBatchCredential,
     ) = OnlineBatchTranscriptionRequest(
         audioPath = "recording.wav",
-        provider = provider,
+        providerId = providerId,
         credential = credential,
         language = "auto",
     )

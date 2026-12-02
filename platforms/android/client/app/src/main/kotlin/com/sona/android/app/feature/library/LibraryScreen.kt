@@ -156,7 +156,6 @@ import com.sona.android.application.recording.AudioImportJobState
 import com.sona.android.application.recording.AudioImportStage
 import com.sona.android.application.recording.AudioImportTask
 import com.sona.android.application.recording.AudioImportTaskStatus
-import com.sona.android.application.recording.OnlineAsrProvider
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
@@ -172,7 +171,6 @@ import kotlinx.coroutines.launch
 internal fun LibraryScreen(
     state: LibraryUiState,
     recognitionSettings: RecognitionSettingsUiState,
-    configuredProviders: Set<OnlineAsrProvider>,
     onRefresh: () -> Unit,
     onLoadMore: () -> Unit,
     onRetry: () -> Unit,

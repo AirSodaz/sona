@@ -26,7 +26,7 @@ class TranscribeRecordingWithCloudTest {
         assertEquals(
             CloudTranscriptionOutcome.Completed(
                 historyId = "history-1",
-                provider = OnlineAsrProvider.GROQ_WHISPER,
+                providerId = OnlineAsrProviderIds.GROQ_WHISPER,
                 segments = segments,
             ),
             outcome,
@@ -79,7 +79,7 @@ class TranscribeRecordingWithCloudTest {
         val transcribe = TranscribeRecordingWithCloud(
             credentials = {
                 ActiveBatchCredential(
-                    provider = OnlineAsrProvider.MISTRAL_VOXTRAL,
+                    providerId = OnlineAsrProviderIds.MISTRAL_VOXTRAL,
                     credential = OnlineBatchCredential("temporary-secret"),
                 )
             },
@@ -95,7 +95,7 @@ class TranscribeRecordingWithCloudTest {
         assertEquals(
             OnlineBatchTranscriptionRequest(
                 audioPath = "/recordings/history-1.wav",
-                provider = OnlineAsrProvider.MISTRAL_VOXTRAL,
+                providerId = OnlineAsrProviderIds.MISTRAL_VOXTRAL,
                 credential = OnlineBatchCredential("temporary-secret"),
                 language = "auto",
             ),
@@ -127,7 +127,7 @@ class TranscribeRecordingWithCloudTest {
             BatchCredentialResolverPort { null },
             BatchCredentialResolverPort {
                 ActiveBatchCredential(
-                    provider = OnlineAsrProvider.GROQ_WHISPER,
+                    providerId = OnlineAsrProviderIds.GROQ_WHISPER,
                     credential = OnlineBatchCredential("   "),
                 )
             },
@@ -239,7 +239,7 @@ class TranscribeRecordingWithCloudTest {
         CloudTranscriptionOutcome.Failed(historyId = "history-1", reason = reason)
 
     private fun activeCredential() = ActiveBatchCredential(
-        provider = OnlineAsrProvider.GROQ_WHISPER,
+        providerId = OnlineAsrProviderIds.GROQ_WHISPER,
         credential = OnlineBatchCredential("temporary-secret"),
     )
 

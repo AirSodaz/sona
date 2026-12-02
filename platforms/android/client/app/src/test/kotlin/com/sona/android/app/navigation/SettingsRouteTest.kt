@@ -8,13 +8,12 @@ import org.junit.Test
 
 class SettingsRouteTest {
     @Test
-    fun `recognition configuration uses the settings section route`() {
-        assertEquals("settings?section=recognition", settingsRoute(SettingsSection.RECOGNITION))
-    }
-
-    @Test
-    fun `general diagnostics uses the settings section route`() {
-        assertEquals("settings?section=general-diagnostics", settingsRoute(SettingsSection.GENERAL_DIAGNOSTICS))
+    fun `split speech and support configuration uses the new settings section routes`() {
+        assertEquals("settings?section=local-models", settingsRoute(SettingsSection.LOCAL_MODELS))
+        assertEquals("settings?section=online-models", settingsRoute(SettingsSection.ONLINE_MODELS))
+        assertEquals("settings?section=storage", settingsRoute(SettingsSection.STORAGE))
+        assertEquals("settings?section=updates-downloads", settingsRoute(SettingsSection.UPDATES_DOWNLOADS))
+        assertEquals("settings?section=diagnostics-logs", settingsRoute(SettingsSection.DIAGNOSTICS_LOGS))
     }
 
     @Test

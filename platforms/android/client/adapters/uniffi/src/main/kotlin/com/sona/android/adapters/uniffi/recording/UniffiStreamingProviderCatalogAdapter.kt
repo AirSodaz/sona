@@ -1,30 +1,76 @@
 package com.sona.android.adapters.uniffi.recording
 
+import com.sona.android.application.recording.OnlineAsrConfigPort
+import com.sona.android.application.recording.OnlineAsrProviderIds
 import com.sona.android.application.recording.StreamingProviderCatalogPort
 import com.sona.android.application.recording.StreamingProviderProfile
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 class UniffiStreamingProviderCatalogAdapter internal constructor(
     private val bindings: UniffiProviderBindings,
+    private val onlineConfigs: OnlineAsrConfigPort? = null,
 ) : StreamingProviderCatalogPort {
-    constructor() : this(GeneratedUniffiProviderBindings)
+    constructor(onlineConfigs: OnlineAsrConfigPort? = null) : this(
+        GeneratedUniffiProviderBindings,
+        onlineConfigs,
+    )
 
-    override suspend fun loadVolcengineStreamingProfile(): StreamingProviderProfile {
-        val provider = checkNotNull(bindings.findProvider(VOLCENGINE_PROVIDER_ID)) {
-            "Volcengine streaming provider is unavailable."
+    override suspend fun loadStreamingProfile(
+        providerId: String,
+        modelId: String?,
+    ): StreamingProviderProfile {
+        val normalizedId = OnlineAsrProviderIds.normalizeLegacyId(providerId) ?: providerId
+        val provider = checkNotNull(bindings.findProvider(normalizedId)) {
+            "Streaming provider $normalizedId is unavailable."
         }
-        check(provider.streamingSupported != false) {
-            "Volcengine streaming provider is disabled."
+        check(provider.streamingSupported == true) {
+            "Streaming provider $normalizedId does not support live transcription."
         }
-        val config = bindings.parseVolcengineConfig(provider.defaultsJson)
-        return StreamingProviderProfile(
-            providerId = provider.providerId,
-            profileId = provider.profileId,
-            streamingEndpoint = config.streamingEndpoint,
-            streamingResourceId = config.streamingResourceId,
-        )
+        val storedConfig = runCatching {
+            onlineConfigs?.loadAll()?.get(normalizedId)
+        }.getOrNull()
+        val defaults = parseDefaults(provider.defaultsJson)
+
+        val resolvedEndpoint = storedConfig?.streamingEndpoint?.takeIf { it.isNotBlank() }
+            ?: defaults["streamingEndpoint"].orEmpty()
+        val resolvedResourceId = storedConfig?.streamingResourceId?.takeIf { it.isNotBlank() }
+            ?: defaults["streamingResourceId"].orEmpty()
+        val resolvedModel = modelId?.takeIf { it.isNotBlank() }
+            ?: storedConfig?.model?.takeIf { it.isNotBlank() }
+            ?: defaults["model"]
+
+        return if (normalizedId == OnlineAsrProviderIds.VOLCENGINE_DOUBAO) {
+            val volcConfig = bindings.parseVolcengineConfig(provider.defaultsJson)
+            StreamingProviderProfile(
+                providerId = provider.providerId,
+                profileId = provider.profileId,
+                streamingEndpoint = storedConfig?.streamingEndpoint?.takeIf { it.isNotBlank() }
+                    ?: volcConfig.streamingEndpoint.ifBlank { resolvedEndpoint },
+                streamingResourceId = storedConfig?.streamingResourceId?.takeIf { it.isNotBlank() }
+                    ?: volcConfig.streamingResourceId.ifBlank { resolvedResourceId },
+                modelId = resolvedModel,
+            )
+        } else {
+            StreamingProviderProfile(
+                providerId = provider.providerId,
+                profileId = provider.profileId,
+                streamingEndpoint = resolvedEndpoint,
+                streamingResourceId = resolvedResourceId,
+                modelId = resolvedModel,
+            )
+        }
     }
 
-    private companion object {
-        const val VOLCENGINE_PROVIDER_ID = "volcengine-doubao"
-    }
+    private fun parseDefaults(defaultsJson: String): Map<String, String> = runCatching {
+        val obj = recordingJson.parseToJsonElement(defaultsJson) as? JsonObject ?: return emptyMap()
+        buildMap {
+            obj.forEach { (key, value) ->
+                if (value is JsonPrimitive && value.isString) {
+                    value.contentOrNull?.let { put(key, it) }
+                }
+            }
+        }
+    }.getOrDefault(emptyMap())
 }

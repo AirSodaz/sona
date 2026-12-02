@@ -25,8 +25,15 @@ internal val recordingJson = Json {
 internal fun buildStreamingConfigJson(engine: StreamingEngineConfig.Online): String =
     buildJsonObject {
         put("apiKey", engine.credential.apiKey)
-        put("streamingEndpoint", engine.profile.streamingEndpoint)
-        put("streamingResourceId", engine.profile.streamingResourceId)
+        if (engine.profile.streamingEndpoint.isNotBlank()) {
+            put("streamingEndpoint", engine.profile.streamingEndpoint)
+        }
+        if (engine.profile.streamingResourceId.isNotBlank()) {
+            put("streamingResourceId", engine.profile.streamingResourceId)
+        }
+        engine.profile.modelId?.takeIf { it.isNotBlank() }?.let {
+            put("model", it)
+        }
     }.toString()
 
 internal fun buildOnlineStreamingRequestJson(

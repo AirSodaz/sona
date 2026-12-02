@@ -932,6 +932,8 @@ pub struct OnlineAsrSupportedModel {
     #[serde(default)]
     pub description_key: Option<String>,
     #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
     pub is_default: Option<bool>,
 }
 
@@ -940,6 +942,27 @@ pub struct OnlineAsrSupportedModel {
 #[serde(rename_all = "camelCase")]
 pub struct OnlineAsrProviderSpec {
     pub model_name: String,
+    #[serde(default)]
+    pub console_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(Type))]
+#[serde(rename_all = "camelCase")]
+pub struct OnlineAsrUiField {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub field_type: String,
+    #[serde(default)]
+    pub label_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(Type))]
+#[serde(rename_all = "camelCase")]
+pub struct OnlineAsrProviderUi {
+    #[serde(default)]
+    pub fields: Vec<OnlineAsrUiField>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -962,6 +985,8 @@ pub struct OnlineAsrProvider {
     pub spec: Option<OnlineAsrProviderSpec>,
     #[serde(default)]
     pub models: Vec<OnlineAsrSupportedModel>,
+    #[serde(default)]
+    pub ui: Option<OnlineAsrProviderUi>,
 }
 
 impl OnlineAsrProvider {

@@ -1,21 +1,10 @@
 package com.sona.android.adapters.android.credential
 
-import com.sona.android.application.recording.OnlineAsrProvider
+import com.sona.android.application.recording.OnlineAsrProviderIds
 import kotlinx.coroutines.flow.Flow
 
-/**
- * Stable on-disk identifiers for cloud batch providers. They name key aliases,
- * AAD bindings, and preference keys, so they must never follow enum renames.
- */
-internal val OnlineAsrProvider.storageId: String
-    get() = when (this) {
-        OnlineAsrProvider.VOLCENGINE_DOUBAO -> "volcengine-doubao"
-        OnlineAsrProvider.GROQ_WHISPER -> "groq-whisper"
-        OnlineAsrProvider.MISTRAL_VOXTRAL -> "mistral-voxtral"
-    }
-
-internal fun batchProviderForStorageId(storageId: String?): OnlineAsrProvider? =
-    OnlineAsrProvider.entries.firstOrNull { it.storageId == storageId }
+internal fun normalizeBatchProviderStorageId(storageId: String?): String? =
+    OnlineAsrProviderIds.normalizeLegacyId(storageId)
 
 /**
  * One encrypted slot per provider plus the non-secret active provider marker.

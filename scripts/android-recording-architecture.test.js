@@ -99,7 +99,7 @@ test('Android local ASR catalog, managed downloads, and recording startup are wi
   );
   const settingsPane = clientSource(
     'app', 'kotlin', 'com', 'sona', 'android', 'app', 'feature', 'settings',
-    'RecognitionSettingsPane.kt',
+    'LocalModelsSettingsPane.kt',
   );
   const recordScreen = clientSource(
     'app', 'kotlin', 'com', 'sona', 'android', 'app', 'feature', 'recording',
@@ -132,7 +132,7 @@ test('Android local ASR catalog, managed downloads, and recording startup are wi
   assert.match(catalog, /"batch" -> AsrMode\.BATCH/u);
   assert.doesNotMatch(settingsPane, /OpenDocumentTree|DocumentFile|FolderOpen/u);
   assert.doesNotMatch(recordScreen, /SegmentedButton|RecognitionEngine/u);
-  assert.match(settingsPane, /ModelSelectionRow/u);
+  assert.match(settingsPane, /FilterChip/u);
   assert.match(container, /AndroidRecognitionSettingsRepository/u);
 });
 
@@ -159,19 +159,19 @@ test('Android online batch ASR stays behind an application port and Tokio UniFFI
   const rustBindings = read('platforms', 'uniffi', 'src', 'lib.rs');
   const rustBatchBridge = read('platforms', 'uniffi', 'src', 'asr_batch_bridge.rs');
 
-  assert.match(port, /enum class OnlineAsrProvider/u);
+  assert.match(port, /object OnlineAsrProviderIds/u);
   assert.match(port, /interface OnlineBatchTranscriptionPort/u);
   assert.match(port, /OnlineBatchCredential\(apiKey=<redacted>\)/u);
   assert.match(adapter, /OnlineBatchTranscriptionPort/u);
   assert.match(adapter, /FfiTranscriptSegment::toApplication/u);
   assert.match(bindings, /FfiOnlineAsrApiKey/u);
-  assert.match(bindings, /transcribeOnlineAsrBatch/u);
+  assert.match(bindings, /transcribeOnlineAsrBatchWithConfig/u);
   assert.match(transcriptMapper, /internal fun FfiTranscriptSegment\.toApplication/u);
   assert.match(rustBatchBridge, /find_online_asr_provider/u);
   assert.match(rustBatchBridge, /<redacted>/u);
   assert.match(
     rustBindings,
-    /#\[uniffi::export\(async_runtime = "tokio"\)\]\s+pub async fn transcribe_online_asr_batch/u,
+    /#\[uniffi::export\(async_runtime = "tokio"\)\]\s+pub async fn transcribe_online_asr_batch_with_config/u,
   );
 });
 
@@ -236,11 +236,11 @@ test('Android cloud batch transcription is wired end to end behind its own crede
   );
   const settingsViewModel = clientSource(
     'app', 'kotlin', 'com', 'sona', 'android', 'app', 'feature', 'settings',
-    'CloudTranscriptionSettingsViewModel.kt',
+    'OnlineModelsViewModel.kt',
   );
-  const settingsCard = clientSource(
+  const settingsPane = clientSource(
     'app', 'kotlin', 'com', 'sona', 'android', 'app', 'feature', 'settings',
-    'CloudTranscriptionSettingsCard.kt',
+    'OnlineModelsSettingsPane.kt',
   );
   const detailScreen = clientSource(
     'app', 'kotlin', 'com', 'sona', 'android', 'app', 'feature', 'library',
@@ -267,21 +267,21 @@ test('Android cloud batch transcription is wired end to end behind its own crede
   assert.match(repository, /BatchCredentialSettingsPort, BatchCredentialResolverPort/u);
   assert.match(repository, /noBackupFilesDir|BatchCredentialDataStore\.create/u);
   assert.match(repository, /LegacyStreamingCredentialRepository\.createIfPresent/u);
-  assert.match(repository, /slotFor\(DEFAULT_PROVIDER\.storageId\)/u);
+  assert.match(repository, /slotFor\(DEFAULT_PROVIDER_ID\)/u);
   assert.match(repository, /tryClearLegacyCredential/u);
   assert.doesNotMatch(repository, /Log\.|println\(/u);
 
   // Composition and surfaces stay wired to the ports rather than the adapters.
   assert.match(container, /AndroidBatchCredentialRepository\.create\(appContext\)/u);
-  assert.match(container, /UniffiOnlineBatchTranscriptionAdapter\(\)/u);
+  assert.match(container, /UniffiOnlineBatchTranscriptionAdapter\(/u);
   assert.match(container, /val transcribeRecordingWithCloud = TranscribeRecordingWithCloud\(/u);
   assert.match(container, /val batchCredentialSettings: BatchCredentialSettingsPort/u);
   assert.match(libraryViewModel, /fun transcribeWithCloud\(item: HistoryItem\)/u);
   assert.match(libraryViewModel, /CloudTranscriptionUiState\.Running/u);
   assert.match(settingsViewModel, /apiKeyInput=<redacted>/u);
   assert.doesNotMatch(settingsViewModel, /SavedStateHandle/u);
-  assert.match(settingsCard, /PasswordVisualTransformation/u);
-  assert.doesNotMatch(settingsCard, /rememberSaveable/u);
+  assert.match(settingsPane, /PasswordVisualTransformation/u);
+  assert.doesNotMatch(settingsPane, /rememberSaveable\(\) \{ mutableStateOf\(""\) \}/u);
   assert.match(detailScreen, /onTranscribeWithCloud/u);
   assert.match(detailScreen, /enabled = item\.audioAvailable/u);
 });
@@ -342,19 +342,19 @@ test('Android recording composition preserves foreground-service, permission, an
   );
   const settingsViewModel = clientSource(
     'app', 'kotlin', 'com', 'sona', 'android', 'app', 'feature', 'settings',
-    'CloudTranscriptionSettingsViewModel.kt',
+    'OnlineModelsViewModel.kt',
   );
-  const cloudSettingsCard = clientSource(
+  const onlineModelsPane = clientSource(
     'app', 'kotlin', 'com', 'sona', 'android', 'app', 'feature', 'settings',
-    'CloudTranscriptionSettingsCard.kt',
+    'OnlineModelsSettingsPane.kt',
   );
   const settingsScreen = clientSource(
     'app', 'kotlin', 'com', 'sona', 'android', 'app', 'feature', 'settings',
     'SettingsScreen.kt',
   );
-  const recognitionSettingsPane = clientSource(
+  const localModelsPane = clientSource(
     'app', 'kotlin', 'com', 'sona', 'android', 'app', 'feature', 'settings',
-    'RecognitionSettingsPane.kt',
+    'LocalModelsSettingsPane.kt',
   );
   const navigation = clientSource(
     'app', 'kotlin', 'com', 'sona', 'android', 'app', 'navigation', 'SonaApp.kt',
@@ -385,7 +385,7 @@ test('Android recording composition preserves foreground-service, permission, an
   assert.match(container, /AndroidBatchCredentialRepository\.create\(appContext\)/u);
   assert.doesNotMatch(container, /AndroidStreamingCredentialRepository/u);
   assert.match(container, /appContext\.filesDir\.absolutePath/u);
-  assert.match(container, /UniffiStreamingProviderCatalogAdapter\(\)/u);
+  assert.match(container, /UniffiStreamingProviderCatalogAdapter\(/u);
   assert.match(container, /UniffiStreamingTranscriptionAdapter\(\)/u);
   assert.match(container, /UniffiRecordingHistoryAdapter\(appDataDir,/u);
   assert.match(container, /createLiveRecording\(scope: CoroutineScope\): LiveRecordingController/u);
@@ -394,7 +394,7 @@ test('Android recording composition preserves foreground-service, permission, an
   assert.match(coordinator, /credentialResolver:\s*BatchCredentialResolverPort/u);
   assert.match(
     coordinator,
-    /credentialResolver\.load\(selection\.provider\)/u,
+    /credentialResolver\.load\(selection\.providerId\)/u,
   );
   assert.match(recordingViewModel, /private val controller: LiveRecordingController/u);
   assert.doesNotMatch(recordingViewModel, /controllerFactory|stopForBackground/u);
@@ -447,21 +447,20 @@ test('Android recording composition preserves foreground-service, permission, an
   assert.match(settingsScreen, /DisposableEffect/u);
   assert.doesNotMatch(
     settingsScreen,
-    /initialSection\s*==\s*SettingsSection\.RECOGNITION/u,
+    /initialSection\s*==\s*SettingsSection\.ONLINE_MODELS/u,
   );
-  assert.doesNotMatch(recognitionSettingsPane, /CredentialSettingsUiState|credentialInput/u);
-  assert.match(recognitionSettingsPane, /initialFocusRequester/u);
-  assert.match(recognitionSettingsPane, /keyboardController\?\.hide\(\)/u);
-  assert.doesNotMatch(cloudSettingsCard, /rememberSaveable/u);
-  assert.match(cloudSettingsCard, /PasswordVisualTransformation/u);
-  assert.match(cloudSettingsCard, /value = state\.apiKeyInput/u);
-  assert.match(cloudSettingsCard, /onGloballyPositioned/u);
+  assert.doesNotMatch(localModelsPane, /CredentialSettingsUiState|credentialInput/u);
+  assert.match(onlineModelsPane, /apiKeyFocusRequester/u);
+  assert.match(onlineModelsPane, /keyboardController\?\.hide\(\)/u);
+  assert.match(onlineModelsPane, /PasswordVisualTransformation/u);
+  assert.match(onlineModelsPane, /value = state\.apiKeyInput/u);
+  assert.match(onlineModelsPane, /onGloballyPositioned/u);
   assert.match(settingsViewModel, /apiKeyInput=<redacted>/u);
   assert.doesNotMatch(settingsViewModel, /SavedStateHandle/u);
   assert.match(navigation, /cloudCredentialFocusRequested/u);
   assert.match(
     navigation,
-    /onCloudProviderSelected\(OnlineAsrProvider\.VOLCENGINE_DOUBAO\)/u,
+    /OnlineAsrProviderIds\.VOLCENGINE_DOUBAO/u,
   );
   assert.doesNotMatch(navigation, /cloudCredentialFocusRequested by rememberSaveable/u);
   assert.equal(

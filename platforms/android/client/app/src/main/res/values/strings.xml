@@ -2,8 +2,7 @@
 <resources>
     <string name="destination_library">Library</string>
     <string name="destination_settings">Settings</string>
-    <string name="settings_llm_heading">LLM</string>
-    <string name="settings_llm_summary">Configure summaries, translation, and polish</string>
+    <string name="settings_llm_heading">AI Summary &amp; Translation</string>
     <string name="llm_provider">Provider</string>
     <string name="llm_provider_open_ai_compatible">OpenAI Compatible</string>
     <string name="llm_provider_open_ai">OpenAI</string>
@@ -145,8 +144,6 @@
     <string name="action_close">Close</string>
     <string name="action_cloud_transcribe">Cloud transcribe</string>
     <string name="action_transcribe_current_engine">Transcribe again</string>
-    <string name="cloud_transcription_heading">Cloud transcription</string>
-    <string name="cloud_transcription_summary">Re-transcribe a saved recording with a cloud provider.</string>
     <string name="cloud_transcription_running">Transcribing</string>
     <string name="cloud_transcription_completed">Transcript updated</string>
     <string name="cloud_transcription_missing_credential">Add a cloud provider API key in settings first</string>
@@ -166,11 +163,7 @@
     <string name="action_save_credential">Save</string>
     <string name="action_clear_credential">Clear</string>
     <string name="appearance_heading">Appearance</string>
-    <string name="settings_appearance_summary">Theme, colors, and language</string>
-    <string name="settings_recognition_heading">Speech recognition</string>
-    <string name="settings_recognition_summary">Online credentials and local runtime</string>
     <string name="about_heading">About</string>
-    <string name="settings_about_summary">Version, updates, and project links</string>
     <string name="about_version_value">Version %1$s (%2$d)</string>
     <string name="about_channel_stable">Stable</string>
     <string name="about_channel_nightly">Nightly</string>
@@ -198,8 +191,7 @@
     <string name="theme_mode_system">System</string>
     <string name="theme_mode_light">Light</string>
     <string name="theme_mode_dark">Dark</string>
-    <string name="appearance_pure_black_title">Pure black dark mode</string>
-    <string name="appearance_pure_black_description">Use true #000000 surfaces in dark theme for OLED screens</string>
+    <string name="appearance_pure_black_title">Pure black dark (OLED)</string>
     <string name="appearance_color_heading">Colors</string>
     <string name="color_source_system_dynamic">System</string>
     <string name="color_source_custom">Custom</string>
@@ -238,10 +230,7 @@
     <string name="custom_color_swatch_description">Color #%1$s</string>
     <string name="custom_color_apply">Apply</string>
     <string name="appearance_settings_error">Appearance setting could not be saved</string>
-    <string name="credential_status_label">Status</string>
-    <string name="runtime_heading">Local runtime</string>
     <string name="local_runtime_unavailable">Unavailable</string>
-    <string name="local_recognition_heading">Local recognition model</string>
     <string name="local_model_not_installed">No local model installed</string>
     <string name="local_model_installed_heading">Installed models</string>
     <string name="local_model_catalog_heading">Download models</string>
@@ -256,7 +245,6 @@
     <string name="local_model_delete_title">Delete model?</string>
     <string name="local_model_delete_message">Delete %1$s from this device?</string>
     <string name="local_model_recommended">Recommended</string>
-    <string name="local_model_in_use">In use</string>
     <string name="local_device_tier_limited">Limited</string>
     <string name="local_device_tier_standard">Standard</string>
     <string name="local_device_tier_high">High performance</string>
@@ -297,13 +285,10 @@
     <string name="action_cancel">Cancel</string>
     <string name="action_configure">Open settings</string>
     <string name="recognition_live_model">Live recording model</string>
-    <string name="recognition_batch_model">File transcription model</string>
-    <string name="recognition_model_not_selected">Not configured</string>
     <string name="home_status_processing">Processing</string>
     <string name="file_select_audio">Choose audio file</string>
     <string name="file_view_result">View result</string>
     <string name="settings_sync_heading">Cloud Sync</string>
-    <string name="settings_sync_summary">End-to-end encrypted WebDAV &amp; S3 sync</string>
     <string name="sync_create">Create vault</string>
     <string name="sync_server_url">Server URL</string>
     <string name="sync_remote_root">Remote root</string>
@@ -342,9 +327,7 @@
     <string name="sync_use_master_password">Master password</string>
     <string name="sync_use_recovery_key">Emergency recovery key</string>
     <string name="sync_advanced_title">Advanced Settings</string>
-    <string name="sync_advanced_desc">Remote root, custom Vault ID, sync scope, recovery key</string>
     <string name="sync_create_recovery_key_label">Emergency Recovery Key</string>
-    <string name="sync_create_recovery_key_hint">Generate a recovery key to restore access if you forget your master password.</string>
     <string name="sync_multi_vault_title">Multiple Sync Vaults Detected</string>
     <string name="sync_multi_vault_desc">Found existing vaults on this storage. Choose one to join or create a new vault:</string>
     <string name="sync_create_new_vault_option">Create a new vault</string>
@@ -352,9 +335,7 @@
     <string name="sync_danger_zone">Danger Zone</string>
     <string name="sync_disconnect_warning">Disconnecting this device will clear local sync state and credentials. Your local records will remain intact.</string>
     <string name="sync_security_title">Vault Security &amp; Recovery</string>
-    <string name="sync_security_hint">Manage your encryption password and emergency recovery keys.</string>
     <string name="sync_recovery_key_manage_title">Emergency Recovery Key</string>
-    <string name="sync_recovery_key_manage_hint">Used to recover your data if you forget the master password.</string>
     <string name="sync_active_recovery_key">Active Recovery Key</string>
     <string name="sync_recovery_key_save_warning">Save this key in a secure location (e.g. password manager). It is not stored in plain text.</string>
     <string name="sync_change_password_mode_current">Use current password</string>
@@ -363,7 +344,6 @@
     <string name="sync_password_mismatch">The new master password confirmation does not match.</string>
     <string name="sync_pair_btn">Pair New Device</string>
     <string name="sync_section_storage">Cloud Storage Configuration</string>
-    <string name="sync_section_storage_desc">Configure your storage endpoint and credentials for encrypted data synchronization.</string>
     <string name="sync_protocol_s3">Object Storage (S3)</string>
     <string name="sync_protocol_webdav">WebDAV</string>
     <string name="sync_s3_provider_label">Bucket provider</string>
@@ -374,13 +354,11 @@
     <string name="sync_s3_region_hint">Use \"auto\" for Cloudflare R2</string>
     <string name="sync_s3_access_key_id">Access Key ID</string>
     <string name="sync_s3_secret_access_key">Secret Access Key</string>
-    <string name="sync_s3_force_path_style">Force Path-style URLs</string>
-    <string name="sync_s3_force_path_style_hint">Required for MinIO and private IP gateways</string>
+    <string name="sync_s3_force_path_style">Path-style addressing (MinIO / Intranet)</string>
     <string name="sync_connected_badge">Connected</string>
     <string name="sync_provider_ready">%1$s is ready for sync.</string>
     <string name="sync_test_failed">Connection failed. Check credentials and endpoint URL.</string>
     <string name="sync_section_encryption">End-to-End Encryption</string>
-    <string name="sync_section_encryption_desc">Your transcripts and data are encrypted locally before uploading.</string>
     <string name="sync_confirm_password">Confirm master password</string>
     <string name="sync_recommended">Recommended</string>
     <string name="sync_save_and_enable">Save &amp; Enable Sync</string>
@@ -402,7 +380,6 @@
     <string name="sync_hours_ago">%1$dh ago</string>
     <string name="sync_never">Never</string>
     <string name="sync_not_scheduled">Not scheduled</string>
-    <string name="sync_preset_hint">Choose which data domains participate in cloud sync.</string>
     <string name="sync_scope_content_desc">Transcripts &amp; Projects</string>
     <string name="sync_scope_standard_desc">Transcripts, summaries, and rules</string>
     <string name="sync_scope_full_desc">Full workspace data and profiles</string>
@@ -412,7 +389,6 @@
     <string name="sync_view_key">View</string>
     <string name="sync_hide_key">Hide</string>
     <string name="sync_password_changed_success">Master password updated successfully.</string>
-    <string name="sync_conflict_center_hint">Review concurrent edits that need your decision.</string>
     <string name="sync_no_conflicts">No unresolved conflicts. All data is in sync.</string>
     <string name="sync_inspect_conflict">Inspect</string>
     <string name="sync_pair_summary_endpoint">Endpoint: %1$s</string>
@@ -515,8 +491,6 @@
     <string name="action_show_password">Show password</string>
     <string name="action_hide_password">Hide password</string>
     <string name="action_dismiss">Dismiss</string>
-    <string name="settings_general_heading">General &amp; Diagnostics</string>
-    <string name="settings_general_summary">Updates, download mirrors, logs, storage, and diagnostics</string>
     <string name="about_update_notification_title">Sona %1$s update</string>
     <string name="about_update_downloading">Downloading update…</string>
     <string name="about_update_downloading_percent">Downloading update (%1$d%%)</string>
@@ -534,8 +508,6 @@
     <string name="about_update_unignore">Unignore</string>
     <string name="about_switch_mirror">Mirror: %1$s</string>
     <string name="about_retry_download">Retry Download</string>
-    <string name="about_update_preferences">Update &amp; Download Settings</string>
-    <string name="about_update_preferences_summary">Mirror: %1$s · Auto-check, Wi-Fi, logs &amp; diagnostics</string>
     <string name="about_cellular_confirm_title">Download over mobile network?</string>
     <string name="about_cellular_confirm_body_size">You are on a metered mobile connection. Download this update (%1$s) now?</string>
     <string name="about_cellular_confirm_body">You are on a metered mobile connection. Download this update now?</string>
@@ -547,19 +519,14 @@
     <string name="general_logs_exported_notice">Logs and diagnostics exported.</string>
     <string name="general_logs_cleared_notice">Application logs cleared.</string>
     <string name="general_operation_failed">Operation failed. Please try again.</string>
-    <string name="general_updates_downloads_heading">Updates &amp; Downloads</string>
     <string name="general_auto_check_updates">Auto-check for updates</string>
-    <string name="general_auto_check_updates_desc">Silently check for new Sona Android releases on launch</string>
     <string name="general_wifi_only_updates">Download updates on Wi-Fi only</string>
-    <string name="general_wifi_only_updates_desc">Prevent APK update downloads on metered cellular networks</string>
     <string name="general_download_mirror">Download mirror</string>
     <string name="general_ignored_version_title">Ignored update version</string>
-    <string name="general_ignored_version_desc">Build %1$d is currently skipped for update prompts</string>
     <string name="general_ignored_version_reset">Reset</string>
     <string name="general_logging_heading">Logging</string>
     <string name="general_log_level">Log level</string>
     <string name="general_log_file_title">Diagnostic log buffer</string>
-    <string name="general_log_file_size">Current log size: %1$s</string>
     <string name="general_logs_clear">Clear</string>
     <string name="general_logs_export">Export</string>
     <string name="general_diagnostics_heading">Environment &amp; Model Diagnostics</string>
@@ -604,4 +571,34 @@
     <string name="log_level_info">Info</string>
     <string name="log_level_warn">Warn</string>
     <string name="log_level_error">Error</string>
+    <string name="settings_category_appearance_language">Appearance &amp; Language</string>
+    <string name="settings_category_speech_ai">Speech &amp; AI</string>
+    <string name="settings_category_data_sync">Data &amp; Sync</string>
+    <string name="settings_category_app_support">App &amp; Support</string>
+    <string name="settings_local_models_heading">Local Speech Models</string>
+    <string name="settings_online_models_heading">Online Speech Models</string>
+    <string name="settings_storage_heading">Storage &amp; Cache</string>
+    <string name="settings_updates_heading">Updates &amp; Downloads</string>
+    <string name="settings_diagnostics_heading">Diagnostics &amp; Logs</string>
+    <string name="model_mode_live">Live</string>
+    <string name="model_mode_batch">File</string>
+    <string name="model_set_default_live">Set as live default</string>
+    <string name="model_set_default_batch">Set as file default</string>
+    <string name="model_default_live_active">Live default</string>
+    <string name="model_default_batch_active">File default</string>
+    <string name="online_providers_configured_heading">Configured</string>
+    <string name="online_providers_more_heading">More Providers</string>
+    <string name="online_providers_all_heading">All Providers</string>
+    <string name="online_provider_status_unconfigured">Not configured</string>
+    <string name="online_provider_status_configured">Configured</string>
+    <string name="online_provider_get_api_key">Get API Key</string>
+    <string name="online_provider_models_heading">Models</string>
+    <string name="online_field_endpoint">Endpoint</string>
+    <string name="online_model_test_connection">Test connection</string>
+    <string name="online_model_test_success">Connected (%1$d ms)</string>
+    <string name="online_model_test_failed">Connection failed</string>
+    <plurals name="online_provider_status_enabled_count">
+        <item quantity="one">%1$d model</item>
+        <item quantity="other">%1$d models</item>
+    </plurals>
 </resources>

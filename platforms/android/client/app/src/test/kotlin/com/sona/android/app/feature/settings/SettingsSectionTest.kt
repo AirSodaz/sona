@@ -12,11 +12,19 @@ import org.junit.Test
 
 class SettingsSectionTest {
     @Test
-    fun `stable routes resolve to their settings sections`() {
+    fun `stable routes and legacy aliases resolve to their settings sections`() {
         assertEquals(SettingsSection.APPEARANCE, SettingsSection.fromRoute("appearance"))
-        assertEquals(SettingsSection.RECOGNITION, SettingsSection.fromRoute("recognition"))
-        assertEquals(SettingsSection.GENERAL_DIAGNOSTICS, SettingsSection.fromRoute("general-diagnostics"))
+        assertEquals(SettingsSection.LOCAL_MODELS, SettingsSection.fromRoute("local-models"))
+        assertEquals(SettingsSection.ONLINE_MODELS, SettingsSection.fromRoute("online-models"))
+        assertEquals(SettingsSection.LLM, SettingsSection.fromRoute("llm"))
+        assertEquals(SettingsSection.SYNC, SettingsSection.fromRoute("sync"))
+        assertEquals(SettingsSection.STORAGE, SettingsSection.fromRoute("storage"))
+        assertEquals(SettingsSection.UPDATES_DOWNLOADS, SettingsSection.fromRoute("updates-downloads"))
+        assertEquals(SettingsSection.DIAGNOSTICS_LOGS, SettingsSection.fromRoute("diagnostics-logs"))
         assertEquals(SettingsSection.ABOUT, SettingsSection.fromRoute("about"))
+        // Legacy route aliases kept for deep-link compatibility
+        assertEquals(SettingsSection.ONLINE_MODELS, SettingsSection.fromRoute("recognition"))
+        assertEquals(SettingsSection.DIAGNOSTICS_LOGS, SettingsSection.fromRoute("general-diagnostics"))
     }
 
     @Test
@@ -27,8 +35,8 @@ class SettingsSectionTest {
 
     @Test
     @OptIn(ExperimentalMaterial3AdaptiveApi::class)
-    fun `recognition deep links initialize list and detail navigation history`() {
-        val history = settingsDestinationHistory(SettingsSection.RECOGNITION)
+    fun `online models deep links initialize list and detail navigation history`() {
+        val history = settingsDestinationHistory(SettingsSection.ONLINE_MODELS)
 
         assertEquals(
             listOf(
@@ -38,7 +46,7 @@ class SettingsSectionTest {
             history.map { it.pane },
         )
         assertNull(history.first().contentKey)
-        assertEquals(SettingsSection.RECOGNITION, history.last().contentKey)
+        assertEquals(SettingsSection.ONLINE_MODELS, history.last().contentKey)
     }
 
     @Test

@@ -67,10 +67,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
 import com.sona.android.app.ui.component.InsetGroupedCard
+import com.sona.android.app.ui.component.SingleLineSwitchRow
 import com.sona.android.app.ui.component.SonaOptionItem
 import com.sona.android.app.ui.component.SonaOptionSettingRow
 import com.sona.android.app.ui.component.SonaSingleChoiceDialog
-import com.sona.android.app.ui.component.SonaSwitch
 import com.sona.android.app.ui.component.TwoLineItemDivider
 import com.sona.android.app.ui.theme.SonaColorEngine
 import com.sona.android.app.ui.theme.resolveDarkTheme
@@ -102,8 +102,6 @@ private sealed interface ColorSwatchEntry {
 @Composable
 internal fun AppearanceSettingsPane(
     state: AppearanceSettingsUiState,
-    appLanguage: AppLanguage,
-    onAppLanguageChanged: (AppLanguage) -> Unit,
     onThemeModeChanged: (ThemeMode) -> Unit,
     onPureBlackDarkChanged: (Boolean) -> Unit,
     onSelectSystemDynamicColor: () -> Unit,
@@ -206,38 +204,12 @@ internal fun AppearanceSettingsPane(
 
                     TwoLineItemDivider(startIndent = 18.dp)
 
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .toggleable(
-                                value = state.pureBlackDarkEnabled,
-                                enabled = controlsEnabled,
-                                role = Role.Switch,
-                                onValueChange = onPureBlackDarkChanged,
-                            )
-                            .padding(horizontal = 18.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(R.string.appearance_pure_black_title),
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Text(
-                                text = stringResource(R.string.appearance_pure_black_description),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Spacer(Modifier.width(16.dp))
-                        SonaSwitch(
-                            checked = state.pureBlackDarkEnabled,
-                            onCheckedChange = null,
-                            enabled = controlsEnabled,
-                        )
-                    }
+                    SingleLineSwitchRow(
+                        headline = stringResource(R.string.appearance_pure_black_title),
+                        checked = state.pureBlackDarkEnabled,
+                        onCheckedChange = onPureBlackDarkChanged,
+                        enabled = controlsEnabled,
+                    )
                 }
             }
 
@@ -288,13 +260,6 @@ internal fun AppearanceSettingsPane(
                         onClick = { contrastDialogVisible = true },
                     )
                 }
-            }
-
-            InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
-                LanguageSelector(
-                    selectedLanguage = appLanguage,
-                    onLanguageChanged = onAppLanguageChanged,
-                )
             }
         }
     }
@@ -580,40 +545,6 @@ private fun PaletteSwatchItem(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
-        )
-    }
-}
-
-@Composable
-private fun LanguageSelector(
-    selectedLanguage: AppLanguage,
-    onLanguageChanged: (AppLanguage) -> Unit,
-) {
-    var dialogVisible by rememberSaveable { mutableStateOf(false) }
-
-    SonaOptionSettingRow(
-        headline = stringResource(R.string.language_label),
-        selectedValueText = stringResource(selectedLanguage.labelRes),
-        onClick = { dialogVisible = true },
-    )
-
-    if (dialogVisible) {
-        val languageOptions = AppLanguage.entries.map { language ->
-            SonaOptionItem(
-                value = language,
-                label = stringResource(language.labelRes),
-            )
-        }
-        SonaSingleChoiceDialog(
-            title = stringResource(R.string.language_label),
-            options = languageOptions,
-            selectedValue = selectedLanguage,
-            onSelect = { language ->
-                if (language != selectedLanguage) {
-                    onLanguageChanged(language)
-                }
-            },
-            onDismiss = { dialogVisible = false },
         )
     }
 }

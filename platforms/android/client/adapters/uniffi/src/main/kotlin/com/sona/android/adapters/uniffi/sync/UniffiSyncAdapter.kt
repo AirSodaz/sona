@@ -55,7 +55,10 @@ import uniffi.sona_uniffi_bind.syncTestProviderV1
 import uniffi.sona_uniffi_bind.syncUnlockV1
 import uniffi.sona_uniffi_bind.syncUnlockWithRecoveryV1
 
-class UniffiSyncAdapter(private val appDataDir: String) : SyncPort {
+class UniffiSyncAdapter(
+    private val appDataDir: String,
+    private val onSyncDataChanged: suspend () -> Unit = {},
+) : SyncPort {
     init { require(appDataDir.isNotBlank()) { "Sync app data directory must not be blank." } }
 
     override suspend fun testProvider(provider: SyncProviderConfig): String =
@@ -111,7 +114,7 @@ class UniffiSyncAdapter(private val appDataDir: String) : SyncPort {
         vaultId: String,
         masterPassword: String,
     ): SyncRunResult = joinRequest(provider, vaultId, masterPassword) {
-        syncJoinVaultV1(appDataDir, it).toApplication()
+        syncJoinVaultV1(appDataDir, it).toApplication().also { onSyncDataChanged() }
     }
 
     override suspend fun unlock(providerPassword: String, masterPassword: String): SyncStatus =
@@ -127,7 +130,8 @@ class UniffiSyncAdapter(private val appDataDir: String) : SyncPort {
     override suspend fun lock() = syncLock(appDataDir)
     override suspend fun setPaused(paused: Boolean): SyncStatus = syncSetPausedV1(appDataDir, paused).toApplication()
     override suspend fun disconnect(): SyncStatus = syncDisconnectV1(appDataDir).toApplication()
-    override suspend fun runNow(): SyncRunResult = syncRunNowV1(appDataDir).toApplication()
+    override suspend fun runNow(): SyncRunResult =
+        syncRunNowV1(appDataDir).toApplication().also { onSyncDataChanged() }
     override suspend fun changePreset(preset: SyncPreset, confirmShrink: Boolean): SyncStatus =
         syncChangePresetV1(appDataDir, preset.toFfi(), confirmShrink).toApplication()
 
@@ -181,6 +185,7 @@ class UniffiSyncAdapter(private val appDataDir: String) : SyncPort {
                 SyncConflictResolution.KEEP_BOTH -> FfiSyncConflictResolutionV1.KEEP_BOTH
             },
         )
+        onSyncDataChanged()
     }
 
     private suspend fun <T> joinRequest(

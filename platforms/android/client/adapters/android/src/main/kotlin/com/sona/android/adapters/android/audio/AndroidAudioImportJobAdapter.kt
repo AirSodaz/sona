@@ -38,7 +38,7 @@ import com.sona.android.application.recording.AudioImportProgressListener
 import com.sona.android.application.recording.AudioImportSource
 import com.sona.android.application.recording.AudioImportStage
 import com.sona.android.application.recording.AudioImportTarget
-import com.sona.android.application.recording.OnlineAsrProvider
+import com.sona.android.application.recording.OnlineAsrProviderIds
 import com.sona.android.application.recording.RunAudioImport
 import com.sona.android.application.recording.RunAudioImportOutcome
 import com.sona.android.application.recovery.RecoveryItemInput
@@ -516,7 +516,8 @@ internal fun AudioImportJob.toRecoveryPayload(): String = buildJsonObject {
             }
             is AudioImportEngine.Online -> {
                 put("engine", "online")
-                put("provider", value.provider.name)
+                put("provider", value.providerId)
+                value.modelId?.let { put("modelId", it) }
             }
         }
     })
@@ -538,9 +539,14 @@ internal fun recoveryPayloadToJob(payload: String): AudioImportJob? = runCatchin
     }
     val engine = when (value.getValue("engine").jsonPrimitive.content) {
         "local" -> AudioImportEngine.Local(value.getValue("modelId").jsonPrimitive.content)
-        "online" -> AudioImportEngine.Online(
-            OnlineAsrProvider.valueOf(value.getValue("provider").jsonPrimitive.content),
-        )
+        "online" -> OnlineAsrProviderIds.normalizeLegacyId(
+            value["provider"]?.jsonPrimitive?.contentOrNull,
+        )?.let { providerId ->
+            AudioImportEngine.Online(
+                providerId = providerId,
+                modelId = value["modelId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
+            )
+        } ?: return@runCatching null
         else -> return@runCatching null
     }
     AudioImportJob(id, target, engine)
@@ -579,7 +585,12 @@ internal fun AudioImportJob.toWorkData(displayName: String?): Data {
             .putString(KEY_MODEL_ID, snapshot.modelId)
         is AudioImportEngine.Online -> builder
             .putString(KEY_ENGINE, ENGINE_ONLINE)
-            .putString(KEY_PROVIDER, snapshot.provider.name)
+            .putString(KEY_PROVIDER, snapshot.providerId)
+            .apply {
+                if (!snapshot.modelId.isNullOrBlank()) {
+                    putString(KEY_MODEL_ID, snapshot.modelId)
+                }
+            }
     }
     return builder.build()
 }
@@ -604,10 +615,13 @@ internal fun Data.toAudioImportJob(): AudioImportJob? {
         ENGINE_LOCAL -> AudioImportEngine.Local(
             getString(KEY_MODEL_ID)?.takeIf { it.isNotBlank() } ?: return null,
         )
-        ENGINE_ONLINE -> AudioImportEngine.Online(
-            runCatching { OnlineAsrProvider.valueOf(getString(KEY_PROVIDER).orEmpty()) }
-                .getOrNull() ?: return null,
-        )
+        ENGINE_ONLINE -> OnlineAsrProviderIds.normalizeLegacyId(getString(KEY_PROVIDER))
+            ?.let { providerId ->
+                AudioImportEngine.Online(
+                    providerId = providerId,
+                    modelId = getString(KEY_MODEL_ID)?.takeIf { it.isNotBlank() },
+                )
+            } ?: return null
         else -> return null
     }
     return AudioImportJob(jobId, target, engine)

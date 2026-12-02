@@ -56,10 +56,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
 import com.sona.android.app.ui.component.InsetGroupedCard
+import com.sona.android.app.ui.component.SingleLineSettingRow
 import com.sona.android.app.ui.component.SonaOptionItem
 import com.sona.android.app.ui.component.SonaSingleChoiceDialog
-import com.sona.android.app.ui.component.TwoLineItemDivider
-import com.sona.android.app.ui.component.TwoLineItemRow
 import com.sona.android.application.settings.AppUpdateChannel
 import com.sona.android.application.settings.AppUpdateErrorCategory
 import com.sona.android.application.settings.DownloadMirror
@@ -191,25 +190,8 @@ internal fun AboutSettingsPane(
             }
 
             InsetGroupedCard {
-                TwoLineItemRow(
-                    headline = stringResource(R.string.about_update_preferences),
-                    supportingText = stringResource(
-                        R.string.about_update_preferences_summary,
-                        stringResource(state.downloadMirror.labelRes()),
-                    ),
-                    leadingContent = {
-                        Icon(
-                            Icons.Rounded.Tune,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                        )
-                    },
-                    onClick = onOpenGeneralSettings,
-                )
-                TwoLineItemDivider(startIndent = 56.dp)
-                TwoLineItemRow(
+                SingleLineSettingRow(
                     headline = stringResource(R.string.about_project_page),
-                    supportingText = PROJECT_URL,
                     leadingContent = {
                         Icon(
                             Icons.AutoMirrored.Rounded.OpenInNew,

@@ -33,6 +33,7 @@ mod task_ledger_bridge;
 pub use asr_batch_bridge::{
     FfiLocalAsrBatchRequest, FfiLocalAsrBatchResult, FfiLocalAsrModelFiles, FfiOnlineAsrApiKey,
     FfiOnlineAsrBatchProvider, FfiOnlineAsrBatchRequest, FfiOnlineAsrBatchResult,
+    FfiOnlineAsrDynamicBatchRequest,
 };
 pub use asr_streaming_bridge::{FfiAsrStreamingObserver, FfiAsrStreamingSession};
 pub use llm_task_bridge::FfiLlmTaskObserver;
@@ -83,7 +84,8 @@ pub use mapper::{
     FfiModelDependencyRequestsForModel, FfiModelFileConfig, FfiModelIdByNormalizedPathEntry,
     FfiModelPathByIdEntry, FfiModelRules, FfiModelSelectionOption, FfiModelSelectionPaths,
     FfiOnlineAsrBatchCapability, FfiOnlineAsrCapability, FfiOnlineAsrLocalFileBatchMode,
-    FfiOnlineAsrProvider, FfiOnlineAsrProviderRequest, FfiOverviewStatsV1, FfiPolishMode,
+    FfiOnlineAsrProvider, FfiOnlineAsrProviderRequest, FfiOnlineAsrProviderSpec,
+    FfiOnlineAsrSupportedModel, FfiOnlineAsrUiField, FfiOverviewStatsV1, FfiPolishMode,
     FfiPolishSegmentsRequest, FfiPolishedSegment, FfiPreparedBackupImportV1, FfiPresetModel,
     FfiProjectCreateInputV1, FfiProjectRecordV1, FfiProjectRepositorySnapshotV1,
     FfiProjectUpdateInputV1, FfiRecoveredQueueItemV1, FfiRecoveredTranscriptSegmentV1,
@@ -113,6 +115,7 @@ pub use mapper::{
 };
 pub use model_bridge::{FfiModelDownloadObserver, FfiModelDownloadProgress, FfiModelDownloadStage};
 pub use sona_context::SonaContext;
+use std::sync::Arc;
 pub use sync_secret_store_bridge::FfiSecretStore;
 
 uniffi::setup_scaffolding!();
@@ -1416,6 +1419,22 @@ pub async fn transcribe_online_asr_batch(
     request: FfiOnlineAsrBatchRequest,
 ) -> SonaCoreBindingResult<FfiOnlineAsrBatchResult> {
     asr_batch_bridge::transcribe_online_asr_batch(request).await
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn transcribe_online_asr_batch_with_config(
+    request: FfiOnlineAsrDynamicBatchRequest,
+) -> SonaCoreBindingResult<FfiOnlineAsrBatchResult> {
+    asr_batch_bridge::transcribe_online_asr_batch_with_config(request).await
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn test_online_asr_provider(
+    provider_id: String,
+    api_key: Arc<FfiOnlineAsrApiKey>,
+    config_json: String,
+) -> SonaCoreBindingResult<u64> {
+    asr_bridge::test_online_asr_provider(provider_id, api_key, config_json).await
 }
 
 #[uniffi::export(async_runtime = "tokio")]

@@ -2,8 +2,7 @@
 <resources>
     <string name="destination_library">記錄</string>
     <string name="destination_settings">設定</string>
-    <string name="settings_llm_heading">LLM</string>
-    <string name="settings_llm_summary">設定摘要、翻譯與潤色</string>
+    <string name="settings_llm_heading">AI 摘要與翻譯</string>
     <string name="llm_provider">服務商</string>
     <string name="llm_provider_open_ai_compatible">OpenAI 相容</string>
     <string name="llm_provider_open_ai">OpenAI</string>
@@ -137,8 +136,6 @@
     <string name="action_close">關閉</string>
     <string name="action_cloud_transcribe">雲端轉寫</string>
     <string name="action_transcribe_current_engine">以目前引擎重試</string>
-    <string name="cloud_transcription_heading">雲端轉寫</string>
-    <string name="cloud_transcription_summary">使用雲端服務供應商重新轉寫已儲存的錄音。</string>
     <string name="cloud_transcription_running">轉寫中</string>
     <string name="cloud_transcription_completed">轉寫結果已更新</string>
     <string name="cloud_transcription_missing_credential">請先在設定中填寫雲端服務供應商 API Key</string>
@@ -155,11 +152,7 @@
     <string name="action_save_credential">儲存</string>
     <string name="action_clear_credential">清除</string>
     <string name="appearance_heading">外觀</string>
-    <string name="settings_appearance_summary">主題、配色與語言</string>
-    <string name="settings_recognition_heading">語音辨識</string>
-    <string name="settings_recognition_summary">線上憑證與本機執行階段</string>
     <string name="about_heading">關於</string>
-    <string name="settings_about_summary">版本、更新與專案連結</string>
     <string name="about_version_value">版本 %1$s（%2$d）</string>
     <string name="about_channel_stable">穩定版</string>
     <string name="about_channel_nightly">Nightly</string>
@@ -182,8 +175,7 @@
     <string name="theme_mode_system">跟隨系統</string>
     <string name="theme_mode_light">淺色</string>
     <string name="theme_mode_dark">深色</string>
-    <string name="appearance_pure_black_title">純黑深色模式</string>
-    <string name="appearance_pure_black_description">深色主題下使用 #000000 純黑背景，適合 OLED 螢幕</string>
+    <string name="appearance_pure_black_title">純黑深色 (OLED)</string>
     <string name="appearance_color_heading">配色</string>
     <string name="color_source_system_dynamic">系統取色</string>
     <string name="color_source_custom">自訂</string>
@@ -222,10 +214,7 @@
     <string name="custom_color_swatch_description">顏色 #%1$s</string>
     <string name="custom_color_apply">套用</string>
     <string name="appearance_settings_error">無法儲存外觀設定</string>
-    <string name="credential_status_label">狀態</string>
-    <string name="runtime_heading">本機執行階段</string>
     <string name="local_runtime_unavailable">無法使用</string>
-    <string name="local_recognition_heading">本機辨識模型</string>
     <string name="local_model_not_installed">尚未安裝本機模型</string>
     <string name="local_model_installed_heading">已安裝模型</string>
     <string name="local_model_catalog_heading">下載模型</string>
@@ -240,7 +229,6 @@
     <string name="local_model_delete_title">刪除模型？</string>
     <string name="local_model_delete_message">從此裝置刪除 %1$s？</string>
     <string name="local_model_recommended">推薦</string>
-    <string name="local_model_in_use">使用中</string>
     <string name="local_device_tier_limited">效能受限</string>
     <string name="local_device_tier_standard">標準效能</string>
     <string name="local_device_tier_high">高效能</string>
@@ -281,13 +269,10 @@
     <string name="action_cancel">取消</string>
     <string name="action_configure">前往設定</string>
     <string name="recognition_live_model">即時錄音模型</string>
-    <string name="recognition_batch_model">檔案轉錄模型</string>
-    <string name="recognition_model_not_selected">尚未設定</string>
     <string name="home_status_processing">正在處理</string>
     <string name="file_select_audio">選擇音訊檔案</string>
     <string name="file_view_result">查看結果</string>
     <string name="settings_sync_heading">雲端同步</string>
-    <string name="settings_sync_summary">支援 WebDAV 與 S3 的端對端加密同步</string>
     <string name="sync_create">建立保險庫</string>
     <string name="sync_server_url">伺服器 URL</string>
     <string name="sync_remote_root">遠端根目錄</string>
@@ -326,9 +311,7 @@
     <string name="sync_use_master_password">主密碼</string>
     <string name="sync_use_recovery_key">緊急復原金鑰</string>
     <string name="sync_advanced_title">進階設定</string>
-    <string name="sync_advanced_desc">遠端根目錄、自訂保險庫 ID、同步範圍、復原金鑰</string>
     <string name="sync_create_recovery_key_label">緊急復原金鑰</string>
-    <string name="sync_create_recovery_key_hint">產生復原金鑰以備在忘記主密碼時復原存取權限。</string>
     <string name="sync_multi_vault_title">偵測到多個同步保險庫</string>
     <string name="sync_multi_vault_desc">在此儲存空間上發現現有保險庫。請選擇加入或新建：</string>
     <string name="sync_create_new_vault_option">新建保險庫</string>
@@ -336,9 +319,7 @@
     <string name="sync_danger_zone">危險區域</string>
     <string name="sync_disconnect_warning">中斷連線將清除本地同步狀態和憑據。本地錄音記錄將保持不變。</string>
     <string name="sync_security_title">保險庫安全與復原</string>
-    <string name="sync_security_hint">管理加密密碼和緊急復原金鑰。</string>
     <string name="sync_recovery_key_manage_title">緊急復原金鑰</string>
-    <string name="sync_recovery_key_manage_hint">在忘記主密碼時用於復原資料。</string>
     <string name="sync_active_recovery_key">目前復原金鑰</string>
     <string name="sync_recovery_key_save_warning">請將此金鑰儲存在安全的位置（如密碼管理器）。它不會以純文字儲存。</string>
     <string name="sync_change_password_mode_current">使用目前密碼</string>
@@ -347,7 +328,6 @@
     <string name="sync_password_mismatch">兩次輸入的新主密碼不一致。</string>
     <string name="sync_pair_btn">配對新裝置</string>
     <string name="sync_section_storage">雲端儲存設定</string>
-    <string name="sync_section_storage_desc">設定遠端儲存端點與憑證，用於端對端加密同步。</string>
     <string name="sync_protocol_s3">物件儲存 (S3)</string>
     <string name="sync_protocol_webdav">WebDAV</string>
     <string name="sync_s3_provider_label">儲存貯體提供者</string>
@@ -358,13 +338,11 @@
     <string name="sync_s3_region_hint">Cloudflare R2 請填寫 \"auto\"</string>
     <string name="sync_s3_access_key_id">Access Key ID</string>
     <string name="sync_s3_secret_access_key">Secret Access Key</string>
-    <string name="sync_s3_force_path_style">強制使用 Path-style URL</string>
-    <string name="sync_s3_force_path_style_hint">MinIO 與私有 IP 閘道通常需要開啟此項</string>
+    <string name="sync_s3_force_path_style">Path-style 定址 (MinIO / 內網)</string>
     <string name="sync_connected_badge">已連線</string>
     <string name="sync_provider_ready">%1$s 已就緒，可用於同步。</string>
     <string name="sync_test_failed">連線失敗，請檢查憑證和伺服器網址。</string>
     <string name="sync_section_encryption">端對端加密</string>
-    <string name="sync_section_encryption_desc">您的資料在上傳前會於本機加密，儲存服務商無法讀取。</string>
     <string name="sync_confirm_password">確認主密碼</string>
     <string name="sync_recommended">推薦</string>
     <string name="sync_save_and_enable">儲存並啟用同步</string>
@@ -386,7 +364,6 @@
     <string name="sync_hours_ago">%1$d 小時前</string>
     <string name="sync_never">從未同步</string>
     <string name="sync_not_scheduled">未排程</string>
-    <string name="sync_preset_hint">選擇參與雲端同步的資料範圍。</string>
     <string name="sync_scope_content_desc">轉寫記錄與專案</string>
     <string name="sync_scope_standard_desc">轉寫、摘要與規則設定</string>
     <string name="sync_scope_full_desc">完整工作區資料與設定檔</string>
@@ -396,7 +373,6 @@
     <string name="sync_view_key">檢視</string>
     <string name="sync_hide_key">隱藏</string>
     <string name="sync_password_changed_success">主密碼已成功更新。</string>
-    <string name="sync_conflict_center_hint">檢視並處理需要您決定的並行編輯衝突。</string>
     <string name="sync_no_conflicts">目前沒有未解決的衝突，所有資料已同步。</string>
     <string name="sync_inspect_conflict">檢視詳情</string>
     <string name="sync_pair_summary_endpoint">端點：%1$s</string>
@@ -505,8 +481,6 @@
     <string name="action_show_password">顯示密碼</string>
     <string name="action_hide_password">隱藏密碼</string>
     <string name="action_dismiss">關閉</string>
-    <string name="settings_general_heading">一般與診斷</string>
-    <string name="settings_general_summary">更新偏好、下載鏡像、日誌層級、儲存空間與環境診斷</string>
     <string name="about_update_notification_title">Sona %1$s 更新</string>
     <string name="about_update_downloading">正在下載更新…</string>
     <string name="about_update_downloading_percent">正在下載更新 (%1$d%%)</string>
@@ -524,8 +498,6 @@
     <string name="about_update_unignore">取消略過</string>
     <string name="about_switch_mirror">鏡像：%1$s</string>
     <string name="about_retry_download">重試下載</string>
-    <string name="about_update_preferences">更新與下載設定</string>
-    <string name="about_update_preferences_summary">鏡像：%1$s · 自動檢查、Wi-Fi 限制、日誌與診斷</string>
     <string name="about_cellular_confirm_title">透過行動網路下載更新？</string>
     <string name="about_cellular_confirm_body_size">目前為計費行動網路連線，確定立即下載此更新（%1$s）嗎？</string>
     <string name="about_cellular_confirm_body">目前為計費行動網路連線，確定立即下載此更新嗎？</string>
@@ -537,19 +509,14 @@
     <string name="general_logs_exported_notice">已匯出日誌與診斷報告。</string>
     <string name="general_logs_cleared_notice">應用程式日誌已清除。</string>
     <string name="general_operation_failed">操作失敗，請重試。</string>
-    <string name="general_updates_downloads_heading">更新與下載</string>
     <string name="general_auto_check_updates">啟動時自動檢查更新</string>
-    <string name="general_auto_check_updates_desc">應用程式啟動時靜默檢查是否有新的 Sona Android 版本</string>
     <string name="general_wifi_only_updates">僅在 Wi-Fi 下下載更新</string>
-    <string name="general_wifi_only_updates_desc">避免在行動數據網路下載 APK 更新套件</string>
     <string name="general_download_mirror">下載鏡像來源</string>
     <string name="general_ignored_version_title">已略過的更新版本</string>
-    <string name="general_ignored_version_desc">目前已略過組建編號 %1$d 的更新提示</string>
     <string name="general_ignored_version_reset">重設</string>
     <string name="general_logging_heading">日誌記錄</string>
     <string name="general_log_level">日誌層級</string>
     <string name="general_log_file_title">診斷日誌檔案</string>
-    <string name="general_log_file_size">目前日誌大小：%1$s</string>
     <string name="general_logs_clear">清除</string>
     <string name="general_logs_export">匯出</string>
     <string name="general_diagnostics_heading">環境與模型診斷</string>
@@ -594,4 +561,33 @@
     <string name="log_level_info">Info（一般）</string>
     <string name="log_level_warn">Warn（警告）</string>
     <string name="log_level_error">Error（錯誤）</string>
+    <string name="settings_category_appearance_language">外觀與語言</string>
+    <string name="settings_category_speech_ai">語音與 AI</string>
+    <string name="settings_category_data_sync">資料與同步</string>
+    <string name="settings_category_app_support">應用與支援</string>
+    <string name="settings_local_models_heading">本地語音模型</string>
+    <string name="settings_online_models_heading">線上語音模型</string>
+    <string name="settings_storage_heading">儲存與快取</string>
+    <string name="settings_updates_heading">下載與更新</string>
+    <string name="settings_diagnostics_heading">診斷與日誌</string>
+    <string name="model_mode_live">即時</string>
+    <string name="model_mode_batch">檔案</string>
+    <string name="model_set_default_live">設為即時預設</string>
+    <string name="model_set_default_batch">設為檔案預設</string>
+    <string name="model_default_live_active">即時預設</string>
+    <string name="model_default_batch_active">檔案預設</string>
+    <string name="online_providers_configured_heading">已設定</string>
+    <string name="online_providers_more_heading">更多服務商</string>
+    <string name="online_providers_all_heading">全部服務商</string>
+    <string name="online_provider_status_unconfigured">未設定</string>
+    <string name="online_provider_status_configured">已設定</string>
+    <string name="online_provider_get_api_key">取得 API Key</string>
+    <string name="online_provider_models_heading">可用模型</string>
+    <string name="online_field_endpoint">介面位址</string>
+    <string name="online_model_test_connection">測試連線</string>
+    <string name="online_model_test_success">連線成功 (%1$d ms)</string>
+    <string name="online_model_test_failed">連線失敗</string>
+    <plurals name="online_provider_status_enabled_count">
+        <item quantity="other">%1$d 個模型</item>
+    </plurals>
 </resources>

@@ -3,7 +3,7 @@ package com.sona.android.adapters.android.credential
 import com.sona.android.application.recording.ActiveBatchCredential
 import com.sona.android.application.recording.CredentialStatus
 import com.sona.android.application.recording.OnlineBatchCredential
-import com.sona.android.application.recording.OnlineAsrProvider
+import com.sona.android.application.recording.OnlineAsrProviderIds
 import com.sona.android.application.recording.StreamingCredential
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -30,11 +30,11 @@ class AndroidBatchCredentialRepositoryTest {
         val configuration = repository.configuration.first()
 
         assertTrue(
-            OnlineAsrProvider.VOLCENGINE_DOUBAO in configuration.configuredProviders,
+            OnlineAsrProviderIds.VOLCENGINE_DOUBAO in configuration.configuredProviderIds,
         )
         assertEquals(
             OnlineBatchCredential("legacy-secret"),
-            repository.load(OnlineAsrProvider.VOLCENGINE_DOUBAO),
+            repository.load(OnlineAsrProviderIds.VOLCENGINE_DOUBAO),
         )
         assertEquals(1, legacy.loadCalls)
         assertEquals(1, legacy.clearCalls)
@@ -59,7 +59,7 @@ class AndroidBatchCredentialRepositoryTest {
 
         assertEquals(
             OnlineBatchCredential("provider-secret"),
-            repository.load(OnlineAsrProvider.VOLCENGINE_DOUBAO),
+            repository.load(OnlineAsrProviderIds.VOLCENGINE_DOUBAO),
         )
         assertEquals(0, legacy.loadCalls)
         assertEquals(1, legacy.clearCalls)
@@ -87,7 +87,7 @@ class AndroidBatchCredentialRepositoryTest {
 
         assertEquals(
             OnlineBatchCredential("provider-secret"),
-            repository.load(OnlineAsrProvider.VOLCENGINE_DOUBAO),
+            repository.load(OnlineAsrProviderIds.VOLCENGINE_DOUBAO),
         )
         assertEquals(1, legacy.clearCalls)
         assertEquals(StreamingCredential("legacy-secret"), legacy.credential)
@@ -95,7 +95,7 @@ class AndroidBatchCredentialRepositoryTest {
         legacy.clearFailure = null
         assertEquals(
             OnlineBatchCredential("provider-secret"),
-            repository.load(OnlineAsrProvider.VOLCENGINE_DOUBAO),
+            repository.load(OnlineAsrProviderIds.VOLCENGINE_DOUBAO),
         )
         assertEquals(2, legacy.clearCalls)
         assertNull(legacy.credential)
@@ -118,14 +118,14 @@ class AndroidBatchCredentialRepositoryTest {
         val repository = AndroidBatchCredentialRepository(store, ciphers, legacy)
 
         val error = captureError {
-            repository.clear(OnlineAsrProvider.VOLCENGINE_DOUBAO)
+            repository.clear(OnlineAsrProviderIds.VOLCENGINE_DOUBAO)
         }
 
         assertEquals(CredentialErrorCode.STORAGE_UNAVAILABLE, error.code)
         assertEquals(original, store.current.slots["volcengine-doubao"])
         assertEquals(
             0,
-            ciphers.cipherFor(OnlineAsrProvider.VOLCENGINE_DOUBAO).deleteCalls,
+            ciphers.cipherFor(OnlineAsrProviderIds.VOLCENGINE_DOUBAO).deleteCalls,
         )
     }
 
@@ -142,7 +142,7 @@ class AndroidBatchCredentialRepositoryTest {
         )
 
         val error = captureError {
-            repository.load(OnlineAsrProvider.VOLCENGINE_DOUBAO)
+            repository.load(OnlineAsrProviderIds.VOLCENGINE_DOUBAO)
         }
 
         assertEquals(CredentialErrorCode.STORAGE_UNAVAILABLE, error.code)
@@ -163,13 +163,13 @@ class AndroidBatchCredentialRepositoryTest {
             legacy,
         )
 
-        assertEquals(emptySet<OnlineAsrProvider>(), repository.configuration.first().configuredProviders)
+        assertEquals(emptySet<String>(), repository.configuration.first().configuredProviderIds)
         assertEquals(StreamingCredential("legacy-secret"), legacy.credential)
 
         store.writeFailure = null
         assertEquals(
             OnlineBatchCredential("legacy-secret"),
-            repository.load(OnlineAsrProvider.VOLCENGINE_DOUBAO),
+            repository.load(OnlineAsrProviderIds.VOLCENGINE_DOUBAO),
         )
         assertNull(legacy.credential)
     }
@@ -184,8 +184,8 @@ class AndroidBatchCredentialRepositoryTest {
         )
 
         repository.configuration.first()
-        repository.load(OnlineAsrProvider.VOLCENGINE_DOUBAO)
-        repository.selectProvider(OnlineAsrProvider.GROQ_WHISPER)
+        repository.load(OnlineAsrProviderIds.VOLCENGINE_DOUBAO)
+        repository.selectProvider(OnlineAsrProviderIds.GROQ_WHISPER)
 
         assertEquals(1, legacy.loadCalls)
         assertEquals(1, legacy.clearCalls)
@@ -209,30 +209,30 @@ class AndroidBatchCredentialRepositoryTest {
 
         val configuration = repository.configuration.first()
 
-        assertEquals(OnlineAsrProvider.GROQ_WHISPER, configuration.selectedProvider)
+        assertEquals(OnlineAsrProviderIds.GROQ_WHISPER, configuration.selectedProviderId)
         assertEquals(
-            setOf(OnlineAsrProvider.GROQ_WHISPER, OnlineAsrProvider.MISTRAL_VOXTRAL),
-            configuration.configuredProviders,
+            setOf(OnlineAsrProviderIds.GROQ_WHISPER, OnlineAsrProviderIds.MISTRAL_VOXTRAL),
+            configuration.configuredProviderIds,
         )
         assertEquals(CredentialStatus.CONFIGURED, configuration.selectedStatus)
         assertEquals(
             CredentialStatus.NOT_CONFIGURED,
-            configuration.statusFor(OnlineAsrProvider.VOLCENGINE_DOUBAO),
+            configuration.statusFor(OnlineAsrProviderIds.VOLCENGINE_DOUBAO),
         )
         assertEquals(0, ciphers.decryptCalls)
     }
 
     @Test
     fun `an absent or unknown selection falls back to the default provider`() = runBlocking {
-        val unknown = FakeBatchStore(BatchCredentialRecords(selectedProviderStorageId = "unknown"))
+        val unknown = FakeBatchStore(BatchCredentialRecords(selectedProviderStorageId = "invalid provider!"))
         val absent = FakeBatchStore(BatchCredentialRecords())
 
         listOf(unknown, absent).forEach { store ->
             val repository = AndroidBatchCredentialRepository(store, FakeSlotCipherFactory())
 
             assertEquals(
-                OnlineAsrProvider.VOLCENGINE_DOUBAO,
-                repository.configuration.first().selectedProvider,
+                OnlineAsrProviderIds.VOLCENGINE_DOUBAO,
+                repository.configuration.first().selectedProviderId,
             )
         }
     }
@@ -243,13 +243,13 @@ class AndroidBatchCredentialRepositoryTest {
         val store = FakeBatchStore()
         val repository = AndroidBatchCredentialRepository(store, ciphers)
 
-        repository.selectProvider(OnlineAsrProvider.GROQ_WHISPER)
-        repository.save(OnlineAsrProvider.GROQ_WHISPER, OnlineBatchCredential("groq-secret"))
+        repository.selectProvider(OnlineAsrProviderIds.GROQ_WHISPER)
+        repository.save(OnlineAsrProviderIds.GROQ_WHISPER, OnlineBatchCredential("groq-secret"))
         val loaded = repository.loadActive()
 
         assertEquals(
             ActiveBatchCredential(
-                provider = OnlineAsrProvider.GROQ_WHISPER,
+                providerId = OnlineAsrProviderIds.GROQ_WHISPER,
                 credential = OnlineBatchCredential("groq-secret"),
             ),
             loaded,
@@ -269,13 +269,13 @@ class AndroidBatchCredentialRepositoryTest {
         val repository = AndroidBatchCredentialRepository(store, ciphers)
 
         repository.save(
-            OnlineAsrProvider.MISTRAL_VOXTRAL,
+            OnlineAsrProviderIds.MISTRAL_VOXTRAL,
             OnlineBatchCredential("mistral-secret"),
         )
 
         assertEquals(supportedRecord("groq-secret"), store.current.slots["groq-whisper"])
         assertTrue(store.current.slots.containsKey("mistral-voxtral"))
-        assertEquals(0, ciphers.cipherFor(OnlineAsrProvider.GROQ_WHISPER).deleteCalls)
+        assertEquals(0, ciphers.cipherFor(OnlineAsrProviderIds.GROQ_WHISPER).deleteCalls)
         assertFalse(operations.any { it.startsWith("store.clear.groq-whisper") })
     }
 
@@ -293,14 +293,14 @@ class AndroidBatchCredentialRepositoryTest {
         )
         val repository = AndroidBatchCredentialRepository(store, ciphers)
 
-        repository.clear(OnlineAsrProvider.GROQ_WHISPER)
+        repository.clear(OnlineAsrProviderIds.GROQ_WHISPER)
 
         assertNull(store.current.slots["groq-whisper"])
-        assertEquals(1, ciphers.cipherFor(OnlineAsrProvider.GROQ_WHISPER).deleteCalls)
-        assertEquals(0, ciphers.cipherFor(OnlineAsrProvider.MISTRAL_VOXTRAL).deleteCalls)
+        assertEquals(1, ciphers.cipherFor(OnlineAsrProviderIds.GROQ_WHISPER).deleteCalls)
+        assertEquals(0, ciphers.cipherFor(OnlineAsrProviderIds.MISTRAL_VOXTRAL).deleteCalls)
         assertNull(repository.loadActive())
 
-        repository.selectProvider(OnlineAsrProvider.MISTRAL_VOXTRAL)
+        repository.selectProvider(OnlineAsrProviderIds.MISTRAL_VOXTRAL)
         assertEquals(
             OnlineBatchCredential("mistral-secret"),
             repository.loadActive()?.credential,
@@ -314,7 +314,7 @@ class AndroidBatchCredentialRepositoryTest {
 
         listOf("", " \t\n", "a".repeat(16_385)).forEach { apiKey ->
             val error = captureError {
-                repository.save(OnlineAsrProvider.GROQ_WHISPER, OnlineBatchCredential(apiKey))
+                repository.save(OnlineAsrProviderIds.GROQ_WHISPER, OnlineBatchCredential(apiKey))
             }
             assertEquals(CredentialErrorCode.INVALID_CREDENTIAL, error.code)
             assertEquals("Cloud transcription credential is invalid.", error.message)
@@ -338,8 +338,8 @@ class AndroidBatchCredentialRepositoryTest {
         val repository = AndroidBatchCredentialRepository(store, ciphers)
 
         assertEquals(
-            emptySet<OnlineAsrProvider>(),
-            repository.configuration.first().configuredProviders,
+            emptySet<String>(),
+            repository.configuration.first().configuredProviderIds,
         )
         assertNull(repository.loadActive())
 
@@ -364,14 +364,14 @@ class AndroidBatchCredentialRepositoryTest {
 
         val loadError = captureError { repository.loadActive() }
         val saveError = captureError {
-            repository.save(OnlineAsrProvider.GROQ_WHISPER, OnlineBatchCredential("replacement"))
+            repository.save(OnlineAsrProviderIds.GROQ_WHISPER, OnlineBatchCredential("replacement"))
         }
 
         assertEquals(CredentialErrorCode.UNSUPPORTED_FORMAT, loadError.code)
         assertEquals(CredentialErrorCode.UNSUPPORTED_FORMAT, saveError.code)
         assertEquals(unknown, store.current.slots["groq-whisper"])
-        assertEquals(0, ciphers.cipherFor(OnlineAsrProvider.GROQ_WHISPER).encryptCalls)
-        assertEquals(0, ciphers.cipherFor(OnlineAsrProvider.GROQ_WHISPER).deleteCalls)
+        assertEquals(0, ciphers.cipherFor(OnlineAsrProviderIds.GROQ_WHISPER).encryptCalls)
+        assertEquals(0, ciphers.cipherFor(OnlineAsrProviderIds.GROQ_WHISPER).deleteCalls)
     }
 
     @Test
@@ -397,7 +397,7 @@ class AndroidBatchCredentialRepositoryTest {
             supportedRecord("mistral-secret"),
             store.current.slots["mistral-voxtral"],
         )
-        assertEquals(0, ciphers.cipherFor(OnlineAsrProvider.MISTRAL_VOXTRAL).deleteCalls)
+        assertEquals(0, ciphers.cipherFor(OnlineAsrProviderIds.MISTRAL_VOXTRAL).deleteCalls)
     }
 
     @Test
@@ -433,7 +433,7 @@ class AndroidBatchCredentialRepositoryTest {
         assertTrue(
             captureCancellation {
                 saveRepository.save(
-                    OnlineAsrProvider.GROQ_WHISPER,
+                    OnlineAsrProviderIds.GROQ_WHISPER,
                     OnlineBatchCredential("replacement"),
                 )
             } === saveCancellation,
@@ -452,24 +452,21 @@ class AndroidBatchCredentialRepositoryTest {
         val clearRepository = AndroidBatchCredentialRepository(clearStore, clearCiphers)
         assertTrue(
             captureCancellation {
-                clearRepository.clear(OnlineAsrProvider.GROQ_WHISPER)
+                clearRepository.clear(OnlineAsrProviderIds.GROQ_WHISPER)
             } === clearCancellation,
         )
         assertEquals(initial, clearStore.current)
-        assertEquals(0, clearCiphers.cipherFor(OnlineAsrProvider.GROQ_WHISPER).deleteCalls)
+        assertEquals(0, clearCiphers.cipherFor(OnlineAsrProviderIds.GROQ_WHISPER).deleteCalls)
     }
 
     @Test
-    fun `every provider maps to a stable storage id`() {
-        assertEquals(
-            listOf("volcengine-doubao", "groq-whisper", "mistral-voxtral"),
-            OnlineAsrProvider.entries.map { it.storageId },
-        )
-        OnlineAsrProvider.entries.forEach { provider ->
-            assertEquals(provider, batchProviderForStorageId(provider.storageId))
-        }
-        assertNull(batchProviderForStorageId("unknown"))
-        assertNull(batchProviderForStorageId(null))
+    fun `legacy enum names and arbitrary catalog provider ids normalize to storage ids`() {
+        assertEquals("volcengine-doubao", OnlineAsrProviderIds.normalizeLegacyId("VOLCENGINE_DOUBAO"))
+        assertEquals("groq-whisper", OnlineAsrProviderIds.normalizeLegacyId("GROQ_WHISPER"))
+        assertEquals("mistral-voxtral", OnlineAsrProviderIds.normalizeLegacyId("MISTRAL_VOXTRAL"))
+        assertEquals("openai-whisper", OnlineAsrProviderIds.normalizeLegacyId("openai-whisper"))
+        assertNull(OnlineAsrProviderIds.normalizeLegacyId("Invalid Provider!"))
+        assertNull(OnlineAsrProviderIds.normalizeLegacyId(null))
     }
 
     private suspend fun captureError(
@@ -564,7 +561,7 @@ private class FakeBatchStore(
 private class FakeSlotCipherFactory(
     private val operations: MutableList<String>? = null,
 ) : BatchCredentialCipherFactory {
-    private val ciphers = mutableMapOf<OnlineAsrProvider, FakeSlotCipher>()
+    private val ciphers = mutableMapOf<String, FakeSlotCipher>()
     var decryptFailure: Throwable? = null
     var lastReceivedPlaintext: ByteArray? = null
     var lastReturnedPlaintext: ByteArray? = null
@@ -572,13 +569,13 @@ private class FakeSlotCipherFactory(
     val decryptCalls: Int
         get() = ciphers.values.sumOf { it.decryptCalls }
 
-    override fun cipherFor(provider: OnlineAsrProvider): FakeSlotCipher =
-        ciphers.getOrPut(provider) { FakeSlotCipher(this, provider, operations) }
+    override fun cipherFor(providerId: String): FakeSlotCipher =
+        ciphers.getOrPut(providerId) { FakeSlotCipher(this, providerId, operations) }
 }
 
 private class FakeSlotCipher(
     private val factory: FakeSlotCipherFactory,
-    private val provider: OnlineAsrProvider,
+    private val providerId: String,
     private val operations: MutableList<String>?,
 ) : CredentialCipher {
     var encryptCalls = 0
@@ -586,7 +583,7 @@ private class FakeSlotCipher(
     var deleteCalls = 0
 
     override fun encrypt(plaintext: ByteArray): CredentialEnvelope {
-        operations?.add("cipher.encrypt.${provider.storageId}")
+        operations?.add("cipher.encrypt.$providerId")
         encryptCalls += 1
         factory.lastReceivedPlaintext = plaintext
         return CredentialEnvelope(
@@ -596,7 +593,7 @@ private class FakeSlotCipher(
     }
 
     override fun decrypt(envelope: CredentialEnvelope): ByteArray {
-        operations?.add("cipher.decrypt.${provider.storageId}")
+        operations?.add("cipher.decrypt.$providerId")
         decryptCalls += 1
         factory.decryptFailure?.let { throw it }
         return envelope.ciphertext.copyOfRange(16, envelope.ciphertext.size).also {
@@ -605,7 +602,7 @@ private class FakeSlotCipher(
     }
 
     override fun deleteKey() {
-        operations?.add("cipher.delete.${provider.storageId}")
+        operations?.add("cipher.delete.$providerId")
         deleteCalls += 1
     }
 }

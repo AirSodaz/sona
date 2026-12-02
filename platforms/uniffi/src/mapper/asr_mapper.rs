@@ -3,7 +3,7 @@ use crate::mapper::model_mapper::{FfiLanguageMode, language_mode_to_ffi};
 use sona_core::ports::asr::{
     AsrEngine, AsrMode, BatchSegmentationMode, OnlineAsrBatchCapability, OnlineAsrCapability,
     OnlineAsrLocalFileBatchMode, OnlineAsrProvider, OnlineAsrProviderRequest,
-    VolcengineDoubaoAsrConfig,
+    OnlineAsrProviderSpec, OnlineAsrSupportedModel, OnlineAsrUiField, VolcengineDoubaoAsrConfig,
 };
 use std::sync::Arc;
 
@@ -55,6 +55,27 @@ pub struct FfiOnlineAsrBatchCapability {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FfiOnlineAsrProviderSpec {
+    pub model_name: String,
+    pub console_url: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FfiOnlineAsrSupportedModel {
+    pub id: String,
+    pub name: String,
+    pub modes: Vec<String>,
+    pub tags: Vec<String>,
+    pub is_default: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FfiOnlineAsrUiField {
+    pub name: String,
+    pub field_type: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct FfiOnlineAsrProvider {
     pub id: String,
     pub languages: Vec<String>,
@@ -63,6 +84,9 @@ pub struct FfiOnlineAsrProvider {
     pub defaults_json: String,
     pub streaming: FfiOnlineAsrCapability,
     pub batch: FfiOnlineAsrBatchCapability,
+    pub spec: Option<FfiOnlineAsrProviderSpec>,
+    pub models: Vec<FfiOnlineAsrSupportedModel>,
+    pub fields: Vec<FfiOnlineAsrUiField>,
 }
 
 /// `api_key` is an opaque handle rather than a `String` so the generated Kotlin
@@ -139,6 +163,32 @@ fn online_asr_batch_capability_to_ffi(
     }
 }
 
+fn online_asr_provider_spec_to_ffi(spec: &OnlineAsrProviderSpec) -> FfiOnlineAsrProviderSpec {
+    FfiOnlineAsrProviderSpec {
+        model_name: spec.model_name.clone(),
+        console_url: spec.console_url.clone(),
+    }
+}
+
+fn online_asr_supported_model_to_ffi(
+    model: &OnlineAsrSupportedModel,
+) -> FfiOnlineAsrSupportedModel {
+    FfiOnlineAsrSupportedModel {
+        id: model.id.clone(),
+        name: model.name.clone(),
+        modes: model.modes.clone(),
+        tags: model.tags.clone(),
+        is_default: model.is_default.unwrap_or(false),
+    }
+}
+
+fn online_asr_ui_field_to_ffi(field: &OnlineAsrUiField) -> FfiOnlineAsrUiField {
+    FfiOnlineAsrUiField {
+        name: field.name.clone(),
+        field_type: field.field_type.clone(),
+    }
+}
+
 pub fn online_asr_provider_to_ffi(provider: &OnlineAsrProvider) -> FfiOnlineAsrProvider {
     FfiOnlineAsrProvider {
         id: provider.id.clone(),
@@ -148,6 +198,17 @@ pub fn online_asr_provider_to_ffi(provider: &OnlineAsrProvider) -> FfiOnlineAsrP
         defaults_json: provider.defaults.to_string(),
         streaming: online_asr_capability_to_ffi(&provider.streaming),
         batch: online_asr_batch_capability_to_ffi(&provider.batch),
+        spec: provider.spec.as_ref().map(online_asr_provider_spec_to_ffi),
+        models: provider
+            .models
+            .iter()
+            .map(online_asr_supported_model_to_ffi)
+            .collect(),
+        fields: provider
+            .ui
+            .as_ref()
+            .map(|ui| ui.fields.iter().map(online_asr_ui_field_to_ffi).collect())
+            .unwrap_or_default(),
     }
 }
 

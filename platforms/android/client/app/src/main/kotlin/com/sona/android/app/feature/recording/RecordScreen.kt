@@ -130,7 +130,9 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.sona.android.app.R
 import com.sona.android.app.feature.bootstrap.SonaBootstrapUiState
+import com.sona.android.app.feature.settings.OnlineModelsUiState
 import com.sona.android.app.feature.settings.RecognitionSettingsUiState
+import com.sona.android.app.feature.settings.onlineProviderDisplayName
 import com.sona.android.app.navigation.SonaNavMotion
 import com.sona.android.app.navigation.rememberDynamicRoundedCornerShape
 import com.sona.android.app.notification.SonaNotificationChannels
@@ -145,7 +147,7 @@ import com.sona.android.application.recording.AsrModelSelection
 import com.sona.android.application.recording.AudioEnergyBands
 import com.sona.android.application.recording.AudioInputStatus
 import com.sona.android.application.recording.LiveRecordingState
-import com.sona.android.application.recording.OnlineAsrProvider
+import com.sona.android.application.recording.OnlineAsrProviderIds
 import com.sona.android.application.recording.StreamingStatus
 import com.sona.android.application.recording.TranscriptSegment
 import kotlinx.coroutines.launch
@@ -283,7 +285,7 @@ internal fun RecordMiniBar(
 internal fun RecordScreen(
     bootstrapState: SonaBootstrapUiState,
     recordingState: LiveRecordingState,
-    configuredProviders: Set<OnlineAsrProvider>,
+    onlineModelsState: OnlineModelsUiState = OnlineModelsUiState(),
     recognitionSettings: RecognitionSettingsUiState,
     isExpanded: Boolean = true,
     persistedSegments: List<TranscriptSegment> = emptyList(),
@@ -454,7 +456,8 @@ internal fun RecordScreen(
 
     val presentation = recordingState.toRecordingPresentation()
     val liveSelection = recognitionSettings.liveSelection
-    val onlineCredentialConfigured = OnlineAsrProvider.VOLCENGINE_DOUBAO in configuredProviders
+    val onlineCredentialConfigured = liveSelection is AsrModelSelection.Online &&
+        liveSelection.providerId in onlineModelsState.configuredProviderIds
     val bootstrapReady = bootstrapState is SonaBootstrapUiState.Ready && when (liveSelection) {
         is AsrModelSelection.Online -> bootstrapState.snapshot.onlineStreamingAvailable
         is AsrModelSelection.Local -> bootstrapState.snapshot.localStreamingSessionAvailable
@@ -523,7 +526,7 @@ internal fun RecordScreen(
     if (engineSheetVisible) {
         LiveEngineSelectorSheet(
             recognitionSettings = recognitionSettings,
-            configuredProviders = configuredProviders,
+            onlineModelsState = onlineModelsState,
             onSelectModel = { selection ->
                 onSelectLiveModel(selection)
                 engineSheetVisible = false
@@ -937,10 +940,9 @@ internal fun AsrModelSelection?.liveModelSummary(state: RecognitionSettingsUiSta
         is AsrModelSelection.Local -> state.installedModels.firstOrNull { it.id == modelId }
             ?.displayName
             ?: stringResource(R.string.local_model_not_installed)
-        is AsrModelSelection.Online -> when (provider) {
-            OnlineAsrProvider.VOLCENGINE_DOUBAO -> stringResource(R.string.batch_provider_volcengine_doubao)
-            OnlineAsrProvider.GROQ_WHISPER -> stringResource(R.string.batch_provider_groq_whisper)
-            OnlineAsrProvider.MISTRAL_VOXTRAL -> stringResource(R.string.batch_provider_mistral_voxtral)
+        is AsrModelSelection.Online -> {
+            val providerName = onlineProviderDisplayName(providerId)
+            if (modelId.isNullOrBlank()) providerName else "$providerName · $modelId"
         }
         null -> stringResource(R.string.local_model_not_installed)
     }
@@ -1524,13 +1526,14 @@ private fun NoticePill(
 @Composable
 private fun LiveEngineSelectorSheet(
     recognitionSettings: RecognitionSettingsUiState,
-    configuredProviders: Set<OnlineAsrProvider>,
+    onlineModelsState: OnlineModelsUiState,
     onSelectModel: (AsrModelSelection?) -> Unit,
     onOpenRecognitionSettings: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val localStreamingModels = recognitionSettings.installedModels.filter { it.supports(AsrMode.STREAMING) }
     val current = recognitionSettings.liveSelection
+    val streamingProviders = onlineModelsState.providers.filter { it.supportsStreaming }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1561,22 +1564,51 @@ private fun LiveEngineSelectorSheet(
                 )
             }
 
-            val onlineSelection = AsrModelSelection.Online(OnlineAsrProvider.VOLCENGINE_DOUBAO)
-            val onlineConfigured = OnlineAsrProvider.VOLCENGINE_DOUBAO in configuredProviders
-            EngineOptionRow(
-                title = stringResource(R.string.batch_provider_volcengine_doubao),
-                subtitle = stringResource(
-                    if (onlineConfigured) R.string.credential_configured else R.string.credential_not_configured,
-                ),
-                selected = current == onlineSelection,
-                onClick = {
-                    if (onlineConfigured) {
-                        onSelectModel(onlineSelection)
-                    } else {
-                        onOpenRecognitionSettings()
-                    }
-                },
-            )
+            if (streamingProviders.isNotEmpty()) {
+                streamingProviders.forEach { provider ->
+                    val configured = provider.id in onlineModelsState.configuredProviderIds
+                    val config = onlineModelsState.configFor(provider.id)
+                    val addedModels = config.resolvedAddedModels(provider, configured)
+                    val modelId = addedModels.firstOrNull { candidate ->
+                        provider.models.firstOrNull { it.id == candidate }?.supports(AsrMode.STREAMING) == true
+                    } ?: config.model ?: provider.defaultModelId(AsrMode.STREAMING)
+                    val selection = AsrModelSelection.Online(provider.id, modelId)
+                    val selected = current is AsrModelSelection.Online && current.providerId == provider.id
+                    val statusLabel = stringResource(
+                        if (configured) R.string.credential_configured else R.string.credential_not_configured,
+                    )
+                    EngineOptionRow(
+                        title = onlineProviderDisplayName(provider.id),
+                        subtitle = if (modelId.isNullOrBlank()) statusLabel else "$modelId · $statusLabel",
+                        selected = selected,
+                        onClick = {
+                            if (configured) {
+                                onSelectModel(selection)
+                            } else {
+                                onOpenRecognitionSettings()
+                            }
+                        },
+                    )
+                }
+            } else {
+                val onlineSelection = AsrModelSelection.Online(OnlineAsrProviderIds.VOLCENGINE_DOUBAO)
+                val onlineConfigured = OnlineAsrProviderIds.VOLCENGINE_DOUBAO in onlineModelsState.configuredProviderIds
+                EngineOptionRow(
+                    title = onlineProviderDisplayName(OnlineAsrProviderIds.VOLCENGINE_DOUBAO),
+                    subtitle = stringResource(
+                        if (onlineConfigured) R.string.credential_configured else R.string.credential_not_configured,
+                    ),
+                    selected = current is AsrModelSelection.Online &&
+                        current.providerId == OnlineAsrProviderIds.VOLCENGINE_DOUBAO,
+                    onClick = {
+                        if (onlineConfigured) {
+                            onSelectModel(onlineSelection)
+                        } else {
+                            onOpenRecognitionSettings()
+                        }
+                    },
+                )
+            }
 
             Spacer(Modifier.height(4.dp))
             OutlinedButton(
