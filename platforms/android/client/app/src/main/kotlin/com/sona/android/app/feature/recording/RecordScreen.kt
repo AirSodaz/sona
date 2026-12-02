@@ -302,6 +302,7 @@ internal fun RecordScreen(
     onStopRecording: () -> Unit,
     onSelectLiveModel: (AsrModelSelection?) -> Unit = {},
     onConfigureCredential: () -> Unit,
+    onConfigureOnlineProvider: (String) -> Unit = { onConfigureCredential() },
     onConfigureRecognition: () -> Unit,
     onViewCompleted: (String) -> Unit = {},
     onMinimize: () -> Unit = {},
@@ -534,6 +535,10 @@ internal fun RecordScreen(
             onOpenRecognitionSettings = {
                 engineSheetVisible = false
                 onConfigureRecognition()
+            },
+            onOpenOnlineProvider = { providerId ->
+                engineSheetVisible = false
+                onConfigureOnlineProvider(providerId)
             },
             onDismiss = { engineSheetVisible = false },
         )
@@ -1529,6 +1534,7 @@ private fun LiveEngineSelectorSheet(
     onlineModelsState: OnlineModelsUiState,
     onSelectModel: (AsrModelSelection?) -> Unit,
     onOpenRecognitionSettings: () -> Unit,
+    onOpenOnlineProvider: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val localStreamingModels = recognitionSettings.installedModels.filter { it.supports(AsrMode.STREAMING) }
@@ -1569,9 +1575,12 @@ private fun LiveEngineSelectorSheet(
                     val configured = provider.id in onlineModelsState.configuredProviderIds
                     val config = onlineModelsState.configFor(provider.id)
                     val addedModels = config.resolvedAddedModels(provider, configured)
+                    val configuredModel = config.model?.takeIf { candidate ->
+                        provider.models.firstOrNull { it.id == candidate }?.supports(AsrMode.STREAMING) != false
+                    }
                     val modelId = addedModels.firstOrNull { candidate ->
                         provider.models.firstOrNull { it.id == candidate }?.supports(AsrMode.STREAMING) == true
-                    } ?: config.model ?: provider.defaultModelId(AsrMode.STREAMING)
+                    } ?: configuredModel ?: provider.defaultModelId(AsrMode.STREAMING)
                     val selection = AsrModelSelection.Online(provider.id, modelId)
                     val selected = current is AsrModelSelection.Online && current.providerId == provider.id
                     val statusLabel = stringResource(
@@ -1585,7 +1594,7 @@ private fun LiveEngineSelectorSheet(
                             if (configured) {
                                 onSelectModel(selection)
                             } else {
-                                onOpenRecognitionSettings()
+                                onOpenOnlineProvider(provider.id)
                             }
                         },
                     )
@@ -1604,7 +1613,7 @@ private fun LiveEngineSelectorSheet(
                         if (onlineConfigured) {
                             onSelectModel(onlineSelection)
                         } else {
-                            onOpenRecognitionSettings()
+                            onOpenOnlineProvider(OnlineAsrProviderIds.VOLCENGINE_DOUBAO)
                         }
                     },
                 )

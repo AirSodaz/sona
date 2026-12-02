@@ -8,7 +8,12 @@ data class StreamingProviderProfile(
     val streamingEndpoint: String,
     val streamingResourceId: String = "",
     val modelId: String? = null,
+    val extraFields: Map<String, String> = emptyMap(),
 )
+
+class UnsupportedStreamingProviderException(
+    message: String,
+) : IllegalStateException(message)
 
 class StreamingCredential(
     val apiKey: String,

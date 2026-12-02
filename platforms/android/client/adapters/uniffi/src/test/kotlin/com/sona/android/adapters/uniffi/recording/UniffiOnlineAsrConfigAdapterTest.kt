@@ -127,4 +127,87 @@ class UniffiOnlineAsrConfigAdapterTest {
         assertEquals("nova-3", refreshed["deepgram"]?.model)
         assertEquals(listOf("nova-3"), refreshed["deepgram"]?.addedModels)
     }
+
+    @Test
+    fun `updates unwrapped synced root config without wiping existing sections or wrapping in sona-config`() =
+        runTest {
+            var storedJson: String? = """
+            {
+              "language": "zh",
+              "asr": {
+                "selections": {
+                  "live": { "engine": "local", "mode": "streaming", "modelId": null, "modelPath": "" },
+                  "caption": { "engine": "local", "mode": "streaming", "modelId": null, "modelPath": "" },
+                  "voiceTyping": { "engine": "local", "mode": "streaming", "modelId": null, "modelPath": "" },
+                  "batch": { "engine": "local", "mode": "batch", "modelId": null, "modelPath": "" }
+                },
+                "providers": {
+                  "online": {
+                    "deepgram": {
+                      "model": "nova-3",
+                      "addedModels": ["nova-3"]
+                    }
+                  }
+                }
+              }
+            }
+            """.trimIndent()
+
+            val adapter = UniffiOnlineAsrConfigAdapter(
+                appDataDir = "/data/app",
+                onLocalChange = {},
+                bindings = object : UniffiAppConfigBindings {
+                    override fun loadConfigJson(appDataDir: String): String? = storedJson
+                    override fun saveConfigJson(appDataDir: String, configJson: String) {
+                        storedJson = configJson
+                    }
+                },
+            )
+
+            adapter.updateProviderConfig("groq-whisper") { existing ->
+                existing.copy(addedModels = listOf("whisper-large-v3-turbo"))
+            }
+
+            val savedRoot = recordingJson.parseToJsonElement(checkNotNull(storedJson)).jsonObject
+            assertFalse(savedRoot.containsKey("sona-config"))
+            assertEquals("zh", savedRoot.getValue("language").jsonPrimitive.content)
+            val onlineMap = savedRoot
+                .getValue("asr").jsonObject
+                .getValue("providers").jsonObject
+                .getValue("online").jsonObject
+            assertTrue(onlineMap.containsKey("deepgram"))
+            assertTrue(onlineMap.containsKey("groq-whisper"))
+        }
+
+    @Test
+    fun `creates flat root config with top-level asr key when store is empty`() = runTest {
+        var storedJson: String? = null
+        val adapter = UniffiOnlineAsrConfigAdapter(
+            appDataDir = "/data/app",
+            onLocalChange = {},
+            bindings = object : UniffiAppConfigBindings {
+                override fun loadConfigJson(appDataDir: String): String? = storedJson
+                override fun saveConfigJson(appDataDir: String, configJson: String) {
+                    storedJson = configJson
+                }
+            },
+        )
+
+        adapter.updateProviderConfig("deepgram") { existing ->
+            existing.copy(addedModels = listOf("nova-3"))
+        }
+
+        val savedRoot = recordingJson.parseToJsonElement(checkNotNull(storedJson)).jsonObject
+        assertFalse(savedRoot.containsKey("sona-config"))
+        assertTrue(savedRoot.containsKey("asr"))
+        val deepgram = savedRoot
+            .getValue("asr").jsonObject
+            .getValue("providers").jsonObject
+            .getValue("online").jsonObject
+            .getValue("deepgram").jsonObject
+        assertEquals(
+            listOf("nova-3"),
+            deepgram.getValue("addedModels").jsonArray.map { it.jsonPrimitive.content },
+        )
+    }
 }

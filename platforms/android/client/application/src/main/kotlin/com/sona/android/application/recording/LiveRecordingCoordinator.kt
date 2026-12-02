@@ -420,6 +420,9 @@ class LiveRecordingCoordinator(
                         )
                     } catch (error: CancellationException) {
                         throw error
+                    } catch (_: UnsupportedStreamingProviderException) {
+                        mutableState.value = LiveRecordingState.NeedsConfiguration
+                        return null
                     } catch (_: Exception) {
                         mutableState.value = LiveRecordingState.Failed(
                             RecordingFailure(

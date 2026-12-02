@@ -3,6 +3,7 @@ package com.sona.android.app.feature.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.sona.android.application.recording.AsrMode
 import com.sona.android.application.recording.AsrModelSelection
 import com.sona.android.application.recording.AsrSelectionSlot
 import com.sona.android.application.recording.BatchCredentialResolverPort
@@ -33,6 +34,7 @@ data class OnlineModelsUiState(
     val providers: List<OnlineAsrProviderDescriptor> = emptyList(),
     val catalogLoading: Boolean = true,
     val selectedProviderId: String = OnlineAsrProviderIds.VOLCENGINE_DOUBAO,
+    val editingProviderId: String? = null,
     val configuredProviderIds: Set<String> = emptySet(),
     val configsByProvider: Map<String, OnlineAsrProviderConfig> = emptyMap(),
     val apiKeyInput: String = "",
@@ -57,6 +59,7 @@ data class OnlineModelsUiState(
         "OnlineModelsUiState(" +
             "providers=${providers.size}, " +
             "selectedProviderId=$selectedProviderId, " +
+            "editingProviderId=$editingProviderId, " +
             "configuredProviderIds=$configuredProviderIds, " +
             "apiKeyInput=<redacted>, " +
             "operationInProgress=$operationInProgress, " +
@@ -118,17 +121,35 @@ class OnlineModelsViewModel(
         mutableUiState.update { it.copy(apiKeyInput = value, operationFailed = false) }
     }
 
+    fun openProvider(providerId: String) {
+        val normalizedId = OnlineAsrProviderIds.normalizeLegacyId(providerId) ?: return
+        mutableUiState.update {
+            it.copy(
+                editingProviderId = normalizedId,
+                apiKeyInput = "",
+                operationFailed = false,
+            )
+        }
+    }
+
     fun selectProvider(providerId: String) {
         val current = mutableUiState.value
         if (current.operationInProgress) return
         val normalizedId = OnlineAsrProviderIds.normalizeLegacyId(providerId) ?: return
         if (current.selectedProviderId == normalizedId) {
-            mutableUiState.update { it.copy(apiKeyInput = "", operationFailed = false) }
+            mutableUiState.update {
+                it.copy(
+                    editingProviderId = normalizedId,
+                    apiKeyInput = "",
+                    operationFailed = false,
+                )
+            }
             return
         }
         val previousProviderId = current.selectedProviderId
         mutableUiState.value = current.copy(
             selectedProviderId = normalizedId,
+            editingProviderId = normalizedId,
             apiKeyInput = "",
             operationInProgress = true,
             operationFailed = false,
@@ -148,15 +169,20 @@ class OnlineModelsViewModel(
         }
     }
 
-    fun saveApiKey() {
+    fun saveApiKey(
+        providerId: String = mutableUiState.value.editingProviderId ?: mutableUiState.value.selectedProviderId,
+    ) {
         val current = mutableUiState.value
         if (current.operationInProgress || current.apiKeyInput.isBlank()) return
-        val providerId = current.selectedProviderId
+        val targetProviderId = OnlineAsrProviderIds.normalizeLegacyId(providerId) ?: return
         val key = current.apiKeyInput.trim()
         mutableUiState.value = current.copy(operationInProgress = true, operationFailed = false)
         viewModelScope.launch {
             try {
-                credentialSettings.save(providerId, OnlineBatchCredential(key))
+                credentialSettings.save(targetProviderId, OnlineBatchCredential(key))
+                if (current.selectedProviderId !in current.configuredProviderIds) {
+                    credentialSettings.selectProvider(targetProviderId)
+                }
                 mutableUiState.update { it.copy(apiKeyInput = "") }
             } catch (error: CancellationException) {
                 throw error
@@ -168,14 +194,16 @@ class OnlineModelsViewModel(
         }
     }
 
-    fun clearApiKey() {
+    fun clearApiKey(
+        providerId: String = mutableUiState.value.editingProviderId ?: mutableUiState.value.selectedProviderId,
+    ) {
         val current = mutableUiState.value
         if (current.operationInProgress) return
-        val providerId = current.selectedProviderId
+        val targetProviderId = OnlineAsrProviderIds.normalizeLegacyId(providerId) ?: return
         mutableUiState.value = current.copy(operationInProgress = true, operationFailed = false)
         viewModelScope.launch {
             try {
-                credentialSettings.clear(providerId)
+                credentialSettings.clear(targetProviderId)
                 mutableUiState.update { it.copy(apiKeyInput = "") }
             } catch (error: CancellationException) {
                 throw error
@@ -207,6 +235,7 @@ class OnlineModelsViewModel(
         val hasApiKey = providerId in state.configuredProviderIds
         viewModelScope.launch {
             try {
+                var updatedAdded: List<String> = emptyList()
                 configPort.updateProviderConfig(providerId) { existing ->
                     val currentAdded = existing.resolvedAddedModels(descriptor, hasApiKey)
                     val nextAdded = if (added) {
@@ -214,18 +243,28 @@ class OnlineModelsViewModel(
                     } else {
                         currentAdded.filterNot { it == modelId }
                     }
+                    updatedAdded = nextAdded
                     existing.copy(addedModels = nextAdded)
                 }
                 if (!added && recognitionSettings != null) {
                     val currentRec = recognitionSettings.load()
-                    val isDefaultModel = descriptor.models.firstOrNull { it.id == modelId }?.isDefault == true
-                    val remaining = (state.configFor(providerId).resolvedAddedModels(descriptor, hasApiKey) - modelId)
+                    val targetModel = descriptor.models.firstOrNull { it.id == modelId }
+                    val isDefaultModel = targetModel?.isDefault == true
                     AsrSelectionSlot.entries.forEach { slot ->
                         val sel = currentRec.selectionFor(slot)
                         if (sel is AsrModelSelection.Online && sel.providerId == providerId) {
+                            val slotMode = when (slot) {
+                                AsrSelectionSlot.LIVE -> AsrMode.STREAMING
+                                AsrSelectionSlot.BATCH -> AsrMode.BATCH
+                            }
+                            val targetSupportsSlot = targetModel?.supports(slotMode) != false
+                            val remainingSupportsSlot = updatedAdded.any { candidateId ->
+                                descriptor.models.firstOrNull { it.id == candidateId }
+                                    ?.supports(slotMode) != false
+                            }
                             val matchesModel = sel.modelId == modelId ||
-                                (sel.modelId == null && isDefaultModel) ||
-                                remaining.isEmpty()
+                                (sel.modelId == null && isDefaultModel && targetSupportsSlot) ||
+                                !remainingSupportsSlot
                             if (matchesModel) {
                                 recognitionSettings.selectModel(slot, null)
                             }
@@ -247,8 +286,10 @@ class OnlineModelsViewModel(
         }
         viewModelScope.launch {
             try {
-                val draftInput = mutableUiState.value.apiKeyInput
-                    .takeIf { mutableUiState.value.selectedProviderId == providerId && it.isNotBlank() }
+                val snapshot = mutableUiState.value
+                val activeDraftProvider = snapshot.editingProviderId ?: snapshot.selectedProviderId
+                val draftInput = snapshot.apiKeyInput
+                    .takeIf { activeDraftProvider == providerId && it.isNotBlank() }
                     ?.let(::OnlineBatchCredential)
                 val credential = draftInput ?: credentialResolver.load(providerId)
                 if (credential == null || credential.apiKey.isBlank()) {

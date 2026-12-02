@@ -299,6 +299,7 @@ class MainActivity : AppCompatActivity() {
                 onDismissFailedAudioImport = libraryViewModel::dismissAudioImportFailure,
                 onTranscribeWithCurrentEngine = libraryViewModel::transcribeWithCurrentEngine,
                 onCloudProviderSelected = onlineModelsViewModel::selectProvider,
+                onOpenOnlineProvider = onlineModelsViewModel::openProvider,
                 onCloudApiKeyInputChanged = onlineModelsViewModel::onApiKeyInputChanged,
                 onSaveCloudApiKey = onlineModelsViewModel::saveApiKey,
                 onClearCloudApiKey = onlineModelsViewModel::clearApiKey,

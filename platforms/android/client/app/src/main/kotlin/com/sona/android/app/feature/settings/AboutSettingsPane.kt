@@ -27,7 +27,6 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SystemUpdate
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -82,7 +81,6 @@ internal fun AboutSettingsPane(
     onOpenInstallPermissionSettings: () -> Unit = {},
     onDismissInstallPermissionDialog: () -> Unit = {},
     onRetryWithMirror: (DownloadMirror) -> Unit = {},
-    onOpenGeneralSettings: () -> Unit = {},
     extraBottomPadding: Dp = 0.dp,
 ) {
     val uriHandler = LocalUriHandler.current

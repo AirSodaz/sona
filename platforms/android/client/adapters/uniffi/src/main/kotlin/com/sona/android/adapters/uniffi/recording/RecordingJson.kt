@@ -34,6 +34,11 @@ internal fun buildStreamingConfigJson(engine: StreamingEngineConfig.Online): Str
         engine.profile.modelId?.takeIf { it.isNotBlank() }?.let {
             put("model", it)
         }
+        engine.profile.extraFields.forEach { (key, value) ->
+            if (key != "apiKey" && value.isNotBlank()) {
+                put(key, value)
+            }
+        }
     }.toString()
 
 internal fun buildOnlineStreamingRequestJson(

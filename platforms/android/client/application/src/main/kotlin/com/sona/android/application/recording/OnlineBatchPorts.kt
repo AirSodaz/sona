@@ -7,6 +7,15 @@ object OnlineAsrProviderIds {
     const val GROQ_WHISPER = "groq-whisper"
     const val MISTRAL_VOXTRAL = "mistral-voxtral"
     private val VALID_PROVIDER_ID = Regex("[a-z0-9]+(?:-[a-z0-9]+)*")
+    private val CONNECTION_TEST_SUPPORTED_PROVIDERS = setOf(
+        VOLCENGINE_DOUBAO,
+        "openai-whisper",
+        GROQ_WHISPER,
+        MISTRAL_VOXTRAL,
+        "deepgram",
+        "assemblyai",
+        "elevenlabs",
+    )
 
     fun normalizeLegacyId(raw: String?): String? = when (val trimmed = raw?.trim()) {
         null, "" -> null
@@ -15,6 +24,9 @@ object OnlineAsrProviderIds {
         "MISTRAL_VOXTRAL", "mistralVoxtral", MISTRAL_VOXTRAL -> MISTRAL_VOXTRAL
         else -> trimmed.takeIf { VALID_PROVIDER_ID.matches(it) }
     }
+
+    fun supportsConnectionTest(providerId: String): Boolean =
+        (normalizeLegacyId(providerId) ?: providerId) in CONNECTION_TEST_SUPPORTED_PROVIDERS
 }
 
 data class OnlineAsrField(

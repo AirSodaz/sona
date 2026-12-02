@@ -90,7 +90,11 @@ class UniffiOnlineAsrConfigAdapter internal constructor(
             mutex.withLock {
                 val rootObj = loadRootObjectLocked()
                 val containerKey = resolveContainerKey(rootObj)
-                val sonaConfig = rootObj[containerKey] as? JsonObject ?: buildJsonObject {
+                val sonaConfig = when {
+                    containerKey != null -> rootObj[containerKey] as? JsonObject
+                    rootObj.isNotEmpty() -> rootObj
+                    else -> null
+                } ?: buildJsonObject {
                     put("configVersion", 7)
                 }
                 val existingAsr = sonaConfig["asr"] as? JsonObject ?: defaultAsrObject()
@@ -137,9 +141,7 @@ class UniffiOnlineAsrConfigAdapter internal constructor(
                     put("asr", updatedAsr)
                 }
                 val updatedRoot = if (containerKey == null) {
-                    buildJsonObject {
-                        put("sona-config", updatedSonaConfig)
-                    }
+                    updatedSonaConfig
                 } else {
                     buildJsonObject {
                         rootObj.forEach { (key, value) ->

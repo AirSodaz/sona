@@ -4,6 +4,7 @@ import com.sona.android.application.recording.OnlineAsrConfigPort
 import com.sona.android.application.recording.OnlineAsrProviderIds
 import com.sona.android.application.recording.StreamingProviderCatalogPort
 import com.sona.android.application.recording.StreamingProviderProfile
+import com.sona.android.application.recording.UnsupportedStreamingProviderException
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -25,13 +26,35 @@ class UniffiStreamingProviderCatalogAdapter internal constructor(
         val provider = checkNotNull(bindings.findProvider(normalizedId)) {
             "Streaming provider $normalizedId is unavailable."
         }
-        check(provider.streamingSupported == true) {
-            "Streaming provider $normalizedId does not support live transcription."
+        if (provider.streamingSupported != true) {
+            throw UnsupportedStreamingProviderException(
+                "Streaming provider $normalizedId does not support live transcription.",
+            )
         }
         val storedConfig = runCatching {
             onlineConfigs?.loadAll()?.get(normalizedId)
         }.getOrNull()
         val defaults = parseDefaults(provider.defaultsJson)
+        val knownKeys = setOf(
+            "apiKey",
+            "model",
+            "batchEndpoint",
+            "streamingEndpoint",
+            "batchResourceId",
+            "streamingResourceId",
+        )
+        val extraFields = buildMap {
+            defaults.forEach { (key, value) ->
+                if (key !in knownKeys && value.isNotBlank()) {
+                    put(key, value)
+                }
+            }
+            storedConfig?.extraFields?.forEach { (key, value) ->
+                if (key !in knownKeys && value.isNotBlank()) {
+                    put(key, value)
+                }
+            }
+        }
 
         val resolvedEndpoint = storedConfig?.streamingEndpoint?.takeIf { it.isNotBlank() }
             ?: defaults["streamingEndpoint"].orEmpty()
@@ -51,6 +74,7 @@ class UniffiStreamingProviderCatalogAdapter internal constructor(
                 streamingResourceId = storedConfig?.streamingResourceId?.takeIf { it.isNotBlank() }
                     ?: volcConfig.streamingResourceId.ifBlank { resolvedResourceId },
                 modelId = resolvedModel,
+                extraFields = extraFields,
             )
         } else {
             StreamingProviderProfile(
@@ -59,6 +83,7 @@ class UniffiStreamingProviderCatalogAdapter internal constructor(
                 streamingEndpoint = resolvedEndpoint,
                 streamingResourceId = resolvedResourceId,
                 modelId = resolvedModel,
+                extraFields = extraFields,
             )
         }
     }

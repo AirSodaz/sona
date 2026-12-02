@@ -93,10 +93,10 @@ internal fun OnlineModelsSettingsPane(
     recognitionState: RecognitionSettingsUiState,
     requestCloudCredentialFocus: Boolean,
     onCloudCredentialFocusConsumed: () -> Unit,
-    onSelectProvider: (String) -> Unit,
+    onOpenProvider: (String) -> Unit,
     onApiKeyInputChanged: (String) -> Unit,
-    onSaveApiKey: () -> Unit,
-    onClearApiKey: () -> Unit,
+    onSaveApiKey: (String) -> Unit,
+    onClearApiKey: (String) -> Unit,
     onUpdateProviderField: (String, String, String) -> Unit,
     onSetModelAdded: (String, String, Boolean) -> Unit,
     onTestModelConnection: (String, String) -> Unit,
@@ -110,7 +110,7 @@ internal fun OnlineModelsSettingsPane(
     LaunchedEffect(requestCloudCredentialFocus, state.providers) {
         if (requestCloudCredentialFocus && state.providers.isNotEmpty()) {
             val targetId = state.selectedProviderId
-            onSelectProvider(targetId)
+            onOpenProvider(targetId)
             activeSheetProviderId = targetId
         }
     }
@@ -159,7 +159,7 @@ internal fun OnlineModelsSettingsPane(
                                     isConfigured = true,
                                     config = state.configFor(provider.id),
                                     onClick = {
-                                        onSelectProvider(provider.id)
+                                        onOpenProvider(provider.id)
                                         activeSheetProviderId = provider.id
                                     },
                                 )
@@ -189,7 +189,7 @@ internal fun OnlineModelsSettingsPane(
                                     isConfigured = false,
                                     config = state.configFor(provider.id),
                                     onClick = {
-                                        onSelectProvider(provider.id)
+                                        onOpenProvider(provider.id)
                                         activeSheetProviderId = provider.id
                                     },
                                 )
@@ -222,8 +222,8 @@ internal fun OnlineModelsSettingsPane(
                 recognitionState = recognitionState,
                 requestApiKeyFocus = requestCloudCredentialFocus && sheetProvider.id == state.selectedProviderId,
                 onApiKeyInputChanged = onApiKeyInputChanged,
-                onSaveApiKey = onSaveApiKey,
-                onClearApiKey = onClearApiKey,
+                onSaveApiKey = { onSaveApiKey(sheetProvider.id) },
+                onClearApiKey = { onClearApiKey(sheetProvider.id) },
                 onUpdateProviderField = onUpdateProviderField,
                 onSetModelAdded = onSetModelAdded,
                 onTestModelConnection = onTestModelConnection,
@@ -582,34 +582,37 @@ private fun OnlineProviderConfigSheetContent(
                                 }
                             }
 
-                            IconButton(
-                                onClick = { onTestModelConnection(provider.id, model.id) },
-                                enabled = (hasApiKey || state.apiKeyInput.isNotBlank()) &&
-                                    testState !is OnlineModelTestState.Testing,
-                            ) {
-                                when (testState) {
-                                    OnlineModelTestState.Testing -> CircularProgressIndicator(
-                                        modifier = Modifier.size(18.dp),
-                                        strokeWidth = 2.dp,
-                                    )
-                                    is OnlineModelTestState.Success -> Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                    )
-                                    is OnlineModelTestState.Error -> Icon(
-                                        imageVector = Icons.Rounded.ErrorOutline,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.error,
-                                    )
-                                    null -> Icon(
-                                        imageVector = Icons.Rounded.Bolt,
-                                        contentDescription = stringResource(R.string.online_model_test_connection),
-                                    )
+                            val canTestConnection = OnlineAsrProviderIds.supportsConnectionTest(provider.id)
+                            if (canTestConnection) {
+                                IconButton(
+                                    onClick = { onTestModelConnection(provider.id, model.id) },
+                                    enabled = (hasApiKey || state.apiKeyInput.isNotBlank()) &&
+                                        testState !is OnlineModelTestState.Testing,
+                                ) {
+                                    when (testState) {
+                                        OnlineModelTestState.Testing -> CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.dp,
+                                        )
+                                        is OnlineModelTestState.Success -> Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                        )
+                                        is OnlineModelTestState.Error -> Icon(
+                                            imageVector = Icons.Rounded.ErrorOutline,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.error,
+                                        )
+                                        null -> Icon(
+                                            imageVector = Icons.Rounded.Bolt,
+                                            contentDescription = stringResource(R.string.online_model_test_connection),
+                                        )
+                                    }
                                 }
-                            }
 
-                            Spacer(Modifier.width(4.dp))
+                                Spacer(Modifier.width(4.dp))
+                            }
 
                             SonaSwitch(
                                 checked = isAdded,
@@ -620,26 +623,28 @@ private fun OnlineProviderConfigSheetContent(
                             )
                         }
 
-                        when (testState) {
-                            is OnlineModelTestState.Success -> {
-                                Text(
-                                    text = stringResource(
-                                        R.string.online_model_test_success,
-                                        testState.latencyMs,
-                                    ),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
+                        if (OnlineAsrProviderIds.supportsConnectionTest(provider.id)) {
+                            when (testState) {
+                                is OnlineModelTestState.Success -> {
+                                    Text(
+                                        text = stringResource(
+                                            R.string.online_model_test_success,
+                                            testState.latencyMs,
+                                        ),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                                is OnlineModelTestState.Error -> {
+                                    Text(
+                                        text = testState.message?.takeIf { it.isNotBlank() }
+                                            ?: stringResource(R.string.online_model_test_failed),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                }
+                                else -> Unit
                             }
-                            is OnlineModelTestState.Error -> {
-                                Text(
-                                    text = testState.message?.takeIf { it.isNotBlank() }
-                                        ?: stringResource(R.string.online_model_test_failed),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.error,
-                                )
-                            }
-                            else -> Unit
                         }
 
                         if (isAdded && hasApiKey) {

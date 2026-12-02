@@ -68,7 +68,7 @@ internal fun DiagnosticsLogsSettingsPane(
     onRefreshDiagnostics: () -> Unit,
     onExportLogs: (String) -> Unit,
     onClearLogs: () -> Unit,
-    onOpenModelsSettings: () -> Unit,
+    onOpenModelsSettings: (SettingsSection) -> Unit,
     onBuildDiagnosticReport: () -> String,
     onDismissNotice: () -> Unit,
     modifier: Modifier = Modifier,
@@ -284,7 +284,15 @@ internal fun DiagnosticsLogsSettingsPane(
                         )
 
                         if (!diag.liveModelCheck.ready || !diag.batchModelCheck.ready) {
-                            FilledTonalButton(onClick = onOpenModelsSettings) {
+                            val targetSection = if (
+                                diag.liveModelCheck.detail == "credential_missing" ||
+                                diag.batchModelCheck.detail == "credential_missing"
+                            ) {
+                                SettingsSection.ONLINE_MODELS
+                            } else {
+                                SettingsSection.LOCAL_MODELS
+                            }
+                            FilledTonalButton(onClick = { onOpenModelsSettings(targetSection) }) {
                                 Text(stringResource(R.string.general_diag_open_recognition))
                             }
                         }

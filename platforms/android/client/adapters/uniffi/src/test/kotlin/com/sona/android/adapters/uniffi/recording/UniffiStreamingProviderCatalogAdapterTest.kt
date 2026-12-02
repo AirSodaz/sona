@@ -1,6 +1,7 @@
 package com.sona.android.adapters.uniffi.recording
 
 import com.sona.android.application.recording.StreamingProviderProfile
+import com.sona.android.application.recording.UnsupportedStreamingProviderException
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
@@ -66,7 +67,7 @@ class UniffiStreamingProviderCatalogAdapterTest {
         val disabled = FakeProviderBindings().apply {
             manifest = manifest?.copy(streamingSupported = false)
         }
-        assertThrows(IllegalStateException::class.java) {
+        assertThrows(UnsupportedStreamingProviderException::class.java) {
             kotlinx.coroutines.test.runTest {
                 UniffiStreamingProviderCatalogAdapter(disabled)
                     .loadStreamingProfile("volcengine-doubao")

@@ -1269,6 +1269,33 @@ class LiveRecordingCoordinatorTest {
     }
 
     @Test
+    fun `batch-only online provider transitions to NeedsConfiguration before creating recording resources`() =
+        runTest {
+            val fakes = RecordingFakes()
+            fakes.providerCatalog.failure = UnsupportedStreamingProviderException("batch only")
+            val coordinator = LiveRecordingCoordinator(
+                credentialResolver = fakes.credentialResolver,
+                providerCatalog = fakes.providerCatalog,
+                microphoneCapture = fakes.microphone,
+                streamingTranscription = fakes.transcription,
+                history = fakes.history,
+                monotonicClock = fakes.monotonicClock,
+                recordingIds = fakes.recordingIds,
+                scope = backgroundScope,
+                recognitionSettings = {
+                    RecognitionSettings(
+                        liveSelection = AsrModelSelection.Online(OnlineAsrProviderIds.GROQ_WHISPER),
+                    )
+                },
+            )
+
+            coordinator.start()
+
+            assertEquals(LiveRecordingState.NeedsConfiguration, coordinator.state.value)
+            assertEquals(listOf("credential.load.groq-whisper", "provider.load"), fakes.calls)
+        }
+
+    @Test
     fun `starts streams and completes a recording in application order`() = runTest {
         val fakes = RecordingFakes()
         val coordinator = LiveRecordingCoordinator(

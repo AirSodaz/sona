@@ -193,6 +193,110 @@ class OnlineModelsViewModelTest {
             )
         }
 
+    @Test
+    fun `opening a provider sheet does not overwrite active selectedProviderId`() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val credentials = TestOnlineBatchCredentialSettingsPort(
+                BatchCredentialConfiguration(
+                    selectedProviderId = OnlineAsrProviderIds.GROQ_WHISPER,
+                    configuredProviderIds = setOf(OnlineAsrProviderIds.GROQ_WHISPER),
+                ),
+            )
+            var testedProviderId: String? = null
+            var testedApiKey: String? = null
+            val viewModel = OnlineModelsViewModel(
+                credentialSettings = credentials,
+                credentialResolver = object : BatchCredentialResolverPort {
+                    override suspend fun loadActive() = null
+                    override suspend fun load(providerId: String) = null
+                },
+                catalogPort = OnlineAsrCatalogPort { defaultProviders() },
+                configPort = TestOnlineAsrConfigPort(),
+                connectionTestPort = OnlineAsrConnectionTestPort { pid, cred, _ ->
+                    testedProviderId = pid
+                    testedApiKey = cred.apiKey
+                    25L
+                },
+            )
+            advanceUntilIdle()
+
+            viewModel.openProvider("openai-whisper")
+            viewModel.onApiKeyInputChanged("open-ai-draft")
+            viewModel.testModelConnection("openai-whisper", "whisper-1")
+            advanceUntilIdle()
+
+            assertEquals(OnlineAsrProviderIds.GROQ_WHISPER, viewModel.uiState.value.selectedProviderId)
+            assertEquals("openai-whisper", viewModel.uiState.value.editingProviderId)
+            assertEquals("openai-whisper", testedProviderId)
+            assertEquals("open-ai-draft", testedApiKey)
+        }
+
+    @Test
+    fun `removing a batch-only default model preserves live default selection on another mode`() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val providerId = OnlineAsrProviderIds.VOLCENGINE_DOUBAO
+            val volcProvider = OnlineAsrProviderDescriptor(
+                id = providerId,
+                profileId = "volcengine-doubao-default",
+                supportsStreaming = true,
+                supportsBatch = true,
+                models = listOf(
+                    OnlineAsrSupportedModel(
+                        id = "volc.bigasr.auc_turbo",
+                        name = "Batch Model",
+                        supportedModes = setOf(AsrMode.BATCH),
+                        isDefault = true,
+                    ),
+                    OnlineAsrSupportedModel(
+                        id = "volc.seedasr.sauc.duration",
+                        name = "Live Model",
+                        supportedModes = setOf(AsrMode.STREAMING),
+                        isDefault = true,
+                    ),
+                ),
+            )
+            val credentials = TestOnlineBatchCredentialSettingsPort(
+                BatchCredentialConfiguration(
+                    selectedProviderId = providerId,
+                    configuredProviderIds = setOf(providerId),
+                ),
+            )
+            val configs = TestOnlineAsrConfigPort(
+                mapOf(
+                    providerId to OnlineAsrProviderConfig(
+                        addedModels = listOf("volc.bigasr.auc_turbo", "volc.seedasr.sauc.duration"),
+                    ),
+                ),
+            )
+            val recognition = TestOnlineRecognitionSettingsPort(
+                RecognitionSettings(
+                    liveSelection = AsrModelSelection.Online(providerId, modelId = null),
+                    batchSelection = AsrModelSelection.Online(providerId, modelId = null),
+                ),
+            )
+            val viewModel = OnlineModelsViewModel(
+                credentialSettings = credentials,
+                credentialResolver = object : BatchCredentialResolverPort {
+                    override suspend fun loadActive() = null
+                    override suspend fun load(providerId: String) = OnlineBatchCredential("saved-key")
+                },
+                catalogPort = OnlineAsrCatalogPort { listOf(volcProvider) },
+                configPort = configs,
+                connectionTestPort = OnlineAsrConnectionTestPort { _, _, _ -> 10L },
+                recognitionSettings = recognition,
+            )
+            advanceUntilIdle()
+
+            viewModel.setModelAdded(providerId, "volc.bigasr.auc_turbo", false)
+            advanceUntilIdle()
+
+            assertEquals(
+                AsrModelSelection.Online(providerId, modelId = null),
+                recognition.current.liveSelection,
+            )
+            assertNull(recognition.current.batchSelection)
+        }
+
     private fun createViewModel(
         credentials: TestOnlineBatchCredentialSettingsPort = TestOnlineBatchCredentialSettingsPort(),
         configs: TestOnlineAsrConfigPort = TestOnlineAsrConfigPort(),
