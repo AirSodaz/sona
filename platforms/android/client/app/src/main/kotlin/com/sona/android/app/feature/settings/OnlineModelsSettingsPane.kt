@@ -221,6 +221,7 @@ internal fun OnlineModelsSettingsPane(
                 state = state,
                 recognitionState = recognitionState,
                 requestApiKeyFocus = requestCloudCredentialFocus && sheetProvider.id == state.selectedProviderId,
+                onFocusConsumed = onCloudCredentialFocusConsumed,
                 onApiKeyInputChanged = onApiKeyInputChanged,
                 onSaveApiKey = { onSaveApiKey(sheetProvider.id) },
                 onClearApiKey = { onClearApiKey(sheetProvider.id) },
@@ -264,6 +265,7 @@ private fun OnlineProviderConfigSheetContent(
     state: OnlineModelsUiState,
     recognitionState: RecognitionSettingsUiState,
     requestApiKeyFocus: Boolean,
+    onFocusConsumed: () -> Unit,
     onApiKeyInputChanged: (String) -> Unit,
     onSaveApiKey: () -> Unit,
     onClearApiKey: () -> Unit,
@@ -283,10 +285,11 @@ private fun OnlineProviderConfigSheetContent(
     val config = state.configFor(provider.id)
     val addedIds = config.resolvedAddedModels(provider, hasApiKey).toSet()
 
-    LaunchedEffect(requestApiKeyFocus, apiKeyFieldPlaced) {
+    LaunchedEffect(requestApiKeyFocus, apiKeyFieldPlaced, state.operationInProgress) {
         if (requestApiKeyFocus && apiKeyFieldPlaced && !state.operationInProgress) {
             apiKeyFocusRequester.requestFocus()
             keyboardController?.show()
+            onFocusConsumed()
         }
     }
 

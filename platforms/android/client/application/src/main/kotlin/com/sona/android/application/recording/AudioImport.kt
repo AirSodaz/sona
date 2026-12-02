@@ -412,14 +412,10 @@ class RunAudioImport(
     ): List<TranscriptSegment> {
         val credential = batchCredentials.load(engine.providerId)
             ?: throw AudioImportPortException(AudioImportFailure.CONFIGURATION)
-        val storedConfig = runCatching {
-            onlineConfigs?.loadAll()?.get(engine.providerId)
-        }.getOrNull() ?: OnlineAsrProviderConfig()
-        val effectiveConfig = if (!engine.modelId.isNullOrBlank()) {
-            storedConfig.copy(model = engine.modelId)
-        } else {
-            storedConfig
-        }
+        val effectiveConfig = onlineConfigs.loadProviderConfigOrDefault(
+            providerId = engine.providerId,
+            modelId = engine.modelId,
+        )
         return onlineTranscription.transcribe(
             OnlineBatchTranscriptionRequest(
                 audioPath = prepared.sourcePath,

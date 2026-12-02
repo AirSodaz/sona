@@ -210,4 +210,51 @@ class UniffiOnlineAsrConfigAdapterTest {
             deepgram.getValue("addedModels").jsonArray.map { it.jsonPrimitive.content },
         )
     }
+
+    @Test
+    fun `clearing an extra string field removes it while preserving non-string fields`() = runTest {
+        var storedJson: String? = """
+        {
+          "asr": {
+            "selections": {
+              "live": { "engine": "local", "mode": "streaming", "modelId": null, "modelPath": "" },
+              "caption": { "engine": "local", "mode": "streaming", "modelId": null, "modelPath": "" },
+              "voiceTyping": { "engine": "local", "mode": "streaming", "modelId": null, "modelPath": "" },
+              "batch": { "engine": "local", "mode": "batch", "modelId": null, "modelPath": "" }
+            },
+            "providers": {
+              "online": {
+                "deepgram": {
+                  "region": "eu",
+                  "speakerDiarization": true
+                }
+              }
+            }
+          }
+        }
+        """.trimIndent()
+        val adapter = UniffiOnlineAsrConfigAdapter(
+            appDataDir = "/data/app",
+            onLocalChange = {},
+            bindings = object : UniffiAppConfigBindings {
+                override fun loadConfigJson(appDataDir: String): String? = storedJson
+                override fun saveConfigJson(appDataDir: String, configJson: String) {
+                    storedJson = configJson
+                }
+            },
+        )
+
+        adapter.updateProviderConfig("deepgram") { existing ->
+            existing.withFieldUpdated("region", "")
+        }
+
+        val deepgram = recordingJson.parseToJsonElement(checkNotNull(storedJson))
+            .jsonObject
+            .getValue("asr").jsonObject
+            .getValue("providers").jsonObject
+            .getValue("online").jsonObject
+            .getValue("deepgram").jsonObject
+        assertFalse(deepgram.containsKey("region"))
+        assertEquals("true", deepgram.getValue("speakerDiarization").jsonPrimitive.content)
+    }
 }

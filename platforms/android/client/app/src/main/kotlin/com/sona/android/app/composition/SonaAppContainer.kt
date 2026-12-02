@@ -227,6 +227,7 @@ class SonaAppContainer(context: Context) {
         transcription = batchTranscription,
         history = history,
         onlineConfigs = onlineAsrConfigAdapter,
+        recognitionSettings = recognitionSettingsRepository,
     )
     private val runAudioImport = RunAudioImport(
         transcoder = audioTranscoder,

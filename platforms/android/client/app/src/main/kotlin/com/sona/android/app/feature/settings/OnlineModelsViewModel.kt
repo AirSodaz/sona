@@ -322,9 +322,18 @@ class OnlineModelsViewModel(
 
     fun refresh() {
         viewModelScope.launch {
-            runCatching { configPort.refreshFromStore() }
-            runCatching { catalogPort.loadProviders() }.onSuccess { providers ->
+            try {
+                configPort.refreshFromStore()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+            }
+            try {
+                val providers = catalogPort.loadProviders()
                 mutableUiState.update { it.copy(providers = providers, catalogLoading = false) }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
             }
         }
     }

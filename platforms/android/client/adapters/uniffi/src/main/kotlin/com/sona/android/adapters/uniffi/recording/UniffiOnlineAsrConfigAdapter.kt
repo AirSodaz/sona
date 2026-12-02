@@ -196,21 +196,22 @@ private fun parseAllOnlineConfigs(online: JsonObject): Map<String, OnlineAsrProv
         }
     }
 
+private val ONLINE_PROVIDER_KNOWN_KEYS = setOf(
+    "apiKey",
+    "model",
+    "batchEndpoint",
+    "streamingEndpoint",
+    "batchResourceId",
+    "streamingResourceId",
+    "addedModels",
+)
+
 private fun parseProviderConfig(obj: JsonObject): OnlineAsrProviderConfig {
     val addedModels = (obj["addedModels"] as? JsonArray)
         ?.mapNotNull { it.jsonPrimitive.contentOrNull?.takeIf(String::isNotBlank) }
-    val knownKeys = setOf(
-        "apiKey",
-        "model",
-        "batchEndpoint",
-        "streamingEndpoint",
-        "batchResourceId",
-        "streamingResourceId",
-        "addedModels",
-    )
     val extraFields = buildMap {
         obj.forEach { (key, value) ->
-            if (key !in knownKeys && value is JsonPrimitive && value.isString) {
+            if (key !in ONLINE_PROVIDER_KNOWN_KEYS && value is JsonPrimitive && value.isString) {
                 value.contentOrNull?.takeIf { it.isNotBlank() }?.let { put(key, it) }
             }
         }
@@ -230,18 +231,14 @@ private fun serializeProviderConfig(
     existingObj: JsonObject?,
     config: OnlineAsrProviderConfig,
 ): JsonObject {
-    val managedKeys = setOf(
-        "apiKey",
-        "model",
-        "batchEndpoint",
-        "streamingEndpoint",
-        "batchResourceId",
-        "streamingResourceId",
-        "addedModels",
-    ) + config.extraFields.keys
     return buildJsonObject {
         existingObj?.forEach { (key, value) ->
-            if (key !in managedKeys) put(key, value)
+            // Non-known string fields are managed via config.extraFields, so omitting
+            // them from extraFields removes them while preserving booleans/objects.
+            val isManagedStringExtra = value is JsonPrimitive && value.isString
+            if (key !in ONLINE_PROVIDER_KNOWN_KEYS && !isManagedStringExtra) {
+                put(key, value)
+            }
         }
         config.model?.takeIf { it.isNotBlank() }?.let { put("model", it) }
         config.batchEndpoint?.takeIf { it.isNotBlank() }?.let { put("batchEndpoint", it) }

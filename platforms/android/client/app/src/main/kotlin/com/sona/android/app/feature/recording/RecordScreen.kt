@@ -1539,7 +1539,10 @@ private fun LiveEngineSelectorSheet(
 ) {
     val localStreamingModels = recognitionSettings.installedModels.filter { it.supports(AsrMode.STREAMING) }
     val current = recognitionSettings.liveSelection
-    val streamingProviders = onlineModelsState.providers.filter { it.supportsStreaming }
+    val onlineOptions = buildLiveOnlineEngineOptions(
+        onlineModelsState = onlineModelsState,
+        currentSelection = current,
+    )
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1570,50 +1573,26 @@ private fun LiveEngineSelectorSheet(
                 )
             }
 
-            if (streamingProviders.isNotEmpty()) {
-                streamingProviders.forEach { provider ->
-                    val configured = provider.id in onlineModelsState.configuredProviderIds
-                    val config = onlineModelsState.configFor(provider.id)
-                    val addedModels = config.resolvedAddedModels(provider, configured)
-                    val configuredModel = config.model?.takeIf { candidate ->
-                        provider.models.firstOrNull { it.id == candidate }?.supports(AsrMode.STREAMING) != false
-                    }
-                    val modelId = addedModels.firstOrNull { candidate ->
-                        provider.models.firstOrNull { it.id == candidate }?.supports(AsrMode.STREAMING) == true
-                    } ?: configuredModel ?: provider.defaultModelId(AsrMode.STREAMING)
-                    val selection = AsrModelSelection.Online(provider.id, modelId)
-                    val selected = current is AsrModelSelection.Online && current.providerId == provider.id
-                    val statusLabel = stringResource(
-                        if (configured) R.string.credential_configured else R.string.credential_not_configured,
-                    )
-                    EngineOptionRow(
-                        title = onlineProviderDisplayName(provider.id),
-                        subtitle = if (modelId.isNullOrBlank()) statusLabel else "$modelId · $statusLabel",
-                        selected = selected,
-                        onClick = {
-                            if (configured) {
-                                onSelectModel(selection)
-                            } else {
-                                onOpenOnlineProvider(provider.id)
-                            }
-                        },
-                    )
+            onlineOptions.forEach { option ->
+                val selection = AsrModelSelection.Online(option.providerId, option.modelId)
+                val statusLabel = stringResource(
+                    if (option.configured) R.string.credential_configured else R.string.credential_not_configured,
+                )
+                val providerTitle = onlineProviderDisplayName(option.providerId)
+                val title = if (option.modelDisplayName.isNullOrBlank()) {
+                    providerTitle
+                } else {
+                    "$providerTitle · ${option.modelDisplayName}"
                 }
-            } else {
-                val onlineSelection = AsrModelSelection.Online(OnlineAsrProviderIds.VOLCENGINE_DOUBAO)
-                val onlineConfigured = OnlineAsrProviderIds.VOLCENGINE_DOUBAO in onlineModelsState.configuredProviderIds
                 EngineOptionRow(
-                    title = onlineProviderDisplayName(OnlineAsrProviderIds.VOLCENGINE_DOUBAO),
-                    subtitle = stringResource(
-                        if (onlineConfigured) R.string.credential_configured else R.string.credential_not_configured,
-                    ),
-                    selected = current is AsrModelSelection.Online &&
-                        current.providerId == OnlineAsrProviderIds.VOLCENGINE_DOUBAO,
+                    title = title,
+                    subtitle = if (option.modelId.isNullOrBlank()) statusLabel else "${option.modelId} · $statusLabel",
+                    selected = option.selected,
                     onClick = {
-                        if (onlineConfigured) {
-                            onSelectModel(onlineSelection)
+                        if (option.configured) {
+                            onSelectModel(selection)
                         } else {
-                            onOpenOnlineProvider(OnlineAsrProviderIds.VOLCENGINE_DOUBAO)
+                            onOpenOnlineProvider(option.providerId)
                         }
                     },
                 )
@@ -1629,6 +1608,83 @@ private fun LiveEngineSelectorSheet(
                 Spacer(Modifier.width(8.dp))
                 Text(stringResource(R.string.action_configure))
             }
+        }
+    }
+}
+
+internal data class LiveOnlineEngineOption(
+    val providerId: String,
+    val modelId: String?,
+    val modelDisplayName: String?,
+    val configured: Boolean,
+    val selected: Boolean,
+)
+
+internal fun buildLiveOnlineEngineOptions(
+    onlineModelsState: OnlineModelsUiState,
+    currentSelection: AsrModelSelection?,
+): List<LiveOnlineEngineOption> {
+    val streamingProviders = onlineModelsState.providers.filter { it.supportsStreaming }
+    if (streamingProviders.isEmpty()) {
+        val configured = OnlineAsrProviderIds.VOLCENGINE_DOUBAO in onlineModelsState.configuredProviderIds
+        return listOf(
+            LiveOnlineEngineOption(
+                providerId = OnlineAsrProviderIds.VOLCENGINE_DOUBAO,
+                modelId = null,
+                modelDisplayName = null,
+                configured = configured,
+                selected = currentSelection is AsrModelSelection.Online &&
+                    currentSelection.providerId == OnlineAsrProviderIds.VOLCENGINE_DOUBAO,
+            ),
+        )
+    }
+    return streamingProviders.flatMap { provider ->
+        val configured = provider.id in onlineModelsState.configuredProviderIds
+        val config = onlineModelsState.configFor(provider.id)
+        val streamingModels = provider.models.filter { it.supports(AsrMode.STREAMING) }
+        val addedStreamingModels = config.resolvedAddedModels(provider, configured)
+            .mapNotNull { candidateId -> streamingModels.firstOrNull { it.id == candidateId } }
+        if (configured && addedStreamingModels.isNotEmpty()) {
+            addedStreamingModels.map { model ->
+                val isSelected = currentSelection is AsrModelSelection.Online &&
+                    currentSelection.providerId == provider.id &&
+                    (
+                        currentSelection.modelId == model.id ||
+                            (
+                                currentSelection.modelId.isNullOrBlank() &&
+                                    (model.isDefault || addedStreamingModels.size == 1)
+                                )
+                        )
+                LiveOnlineEngineOption(
+                    providerId = provider.id,
+                    modelId = model.id,
+                    modelDisplayName = if (addedStreamingModels.size > 1) model.name else null,
+                    configured = true,
+                    selected = isSelected,
+                )
+            }
+        } else {
+            val activeModelId = (currentSelection as? AsrModelSelection.Online)
+                ?.takeIf { it.providerId == provider.id }
+                ?.modelId
+                ?.takeIf { candidate ->
+                    candidate.isNotBlank() &&
+                        provider.models.firstOrNull { it.id == candidate }?.supports(AsrMode.STREAMING) != false
+                }
+            val configuredModel = config.model?.takeIf { candidate ->
+                provider.models.firstOrNull { it.id == candidate }?.supports(AsrMode.STREAMING) != false
+            }
+            val fallbackModelId = activeModelId ?: configuredModel ?: provider.defaultModelId(AsrMode.STREAMING)
+            listOf(
+                LiveOnlineEngineOption(
+                    providerId = provider.id,
+                    modelId = fallbackModelId,
+                    modelDisplayName = null,
+                    configured = configured,
+                    selected = currentSelection is AsrModelSelection.Online &&
+                        currentSelection.providerId == provider.id,
+                ),
+            )
         }
     }
 }

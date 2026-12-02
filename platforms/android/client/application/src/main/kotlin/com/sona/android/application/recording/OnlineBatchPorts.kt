@@ -1,5 +1,6 @@
 package com.sona.android.application.recording
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 
 object OnlineAsrProviderIds {
@@ -180,4 +181,26 @@ interface OnlineAsrConfigPort {
     )
 
     suspend fun refreshFromStore()
+}
+
+/**
+ * Loads the persisted config for [providerId], rethrowing cancellation and
+ * applying [modelId] when explicitly selected for a transcription request.
+ */
+suspend fun OnlineAsrConfigPort?.loadProviderConfigOrDefault(
+    providerId: String,
+    modelId: String? = null,
+): OnlineAsrProviderConfig {
+    val stored = try {
+        this?.loadAll()?.get(providerId)
+    } catch (error: CancellationException) {
+        throw error
+    } catch (_: Exception) {
+        null
+    } ?: OnlineAsrProviderConfig()
+    return if (!modelId.isNullOrBlank()) {
+        stored.copy(model = modelId)
+    } else {
+        stored
+    }
 }

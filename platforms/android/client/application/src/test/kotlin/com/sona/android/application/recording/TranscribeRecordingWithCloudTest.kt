@@ -1,6 +1,8 @@
 package com.sona.android.application.recording
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -221,6 +223,148 @@ class TranscribeRecordingWithCloudTest {
         assertThrows(IllegalArgumentException::class.java) {
             runBlocking { transcribe(request(historyId = " ")) }
         }
+    }
+
+    @Test
+    fun `configured online batch selection overrides active credential provider and forwards modelId`() = runTest {
+        var forwarded: OnlineBatchTranscriptionRequest? = null
+        val requestedProviders = mutableListOf<String>()
+        val credentials = object : BatchCredentialResolverPort {
+            override suspend fun loadActive(): ActiveBatchCredential =
+                throw AssertionError("must prefer explicit online batchSelection over loadActive()")
+
+            override suspend fun load(providerId: String): OnlineBatchCredential {
+                requestedProviders += providerId
+                return OnlineBatchCredential("groq-secret")
+            }
+        }
+        val onlineConfigs = object : OnlineAsrConfigPort {
+            override val configsByProvider: Flow<Map<String, OnlineAsrProviderConfig>> =
+                MutableStateFlow(emptyMap())
+
+            override suspend fun loadAll(): Map<String, OnlineAsrProviderConfig> = mapOf(
+                OnlineAsrProviderIds.GROQ_WHISPER to OnlineAsrProviderConfig(
+                    batchEndpoint = "https://proxy.example/audio/transcriptions",
+                ),
+            )
+
+            override suspend fun updateProviderConfig(
+                providerId: String,
+                transform: (OnlineAsrProviderConfig) -> OnlineAsrProviderConfig,
+            ) = Unit
+
+            override suspend fun refreshFromStore() = Unit
+        }
+        val recognitionSettings = FakeRecognitionSettingsPort(
+            RecognitionSettings(
+                batchSelection = AsrModelSelection.Online(
+                    providerId = OnlineAsrProviderIds.GROQ_WHISPER,
+                    modelId = "whisper-large-v3",
+                ),
+            ),
+        )
+        val transcribe = TranscribeRecordingWithCloud(
+            credentials = credentials,
+            transcription = { request ->
+                forwarded = request
+                result(listOf(segment("cloud-1")))
+            },
+            history = RecordingFakes.FakeRecordingHistory(mutableListOf()),
+            onlineConfigs = onlineConfigs,
+            recognitionSettings = recognitionSettings,
+        )
+
+        val outcome = transcribe(request())
+
+        assertEquals(listOf(OnlineAsrProviderIds.GROQ_WHISPER), requestedProviders)
+        assertEquals(
+            OnlineBatchTranscriptionRequest(
+                audioPath = "/recordings/history-1.wav",
+                providerId = OnlineAsrProviderIds.GROQ_WHISPER,
+                credential = OnlineBatchCredential("groq-secret"),
+                language = "auto",
+                config = OnlineAsrProviderConfig(
+                    model = "whisper-large-v3",
+                    batchEndpoint = "https://proxy.example/audio/transcriptions",
+                ),
+            ),
+            forwarded,
+        )
+        assertEquals(
+            CloudTranscriptionOutcome.Completed(
+                historyId = "history-1",
+                providerId = OnlineAsrProviderIds.GROQ_WHISPER,
+                segments = listOf(segment("cloud-1")),
+            ),
+            outcome,
+        )
+    }
+
+    @Test
+    fun `falls back to active credential when batch selection is local`() = runTest {
+        var forwarded: OnlineBatchTranscriptionRequest? = null
+        val transcribe = TranscribeRecordingWithCloud(
+            credentials = { activeCredential() },
+            transcription = { request ->
+                forwarded = request
+                result(listOf(segment("cloud-1")))
+            },
+            history = RecordingFakes.FakeRecordingHistory(mutableListOf()),
+            recognitionSettings = FakeRecognitionSettingsPort(
+                RecognitionSettings(
+                    batchSelection = AsrModelSelection.Local("local-sherpa-1"),
+                ),
+            ),
+        )
+
+        transcribe(request())
+
+        assertEquals(OnlineAsrProviderIds.GROQ_WHISPER, forwarded?.providerId)
+    }
+
+    @Test
+    fun `config load cancellation propagates instead of falling back to defaults`() {
+        val cancellation = CancellationException("cancelled config load")
+        val onlineConfigs = object : OnlineAsrConfigPort {
+            override val configsByProvider: Flow<Map<String, OnlineAsrProviderConfig>> =
+                MutableStateFlow(emptyMap())
+
+            override suspend fun loadAll(): Map<String, OnlineAsrProviderConfig> = throw cancellation
+
+            override suspend fun updateProviderConfig(
+                providerId: String,
+                transform: (OnlineAsrProviderConfig) -> OnlineAsrProviderConfig,
+            ) = Unit
+
+            override suspend fun refreshFromStore() = Unit
+        }
+        val transcribe = TranscribeRecordingWithCloud(
+            credentials = { activeCredential() },
+            transcription = { throw AssertionError("must not transcribe after cancellation") },
+            history = RecordingFakes.FakeRecordingHistory(mutableListOf()),
+            onlineConfigs = onlineConfigs,
+        )
+
+        val thrown = assertThrows(CancellationException::class.java) {
+            runBlocking { transcribe(request()) }
+        }
+
+        assertEquals(cancellation, thrown)
+    }
+
+    private class FakeRecognitionSettingsPort(
+        private val current: RecognitionSettings,
+    ) : RecognitionSettingsPort {
+        override val settings: Flow<RecognitionSettings> = MutableStateFlow(current)
+        override suspend fun load(): RecognitionSettings = current
+        override suspend fun selectModel(slot: AsrSelectionSlot, selection: AsrModelSelection?) = Unit
+        override suspend fun downloadLocalModel(
+            model: LocalAsrCatalogModel,
+            progress: LocalAsrDownloadProgressListener,
+        ): LocalAsrModel = throw UnsupportedOperationException()
+        override suspend fun validateLocalModel(modelId: String): LocalAsrModelValidation =
+            throw UnsupportedOperationException()
+        override suspend fun deleteLocalModel(modelId: String) = Unit
     }
 
     private fun request(
