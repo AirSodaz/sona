@@ -29,7 +29,7 @@ test('release version metadata stays aligned with the root package version', () 
   );
   assert.match(
     read('platforms', 'android', 'client', 'app', 'build.gradle.kts'),
-    new RegExp(`suppliedAndroidVersionName\\.ifEmpty \\{ "${versionPattern}" \\}`, 'u'),
+    new RegExp(`val sonaFallbackSemver = "${versionPattern}"`, 'u'),
   );
   assert.match(
     read('platforms', 'android', 'sample-consumer', 'gradle.properties'),

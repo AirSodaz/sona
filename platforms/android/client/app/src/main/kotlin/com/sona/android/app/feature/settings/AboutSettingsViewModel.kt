@@ -20,6 +20,7 @@ import com.sona.android.application.settings.NetworkStatusPort
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -100,6 +101,7 @@ class AboutSettingsViewModel(
     private var checkJob: Job? = null
     private var activeCheckSilent = true
     private var downloadJob: Job? = null
+    private var uptodateResetJob: Job? = null
 
     init {
         if (generalSettings != null) {
@@ -125,11 +127,13 @@ class AboutSettingsViewModel(
     }
 
     fun checkOnStartupIfEnabled() {
-        if (!mutableState.value.build.channel.isUpdateSupported) return
         if (automaticCheckStarted) return
         automaticCheckStarted = true
+        val isUpdateSupported = mutableState.value.build.isUpdateSupported
+        val currentVersionCode = mutableState.value.build.versionCode
         viewModelScope.launch {
-            runCatching { updateDownloader?.cleanupStaleUpdates(mutableState.value.build.versionCode) }
+            runCatching { updateDownloader?.cleanupStaleUpdates(currentVersionCode) }
+            if (!isUpdateSupported) return@launch
             val settings = runCatching { generalSettings?.load() }.getOrNull()
             if (settings?.autoCheckUpdates != false) {
                 performUpdateCheck(silent = true)
@@ -137,15 +141,15 @@ class AboutSettingsViewModel(
         }
     }
 
-    fun checkIfNeeded() {
-        if (!mutableState.value.build.channel.isUpdateSupported) return
-        if (automaticCheckStarted) return
-        automaticCheckStarted = true
-        performUpdateCheck(silent = false)
+    fun resetStatus() {
+        clearUptodateResetTimer()
+        if (mutableState.value.updateStatus is AboutUpdateStatus.UpToDate) {
+            mutableState.update { it.copy(updateStatus = AboutUpdateStatus.Idle) }
+        }
     }
 
     fun checkForUpdates() {
-        if (!mutableState.value.build.channel.isUpdateSupported) return
+        if (!mutableState.value.build.isUpdateSupported) return
         val status = mutableState.value.updateStatus
         if (status is AboutUpdateStatus.Checking ||
             status is AboutUpdateStatus.Downloading ||
@@ -157,6 +161,22 @@ class AboutSettingsViewModel(
         performUpdateCheck(silent = false)
     }
 
+    private fun clearUptodateResetTimer() {
+        uptodateResetJob?.cancel()
+        uptodateResetJob = null
+    }
+
+    private fun scheduleUptodateReset() {
+        clearUptodateResetTimer()
+        uptodateResetJob = viewModelScope.launch {
+            delay(UPTODATE_RESET_DELAY_MS)
+            if (mutableState.value.updateStatus is AboutUpdateStatus.UpToDate) {
+                mutableState.update { it.copy(updateStatus = AboutUpdateStatus.Idle) }
+            }
+            uptodateResetJob = null
+        }
+    }
+
     private fun performUpdateCheck(silent: Boolean) {
         val currentStatus = mutableState.value.updateStatus
         if (currentStatus is AboutUpdateStatus.Downloading ||
@@ -164,6 +184,10 @@ class AboutSettingsViewModel(
         ) {
             return
         }
+        if (silent && currentStatus !is AboutUpdateStatus.Idle) {
+            return
+        }
+        clearUptodateResetTimer()
         if (checkJob?.isActive == true) {
             if (!silent && activeCheckSilent) {
                 activeCheckSilent = false
@@ -183,9 +207,11 @@ class AboutSettingsViewModel(
                     ?: mutableState.value.ignoredVersionCode
                 val result = checkForAppUpdate(mutableState.value.build, mirror)
                 val supportedAbis = apkInstaller?.supportedAbis() ?: DEFAULT_SUPPORTED_ABIS
+                val wasSilent = activeCheckSilent
                 mutableState.update { current ->
                     val nextStatus = when (result) {
-                        is AppUpdateCheckResult.UpToDate -> AboutUpdateStatus.UpToDate(result.latest)
+                        is AppUpdateCheckResult.UpToDate ->
+                            if (wasSilent) AboutUpdateStatus.Idle else AboutUpdateStatus.UpToDate(result.latest)
                         is AppUpdateCheckResult.UpdateAvailable -> {
                             val cached = updateDownloader?.findCachedApk(result.latest, supportedAbis)
                             if (cached != null) {
@@ -203,6 +229,9 @@ class AboutSettingsViewModel(
                         updateStatus = nextStatus,
                         ignoredVersionCode = ignoredCode,
                     )
+                }
+                if (result is AppUpdateCheckResult.UpToDate && !wasSilent) {
+                    scheduleUptodateReset()
                 }
             } catch (error: CancellationException) {
                 throw error
@@ -512,6 +541,7 @@ class AboutSettingsViewModel(
     }
 
     companion object {
+        const val UPTODATE_RESET_DELAY_MS = 6_000L
         private val DEFAULT_SUPPORTED_ABIS = listOf("arm64-v8a", "x86_64")
 
         fun factory(

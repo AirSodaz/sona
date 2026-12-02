@@ -89,7 +89,7 @@ export function bumpVersionFiles(targetVersionInput, options = {}) {
   const androidAppGradlePath = path.join(root, 'platforms', 'android', 'client', 'app', 'build.gradle.kts');
   replaceInFile(
     androidAppGradlePath,
-    /(suppliedAndroidVersionName\.ifEmpty\s*\{\s*")[^"]+("\s*\})/u,
+    /(val sonaFallbackSemver\s*=\s*")[^"]+(")/u,
     `$1${targetVersion}$2`,
   );
 

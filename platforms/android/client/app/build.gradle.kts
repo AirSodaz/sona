@@ -1,3 +1,4 @@
+import groovy.json.JsonSlurper
 import org.gradle.api.JavaVersion
 
 plugins {
@@ -6,29 +7,153 @@ plugins {
 }
 
 val maximumAndroidVersionCode = 2_100_000_000L
+val sonaFallbackSemver = "0.10.7"
 
 fun environmentValue(name: String): String =
     providers.environmentVariable(name).orNull?.trim().orEmpty()
 
+fun String.escapeBuildConfig(): String =
+    replace("\\", "\\\\").replace("\"", "\\\"")
+
 val validAndroidChannels = setOf("stable", "nightly", "ci", "dev")
-val sonaAndroidChannel = environmentValue("SONA_ANDROID_CHANNEL").ifEmpty { "stable" }
-require(sonaAndroidChannel in validAndroidChannels) {
-    "SONA_ANDROID_CHANNEL must be one of: ${validAndroidChannels.joinToString(", ")}"
+val suppliedAndroidChannel = environmentValue("SONA_ANDROID_CHANNEL").lowercase()
+if (suppliedAndroidChannel.isNotEmpty()) {
+    require(suppliedAndroidChannel in validAndroidChannels) {
+        "SONA_ANDROID_CHANNEL must be one of: ${validAndroidChannels.joinToString(", ")}"
+    }
 }
 
 val suppliedAndroidVersionName = environmentValue("SONA_ANDROID_VERSION_NAME")
 val suppliedAndroidVersionCode = environmentValue("SONA_ANDROID_VERSION_CODE")
-if (sonaAndroidChannel == "nightly") {
-    require(suppliedAndroidVersionName.isNotEmpty()) {
+
+val buildInfoEnvNames = listOf(
+    "SONA_ANDROID_CHANNEL",
+    "SONA_ANDROID_VERSION_NAME",
+    "SONA_ANDROID_VERSION_CODE",
+    "SONA_CHANNEL",
+    "GITHUB_REF",
+    "SONA_NIGHTLY",
+    "GITHUB_WORKFLOW",
+    "CI",
+    "GITHUB_ACTIONS",
+    "SONA_COMMIT_SHA",
+    "SONA_IS_DIRTY",
+    "GITHUB_RUN_NUMBER",
+    "SONA_BUILD_NUMBER",
+    "SOURCE_DATE_EPOCH",
+    "SONA_BUILD_TIMESTAMP",
+)
+
+val repoRootDir = rootProject.projectDir.resolve("../../..")
+val nodeBuildInfoScript = repoRootDir.resolve("scripts/android-client-apk.js")
+val nodeExecOutput = if (nodeBuildInfoScript.isFile) {
+    runCatching {
+        val exec = providers.exec {
+            workingDir = repoRootDir
+            isIgnoreExitValue = true
+            // Forward Gradle-tracked env vars explicitly so a warm daemon does not reuse stale startup env.
+            for (name in buildInfoEnvNames) {
+                val value = providers.environmentVariable(name).orNull
+                if (value != null) {
+                    environment(name, value)
+                } else {
+                    environment.remove(name)
+                }
+            }
+            commandLine("node", nodeBuildInfoScript.absolutePath, "--print-build-info")
+        }
+        val exitCode = exec.result.get().exitValue
+        val stdout = exec.standardOutput.asText.get().trim()
+        val stderr = exec.standardError.asText.get().trim()
+        Triple(exitCode, stdout, stderr)
+    }.getOrNull()
+} else {
+    null
+}
+
+val parsedBuildInfo: Map<*, *>? = if (nodeExecOutput != null) {
+    val (exitCode, stdout, stderr) = nodeExecOutput
+    if (exitCode != 0) {
+        error(stderr.ifEmpty { "android-client-apk.js --print-build-info failed with exit code $exitCode" })
+    }
+    JsonSlurper().parseText(stdout) as? Map<*, *>
+} else {
+    null
+}
+
+fun fallbackChannel(): String {
+    if (suppliedAndroidChannel.isNotEmpty()) return suppliedAndroidChannel
+    val explicit = environmentValue("SONA_CHANNEL").lowercase()
+    if (explicit in validAndroidChannels) return explicit
+    if (environmentValue("GITHUB_REF").startsWith("refs/tags/v")) return "stable"
+    if (environmentValue("SONA_NIGHTLY") == "1" ||
+        environmentValue("GITHUB_WORKFLOW").lowercase().contains("nightly")
+    ) {
+        return "nightly"
+    }
+    if (environmentValue("CI") == "true" || environmentValue("GITHUB_ACTIONS") == "true") {
+        return "ci"
+    }
+    return "dev"
+}
+
+val sonaAndroidChannel = (parsedBuildInfo?.get("channel") as? String)?.trim()?.takeIf(String::isNotEmpty)
+    ?: fallbackChannel()
+require(sonaAndroidChannel in validAndroidChannels) {
+    "SONA_ANDROID_CHANNEL must be one of: ${validAndroidChannels.joinToString(", ")}"
+}
+
+val sonaBuildNumber = (parsedBuildInfo?.get("buildNumber") as? String)?.trim()?.takeIf(String::isNotEmpty)
+    ?: environmentValue("GITHUB_RUN_NUMBER").ifEmpty { environmentValue("SONA_BUILD_NUMBER") }.ifEmpty { null }
+
+if (parsedBuildInfo == null && sonaAndroidChannel == "nightly") {
+    require(suppliedAndroidVersionName.isNotEmpty() || sonaBuildNumber != null) {
         "SONA_ANDROID_VERSION_NAME is required for nightly builds"
     }
-    require(suppliedAndroidVersionCode.isNotEmpty()) {
+    require(suppliedAndroidVersionCode.isNotEmpty() || sonaBuildNumber != null) {
         "SONA_ANDROID_VERSION_CODE is required for nightly builds"
     }
 }
 
-val sonaAndroidVersionName = suppliedAndroidVersionName.ifEmpty { "0.10.7" }
-val sonaAndroidVersionCodeValue = suppliedAndroidVersionCode.ifEmpty { "1" }
+val sonaBuildSemver = (parsedBuildInfo?.get("semver") as? String)?.trim()?.takeIf(String::isNotEmpty)
+    ?: sonaFallbackSemver
+val sonaCommitSha = (parsedBuildInfo?.get("commitSha") as? String)?.trim()?.takeIf(String::isNotEmpty)
+    ?: environmentValue("SONA_COMMIT_SHA").ifEmpty { "unknown" }
+val sonaIsDirty = (parsedBuildInfo?.get("isDirty") as? Boolean) ?: false
+val hasExplicitBuildTimestamp = environmentValue("SOURCE_DATE_EPOCH").isNotEmpty() ||
+    environmentValue("SONA_BUILD_TIMESTAMP").isNotEmpty()
+// Avoid invalidating BuildConfig / Kotlin compilation on every local Gradle invocation when no timestamp is pinned.
+val sonaBuildTimestamp = if (hasExplicitBuildTimestamp) {
+    (parsedBuildInfo?.get("buildTimestamp") as? String)?.trim().orEmpty()
+} else {
+    ""
+}
+
+val fallbackDisplayVersion = when (sonaAndroidChannel) {
+    "stable" -> sonaBuildSemver
+    "nightly" -> "$sonaBuildSemver-nightly.${sonaBuildNumber ?: "0"}"
+    "ci" -> {
+        val numPart = sonaBuildNumber?.let { "ci.$it" } ?: "ci"
+        "$sonaBuildSemver+$numPart.$sonaCommitSha"
+    }
+    else -> "$sonaBuildSemver+dev.$sonaCommitSha"
+}
+
+val sonaAndroidVersionName = suppliedAndroidVersionName.ifEmpty {
+    (parsedBuildInfo?.get("versionName") as? String)?.trim()?.takeIf(String::isNotEmpty)
+        ?: fallbackDisplayVersion
+}
+val sonaDisplayVersion = suppliedAndroidVersionName.ifEmpty {
+    (parsedBuildInfo?.get("displayVersion") as? String)?.trim()?.takeIf(String::isNotEmpty)
+        ?: sonaAndroidVersionName
+}
+val sonaIsUpdateSupported = (parsedBuildInfo?.get("isUpdateSupported") as? Boolean)
+    ?: (sonaAndroidChannel == "stable" || sonaAndroidChannel == "nightly")
+
+val sonaAndroidVersionCodeValue = suppliedAndroidVersionCode.ifEmpty {
+    (parsedBuildInfo?.get("versionCode") as? Number)?.toLong()?.toString()
+        ?: if (sonaAndroidChannel in setOf("nightly", "ci", "stable")) sonaBuildNumber ?: "1" else "1"
+}
 val parsedAndroidVersionCode = sonaAndroidVersionCodeValue.toLongOrNull()
 require(
     sonaAndroidVersionCodeValue.matches(Regex("[0-9]+")) &&
@@ -92,8 +217,15 @@ android {
         versionCode = sonaAndroidVersionCode
         versionName = sonaAndroidVersionName
         manifestPlaceholders["sonaAppName"] = sonaAndroidAppName
-        buildConfigField("String", "APP_NAME", "\"$sonaAndroidAppName\"")
-        buildConfigField("String", "UPDATE_CHANNEL", "\"$sonaAndroidChannel\"")
+        buildConfigField("String", "APP_NAME", "\"${sonaAndroidAppName.escapeBuildConfig()}\"")
+        buildConfigField("String", "UPDATE_CHANNEL", "\"${sonaAndroidChannel.escapeBuildConfig()}\"")
+        buildConfigField("String", "BUILD_SEMVER", "\"${sonaBuildSemver.escapeBuildConfig()}\"")
+        buildConfigField("String", "COMMIT_SHA", "\"${sonaCommitSha.escapeBuildConfig()}\"")
+        buildConfigField("boolean", "IS_DIRTY", sonaIsDirty.toString())
+        buildConfigField("String", "BUILD_NUMBER", "\"${(sonaBuildNumber ?: "").escapeBuildConfig()}\"")
+        buildConfigField("String", "BUILD_TIMESTAMP", "\"${sonaBuildTimestamp.escapeBuildConfig()}\"")
+        buildConfigField("String", "DISPLAY_VERSION", "\"${sonaDisplayVersion.escapeBuildConfig()}\"")
+        buildConfigField("boolean", "IS_UPDATE_SUPPORTED", sonaIsUpdateSupported.toString())
     }
 
     buildTypes {

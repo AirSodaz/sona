@@ -1,5 +1,9 @@
 package com.sona.android.app.feature.settings
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -40,17 +44,23 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
@@ -58,6 +68,9 @@ import com.sona.android.app.ui.component.InsetGroupedCard
 import com.sona.android.app.ui.component.SingleLineSettingRow
 import com.sona.android.app.ui.component.SonaOptionItem
 import com.sona.android.app.ui.component.SonaSingleChoiceDialog
+import com.sona.android.app.ui.theme.LocalSonaSemanticColors
+import com.sona.android.app.ui.theme.SonaColorEngine
+import com.sona.android.app.ui.theme.SonaSemanticColors
 import com.sona.android.application.settings.AppUpdateChannel
 import com.sona.android.application.settings.AppUpdateErrorCategory
 import com.sona.android.application.settings.DownloadMirror
@@ -68,7 +81,7 @@ private const val PROJECT_URL = "https://github.com/AirSodaz/sona"
 @Composable
 internal fun AboutSettingsPane(
     state: AboutSettingsUiState,
-    onShown: () -> Unit,
+    onDisposed: () -> Unit,
     onCheckForUpdates: () -> Unit,
     modifier: Modifier = Modifier,
     onDownloadUpdate: () -> Unit = {},
@@ -84,10 +97,18 @@ internal fun AboutSettingsPane(
     extraBottomPadding: Dp = 0.dp,
 ) {
     val uriHandler = LocalUriHandler.current
+    val context = LocalContext.current
+    val currentOnDisposed by rememberUpdatedState(onDisposed)
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     var mirrorPickerVisible by rememberSaveable { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) { onShown() }
+    DisposableEffect(Unit) {
+        onDispose {
+            if (shouldResetAboutStatusOnDispose(context.findActivity()?.isChangingConfigurations == true)) {
+                currentOnDisposed()
+            }
+        }
+    }
 
     Column(
         modifier = modifier
@@ -128,25 +149,20 @@ internal fun AboutSettingsPane(
                         )
                     }
                     Spacer(Modifier.width(16.dp))
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
                             text = state.build.appName,
                             style = MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.SemiBold,
                         )
-                        Text(
-                            text = stringResource(
-                                R.string.about_version_value,
-                                state.build.versionName,
-                                state.build.versionCode,
-                            ),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        VersionChannelBadge(
+                            displayVersion = state.build.displayVersion,
+                            channel = state.build.channel,
                         )
                         Text(
-                            text = stringResource(state.build.channel.labelRes),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
+                            text = stringResource(R.string.about_build_code, state.build.versionCode),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
@@ -163,7 +179,7 @@ internal fun AboutSettingsPane(
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.primary,
                     )
-                    if (state.build.channel.isUpdateSupported) {
+                    if (state.build.isUpdateSupported) {
                         UpdateStatus(
                             status = state.updateStatus,
                             downloadMirror = state.downloadMirror,
@@ -411,136 +427,231 @@ private fun UpdateStatus(
             }
         }
 
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            when (status) {
-                is AboutUpdateStatus.UpdateAvailable -> {
-                    TextButton(onClick = { onOpenRelease(status.release.releasePageUrl) }) {
-                        Text(stringResource(R.string.about_view_update))
-                    }
-                    if (status.isIgnored) {
-                        OutlinedButton(onClick = onClearIgnoredUpdate) {
-                            Text(stringResource(R.string.about_update_unignore))
-                        }
-                    } else {
-                        TextButton(onClick = onIgnoreUpdate) {
-                            Text(stringResource(R.string.about_update_ignore))
-                        }
-                    }
-                    if (status.matchingAsset != null) {
-                        Button(onClick = onDownloadUpdate) {
-                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.about_download_install))
-                        }
-                    } else {
-                        FilledTonalButton(onClick = { onOpenRelease(status.release.releasePageUrl) }) {
+        if (status !is AboutUpdateStatus.UpToDate && status !is AboutUpdateStatus.Verifying) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                when (status) {
+                    is AboutUpdateStatus.UpdateAvailable -> {
+                        TextButton(onClick = { onOpenRelease(status.release.releasePageUrl) }) {
                             Text(stringResource(R.string.about_view_update))
+                        }
+                        if (status.isIgnored) {
+                            OutlinedButton(onClick = onClearIgnoredUpdate) {
+                                Text(stringResource(R.string.about_update_unignore))
+                            }
+                        } else {
+                            TextButton(onClick = onIgnoreUpdate) {
+                                Text(stringResource(R.string.about_update_ignore))
+                            }
+                        }
+                        if (status.matchingAsset != null) {
+                            Button(onClick = onDownloadUpdate) {
+                                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.about_download_install))
+                            }
+                        } else {
+                            FilledTonalButton(onClick = { onOpenRelease(status.release.releasePageUrl) }) {
+                                Text(stringResource(R.string.about_view_update))
+                                Spacer(Modifier.width(6.dp))
+                                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                    is AboutUpdateStatus.Downloading -> {
+                        OutlinedButton(onClick = onCancelDownload) {
+                            Text(stringResource(R.string.action_cancel))
+                        }
+                    }
+                    is AboutUpdateStatus.ReadyToInstall -> {
+                        TextButton(onClick = { onOpenRelease(status.release.releasePageUrl) }) {
+                            Text(stringResource(R.string.about_view_update))
+                        }
+                        Button(onClick = onInstallUpdate) {
+                            Icon(Icons.Rounded.InstallMobile, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Text(stringResource(R.string.about_install_now))
                         }
                     }
-                }
-                is AboutUpdateStatus.Downloading -> {
-                    OutlinedButton(onClick = onCancelDownload) {
-                        Text(stringResource(R.string.action_cancel))
-                    }
-                }
-                is AboutUpdateStatus.Verifying -> Unit
-                is AboutUpdateStatus.ReadyToInstall -> {
-                    TextButton(onClick = { onOpenRelease(status.release.releasePageUrl) }) {
-                        Text(stringResource(R.string.about_view_update))
-                    }
-                    Button(onClick = onInstallUpdate) {
-                        Icon(Icons.Rounded.InstallMobile, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(stringResource(R.string.about_install_now))
-                    }
-                }
-                is AboutUpdateStatus.Error -> {
-                    status.release?.let { errRelease ->
-                        when (status.category) {
-                            AppUpdateErrorCategory.UNSUPPORTED_ABI -> {
-                                FilledTonalButton(onClick = { onOpenRelease(errRelease.releasePageUrl) }) {
-                                    Text(stringResource(R.string.about_view_update))
-                                    Spacer(Modifier.width(6.dp))
-                                    Icon(
-                                        Icons.AutoMirrored.Rounded.OpenInNew,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
-                                    )
+                    is AboutUpdateStatus.Error -> {
+                        status.release?.let { errRelease ->
+                            when (status.category) {
+                                AppUpdateErrorCategory.UNSUPPORTED_ABI -> {
+                                    FilledTonalButton(onClick = { onOpenRelease(errRelease.releasePageUrl) }) {
+                                        Text(stringResource(R.string.about_view_update))
+                                        Spacer(Modifier.width(6.dp))
+                                        Icon(
+                                            Icons.AutoMirrored.Rounded.OpenInNew,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                                AppUpdateErrorCategory.INSTALL_FAILED,
+                                AppUpdateErrorCategory.INSTALL_PERMISSION_REQUIRED -> {
+                                    TextButton(onClick = { onOpenRelease(errRelease.releasePageUrl) }) {
+                                        Text(stringResource(R.string.about_view_update))
+                                    }
+                                    Button(onClick = onDownloadUpdate) {
+                                        Icon(Icons.Rounded.InstallMobile, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(stringResource(R.string.about_install_now))
+                                    }
+                                }
+                                AppUpdateErrorCategory.WIFI_REQUIRED -> {
+                                    TextButton(onClick = { onOpenRelease(errRelease.releasePageUrl) }) {
+                                        Text(stringResource(R.string.about_view_update))
+                                    }
+                                    Button(onClick = onDownloadUpdate) {
+                                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(stringResource(R.string.about_retry_download))
+                                    }
+                                }
+                                AppUpdateErrorCategory.NETWORK,
+                                AppUpdateErrorCategory.VERIFICATION_FAILED -> {
+                                    TextButton(onClick = { onOpenRelease(errRelease.releasePageUrl) }) {
+                                        Text(stringResource(R.string.about_view_update))
+                                    }
+                                    OutlinedButton(onClick = onSwitchMirror) {
+                                        Text(
+                                            stringResource(
+                                                R.string.about_switch_mirror,
+                                                stringResource(downloadMirror.labelRes()),
+                                            ),
+                                        )
+                                    }
+                                    Button(onClick = onDownloadUpdate) {
+                                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(stringResource(R.string.about_retry_download))
+                                    }
                                 }
                             }
-                            AppUpdateErrorCategory.INSTALL_FAILED,
-                            AppUpdateErrorCategory.INSTALL_PERMISSION_REQUIRED -> {
-                                TextButton(onClick = { onOpenRelease(errRelease.releasePageUrl) }) {
-                                    Text(stringResource(R.string.about_view_update))
-                                }
-                                Button(onClick = onDownloadUpdate) {
-                                    Icon(Icons.Rounded.InstallMobile, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(stringResource(R.string.about_install_now))
-                                }
-                            }
-                            AppUpdateErrorCategory.WIFI_REQUIRED -> {
-                                TextButton(onClick = { onOpenRelease(errRelease.releasePageUrl) }) {
-                                    Text(stringResource(R.string.about_view_update))
-                                }
-                                Button(onClick = onDownloadUpdate) {
-                                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(stringResource(R.string.about_retry_download))
-                                }
-                            }
-                            AppUpdateErrorCategory.NETWORK,
-                            AppUpdateErrorCategory.VERIFICATION_FAILED -> {
-                                TextButton(onClick = { onOpenRelease(errRelease.releasePageUrl) }) {
-                                    Text(stringResource(R.string.about_view_update))
-                                }
-                                OutlinedButton(onClick = onSwitchMirror) {
-                                    Text(
-                                        stringResource(
-                                            R.string.about_switch_mirror,
-                                            stringResource(downloadMirror.labelRes()),
-                                        ),
-                                    )
-                                }
-                                Button(onClick = onDownloadUpdate) {
-                                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(stringResource(R.string.about_retry_download))
-                                }
+                        } ?: run {
+                            FilledTonalButton(onClick = onCheckForUpdates) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text(stringResource(R.string.about_check_updates))
                             }
                         }
-                    } ?: run {
-                        FilledTonalButton(onClick = onCheckForUpdates) {
+                    }
+                    AboutUpdateStatus.Idle,
+                    AboutUpdateStatus.Checking -> {
+                        FilledTonalButton(
+                            onClick = onCheckForUpdates,
+                            enabled = status !is AboutUpdateStatus.Checking,
+                        ) {
                             Icon(Icons.Rounded.Refresh, contentDescription = null)
                             Spacer(Modifier.width(8.dp))
                             Text(stringResource(R.string.about_check_updates))
                         }
                     }
-                }
-                AboutUpdateStatus.Idle,
-                AboutUpdateStatus.Checking,
-                is AboutUpdateStatus.UpToDate -> {
-                    FilledTonalButton(
-                        onClick = onCheckForUpdates,
-                        enabled = status !is AboutUpdateStatus.Checking,
-                    ) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text(stringResource(R.string.about_check_updates))
-                    }
+                    is AboutUpdateStatus.UpToDate,
+                    is AboutUpdateStatus.Verifying -> Unit
                 }
             }
         }
     }
 }
 
-private val AppUpdateChannel.labelRes: Int
+internal data class VersionChannelBadgeColors(
+    val labelColor: Color,
+    val borderColor: Color,
+)
+
+internal fun resolveVersionChannelBadgeColors(
+    channel: AppUpdateChannel,
+    surfaceColor: Color,
+    semanticColors: SonaSemanticColors,
+    stableBorderColor: Color,
+): VersionChannelBadgeColors {
+    val isLightSurface = surfaceColor.luminance() >= 0.5f
+    val baseColor = when (channel) {
+        AppUpdateChannel.STABLE -> semanticColors.statusIdle
+        AppUpdateChannel.NIGHTLY -> if (isLightSurface) Color(0xFF6D28D9) else Color(0xFFA78BFA)
+        AppUpdateChannel.CI -> if (isLightSurface) Color(0xFF1D4ED8) else Color(0xFF60A5FA)
+        AppUpdateChannel.DEV -> semanticColors.statusWarning
+    }
+    val labelColor = SonaColorEngine.ensureContrast(
+        foreground = baseColor,
+        background = surfaceColor,
+        minRatio = 4.5,
+        preferLighter = !isLightSurface,
+    )
+    val borderColor = if (channel == AppUpdateChannel.STABLE) {
+        stableBorderColor
+    } else {
+        labelColor.copy(alpha = 0.35f)
+    }
+    return VersionChannelBadgeColors(
+        labelColor = labelColor,
+        borderColor = borderColor,
+    )
+}
+
+internal fun shouldResetAboutStatusOnDispose(isChangingConfigurations: Boolean): Boolean =
+    !isChangingConfigurations
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+@Composable
+private fun VersionChannelBadge(
+    displayVersion: String,
+    channel: AppUpdateChannel,
+) {
+    val surfaceColor = MaterialTheme.colorScheme.surfaceContainerHighest
+    val colors = resolveVersionChannelBadgeColors(
+        channel = channel,
+        surfaceColor = surfaceColor,
+        semanticColors = LocalSonaSemanticColors.current,
+        stableBorderColor = MaterialTheme.colorScheme.outlineVariant,
+    )
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = surfaceColor,
+        border = BorderStroke(1.dp, colors.borderColor),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = "v$displayVersion",
+                style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Text(
+                text = "/",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                maxLines = 1,
+                softWrap = false,
+            )
+            Text(
+                text = stringResource(channel.labelRes),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.labelColor,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+    }
+}
+
+internal val AppUpdateChannel.labelRes: Int
     get() = when (this) {
         AppUpdateChannel.STABLE -> R.string.about_channel_stable
         AppUpdateChannel.NIGHTLY -> R.string.about_channel_nightly

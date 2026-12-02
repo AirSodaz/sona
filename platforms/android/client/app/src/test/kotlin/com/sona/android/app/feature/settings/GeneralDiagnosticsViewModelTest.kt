@@ -2,8 +2,10 @@ package com.sona.android.app.feature.settings
 
 import com.sona.android.app.MainDispatcherRule
 import com.sona.android.application.data.FileTransferPort
+import com.sona.android.application.settings.AppBuildInfo
 import com.sona.android.application.settings.AppLogLevel
 import com.sona.android.application.settings.AppLogPort
+import com.sona.android.application.settings.AppUpdateChannel
 import com.sona.android.application.settings.DiagnosticsModelCheck
 import com.sona.android.application.settings.DiagnosticsPort
 import com.sona.android.application.settings.DiagnosticsSummary
@@ -57,6 +59,17 @@ class GeneralDiagnosticsViewModelTest {
             permissionChecker = { true to true },
             onBeforeClearTempCaches = { beforeClearCacheCount += 1 },
             onUpdateCacheCleared = { cacheClearedCallbackCount += 1 },
+            build = AppBuildInfo(
+                appName = "Sona",
+                versionName = "0.10.7+dev.abc1234.dirty",
+                versionCode = 1,
+                channel = AppUpdateChannel.DEV,
+                semver = "0.10.7",
+                commitSha = "abc1234",
+                isDirty = true,
+                displayVersion = "0.10.7+dev.abc1234.dirty",
+                isUpdateSupported = false,
+            ),
         )
 
         mainDispatcherRule.dispatcher.scheduler.runCurrent()
@@ -75,7 +88,11 @@ class GeneralDiagnosticsViewModelTest {
         assertEquals(DownloadMirror.GH_NET, vm.state.value.settings.downloadMirror)
         assertEquals(AppLogLevel.DEBUG, logger.currentLogLevel())
         assertEquals(1, logger.applyCalls)
-        assertTrue(transfers.publishedTexts.single().contains("Sona Android Diagnostics"))
+        val report = transfers.publishedTexts.single()
+        assertTrue(report.contains("Sona Android Diagnostics"))
+        assertTrue(report.contains("App: Sona v0.10.7+dev.abc1234.dirty (dev, code 1)"))
+        assertTrue(report.contains("Commit: abc1234 (dirty)"))
+        assertTrue(report.contains("Update Supported: false"))
         assertEquals(GeneralDiagnosticsNotice.LOGS_EXPORTED, vm.state.value.notice)
     }
 
