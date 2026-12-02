@@ -1,6 +1,34 @@
 use sona_core::runtime::gpu::{
-    DEFAULT_GPU_ACCELERATION, GPU_ACCELERATION_VALUES, resolve_gpu_acceleration,
+    DEFAULT_GPU_ACCELERATION, GPU_ACCELERATION_VALUES, GpuBackendCapabilities,
+    resolve_gpu_acceleration,
 };
+
+#[test]
+fn nvidia_device_detection_does_not_mean_cuda_runtime_is_ready() {
+    let capabilities = GpuBackendCapabilities {
+        nvidia_gpu_detected: true,
+        ..Default::default()
+    };
+
+    assert!(!capabilities.any_available());
+    assert!(!capabilities.supports_mode("cuda"));
+}
+
+#[test]
+fn gpu_backend_capabilities_default_nvidia_detection_for_older_payloads() {
+    let capabilities: GpuBackendCapabilities = serde_json::from_str(
+        r#"{
+            "cuda": false,
+            "vulkan": false,
+            "metal": false,
+            "llamaCpp": { "cuda": false, "vulkan": false, "metal": false },
+            "onnx": { "cuda": false, "vulkan": false, "metal": false }
+        }"#,
+    )
+    .unwrap();
+
+    assert!(!capabilities.nvidia_gpu_detected);
+}
 
 #[test]
 fn gpu_acceleration_defaults_and_normalizes_without_cli_runtime() {

@@ -2319,6 +2319,7 @@
     "gpu_acceleration_auto": "自动",
     "gpu_acceleration_hint": "用于本地模型的硬件加速。Vulkan 适用于 Windows/Linux，Metal 适用于 Apple 芯片。",
     "gpu_acceleration_vulkan_desc": "跨显卡通用加速",
+    "gpu_acceleration_requires_nvidia": "未检测到 NVIDIA 显卡",
     "gpu_acceleration_metal_desc": "Apple 原生 GPU 加速",
     "gpu_acceleration_cuda_desc": "NVIDIA 专用加速",
     "gpu_acceleration_macos_only": "仅支持 macOS",

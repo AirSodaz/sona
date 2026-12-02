@@ -2319,6 +2319,7 @@
     "gpu_acceleration_auto": "Auto",
     "gpu_acceleration_hint": "Hardware acceleration for local models. Vulkan is for Windows/Linux, Metal is for Apple Silicon.",
     "gpu_acceleration_vulkan_desc": "Cross-vendor GPU acceleration",
+    "gpu_acceleration_requires_nvidia": "No NVIDIA GPU detected",
     "gpu_acceleration_metal_desc": "Apple native GPU acceleration",
     "gpu_acceleration_cuda_desc": "NVIDIA dedicated acceleration",
     "gpu_acceleration_macos_only": "macOS only",

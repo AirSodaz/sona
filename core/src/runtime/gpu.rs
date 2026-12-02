@@ -23,6 +23,9 @@ pub struct GpuBackendCapabilities {
     pub cuda: bool,
     pub vulkan: bool,
     pub metal: bool,
+    /// Whether an NVIDIA GPU is present, even when the optional CUDA runtime addon is absent.
+    #[serde(default)]
+    pub nvidia_gpu_detected: bool,
     pub llama_cpp: EngineGpuBackends,
     pub onnx: EngineGpuBackends,
 }

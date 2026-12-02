@@ -1341,10 +1341,24 @@ export type GpuAdapterMemoryReading_Serialize = {
 	source: string,
 };
 
-export type GpuBackendCapabilities = {
+export type GpuBackendCapabilities = GpuBackendCapabilities_Serialize | GpuBackendCapabilities_Deserialize;
+
+export type GpuBackendCapabilities_Deserialize = {
 	cuda: boolean,
 	vulkan: boolean,
 	metal: boolean,
+	/**  Whether an NVIDIA GPU is present, even when the optional CUDA runtime addon is absent. */
+	nvidiaGpuDetected?: boolean,
+	llamaCpp: EngineGpuBackends,
+	onnx: EngineGpuBackends,
+};
+
+export type GpuBackendCapabilities_Serialize = {
+	cuda: boolean,
+	vulkan: boolean,
+	metal: boolean,
+	/**  Whether an NVIDIA GPU is present, even when the optional CUDA runtime addon is absent. */
+	nvidiaGpuDetected: boolean,
 	llamaCpp: EngineGpuBackends,
 	onnx: EngineGpuBackends,
 };
@@ -1354,7 +1368,7 @@ export type HardwareDiagnosticsSnapshot = HardwareDiagnosticsSnapshot_Serialize 
 export type HardwareDiagnosticsSnapshot_Deserialize = {
 	gpuAvailable?: boolean | null,
 	gpuProbeError?: string | null,
-	gpuBackends?: GpuBackendCapabilities | null,
+	gpuBackends?: GpuBackendCapabilities_Deserialize | null,
 	cudaAddon?: CudaAddonInspection_Deserialize | null,
 	os?: string,
 	arch?: string,
@@ -1363,7 +1377,7 @@ export type HardwareDiagnosticsSnapshot_Deserialize = {
 export type HardwareDiagnosticsSnapshot_Serialize = {
 	gpuAvailable: boolean | null,
 	gpuProbeError: string | null,
-	gpuBackends: GpuBackendCapabilities | null,
+	gpuBackends: GpuBackendCapabilities_Serialize | null,
 	cudaAddon: CudaAddonInspection_Serialize | null,
 	os: string,
 	arch: string,
@@ -3350,10 +3364,18 @@ export type RuntimeEnvironmentStatus_Serialize = {
 	builtinAudioDecoderReady: boolean,
 };
 
-export type RuntimeGpuCapabilities = {
+export type RuntimeGpuCapabilities = RuntimeGpuCapabilities_Serialize | RuntimeGpuCapabilities_Deserialize;
+
+export type RuntimeGpuCapabilities_Deserialize = {
 	os: string,
 	arch: string,
-	backends: GpuBackendCapabilities,
+	backends: GpuBackendCapabilities_Deserialize,
+};
+
+export type RuntimeGpuCapabilities_Serialize = {
+	os: string,
+	arch: string,
+	backends: GpuBackendCapabilities_Serialize,
 };
 
 export type RuntimePathKind = "file" | "directory" | "missing" | "unknown";

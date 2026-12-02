@@ -358,6 +358,135 @@ describe('diagnosticsService', () => {
     expect(snapshot.healthSummary.issueCount).toBe(1);
   });
 
+  it('omits the CUDA addon check on Windows when no NVIDIA GPU or addon is present', async () => {
+    const base = makeCoreSnapshot();
+    mocks.invoke.mockResolvedValueOnce({
+      ...base,
+      hardware: {
+        ...base.hardware,
+        gpuAvailable: false,
+        gpuBackends: {
+          cuda: false,
+          vulkan: false,
+          metal: false,
+          nvidiaGpuDetected: false,
+          llamaCpp: { cuda: false, vulkan: false, metal: false },
+          onnx: { cuda: false, vulkan: false, metal: false },
+        },
+        cudaAddon: {
+          ...base.hardware.cudaAddon,
+          isInstalled: false,
+          isActive: false,
+          isCompatible: false,
+        },
+      },
+    });
+
+    const snapshot = await diagnosticsService.collectSnapshot(t);
+    const hardwareSection = snapshot.sections.find((section) => section.id === 'hardware');
+
+    expect(hardwareSection?.checks.some((check) => check.id === 'cuda-addon')).toBe(false);
+  });
+
+  it('keeps the Open Model Settings action on optional CUDA addon checks when an NVIDIA GPU is detected without active GPU backends', async () => {
+    const base = makeCoreSnapshot();
+    mocks.invoke.mockResolvedValueOnce({
+      ...base,
+      hardware: {
+        ...base.hardware,
+        gpuAvailable: false,
+        gpuBackends: {
+          cuda: false,
+          vulkan: false,
+          metal: false,
+          nvidiaGpuDetected: true,
+          llamaCpp: { cuda: false, vulkan: false, metal: false },
+          onnx: { cuda: false, vulkan: false, metal: false },
+        },
+        cudaAddon: {
+          ...base.hardware.cudaAddon,
+          isInstalled: false,
+          isActive: false,
+          isCompatible: false,
+        },
+      },
+    });
+
+    const snapshot = await diagnosticsService.collectSnapshot(t);
+    const hardwareSection = snapshot.sections.find((section) => section.id === 'hardware');
+    const cudaCheck = hardwareSection?.checks.find((check) => check.id === 'cuda-addon');
+
+    expect(cudaCheck?.status).toBe('info');
+    expect(cudaCheck?.action?.kind).toBe('open_settings');
+  });
+
+  it('omits the CUDA addon check on non-x86_64 architectures without active CUDA runtime', async () => {
+    const base = makeCoreSnapshot();
+    mocks.invoke.mockResolvedValueOnce({
+      ...base,
+      hardware: {
+        ...base.hardware,
+        arch: 'aarch64',
+        gpuAvailable: false,
+        gpuBackends: {
+          cuda: false,
+          vulkan: false,
+          metal: false,
+          nvidiaGpuDetected: true,
+          llamaCpp: { cuda: false, vulkan: false, metal: false },
+          onnx: { cuda: false, vulkan: false, metal: false },
+        },
+        cudaAddon: {
+          ...base.hardware.cudaAddon,
+          isInstalled: false,
+          isActive: false,
+          isCompatible: false,
+        },
+      },
+    });
+
+    const snapshot = await diagnosticsService.collectSnapshot(t);
+    const hardwareSection = snapshot.sections.find((section) => section.id === 'hardware');
+
+    expect(hardwareSection?.checks.some((check) => check.id === 'cuda-addon')).toBe(false);
+  });
+
+  it('omits the CUDA addon check when CUDA is configured without an NVIDIA GPU or installed addon', async () => {
+    const base = makeCoreSnapshot();
+    mocks.invoke.mockResolvedValueOnce({
+      ...base,
+      config: {
+        ...base.config,
+        gpuAcceleration: 'cuda',
+      },
+      hardware: {
+        ...base.hardware,
+        gpuAvailable: false,
+        gpuBackends: {
+          cuda: false,
+          vulkan: false,
+          metal: false,
+          nvidiaGpuDetected: false,
+          llamaCpp: { cuda: false, vulkan: false, metal: false },
+          onnx: { cuda: false, vulkan: false, metal: false },
+        },
+        cudaAddon: {
+          ...base.hardware.cudaAddon,
+          isInstalled: false,
+          isActive: false,
+          isCompatible: false,
+        },
+      },
+    });
+
+    const snapshot = await diagnosticsService.collectSnapshot(t);
+    const hardwareSection = snapshot.sections.find((section) => section.id === 'hardware');
+    const gpuCheck = hardwareSection?.checks.find((check) => check.id === 'gpu-acceleration');
+
+    expect(gpuCheck?.status).toBe('warning');
+    expect(hardwareSection?.checks.some((check) => check.id === 'cuda-addon')).toBe(false);
+  });
+
   it('targets the Tools Voice Typing panel directly when Voice Typing needs setup', async () => {
     const base = makeCoreSnapshot();
     mocks.invoke.mockResolvedValueOnce({
