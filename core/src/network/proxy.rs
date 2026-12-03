@@ -109,8 +109,19 @@ fn parse_proxy_userinfo(raw: &str) -> (Option<String>, Option<String>) {
     }
 }
 
-/// Validates a custom proxy URL (`http://`, `https://`, `socks5://`, `socks5h://`, `socks4://`, `socks4a://`).
-pub fn validate_proxy_url(raw: &str) -> Result<ParsedProxyUrl, ProxyValidationError> {
+fn default_port_for_proxy_scheme(scheme: &str) -> Option<u16> {
+    match scheme {
+        "http" => Some(80),
+        "https" => Some(443),
+        "socks5" | "socks5h" | "socks4" | "socks4a" => Some(1080),
+        _ => None,
+    }
+}
+
+fn validate_proxy_url_inner(
+    raw: &str,
+    allow_default_port: bool,
+) -> Result<ParsedProxyUrl, ProxyValidationError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(ProxyValidationError::EmptyUrl);
@@ -150,17 +161,18 @@ pub fn validate_proxy_url(raw: &str) -> Result<ParsedProxyUrl, ProxyValidationEr
             return Err(ProxyValidationError::InvalidAuthority);
         }
         let remainder = &host_port[end + 1..];
-        let port_str = remainder
-            .strip_prefix(':')
-            .ok_or(ProxyValidationError::InvalidAuthority)?;
-        let port = port_str
-            .parse::<u16>()
-            .map_err(|_| ProxyValidationError::InvalidPort(port_str.to_string()))?;
+        let port = if remainder.is_empty() && allow_default_port {
+            default_port_for_proxy_scheme(&scheme).ok_or(ProxyValidationError::InvalidAuthority)?
+        } else {
+            let port_str = remainder
+                .strip_prefix(':')
+                .ok_or(ProxyValidationError::InvalidAuthority)?;
+            port_str
+                .parse::<u16>()
+                .map_err(|_| ProxyValidationError::InvalidPort(port_str.to_string()))?
+        };
         (format!("[{host}]"), port)
-    } else {
-        let (host, port_str) = host_port
-            .rsplit_once(':')
-            .ok_or(ProxyValidationError::InvalidAuthority)?;
+    } else if let Some((host, port_str)) = host_port.rsplit_once(':') {
         if host.is_empty() || host.contains(':') {
             return Err(ProxyValidationError::InvalidAuthority);
         }
@@ -168,6 +180,12 @@ pub fn validate_proxy_url(raw: &str) -> Result<ParsedProxyUrl, ProxyValidationEr
             .parse::<u16>()
             .map_err(|_| ProxyValidationError::InvalidPort(port_str.to_string()))?;
         (host.to_string(), port)
+    } else if allow_default_port && !host_port.is_empty() {
+        let port =
+            default_port_for_proxy_scheme(&scheme).ok_or(ProxyValidationError::InvalidAuthority)?;
+        (host_port.to_string(), port)
+    } else {
+        return Err(ProxyValidationError::InvalidAuthority);
     };
 
     if port == 0 {
@@ -183,6 +201,19 @@ pub fn validate_proxy_url(raw: &str) -> Result<ParsedProxyUrl, ProxyValidationEr
         password,
         normalized_url,
     })
+}
+
+/// Validates a custom proxy URL (`http://`, `https://`, `socks5://`, `socks5h://`, `socks4://`, `socks4a://`).
+pub fn validate_proxy_url(raw: &str) -> Result<ParsedProxyUrl, ProxyValidationError> {
+    validate_proxy_url_inner(raw, false)
+}
+
+/// Validates a proxy URL supplied by environment or OS system settings, falling
+/// back to the scheme's default port when `:port` is omitted.
+pub fn validate_proxy_url_allowing_default_port(
+    raw: &str,
+) -> Result<ParsedProxyUrl, ProxyValidationError> {
+    validate_proxy_url_inner(raw, true)
 }
 
 fn host_matches_bypass_rules(host: &str, rules: &str) -> bool {
@@ -493,13 +524,201 @@ where
 
 fn normalize_env_proxy_url(raw: Option<String>) -> Option<String> {
     let raw = raw?;
-    let parsed = validate_proxy_url(&raw).ok()?;
+    let parsed = validate_proxy_url_allowing_default_port(&raw).ok()?;
     let with_scheme = if raw.contains("://") {
         raw
     } else {
         format!("{}://{raw}", parsed.scheme)
     };
     Some(with_scheme)
+}
+
+fn target_prefers_secure_proxy(target_url: &str) -> bool {
+    target_url
+        .split_once("://")
+        .map(|(s, _)| matches!(s.to_ascii_lowercase().as_str(), "https" | "wss"))
+        .unwrap_or(false)
+}
+
+fn normalize_os_proxy_entry(raw: &str, default_scheme: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let with_scheme = if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("{default_scheme}://{trimmed}")
+    };
+    let parsed = validate_proxy_url_allowing_default_port(&with_scheme).ok()?;
+    Some(parsed.normalized_url)
+}
+
+/// Resolves a proxy URL for `target_url` from Windows Internet Settings
+/// (`ProxyServer` and optional `ProxyOverride`).
+#[must_use]
+pub fn parse_windows_proxy_server_for_target(
+    target_url: &str,
+    proxy_server: &str,
+    proxy_override: Option<&str>,
+) -> Option<String> {
+    let host = extract_host_from_url(target_url);
+    if should_bypass_host(host) {
+        return None;
+    }
+    if let Some(overrides) = proxy_override.map(str::trim).filter(|s| !s.is_empty()) {
+        let mut filtered_rules = Vec::new();
+        for token in overrides.split([';', ',', '\n', '\r', ' ', '\t']) {
+            let entry = token.trim();
+            if entry.is_empty() {
+                continue;
+            }
+            if entry.eq_ignore_ascii_case("<local>") {
+                if !host.is_empty() && !host.contains('.') {
+                    return None;
+                }
+                continue;
+            }
+            filtered_rules.push(entry);
+        }
+        if !filtered_rules.is_empty() && host_matches_bypass_rules(host, &filtered_rules.join(","))
+        {
+            return None;
+        }
+    }
+
+    let trimmed = proxy_server.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if !trimmed.contains('=') {
+        return normalize_os_proxy_entry(trimmed, "http");
+    }
+
+    let mut http_proxy: Option<String> = None;
+    let mut https_proxy: Option<String> = None;
+    let mut socks_proxy: Option<String> = None;
+
+    for part in trimmed.split(';') {
+        let Some((scheme_key, value)) = part.split_once('=') else {
+            continue;
+        };
+        match scheme_key.trim().to_ascii_lowercase().as_str() {
+            "http" if http_proxy.is_none() => {
+                http_proxy = normalize_os_proxy_entry(value, "http");
+            }
+            "https" if https_proxy.is_none() => {
+                https_proxy = normalize_os_proxy_entry(value, "http");
+            }
+            "socks" | "socks5" if socks_proxy.is_none() => {
+                socks_proxy = normalize_os_proxy_entry(value, "socks5");
+            }
+            _ => {}
+        }
+    }
+
+    if target_prefers_secure_proxy(target_url) {
+        https_proxy.or(socks_proxy).or(http_proxy)
+    } else {
+        http_proxy.or(socks_proxy)
+    }
+}
+
+/// Resolves a proxy URL for `target_url` from macOS `scutil --proxy` output.
+#[must_use]
+pub fn parse_macos_scutil_proxy_for_target(
+    target_url: &str,
+    scutil_output: &str,
+) -> Option<String> {
+    let host = extract_host_from_url(target_url);
+    if should_bypass_host(host) {
+        return None;
+    }
+
+    let mut http_enabled = false;
+    let mut http_host: Option<String> = None;
+    let mut http_port: Option<u16> = None;
+    let mut https_enabled = false;
+    let mut https_host: Option<String> = None;
+    let mut https_port: Option<u16> = None;
+    let mut socks_enabled = false;
+    let mut socks_host: Option<String> = None;
+    let mut socks_port: Option<u16> = None;
+    let mut in_exceptions = false;
+    let mut exceptions = Vec::new();
+
+    for raw_line in scutil_output.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with("ExceptionsList") && line.contains('<') {
+            in_exceptions = true;
+            continue;
+        }
+        if in_exceptions {
+            if line == "}" {
+                in_exceptions = false;
+                continue;
+            }
+            if let Some((_, val)) = line.split_once(':') {
+                let entry = val.trim();
+                if !entry.is_empty() {
+                    exceptions.push(entry.to_string());
+                }
+            }
+            continue;
+        }
+        let Some((key, val)) = line.split_once(':') else {
+            continue;
+        };
+        let key = key.trim();
+        let val = val.trim();
+        match key {
+            "HTTPEnable" => http_enabled = val == "1",
+            "HTTPProxy" => http_host = (!val.is_empty()).then(|| val.to_string()),
+            "HTTPPort" => http_port = val.parse::<u16>().ok(),
+            "HTTPSEnable" => https_enabled = val == "1",
+            "HTTPSProxy" => https_host = (!val.is_empty()).then(|| val.to_string()),
+            "HTTPSPort" => https_port = val.parse::<u16>().ok(),
+            "SOCKSEnable" => socks_enabled = val == "1",
+            "SOCKSProxy" => socks_host = (!val.is_empty()).then(|| val.to_string()),
+            "SOCKSPort" => socks_port = val.parse::<u16>().ok(),
+            _ => {}
+        }
+    }
+
+    if !exceptions.is_empty() && host_matches_bypass_rules(host, &exceptions.join(",")) {
+        return None;
+    }
+
+    let format_host_port = |h: String, p: Option<u16>, default_p: u16, scheme: &str| {
+        let port = p.filter(|&v| v > 0).unwrap_or(default_p);
+        let raw = if h.contains(':') && !h.starts_with('[') {
+            format!("{scheme}://[{h}]:{port}")
+        } else {
+            format!("{scheme}://{h}:{port}")
+        };
+        validate_proxy_url_allowing_default_port(&raw)
+            .ok()
+            .map(|parsed| parsed.normalized_url)
+    };
+
+    let http_proxy = http_enabled
+        .then(|| http_host.and_then(|h| format_host_port(h, http_port, 80, "http")))
+        .flatten();
+    let https_proxy = https_enabled
+        .then(|| https_host.and_then(|h| format_host_port(h, https_port, 443, "http")))
+        .flatten();
+    let socks_proxy = socks_enabled
+        .then(|| socks_host.and_then(|h| format_host_port(h, socks_port, 1080, "socks5")))
+        .flatten();
+
+    if target_prefers_secure_proxy(target_url) {
+        https_proxy.or(socks_proxy).or(http_proxy)
+    } else {
+        http_proxy.or(socks_proxy)
+    }
 }
 
 static GLOBAL_PROXY_CONFIG: OnceLock<RwLock<NetworkProxyConfig>> = OnceLock::new();

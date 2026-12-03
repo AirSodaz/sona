@@ -1,7 +1,7 @@
 use base64::Engine;
 use sona_core::network::{
     ResolvedProxyPlan, env_system_proxy_url_for_target, global_network_proxy_config,
-    should_bypass_host, validate_proxy_url,
+    should_bypass_host, validate_proxy_url_allowing_default_port,
 };
 use sona_core::ports::asr::{AsrRuntimeObserver, AsrStreamingErrorEvent, AsrTranscriptUpdateEvent};
 use sona_core::transcription::postprocess::TranscriptNormalizationOptions;
@@ -356,7 +356,7 @@ async fn open_proxied_tcp_stream(
     target_host: &str,
     target_port: u16,
 ) -> Result<ProxyTcpStream, String> {
-    let parsed = validate_proxy_url(proxy_url).map_err(|e| e.to_string())?;
+    let parsed = validate_proxy_url_allowing_default_port(proxy_url).map_err(|e| e.to_string())?;
     let resolved_user = username.or(parsed.username.as_deref());
     let resolved_pass = password.or(parsed.password.as_deref());
     let tcp = connect_tcp_with_timeout(parsed.host.as_str(), parsed.port)
@@ -430,6 +430,62 @@ async fn open_proxied_tcp_stream(
     Ok(stream)
 }
 
+async fn resolve_os_system_proxy_url_for_target(target_url: &str) -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(proxy) = resolve_windows_registry_proxy(target_url) {
+            return Some(proxy);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(proxy) = resolve_macos_system_proxy(target_url).await {
+            return Some(proxy);
+        }
+    }
+    env_system_proxy_url_for_target(target_url)
+}
+
+#[cfg(target_os = "windows")]
+fn resolve_windows_registry_proxy(target_url: &str) -> Option<String> {
+    use winreg::RegKey;
+    use winreg::enums::HKEY_CURRENT_USER;
+
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let settings = hkcu
+        .open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings")
+        .ok()?;
+    let enabled: u32 = settings.get_value("ProxyEnable").unwrap_or(0);
+    if enabled == 0 {
+        return None;
+    }
+    let proxy_server: String = settings.get_value("ProxyServer").ok()?;
+    let proxy_override: Option<String> = settings.get_value("ProxyOverride").ok();
+    sona_core::network::parse_windows_proxy_server_for_target(
+        target_url,
+        &proxy_server,
+        proxy_override.as_deref(),
+    )
+}
+
+#[cfg(target_os = "macos")]
+async fn resolve_macos_system_proxy(target_url: &str) -> Option<String> {
+    let output = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        tokio::process::Command::new("scutil")
+            .arg("--proxy")
+            .output(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    sona_core::network::parse_macos_scutil_proxy_for_target(target_url, &text)
+}
+
 pub async fn connect_websocket_with_proxy<R>(
     request: R,
 ) -> Result<(OnlineAsrWsStream, Response), String>
@@ -456,8 +512,17 @@ where
         ResolvedProxyPlan::Direct => {
             ProxyTcpStream::Plain(connect_tcp_with_timeout(&target_host, target_port).await?)
         }
-        ResolvedProxyPlan::Env | ResolvedProxyPlan::System => {
-            if let Some(sys_proxy) = env_system_proxy_url_for_target(&uri_string) {
+        ResolvedProxyPlan::Env => {
+            if let Some(env_proxy) = env_system_proxy_url_for_target(&uri_string) {
+                open_proxied_tcp_stream(&env_proxy, None, None, &target_host, target_port)
+                    .await
+                    .map_err(|e| sona_core::network::sanitize_proxy_error_text(&e, &proxy_cfg))?
+            } else {
+                ProxyTcpStream::Plain(connect_tcp_with_timeout(&target_host, target_port).await?)
+            }
+        }
+        ResolvedProxyPlan::System => {
+            if let Some(sys_proxy) = resolve_os_system_proxy_url_for_target(&uri_string).await {
                 open_proxied_tcp_stream(&sys_proxy, None, None, &target_host, target_port)
                     .await
                     .map_err(|e| sona_core::network::sanitize_proxy_error_text(&e, &proxy_cfg))?

@@ -174,7 +174,7 @@ impl DownloadClient {
         let builder = apply_proxy_to_reqwest_builder(builder, proxy)?;
         Ok(Self {
             client: builder.build().map_err(|error| DownloadError::HttpClient {
-                reason: error.to_string(),
+                reason: sanitize_proxy_error_text(&error.to_string(), proxy),
             })?,
         })
     }

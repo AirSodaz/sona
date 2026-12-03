@@ -152,9 +152,10 @@ pub async fn check_app_update_with_network(
     {
         ResolvedProxyPlan::System => {}
         ResolvedProxyPlan::Env => {
+            // `UpdaterBuilder` only accepts a single proxy URL rather than per-request `Proxy::custom`.
             let env_proxy = candidate_urls
-                .first()
-                .and_then(|url| env_proxy_url_for_reqwest(url.as_str()));
+                .iter()
+                .find_map(|url| env_proxy_url_for_reqwest(url.as_str()));
             if let Some(raw_proxy) = env_proxy {
                 let url = reqwest::Url::parse(&raw_proxy)
                     .map_err(|e| sanitize_proxy_error_text(&e.to_string(), &proxy_cfg))?;

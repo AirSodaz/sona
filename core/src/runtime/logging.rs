@@ -13,6 +13,9 @@ const MAX_LOG_TEXT_CHARS: usize = 4096;
 static URL_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)\b[a-z][a-z0-9+.-]*://[^\s"'<>]+"#).expect("valid URL regex")
 });
+static URL_USERINFO_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/@"'<>]+@"#).expect("valid URL userinfo regex")
+});
 static SECRET_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r#"(?i)(api[_-]?key|access[_-]?token|token|authorization|password|secret|cookie|passphrase)(["']?\s*[=:]\s*)((?:[A-Za-z_][A-Za-z0-9_]*\(\s*)?(?:basic|bearer|digest)\s+[^&\s,;"'<>]+|(?:[A-Za-z_][A-Za-z0-9_]*\(\s*)?["']?[^&\s,;"'<>]+["']?)"#,
@@ -178,7 +181,8 @@ pub fn sanitize_credentials_text(input: &str, explicit_secret: Option<&str>) -> 
             text = text.replace(trimmed, "[REDACTED]");
         }
     }
-    let without_bearers = BEARER_RE.replace_all(&text, "Bearer [REDACTED]");
+    let without_userinfo = URL_USERINFO_RE.replace_all(&text, "${1}[REDACTED]@");
+    let without_bearers = BEARER_RE.replace_all(&without_userinfo, "Bearer [REDACTED]");
     let sanitized = SECRET_RE.replace_all(&without_bearers, "$1$2[REDACTED]");
     sanitized.chars().take(MAX_LOG_TEXT_CHARS).collect()
 }
@@ -456,6 +460,11 @@ mod tests {
         assert!(!sanitized_no_key.contains("tok_secret"));
         assert!(sanitized_no_key.contains("Api_Key=[REDACTED]"));
         assert!(sanitized_no_key.contains("token=[REDACTED]"));
+
+        let err_with_userinfo = "proxy connect failed via http://alice:env_secret@127.0.0.1:7890";
+        let sanitized_userinfo = sanitize_credentials_text(err_with_userinfo, None);
+        assert!(!sanitized_userinfo.contains("env_secret"));
+        assert!(sanitized_userinfo.contains("http://[REDACTED]@127.0.0.1:7890"));
     }
 
     #[test]

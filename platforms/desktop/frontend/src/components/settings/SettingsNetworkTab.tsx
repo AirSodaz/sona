@@ -119,13 +119,14 @@ export function SettingsNetworkTab(): React.JSX.Element {
   );
 
   useEffect(() => {
+    const nextPersisted = toPersistedProxy(persistedProxy);
     setProxyDraft((prev) => {
       const prevPersisted = toPersistedProxy(prev);
       if (
-        prevPersisted.mode === persistedProxy.mode &&
-        prevPersisted.url === persistedProxy.url &&
-        prevPersisted.username === persistedProxy.username &&
-        prevPersisted.password === persistedProxy.password
+        prevPersisted.mode === nextPersisted.mode &&
+        prevPersisted.url === nextPersisted.url &&
+        prevPersisted.username === nextPersisted.username &&
+        prevPersisted.password === nextPersisted.password
       ) {
         return prev;
       }

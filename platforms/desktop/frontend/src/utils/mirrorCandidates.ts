@@ -56,15 +56,30 @@ export function detectDownloadSource(url: string): DownloadSource {
   return 'other';
 }
 
+function hasWhitespaceOrControlChars(value: string): boolean {
+  if (/\s/.test(value)) return true;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function hasValidHttpSchemeAndHost(raw: string): string | null {
   const trimmed = raw.trim();
+  if (!trimmed || hasWhitespaceOrControlChars(trimmed)) return null;
   const sepIdx = trimmed.indexOf('://');
   if (sepIdx === -1) return null;
   const lowerScheme = trimmed.slice(0, sepIdx).toLowerCase();
   if (lowerScheme !== 'https' && lowerScheme !== 'http') return null;
   const rest = trimmed.slice(sepIdx + 3);
-  const authority = rest.split(/[/?#]/)[0] ?? '';
-  if (!authority || /\s/.test(authority)) return null;
+  const authority = rest.split(/[/?#\\]/)[0] ?? '';
+  const hostPort = authority.includes('@')
+    ? authority.slice(authority.lastIndexOf('@') + 1)
+    : authority;
+  if (!hostPort || hostPort.startsWith(':')) return null;
   return `${lowerScheme}://${rest}`;
 }
 

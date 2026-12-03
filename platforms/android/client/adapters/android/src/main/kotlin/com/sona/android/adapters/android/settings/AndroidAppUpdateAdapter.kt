@@ -154,81 +154,95 @@ class AndroidAppUpdateAdapter internal constructor(
         finalFile: File,
         onProgress: (AppUpdateDownloadProgress) -> Unit,
     ) {
-        val existingBytes = if (partFile.isFile) partFile.length() else 0L
-        val shouldResume = existingBytes in 1L until asset.sizeBytes
         val activeContext = coroutineContext
-        val downloadedResult = withConnectionFollowingRedirects(
-            initialUrl = URL(candidateUrl),
-            configure = { connection ->
-                connection.requestMethod = "GET"
-                connection.connectTimeout = CONNECT_TIMEOUT_MILLIS
-                connection.readTimeout = DOWNLOAD_READ_TIMEOUT_MILLIS
-                connection.useCaches = false
-                connection.setRequestProperty("User-Agent", "Sona-Android-Update")
-                if (shouldResume) {
-                    connection.setRequestProperty("Range", "bytes=$existingBytes-")
-                }
-            },
-            consume = { connection, responseCode ->
-                if (responseCode == HTTP_RANGE_NOT_SATISFIABLE) {
-                    partFile.delete()
-                    throw IOException("Range not satisfiable; restarting download")
-                }
-                if (responseCode !in 200..299) {
-                    throw IOException("Unexpected APK download status ($responseCode)")
-                }
-
-                val append = shouldResume && responseCode == HttpURLConnection.HTTP_PARTIAL
-                val startingBytes = if (append) existingBytes else 0L
-                val contentLength = connection.contentLengthLongCompat()
-                val expectedTotal = when {
-                    append && contentLength > 0L -> startingBytes + contentLength
-                    !append && contentLength > 0L -> contentLength
-                    else -> asset.sizeBytes
-                }
-
-                var downloaded = startingBytes
-                var lastReportedBytes = -1L
-                var lastReportMs = 0L
-
-                onProgress(
-                    AppUpdateDownloadProgress(
-                        downloadedBytes = downloaded,
-                        totalBytes = expectedTotal,
-                        stage = AppUpdateDownloadStage.DOWNLOADING,
-                    ),
-                )
-
-                connection.inputStream.use { input ->
-                    FileOutputStream(partFile, append).use { output ->
-                        val buffer = ByteArray(DOWNLOAD_BUFFER_BYTES)
-                        while (true) {
-                            activeContext.ensureActive()
-                            val read = input.read(buffer)
-                            if (read < 0) break
-                            output.write(buffer, 0, read)
-                            downloaded += read
-                            val now = System.currentTimeMillis()
-                            if (downloaded - lastReportedBytes >= PROGRESS_BYTE_STEP ||
-                                now - lastReportMs >= PROGRESS_TIME_STEP_MS
-                            ) {
-                                lastReportedBytes = downloaded
-                                lastReportMs = now
-                                onProgress(
-                                    AppUpdateDownloadProgress(
-                                        downloadedBytes = downloaded,
-                                        totalBytes = expectedTotal,
-                                        stage = AppUpdateDownloadStage.DOWNLOADING,
-                                    ),
-                                )
-                            }
-                        }
-                        output.flush()
+        var downloadedResult = 0L
+        var restartedAfter416 = false
+        while (true) {
+            val existingBytes = if (partFile.isFile) partFile.length() else 0L
+            val shouldResume = existingBytes in 1L until asset.sizeBytes
+            var retryFromStart = false
+            downloadedResult = withConnectionFollowingRedirects(
+                initialUrl = URL(candidateUrl),
+                configure = { connection ->
+                    connection.requestMethod = "GET"
+                    connection.connectTimeout = CONNECT_TIMEOUT_MILLIS
+                    connection.readTimeout = DOWNLOAD_READ_TIMEOUT_MILLIS
+                    connection.useCaches = false
+                    connection.setRequestProperty("User-Agent", "Sona-Android-Update")
+                    if (shouldResume) {
+                        connection.setRequestProperty("Range", "bytes=$existingBytes-")
                     }
-                }
-                expectedTotal
-            },
-        )
+                },
+                consume = { connection, responseCode ->
+                    if (responseCode == HTTP_RANGE_NOT_SATISFIABLE) {
+                        partFile.delete()
+                        if (shouldResume && !restartedAfter416) {
+                            retryFromStart = true
+                            return@withConnectionFollowingRedirects 0L
+                        }
+                        throw IOException("Range not satisfiable; restarting download")
+                    }
+                    if (responseCode !in 200..299) {
+                        throw IOException("Unexpected APK download status ($responseCode)")
+                    }
+
+                    val append = shouldResume && responseCode == HttpURLConnection.HTTP_PARTIAL
+                    val startingBytes = if (append) existingBytes else 0L
+                    val contentLength = connection.contentLengthLongCompat()
+                    val expectedTotal = when {
+                        append && contentLength > 0L -> startingBytes + contentLength
+                        !append && contentLength > 0L -> contentLength
+                        else -> asset.sizeBytes
+                    }
+
+                    var downloaded = startingBytes
+                    var lastReportedBytes = -1L
+                    var lastReportMs = 0L
+
+                    onProgress(
+                        AppUpdateDownloadProgress(
+                            downloadedBytes = downloaded,
+                            totalBytes = expectedTotal,
+                            stage = AppUpdateDownloadStage.DOWNLOADING,
+                        ),
+                    )
+
+                    connection.inputStream.use { input ->
+                        FileOutputStream(partFile, append).use { output ->
+                            val buffer = ByteArray(DOWNLOAD_BUFFER_BYTES)
+                            while (true) {
+                                activeContext.ensureActive()
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                output.write(buffer, 0, read)
+                                downloaded += read
+                                val now = System.currentTimeMillis()
+                                if (downloaded - lastReportedBytes >= PROGRESS_BYTE_STEP ||
+                                    now - lastReportMs >= PROGRESS_TIME_STEP_MS
+                                ) {
+                                    lastReportedBytes = downloaded
+                                    lastReportMs = now
+                                    onProgress(
+                                        AppUpdateDownloadProgress(
+                                            downloadedBytes = downloaded,
+                                            totalBytes = expectedTotal,
+                                            stage = AppUpdateDownloadStage.DOWNLOADING,
+                                        ),
+                                    )
+                                }
+                            }
+                            output.flush()
+                        }
+                    }
+                    expectedTotal
+                },
+            )
+            if (retryFromStart) {
+                restartedAfter416 = true
+                continue
+            }
+            break
+        }
 
         onProgress(
             AppUpdateDownloadProgress(

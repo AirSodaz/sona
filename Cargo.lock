@@ -6675,6 +6675,7 @@ dependencies = [
  "tokio-tungstenite 0.30.0",
  "uuid",
  "webpki-roots 0.26.11",
+ "winreg",
 ]
 
 [[package]]

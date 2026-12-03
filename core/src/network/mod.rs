@@ -14,8 +14,9 @@ pub use proxy::{
     ProxyValidationError, ResolvedProxyPlan, env_proxy_url_for_reqwest,
     env_proxy_url_for_reqwest_with, env_system_proxy_url_for_target,
     env_system_proxy_url_for_target_with, global_network_proxy_config, network_proxy_generation,
+    parse_macos_scutil_proxy_for_target, parse_windows_proxy_server_for_target,
     sanitize_proxy_error_text, set_global_network_proxy_config, should_bypass_host,
-    should_bypass_url, validate_proxy_url,
+    should_bypass_url, validate_proxy_url, validate_proxy_url_allowing_default_port,
 };
 
 #[cfg(test)]
@@ -265,5 +266,69 @@ mod tests {
             _ => None,
         });
         assert_eq!(invalid, None);
+
+        let portless = env_proxy_url_for_reqwest_with("https://github.com/file", |key| match key {
+            "HTTPS_PROXY" => Some("http://proxy.corp.local".to_string()),
+            _ => None,
+        });
+        assert_eq!(portless.as_deref(), Some("http://proxy.corp.local"));
+
+        let env_secret = sanitize_proxy_error_text(
+            "connect error via http://alice:s3cr3t@proxy.corp.local:7890",
+            &NetworkProxyConfig {
+                mode: NetworkProxyMode::Env,
+                ..Default::default()
+            },
+        );
+        assert!(!env_secret.contains("s3cr3t"));
+        assert!(env_secret.contains("http://[REDACTED]@proxy.corp.local:7890"));
+    }
+
+    #[test]
+    fn parses_windows_and_macos_system_proxy_settings() {
+        assert_eq!(
+            parse_windows_proxy_server_for_target(
+                "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel",
+                "http=127.0.0.1:7890;https=127.0.0.1:7891;socks=127.0.0.1:1080",
+                Some("localhost;127.*;<local>"),
+            )
+            .as_deref(),
+            Some("http://127.0.0.1:7891")
+        );
+        assert_eq!(
+            parse_windows_proxy_server_for_target(
+                "wss://intranet/ws",
+                "127.0.0.1:7890",
+                Some("<local>"),
+            ),
+            None
+        );
+
+        let scutil = r#"
+<dictionary> {
+  ExceptionsList : <array> {
+    0 : *.local
+    1 : 169.254/16
+  }
+  HTTPEnable : 1
+  HTTPPort : 7890
+  HTTPProxy : 127.0.0.1
+  HTTPSEnable : 1
+  HTTPSPort : 7890
+  HTTPSProxy : 127.0.0.1
+  SOCKSEnable : 1
+  SOCKSPort : 1080
+  SOCKSProxy : 127.0.0.1
+}
+"#;
+        assert_eq!(
+            parse_macos_scutil_proxy_for_target("wss://api.deepgram.com/v1/listen", scutil)
+                .as_deref(),
+            Some("http://127.0.0.1:7890")
+        );
+        assert_eq!(
+            parse_macos_scutil_proxy_for_target("ws://nas.local/ws", scutil),
+            None
+        );
     }
 }

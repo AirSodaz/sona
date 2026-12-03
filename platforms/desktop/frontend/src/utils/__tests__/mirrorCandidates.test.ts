@@ -4,6 +4,8 @@ import {
   detectDownloadSource,
   downloadCandidates,
   modelscopeMirrorUrl,
+  normalizeCustomGitHubMirrorPrefix,
+  normalizeCustomHuggingFaceMirrorOrigin,
   resolveMirrorCandidates,
 } from '../mirrorCandidates';
 
@@ -130,5 +132,14 @@ describe('downloadCandidates', () => {
 describe('modelscopeMirrorUrl', () => {
   it('returns null for uncurated models', () => {
     expect(modelscopeMirrorUrl('missing-model', 'model.onnx')).toBeNull();
+  });
+
+  it('rejects malformed custom mirror URLs matching Rust core validation', () => {
+    expect(normalizeCustomGitHubMirrorPrefix('https://gh.example.com/bad path')).toBeNull();
+    expect(normalizeCustomGitHubMirrorPrefix('https://:8080')).toBeNull();
+    expect(normalizeCustomHuggingFaceMirrorOrigin('https://hf.example.com/\n')).toBe(
+      'https://hf.example.com'
+    );
+    expect(normalizeCustomHuggingFaceMirrorOrigin('https://hf.example.com/bad\tpath')).toBeNull();
   });
 });

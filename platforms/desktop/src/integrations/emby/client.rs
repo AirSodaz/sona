@@ -95,10 +95,17 @@ impl EmbyClient {
         }
         let proxy_cfg = sona_core::network::global_network_proxy_config();
         let builder = sona_core::apply_network_proxy_to_reqwest_builder!(builder, &proxy_cfg)
-            .map_err(EmbyError::Network)?;
-        let client = builder
-            .build()
-            .map_err(|e| EmbyError::Network(e.to_string()))?;
+            .map_err(|e| {
+                EmbyError::Network(sona_core::network::sanitize_proxy_error_text(
+                    &e, &proxy_cfg,
+                ))
+            })?;
+        let client = builder.build().map_err(|e| {
+            EmbyError::Network(sona_core::network::sanitize_proxy_error_text(
+                &e.to_string(),
+                &proxy_cfg,
+            ))
+        })?;
 
         let auth_url = format!("{}/Users/AuthenticateByName", clean_url);
         let auth_header = "MediaBrowser Client=\"Sona\", Device=\"Desktop\", DeviceId=\"sona-desktop\", Version=\"1.0\"";

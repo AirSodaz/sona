@@ -206,4 +206,28 @@ describe('SettingsNetworkTab', () => {
       expect(screen.getByText('Connection failed: Connection refused')).not.toBeNull();
     });
   });
+
+  it('preserves invalid custom proxy draft when unrelated network settings change', async () => {
+    render(<SettingsNetworkTab />);
+
+    const proxyModeTrigger = await screen.findByRole('button', { name: 'Proxy Mode' });
+    fireEvent.click(proxyModeTrigger);
+    fireEvent.click(screen.getByRole('option', { name: 'Custom Proxy' }));
+
+    const urlInput = document.getElementById(
+      'settings-network-proxy-url-input'
+    ) as HTMLInputElement;
+    fireEvent.change(urlInput, { target: { value: 'http://partial-draft' } });
+
+    const meteredTrigger = screen.getByRole('button', {
+      name: 'Downloads on Metered Networks',
+    });
+    fireEvent.click(meteredTrigger);
+    fireEvent.click(screen.getByRole('option', { name: 'Always allow' }));
+
+    await waitFor(() => {
+      expect(useConfigStore.getState().config.meteredDownloadPolicy).toBe('allow');
+    });
+    expect(urlInput.value).toBe('http://partial-draft');
+  });
 });

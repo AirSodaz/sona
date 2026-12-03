@@ -393,6 +393,55 @@ class AndroidAppUpdateAdapterTest {
         )
     }
 
+    @Test
+    fun `downloadApk retries same candidate from byte zero on HTTP 416`() = runTest {
+        val goodBytes = "fresh-apk-payload".toByteArray()
+        val sha = sha256Hex(goodBytes)
+        val rangeHeaders = mutableListOf<String?>()
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val updatesDir = temporaryFolder.newFolder("updates-416-retry")
+        File(updatesDir, "sona-update-42-arm64-v8a.apk.part").writeBytes("stale".toByteArray())
+
+        var attempt = 0
+        val adapter = AndroidAppUpdateAdapter(
+            updatesDir = updatesDir,
+            connectionFactory = { url ->
+                attempt += 1
+                if (attempt == 1) {
+                    FakeConnection(
+                        url = url,
+                        response = ByteArray(0),
+                        responseCodeValue = 416,
+                        onConnect = { headers -> rangeHeaders += headers["Range"] },
+                    )
+                } else {
+                    FakeConnection(
+                        url = url,
+                        response = goodBytes,
+                        contentLengthHeader = goodBytes.size.toString(),
+                        onConnect = { headers -> rangeHeaders += headers["Range"] },
+                    )
+                }
+            },
+            ioDispatcher = dispatcher,
+        )
+
+        val downloadedPath = adapter.downloadApk(
+            asset = AppApkAsset(
+                abi = "arm64-v8a",
+                url = "https://github.com/AirSodaz/sona/releases/download/v1.2.4/app.apk",
+                sha256 = sha,
+                sizeBytes = goodBytes.size.toLong(),
+            ),
+            versionCode = 42,
+            mirror = MirrorPreferences(githubMirror = GitHubMirrorStrategy.DIRECT),
+            onProgress = {},
+        )
+
+        assertEquals(goodBytes.toList(), File(downloadedPath).readBytes().toList())
+        assertEquals(listOf("bytes=5-", null), rangeHeaders)
+    }
+
     private class FakeConnection(
         url: URL,
         private val response: ByteArray,

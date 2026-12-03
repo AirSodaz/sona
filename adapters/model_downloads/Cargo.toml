@@ -26,7 +26,6 @@ sona-core = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["fs", "io-util", "sync", "macros", "signal", "process", "time"] }
 tar = { workspace = true }
-tempfile = { workspace = true }
 uuid = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
