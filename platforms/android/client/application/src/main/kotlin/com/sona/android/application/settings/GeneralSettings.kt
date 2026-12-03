@@ -1,10 +1,6 @@
 package com.sona.android.application.settings
 
-import java.net.Inet6Address
-import java.net.InetAddress
 import java.net.URI
-import java.net.URLDecoder
-import java.nio.charset.StandardCharsets
 import kotlinx.coroutines.flow.Flow
 
 enum class DownloadMirror(val wireValue: String) {
@@ -80,60 +76,6 @@ data class MirrorPreferences(
     }
 }
 
-enum class NetworkProxyMode(val wireValue: String) {
-    SYSTEM("system"),
-    DIRECT("direct"),
-    CUSTOM("custom"),
-    ;
-
-    companion object {
-        fun fromWireValue(value: String?): NetworkProxyMode =
-            entries.firstOrNull { it.wireValue == value?.trim()?.lowercase() } ?: SYSTEM
-    }
-}
-
-data class NetworkProxyConfig(
-    val mode: NetworkProxyMode = NetworkProxyMode.SYSTEM,
-    val url: String = "",
-    val username: String? = null,
-    val password: String? = null,
-) {
-    fun normalizedForStorage(): NetworkProxyConfig {
-        val trimmedUrl = url.trim()
-        val parsed = trimmedUrl.takeIf { it.isNotEmpty() }?.let(DownloadUrlResolver::parseProxyUrl)
-        val normalizedUrl = parsed?.normalizedUrl ?: trimmedUrl
-        val normalizedUsername = username?.trim()?.takeIf { it.isNotEmpty() }
-            ?: parsed?.username?.trim()?.takeIf { it.isNotEmpty() }
-        val normalizedPassword = password?.takeIf { it.isNotEmpty() }
-            ?: parsed?.password?.takeIf { it.isNotEmpty() }
-        return copy(
-            url = normalizedUrl,
-            username = normalizedUsername,
-            password = normalizedPassword,
-        )
-    }
-}
-
-data class ParsedProxyUrl(
-    val scheme: String,
-    val host: String,
-    val port: Int,
-    val normalizedUrl: String,
-    val username: String? = null,
-    val password: String? = null,
-)
-
-data class ProxyTestResult(
-    val ok: Boolean,
-    val latencyMs: Long,
-    val testedUrl: String,
-    val error: String? = null,
-)
-
-fun interface NetworkProxyTestPort {
-    suspend fun testConnection(proxy: NetworkProxyConfig, targetUrl: String?): ProxyTestResult
-}
-
 enum class MeteredDownloadPolicy(val wireValue: String) {
     ALLOW("allow"),
     ASK("ask"),
@@ -169,7 +111,6 @@ data class GeneralSettings(
     val githubCustomMirrorUrl: String? = null,
     val huggingfaceMirror: HuggingFaceMirrorStrategy = HuggingFaceMirrorStrategy.AUTO,
     val huggingfaceCustomMirrorUrl: String? = null,
-    val networkProxy: NetworkProxyConfig = NetworkProxyConfig(),
     val meteredDownloadPolicy: MeteredDownloadPolicy = MeteredDownloadPolicy.ASK,
     val logLevel: AppLogLevel = AppLogLevel.INFO,
 ) {
@@ -195,7 +136,6 @@ interface GeneralSettingsPort {
     suspend fun setGitHubCustomMirrorUrl(url: String?)
     suspend fun setHuggingFaceMirror(strategy: HuggingFaceMirrorStrategy)
     suspend fun setHuggingFaceCustomMirrorUrl(url: String?)
-    suspend fun setNetworkProxy(proxy: NetworkProxyConfig)
     suspend fun setMeteredDownloadPolicy(policy: MeteredDownloadPolicy)
     suspend fun setLogLevel(level: AppLogLevel)
 }
@@ -264,141 +204,6 @@ object DownloadUrlResolver {
     fun normalizeCustomHuggingFaceMirrorOrigin(raw: String?): String? {
         val trimmed = hasValidHttpSchemeAndHost(raw) ?: return null
         return trimmed.trimEnd('/')
-    }
-
-    fun parseProxyUrl(raw: String): ParsedProxyUrl? {
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty()) return null
-        if (trimmed.any { it.isWhitespace() || it.isISOControl() }) return null
-        val (scheme, rest) = if ("://" in trimmed) {
-            val idx = trimmed.indexOf("://")
-            if (idx <= 0) return null
-            trimmed.substring(0, idx).lowercase() to trimmed.substring(idx + 3)
-        } else {
-            "http" to trimmed
-        }
-        if (scheme !in setOf("http", "https", "socks5", "socks5h", "socks4", "socks4a")) {
-            return null
-        }
-        val authority = rest.substringBefore('/').substringBefore('\\').substringBefore('?').substringBefore('#')
-        if (authority.isEmpty()) return null
-
-        val atIdx = authority.lastIndexOf('@')
-        val (rawUserInfo, hostPort) = if (atIdx >= 0) {
-            authority.substring(0, atIdx) to authority.substring(atIdx + 1)
-        } else {
-            null to authority
-        }
-        if (hostPort.isEmpty()) return null
-
-        val (host, portStr) = if (hostPort.startsWith('[')) {
-            val closeIdx = hostPort.indexOf(']')
-            if (closeIdx <= 1) return null
-            val remainder = hostPort.substring(closeIdx + 1)
-            if (!remainder.startsWith(':')) return null
-            val candidateHost = hostPort.substring(1, closeIdx)
-            if ('[' in candidateHost || ']' in candidateHost) return null
-            (parseIpLiteralOrNull(candidateHost) as? Inet6Address) ?: return null
-            candidateHost to remainder.substring(1)
-        } else {
-            val colonIdx = hostPort.indexOf(':')
-            if (colonIdx <= 0) return null
-            val candidateHost = hostPort.substring(0, colonIdx)
-            val candidatePort = hostPort.substring(colonIdx + 1)
-            // Reject unbracketed IPv6 or extra colons.
-            if (':' in candidatePort || '[' in candidateHost || ']' in candidateHost) return null
-            candidateHost to candidatePort
-        }
-        val port = portStr.toIntOrNull() ?: return null
-        if (port !in 1..65535 || host.isBlank()) return null
-
-        var username: String? = null
-        var password: String? = null
-        if (!rawUserInfo.isNullOrEmpty()) {
-            val userColonIdx = rawUserInfo.indexOf(':')
-            if (userColonIdx >= 0) {
-                username = decodeUserInfoPart(rawUserInfo.substring(0, userColonIdx))
-                    .takeIf { it.isNotEmpty() }
-                password = decodeUserInfoPart(rawUserInfo.substring(userColonIdx + 1))
-                    .takeIf { it.isNotEmpty() }
-            } else {
-                username = decodeUserInfoPart(rawUserInfo).takeIf { it.isNotEmpty() }
-            }
-        }
-
-        val bracketHost = if (':' in host) "[$host]" else host
-        return ParsedProxyUrl(
-            scheme = scheme,
-            host = host,
-            port = port,
-            normalizedUrl = "$scheme://$bracketHost:$port",
-            username = username,
-            password = password,
-        )
-    }
-
-    private fun decodeUserInfoPart(raw: String): String =
-        runCatching { URLDecoder.decode(raw.replace("+", "%2B"), StandardCharsets.UTF_8) }
-            .getOrElse { raw }
-
-    fun isValidProxyUrl(raw: String): Boolean = parseProxyUrl(raw) != null
-
-    private val BUILTIN_LAN_CIDRS = listOf(
-        "10.0.0.0" to 8,
-        "172.16.0.0" to 12,
-        "192.168.0.0" to 16,
-        "169.254.0.0" to 16,
-    )
-
-    fun shouldBypassHost(host: String): Boolean {
-        val normalizedHost = host
-            .trim()
-            .trimStart('[')
-            .trimEnd(']')
-            .trimEnd('.')
-            .lowercase()
-        if (normalizedHost.isEmpty()) return false
-        if (normalizedHost == "localhost" || normalizedHost.endsWith(".localhost")) {
-            return true
-        }
-        if (normalizedHost == "local" || normalizedHost.endsWith(".local")) {
-            return true
-        }
-        val hostAddr = parseIpLiteralOrNull(normalizedHost) ?: return false
-        if (hostAddr.isLoopbackAddress) {
-            return true
-        }
-        return BUILTIN_LAN_CIDRS.any { (netStr, prefixLen) ->
-            val netAddr = parseIpLiteralOrNull(netStr) ?: return@any false
-            ipInCidr(hostAddr, netAddr, prefixLen)
-        }
-    }
-
-    private fun parseIpLiteralOrNull(raw: String): InetAddress? {
-        if (raw.isEmpty()) return null
-        val looksLikeIp = raw.all { it in '0'..'9' || it == '.' } || ':' in raw
-        if (!looksLikeIp) return null
-        return runCatching { InetAddress.getByName(raw) }.getOrNull()
-    }
-
-    private fun ipInCidr(ip: InetAddress, net: InetAddress, prefixLen: Int): Boolean {
-        val ipBytes = ip.address
-        val netBytes = net.address
-        if (ipBytes.size != netBytes.size) return false
-        val maxBits = ipBytes.size * 8
-        if (prefixLen !in 0..maxBits) return false
-        val fullBytes = prefixLen / 8
-        for (i in 0 until fullBytes) {
-            if (ipBytes[i] != netBytes[i]) return false
-        }
-        val remBits = prefixLen % 8
-        if (remBits > 0) {
-            val mask = (0xFF shl (8 - remBits)) and 0xFF
-            if ((ipBytes[fullBytes].toInt() and mask) != (netBytes[fullBytes].toInt() and mask)) {
-                return false
-            }
-        }
-        return true
     }
 
     private fun hasValidHttpSchemeAndHost(raw: String?): String? {

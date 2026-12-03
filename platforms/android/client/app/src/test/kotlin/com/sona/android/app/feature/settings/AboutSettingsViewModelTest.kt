@@ -19,7 +19,6 @@ import com.sona.android.application.settings.GitHubMirrorStrategy
 import com.sona.android.application.settings.HuggingFaceMirrorStrategy
 import com.sona.android.application.settings.MeteredDownloadPolicy
 import com.sona.android.application.settings.MirrorPreferences
-import com.sona.android.application.settings.NetworkProxyConfig
 import com.sona.android.application.settings.NetworkStatusPort
 import java.net.SocketTimeoutException
 import kotlinx.coroutines.CompletableDeferred
@@ -334,7 +333,6 @@ class AboutSettingsViewModelTest {
                 asset: AppApkAsset,
                 versionCode: Int,
                 mirror: MirrorPreferences,
-                proxy: NetworkProxyConfig,
                 onProgress: (AppUpdateDownloadProgress) -> Unit,
             ): String {
                 onProgress(AppUpdateDownloadProgress(128L, 1024L, AppUpdateDownloadStage.DOWNLOADING))
@@ -392,7 +390,6 @@ class AboutSettingsViewModelTest {
         override suspend fun latestRelease(
             channel: AppUpdateChannel,
             mirror: MirrorPreferences,
-            proxy: NetworkProxyConfig,
         ): AppReleaseInfo {
             calls += 1
             gate?.await()
@@ -408,7 +405,6 @@ class AboutSettingsViewModelTest {
             asset: AppApkAsset,
             versionCode: Int,
             mirror: MirrorPreferences,
-            proxy: NetworkProxyConfig,
             onProgress: (AppUpdateDownloadProgress) -> Unit,
         ): String {
             onProgress(AppUpdateDownloadProgress(512L, 1024L, AppUpdateDownloadStage.DOWNLOADING))
@@ -474,9 +470,6 @@ class AboutSettingsViewModelTest {
         }
         override suspend fun setHuggingFaceCustomMirrorUrl(url: String?) {
             state.value = state.value.copy(huggingfaceCustomMirrorUrl = url)
-        }
-        override suspend fun setNetworkProxy(proxy: NetworkProxyConfig) {
-            state.value = state.value.copy(networkProxy = proxy)
         }
         override suspend fun setMeteredDownloadPolicy(policy: MeteredDownloadPolicy) {
             state.value = state.value.copy(meteredDownloadPolicy = policy)

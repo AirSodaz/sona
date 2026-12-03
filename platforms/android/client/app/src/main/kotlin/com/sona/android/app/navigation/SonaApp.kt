@@ -74,7 +74,6 @@ import com.sona.android.application.settings.ContrastLevel
 import com.sona.android.application.settings.GitHubMirrorStrategy
 import com.sona.android.application.settings.HuggingFaceMirrorStrategy
 import com.sona.android.application.settings.MeteredDownloadPolicy
-import com.sona.android.application.settings.NetworkProxyConfig
 import com.sona.android.application.settings.PaletteStyle
 import com.sona.android.application.settings.ThemeMode
 import com.sona.android.application.data.TranscriptExportFormat
@@ -135,8 +134,6 @@ internal fun SonaApp(
     onDismissStartupUpdateBanner: () -> Unit = {},
     onGeneralDiagnosticsShown: () -> Unit = {},
     onAutoCheckUpdatesChanged: (Boolean) -> Unit = {},
-    onNetworkProxyChanged: (NetworkProxyConfig) -> Unit = {},
-    onTestNetworkProxy: () -> Unit = {},
     onGitHubMirrorChanged: (GitHubMirrorStrategy) -> Unit = {},
     onGitHubCustomMirrorUrlChanged: (String?) -> Unit = {},
     onHuggingFaceMirrorChanged: (HuggingFaceMirrorStrategy) -> Unit = {},
@@ -730,8 +727,6 @@ internal fun SonaApp(
                                 onRetryUpdateWithMirror = onRetryUpdateWithMirror,
                                 onGeneralDiagnosticsShown = onGeneralDiagnosticsShown,
                                 onAutoCheckUpdatesChanged = onAutoCheckUpdatesChanged,
-                                onNetworkProxyChanged = onNetworkProxyChanged,
-                                onTestNetworkProxy = onTestNetworkProxy,
                                 onGitHubMirrorChanged = onGitHubMirrorChanged,
                                 onGitHubCustomMirrorUrlChanged = onGitHubCustomMirrorUrlChanged,
                                 onHuggingFaceMirrorChanged = onHuggingFaceMirrorChanged,

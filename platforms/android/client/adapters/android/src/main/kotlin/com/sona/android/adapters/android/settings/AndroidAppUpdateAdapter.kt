@@ -10,25 +10,16 @@ import com.sona.android.application.settings.AppUpdateDownloadStage
 import com.sona.android.application.settings.AppUpdateErrorCategory
 import com.sona.android.application.settings.AppUpdateException
 import com.sona.android.application.settings.AppUpdatePort
-import com.sona.android.application.settings.DownloadMirror
 import com.sona.android.application.settings.DownloadUrlResolver
 import com.sona.android.application.settings.MAXIMUM_ANDROID_VERSION_CODE
 import com.sona.android.application.settings.MirrorPreferences
-import com.sona.android.application.settings.NetworkProxyConfig
-import com.sona.android.application.settings.NetworkProxyMode
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
-import java.net.Authenticator
 import java.net.HttpURLConnection
-import java.net.InetSocketAddress
-import java.net.PasswordAuthentication
-import java.net.Proxy
 import java.net.URL
-import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -44,29 +35,18 @@ import kotlinx.serialization.json.longOrNull
 
 class AndroidAppUpdateAdapter internal constructor(
     private val updatesDir: File,
-    private val connectionFactory: (URL, NetworkProxyConfig) -> HttpURLConnection,
+    private val connectionFactory: (URL) -> HttpURLConnection,
     private val ioDispatcher: CoroutineDispatcher,
 ) : AppUpdatePort, AppUpdateDownloadPort {
-    internal constructor(
-        updatesDir: File,
-        connectionFactory: (URL) -> HttpURLConnection,
-        ioDispatcher: CoroutineDispatcher,
-    ) : this(
-        updatesDir = updatesDir,
-        connectionFactory = { url, _ -> connectionFactory(url) },
-        ioDispatcher = ioDispatcher,
-    )
-
     constructor(context: Context) : this(
         updatesDir = File(context.applicationContext.cacheDir, "updates"),
-        connectionFactory = ::openProxiedHttpConnection,
+        connectionFactory = { url -> url.openConnection() as HttpURLConnection },
         ioDispatcher = Dispatchers.IO,
     )
 
     override suspend fun latestRelease(
         channel: AppUpdateChannel,
         mirror: MirrorPreferences,
-        proxy: NetworkProxyConfig,
     ): AppReleaseInfo = withContext(ioDispatcher) {
         val endpoint = endpointFor(channel)
         val candidates = DownloadUrlResolver.candidatesForGitHubUrl(endpoint.manifestUrl, mirror)
@@ -74,7 +54,7 @@ class AndroidAppUpdateAdapter internal constructor(
         for (candidateUrl in candidates) {
             coroutineContext.ensureActive()
             try {
-                val payload = fetchManifestUtf8(candidateUrl, proxy)
+                val payload = fetchManifestUtf8(candidateUrl)
                 return@withContext parseUpdateManifest(
                     payload = payload,
                     expectedChannel = channel,
@@ -88,11 +68,10 @@ class AndroidAppUpdateAdapter internal constructor(
         throw (lastError ?: IOException("Failed to fetch update manifest"))
     }
 
-    private fun fetchManifestUtf8(manifestUrl: String, proxy: NetworkProxyConfig): String {
-        return withProxiedConnectionFollowingRedirects(
+    private fun fetchManifestUtf8(manifestUrl: String): String {
+        return withConnectionFollowingRedirects(
             initialUrl = URL(manifestUrl),
-            proxy = proxy,
-            configure = { connection, _ ->
+            configure = { connection ->
                 connection.requestMethod = "GET"
                 connection.connectTimeout = CONNECT_TIMEOUT_MILLIS
                 connection.readTimeout = READ_TIMEOUT_MILLIS
@@ -100,7 +79,7 @@ class AndroidAppUpdateAdapter internal constructor(
                 connection.setRequestProperty("Accept", "application/json")
                 connection.setRequestProperty("User-Agent", "Sona-Android-Update")
             },
-            consume = { connection, responseCode, _ ->
+            consume = { connection, responseCode ->
                 if (responseCode !in 200..299) {
                     throw IOException("Unexpected update response ($responseCode)")
                 }
@@ -113,7 +92,6 @@ class AndroidAppUpdateAdapter internal constructor(
         asset: AppApkAsset,
         versionCode: Int,
         mirror: MirrorPreferences,
-        proxy: NetworkProxyConfig,
         onProgress: (AppUpdateDownloadProgress) -> Unit,
     ): String = withContext(ioDispatcher) {
         updatesDir.mkdirs()
@@ -144,7 +122,6 @@ class AndroidAppUpdateAdapter internal constructor(
                 downloadSingleCandidate(
                     candidateUrl = candidateUrl,
                     asset = asset,
-                    proxy = proxy,
                     partFile = partFile,
                     finalFile = finalFile,
                     onProgress = onProgress,
@@ -173,7 +150,6 @@ class AndroidAppUpdateAdapter internal constructor(
     private suspend fun downloadSingleCandidate(
         candidateUrl: String,
         asset: AppApkAsset,
-        proxy: NetworkProxyConfig,
         partFile: File,
         finalFile: File,
         onProgress: (AppUpdateDownloadProgress) -> Unit,
@@ -181,10 +157,9 @@ class AndroidAppUpdateAdapter internal constructor(
         val existingBytes = if (partFile.isFile) partFile.length() else 0L
         val shouldResume = existingBytes in 1L until asset.sizeBytes
         val activeContext = coroutineContext
-        val downloadedResult = withProxiedConnectionFollowingRedirects(
+        val downloadedResult = withConnectionFollowingRedirects(
             initialUrl = URL(candidateUrl),
-            proxy = proxy,
-            configure = { connection, _ ->
+            configure = { connection ->
                 connection.requestMethod = "GET"
                 connection.connectTimeout = CONNECT_TIMEOUT_MILLIS
                 connection.readTimeout = DOWNLOAD_READ_TIMEOUT_MILLIS
@@ -194,7 +169,7 @@ class AndroidAppUpdateAdapter internal constructor(
                     connection.setRequestProperty("Range", "bytes=$existingBytes-")
                 }
             },
-            consume = { connection, responseCode, _ ->
+            consume = { connection, responseCode ->
                 if (responseCode == HTTP_RANGE_NOT_SATISFIABLE) {
                     partFile.delete()
                     throw IOException("Range not satisfiable; restarting download")
@@ -288,29 +263,23 @@ class AndroidAppUpdateAdapter internal constructor(
         )
     }
 
-    private fun <T> withProxiedConnectionFollowingRedirects(
+    private fun <T> withConnectionFollowingRedirects(
         initialUrl: URL,
-        proxy: NetworkProxyConfig,
-        configure: (HttpURLConnection, URL) -> Unit,
-        consume: (HttpURLConnection, Int, URL) -> T,
+        configure: (HttpURLConnection) -> Unit,
+        consume: (HttpURLConnection, Int) -> T,
     ): T {
-        val normalizedProxy = proxy.normalizedForStorage()
         var currentUrl = initialUrl
         for (redirectCount in 0..MAX_REDIRECTS) {
             val scheme = currentUrl.protocol.lowercase()
             if (scheme != "http" && scheme != "https") {
                 throw IOException("Unsupported URL scheme for update request")
             }
-            val authContext = buildProxyAuthContext(currentUrl, normalizedProxy)
-            val connection = connectionFactory(currentUrl, normalizedProxy)
+            val connection = connectionFactory(currentUrl)
             var nextUrl: URL? = null
             try {
                 connection.instanceFollowRedirects = false
-                applyProxyAuthHeaderIfNeeded(currentUrl, connection, normalizedProxy)
-                configure(connection, currentUrl)
-                val responseCode = ScopedProxyAuthenticator.withProxyAuth(authContext) {
-                    connection.responseCode
-                }
+                configure(connection)
+                val responseCode = connection.responseCode
                 if (responseCode in REDIRECT_STATUS_CODES) {
                     val location = connection.getHeaderField("Location")
                         ?.trim()
@@ -326,9 +295,7 @@ class AndroidAppUpdateAdapter internal constructor(
                         throw IOException("Update redirect cannot downgrade HTTPS")
                     }
                 } else {
-                    return ScopedProxyAuthenticator.withProxyAuth(authContext) {
-                        consume(connection, responseCode, currentUrl)
-                    }
+                    return consume(connection, responseCode)
                 }
             } finally {
                 connection.disconnect()
@@ -515,170 +482,4 @@ private fun parseAssets(assetsObj: JsonObject): Map<String, AppApkAsset> {
         }
     }
     return result
-}
-
-internal fun resolveJavaNetProxy(url: URL, proxy: NetworkProxyConfig): Proxy? {
-    return when (proxy.mode) {
-        NetworkProxyMode.SYSTEM -> null
-        NetworkProxyMode.DIRECT -> Proxy.NO_PROXY
-        NetworkProxyMode.CUSTOM -> {
-            if (DownloadUrlResolver.shouldBypassHost(url.host)) {
-                return Proxy.NO_PROXY
-            }
-            val parsed = DownloadUrlResolver.parseProxyUrl(proxy.url)
-                ?: throw IOException("Invalid custom proxy URL")
-            val type = if (parsed.scheme.startsWith("socks")) Proxy.Type.SOCKS else Proxy.Type.HTTP
-            Proxy(type, InetSocketAddress(parsed.host, parsed.port))
-        }
-    }
-}
-
-private fun openProxiedHttpConnection(url: URL, proxy: NetworkProxyConfig): HttpURLConnection {
-    val resolvedProxy = resolveJavaNetProxy(url, proxy)
-    return if (resolvedProxy == null) {
-        url.openConnection() as HttpURLConnection
-    } else {
-        url.openConnection(resolvedProxy) as HttpURLConnection
-    }
-}
-
-internal fun buildProxyAuthContext(
-    url: URL,
-    proxy: NetworkProxyConfig,
-): ProxyAuthContext? {
-    val normalized = proxy.normalizedForStorage()
-    if (normalized.mode != NetworkProxyMode.CUSTOM) return null
-    if (DownloadUrlResolver.shouldBypassHost(url.host)) return null
-    val username = normalized.username?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    val parsed = DownloadUrlResolver.parseProxyUrl(normalized.url) ?: return null
-    return ProxyAuthContext(
-        host = parsed.host,
-        port = parsed.port,
-        username = username,
-        password = normalized.password.orEmpty().toCharArray(),
-        isSocks = parsed.scheme.startsWith("socks"),
-    )
-}
-
-internal data class ProxyAuthContext(
-    val host: String,
-    val port: Int,
-    val username: String,
-    val password: CharArray,
-    val isSocks: Boolean,
-)
-
-internal object ScopedProxyAuthenticator : Authenticator() {
-    private val activeContext = ThreadLocal<ProxyAuthContext?>()
-    private val initialized = AtomicBoolean(false)
-
-    private fun ensureInstalled() {
-        if (initialized.compareAndSet(false, true)) {
-            setDefault(this)
-        }
-    }
-
-    fun <T> withProxyAuth(
-        context: ProxyAuthContext?,
-        installDefault: Boolean = true,
-        block: () -> T,
-    ): T {
-        if (context == null) return block()
-        if (installDefault) {
-            ensureInstalled()
-        }
-        val previous = activeContext.get()
-        activeContext.set(context)
-        return try {
-            block()
-        } finally {
-            if (previous == null) {
-                activeContext.remove()
-            } else {
-                activeContext.set(previous)
-            }
-        }
-    }
-
-    public override fun getPasswordAuthentication(): PasswordAuthentication? =
-        evaluateProxyAuthRequest(
-            requestHost = requestingHost,
-            requestSiteHost = requestingSite?.hostAddress,
-            requestPort = requestingPort,
-            requestProtocol = requestingProtocol,
-            requestorType = requestorType,
-        )
-
-    internal fun requestPasswordAuthenticationForTest(
-        host: String?,
-        port: Int,
-        protocol: String?,
-        requestorType: RequestorType,
-    ): PasswordAuthentication? =
-        evaluateProxyAuthRequest(
-            requestHost = host,
-            requestSiteHost = null,
-            requestPort = port,
-            requestProtocol = protocol,
-            requestorType = requestorType,
-        )
-
-    private fun evaluateProxyAuthRequest(
-        requestHost: String?,
-        requestSiteHost: String?,
-        requestPort: Int,
-        requestProtocol: String?,
-        requestorType: RequestorType,
-    ): PasswordAuthentication? {
-        if (requestorType != RequestorType.PROXY) return null
-        val ctx = activeContext.get() ?: return null
-        val reqHost = requestHost?.trim()?.trimStart('[')?.trimEnd(']')
-        val siteHost = requestSiteHost?.trim()?.trimStart('[')?.trimEnd(']')
-        val hostMatches =
-            (reqHost != null && reqHost.equals(ctx.host, ignoreCase = true)) ||
-                (siteHost != null && siteHost.equals(ctx.host, ignoreCase = true))
-        if (!hostMatches) return null
-        if (requestPort > 0 && requestPort != ctx.port) return null
-        val proto = requestProtocol?.trim()?.lowercase().orEmpty()
-        if (ctx.isSocks) {
-            if (proto.isNotEmpty() && !proto.startsWith("socks")) return null
-        } else {
-            if (proto.isNotEmpty() && proto != "http" && proto != "https") return null
-        }
-        return PasswordAuthentication(ctx.username, ctx.password.copyOf())
-    }
-}
-
-private fun applyProxyAuthHeaderIfNeeded(
-    url: URL,
-    connection: HttpURLConnection,
-    proxy: NetworkProxyConfig,
-) {
-    val auth = buildProxyAuthContext(url, proxy) ?: return
-    if (auth.isSocks) return
-    val credentials = "${auth.username}:${String(auth.password)}"
-    connection.setRequestProperty(
-        "Proxy-Authorization",
-        "Basic ${encodeBase64(credentials.toByteArray(StandardCharsets.UTF_8))}",
-    )
-}
-
-private fun encodeBase64(bytes: ByteArray): String {
-    val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-    val out = StringBuilder((bytes.size + 2) / 3 * 4)
-    var index = 0
-    while (index < bytes.size) {
-        val b0 = bytes[index].toInt() and 0xFF
-        val hasB1 = index + 1 < bytes.size
-        val hasB2 = index + 2 < bytes.size
-        val b1 = if (hasB1) bytes[index + 1].toInt() and 0xFF else 0
-        val b2 = if (hasB2) bytes[index + 2].toInt() and 0xFF else 0
-        val block = (b0 shl 16) or (b1 shl 8) or b2
-        out.append(alphabet[(block ushr 18) and 0x3F])
-        out.append(alphabet[(block ushr 12) and 0x3F])
-        out.append(if (hasB1) alphabet[(block ushr 6) and 0x3F] else '=')
-        out.append(if (hasB2) alphabet[block and 0x3F] else '=')
-        index += 3
-    }
-    return out.toString()
 }

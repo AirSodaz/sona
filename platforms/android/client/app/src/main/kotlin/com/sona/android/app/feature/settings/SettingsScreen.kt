@@ -90,7 +90,6 @@ import com.sona.android.application.settings.ContrastLevel
 import com.sona.android.application.settings.GitHubMirrorStrategy
 import com.sona.android.application.settings.HuggingFaceMirrorStrategy
 import com.sona.android.application.settings.MeteredDownloadPolicy
-import com.sona.android.application.settings.NetworkProxyConfig
 import com.sona.android.application.settings.PaletteStyle
 import com.sona.android.application.settings.ThemeMode
 import com.sona.android.application.recording.AsrModelSelection
@@ -143,8 +142,6 @@ internal fun SettingsScreen(
     onRetryUpdateWithMirror: (GitHubMirrorStrategy) -> Unit = {},
     onGeneralDiagnosticsShown: () -> Unit = {},
     onAutoCheckUpdatesChanged: (Boolean) -> Unit = {},
-    onNetworkProxyChanged: (NetworkProxyConfig) -> Unit = {},
-    onTestNetworkProxy: () -> Unit = {},
     onGitHubMirrorChanged: (GitHubMirrorStrategy) -> Unit = {},
     onGitHubCustomMirrorUrlChanged: (String?) -> Unit = {},
     onHuggingFaceMirrorChanged: (HuggingFaceMirrorStrategy) -> Unit = {},
@@ -522,8 +519,6 @@ internal fun SettingsScreen(
                         onRetryUpdateWithMirror = onRetryUpdateWithMirror,
                         onGeneralDiagnosticsShown = onGeneralDiagnosticsShown,
                         onAutoCheckUpdatesChanged = onAutoCheckUpdatesChanged,
-                        onNetworkProxyChanged = onNetworkProxyChanged,
-                        onTestNetworkProxy = onTestNetworkProxy,
                         onGitHubMirrorChanged = onGitHubMirrorChanged,
                         onGitHubCustomMirrorUrlChanged = onGitHubCustomMirrorUrlChanged,
                         onHuggingFaceMirrorChanged = onHuggingFaceMirrorChanged,
@@ -826,8 +821,6 @@ private fun SettingsDetailPane(
     onRetryUpdateWithMirror: (GitHubMirrorStrategy) -> Unit = {},
     onGeneralDiagnosticsShown: () -> Unit = {},
     onAutoCheckUpdatesChanged: (Boolean) -> Unit = {},
-    onNetworkProxyChanged: (NetworkProxyConfig) -> Unit = {},
-    onTestNetworkProxy: () -> Unit = {},
     onGitHubMirrorChanged: (GitHubMirrorStrategy) -> Unit = {},
     onGitHubCustomMirrorUrlChanged: (String?) -> Unit = {},
     onHuggingFaceMirrorChanged: (HuggingFaceMirrorStrategy) -> Unit = {},
@@ -986,8 +979,6 @@ private fun SettingsDetailPane(
             SettingsSection.NETWORK -> NetworkSettingsPane(
                 state = generalDiagnosticsState,
                 onAutoCheckUpdatesChanged = onAutoCheckUpdatesChanged,
-                onNetworkProxyChanged = onNetworkProxyChanged,
-                onTestNetworkProxy = onTestNetworkProxy,
                 onGitHubMirrorChanged = onGitHubMirrorChanged,
                 onGitHubCustomMirrorUrlChanged = onGitHubCustomMirrorUrlChanged,
                 onHuggingFaceMirrorChanged = onHuggingFaceMirrorChanged,

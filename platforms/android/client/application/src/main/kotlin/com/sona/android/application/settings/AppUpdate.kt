@@ -110,7 +110,6 @@ fun interface AppUpdatePort {
     suspend fun latestRelease(
         channel: AppUpdateChannel,
         mirror: MirrorPreferences,
-        proxy: NetworkProxyConfig,
     ): AppReleaseInfo
 }
 
@@ -119,7 +118,6 @@ interface AppUpdateDownloadPort {
         asset: AppApkAsset,
         versionCode: Int,
         mirror: MirrorPreferences,
-        proxy: NetworkProxyConfig,
         onProgress: (AppUpdateDownloadProgress) -> Unit,
     ): String
 
@@ -148,12 +146,11 @@ class CheckForAppUpdate(
     suspend operator fun invoke(
         current: AppBuildInfo,
         mirror: MirrorPreferences = MirrorPreferences(),
-        proxy: NetworkProxyConfig = NetworkProxyConfig(),
     ): AppUpdateCheckResult {
         require(current.isUpdateSupported) {
             "Auto-update is not supported for ${current.channel.wireValue} channel"
         }
-        val latest = updates.latestRelease(current.channel, mirror, proxy)
+        val latest = updates.latestRelease(current.channel, mirror)
         require(latest.channel == current.channel) {
             "The update channel does not match the current build"
         }
@@ -167,5 +164,5 @@ class CheckForAppUpdate(
     suspend operator fun invoke(
         current: AppBuildInfo,
         mirror: DownloadMirror,
-    ): AppUpdateCheckResult = invoke(current, mirror.toMirrorPreferences(), NetworkProxyConfig())
+    ): AppUpdateCheckResult = invoke(current, mirror.toMirrorPreferences())
 }

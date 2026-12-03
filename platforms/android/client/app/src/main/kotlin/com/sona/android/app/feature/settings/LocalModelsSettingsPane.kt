@@ -85,12 +85,12 @@ internal fun LocalModelsSettingsPane(
     state: RecognitionSettingsUiState,
     onSelectModel: (AsrSelectionSlot, AsrModelSelection?) -> Unit,
     onDownloadModel: (String) -> Unit,
-    onConfirmMeteredDownload: () -> Unit = {},
-    onDismissMeteredDownloadDialogs: () -> Unit = {},
     onValidateModel: (String) -> Unit,
     onDeleteModel: (String) -> Unit,
     onRefreshCatalog: () -> Unit,
     modifier: Modifier = Modifier,
+    onConfirmMeteredDownload: () -> Unit = {},
+    onDismissMeteredDownloadDialogs: () -> Unit = {},
     extraBottomPadding: Dp = 0.dp,
 ) {
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()

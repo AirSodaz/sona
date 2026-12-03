@@ -2,8 +2,6 @@ package com.sona.android.application.settings
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -73,33 +71,14 @@ class GeneralSettingsTest {
     }
 
     @Test
-    fun `proxy URL validation and built-in loopback and LAN bypass matching`() {
-        val http = DownloadUrlResolver.parseProxyUrl("127.0.0.1:7890")
-        assertNotNull(http)
-        assertEquals("http://127.0.0.1:7890", http?.normalizedUrl)
-
-        val socks = DownloadUrlResolver.parseProxyUrl("socks5://[::1]:1080")
-        assertNotNull(socks)
-        assertEquals("socks5", socks?.scheme)
-        assertEquals("::1", socks?.host)
-        assertEquals(1080, socks?.port)
-
-        assertNull(DownloadUrlResolver.parseProxyUrl("ftp://127.0.0.1:21"))
-        assertFalse(DownloadUrlResolver.isValidProxyUrl("127.0.0.1"))
-
-        assertTrue(DownloadUrlResolver.shouldBypassHost("localhost"))
-        assertTrue(DownloadUrlResolver.shouldBypassHost("sub.localhost"))
-        assertTrue(DownloadUrlResolver.shouldBypassHost("127.0.0.1"))
-        assertTrue(DownloadUrlResolver.shouldBypassHost("::1"))
-        assertTrue(DownloadUrlResolver.shouldBypassHost("10.0.0.5"))
-        assertTrue(DownloadUrlResolver.shouldBypassHost("172.16.4.2"))
-        assertTrue(DownloadUrlResolver.shouldBypassHost("192.168.1.100"))
-        assertTrue(DownloadUrlResolver.shouldBypassHost("169.254.1.9"))
-        assertTrue(DownloadUrlResolver.shouldBypassHost("nas.local"))
-        assertFalse(DownloadUrlResolver.shouldBypassHost("api.github.com"))
+    fun `custom mirror URL normalization accepts valid http and https origins`() {
         assertEquals(
             "https://hf.example.com",
             DownloadUrlResolver.normalizeCustomHuggingFaceMirrorOrigin("HTTPS://hf.example.com/"),
+        )
+        assertEquals(
+            "https://gh.example.com/",
+            DownloadUrlResolver.normalizeCustomGitHubMirrorPrefix("HTTPS://gh.example.com"),
         )
     }
 
@@ -117,32 +96,9 @@ class GeneralSettingsTest {
         assertEquals(DownloadMirror.AUTO, DownloadMirror.fromWireValue("unknown"))
         assertEquals(GitHubMirrorStrategy.CUSTOM, GitHubMirrorStrategy.fromWireValue("custom"))
         assertEquals(HuggingFaceMirrorStrategy.HF_MIRROR, HuggingFaceMirrorStrategy.fromWireValue("hf-mirror"))
-        assertEquals(NetworkProxyMode.CUSTOM, NetworkProxyMode.fromWireValue("custom"))
         assertEquals(MeteredDownloadPolicy.BLOCK, MeteredDownloadPolicy.fromWireValue("block"))
         assertEquals(MeteredDownloadPolicy.ASK, MeteredDownloadPolicy.fromWireValue("unknown"))
         assertEquals(AppLogLevel.WARN, AppLogLevel.fromWireValue("WARN"))
         assertEquals(AppLogLevel.INFO, AppLogLevel.fromWireValue("invalid"))
-    }
-
-    @Test
-    fun `proxy URL parsing rejects unbracketed IPv6, whitespace, and extracts embedded credentials`() {
-        assertNull(DownloadUrlResolver.parseProxyUrl("http://2001:db8::1:7890"))
-        assertNull(DownloadUrlResolver.parseProxyUrl("http://[localhost]:7890"))
-        assertNull(DownloadUrlResolver.parseProxyUrl("http://127.0.0.1:7890/bad path"))
-        assertNull(DownloadUrlResolver.parseProxyUrl("http://127.0.0.1:7890\u0007"))
-
-        val parsed = DownloadUrlResolver.parseProxyUrl("http://alice%2B1:sec%40ret@127.0.0.1:7890")
-        assertNotNull(parsed)
-        assertEquals("http://127.0.0.1:7890", parsed?.normalizedUrl)
-        assertEquals("alice+1", parsed?.username)
-        assertEquals("sec@ret", parsed?.password)
-
-        val stored = NetworkProxyConfig(
-            mode = NetworkProxyMode.CUSTOM,
-            url = "http://alice:secret@[::1]:7890/",
-        ).normalizedForStorage()
-        assertEquals("http://[::1]:7890", stored.url)
-        assertEquals("alice", stored.username)
-        assertEquals("secret", stored.password)
     }
 }

@@ -1,7 +1,5 @@
 package com.sona.android.adapters.uniffi.recording
 
-import android.content.Context
-import com.sona.android.adapters.uniffi.settings.UniffiNetworkProxyAdapter
 import com.sona.android.application.recording.AsrMode
 import com.sona.android.application.recording.LocalAsrDownloadProgress
 import com.sona.android.application.recording.LocalAsrDownloadProgressListener
@@ -15,8 +13,6 @@ import com.sona.android.application.settings.DownloadMirror
 import com.sona.android.application.settings.GitHubMirrorStrategy
 import com.sona.android.application.settings.HuggingFaceMirrorStrategy
 import com.sona.android.application.settings.MirrorPreferences
-import com.sona.android.application.settings.NetworkProxyConfig
-import com.sona.android.application.settings.NetworkProxyMode
 import uniffi.sona_uniffi_bind.FfiGitHubMirrorStrategy
 import uniffi.sona_uniffi_bind.FfiHuggingFaceMirrorStrategy
 import uniffi.sona_uniffi_bind.FfiInstalledLocalAsrModel
@@ -24,11 +20,8 @@ import uniffi.sona_uniffi_bind.FfiMirrorPreferences
 import uniffi.sona_uniffi_bind.FfiModelDownloadObserver
 import uniffi.sona_uniffi_bind.FfiModelDownloadProgress
 import uniffi.sona_uniffi_bind.FfiModelDownloadStage
-import uniffi.sona_uniffi_bind.FfiNetworkProxyConfig
-import uniffi.sona_uniffi_bind.FfiNetworkProxyMode
-import uniffi.sona_uniffi_bind.FfiSecret
 import uniffi.sona_uniffi_bind.deleteLocalAsrModel
-import uniffi.sona_uniffi_bind.downloadLocalAsrModelWithNetwork
+import uniffi.sona_uniffi_bind.downloadLocalAsrModelWithMirrors
 import uniffi.sona_uniffi_bind.listInstalledLocalAsrModels
 import uniffi.sona_uniffi_bind.validateLocalAsrModel
 
@@ -40,7 +33,6 @@ internal interface UniffiLocalAsrModelStorageBindings {
         modelsDir: String,
         numThreads: UInt,
         mirrorPreferences: MirrorPreferences,
-        proxy: NetworkProxyConfig,
         observer: FfiModelDownloadObserver,
     ): FfiInstalledLocalAsrModel
 
@@ -58,14 +50,12 @@ internal object GeneratedUniffiLocalAsrModelStorageBindings : UniffiLocalAsrMode
         modelsDir: String,
         numThreads: UInt,
         mirrorPreferences: MirrorPreferences,
-        proxy: NetworkProxyConfig,
         observer: FfiModelDownloadObserver,
-    ): FfiInstalledLocalAsrModel = downloadLocalAsrModelWithNetwork(
+    ): FfiInstalledLocalAsrModel = downloadLocalAsrModelWithMirrors(
         modelId = modelId,
         modelsDir = modelsDir,
         numThreads = numThreads,
         mirrorPreferences = mirrorPreferences.toFfi(),
-        proxy = proxy.toFfi(),
         observer = observer,
     )
 
@@ -81,19 +71,14 @@ class UniffiLocalAsrModelStorageAdapter internal constructor(
     private val modelsDir: String,
     private val bindings: UniffiLocalAsrModelStorageBindings,
     private val modelSources: AndroidModelSourceRepository = AndroidModelSourceRepository(),
-    private val proxyResolver: (NetworkProxyConfig) -> NetworkProxyConfig = { proxy ->
-        UniffiNetworkProxyAdapter.resolveEffectiveProxy(proxy, null)
-    },
 ) : LocalAsrModelStoragePort {
     constructor(
         modelsDir: String,
-        context: Context? = null,
         modelSources: AndroidModelSourceRepository = AndroidModelSourceRepository(),
     ) : this(
         modelsDir = modelsDir,
         bindings = GeneratedUniffiLocalAsrModelStorageBindings,
         modelSources = modelSources,
-        proxyResolver = { proxy -> UniffiNetworkProxyAdapter.resolveEffectiveProxy(proxy, context) },
     )
 
     private val sourceNamesById: Map<String, String> by lazy {
@@ -116,7 +101,7 @@ class UniffiLocalAsrModelStorageAdapter internal constructor(
         modelId: String,
         numThreads: Int,
         progress: LocalAsrDownloadProgressListener,
-    ): LocalAsrModel = downloadModel(modelId, numThreads, MirrorPreferences(), NetworkProxyConfig(), progress)
+    ): LocalAsrModel = downloadModel(modelId, numThreads, MirrorPreferences(), progress)
 
     override suspend fun downloadModel(
         modelId: String,
@@ -127,7 +112,6 @@ class UniffiLocalAsrModelStorageAdapter internal constructor(
         modelId = modelId,
         numThreads = numThreads,
         mirrorPreferences = mirror.toMirrorPreferences(),
-        proxy = NetworkProxyConfig(),
         progress = progress,
     )
 
@@ -135,14 +119,12 @@ class UniffiLocalAsrModelStorageAdapter internal constructor(
         modelId: String,
         numThreads: Int,
         mirrorPreferences: MirrorPreferences,
-        proxy: NetworkProxyConfig,
         progress: LocalAsrDownloadProgressListener,
     ): LocalAsrModel = bindings.download(
         modelId = modelId,
         modelsDir = modelsDir,
         numThreads = numThreads.toBindingThreads(),
         mirrorPreferences = mirrorPreferences,
-        proxy = proxyResolver(proxy),
         observer = object : FfiModelDownloadObserver {
             override fun onProgress(event: FfiModelDownloadProgress) {
                 progress.onProgress(event.toApplication())
@@ -240,15 +222,4 @@ internal fun MirrorPreferences.toFfi(): FfiMirrorPreferences = FfiMirrorPreferen
         HuggingFaceMirrorStrategy.CUSTOM -> FfiHuggingFaceMirrorStrategy.CUSTOM
     },
     huggingfaceCustomMirrorUrl = huggingfaceCustomMirrorUrl,
-)
-
-internal fun NetworkProxyConfig.toFfi(): FfiNetworkProxyConfig = FfiNetworkProxyConfig(
-    mode = when (mode) {
-        NetworkProxyMode.SYSTEM -> FfiNetworkProxyMode.SYSTEM
-        NetworkProxyMode.DIRECT -> FfiNetworkProxyMode.DIRECT
-        NetworkProxyMode.CUSTOM -> FfiNetworkProxyMode.CUSTOM
-    },
-    url = url,
-    username = username,
-    password = password?.takeIf { it.isNotEmpty() }?.let(::FfiSecret),
 )

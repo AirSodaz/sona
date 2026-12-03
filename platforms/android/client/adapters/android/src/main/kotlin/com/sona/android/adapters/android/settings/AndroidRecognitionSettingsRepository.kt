@@ -80,7 +80,6 @@ class AndroidRecognitionSettingsRepository internal constructor(
             modelId = model.id,
             numThreads = capabilities.recommendedThreads,
             mirrorPreferences = settings.mirrorPreferences,
-            proxy = settings.networkProxy,
             progress = progress,
         )
         bumpRevision()

@@ -127,7 +127,6 @@ class MainActivity : AppCompatActivity() {
                     onUpdateCacheCleared = aboutSettingsViewModel::onUpdateCacheCleared,
                     build = buildInfo,
                     networkStatus = container.networkStatus,
-                    networkProxyTest = container.networkProxyTest,
                 ),
             )
             val onlineModelsViewModel: OnlineModelsViewModel = viewModel(
@@ -241,8 +240,6 @@ class MainActivity : AppCompatActivity() {
                 onDismissStartupUpdateBanner = aboutSettingsViewModel::dismissBannerForSession,
                 onGeneralDiagnosticsShown = generalDiagnosticsViewModel::refresh,
                 onAutoCheckUpdatesChanged = generalDiagnosticsViewModel::setAutoCheckUpdates,
-                onNetworkProxyChanged = generalDiagnosticsViewModel::setNetworkProxy,
-                onTestNetworkProxy = { generalDiagnosticsViewModel.testNetworkProxy() },
                 onGitHubMirrorChanged = generalDiagnosticsViewModel::setGitHubMirror,
                 onGitHubCustomMirrorUrlChanged = generalDiagnosticsViewModel::setGitHubCustomMirrorUrl,
                 onHuggingFaceMirrorChanged = generalDiagnosticsViewModel::setHuggingFaceMirror,

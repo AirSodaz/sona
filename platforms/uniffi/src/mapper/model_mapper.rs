@@ -1,6 +1,3 @@
-use std::sync::Arc;
-
-use crate::FfiSecret;
 use sona_core::models::config::ModelFileConfig;
 use sona_core::models::downloads::{RequiredCompanionModels, ResolvedModelDownload};
 use sona_core::models::preset_models::{
@@ -604,29 +601,6 @@ pub fn resolved_model_download_to_ffi(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
-pub enum FfiNetworkProxyMode {
-    System,
-    Direct,
-    Custom,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
-pub struct FfiNetworkProxyConfig {
-    pub mode: FfiNetworkProxyMode,
-    pub url: String,
-    pub username: Option<String>,
-    pub password: Option<Arc<FfiSecret>>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
-pub struct FfiProxyTestResult {
-    pub ok: bool,
-    pub latency_ms: u64,
-    pub tested_url: String,
-    pub error: Option<String>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiGitHubMirrorStrategy {
     Auto,
     Direct,
@@ -649,53 +623,6 @@ pub struct FfiMirrorPreferences {
     pub github_custom_mirror_url: Option<String>,
     pub huggingface_mirror: FfiHuggingFaceMirrorStrategy,
     pub huggingface_custom_mirror_url: Option<String>,
-}
-
-pub(crate) fn network_proxy_config_to_ffi(
-    config: &sona_core::network::NetworkProxyConfig,
-) -> FfiNetworkProxyConfig {
-    let normalized = config
-        .normalized_for_storage()
-        .unwrap_or_else(|_| config.clone());
-    FfiNetworkProxyConfig {
-        mode: match normalized.mode {
-            sona_core::network::NetworkProxyMode::System => FfiNetworkProxyMode::System,
-            sona_core::network::NetworkProxyMode::Direct => FfiNetworkProxyMode::Direct,
-            sona_core::network::NetworkProxyMode::Custom => FfiNetworkProxyMode::Custom,
-        },
-        url: normalized.url,
-        username: normalized.username,
-        password: normalized
-            .password
-            .as_deref()
-            .filter(|value| !value.is_empty())
-            .map(|value| FfiSecret::new(value.to_string())),
-    }
-}
-
-pub(crate) fn network_proxy_config_from_ffi(
-    ffi: FfiNetworkProxyConfig,
-) -> Result<sona_core::network::NetworkProxyConfig, String> {
-    let mode = match ffi.mode {
-        FfiNetworkProxyMode::System => sona_core::network::NetworkProxyMode::System,
-        FfiNetworkProxyMode::Direct => sona_core::network::NetworkProxyMode::Direct,
-        FfiNetworkProxyMode::Custom => sona_core::network::NetworkProxyMode::Custom,
-    };
-    sona_core::network::NetworkProxyConfig {
-        mode,
-        url: ffi.url.trim().to_string(),
-        username: ffi
-            .username
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty()),
-        password: ffi
-            .password
-            .as_deref()
-            .map(|secret| secret.expose().to_string())
-            .filter(|value| !value.is_empty()),
-    }
-    .normalized_for_storage()
-    .map_err(|err| err.to_string())
 }
 
 pub(crate) fn mirror_preferences_from_ffi(
@@ -762,15 +689,4 @@ pub(crate) fn mirror_preferences_from_ffi(
         huggingface_mirror,
         huggingface_custom_mirror_url: validated_hf_custom,
     })
-}
-
-pub(crate) fn proxy_probe_result_to_ffi(
-    result: sona_model_downloads::ProxyProbeResult,
-) -> FfiProxyTestResult {
-    FfiProxyTestResult {
-        ok: result.ok,
-        latency_ms: result.latency_ms,
-        tested_url: result.tested_url,
-        error: result.error,
-    }
 }

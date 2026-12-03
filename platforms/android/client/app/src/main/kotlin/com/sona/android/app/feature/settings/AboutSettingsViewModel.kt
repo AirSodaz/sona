@@ -19,7 +19,6 @@ import com.sona.android.application.settings.GeneralSettingsPort
 import com.sona.android.application.settings.GitHubMirrorStrategy
 import com.sona.android.application.settings.MeteredDownloadPolicy
 import com.sona.android.application.settings.MirrorPreferences
-import com.sona.android.application.settings.NetworkProxyConfig
 import com.sona.android.application.settings.NetworkStatusPort
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -70,7 +69,6 @@ data class AboutSettingsUiState(
     val githubMirror: GitHubMirrorStrategy = GitHubMirrorStrategy.AUTO,
     val githubCustomMirrorUrl: String? = null,
     val meteredDownloadPolicy: MeteredDownloadPolicy = MeteredDownloadPolicy.ASK,
-    val networkProxy: NetworkProxyConfig = NetworkProxyConfig(),
     val ignoredVersionCode: Int? = null,
     val showCellularConfirmDialog: Boolean = false,
     val showInstallPermissionDialog: Boolean = false,
@@ -133,7 +131,6 @@ class AboutSettingsViewModel(
                             githubMirror = settings.githubMirror,
                             githubCustomMirrorUrl = settings.githubCustomMirrorUrl,
                             meteredDownloadPolicy = settings.meteredDownloadPolicy,
-                            networkProxy = settings.networkProxy,
                             ignoredVersionCode = settings.ignoredUpdateVersionCode,
                         )
                     }
@@ -219,10 +216,9 @@ class AboutSettingsViewModel(
             try {
                 val loaded = runCatching { generalSettings?.load() }.getOrNull()
                 val mirrorPrefs = loaded?.mirrorPreferences ?: mutableState.value.mirrorPreferences
-                val proxyConfig = loaded?.networkProxy ?: mutableState.value.networkProxy
                 val ignoredCode = loaded?.ignoredUpdateVersionCode
                     ?: mutableState.value.ignoredVersionCode
-                val result = checkForAppUpdate(mutableState.value.build, mirrorPrefs, proxyConfig)
+                val result = checkForAppUpdate(mutableState.value.build, mirrorPrefs)
                 val supportedAbis = apkInstaller?.supportedAbis() ?: DEFAULT_SUPPORTED_ABIS
                 val wasSilent = activeCheckSilent
                 mutableState.update { current ->
@@ -328,12 +324,10 @@ class AboutSettingsViewModel(
             try {
                 val loaded = runCatching { generalSettings?.load() }.getOrNull()
                 val mirrorPrefs = loaded?.mirrorPreferences ?: mutableState.value.mirrorPreferences
-                val proxyConfig = loaded?.networkProxy ?: mutableState.value.networkProxy
                 val apkPath = downloader.downloadApk(
                     asset = asset,
                     versionCode = release.versionCode,
                     mirror = mirrorPrefs,
-                    proxy = proxyConfig,
                 ) { progress ->
                     if (progress.stage != AppUpdateDownloadStage.READY) {
                         notificationPort?.updateProgress(release.versionName, progress)

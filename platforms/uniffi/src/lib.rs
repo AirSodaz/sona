@@ -83,14 +83,13 @@ pub use mapper::{
     FfiModelCatalogSelectedIds, FfiModelCatalogSelectionOptions, FfiModelCatalogSnapshot,
     FfiModelDependencyConfigKey, FfiModelDependencyRequest, FfiModelDependencyRequestsForModel,
     FfiModelFileConfig, FfiModelIdByNormalizedPathEntry, FfiModelPathByIdEntry, FfiModelRules,
-    FfiModelSelectionOption, FfiModelSelectionPaths, FfiNetworkProxyConfig, FfiNetworkProxyMode,
-    FfiOnlineAsrBatchCapability, FfiOnlineAsrCapability, FfiOnlineAsrLocalFileBatchMode,
-    FfiOnlineAsrProvider, FfiOnlineAsrProviderRequest, FfiOnlineAsrProviderSpec,
-    FfiOnlineAsrSupportedModel, FfiOnlineAsrUiField, FfiOverviewStatsV1, FfiPolishMode,
-    FfiPolishSegmentsRequest, FfiPolishedSegment, FfiPreparedBackupImportV1, FfiPresetModel,
-    FfiProjectCreateInputV1, FfiProjectRecordV1, FfiProjectRepositorySnapshotV1,
-    FfiProjectUpdateInputV1, FfiProxyTestResult, FfiRecoveredQueueItemV1,
-    FfiRecoveredTranscriptSegmentV1, FfiRecoveredTranscriptTimingUnitV1,
+    FfiModelSelectionOption, FfiModelSelectionPaths, FfiOnlineAsrBatchCapability,
+    FfiOnlineAsrCapability, FfiOnlineAsrLocalFileBatchMode, FfiOnlineAsrProvider,
+    FfiOnlineAsrProviderRequest, FfiOnlineAsrProviderSpec, FfiOnlineAsrSupportedModel,
+    FfiOnlineAsrUiField, FfiOverviewStatsV1, FfiPolishMode, FfiPolishSegmentsRequest,
+    FfiPolishedSegment, FfiPreparedBackupImportV1, FfiPresetModel, FfiProjectCreateInputV1,
+    FfiProjectRecordV1, FfiProjectRepositorySnapshotV1, FfiProjectUpdateInputV1,
+    FfiRecoveredQueueItemV1, FfiRecoveredTranscriptSegmentV1, FfiRecoveredTranscriptTimingUnitV1,
     FfiRecoveredTranscriptTimingV1, FfiRecoveryFileStatV1, FfiRecoveryItemInputV1,
     FfiRecoveryItemStageV1, FfiRecoveryQueueStatusV1, FfiRecoveryResolutionV1,
     FfiRecoverySnapshotV1, FfiRecoverySourceV1, FfiRequiredCompanionModels,
@@ -1278,20 +1277,18 @@ pub async fn download_local_asr_model_with_mirror(
 }
 
 #[uniffi::export(async_runtime = "tokio")]
-pub async fn download_local_asr_model_with_network(
+pub async fn download_local_asr_model_with_mirrors(
     model_id: String,
     models_dir: String,
     num_threads: u32,
     mirror_preferences: FfiMirrorPreferences,
-    proxy: FfiNetworkProxyConfig,
     observer: std::sync::Arc<dyn FfiModelDownloadObserver>,
 ) -> SonaCoreBindingResult<FfiInstalledLocalAsrModel> {
-    model_bridge::download_local_asr_model_with_network(
+    model_bridge::download_local_asr_model_with_mirrors(
         model_id,
         models_dir,
         num_threads,
         mirror_preferences,
-        proxy,
         observer,
     )
     .await
@@ -1334,19 +1331,6 @@ pub fn resolve_effective_config_json(
     project_json: Option<String>,
 ) -> SonaCoreBindingResult<String> {
     config_bridge::resolve_effective_config_json(global_config_json, project_json)
-}
-
-#[uniffi::export]
-pub fn set_global_network_proxy(proxy: FfiNetworkProxyConfig) -> SonaCoreBindingResult<()> {
-    config_bridge::set_global_network_proxy(proxy)
-}
-
-#[uniffi::export(async_runtime = "tokio")]
-pub async fn test_network_proxy(
-    proxy: FfiNetworkProxyConfig,
-    target_url: Option<String>,
-) -> SonaCoreBindingResult<FfiProxyTestResult> {
-    config_bridge::test_network_proxy(proxy, target_url).await
 }
 
 #[uniffi::export]

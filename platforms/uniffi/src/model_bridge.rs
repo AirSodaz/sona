@@ -5,9 +5,8 @@ use std::sync::Arc;
 
 use crate::mapper::{
     self, FfiInstalledLocalAsrModel, FfiMirrorPreferences, FfiModelCatalogSelectedIds,
-    FfiModelCatalogSnapshot, FfiModelSelectionPaths, FfiNetworkProxyConfig, FfiPresetModel,
-    FfiResolvedModelDownload, mirror_preferences_from_ffi, network_proxy_config_from_ffi,
-    network_proxy_config_to_ffi,
+    FfiModelCatalogSnapshot, FfiModelSelectionPaths, FfiPresetModel, FfiResolvedModelDownload,
+    mirror_preferences_from_ffi,
 };
 use crate::{SonaCoreBindingError, SonaCoreBindingResult};
 use sona_core::models::downloads::{
@@ -18,7 +17,7 @@ use sona_core::models::preset_models::{
     build_model_catalog_snapshot_with_installed_ids, find_preset_model,
     preset_models as core_preset_models, resolve_model_catalog_selected_ids,
 };
-use sona_core::network::{MirrorPreferences, NetworkProxyConfig, global_network_proxy_config};
+use sona_core::network::{MirrorPreferences, global_network_proxy_config};
 use sona_core::runtime::gpu::resolve_gpu_acceleration as core_resolve_gpu_acceleration;
 use sona_model_downloads::{
     DownloadError, ModelDownloadStage, download_model_with_options, installed_model_is_complete,
@@ -153,37 +152,21 @@ pub(crate) async fn download_local_asr_model_with_mirror(
         .map(parse_download_mirror)
         .map(|strategy| MirrorPreferences::from_legacy_mirror(strategy.as_str()))
         .unwrap_or_default();
-    let global_proxy = network_proxy_config_to_ffi(&global_network_proxy_config());
-    download_local_asr_model_with_options(
-        model_id,
-        models_dir,
-        num_threads,
-        mirror_prefs,
-        global_proxy,
-        observer,
-    )
-    .await
+    download_local_asr_model_with_options(model_id, models_dir, num_threads, mirror_prefs, observer)
+        .await
 }
 
-pub(crate) async fn download_local_asr_model_with_network(
+pub(crate) async fn download_local_asr_model_with_mirrors(
     model_id: String,
     models_dir: String,
     num_threads: u32,
     mirror_preferences: FfiMirrorPreferences,
-    proxy: FfiNetworkProxyConfig,
     observer: Arc<dyn FfiModelDownloadObserver>,
 ) -> SonaCoreBindingResult<FfiInstalledLocalAsrModel> {
     let mirror_prefs = mirror_preferences_from_ffi(mirror_preferences)
         .map_err(|reason| invalid_model_input(&reason))?;
-    download_local_asr_model_with_options(
-        model_id,
-        models_dir,
-        num_threads,
-        mirror_prefs,
-        proxy,
-        observer,
-    )
-    .await
+    download_local_asr_model_with_options(model_id, models_dir, num_threads, mirror_prefs, observer)
+        .await
 }
 
 async fn download_local_asr_model_with_options(
@@ -191,33 +174,16 @@ async fn download_local_asr_model_with_options(
     models_dir: String,
     num_threads: u32,
     mirror_prefs: MirrorPreferences,
-    proxy: FfiNetworkProxyConfig,
     observer: Arc<dyn FfiModelDownloadObserver>,
 ) -> SonaCoreBindingResult<FfiInstalledLocalAsrModel> {
     validate_model_arguments(&models_dir, num_threads)?;
-    let proxy_config =
-        network_proxy_config_from_ffi(proxy).map_err(|reason| invalid_model_input(&reason))?;
     let resolved = resolve_download(&model_id, Path::new(&models_dir))?;
     require_recognition_model(&resolved)?;
 
-    ensure_downloaded(
-        &model_id,
-        &resolved,
-        &mirror_prefs,
-        &proxy_config,
-        observer.clone(),
-    )
-    .await?;
+    ensure_downloaded(&model_id, &resolved, &mirror_prefs, observer.clone()).await?;
     for companion_id in companion_model_ids(&resolved) {
         let companion = resolve_download(&companion_id, Path::new(&models_dir))?;
-        ensure_downloaded(
-            &model_id,
-            &companion,
-            &mirror_prefs,
-            &proxy_config,
-            observer.clone(),
-        )
-        .await?;
+        ensure_downloaded(&model_id, &companion, &mirror_prefs, observer.clone()).await?;
     }
 
     if !model_bundle_is_complete(&resolved) {
@@ -383,7 +349,6 @@ async fn ensure_downloaded(
     requested_model_id: &str,
     resolved: &sona_core::models::downloads::ResolvedModelDownload,
     mirror_prefs: &MirrorPreferences,
-    proxy: &NetworkProxyConfig,
     observer: Arc<dyn FfiModelDownloadObserver>,
 ) -> SonaCoreBindingResult<()> {
     if model_install_is_valid(resolved)
@@ -395,11 +360,12 @@ async fn ensure_downloaded(
 
     let requested_model_id = requested_model_id.to_string();
     let component_model_id = resolved.model.id.clone();
+    let proxy = global_network_proxy_config();
     download_model_with_options(
         resolved,
         Arc::new(tokio::sync::Notify::new()),
         mirror_prefs,
-        proxy,
+        &proxy,
         move |progress| {
             notify_progress(
                 observer.as_ref(),

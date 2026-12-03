@@ -14,14 +14,10 @@ import com.sona.android.application.settings.GeneralSettingsPort
 import com.sona.android.application.settings.GitHubMirrorStrategy
 import com.sona.android.application.settings.HuggingFaceMirrorStrategy
 import com.sona.android.application.settings.MeteredDownloadPolicy
-import com.sona.android.application.settings.NetworkProxyConfig
-import com.sona.android.application.settings.NetworkProxyTestPort
 import com.sona.android.application.settings.NetworkStatusPort
-import com.sona.android.application.settings.ProxyTestResult
 import com.sona.android.application.settings.StorageUsagePort
 import com.sona.android.application.settings.StorageUsageSummary
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -45,8 +41,6 @@ data class GeneralDiagnosticsUiState(
     val clearingCache: Boolean = false,
     val exportingLogs: Boolean = false,
     val isMeteredNetwork: Boolean = false,
-    val proxyTesting: Boolean = false,
-    val proxyTestResult: ProxyTestResult? = null,
     val notice: GeneralDiagnosticsNotice? = null,
     val lastFreedBytes: Long = 0L,
 )
@@ -62,11 +56,9 @@ class GeneralDiagnosticsViewModel(
     private val onUpdateCacheCleared: (() -> Unit)? = null,
     private val build: AppBuildInfo? = null,
     private val networkStatus: NetworkStatusPort? = null,
-    private val networkProxyTest: NetworkProxyTestPort? = null,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(GeneralDiagnosticsUiState())
     val state: StateFlow<GeneralDiagnosticsUiState> = mutableState.asStateFlow()
-    private var proxyTestJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -143,34 +135,6 @@ class GeneralDiagnosticsViewModel(
 
     fun setAutoCheckUpdates(enabled: Boolean) {
         viewModelScope.launch { generalSettings.setAutoCheckUpdates(enabled) }
-    }
-
-    fun setNetworkProxy(proxy: NetworkProxyConfig) {
-        proxyTestJob?.cancel()
-        proxyTestJob = null
-        mutableState.update { it.copy(proxyTesting = false, proxyTestResult = null) }
-        viewModelScope.launch { generalSettings.setNetworkProxy(proxy) }
-    }
-
-    fun testNetworkProxy(proxy: NetworkProxyConfig = mutableState.value.settings.networkProxy) {
-        val tester = networkProxyTest ?: return
-        proxyTestJob?.cancel()
-        mutableState.update { it.copy(proxyTesting = true, proxyTestResult = null) }
-        proxyTestJob = viewModelScope.launch {
-            val result = try {
-                tester.testConnection(proxy, null)
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                ProxyTestResult(
-                    ok = false,
-                    latencyMs = 0L,
-                    testedUrl = "https://github.com",
-                    error = error.message ?: "Connection failed",
-                )
-            }
-            mutableState.update { it.copy(proxyTesting = false, proxyTestResult = result) }
-        }
     }
 
     fun setGitHubMirror(strategy: GitHubMirrorStrategy) {
@@ -301,7 +265,6 @@ class GeneralDiagnosticsViewModel(
                 appendLine("Commit: ${info.commitSha}${if (info.isDirty) " (dirty)" else ""}")
                 appendLine("Update Supported: ${info.isUpdateSupported}")
             }
-            appendLine("Network Proxy: ${settings.networkProxy.mode.wireValue}")
             appendLine("GitHub Mirror: ${settings.githubMirror.wireValue}")
             appendLine("Hugging Face Mirror: ${settings.huggingfaceMirror.wireValue}")
             appendLine("Auto Check Updates: ${settings.autoCheckUpdates}")
@@ -336,7 +299,6 @@ class GeneralDiagnosticsViewModel(
             onUpdateCacheCleared: (() -> Unit)? = null,
             build: AppBuildInfo? = null,
             networkStatus: NetworkStatusPort? = null,
-            networkProxyTest: NetworkProxyTestPort? = null,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -352,7 +314,6 @@ class GeneralDiagnosticsViewModel(
                     onUpdateCacheCleared = onUpdateCacheCleared,
                     build = build,
                     networkStatus = networkStatus,
-                    networkProxyTest = networkProxyTest,
                 ) as T
             }
         }

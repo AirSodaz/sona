@@ -139,20 +139,6 @@ internal fun com.sona.android.application.settings.HuggingFaceMirrorStrategy.des
 }
 
 @StringRes
-internal fun com.sona.android.application.settings.NetworkProxyMode.labelRes(): Int = when (this) {
-    com.sona.android.application.settings.NetworkProxyMode.SYSTEM -> R.string.network_proxy_mode_system
-    com.sona.android.application.settings.NetworkProxyMode.DIRECT -> R.string.network_proxy_mode_direct
-    com.sona.android.application.settings.NetworkProxyMode.CUSTOM -> R.string.network_proxy_mode_custom
-}
-
-@StringRes
-internal fun com.sona.android.application.settings.NetworkProxyMode.descriptionRes(): Int = when (this) {
-    com.sona.android.application.settings.NetworkProxyMode.SYSTEM -> R.string.network_proxy_mode_system_desc
-    com.sona.android.application.settings.NetworkProxyMode.DIRECT -> R.string.network_proxy_mode_direct_desc
-    com.sona.android.application.settings.NetworkProxyMode.CUSTOM -> R.string.network_proxy_mode_custom_desc
-}
-
-@StringRes
 internal fun com.sona.android.application.settings.MeteredDownloadPolicy.labelRes(): Int = when (this) {
     com.sona.android.application.settings.MeteredDownloadPolicy.ASK -> R.string.network_metered_policy_ask
     com.sona.android.application.settings.MeteredDownloadPolicy.ALLOW -> R.string.network_metered_policy_allow

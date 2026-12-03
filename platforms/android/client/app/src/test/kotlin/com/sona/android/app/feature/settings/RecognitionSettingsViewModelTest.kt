@@ -24,7 +24,6 @@ import com.sona.android.application.settings.GeneralSettingsPort
 import com.sona.android.application.settings.GitHubMirrorStrategy
 import com.sona.android.application.settings.HuggingFaceMirrorStrategy
 import com.sona.android.application.settings.MeteredDownloadPolicy
-import com.sona.android.application.settings.NetworkProxyConfig
 import com.sona.android.application.settings.NetworkStatusPort
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -199,7 +198,6 @@ private class FakeGeneralSettingsForRecognition(
     override suspend fun setGitHubCustomMirrorUrl(url: String?) = Unit
     override suspend fun setHuggingFaceMirror(strategy: HuggingFaceMirrorStrategy) = Unit
     override suspend fun setHuggingFaceCustomMirrorUrl(url: String?) = Unit
-    override suspend fun setNetworkProxy(proxy: NetworkProxyConfig) = Unit
     override suspend fun setMeteredDownloadPolicy(policy: MeteredDownloadPolicy) = Unit
     override suspend fun setLogLevel(level: AppLogLevel) = Unit
 }

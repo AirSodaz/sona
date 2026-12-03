@@ -14,21 +14,14 @@ import com.sona.android.application.settings.GeneralSettingsPort
 import com.sona.android.application.settings.GitHubMirrorStrategy
 import com.sona.android.application.settings.HuggingFaceMirrorStrategy
 import com.sona.android.application.settings.MeteredDownloadPolicy
-import com.sona.android.application.settings.NetworkProxyConfig
-import com.sona.android.application.settings.NetworkProxyMode
-import com.sona.android.application.settings.NetworkProxyTestPort
 import com.sona.android.application.settings.NetworkStatusPort
-import com.sona.android.application.settings.ProxyTestResult
 import com.sona.android.application.settings.StorageUsagePort
 import com.sona.android.application.settings.StorageUsageSummary
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -81,14 +74,6 @@ class GeneralDiagnosticsViewModelTest {
                 isUpdateSupported = false,
             ),
             networkStatus = NetworkStatusPort { true },
-            networkProxyTest = NetworkProxyTestPort { proxy, _ ->
-                ProxyTestResult(
-                    ok = true,
-                    latencyMs = 25L,
-                    testedUrl = "https://github.com",
-                    error = if (proxy.mode == NetworkProxyMode.CUSTOM) null else null,
-                )
-            },
         )
 
         mainDispatcherRule.dispatcher.scheduler.runCurrent()
@@ -100,8 +85,6 @@ class GeneralDiagnosticsViewModelTest {
         vm.setGitHubMirror(GitHubMirrorStrategy.GH_NET)
         vm.setHuggingFaceMirror(HuggingFaceMirrorStrategy.HF_MIRROR)
         vm.setMeteredDownloadPolicy(MeteredDownloadPolicy.ALLOW)
-        vm.setNetworkProxy(NetworkProxyConfig(mode = NetworkProxyMode.CUSTOM, url = "socks5://127.0.0.1:1080"))
-        vm.testNetworkProxy()
         vm.setLogLevel(AppLogLevel.DEBUG)
         vm.clearTemporaryCaches()
         vm.exportLogs("content://test/logs.txt")
@@ -112,8 +95,6 @@ class GeneralDiagnosticsViewModelTest {
         assertEquals(GitHubMirrorStrategy.GH_NET, vm.state.value.settings.githubMirror)
         assertEquals(HuggingFaceMirrorStrategy.HF_MIRROR, vm.state.value.settings.huggingfaceMirror)
         assertEquals(MeteredDownloadPolicy.ALLOW, vm.state.value.settings.meteredDownloadPolicy)
-        assertEquals(NetworkProxyMode.CUSTOM, vm.state.value.settings.networkProxy.mode)
-        assertEquals(25L, vm.state.value.proxyTestResult?.latencyMs)
         assertEquals(AppLogLevel.DEBUG, logger.currentLogLevel())
         assertEquals(1, logger.applyCalls)
         val report = transfers.publishedTexts.single()
@@ -122,55 +103,6 @@ class GeneralDiagnosticsViewModelTest {
         assertTrue(report.contains("Commit: abc1234 (dirty)"))
         assertTrue(report.contains("Update Supported: false"))
         assertEquals(GeneralDiagnosticsNotice.LOGS_EXPORTED, vm.state.value.notice)
-    }
-
-    @Test
-    fun `setNetworkProxy cancels in-flight proxy test and clears proxyTesting flag`() = runTest {
-        val gate = CompletableDeferred<ProxyTestResult>()
-        val repo = InMemoryGeneralSettingsPort()
-        val vm = GeneralDiagnosticsViewModel(
-            generalSettings = repo,
-            storageUsage = InMemoryStoragePort(),
-            diagnostics = DiagnosticsPort { mic, notif ->
-                DiagnosticsSummary(
-                    overallStatus = "ready",
-                    deviceAbi = "arm64-v8a",
-                    deviceTier = "high",
-                    cpuCores = 8,
-                    totalMemoryBytes = 8_000_000_000L,
-                    availableStorageBytes = 20_000_000_000L,
-                    microphonePermissionGranted = mic,
-                    notificationPermissionGranted = notif,
-                    liveModelCheck = DiagnosticsModelCheck("live", "Volcengine", true, "credential_configured"),
-                    batchModelCheck = DiagnosticsModelCheck("batch", "SenseVoice", true, "installed"),
-                    logFileSizeBytes = 0L,
-                    scannedAt = "2026-12-03T00:00:00Z",
-                )
-            },
-            appLogs = InMemoryAppLogPort(),
-            fileTransfers = InMemoryFileTransferPort(),
-            permissionChecker = { true to true },
-            onBeforeClearTempCaches = {},
-            onUpdateCacheCleared = {},
-            build = AppBuildInfo(
-                appName = "Sona",
-                versionName = "0.10.8",
-                versionCode = 1,
-                channel = AppUpdateChannel.DEV,
-            ),
-            networkStatus = NetworkStatusPort { false },
-            networkProxyTest = NetworkProxyTestPort { _, _ -> gate.await() },
-        )
-        mainDispatcherRule.dispatcher.scheduler.runCurrent()
-
-        vm.testNetworkProxy()
-        mainDispatcherRule.dispatcher.scheduler.runCurrent()
-        assertTrue(vm.state.value.proxyTesting)
-
-        vm.setNetworkProxy(NetworkProxyConfig(mode = NetworkProxyMode.DIRECT))
-        mainDispatcherRule.dispatcher.scheduler.runCurrent()
-        assertFalse(vm.state.value.proxyTesting)
-        assertNull(vm.state.value.proxyTestResult)
     }
 
     private class InMemoryGeneralSettingsPort : GeneralSettingsPort {
@@ -194,9 +126,6 @@ class GeneralDiagnosticsViewModelTest {
         }
         override suspend fun setHuggingFaceCustomMirrorUrl(url: String?) {
             flow.value = flow.value.copy(huggingfaceCustomMirrorUrl = url)
-        }
-        override suspend fun setNetworkProxy(proxy: NetworkProxyConfig) {
-            flow.value = flow.value.copy(networkProxy = proxy)
         }
         override suspend fun setMeteredDownloadPolicy(policy: MeteredDownloadPolicy) {
             flow.value = flow.value.copy(meteredDownloadPolicy = policy)

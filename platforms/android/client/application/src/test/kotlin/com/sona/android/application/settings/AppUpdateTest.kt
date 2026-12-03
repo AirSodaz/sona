@@ -86,7 +86,7 @@ class AppUpdateTest {
     }
 
     private fun checker(release: AppReleaseInfo) = CheckForAppUpdate(
-        AppUpdatePort { _, _, _ -> release },
+        AppUpdatePort { _, _ -> release },
     )
 
     private fun build(versionCode: Int = 11) = AppBuildInfo(

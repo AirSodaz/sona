@@ -18,123 +18,57 @@ import com.sona.android.application.settings.GitHubMirrorStrategy
 import com.sona.android.application.settings.HuggingFaceMirrorStrategy
 import com.sona.android.application.settings.MeteredDownloadPolicy
 import com.sona.android.application.settings.MirrorPreferences
-import com.sona.android.application.settings.NetworkProxyConfig
-import com.sona.android.application.settings.NetworkProxyMode
-import com.sona.android.application.sync.SyncSecretStorePort
 import java.io.IOException
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.flow.map
 
 class AndroidGeneralSettingsRepository internal constructor(
     private val dataStore: DataStore<Preferences>,
     private val defaultLogLevel: AppLogLevel = AppLogLevel.INFO,
-    secretStore: SyncSecretStorePort? = null,
 ) : GeneralSettingsPort {
-    private val effectiveSecretStore: SyncSecretStorePort = secretStore ?: InMemorySyncSecretStore()
-    private val secretVersion = MutableStateFlow(0L)
-    private val migrationMutex = Mutex()
-
-    override val settings: Flow<GeneralSettings> = combine(
-        dataStore.data.catch { error ->
+    override val settings: Flow<GeneralSettings> = dataStore.data
+        .catch { error ->
             if (error is IOException) {
                 emit(emptyPreferences())
             } else {
                 throw error
             }
-        },
-        secretVersion,
-    ) { preferences, _ ->
-        val legacyMirrors = MirrorPreferences.fromLegacyMirror(preferences[DOWNLOAD_MIRROR])
-        val githubMirror = preferences[GITHUB_MIRROR]
-            ?.let(GitHubMirrorStrategy::fromWireValue)
-            ?: legacyMirrors.githubMirror
-        val huggingfaceMirror = preferences[HUGGINGFACE_MIRROR]
-            ?.let(HuggingFaceMirrorStrategy::fromWireValue)
-            ?: legacyMirrors.huggingfaceMirror
-        val meteredDownloadPolicy = preferences[METERED_DOWNLOAD_POLICY]
-            ?.let(MeteredDownloadPolicy::fromWireValue)
-            ?: if (preferences[WIFI_ONLY_UPDATES] == true) {
-                MeteredDownloadPolicy.BLOCK
-            } else {
-                MeteredDownloadPolicy.ASK
-            }
-
-        val legacyPassword = preferences[PROXY_PASSWORD]?.takeIf { it.isNotEmpty() }
-        var storedPassword = readStoredProxyPassword()
-        val hasStaleBypassPrefs =
-            preferences.contains(PROXY_BYPASS) || preferences.contains(PROXY_BYPASS_LAN_V2_MIGRATED)
-
-        if (legacyPassword != null || preferences.contains(PROXY_PASSWORD) || hasStaleBypassPrefs) {
-            migrationMutex.withLock {
-                if (legacyPassword != null && storedPassword == null) {
-                    val migrated = writeStoredProxyPassword(legacyPassword)
-                    if (migrated) {
-                        storedPassword = legacyPassword
-                    }
-                }
-                val canRemoveLegacyPassword = legacyPassword == null || storedPassword != null
-                if ((preferences.contains(PROXY_PASSWORD) && canRemoveLegacyPassword) || hasStaleBypassPrefs) {
-                    dataStore.edit { editable ->
-                        if (canRemoveLegacyPassword) {
-                            editable.remove(PROXY_PASSWORD)
-                        }
-                        editable.remove(PROXY_BYPASS)
-                        editable.remove(PROXY_BYPASS_LAN_V2_MIGRATED)
-                    }
-                }
-            }
         }
+        .map { preferences ->
+            val legacyMirrors = MirrorPreferences.fromLegacyMirror(preferences[DOWNLOAD_MIRROR])
+            val githubMirror = preferences[GITHUB_MIRROR]
+                ?.let(GitHubMirrorStrategy::fromWireValue)
+                ?: legacyMirrors.githubMirror
+            val huggingfaceMirror = preferences[HUGGINGFACE_MIRROR]
+                ?.let(HuggingFaceMirrorStrategy::fromWireValue)
+                ?: legacyMirrors.huggingfaceMirror
+            val meteredDownloadPolicy = preferences[METERED_DOWNLOAD_POLICY]
+                ?.let(MeteredDownloadPolicy::fromWireValue)
+                ?: if (preferences[WIFI_ONLY_UPDATES] == true) {
+                    MeteredDownloadPolicy.BLOCK
+                } else {
+                    MeteredDownloadPolicy.ASK
+                }
 
-        val networkProxy = NetworkProxyConfig(
-            mode = NetworkProxyMode.fromWireValue(preferences[PROXY_MODE]),
-            url = preferences[PROXY_URL].orEmpty(),
-            username = preferences[PROXY_USERNAME]?.takeIf { it.isNotBlank() },
-            password = storedPassword ?: legacyPassword,
-        )
-
-        GeneralSettings(
-            autoCheckUpdates = preferences[AUTO_CHECK_UPDATES] ?: true,
-            ignoredUpdateVersionCode = preferences[IGNORED_UPDATE_VERSION_CODE],
-            githubMirror = githubMirror,
-            githubCustomMirrorUrl = preferences[GITHUB_CUSTOM_MIRROR_URL]?.takeIf { it.isNotBlank() },
-            huggingfaceMirror = huggingfaceMirror,
-            huggingfaceCustomMirrorUrl = preferences[HUGGINGFACE_CUSTOM_MIRROR_URL]
-                ?.takeIf { it.isNotBlank() },
-            networkProxy = networkProxy,
-            meteredDownloadPolicy = meteredDownloadPolicy,
-            logLevel = AppLogLevel.fromWireValue(preferences[LOG_LEVEL], defaultLogLevel),
-        )
-    }.distinctUntilChanged()
-
-    private suspend fun readStoredProxyPassword(): String? = try {
-        effectiveSecretStore.get(PROXY_PASSWORD_SECRET_KEY)
-            ?.decodeToString()
-            ?.takeIf { it.isNotEmpty() }
-    } catch (error: CancellationException) {
-        throw error
-    } catch (_: Throwable) {
-        null
-    }
-
-    private suspend fun writeStoredProxyPassword(password: String): Boolean = try {
-        effectiveSecretStore.set(PROXY_PASSWORD_SECRET_KEY, password.encodeToByteArray())
-        true
-    } catch (error: CancellationException) {
-        throw error
-    } catch (_: Throwable) {
-        false
-    }
+            GeneralSettings(
+                autoCheckUpdates = preferences[AUTO_CHECK_UPDATES] ?: true,
+                ignoredUpdateVersionCode = preferences[IGNORED_UPDATE_VERSION_CODE],
+                githubMirror = githubMirror,
+                githubCustomMirrorUrl = preferences[GITHUB_CUSTOM_MIRROR_URL]?.takeIf { it.isNotBlank() },
+                huggingfaceMirror = huggingfaceMirror,
+                huggingfaceCustomMirrorUrl = preferences[HUGGINGFACE_CUSTOM_MIRROR_URL]
+                    ?.takeIf { it.isNotBlank() },
+                meteredDownloadPolicy = meteredDownloadPolicy,
+                logLevel = AppLogLevel.fromWireValue(preferences[LOG_LEVEL], defaultLogLevel),
+            )
+        }
+        .distinctUntilChanged()
 
     override suspend fun load(): GeneralSettings = settings.first()
 
@@ -182,34 +116,6 @@ class AndroidGeneralSettingsRepository internal constructor(
         }
     }
 
-    override suspend fun setNetworkProxy(proxy: NetworkProxyConfig) {
-        val normalized = proxy.normalizedForStorage()
-        val password = normalized.password
-        if (password.isNullOrEmpty()) {
-            effectiveSecretStore.delete(PROXY_PASSWORD_SECRET_KEY)
-        } else {
-            effectiveSecretStore.set(PROXY_PASSWORD_SECRET_KEY, password.encodeToByteArray())
-        }
-        dataStore.edit { preferences ->
-            preferences[PROXY_MODE] = normalized.mode.wireValue
-            if (normalized.url.isEmpty()) {
-                preferences.remove(PROXY_URL)
-            } else {
-                preferences[PROXY_URL] = normalized.url
-            }
-            val username = normalized.username
-            if (username == null) {
-                preferences.remove(PROXY_USERNAME)
-            } else {
-                preferences[PROXY_USERNAME] = username
-            }
-            preferences.remove(PROXY_PASSWORD)
-            preferences.remove(PROXY_BYPASS)
-            preferences.remove(PROXY_BYPASS_LAN_V2_MIGRATED)
-        }
-        secretVersion.update { it + 1L }
-    }
-
     override suspend fun setMeteredDownloadPolicy(policy: MeteredDownloadPolicy) {
         dataStore.edit { it[METERED_DOWNLOAD_POLICY] = policy.wireValue }
     }
@@ -220,7 +126,6 @@ class AndroidGeneralSettingsRepository internal constructor(
 
     companion object {
         private const val DATASTORE_NAME = "general_settings"
-        internal const val PROXY_PASSWORD_SECRET_KEY = "network.proxy.password"
         private val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
         private val WIFI_ONLY_UPDATES = booleanPreferencesKey("wifi_only_updates")
         private val IGNORED_UPDATE_VERSION_CODE = intPreferencesKey("ignored_update_version_code")
@@ -230,13 +135,6 @@ class AndroidGeneralSettingsRepository internal constructor(
         private val HUGGINGFACE_MIRROR = stringPreferencesKey("huggingface_mirror")
         private val HUGGINGFACE_CUSTOM_MIRROR_URL =
             stringPreferencesKey("huggingface_custom_mirror_url")
-        private val PROXY_MODE = stringPreferencesKey("network_proxy_mode")
-        private val PROXY_URL = stringPreferencesKey("network_proxy_url")
-        private val PROXY_USERNAME = stringPreferencesKey("network_proxy_username")
-        private val PROXY_PASSWORD = stringPreferencesKey("network_proxy_password")
-        private val PROXY_BYPASS = stringPreferencesKey("network_proxy_bypass")
-        private val PROXY_BYPASS_LAN_V2_MIGRATED =
-            booleanPreferencesKey("network_proxy_bypass_lan_v2_migrated")
         private val METERED_DOWNLOAD_POLICY = stringPreferencesKey("metered_download_policy")
         private val LOG_LEVEL = stringPreferencesKey("log_level")
 
@@ -244,7 +142,6 @@ class AndroidGeneralSettingsRepository internal constructor(
         fun create(
             context: Context,
             isDebugBuild: Boolean,
-            secretStore: SyncSecretStorePort? = null,
         ): AndroidGeneralSettingsRepository =
             AndroidGeneralSettingsRepository(
                 dataStore = PreferenceDataStoreFactory.create(
@@ -255,21 +152,6 @@ class AndroidGeneralSettingsRepository internal constructor(
                     },
                 ),
                 defaultLogLevel = if (isDebugBuild) AppLogLevel.DEBUG else AppLogLevel.INFO,
-                secretStore = secretStore,
             )
-
-        private class InMemorySyncSecretStore : SyncSecretStorePort {
-            private val values = mutableMapOf<String, ByteArray>()
-
-            override suspend fun get(logicalKey: String): ByteArray? = values[logicalKey]?.copyOf()
-
-            override suspend fun set(logicalKey: String, value: ByteArray) {
-                values[logicalKey] = value.copyOf()
-            }
-
-            override suspend fun delete(logicalKey: String) {
-                values.remove(logicalKey)
-            }
-        }
     }
 }
