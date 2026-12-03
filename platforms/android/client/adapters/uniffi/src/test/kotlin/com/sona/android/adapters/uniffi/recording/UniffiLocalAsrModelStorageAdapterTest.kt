@@ -5,6 +5,11 @@ import com.sona.android.application.recording.LocalAsrDownloadProgress
 import com.sona.android.application.recording.LocalAsrDownloadProgressListener
 import com.sona.android.application.recording.LocalAsrDownloadStage
 import com.sona.android.application.settings.DownloadMirror
+import com.sona.android.application.settings.GitHubMirrorStrategy
+import com.sona.android.application.settings.HuggingFaceMirrorStrategy
+import com.sona.android.application.settings.MirrorPreferences
+import com.sona.android.application.settings.NetworkProxyConfig
+import com.sona.android.application.settings.NetworkProxyMode
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -31,7 +36,8 @@ class UniffiLocalAsrModelStorageAdapterTest {
         )
 
         assertEquals("sensevoice", listed.id)
-        assertEquals("ghnet", bindings.lastDownloadMirror)
+        assertEquals(GitHubMirrorStrategy.GH_NET, bindings.lastMirrorPreferences?.githubMirror)
+        assertEquals(NetworkProxyMode.SYSTEM, bindings.lastProxy?.mode)
         assertEquals("SenseVoice", listed.displayName)
         assertEquals("/data/models/sensevoice", listed.config.modelPath)
         assertEquals("model.int8.onnx", listed.config.fileConfig?.model)
@@ -77,7 +83,8 @@ private class FakeBindings(
 ) : UniffiLocalAsrModelStorageBindings {
     var deletedModelId: String? = null
     var deletedModelsDir: String? = null
-    var lastDownloadMirror: String? = null
+    var lastMirrorPreferences: MirrorPreferences? = null
+    var lastProxy: NetworkProxyConfig? = null
 
     override fun list(modelsDir: String, numThreads: UInt): List<FfiInstalledLocalAsrModel> =
         customModels ?: listOf(installedModel(numThreads))
@@ -86,10 +93,12 @@ private class FakeBindings(
         modelId: String,
         modelsDir: String,
         numThreads: UInt,
-        mirror: String?,
+        mirrorPreferences: MirrorPreferences,
+        proxy: NetworkProxyConfig,
         observer: FfiModelDownloadObserver,
     ): FfiInstalledLocalAsrModel {
-        lastDownloadMirror = mirror
+        lastMirrorPreferences = mirrorPreferences
+        lastProxy = proxy
         observer.onProgress(
             FfiModelDownloadProgress(
                 modelId = modelId,

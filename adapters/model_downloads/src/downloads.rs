@@ -1,5 +1,6 @@
 use reqwest::header::RANGE;
 use sha2::{Digest, Sha256};
+use sona_core::network::{NetworkProxyConfig, global_network_proxy_config};
 use std::io::SeekFrom;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -152,28 +153,32 @@ impl DownloadClient {
     }
 
     pub fn try_new() -> Result<Self, DownloadError> {
+        Self::from_proxy_config(&global_network_proxy_config())
+    }
+
+    pub fn from_proxy_config(proxy: &NetworkProxyConfig) -> Result<Self, DownloadError> {
+        let builder = reqwest::Client::builder()
+            .user_agent("Sona/1.0")
+            .connect_timeout(CONNECT_TIMEOUT)
+            .read_timeout(READ_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() > MAX_REDIRECTS {
+                    return attempt.error("too many model download redirects");
+                }
+                let started_with_https = attempt
+                    .previous()
+                    .first()
+                    .is_some_and(|url| url.scheme() == "https");
+                if started_with_https && attempt.url().scheme() != "https" {
+                    return attempt.error("model download redirect cannot downgrade HTTPS");
+                }
+                attempt.follow()
+            }));
+        let builder = apply_proxy_to_reqwest_builder(builder, proxy)?;
         Ok(Self {
-            client: reqwest::Client::builder()
-                .user_agent("Sona/1.0")
-                .connect_timeout(CONNECT_TIMEOUT)
-                .read_timeout(READ_TIMEOUT)
-                .redirect(reqwest::redirect::Policy::custom(|attempt| {
-                    if attempt.previous().len() > MAX_REDIRECTS {
-                        return attempt.error("too many model download redirects");
-                    }
-                    let started_with_https = attempt
-                        .previous()
-                        .first()
-                        .is_some_and(|url| url.scheme() == "https");
-                    if started_with_https && attempt.url().scheme() != "https" {
-                        return attempt.error("model download redirect cannot downgrade HTTPS");
-                    }
-                    attempt.follow()
-                }))
-                .build()
-                .map_err(|error| DownloadError::HttpClient {
-                    reason: error.to_string(),
-                })?,
+            client: builder.build().map_err(|error| DownloadError::HttpClient {
+                reason: error.to_string(),
+            })?,
         })
     }
 
@@ -189,6 +194,15 @@ impl DownloadClient {
     pub fn http_client(&self) -> &reqwest::Client {
         &self.client
     }
+}
+
+/// Applies Sona's unified [`NetworkProxyConfig`] to a `reqwest::ClientBuilder`.
+pub fn apply_proxy_to_reqwest_builder(
+    builder: reqwest::ClientBuilder,
+    proxy: &NetworkProxyConfig,
+) -> Result<reqwest::ClientBuilder, DownloadError> {
+    sona_core::apply_network_proxy_to_reqwest_builder!(builder, proxy)
+        .map_err(|reason| DownloadError::HttpClient { reason })
 }
 
 pub async fn remove_download_file(temp_path: &Path) {
@@ -502,6 +516,70 @@ async fn open_and_lock_download_file(temp_path: &Path) -> Result<tokio::fs::File
         return Err(DownloadError::AlreadyInProgress);
     }
     Ok(tokio::fs::File::from_std(std_file))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProxyProbeResult {
+    pub ok: bool,
+    pub latency_ms: u64,
+    pub tested_url: String,
+    pub error: Option<String>,
+}
+
+/// Tests connectivity through the provided [`NetworkProxyConfig`] against a target URL.
+pub async fn probe_proxy_connection(
+    proxy: &NetworkProxyConfig,
+    target_url: Option<&str>,
+) -> ProxyProbeResult {
+    let tested_url = target_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("https://github.com")
+        .to_string();
+
+    let start = std::time::Instant::now();
+    let client = match DownloadClient::from_proxy_config(proxy) {
+        Ok(client) => client,
+        Err(err) => {
+            return ProxyProbeResult {
+                ok: false,
+                latency_ms: start.elapsed().as_millis() as u64,
+                tested_url,
+                error: Some(err.to_string()),
+            };
+        }
+    };
+
+    let response = client
+        .http_client()
+        .head(&tested_url)
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await;
+
+    let latency_ms = start.elapsed().as_millis() as u64;
+    match response {
+        Ok(resp) if resp.status().is_success() || resp.status().is_redirection() => {
+            ProxyProbeResult {
+                ok: true,
+                latency_ms,
+                tested_url,
+                error: None,
+            }
+        }
+        Ok(resp) => ProxyProbeResult {
+            ok: false,
+            latency_ms,
+            tested_url,
+            error: Some(format!("HTTP {}", resp.status())),
+        },
+        Err(err) => ProxyProbeResult {
+            ok: false,
+            latency_ms,
+            tested_url,
+            error: Some(err.to_string()),
+        },
+    }
 }
 
 #[cfg(test)]

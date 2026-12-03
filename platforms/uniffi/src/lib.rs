@@ -55,7 +55,7 @@ pub use mapper::{
     FfiDiagnosticsPathStatusesV1, FfiDiagnosticsSelectedModelsV1, FfiDiagnosticsSnapshotV1,
     FfiDiscoveredVaultSummaryV1, FfiExportFormatV1, FfiExportModeV1,
     FfiExportTranscriptFileRequestV1, FfiExportTranscriptFileResultV1, FfiFileUsageCategoryV1,
-    FfiHistoryAudioStatusV1, FfiHistoryCommitTranscriptEditRequestV1,
+    FfiGitHubMirrorStrategy, FfiHistoryAudioStatusV1, FfiHistoryCommitTranscriptEditRequestV1,
     FfiHistoryCommitTranscriptEditResultV1, FfiHistoryCompleteLiveDraftRequestV1,
     FfiHistoryCreateLiveDraftRequestV1, FfiHistoryCreateTranscriptSnapshotRequestV1,
     FfiHistoryDeleteItemsRequestV1, FfiHistoryDraftSourcePatchV1, FfiHistoryDraftSourceV1,
@@ -69,49 +69,50 @@ pub use mapper::{
     FfiHistoryWorkspaceQueryRequestV1, FfiHistoryWorkspaceQueryResultV1,
     FfiHistoryWorkspaceScopeV1, FfiHistoryWorkspaceSearchRangeV1,
     FfiHistoryWorkspaceSearchSnippetV1, FfiHistoryWorkspaceSortOrderV1,
-    FfiHistoryWorkspaceSummaryV1, FfiHybridLogicalClockV1, FfiInstalledLocalAsrModel,
-    FfiLiveRecordingDraftResultV1, FfiLlmCapabilityPolicyV1, FfiLlmCompletionOptionsV1,
-    FfiLlmCompletionRequestV1, FfiLlmCompletionResponse, FfiLlmConfig, FfiLlmExecutionMetadata,
-    FfiLlmGenerateRequestV1, FfiLlmGenerateSourceV1, FfiLlmModality, FfiLlmModelMetadataSource,
-    FfiLlmModelSummary, FfiLlmModelsRequestV1, FfiLlmPromptCachePolicyV1, FfiLlmPromptChunk,
-    FfiLlmProvider, FfiLlmProviderDefaults, FfiLlmProviderStrategy, FfiLlmResponseFormatKind,
-    FfiLlmResponseFormatV1, FfiLlmSegmentInput, FfiLlmTaskChunk, FfiLlmTaskFinal,
-    FfiLlmTaskProgress, FfiLlmTaskText, FfiLlmTaskType, FfiLlmTokenUsage,
-    FfiLlmUsageDashboardStatsV1, FfiModelArtifact, FfiModelCatalogGroup, FfiModelCatalogModel,
-    FfiModelCatalogPathMatchToken, FfiModelCatalogRestoreDefaults, FfiModelCatalogSection,
-    FfiModelCatalogSectionType, FfiModelCatalogSelectedIds, FfiModelCatalogSelectionOptions,
-    FfiModelCatalogSnapshot, FfiModelDependencyConfigKey, FfiModelDependencyRequest,
-    FfiModelDependencyRequestsForModel, FfiModelFileConfig, FfiModelIdByNormalizedPathEntry,
-    FfiModelPathByIdEntry, FfiModelRules, FfiModelSelectionOption, FfiModelSelectionPaths,
+    FfiHistoryWorkspaceSummaryV1, FfiHuggingFaceMirrorStrategy, FfiHybridLogicalClockV1,
+    FfiInstalledLocalAsrModel, FfiLiveRecordingDraftResultV1, FfiLlmCapabilityPolicyV1,
+    FfiLlmCompletionOptionsV1, FfiLlmCompletionRequestV1, FfiLlmCompletionResponse, FfiLlmConfig,
+    FfiLlmExecutionMetadata, FfiLlmGenerateRequestV1, FfiLlmGenerateSourceV1, FfiLlmModality,
+    FfiLlmModelMetadataSource, FfiLlmModelSummary, FfiLlmModelsRequestV1,
+    FfiLlmPromptCachePolicyV1, FfiLlmPromptChunk, FfiLlmProvider, FfiLlmProviderDefaults,
+    FfiLlmProviderStrategy, FfiLlmResponseFormatKind, FfiLlmResponseFormatV1, FfiLlmSegmentInput,
+    FfiLlmTaskChunk, FfiLlmTaskFinal, FfiLlmTaskProgress, FfiLlmTaskText, FfiLlmTaskType,
+    FfiLlmTokenUsage, FfiLlmUsageDashboardStatsV1, FfiMirrorPreferences, FfiModelArtifact,
+    FfiModelCatalogGroup, FfiModelCatalogModel, FfiModelCatalogPathMatchToken,
+    FfiModelCatalogRestoreDefaults, FfiModelCatalogSection, FfiModelCatalogSectionType,
+    FfiModelCatalogSelectedIds, FfiModelCatalogSelectionOptions, FfiModelCatalogSnapshot,
+    FfiModelDependencyConfigKey, FfiModelDependencyRequest, FfiModelDependencyRequestsForModel,
+    FfiModelFileConfig, FfiModelIdByNormalizedPathEntry, FfiModelPathByIdEntry, FfiModelRules,
+    FfiModelSelectionOption, FfiModelSelectionPaths, FfiNetworkProxyConfig, FfiNetworkProxyMode,
     FfiOnlineAsrBatchCapability, FfiOnlineAsrCapability, FfiOnlineAsrLocalFileBatchMode,
     FfiOnlineAsrProvider, FfiOnlineAsrProviderRequest, FfiOnlineAsrProviderSpec,
     FfiOnlineAsrSupportedModel, FfiOnlineAsrUiField, FfiOverviewStatsV1, FfiPolishMode,
     FfiPolishSegmentsRequest, FfiPolishedSegment, FfiPreparedBackupImportV1, FfiPresetModel,
     FfiProjectCreateInputV1, FfiProjectRecordV1, FfiProjectRepositorySnapshotV1,
-    FfiProjectUpdateInputV1, FfiRecoveredQueueItemV1, FfiRecoveredTranscriptSegmentV1,
-    FfiRecoveredTranscriptTimingUnitV1, FfiRecoveredTranscriptTimingV1, FfiRecoveryFileStatV1,
-    FfiRecoveryItemInputV1, FfiRecoveryItemStageV1, FfiRecoveryQueueStatusV1,
-    FfiRecoveryResolutionV1, FfiRecoverySnapshotV1, FfiRecoverySourceV1,
-    FfiRequiredCompanionModels, FfiResolvedModelDownload, FfiRuntimeEnvironmentStatusV1,
-    FfiRuntimePathKind, FfiRuntimePathStatus, FfiSecret, FfiSpeakerAttribution,
-    FfiSpeakerCandidate, FfiSpeakerLeaderV1, FfiSpeakerStatsV1, FfiSpeakerTag,
-    FfiSqliteIndexUsageEntryV1, FfiSqliteUsageSummaryV1, FfiStorageUsageCategoriesV1,
-    FfiStorageUsageSnapshotV1, FfiStringPatchV1, FfiSummarizeTranscriptRequest,
-    FfiSummarySegmentInput, FfiSummaryTemplateConfig, FfiSyncCausalContextV1,
-    FfiSyncChangePasswordRequestV1, FfiSyncConflictDetailV1, FfiSyncConflictKindV1,
-    FfiSyncConflictResolutionV1, FfiSyncConflictSummaryV1, FfiSyncCreateRequestV1,
-    FfiSyncCreateResultV1, FfiSyncEntityKeyV1, FfiSyncEntityKindV1, FfiSyncErrorSnapshotV1,
-    FfiSyncJoinPreviewV1, FfiSyncJoinRequestV1, FfiSyncLifecycleStateV1, FfiSyncOperationKindV1,
-    FfiSyncOperationV1, FfiSyncPairingInfoV1, FfiSyncPresetV1, FfiSyncProviderDescriptorV1,
-    FfiSyncProviderInputV1, FfiSyncRunResultV1, FfiSyncStatusSnapshotV1, FfiSyncUnlockRequestV1,
-    FfiSyncVersionV1, FfiTaskLedgerKindV1, FfiTaskLedgerPatchV1, FfiTaskLedgerRecordV1,
-    FfiTaskLedgerSnapshotV1, FfiTaskLedgerStatusV1, FfiTimestampSupportHint,
-    FfiTranscriptEditOperationV1, FfiTranscriptSegment, FfiTranscriptSnapshotMetadataV1,
-    FfiTranscriptSnapshotReasonV1, FfiTranscriptSnapshotRecordV1, FfiTranscriptSummaryRecordV1,
-    FfiTranscriptTiming, FfiTranscriptTimingLevel, FfiTranscriptTimingSource,
-    FfiTranscriptTimingUnit, FfiTranscriptUpdate, FfiTranslateSegmentsRequest,
-    FfiTranslatedSegment, FfiUsageBreakdownV1, FfiUsageTrendPointV1, FfiVoiceTypingReadinessV1,
-    FfiVolcengineDoubaoAsrConfig, FfiWebviewCacheUsageCategoryV1,
+    FfiProjectUpdateInputV1, FfiProxyTestResult, FfiRecoveredQueueItemV1,
+    FfiRecoveredTranscriptSegmentV1, FfiRecoveredTranscriptTimingUnitV1,
+    FfiRecoveredTranscriptTimingV1, FfiRecoveryFileStatV1, FfiRecoveryItemInputV1,
+    FfiRecoveryItemStageV1, FfiRecoveryQueueStatusV1, FfiRecoveryResolutionV1,
+    FfiRecoverySnapshotV1, FfiRecoverySourceV1, FfiRequiredCompanionModels,
+    FfiResolvedModelDownload, FfiRuntimeEnvironmentStatusV1, FfiRuntimePathKind,
+    FfiRuntimePathStatus, FfiSecret, FfiSpeakerAttribution, FfiSpeakerCandidate,
+    FfiSpeakerLeaderV1, FfiSpeakerStatsV1, FfiSpeakerTag, FfiSqliteIndexUsageEntryV1,
+    FfiSqliteUsageSummaryV1, FfiStorageUsageCategoriesV1, FfiStorageUsageSnapshotV1,
+    FfiStringPatchV1, FfiSummarizeTranscriptRequest, FfiSummarySegmentInput,
+    FfiSummaryTemplateConfig, FfiSyncCausalContextV1, FfiSyncChangePasswordRequestV1,
+    FfiSyncConflictDetailV1, FfiSyncConflictKindV1, FfiSyncConflictResolutionV1,
+    FfiSyncConflictSummaryV1, FfiSyncCreateRequestV1, FfiSyncCreateResultV1, FfiSyncEntityKeyV1,
+    FfiSyncEntityKindV1, FfiSyncErrorSnapshotV1, FfiSyncJoinPreviewV1, FfiSyncJoinRequestV1,
+    FfiSyncLifecycleStateV1, FfiSyncOperationKindV1, FfiSyncOperationV1, FfiSyncPairingInfoV1,
+    FfiSyncPresetV1, FfiSyncProviderDescriptorV1, FfiSyncProviderInputV1, FfiSyncRunResultV1,
+    FfiSyncStatusSnapshotV1, FfiSyncUnlockRequestV1, FfiSyncVersionV1, FfiTaskLedgerKindV1,
+    FfiTaskLedgerPatchV1, FfiTaskLedgerRecordV1, FfiTaskLedgerSnapshotV1, FfiTaskLedgerStatusV1,
+    FfiTimestampSupportHint, FfiTranscriptEditOperationV1, FfiTranscriptSegment,
+    FfiTranscriptSnapshotMetadataV1, FfiTranscriptSnapshotReasonV1, FfiTranscriptSnapshotRecordV1,
+    FfiTranscriptSummaryRecordV1, FfiTranscriptTiming, FfiTranscriptTimingLevel,
+    FfiTranscriptTimingSource, FfiTranscriptTimingUnit, FfiTranscriptUpdate,
+    FfiTranslateSegmentsRequest, FfiTranslatedSegment, FfiUsageBreakdownV1, FfiUsageTrendPointV1,
+    FfiVoiceTypingReadinessV1, FfiVolcengineDoubaoAsrConfig, FfiWebviewCacheUsageCategoryV1,
 };
 pub use model_bridge::{FfiModelDownloadObserver, FfiModelDownloadProgress, FfiModelDownloadStage};
 pub use sona_context::SonaContext;
@@ -1277,6 +1278,26 @@ pub async fn download_local_asr_model_with_mirror(
 }
 
 #[uniffi::export(async_runtime = "tokio")]
+pub async fn download_local_asr_model_with_network(
+    model_id: String,
+    models_dir: String,
+    num_threads: u32,
+    mirror_preferences: FfiMirrorPreferences,
+    proxy: FfiNetworkProxyConfig,
+    observer: std::sync::Arc<dyn FfiModelDownloadObserver>,
+) -> SonaCoreBindingResult<FfiInstalledLocalAsrModel> {
+    model_bridge::download_local_asr_model_with_network(
+        model_id,
+        models_dir,
+        num_threads,
+        mirror_preferences,
+        proxy,
+        observer,
+    )
+    .await
+}
+
+#[uniffi::export(async_runtime = "tokio")]
 pub async fn validate_local_asr_model(
     model_id: String,
     models_dir: String,
@@ -1313,6 +1334,19 @@ pub fn resolve_effective_config_json(
     project_json: Option<String>,
 ) -> SonaCoreBindingResult<String> {
     config_bridge::resolve_effective_config_json(global_config_json, project_json)
+}
+
+#[uniffi::export]
+pub fn set_global_network_proxy(proxy: FfiNetworkProxyConfig) -> SonaCoreBindingResult<()> {
+    config_bridge::set_global_network_proxy(proxy)
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn test_network_proxy(
+    proxy: FfiNetworkProxyConfig,
+    target_url: Option<String>,
+) -> SonaCoreBindingResult<FfiProxyTestResult> {
+    config_bridge::test_network_proxy(proxy, target_url).await
 }
 
 #[uniffi::export]
@@ -2737,7 +2771,7 @@ mod tests {
         let config: serde_json::Value =
             serde_json::from_str(&config_bridge::default_config_json()).unwrap();
 
-        assert_eq!(config["configVersion"], 9);
+        assert_eq!(config["configVersion"], 10);
         assert_eq!(
             config["asr"]["selections"]["batch"]["mode"],
             serde_json::json!("batch")
@@ -2786,7 +2820,7 @@ mod tests {
             serde_json::from_str(&migrated.config_json).unwrap();
 
         assert!(migrated.migrated);
-        assert_eq!(migrated_config["configVersion"], 9);
+        assert_eq!(migrated_config["configVersion"], 10);
         assert_eq!(migrated_config["summaryEnabled"], true);
 
         let effective = config_bridge::resolve_effective_config_json(

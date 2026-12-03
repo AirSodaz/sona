@@ -670,11 +670,11 @@ pub async fn execute_aimux_batch(
         MAX_ONLINE_STREAM_DOWNLOAD_BYTES
     };
     let (bytes, media_type) = if is_network_stream {
-        let client = reqwest::Client::builder()
-            .connect_timeout(std::time::Duration::from_secs(15))
-            .timeout(std::time::Duration::from_secs(300))
-            .build()
-            .map_err(|e| AsrPortError::runtime(format!("Failed to build HTTP client: {e}")))?;
+        let client = crate::build_online_asr_http_client(
+            reqwest::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(15))
+                .timeout(std::time::Duration::from_secs(300)),
+        )?;
 
         let response = client.get(trimmed_url).send().await.map_err(|e| {
             let kind = if e.is_timeout() {

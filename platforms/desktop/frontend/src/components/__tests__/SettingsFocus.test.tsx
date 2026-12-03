@@ -82,6 +82,9 @@ vi.mock('../settings/SettingsStorageTab', () => ({
 vi.mock('../settings/SettingsSyncTab', () => ({
   SettingsSyncTab: () => <div>Sync Tab</div>,
 }));
+vi.mock('../settings/SettingsNetworkTab', () => ({
+  SettingsNetworkTab: () => <div>Network Tab</div>,
+}));
 vi.mock('../settings/SettingsLLMServiceTab', () => ({
   SettingsLLMServiceTab: () => <div>LLM Service Tab</div>,
 }));
@@ -174,15 +177,15 @@ describe('Settings Focus Trap & Navigation', () => {
     // Reset mock
     setActiveTabMock.mockClear();
 
-    // Arrow Up -> Should switch to 'sync' (loops around from general)
+    // Arrow Up -> Should switch to 'network' (loops around from general)
     fireEvent.keyDown(tablist, { key: 'ArrowUp' });
-    expect(setActiveTabMock).toHaveBeenCalledWith('sync');
+    expect(setActiveTabMock).toHaveBeenCalledWith('network');
     // Reset mock
     setActiveTabMock.mockClear();
 
-    // End -> Should switch to 'sync' (last)
+    // End -> Should switch to 'network' (last)
     fireEvent.keyDown(tablist, { key: 'End' });
-    expect(setActiveTabMock).toHaveBeenCalledWith('sync');
+    expect(setActiveTabMock).toHaveBeenCalledWith('network');
     // Reset mock
     setActiveTabMock.mockClear();
 
@@ -212,6 +215,7 @@ describe('Settings Focus Trap & Navigation', () => {
       'settings.llm.title',
       'settings.storage.title',
       'settings.sync.title',
+      'settings.network.title',
     ]);
   });
 
@@ -246,9 +250,9 @@ describe('Settings Focus Trap & Navigation', () => {
 
     const tablist = screen.getByRole('tablist');
 
-    // ArrowUp from unlisted (currentIndex === -1) wraps to the last tab (sync)
+    // ArrowUp from unlisted (currentIndex === -1) wraps to the last tab (network)
     fireEvent.keyDown(tablist, { key: 'ArrowUp' });
-    expect(setActiveTabMock).toHaveBeenCalledWith('sync');
+    expect(setActiveTabMock).toHaveBeenCalledWith('network');
 
     setActiveTabMock.mockClear();
 
@@ -275,7 +279,7 @@ describe('Settings Focus Trap & Navigation', () => {
     setActiveTabMock.mockClear();
 
     fireEvent.keyDown(window, { key: 'Tab', ctrlKey: true, shiftKey: true });
-    expect(setActiveTabMock).toHaveBeenCalledWith('sync');
+    expect(setActiveTabMock).toHaveBeenCalledWith('network');
   });
 
   it('wraps to last tab with ctrl+shift+tab when active tab is unlisted/migrated', () => {
@@ -284,7 +288,7 @@ describe('Settings Focus Trap & Navigation', () => {
     render(<Settings isOpen={true} onClose={onClose} />);
 
     fireEvent.keyDown(window, { key: 'Tab', ctrlKey: true, shiftKey: true });
-    expect(setActiveTabMock).toHaveBeenCalledWith('sync');
+    expect(setActiveTabMock).toHaveBeenCalledWith('network');
   });
 
   it('updates migratedSubtitleTool when prewarmed Settings opens with initialTab voice_typing', async () => {

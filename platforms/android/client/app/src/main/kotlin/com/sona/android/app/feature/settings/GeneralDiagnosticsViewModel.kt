@@ -9,12 +9,19 @@ import com.sona.android.application.settings.AppLogLevel
 import com.sona.android.application.settings.AppLogPort
 import com.sona.android.application.settings.DiagnosticsPort
 import com.sona.android.application.settings.DiagnosticsSummary
-import com.sona.android.application.settings.DownloadMirror
 import com.sona.android.application.settings.GeneralSettings
 import com.sona.android.application.settings.GeneralSettingsPort
+import com.sona.android.application.settings.GitHubMirrorStrategy
+import com.sona.android.application.settings.HuggingFaceMirrorStrategy
+import com.sona.android.application.settings.MeteredDownloadPolicy
+import com.sona.android.application.settings.NetworkProxyConfig
+import com.sona.android.application.settings.NetworkProxyTestPort
+import com.sona.android.application.settings.NetworkStatusPort
+import com.sona.android.application.settings.ProxyTestResult
 import com.sona.android.application.settings.StorageUsagePort
 import com.sona.android.application.settings.StorageUsageSummary
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -37,6 +44,9 @@ data class GeneralDiagnosticsUiState(
     val loadingDiagnostics: Boolean = false,
     val clearingCache: Boolean = false,
     val exportingLogs: Boolean = false,
+    val isMeteredNetwork: Boolean = false,
+    val proxyTesting: Boolean = false,
+    val proxyTestResult: ProxyTestResult? = null,
     val notice: GeneralDiagnosticsNotice? = null,
     val lastFreedBytes: Long = 0L,
 )
@@ -51,9 +61,12 @@ class GeneralDiagnosticsViewModel(
     private val onBeforeClearTempCaches: (suspend () -> Unit)? = null,
     private val onUpdateCacheCleared: (() -> Unit)? = null,
     private val build: AppBuildInfo? = null,
+    private val networkStatus: NetworkStatusPort? = null,
+    private val networkProxyTest: NetworkProxyTestPort? = null,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(GeneralDiagnosticsUiState())
     val state: StateFlow<GeneralDiagnosticsUiState> = mutableState.asStateFlow()
+    private var proxyTestJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -65,8 +78,14 @@ class GeneralDiagnosticsViewModel(
     }
 
     fun refresh() {
+        refreshNetworkStatus()
         refreshStorage()
         refreshDiagnostics()
+    }
+
+    fun refreshNetworkStatus() {
+        val metered = runCatching { networkStatus?.isActiveNetworkMetered() == true }.getOrDefault(false)
+        mutableState.update { it.copy(isMeteredNetwork = metered) }
     }
 
     fun refreshStorage() {
@@ -126,12 +145,50 @@ class GeneralDiagnosticsViewModel(
         viewModelScope.launch { generalSettings.setAutoCheckUpdates(enabled) }
     }
 
-    fun setWifiOnlyUpdates(enabled: Boolean) {
-        viewModelScope.launch { generalSettings.setWifiOnlyUpdates(enabled) }
+    fun setNetworkProxy(proxy: NetworkProxyConfig) {
+        mutableState.update { it.copy(proxyTestResult = null) }
+        viewModelScope.launch { generalSettings.setNetworkProxy(proxy) }
     }
 
-    fun setDownloadMirror(mirror: DownloadMirror) {
-        viewModelScope.launch { generalSettings.setDownloadMirror(mirror) }
+    fun testNetworkProxy(proxy: NetworkProxyConfig = mutableState.value.settings.networkProxy) {
+        val tester = networkProxyTest ?: return
+        proxyTestJob?.cancel()
+        mutableState.update { it.copy(proxyTesting = true, proxyTestResult = null) }
+        proxyTestJob = viewModelScope.launch {
+            val result = try {
+                tester.testConnection(proxy, null)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                ProxyTestResult(
+                    ok = false,
+                    latencyMs = 0L,
+                    testedUrl = "https://github.com",
+                    error = error.message ?: "Connection failed",
+                )
+            }
+            mutableState.update { it.copy(proxyTesting = false, proxyTestResult = result) }
+        }
+    }
+
+    fun setGitHubMirror(strategy: GitHubMirrorStrategy) {
+        viewModelScope.launch { generalSettings.setGitHubMirror(strategy) }
+    }
+
+    fun setGitHubCustomMirrorUrl(url: String?) {
+        viewModelScope.launch { generalSettings.setGitHubCustomMirrorUrl(url) }
+    }
+
+    fun setHuggingFaceMirror(strategy: HuggingFaceMirrorStrategy) {
+        viewModelScope.launch { generalSettings.setHuggingFaceMirror(strategy) }
+    }
+
+    fun setHuggingFaceCustomMirrorUrl(url: String?) {
+        viewModelScope.launch { generalSettings.setHuggingFaceCustomMirrorUrl(url) }
+    }
+
+    fun setMeteredDownloadPolicy(policy: MeteredDownloadPolicy) {
+        viewModelScope.launch { generalSettings.setMeteredDownloadPolicy(policy) }
     }
 
     fun setLogLevel(level: AppLogLevel) {
@@ -242,9 +299,11 @@ class GeneralDiagnosticsViewModel(
                 appendLine("Commit: ${info.commitSha}${if (info.isDirty) " (dirty)" else ""}")
                 appendLine("Update Supported: ${info.isUpdateSupported}")
             }
-            appendLine("Download Mirror: ${settings.downloadMirror.wireValue}")
+            appendLine("Network Proxy: ${settings.networkProxy.mode.wireValue}")
+            appendLine("GitHub Mirror: ${settings.githubMirror.wireValue}")
+            appendLine("Hugging Face Mirror: ${settings.huggingfaceMirror.wireValue}")
             appendLine("Auto Check Updates: ${settings.autoCheckUpdates}")
-            appendLine("Wi-Fi Only Updates: ${settings.wifiOnlyUpdates}")
+            appendLine("Metered Download Policy: ${settings.meteredDownloadPolicy.wireValue}")
             appendLine("Log Level: ${settings.logLevel.wireValue}")
             if (diag != null) {
                 appendLine("Overall Status: ${diag.overallStatus}")
@@ -274,6 +333,8 @@ class GeneralDiagnosticsViewModel(
             onBeforeClearTempCaches: (suspend () -> Unit)? = null,
             onUpdateCacheCleared: (() -> Unit)? = null,
             build: AppBuildInfo? = null,
+            networkStatus: NetworkStatusPort? = null,
+            networkProxyTest: NetworkProxyTestPort? = null,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -288,6 +349,8 @@ class GeneralDiagnosticsViewModel(
                     onBeforeClearTempCaches = onBeforeClearTempCaches,
                     onUpdateCacheCleared = onUpdateCacheCleared,
                     build = build,
+                    networkStatus = networkStatus,
+                    networkProxyTest = networkProxyTest,
                 ) as T
             }
         }

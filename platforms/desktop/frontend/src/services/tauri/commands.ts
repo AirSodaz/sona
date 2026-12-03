@@ -278,6 +278,12 @@ export const TauriCommand = {
     getProcessingSettings: 'media_server_get_processing_settings',
     saveProcessingSettings: 'media_server_save_processing_settings',
   },
+  network: {
+    getStatus: 'get_network_status',
+    testProxy: 'test_network_proxy',
+    checkAppUpdate: 'check_app_update_with_network',
+    downloadAndInstallAppUpdate: 'download_and_install_app_update',
+  },
 } as const;
 
 export type TauriCommandName = DeepValueOf<typeof TauriCommand>;

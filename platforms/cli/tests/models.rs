@@ -755,6 +755,9 @@ fn models_download_rejects_invalid_mirror() {
 fn models_download_help_exposes_mirror_options() {
     let output = sona_cli::run_cli_from_args(["sona-cli", "models", "download", "--help"]).unwrap();
     assert!(output.stdout.contains("--mirror"));
+    assert!(output.stdout.contains("--github-mirror"));
+    assert!(output.stdout.contains("--hf-mirror"));
+    assert!(output.stdout.contains("--proxy"));
     assert!(output.stdout.contains("hf-mirror"));
 }
 

@@ -18,8 +18,10 @@ vi.mock('../../utils/channel', () => ({
   isUpdateSupported: (ch: string) => ch === 'stable' || ch === 'nightly',
 }));
 
-vi.mock('@tauri-apps/plugin-updater', () => ({
-  check: (...args: unknown[]) => checkMock(...args),
+vi.mock('../../services/tauri/network', () => ({
+  checkAppUpdateWithNetwork: (...args: unknown[]) => checkMock(...args),
+  downloadAndInstallAppUpdate: vi.fn().mockResolvedValue(undefined),
+  getNetworkStatus: vi.fn().mockResolvedValue({ isMetered: false, source: 'windows' }),
 }));
 
 vi.mock('@tauri-apps/plugin-process', () => ({
@@ -50,8 +52,10 @@ vi.mock('../errorDialogStore', () => ({
 
 function makeUpdate(version: string, overrides: Record<string, unknown> = {}) {
   return {
+    available: true,
     currentVersion: '0.6.0',
     version,
+    date: null,
     body: 'Release notes',
     downloadAndInstall: vi.fn().mockResolvedValue(undefined),
     ...overrides,
@@ -87,7 +91,13 @@ describe('appUpdaterStore', () => {
   });
 
   it('keeps status idle when automatic update check finds no new version', async () => {
-    checkMock.mockResolvedValueOnce(null);
+    checkMock.mockResolvedValueOnce({
+      available: false,
+      currentVersion: '0.6.0',
+      version: null,
+      date: null,
+      body: null,
+    });
 
     await useAppUpdaterStore.getState().checkUpdate(false);
 
@@ -97,7 +107,13 @@ describe('appUpdaterStore', () => {
 
   it('sets status to uptodate on manual update check finding no new version, and auto-resets to idle after delay', async () => {
     vi.useFakeTimers();
-    checkMock.mockResolvedValueOnce(null);
+    checkMock.mockResolvedValueOnce({
+      available: false,
+      currentVersion: '0.6.0',
+      version: null,
+      date: null,
+      body: null,
+    });
 
     await useAppUpdaterStore.getState().checkUpdate(true);
 

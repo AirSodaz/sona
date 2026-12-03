@@ -46,13 +46,14 @@ const onboardingState = {
   modelDownloadError: '',
 };
 
-const configState = {
+const configState = vi.hoisted(() => ({
   config: {},
-};
+}));
 
-const dialogState = {
+const dialogState = vi.hoisted(() => ({
   confirm: vi.fn(),
-};
+  alert: vi.fn(),
+}));
 
 const retryAutomationTaskFromLedgerMock = vi.fn();
 const relaunchMock = vi.fn();
@@ -146,12 +147,22 @@ vi.mock('../../stores/onboardingStore', () => ({
 }));
 
 vi.mock('../../stores/configStore', () => ({
-  useConfigStore: (selector: any) => selector(configState),
+  useConfigStore: Object.assign((selector: any) => selector(configState), {
+    getState: () => configState,
+  }),
+  resolveMirrorPreferencesFromConfig: () => ({
+    githubMirror: 'auto',
+    githubCustomMirrorUrl: null,
+    huggingfaceMirror: 'auto',
+    huggingfaceCustomMirrorUrl: null,
+  }),
   DEFAULT_CONFIG: {},
 }));
 
 vi.mock('../../stores/dialogStore', () => ({
-  useDialogStore: (selector: any) => selector(dialogState),
+  useDialogStore: Object.assign((selector: any) => selector(dialogState), {
+    getState: () => dialogState,
+  }),
 }));
 
 vi.mock('../../utils/onboarding', () => ({

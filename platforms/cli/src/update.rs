@@ -5,8 +5,8 @@ use tokio::sync::Notify;
 
 use sona_core::runtime::app_update::{DEFAULT_UPDATER_PUBKEY, UpdateChannel};
 use sona_model_downloads::{
-    DownloadClient, DownloadError, DownloadMirror, check_app_update_with_version,
-    download_update_package, install_update_package, parse_download_mirror,
+    DownloadClient, DownloadError, check_app_update_with_version_and_preferences,
+    download_update_package_with_preferences, install_update_package,
 };
 
 use crate::{CliError, CliIo, CliOutput, CliResult};
@@ -71,13 +71,46 @@ pub struct UpdateArgs {
         help = "Target output path for downloaded package"
     )]
     pub output: Option<PathBuf>,
-    /// Download mirror strategy: auto, direct, ghproxy, or ghnet.
+    /// Legacy download mirror strategy: auto, direct, ghproxy, or ghnet.
     #[arg(
         long,
         value_name = "STRATEGY",
-        help = "Download mirror strategy: auto, direct, ghproxy, or ghnet"
+        help = "Legacy download mirror strategy: auto, direct, ghproxy, or ghnet"
     )]
     pub mirror: Option<String>,
+
+    /// GitHub mirror strategy: auto, direct, ghnet, ghproxy, or custom.
+    #[arg(
+        long,
+        value_name = "STRATEGY",
+        value_parser = ["auto", "direct", "ghnet", "ghproxy", "custom"],
+        help = "GitHub mirror strategy: auto, direct, ghnet, ghproxy, or custom"
+    )]
+    pub github_mirror: Option<String>,
+
+    /// Custom GitHub mirror prefix URL when --github-mirror=custom.
+    #[arg(
+        long,
+        value_name = "URL",
+        help = "Custom GitHub mirror prefix URL when --github-mirror=custom"
+    )]
+    pub github_custom_mirror_url: Option<String>,
+
+    /// Network proxy: system, direct, or a proxy URL (http://, https://, socks5://, socks5h://).
+    #[arg(
+        long,
+        value_name = "PROXY",
+        help = "Network proxy: system, direct, or a proxy URL (http://..., https://..., socks5://...)"
+    )]
+    pub proxy: Option<String>,
+
+    /// Comma-separated hosts to bypass custom proxy (loopback is always bypassed).
+    #[arg(
+        long,
+        value_name = "HOSTS",
+        help = "Comma-separated hosts to bypass custom proxy (loopback is always bypassed)"
+    )]
+    pub proxy_bypass: Option<String>,
 
     /// Skip confirmation prompt in interactive sessions.
     #[arg(short = 'y', long, help = "Skip confirmation prompt")]
@@ -189,12 +222,19 @@ pub async fn run_update(args: UpdateArgs, io: &mut (dyn CliIo + Send)) -> CliRes
             "Auto-update is disabled for {build_channel} builds.\nPlease download an official release or nightly build from https://github.com/AirSodaz/sona/releases"
         )));
     }
-    let client = DownloadClient::try_new().map_err(map_download_error)?;
-    let mirror = args
-        .mirror
-        .as_deref()
-        .map(parse_download_mirror)
-        .unwrap_or(DownloadMirror::Auto);
+    let mirror_prefs = crate::network::resolve_cli_mirror_preferences(
+        args.mirror.as_deref(),
+        args.github_mirror.as_deref(),
+        args.github_custom_mirror_url.as_deref(),
+        None,
+        None,
+    )?;
+    let proxy_config = crate::network::resolve_cli_proxy_config(
+        args.proxy.as_deref(),
+        args.proxy_bypass.as_deref(),
+    )?;
+    sona_core::network::set_global_network_proxy_config(proxy_config.clone());
+    let client = DownloadClient::from_proxy_config(&proxy_config).map_err(map_download_error)?;
     let current_version = args
         .current_version_override
         .clone()
@@ -202,11 +242,11 @@ pub async fn run_update(args: UpdateArgs, io: &mut (dyn CliIo + Send)) -> CliRes
     let current_exe = std::env::current_exe().ok();
     let channel = resolve_update_channel(args.channel, &current_version, current_exe.as_deref());
 
-    let check_result = check_app_update_with_version(
+    let check_result = check_app_update_with_version_and_preferences(
         &client,
         args.endpoint.as_deref(),
         channel,
-        mirror,
+        &mirror_prefs,
         &current_version,
     )
     .await
@@ -335,13 +375,13 @@ pub async fn run_update(args: UpdateArgs, io: &mut (dyn CliIo + Send)) -> CliRes
         }))
     };
 
-    let download_fut = download_update_package(
+    let download_fut = download_update_package_with_preferences(
         &client,
         &check_result.asset_url,
         &target_file,
         &check_result.signature,
         Some(args.pubkey.as_deref().unwrap_or(DEFAULT_UPDATER_PUBKEY)),
-        mirror,
+        &mirror_prefs,
         cancel_notify.clone(),
         on_progress,
     );

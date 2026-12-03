@@ -7,10 +7,16 @@ import com.sona.android.application.settings.AppUpdateDownloadStage
 import com.sona.android.application.settings.AppUpdateErrorCategory
 import com.sona.android.application.settings.AppUpdateException
 import com.sona.android.application.settings.DownloadMirror
+import com.sona.android.application.settings.GitHubMirrorStrategy
+import com.sona.android.application.settings.MirrorPreferences
+import com.sona.android.application.settings.NetworkProxyConfig
+import com.sona.android.application.settings.NetworkProxyMode
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.net.URL
 import java.security.MessageDigest
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -47,8 +53,16 @@ class AndroidAppUpdateAdapterTest {
             ioDispatcher = dispatcher,
         )
 
-        val stable = adapter.latestRelease(AppUpdateChannel.STABLE, DownloadMirror.DIRECT)
-        val nightly = adapter.latestRelease(AppUpdateChannel.NIGHTLY, DownloadMirror.DIRECT)
+        val stable = adapter.latestRelease(
+            AppUpdateChannel.STABLE,
+            DownloadMirror.DIRECT.toMirrorPreferences(),
+            NetworkProxyConfig(),
+        )
+        val nightly = adapter.latestRelease(
+            AppUpdateChannel.NIGHTLY,
+            DownloadMirror.DIRECT.toMirrorPreferences(),
+            NetworkProxyConfig(),
+        )
 
         assertEquals(
             "https://github.com/AirSodaz/sona/releases/latest/download/android-update.json",
@@ -141,7 +155,11 @@ class AndroidAppUpdateAdapterTest {
             ioDispatcher = dispatcher,
         )
 
-        val release = adapter.latestRelease(AppUpdateChannel.STABLE, DownloadMirror.AUTO)
+        val release = adapter.latestRelease(
+            AppUpdateChannel.STABLE,
+            MirrorPreferences(),
+            NetworkProxyConfig(),
+        )
         assertEquals("1.2.4", release.versionName)
         assertEquals(2, requestedUrls.size)
         assertTrue(requestedUrls[1].startsWith("https://ghproxy.net/"))
@@ -178,7 +196,12 @@ class AndroidAppUpdateAdapterTest {
             sha256 = sha,
             sizeBytes = payload.size.toLong(),
         )
-        val path = adapter.downloadApk(asset, 42, DownloadMirror.DIRECT) { progressEvents += it }
+        val path = adapter.downloadApk(
+            asset,
+            42,
+            DownloadMirror.DIRECT.toMirrorPreferences(),
+            NetworkProxyConfig(),
+        ) { progressEvents += it }
 
         assertEquals("bytes=10-", requestedRanges.single())
         assertTrue(File(path).isFile)
@@ -227,7 +250,12 @@ class AndroidAppUpdateAdapterTest {
         )
 
         val error = runCatching {
-            adapter.downloadApk(asset, 42, DownloadMirror.DIRECT) {}
+            adapter.downloadApk(
+                asset,
+                42,
+                DownloadMirror.DIRECT.toMirrorPreferences(),
+                NetworkProxyConfig(),
+            ) {}
         }.exceptionOrNull()
 
         assertTrue(error is AppUpdateException)
@@ -270,7 +298,11 @@ class AndroidAppUpdateAdapterTest {
             ioDispatcher = dispatcher,
         )
 
-        adapter.latestRelease(AppUpdateChannel.STABLE, DownloadMirror.DIRECT)
+        adapter.latestRelease(
+            AppUpdateChannel.STABLE,
+            DownloadMirror.DIRECT.toMirrorPreferences(),
+            NetworkProxyConfig(),
+        )
     }
 
     @Test(expected = IOException::class)
@@ -287,7 +319,44 @@ class AndroidAppUpdateAdapterTest {
             ioDispatcher = dispatcher,
         )
 
-        adapter.latestRelease(AppUpdateChannel.STABLE, DownloadMirror.DIRECT)
+        adapter.latestRelease(
+            AppUpdateChannel.STABLE,
+            DownloadMirror.DIRECT.toMirrorPreferences(),
+            NetworkProxyConfig(),
+        )
+    }
+
+    @Test
+    fun `resolveJavaNetProxy handles system, direct, SOCKS5, HTTP, and bypass rules`() {
+        val githubUrl = URL("https://github.com/AirSodaz/sona/releases/latest/download/android-update.json")
+        val localhostUrl = URL("https://localhost/android-update.json")
+
+        assertNull(resolveJavaNetProxy(githubUrl, NetworkProxyConfig(mode = NetworkProxyMode.SYSTEM)))
+        assertEquals(
+            Proxy.NO_PROXY,
+            resolveJavaNetProxy(githubUrl, NetworkProxyConfig(mode = NetworkProxyMode.DIRECT)),
+        )
+
+        val socksProxy = NetworkProxyConfig(
+            mode = NetworkProxyMode.CUSTOM,
+            url = "socks5://127.0.0.1:1080",
+            bypass = "github.com",
+        )
+        assertEquals(Proxy.NO_PROXY, resolveJavaNetProxy(githubUrl, socksProxy))
+
+        val unbypassedSocks = resolveJavaNetProxy(
+            githubUrl,
+            NetworkProxyConfig(mode = NetworkProxyMode.CUSTOM, url = "socks5://127.0.0.1:1080"),
+        )
+        assertEquals(Proxy.Type.SOCKS, unbypassedSocks?.type())
+        assertEquals(InetSocketAddress("127.0.0.1", 1080), unbypassedSocks?.address())
+        assertEquals(
+            Proxy.NO_PROXY,
+            resolveJavaNetProxy(
+                localhostUrl,
+                NetworkProxyConfig(mode = NetworkProxyMode.CUSTOM, url = "http://127.0.0.1:7890", bypass = ""),
+            ),
+        )
     }
 
     private class FakeConnection(

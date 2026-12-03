@@ -171,8 +171,50 @@ export interface ModelConfig {
   batchSpeakerDiarizationEnabled?: boolean;
   /** Speaker diarization and recognition sensitivity: 'permissive' | 'balanced' | 'strict'. */
   speakerDiarizationSensitivity?: 'permissive' | 'balanced' | 'strict';
-  /** Download mirror to use for preset models. */
+  /** @deprecated Migrated to githubMirror / huggingfaceMirror in configVersion 10. */
   modelDownloadMirror?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Network & download settings
+// ---------------------------------------------------------------------------
+
+export type NetworkProxyMode = 'system' | 'direct' | 'custom';
+
+export interface NetworkProxyConfig {
+  mode: NetworkProxyMode;
+  url: string;
+  username?: string | null;
+  password?: string | null;
+  bypass: string;
+}
+
+export type GitHubMirrorStrategy = 'auto' | 'direct' | 'ghnet' | 'ghproxy' | 'custom';
+
+export type HuggingFaceMirrorStrategy = 'auto' | 'direct' | 'hf-mirror' | 'custom';
+
+export type MeteredDownloadPolicy = 'allow' | 'ask' | 'block';
+
+export interface MirrorPreferences {
+  githubMirror: GitHubMirrorStrategy;
+  githubCustomMirrorUrl?: string | null;
+  huggingfaceMirror: HuggingFaceMirrorStrategy;
+  huggingfaceCustomMirrorUrl?: string | null;
+}
+
+export interface NetworkConfig {
+  /** Client-wide outbound network proxy configuration. */
+  networkProxy?: NetworkProxyConfig;
+  /** Mirror strategy for GitHub-hosted downloads and client updates. */
+  githubMirror?: GitHubMirrorStrategy;
+  /** Custom GitHub mirror prefix URL when githubMirror is 'custom'. */
+  githubCustomMirrorUrl?: string;
+  /** Mirror strategy for Hugging Face model downloads. */
+  huggingfaceMirror?: HuggingFaceMirrorStrategy;
+  /** Custom Hugging Face mirror origin URL when huggingfaceMirror is 'custom'. */
+  huggingfaceCustomMirrorUrl?: string;
+  /** Download policy on metered connections: 'allow' | 'ask' | 'block'. Default: 'ask'. */
+  meteredDownloadPolicy?: MeteredDownloadPolicy;
 }
 
 // ---------------------------------------------------------------------------
@@ -568,6 +610,7 @@ export type AppConfig = GeneratedAppConfig &
   ShortcutConfig &
   AudioConfig &
   ModelConfig &
+  NetworkConfig &
   CaptionConfig &
   TranscriptionConfig &
   VocabularyConfig &

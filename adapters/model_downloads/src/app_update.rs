@@ -12,7 +12,7 @@ use sona_core::runtime::app_update::{
 use crate::downloads::{
     DownloadClient, DownloadError, publish_download_file, temporary_download_path,
 };
-use crate::mirror::{DownloadMirror, download_candidates};
+use crate::mirror::{DownloadMirror, MirrorPreferences, download_candidates_for_preferences};
 
 pub fn decode_pubkey(key_str: &str) -> Result<minisign_verify::PublicKey, DownloadError> {
     let trimmed = key_str.trim();
@@ -68,7 +68,15 @@ pub async fn fetch_updater_manifest(
     endpoint_url: &str,
     mirror: DownloadMirror,
 ) -> Result<AppUpdateManifest, DownloadError> {
-    let candidates = download_candidates(endpoint_url, mirror, None);
+    fetch_updater_manifest_with_preferences(client, endpoint_url, &mirror.to_preferences()).await
+}
+
+pub async fn fetch_updater_manifest_with_preferences(
+    client: &DownloadClient,
+    endpoint_url: &str,
+    mirror_prefs: &MirrorPreferences,
+) -> Result<AppUpdateManifest, DownloadError> {
+    let candidates = download_candidates_for_preferences(endpoint_url, mirror_prefs, None);
     let mut last_err = None;
 
     for candidate in &candidates {
@@ -136,8 +144,25 @@ pub async fn check_app_update_with_version(
     mirror: DownloadMirror,
     current_version: &str,
 ) -> Result<AppUpdateCheckResult, DownloadError> {
+    check_app_update_with_version_and_preferences(
+        client,
+        endpoint_override,
+        channel,
+        &mirror.to_preferences(),
+        current_version,
+    )
+    .await
+}
+
+pub async fn check_app_update_with_version_and_preferences(
+    client: &DownloadClient,
+    endpoint_override: Option<&str>,
+    channel: UpdateChannel,
+    mirror_prefs: &MirrorPreferences,
+    current_version: &str,
+) -> Result<AppUpdateCheckResult, DownloadError> {
     let endpoint = endpoint_override.unwrap_or_else(|| updater_endpoint_for_channel(channel));
-    let manifest = fetch_updater_manifest(client, endpoint, mirror).await?;
+    let manifest = fetch_updater_manifest_with_preferences(client, endpoint, mirror_prefs).await?;
     let platform = current_platform_key().map_err(|e| DownloadError::Validation(e.to_string()))?;
 
     let asset = manifest.platforms.get(platform).ok_or_else(|| {
@@ -175,6 +200,30 @@ pub async fn download_update_package(
     cancel_notify: Arc<Notify>,
     on_progress: Option<Box<dyn FnMut(u64, u64) + Send>>,
 ) -> Result<(), DownloadError> {
+    download_update_package_with_preferences(
+        client,
+        asset_url,
+        target_file,
+        expected_signature,
+        updater_pubkey,
+        &mirror.to_preferences(),
+        cancel_notify,
+        on_progress,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn download_update_package_with_preferences(
+    client: &DownloadClient,
+    asset_url: &str,
+    target_file: &Path,
+    expected_signature: &str,
+    updater_pubkey: Option<&str>,
+    mirror_prefs: &MirrorPreferences,
+    cancel_notify: Arc<Notify>,
+    on_progress: Option<Box<dyn FnMut(u64, u64) + Send>>,
+) -> Result<(), DownloadError> {
     let temp_path = temporary_download_path(target_file);
     if let Some(parent) = target_file.parent() {
         tokio::fs::create_dir_all(parent)
@@ -182,7 +231,7 @@ pub async fn download_update_package(
             .map_err(DownloadError::Io)?;
     }
 
-    let candidates = download_candidates(asset_url, mirror, None);
+    let candidates = download_candidates_for_preferences(asset_url, mirror_prefs, None);
     let mut last_err = None;
     let mut downloaded = false;
 

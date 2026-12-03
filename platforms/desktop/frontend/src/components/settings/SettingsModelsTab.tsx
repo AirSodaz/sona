@@ -13,14 +13,17 @@ import {
 } from '../../services/asrConfigService';
 import { cudaAddonService } from '../../services/cudaAddonService';
 import { modelService } from '../../services/modelService';
+import { confirmDownloadOnMeteredNetwork } from '../../services/networkDownloadGuard';
 import {
   getOnlineAsrProviderDefinition,
   getOnlineProviderConfig,
   providerSupportsSpeakerDiarization,
 } from '../../services/onlineAsrProviders';
 import {
+  resolveMirrorPreferencesFromConfig,
   useConfigStore,
   useModelConfig,
+  useNetworkConfig,
   useSetConfig,
   useTranscriptionConfig,
 } from '../../stores/configStore';
@@ -100,6 +103,7 @@ export function SettingsModelsTab({
 }: SettingsModelsTabProps = {}): React.JSX.Element {
   const { t } = useTranslation();
   const modelConfig = useModelConfig();
+  const networkConfig = useNetworkConfig();
   const transcriptionConfig = useTranscriptionConfig();
   const updateConfig = useSetConfig();
   const speakerProfiles = useConfigStore((state) => state.config.speakerProfiles);
@@ -152,7 +156,14 @@ export function SettingsModelsTab({
   const [cudaDownloading, setCudaDownloading] = useState(false);
   const [cudaProgress, setCudaProgress] = useState(0);
   const [runtimeGpuCaps, setRuntimeGpuCaps] = useState<RuntimeGpuCapabilities | null>(null);
-  const cudaMirror = modelConfig.modelDownloadMirror ?? undefined;
+  const cudaMirrorPrefs = useMemo(
+    () =>
+      resolveMirrorPreferencesFromConfig({
+        ...networkConfig,
+        modelDownloadMirror: modelConfig.modelDownloadMirror,
+      }),
+    [modelConfig.modelDownloadMirror, networkConfig]
+  );
 
   useEffect(() => {
     if (!_isActive) {
@@ -160,7 +171,7 @@ export function SettingsModelsTab({
     }
     let mounted = true;
     cudaAddonService
-      .getStatus(cudaMirror)
+      .getStatus(cudaMirrorPrefs)
       .then((status) => {
         if (mounted) {
           setCudaStatus(status);
@@ -188,11 +199,11 @@ export function SettingsModelsTab({
     return () => {
       mounted = false;
     };
-  }, [_isActive, cudaMirror]);
+  }, [_isActive, cudaMirrorPrefs]);
 
   const refreshCudaStatus = useCallback(async () => {
     const [status, caps] = await Promise.all([
-      cudaAddonService.getStatus(cudaMirror),
+      cudaAddonService.getStatus(cudaMirrorPrefs),
       cudaAddonService.getGpuCapabilities?.()?.catch(() => null) ?? Promise.resolve(null),
     ]);
     setCudaStatus(status);
@@ -201,7 +212,7 @@ export function SettingsModelsTab({
       setRuntimeGpuCaps(caps);
     }
     return status;
-  }, [cudaMirror]);
+  }, [cudaMirrorPrefs]);
 
   const installCudaAddon = useCallback(
     async (status: CudaAddonInspection, activate: boolean) => {
@@ -228,11 +239,16 @@ export function SettingsModelsTab({
       );
       if (!confirmed) return false;
 
+      const meteredAllowed = await confirmDownloadOnMeteredNetwork({
+        itemLabel: 'CUDA Runtime Addon',
+      });
+      if (!meteredAllowed) return false;
+
       setCudaDownloading(true);
       setCudaProgress(0);
       try {
         await cudaAddonService.downloadAndInstall({
-          mirror: cudaMirror,
+          mirrorPrefs: cudaMirrorPrefs,
           version: status.requiredVersion,
           customUrl: status.downloadUrl,
           expectedSha256: status.expectedSha256,
@@ -264,7 +280,7 @@ export function SettingsModelsTab({
         setCudaDownloading(false);
       }
     },
-    [cudaMirror, refreshCudaStatus, t, updateConfig]
+    [cudaMirrorPrefs, refreshCudaStatus, t, updateConfig]
   );
 
   const handleGpuAccelerationChange = useCallback(

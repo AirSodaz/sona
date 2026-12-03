@@ -318,9 +318,15 @@ impl AudioStreamReader {
                 ));
             }
 
-            let client = reqwest::Client::builder()
+            let proxy_cfg = sona_core::network::global_network_proxy_config();
+            let builder = reqwest::Client::builder()
                 .connect_timeout(std::time::Duration::from_secs(15))
-                .timeout(std::time::Duration::from_secs(300))
+                .timeout(std::time::Duration::from_secs(300));
+            let builder = sona_core::apply_network_proxy_to_reqwest_builder!(builder, &proxy_cfg)
+                .map_err(|e| {
+                AsrPortError::runtime(format!("Failed to configure proxy: {e}"))
+            })?;
+            let client = builder
                 .build()
                 .map_err(|e| AsrPortError::runtime(format!("Failed to build HTTP client: {e}")))?;
 

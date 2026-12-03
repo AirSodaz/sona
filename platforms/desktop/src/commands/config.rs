@@ -17,6 +17,7 @@ pub async fn save_app_config(
     sona_core::config::validate_app_config(&config)
         .map_err(|error| format!("Invalid app config: {error}"))?;
     services.config.save(&config)?;
+    crate::platform::network::sync_global_network_proxy_from_config(Some(&config));
     if let Some(mode_str) = config.get("localModelReleaseMode").and_then(|v| v.as_str()) {
         services.local_model_pool.set_release_mode(mode_str.into());
     }
@@ -59,7 +60,9 @@ pub async fn set_app_setting(
     value: Value,
 ) -> Result<(), String> {
     services.config.set_setting(&key, &value)?;
-    if key == "localModelReleaseMode"
+    if key == "networkProxy" {
+        crate::platform::network::sync_global_network_proxy_value(&value);
+    } else if key == "localModelReleaseMode"
         && let Some(mode_str) = value.as_str()
     {
         services.local_model_pool.set_release_mode(mode_str.into());

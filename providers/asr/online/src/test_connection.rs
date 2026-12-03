@@ -8,10 +8,9 @@ pub async fn test_online_asr_provider(
     config: &serde_json::Value,
 ) -> Result<u64, AsrPortError> {
     let start = Instant::now();
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
-        .map_err(|e| AsrPortError::runtime(format!("无法创建 HTTP 客户端: {e}")))?;
+    let client = crate::build_online_asr_http_client(
+        reqwest::Client::builder().timeout(std::time::Duration::from_secs(10)),
+    )?;
     let api_key = config
         .get("apiKey")
         .and_then(|v| v.as_str())

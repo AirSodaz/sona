@@ -1,0 +1,561 @@
+import { Download, Globe, Network, RefreshCw, ShieldAlert } from 'lucide-react';
+import type React from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import {
+  getNetworkStatus,
+  type NetworkStatusSnapshot,
+  type ProxyTestResult,
+  testNetworkProxy,
+} from '../../services/tauri/network';
+import { useNetworkConfig, useSetConfig } from '../../stores/configStore';
+import type {
+  GitHubMirrorStrategy,
+  HuggingFaceMirrorStrategy,
+  MeteredDownloadPolicy,
+  NetworkProxyConfig,
+  NetworkProxyMode,
+} from '../../types/config';
+import {
+  normalizeCustomGitHubMirrorPrefix,
+  normalizeCustomHuggingFaceMirrorOrigin,
+} from '../../utils/mirrorCandidates';
+import { Dropdown, type DropdownOption } from '../Dropdown';
+import { Button } from '../ui/Button';
+import {
+  SettingsItem,
+  SettingsPageHeader,
+  SettingsSection,
+  SettingsTabContainer,
+} from './SettingsLayout';
+
+const DEFAULT_PROXY_CONFIG: NetworkProxyConfig = {
+  mode: 'system',
+  url: '',
+  username: '',
+  password: '',
+  bypass: 'localhost,127.0.0.1,::1',
+};
+
+function isValidCustomProxyUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  const normalized = trimmed.includes('://') ? trimmed : `http://${trimmed}`;
+  try {
+    const parsed = new URL(normalized);
+    const scheme = parsed.protocol.replace(':', '').toLowerCase();
+    if (!['http', 'https', 'socks5', 'socks5h', 'socks4', 'socks4a'].includes(scheme)) {
+      return false;
+    }
+    const port = Number(parsed.port);
+    return Boolean(parsed.hostname) && Number.isInteger(port) && port >= 1 && port <= 65535;
+  } catch {
+    return false;
+  }
+}
+
+export function SettingsNetworkTab(): React.JSX.Element {
+  const { t } = useTranslation();
+  const networkConfig = useNetworkConfig();
+  const updateConfig = useSetConfig();
+
+  const proxy: NetworkProxyConfig = useMemo(
+    () => ({
+      ...DEFAULT_PROXY_CONFIG,
+      ...networkConfig.networkProxy,
+    }),
+    [networkConfig.networkProxy]
+  );
+
+  const githubMirror = networkConfig.githubMirror ?? 'auto';
+  const githubCustomMirrorUrl = networkConfig.githubCustomMirrorUrl ?? '';
+  const huggingfaceMirror = networkConfig.huggingfaceMirror ?? 'auto';
+  const huggingfaceCustomMirrorUrl = networkConfig.huggingfaceCustomMirrorUrl ?? '';
+  const meteredPolicy = networkConfig.meteredDownloadPolicy ?? 'ask';
+
+  const [networkStatus, setNetworkStatus] = useState<NetworkStatusSnapshot | null>(null);
+  const [statusLoading, setStatusLoading] = useState(false);
+  const [proxyTesting, setProxyTesting] = useState(false);
+  const [proxyTestResult, setProxyTestResult] = useState<ProxyTestResult | null>(null);
+
+  const refreshNetworkStatus = useCallback(async () => {
+    setStatusLoading(true);
+    try {
+      const snapshot = await getNetworkStatus();
+      setNetworkStatus(snapshot);
+    } catch {
+      setNetworkStatus({ isMetered: false, source: 'unknown' });
+    } finally {
+      setStatusLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshNetworkStatus();
+  }, [refreshNetworkStatus]);
+
+  const updateProxy = useCallback(
+    (patch: Partial<NetworkProxyConfig>) => {
+      setProxyTestResult(null);
+      updateConfig({
+        networkProxy: {
+          ...proxy,
+          ...patch,
+        },
+      });
+    },
+    [proxy, updateConfig]
+  );
+
+  const handleTestProxy = useCallback(async () => {
+    setProxyTesting(true);
+    setProxyTestResult(null);
+    try {
+      const result = await testNetworkProxy(proxy);
+      setProxyTestResult(result);
+    } catch (error) {
+      setProxyTestResult({
+        ok: false,
+        latencyMs: 0,
+        testedUrl: 'https://github.com',
+        error: String(error),
+      });
+    } finally {
+      setProxyTesting(false);
+    }
+  }, [proxy]);
+
+  const proxyModeOptions: DropdownOption[] = useMemo(
+    () => [
+      {
+        value: 'system',
+        label: t('settings.network.proxy_mode_system', { defaultValue: 'Follow System Proxy' }),
+      },
+      {
+        value: 'direct',
+        label: t('settings.network.proxy_mode_direct', { defaultValue: 'Direct (No Proxy)' }),
+      },
+      {
+        value: 'custom',
+        label: t('settings.network.proxy_mode_custom', { defaultValue: 'Custom Proxy' }),
+      },
+    ],
+    [t]
+  );
+
+  const githubMirrorOptions: DropdownOption[] = useMemo(
+    () => [
+      {
+        value: 'auto',
+        label: t('settings.model_download_mirror_auto', { defaultValue: 'Auto' }),
+      },
+      {
+        value: 'direct',
+        label: t('settings.model_download_mirror_direct', { defaultValue: 'Direct (Official)' }),
+      },
+      {
+        value: 'ghnet',
+        label: t('settings.model_download_mirror_ghnet', {
+          defaultValue: 'Mirror 2 (ghproxy.net)',
+        }),
+      },
+      {
+        value: 'ghproxy',
+        label: t('settings.model_download_mirror_ghproxy', {
+          defaultValue: 'Mirror 1 (ghproxy.com)',
+        }),
+      },
+      {
+        value: 'custom',
+        label: t('settings.network.mirror_custom', { defaultValue: 'Custom Mirror URL' }),
+      },
+    ],
+    [t]
+  );
+
+  const huggingfaceMirrorOptions: DropdownOption[] = useMemo(
+    () => [
+      {
+        value: 'auto',
+        label: t('settings.model_download_mirror_auto', { defaultValue: 'Auto' }),
+      },
+      {
+        value: 'direct',
+        label: t('settings.model_download_mirror_direct', { defaultValue: 'Direct (Official)' }),
+      },
+      {
+        value: 'hf-mirror',
+        label: t('settings.model_download_mirror_hfmirror', {
+          defaultValue: 'Mirror (hf-mirror.com)',
+        }),
+      },
+      {
+        value: 'custom',
+        label: t('settings.network.mirror_custom', { defaultValue: 'Custom Mirror URL' }),
+      },
+    ],
+    [t]
+  );
+
+  const meteredPolicyOptions: DropdownOption[] = useMemo(
+    () => [
+      {
+        value: 'ask',
+        label: t('settings.network.metered_policy_ask', { defaultValue: 'Ask before downloading' }),
+      },
+      {
+        value: 'allow',
+        label: t('settings.network.metered_policy_allow', { defaultValue: 'Always allow' }),
+      },
+      {
+        value: 'block',
+        label: t('settings.network.metered_policy_block', {
+          defaultValue: 'Unmetered / Wi-Fi only',
+        }),
+      },
+    ],
+    [t]
+  );
+
+  const customProxyUrlInvalid =
+    proxy.mode === 'custom' && proxy.url.trim().length > 0 && !isValidCustomProxyUrl(proxy.url);
+  const customGithubInvalid =
+    githubMirror === 'custom' &&
+    githubCustomMirrorUrl.trim().length > 0 &&
+    !normalizeCustomGitHubMirrorPrefix(githubCustomMirrorUrl);
+  const customHfInvalid =
+    huggingfaceMirror === 'custom' &&
+    huggingfaceCustomMirrorUrl.trim().length > 0 &&
+    !normalizeCustomHuggingFaceMirrorOrigin(huggingfaceCustomMirrorUrl);
+
+  const meteredBadgeText = useMemo(() => {
+    if (!networkStatus || networkStatus.source === 'unknown') {
+      return t('settings.network.status_unknown', { defaultValue: 'Unknown' });
+    }
+    return networkStatus.isMetered
+      ? t('settings.network.status_metered', { defaultValue: 'Metered Connection' })
+      : t('settings.network.status_unmetered', { defaultValue: 'Unmetered Connection' });
+  }, [networkStatus, t]);
+
+  return (
+    <SettingsTabContainer id="settings-panel-network" ariaLabelledby="settings-tab-network">
+      <SettingsPageHeader
+        icon={<Globe size={28} />}
+        title={t('settings.network.title', { defaultValue: 'Network' })}
+        description={t('settings.network.description', {
+          defaultValue:
+            'Configure client-wide network proxy, separate GitHub & Hugging Face download mirrors, and metered-network download rules.',
+        })}
+      />
+
+      <SettingsSection
+        id="settings-network-proxy-section"
+        title={t('settings.network.proxy_section_title', { defaultValue: 'Network Proxy' })}
+        description={t('settings.network.proxy_section_desc', {
+          defaultValue:
+            'Applies globally to model downloads, client update checks and downloads, online speech/LLM services, cloud sync, and media servers.',
+        })}
+        icon={<Network size={20} />}
+      >
+        <SettingsItem
+          id="settings-network-proxy-mode"
+          title={t('settings.network.proxy_mode', { defaultValue: 'Proxy Mode' })}
+          hint={t('settings.network.proxy_mode_hint', {
+            defaultValue:
+              'Choose whether Sona follows the system proxy, connects directly, or routes traffic through a custom HTTP/HTTPS/SOCKS5 proxy.',
+          })}
+        >
+          <div style={{ width: '220px' }}>
+            <Dropdown
+              id="settings-network-proxy-mode-select"
+              aria-label={t('settings.network.proxy_mode', { defaultValue: 'Proxy Mode' })}
+              value={proxy.mode}
+              onChange={(value) => updateProxy({ mode: value as NetworkProxyMode })}
+              options={proxyModeOptions}
+            />
+          </div>
+        </SettingsItem>
+
+        {proxy.mode === 'custom' && (
+          <>
+            <SettingsItem
+              id="settings-network-proxy-url"
+              title={t('settings.network.proxy_url', { defaultValue: 'Proxy Address' })}
+              hint={
+                customProxyUrlInvalid
+                  ? t('settings.network.proxy_url_invalid', {
+                      defaultValue:
+                        'Enter a valid HTTP, HTTPS, or SOCKS5 proxy URL including port (e.g. http://127.0.0.1:7890).',
+                    })
+                  : t('settings.network.proxy_url_hint', {
+                      defaultValue: 'Supports http://, https://, socks5://, and socks5h://.',
+                    })
+              }
+              indent
+            >
+              <input
+                id="settings-network-proxy-url-input"
+                type="text"
+                className={`settings-input ${customProxyUrlInvalid ? 'invalid' : ''}`}
+                style={{ width: '280px' }}
+                placeholder="http://127.0.0.1:7890"
+                value={proxy.url}
+                onChange={(e) => updateProxy({ url: e.target.value })}
+              />
+            </SettingsItem>
+
+            <SettingsItem
+              id="settings-network-proxy-username"
+              title={t('settings.network.proxy_username', { defaultValue: 'Username (Optional)' })}
+              indent
+            >
+              <input
+                id="settings-network-proxy-username-input"
+                type="text"
+                className="settings-input"
+                style={{ width: '220px' }}
+                value={proxy.username ?? ''}
+                onChange={(e) => updateProxy({ username: e.target.value || undefined })}
+              />
+            </SettingsItem>
+
+            <SettingsItem
+              id="settings-network-proxy-password"
+              title={t('settings.network.proxy_password', { defaultValue: 'Password (Optional)' })}
+              indent
+            >
+              <input
+                id="settings-network-proxy-password-input"
+                type="password"
+                className="settings-input"
+                style={{ width: '220px' }}
+                value={proxy.password ?? ''}
+                onChange={(e) => updateProxy({ password: e.target.value || undefined })}
+              />
+            </SettingsItem>
+
+            <SettingsItem
+              id="settings-network-proxy-bypass"
+              title={t('settings.network.proxy_bypass', { defaultValue: 'Bypass List' })}
+              hint={t('settings.network.proxy_bypass_hint', {
+                defaultValue:
+                  'Comma-separated hosts or CIDR ranges that bypass the proxy. Loopback (localhost, 127.0.0.1, ::1) is always bypassed by default.',
+              })}
+              indent
+            >
+              <input
+                id="settings-network-proxy-bypass-input"
+                type="text"
+                className="settings-input"
+                style={{ width: '280px' }}
+                placeholder="localhost,127.0.0.1,::1"
+                value={proxy.bypass}
+                onChange={(e) => updateProxy({ bypass: e.target.value })}
+              />
+            </SettingsItem>
+          </>
+        )}
+
+        <SettingsItem
+          id="settings-network-proxy-test"
+          title={t('settings.network.proxy_test_title', { defaultValue: 'Connection Test' })}
+          hint={
+            proxyTestResult
+              ? proxyTestResult.ok
+                ? t('settings.network.proxy_test_success', {
+                    ms: proxyTestResult.latencyMs,
+                    url: proxyTestResult.testedUrl,
+                    defaultValue: `Connected to ${proxyTestResult.testedUrl} (${proxyTestResult.latencyMs} ms)`,
+                  })
+                : t('settings.network.proxy_test_failed', {
+                    error: proxyTestResult.error ?? 'Unknown error',
+                    defaultValue: `Connection failed: ${proxyTestResult.error ?? 'Unknown error'}`,
+                  })
+              : t('settings.network.proxy_test_hint', {
+                  defaultValue: 'Verify connectivity using the active proxy configuration.',
+                })
+          }
+        >
+          <Button
+            tier="secondary"
+            onClick={handleTestProxy}
+            disabled={
+              proxyTesting || (proxy.mode === 'custom' && !isValidCustomProxyUrl(proxy.url))
+            }
+          >
+            {proxyTesting
+              ? t('settings.network.proxy_testing', { defaultValue: 'Testing...' })
+              : t('settings.network.proxy_test_button', { defaultValue: 'Test Connection' })}
+          </Button>
+        </SettingsItem>
+      </SettingsSection>
+
+      <SettingsSection
+        id="settings-network-mirrors-section"
+        title={t('settings.network.mirrors_section_title', { defaultValue: 'Download Mirrors' })}
+        description={t('settings.network.mirrors_section_desc', {
+          defaultValue:
+            'Configure mirrors separately for GitHub and Hugging Face. The GitHub mirror also accelerates client update checks and package downloads.',
+        })}
+        icon={<Download size={20} />}
+      >
+        <SettingsItem
+          id="settings-network-github-mirror"
+          title={t('settings.network.github_mirror', { defaultValue: 'GitHub Mirror' })}
+          hint={t('settings.network.github_mirror_hint', {
+            defaultValue:
+              'Used for GitHub-hosted models, CUDA runtime addons, and Sona client update checks & downloads.',
+          })}
+        >
+          <div style={{ width: '220px' }}>
+            <Dropdown
+              id="settings-network-github-mirror-select"
+              aria-label={t('settings.network.github_mirror', { defaultValue: 'GitHub Mirror' })}
+              value={githubMirror}
+              onChange={(value) => updateConfig({ githubMirror: value as GitHubMirrorStrategy })}
+              options={githubMirrorOptions}
+            />
+          </div>
+        </SettingsItem>
+
+        {githubMirror === 'custom' && (
+          <SettingsItem
+            id="settings-network-github-custom-url"
+            title={t('settings.network.github_custom_url', {
+              defaultValue: 'Custom GitHub Mirror Prefix',
+            })}
+            hint={
+              customGithubInvalid
+                ? t('settings.network.custom_mirror_invalid', {
+                    defaultValue: 'Enter a valid http:// or https:// mirror URL.',
+                  })
+                : t('settings.network.github_custom_url_hint', {
+                    defaultValue: 'Prefix prepended to GitHub URLs, e.g. https://ghproxy.net/',
+                  })
+            }
+            indent
+          >
+            <input
+              id="settings-network-github-custom-url-input"
+              type="text"
+              className={`settings-input ${customGithubInvalid ? 'invalid' : ''}`}
+              style={{ width: '280px' }}
+              placeholder="https://ghproxy.net/"
+              value={githubCustomMirrorUrl}
+              onChange={(e) => updateConfig({ githubCustomMirrorUrl: e.target.value })}
+            />
+          </SettingsItem>
+        )}
+
+        <SettingsItem
+          id="settings-network-huggingface-mirror"
+          title={t('settings.network.huggingface_mirror', { defaultValue: 'Hugging Face Mirror' })}
+          hint={t('settings.network.huggingface_mirror_hint', {
+            defaultValue: 'Used for Hugging Face-hosted local speech and LLM models.',
+          })}
+        >
+          <div style={{ width: '220px' }}>
+            <Dropdown
+              id="settings-network-huggingface-mirror-select"
+              aria-label={t('settings.network.huggingface_mirror', {
+                defaultValue: 'Hugging Face Mirror',
+              })}
+              value={huggingfaceMirror}
+              onChange={(value) =>
+                updateConfig({ huggingfaceMirror: value as HuggingFaceMirrorStrategy })
+              }
+              options={huggingfaceMirrorOptions}
+            />
+          </div>
+        </SettingsItem>
+
+        {huggingfaceMirror === 'custom' && (
+          <SettingsItem
+            id="settings-network-huggingface-custom-url"
+            title={t('settings.network.huggingface_custom_url', {
+              defaultValue: 'Custom Hugging Face Mirror URL',
+            })}
+            hint={
+              customHfInvalid
+                ? t('settings.network.custom_mirror_invalid', {
+                    defaultValue: 'Enter a valid http:// or https:// mirror URL.',
+                  })
+                : t('settings.network.huggingface_custom_url_hint', {
+                    defaultValue:
+                      'Mirror origin replacing https://huggingface.co, e.g. https://hf-mirror.com',
+                  })
+            }
+            indent
+          >
+            <input
+              id="settings-network-huggingface-custom-url-input"
+              type="text"
+              className={`settings-input ${customHfInvalid ? 'invalid' : ''}`}
+              style={{ width: '280px' }}
+              placeholder="https://hf-mirror.com"
+              value={huggingfaceCustomMirrorUrl}
+              onChange={(e) => updateConfig({ huggingfaceCustomMirrorUrl: e.target.value })}
+            />
+          </SettingsItem>
+        )}
+      </SettingsSection>
+
+      <SettingsSection
+        id="settings-network-metered-section"
+        title={t('settings.network.metered_section_title', {
+          defaultValue: 'Metered Network Downloads',
+        })}
+        description={t('settings.network.metered_section_desc', {
+          defaultValue:
+            'Control large downloads (client update packages, local models, and CUDA runtime addons) when the active connection is metered.',
+        })}
+        icon={<ShieldAlert size={20} />}
+      >
+        <SettingsItem
+          id="settings-network-metered-status"
+          title={t('settings.network.current_network_status', {
+            defaultValue: 'Current Connection',
+          })}
+          hint={meteredBadgeText}
+        >
+          <Button
+            tier="secondary"
+            size="sm"
+            leftIcon={<RefreshCw size={14} />}
+            onClick={refreshNetworkStatus}
+            disabled={statusLoading}
+          >
+            {t('common.refresh', { defaultValue: 'Refresh' })}
+          </Button>
+        </SettingsItem>
+
+        <SettingsItem
+          id="settings-network-metered-policy"
+          title={t('settings.network.metered_policy', {
+            defaultValue: 'Downloads on Metered Networks',
+          })}
+          hint={t('settings.network.metered_policy_hint', {
+            defaultValue:
+              'Choose whether to ask for confirmation, always allow, or block large downloads when connected to a metered network.',
+          })}
+        >
+          <div style={{ width: '220px' }}>
+            <Dropdown
+              id="settings-network-metered-policy-select"
+              aria-label={t('settings.network.metered_policy', {
+                defaultValue: 'Downloads on Metered Networks',
+              })}
+              value={meteredPolicy}
+              onChange={(value) =>
+                updateConfig({ meteredDownloadPolicy: value as MeteredDownloadPolicy })
+              }
+              options={meteredPolicyOptions}
+            />
+          </div>
+        </SettingsItem>
+      </SettingsSection>
+    </SettingsTabContainer>
+  );
+}
+
+export default SettingsNetworkTab;

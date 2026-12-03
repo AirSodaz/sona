@@ -19,12 +19,13 @@ class SettingsSectionTest {
         assertEquals(SettingsSection.LLM, SettingsSection.fromRoute("llm"))
         assertEquals(SettingsSection.SYNC, SettingsSection.fromRoute("sync"))
         assertEquals(SettingsSection.STORAGE, SettingsSection.fromRoute("storage"))
-        assertEquals(SettingsSection.UPDATES_DOWNLOADS, SettingsSection.fromRoute("updates-downloads"))
+        assertEquals(SettingsSection.NETWORK, SettingsSection.fromRoute("network"))
         assertEquals(SettingsSection.DIAGNOSTICS_LOGS, SettingsSection.fromRoute("diagnostics-logs"))
         assertEquals(SettingsSection.ABOUT, SettingsSection.fromRoute("about"))
         // Legacy route aliases kept for deep-link compatibility
         assertEquals(SettingsSection.ONLINE_MODELS, SettingsSection.fromRoute("recognition"))
         assertEquals(SettingsSection.DIAGNOSTICS_LOGS, SettingsSection.fromRoute("general-diagnostics"))
+        assertEquals(SettingsSection.NETWORK, SettingsSection.fromRoute("updates-downloads"))
     }
 
     @Test

@@ -13,9 +13,13 @@ import com.sona.android.application.settings.AppUpdateDownloadStage
 import com.sona.android.application.settings.AppUpdateErrorCategory
 import com.sona.android.application.settings.AppUpdatePort
 import com.sona.android.application.settings.CheckForAppUpdate
-import com.sona.android.application.settings.DownloadMirror
 import com.sona.android.application.settings.GeneralSettings
 import com.sona.android.application.settings.GeneralSettingsPort
+import com.sona.android.application.settings.GitHubMirrorStrategy
+import com.sona.android.application.settings.HuggingFaceMirrorStrategy
+import com.sona.android.application.settings.MeteredDownloadPolicy
+import com.sona.android.application.settings.MirrorPreferences
+import com.sona.android.application.settings.NetworkProxyConfig
 import com.sona.android.application.settings.NetworkStatusPort
 import java.net.SocketTimeoutException
 import kotlinx.coroutines.CompletableDeferred
@@ -165,9 +169,11 @@ class AboutSettingsViewModelTest {
     }
 
     @Test
-    fun `metered network prompts for confirmation or blocks when wifiOnlyUpdates is enabled`() = runTest {
+    fun `metered network prompts for confirmation or blocks when meteredDownloadPolicy is block`() = runTest {
         val updates = FakeUpdatePort(releaseWithAsset())
-        val settings = FakeGeneralSettingsPort(GeneralSettings(wifiOnlyUpdates = false))
+        val settings = FakeGeneralSettingsPort(
+            GeneralSettings(meteredDownloadPolicy = MeteredDownloadPolicy.ASK),
+        )
         val installer = FakeApkInstaller(canInstall = true)
         val downloader = FakeDownloader()
         val vm = viewModel(
@@ -189,7 +195,7 @@ class AboutSettingsViewModelTest {
         assertTrue(vm.state.value.updateStatus is AboutUpdateStatus.ReadyToInstall)
         assertEquals("/cache/sona-update-12.apk", installer.installedPath)
 
-        settings.setWifiOnlyUpdates(true)
+        settings.setMeteredDownloadPolicy(MeteredDownloadPolicy.BLOCK)
         val wifiOnlyVm = viewModel(
             updates = updates,
             downloader = downloader,
@@ -311,7 +317,8 @@ class AboutSettingsViewModelTest {
             override suspend fun downloadApk(
                 asset: AppApkAsset,
                 versionCode: Int,
-                mirror: DownloadMirror,
+                mirror: MirrorPreferences,
+                proxy: NetworkProxyConfig,
                 onProgress: (AppUpdateDownloadProgress) -> Unit,
             ): String {
                 onProgress(AppUpdateDownloadProgress(128L, 1024L, AppUpdateDownloadStage.DOWNLOADING))
@@ -368,7 +375,8 @@ class AboutSettingsViewModelTest {
 
         override suspend fun latestRelease(
             channel: AppUpdateChannel,
-            mirror: DownloadMirror,
+            mirror: MirrorPreferences,
+            proxy: NetworkProxyConfig,
         ): AppReleaseInfo {
             calls += 1
             gate?.await()
@@ -383,7 +391,8 @@ class AboutSettingsViewModelTest {
         override suspend fun downloadApk(
             asset: AppApkAsset,
             versionCode: Int,
-            mirror: DownloadMirror,
+            mirror: MirrorPreferences,
+            proxy: NetworkProxyConfig,
             onProgress: (AppUpdateDownloadProgress) -> Unit,
         ): String {
             onProgress(AppUpdateDownloadProgress(512L, 1024L, AppUpdateDownloadStage.DOWNLOADING))
@@ -435,14 +444,26 @@ class AboutSettingsViewModelTest {
         override suspend fun setAutoCheckUpdates(enabled: Boolean) {
             state.value = state.value.copy(autoCheckUpdates = enabled)
         }
-        override suspend fun setWifiOnlyUpdates(enabled: Boolean) {
-            state.value = state.value.copy(wifiOnlyUpdates = enabled)
-        }
         override suspend fun setIgnoredUpdateVersionCode(versionCode: Int?) {
             state.value = state.value.copy(ignoredUpdateVersionCode = versionCode)
         }
-        override suspend fun setDownloadMirror(mirror: DownloadMirror) {
-            state.value = state.value.copy(downloadMirror = mirror)
+        override suspend fun setGitHubMirror(strategy: GitHubMirrorStrategy) {
+            state.value = state.value.copy(githubMirror = strategy)
+        }
+        override suspend fun setGitHubCustomMirrorUrl(url: String?) {
+            state.value = state.value.copy(githubCustomMirrorUrl = url)
+        }
+        override suspend fun setHuggingFaceMirror(strategy: HuggingFaceMirrorStrategy) {
+            state.value = state.value.copy(huggingfaceMirror = strategy)
+        }
+        override suspend fun setHuggingFaceCustomMirrorUrl(url: String?) {
+            state.value = state.value.copy(huggingfaceCustomMirrorUrl = url)
+        }
+        override suspend fun setNetworkProxy(proxy: NetworkProxyConfig) {
+            state.value = state.value.copy(networkProxy = proxy)
+        }
+        override suspend fun setMeteredDownloadPolicy(policy: MeteredDownloadPolicy) {
+            state.value = state.value.copy(meteredDownloadPolicy = policy)
         }
         override suspend fun setLogLevel(level: AppLogLevel) {
             state.value = state.value.copy(logLevel = level)

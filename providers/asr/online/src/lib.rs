@@ -202,21 +202,34 @@ impl std::error::Error for VolcengineConfigError {}
 
 #[derive(Clone)]
 pub struct VolcengineDoubaoBatchTranscriber {
-    client: reqwest::Client,
+    custom_client: Option<reqwest::Client>,
 }
 
 impl Default for VolcengineDoubaoBatchTranscriber {
     fn default() -> Self {
         Self {
-            client: reqwest::Client::new(),
+            custom_client: None,
         }
     }
 }
 
 impl VolcengineDoubaoBatchTranscriber {
     pub fn with_client(client: reqwest::Client) -> Self {
-        Self { client }
+        Self {
+            custom_client: Some(client),
+        }
     }
+}
+
+pub(crate) fn build_online_asr_http_client(
+    builder: reqwest::ClientBuilder,
+) -> Result<reqwest::Client, AsrPortError> {
+    let proxy_cfg = sona_core::network::global_network_proxy_config();
+    let builder = sona_core::apply_network_proxy_to_reqwest_builder!(builder, &proxy_cfg)
+        .map_err(|e| AsrPortError::runtime(format!("Failed to configure proxy: {e}")))?;
+    builder
+        .build()
+        .map_err(|e| AsrPortError::runtime(format!("Failed to build HTTP client: {e}")))
 }
 
 #[async_trait]
@@ -231,7 +244,11 @@ impl OnlineBatchTranscriberPort for VolcengineDoubaoBatchTranscriber {
 
         let config = resolve_volcengine_config(&input.request, VolcengineMode::Batch)
             .map_err(AsrPortError::from)?;
-        let model = VolcengineTranscriptionModel::with_client(config, self.client.clone());
+        let client = match &self.custom_client {
+            Some(client) => client.clone(),
+            None => build_online_asr_http_client(reqwest::Client::builder())?,
+        };
+        let model = VolcengineTranscriptionModel::with_client(config, client);
         execute_aimux_batch(&model, input).await
     }
 }

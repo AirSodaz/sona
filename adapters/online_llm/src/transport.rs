@@ -187,11 +187,12 @@ impl LlmApiUrl {
         use std::collections::HashMap;
         use std::sync::{Mutex, OnceLock};
 
-        type ClientKey = (bool, Option<u64>);
+        type ClientKey = (bool, Option<u64>, u64);
         static CLIENTS: OnceLock<Mutex<HashMap<ClientKey, Client>>> = OnceLock::new();
         let map = CLIENTS.get_or_init(|| Mutex::new(HashMap::new()));
 
-        let key = (self.https_only, timeout_seconds);
+        let proxy_generation = sona_core::network::network_proxy_generation();
+        let key = (self.https_only, timeout_seconds, proxy_generation);
 
         {
             let lock = map.lock().unwrap_or_else(|p| p.into_inner());
@@ -207,6 +208,9 @@ impl LlmApiUrl {
         if let Some(secs) = timeout_seconds {
             builder = builder.timeout(Duration::from_secs(secs));
         }
+        let proxy_cfg = sona_core::network::global_network_proxy_config();
+        let builder = sona_core::apply_network_proxy_to_reqwest_builder!(builder, &proxy_cfg)
+            .map_err(|msg| LlmPortError::new(LlmPortErrorKind::Network, msg))?;
         let client = builder.build().map_err(reqwest_port_error)?;
 
         let mut lock = map.lock().unwrap_or_else(|p| p.into_inner());

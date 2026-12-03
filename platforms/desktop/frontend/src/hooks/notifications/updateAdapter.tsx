@@ -1,6 +1,5 @@
 import { CheckIcon, DownloadIcon } from '../../components/Icons';
-import type { Update } from '../../services/tauri/platform/updater';
-import type { UpdateStatus } from '../../stores/appUpdaterStore';
+import type { AppUpdateInfo, UpdateStatus } from '../../stores/appUpdaterStore';
 import type { NotificationEntry, NotificationPriority } from '../../types/notification';
 import type { TaskCenterActionRegistry } from '../useTaskLedgerActions';
 import { NOTIFICATION_PINNED_RANK, type TFunction } from './adapterUtils';
@@ -11,7 +10,7 @@ import { NOTIFICATION_PINNED_RANK, type TFunction } from './adapterUtils';
  */
 export function adaptUpdateEntry(
   status: UpdateStatus,
-  updateInfo: Update | null,
+  updateInfo: AppUpdateInfo | null,
   progress: number,
   notificationVisible: boolean,
   t: TFunction,

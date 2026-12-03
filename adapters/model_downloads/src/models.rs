@@ -6,9 +6,10 @@ use crate::downloads::{
     DownloadClient, DownloadError, DownloadFileOperation, publish_download_file, sha256_file,
     temporary_download_path,
 };
-use crate::mirror::{DownloadMirror, download_candidates};
+use crate::mirror::{DownloadMirror, MirrorPreferences, download_candidates_for_preferences};
 use sona_core::models::downloads::{ResolvedModelDownload, resolve_model_download};
 use sona_core::models::mirrors::modelscope_mirror_url;
+use sona_core::network::NetworkProxyConfig;
 
 const MAX_ARCHIVE_ENTRIES: usize = 20_000;
 const MAX_ARCHIVE_FILE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
@@ -253,12 +254,34 @@ where
     download_model_with_cancel_and_mirror(resolved, cancel, DownloadMirror::Auto, on_progress).await
 }
 
-/// Downloads a preset model, trying direct first and falling back per the
-/// mirror strategy (see [`crate::mirror::download_candidates`]).
+/// Downloads a preset model, trying direct/mirror candidates per the legacy
+/// single-mirror strategy.
 pub async fn download_model_with_cancel_and_mirror<F>(
     resolved: &ResolvedModelDownload,
     cancel: Arc<tokio::sync::Notify>,
     mirror: DownloadMirror,
+    on_progress: F,
+) -> Result<PathBuf, DownloadError>
+where
+    F: FnMut(ModelDownloadProgress) + Send + 'static,
+{
+    download_model_with_options(
+        resolved,
+        cancel,
+        &mirror.to_preferences(),
+        &NetworkProxyConfig::default(),
+        on_progress,
+    )
+    .await
+}
+
+/// Downloads a preset model using unified GitHub/HuggingFace mirror preferences
+/// and network proxy settings.
+pub async fn download_model_with_options<F>(
+    resolved: &ResolvedModelDownload,
+    cancel: Arc<tokio::sync::Notify>,
+    mirror_prefs: &MirrorPreferences,
+    proxy: &NetworkProxyConfig,
     on_progress: F,
 ) -> Result<PathBuf, DownloadError>
 where
@@ -277,7 +300,15 @@ where
 
     let progress = Arc::new(Mutex::new(on_progress));
     if resolved.model.is_multi_file() {
-        return download_multi_file_model(resolved, cancel, progress, install_lock, mirror).await;
+        return download_multi_file_model(
+            resolved,
+            cancel,
+            progress,
+            install_lock,
+            mirror_prefs,
+            proxy,
+        )
+        .await;
     }
     let Some(primary_artifact) = resolved.artifacts.first() else {
         drop(install_lock);
@@ -291,9 +322,9 @@ where
     let expected_sha = primary_artifact.sha256.clone();
     let temp_download_path = temporary_download_path(&resolved.download_path);
     let alternate_url = modelscope_mirror_url(&resolved.model.id, &primary_artifact.filename);
-    let candidates = download_candidates(&primary_url, mirror, alternate_url);
+    let candidates = download_candidates_for_preferences(&primary_url, mirror_prefs, alternate_url);
 
-    let client = DownloadClient::try_new()?;
+    let client = DownloadClient::from_proxy_config(proxy)?;
     let mut download_error = None;
     for (candidate_index, candidate_url) in candidates.iter().enumerate() {
         if candidate_index > 0 {
@@ -390,7 +421,8 @@ async fn download_multi_file_model<F>(
     cancel: Arc<tokio::sync::Notify>,
     progress: Arc<Mutex<F>>,
     install_lock: InstallLock,
-    mirror: DownloadMirror,
+    mirror_prefs: &MirrorPreferences,
+    proxy: &NetworkProxyConfig,
 ) -> Result<PathBuf, DownloadError>
 where
     F: FnMut(ModelDownloadProgress) + Send + 'static,
@@ -416,7 +448,7 @@ where
         .iter()
         .map(|artifact| artifact.size_bytes.unwrap_or(0))
         .sum::<u64>();
-    let client = DownloadClient::try_new()?;
+    let client = DownloadClient::from_proxy_config(proxy)?;
     let mut completed_bytes = 0_u64;
 
     for artifact in &resolved.artifacts {
@@ -438,7 +470,8 @@ where
         let temp_path = temporary_download_path(&staged_path);
         let completed_before_artifact = completed_bytes;
         let alternate_url = modelscope_mirror_url(&resolved.model.id, &artifact.filename);
-        let candidates = download_candidates(&artifact.url, mirror, alternate_url);
+        let candidates =
+            download_candidates_for_preferences(&artifact.url, mirror_prefs, alternate_url);
         let mut download_error = None;
         for (candidate_index, candidate_url) in candidates.iter().enumerate() {
             if candidate_index > 0 {

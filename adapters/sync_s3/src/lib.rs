@@ -195,11 +195,15 @@ impl S3ObjectStore {
         let endpoint_url = Url::parse(&config.endpoint)
             .map_err(|e| store_error(format!("Invalid endpoint URL: {e}")))?;
         let timeout = std::time::Duration::from_secs(30);
-        let client = Client::builder()
+        let builder = Client::builder()
             .user_agent("Sona/1.0")
             .timeout(timeout)
             .https_only(endpoint_url.scheme() == "https")
-            .redirect(reqwest::redirect::Policy::none())
+            .redirect(reqwest::redirect::Policy::none());
+        let proxy_cfg = sona_core::network::global_network_proxy_config();
+        let builder = sona_core::apply_network_proxy_to_reqwest_builder!(builder, &proxy_cfg)
+            .map_err(|e| store_error(format!("Failed to configure S3 proxy: {e}")))?;
+        let client = builder
             .build()
             .map_err(|e| store_error(format!("Failed to build HTTP client: {e}")))?;
 

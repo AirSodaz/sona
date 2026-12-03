@@ -3,6 +3,7 @@ import type {
   CudaAddonUninstallResult,
   RuntimeGpuCapabilities,
 } from '../bindings';
+import type { MirrorPreferences } from '../types/config';
 import { TauriCommand } from './tauri/commands';
 import { invokeTauri } from './tauri/invoke';
 import { listen, type UnlistenFn } from './tauri/platform/events';
@@ -14,8 +15,11 @@ export interface CudaAddonDownloadProgress {
 }
 
 export const cudaAddonService = {
-  async getStatus(mirror?: string): Promise<CudaAddonInspection> {
-    return invokeTauri(TauriCommand.cudaAddon.getStatus, { mirror });
+  async getStatus(mirror?: string | MirrorPreferences): Promise<CudaAddonInspection> {
+    if (typeof mirror === 'string' || mirror === undefined) {
+      return invokeTauri(TauriCommand.cudaAddon.getStatus, { mirror });
+    }
+    return invokeTauri(TauriCommand.cudaAddon.getStatus, { mirrorPrefs: mirror });
   },
 
   async getGpuCapabilities(): Promise<RuntimeGpuCapabilities> {
@@ -32,6 +36,7 @@ export const cudaAddonService = {
 
   async downloadAndInstall(options?: {
     mirror?: string;
+    mirrorPrefs?: MirrorPreferences;
     version?: string;
     customUrl?: string;
     expectedSha256?: string;
@@ -59,6 +64,7 @@ export const cudaAddonService = {
       return await invokeTauri(TauriCommand.cudaAddon.download, {
         downloadId,
         mirror: options?.mirror,
+        mirrorPrefs: options?.mirrorPrefs,
         version: options?.version,
         customUrl: options?.customUrl,
         expectedSha256: options?.expectedSha256,

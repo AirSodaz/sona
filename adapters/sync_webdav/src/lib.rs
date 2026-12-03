@@ -177,10 +177,14 @@ impl WebDavObjectStore {
         )?;
         let server_url = parse_server_url(&config.server_url)?;
         let root_url = build_collection_url(server_url.as_str(), &config.remote_root)?;
-        let client = Client::builder()
+        let builder = Client::builder()
             .user_agent("Sona/1.0")
             .https_only(server_url.scheme() == "https")
-            .redirect(webdav_redirect_policy(server_url.clone(), root_url.clone()))
+            .redirect(webdav_redirect_policy(server_url.clone(), root_url.clone()));
+        let proxy_cfg = sona_core::network::global_network_proxy_config();
+        let builder = sona_core::apply_network_proxy_to_reqwest_builder!(builder, &proxy_cfg)
+            .map_err(|error| store_error(format!("Failed to configure WebDAV proxy: {error}")))?;
+        let client = builder
             .build()
             .map_err(|error| store_error(format!("Failed to create WebDAV client: {error}")))?;
         Ok(Self {

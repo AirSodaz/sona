@@ -72,15 +72,38 @@ pub(crate) async fn send_webhook(job: &TranscriptionJob, status: &JobStatus) {
 
     let payload_str = serde_json::to_string(&payload).unwrap_or_default();
 
-    static WEBHOOK_CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
-        reqwest::Client::builder()
+    static WEBHOOK_CLIENT: std::sync::LazyLock<std::sync::RwLock<(u64, reqwest::Client)>> =
+        std::sync::LazyLock::new(|| {
+            let generation = sona_core::network::network_proxy_generation();
+            let proxy_cfg = sona_core::network::global_network_proxy_config();
+            let builder = reqwest::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(5))
+                .timeout(std::time::Duration::from_secs(15))
+                .redirect(reqwest::redirect::Policy::none());
+            let builder = sona_core::apply_network_proxy_to_reqwest_builder!(builder, &proxy_cfg)
+                .unwrap_or_else(|_| reqwest::Client::builder());
+            let client = builder.build().unwrap_or_default();
+            std::sync::RwLock::new((generation, client))
+        });
+    let generation = sona_core::network::network_proxy_generation();
+    let client = if let Ok(guard) = WEBHOOK_CLIENT.read()
+        && guard.0 == generation
+    {
+        guard.1.clone()
+    } else {
+        let proxy_cfg = sona_core::network::global_network_proxy_config();
+        let builder = reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(5))
             .timeout(std::time::Duration::from_secs(15))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .unwrap_or_default()
-    });
-    let client = &*WEBHOOK_CLIENT;
+            .redirect(reqwest::redirect::Policy::none());
+        let builder = sona_core::apply_network_proxy_to_reqwest_builder!(builder, &proxy_cfg)
+            .unwrap_or_else(|_| reqwest::Client::builder());
+        let rebuilt = builder.build().unwrap_or_default();
+        if let Ok(mut guard) = WEBHOOK_CLIENT.write() {
+            *guard = (generation, rebuilt.clone());
+        }
+        rebuilt
+    };
 
     let mut request = client
         .post(webhook_url)

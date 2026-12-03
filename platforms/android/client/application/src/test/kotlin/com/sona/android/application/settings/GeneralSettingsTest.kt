@@ -2,6 +2,8 @@ package com.sona.android.application.settings
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -41,6 +43,58 @@ class GeneralSettingsTest {
     }
 
     @Test
+    fun `split GitHub and Hugging Face strategies support custom mirror URLs cleanly`() {
+        val ghUrl = "https://github.com/AirSodaz/sona/releases/download/v1.0.0/model.onnx"
+        val hfUrl = "https://huggingface.co/ggml-org/model/resolve/main/model.gguf?download=true"
+
+        val prefs = MirrorPreferences(
+            githubMirror = GitHubMirrorStrategy.CUSTOM,
+            githubCustomMirrorUrl = "https://gh.example.com",
+            huggingfaceMirror = HuggingFaceMirrorStrategy.CUSTOM,
+            huggingfaceCustomMirrorUrl = "https://hf.example.com/",
+        )
+
+        assertEquals(
+            listOf(
+                "https://gh.example.com/$ghUrl",
+                ghUrl,
+                "https://ghproxy.net/$ghUrl",
+                "https://mirror.ghproxy.com/$ghUrl",
+            ),
+            DownloadUrlResolver.candidatesForUrl(ghUrl, prefs),
+        )
+        assertEquals(
+            listOf(
+                "https://hf.example.com/ggml-org/model/resolve/main/model.gguf?download=true",
+                hfUrl,
+                "https://hf-mirror.com/ggml-org/model/resolve/main/model.gguf?download=true",
+            ),
+            DownloadUrlResolver.candidatesForUrl(hfUrl, prefs),
+        )
+    }
+
+    @Test
+    fun `proxy URL validation and bypass matching handle schemes, loopback, and wildcards`() {
+        val http = DownloadUrlResolver.parseProxyUrl("127.0.0.1:7890")
+        assertNotNull(http)
+        assertEquals("http://127.0.0.1:7890", http?.normalizedUrl)
+
+        val socks = DownloadUrlResolver.parseProxyUrl("socks5://[::1]:1080")
+        assertNotNull(socks)
+        assertEquals("socks5", socks?.scheme)
+        assertEquals("::1", socks?.host)
+        assertEquals(1080, socks?.port)
+
+        assertNull(DownloadUrlResolver.parseProxyUrl("ftp://127.0.0.1:21"))
+        assertFalse(DownloadUrlResolver.isValidProxyUrl("127.0.0.1"))
+
+        assertTrue(DownloadUrlResolver.shouldBypassHost("localhost", ""))
+        assertTrue(DownloadUrlResolver.shouldBypassHost("127.0.0.1", ""))
+        assertTrue(DownloadUrlResolver.shouldBypassHost("api.internal.example", "*.internal.example"))
+        assertFalse(DownloadUrlResolver.shouldBypassHost("github.com", "*.internal.example"))
+    }
+
+    @Test
     fun `log level priority filtering enforces threshold`() {
         assertTrue(AppLogLevel.INFO.allows(AppLogLevel.INFO))
         assertTrue(AppLogLevel.INFO.allows(AppLogLevel.ERROR))
@@ -52,6 +106,11 @@ class GeneralSettingsTest {
     fun `wire values parse safely with fallback`() {
         assertEquals(DownloadMirror.GH_NET, DownloadMirror.fromWireValue("ghnet"))
         assertEquals(DownloadMirror.AUTO, DownloadMirror.fromWireValue("unknown"))
+        assertEquals(GitHubMirrorStrategy.CUSTOM, GitHubMirrorStrategy.fromWireValue("custom"))
+        assertEquals(HuggingFaceMirrorStrategy.HF_MIRROR, HuggingFaceMirrorStrategy.fromWireValue("hf-mirror"))
+        assertEquals(NetworkProxyMode.CUSTOM, NetworkProxyMode.fromWireValue("custom"))
+        assertEquals(MeteredDownloadPolicy.BLOCK, MeteredDownloadPolicy.fromWireValue("block"))
+        assertEquals(MeteredDownloadPolicy.ASK, MeteredDownloadPolicy.fromWireValue("unknown"))
         assertEquals(AppLogLevel.WARN, AppLogLevel.fromWireValue("WARN"))
         assertEquals(AppLogLevel.INFO, AppLogLevel.fromWireValue("invalid"))
     }

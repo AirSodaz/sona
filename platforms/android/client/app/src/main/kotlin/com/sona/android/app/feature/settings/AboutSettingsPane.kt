@@ -73,7 +73,7 @@ import com.sona.android.app.ui.theme.SonaColorEngine
 import com.sona.android.app.ui.theme.SonaSemanticColors
 import com.sona.android.application.settings.AppUpdateChannel
 import com.sona.android.application.settings.AppUpdateErrorCategory
-import com.sona.android.application.settings.DownloadMirror
+import com.sona.android.application.settings.GitHubMirrorStrategy
 
 private const val PROJECT_URL = "https://github.com/AirSodaz/sona"
 
@@ -93,7 +93,7 @@ internal fun AboutSettingsPane(
     onDismissCellularDownload: () -> Unit = {},
     onOpenInstallPermissionSettings: () -> Unit = {},
     onDismissInstallPermissionDialog: () -> Unit = {},
-    onRetryWithMirror: (DownloadMirror) -> Unit = {},
+    onRetryWithMirror: (GitHubMirrorStrategy) -> Unit = {},
     extraBottomPadding: Dp = 0.dp,
 ) {
     val uriHandler = LocalUriHandler.current
@@ -182,7 +182,7 @@ internal fun AboutSettingsPane(
                     if (state.build.isUpdateSupported) {
                         UpdateStatus(
                             status = state.updateStatus,
-                            downloadMirror = state.downloadMirror,
+                            githubMirror = state.githubMirror,
                             onCheckForUpdates = onCheckForUpdates,
                             onDownloadUpdate = onDownloadUpdate,
                             onCancelDownload = onCancelDownload,
@@ -265,11 +265,12 @@ internal fun AboutSettingsPane(
     }
 
     if (mirrorPickerVisible) {
-        val options = listOf(
-            DownloadMirror.AUTO,
-            DownloadMirror.DIRECT,
-            DownloadMirror.GH_NET,
-            DownloadMirror.GH_PROXY,
+        val options = listOfNotNull(
+            GitHubMirrorStrategy.AUTO,
+            GitHubMirrorStrategy.DIRECT,
+            GitHubMirrorStrategy.GH_NET,
+            GitHubMirrorStrategy.GH_PROXY,
+            GitHubMirrorStrategy.CUSTOM.takeIf { !state.githubCustomMirrorUrl.isNullOrBlank() },
         ).map { mirror ->
             SonaOptionItem(
                 value = mirror,
@@ -277,9 +278,9 @@ internal fun AboutSettingsPane(
             )
         }
         SonaSingleChoiceDialog(
-            title = stringResource(R.string.general_download_mirror),
+            title = stringResource(R.string.network_github_mirror),
             options = options,
-            selectedValue = state.downloadMirror,
+            selectedValue = state.githubMirror,
             onSelect = onRetryWithMirror,
             onDismiss = { mirrorPickerVisible = false },
         )
@@ -290,7 +291,7 @@ internal fun AboutSettingsPane(
 @Composable
 private fun UpdateStatus(
     status: AboutUpdateStatus,
-    downloadMirror: DownloadMirror,
+    githubMirror: GitHubMirrorStrategy,
     onCheckForUpdates: () -> Unit,
     onDownloadUpdate: () -> Unit,
     onCancelDownload: () -> Unit,
@@ -520,7 +521,7 @@ private fun UpdateStatus(
                                         Text(
                                             stringResource(
                                                 R.string.about_switch_mirror,
-                                                stringResource(downloadMirror.labelRes()),
+                                                stringResource(githubMirror.labelRes()),
                                             ),
                                         )
                                     }

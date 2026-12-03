@@ -99,6 +99,12 @@ export type AppConfig_Deserialize = {
 	batchSpeakerDiarizationEnabled?: boolean | null,
 	speakerDiarizationSensitivity?: string | null,
 	modelDownloadMirror?: string | null,
+	networkProxy?: NetworkProxyConfig_Deserialize | null,
+	githubMirror?: string | null,
+	githubCustomMirrorUrl?: string | null,
+	huggingfaceMirror?: string | null,
+	huggingfaceCustomMirrorUrl?: string | null,
+	meteredDownloadPolicy?: string | null,
 	lockWindow?: boolean | null,
 	alwaysOnTop?: boolean | null,
 	startOnLaunch?: boolean | null,
@@ -266,6 +272,12 @@ export type AppConfig_Serialize = {
 	batchSpeakerDiarizationEnabled?: boolean,
 	speakerDiarizationSensitivity?: string,
 	modelDownloadMirror?: string,
+	networkProxy?: NetworkProxyConfig_Serialize,
+	githubMirror?: string,
+	githubCustomMirrorUrl?: string,
+	huggingfaceMirror?: string,
+	huggingfaceCustomMirrorUrl?: string,
+	meteredDownloadPolicy?: string,
 	lockWindow?: boolean,
 	alwaysOnTop?: boolean,
 	startOnLaunch?: boolean,
@@ -1317,6 +1329,9 @@ export type FileUsageCategory = {
 	fileCount: number,
 };
 
+/**  Strategy for downloading GitHub-hosted artifacts and client updates. */
+export type GitHubMirrorStrategy = "auto" | "direct" | "ghnet" | "ghproxy" | "custom";
+
 export type GpuAcceleration = GpuAcceleration_Serialize | GpuAcceleration_Deserialize;
 
 export type GpuAcceleration_Deserialize = "auto" | "directml" | "cpu" | "vulkan" | "metal" | "coreml" | "cuda";
@@ -1755,6 +1770,9 @@ export type HotwordSetRecord = {
 	enabled: boolean,
 	rules: HotwordRuleRecord[],
 };
+
+/**  Strategy for downloading Hugging Face-hosted model artifacts. */
+export type HuggingFaceMirrorStrategy = "auto" | "direct" | "hf-mirror" | "custom";
 
 export type HybridLogicalClock = {
 	physical_ms: number,
@@ -2329,6 +2347,31 @@ export type MediaServerType = "emby" | "jellyfin";
 
 export type MemoryScope = "process" | "device_global";
 
+/**
+ *  Policy governing downloads (model artifacts, CUDA addons, app update packages)
+ *  when the active OS network connection is detected as metered.
+ */
+export type MeteredDownloadPolicy = "allow" | "ask" | "block";
+
+/**  Unified mirror preferences for GitHub and Hugging Face downloads. */
+export type MirrorPreferences = MirrorPreferences_Serialize | MirrorPreferences_Deserialize;
+
+/**  Unified mirror preferences for GitHub and Hugging Face downloads. */
+export type MirrorPreferences_Deserialize = {
+	githubMirror?: GitHubMirrorStrategy,
+	githubCustomMirrorUrl?: string | null,
+	huggingfaceMirror?: HuggingFaceMirrorStrategy,
+	huggingfaceCustomMirrorUrl?: string | null,
+};
+
+/**  Unified mirror preferences for GitHub and Hugging Face downloads. */
+export type MirrorPreferences_Serialize = {
+	githubMirror: GitHubMirrorStrategy,
+	githubCustomMirrorUrl?: string,
+	huggingfaceMirror: HuggingFaceMirrorStrategy,
+	huggingfaceCustomMirrorUrl?: string,
+};
+
 export type ModelCatalogGroup = ModelCatalogGroup_Serialize | ModelCatalogGroup_Deserialize;
 
 export type ModelCatalogGroup_Deserialize = {
@@ -2674,6 +2717,39 @@ export type ModelSummaryInput = {
 	id: string,
 	name: string,
 };
+
+/**
+ *  Client-wide proxy configuration shared across downloads, updates, online AI,
+ *  cloud sync, and media server integrations.
+ */
+export type NetworkProxyConfig = NetworkProxyConfig_Serialize | NetworkProxyConfig_Deserialize;
+
+/**
+ *  Client-wide proxy configuration shared across downloads, updates, online AI,
+ *  cloud sync, and media server integrations.
+ */
+export type NetworkProxyConfig_Deserialize = {
+	mode?: NetworkProxyMode,
+	url?: string,
+	username?: string | null,
+	password?: string | null,
+	bypass?: string,
+};
+
+/**
+ *  Client-wide proxy configuration shared across downloads, updates, online AI,
+ *  cloud sync, and media server integrations.
+ */
+export type NetworkProxyConfig_Serialize = {
+	mode: NetworkProxyMode,
+	url: string,
+	username?: string,
+	password?: string,
+	bypass: string,
+};
+
+/**  Mode controlling how outbound HTTP/WebSocket traffic uses proxies. */
+export type NetworkProxyMode = "system" | "direct" | "custom";
 
 export type OnlineAsrBatchCapability = {
 	requiresApiKey: boolean,

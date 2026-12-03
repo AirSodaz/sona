@@ -1,0 +1,149 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { getNetworkStatus, testNetworkProxy } from '../../../services/tauri/network';
+import { useConfigStore } from '../../../stores/configStore';
+import { setTestConfig } from '../../../test-utils/configTestUtils';
+import { SettingsNetworkTab } from '../SettingsNetworkTab';
+
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({
+    t: (key: string, options?: { defaultValue?: string } & Record<string, unknown>) => {
+      if (typeof options?.defaultValue === 'string') {
+        return options.defaultValue.replace(/\{\{(\w+)\}\}/g, (_: string, variable: string) =>
+          String(options?.[variable] ?? '')
+        );
+      }
+      return key;
+    },
+  }),
+  initReactI18next: {
+    type: '3rdParty',
+    init: () => undefined,
+  },
+}));
+
+vi.mock('../../../services/tauri/network', () => ({
+  getNetworkStatus: vi.fn().mockResolvedValue({ isMetered: false, source: 'windows' }),
+  testNetworkProxy: vi.fn().mockResolvedValue({
+    ok: true,
+    latencyMs: 42,
+    testedUrl: 'https://github.com',
+    error: null,
+  }),
+}));
+
+describe('SettingsNetworkTab', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setTestConfig({
+      networkProxy: {
+        mode: 'system',
+        url: '',
+        username: '',
+        password: '',
+        bypass: 'localhost,127.0.0.1,::1',
+      },
+      githubMirror: 'auto',
+      githubCustomMirrorUrl: undefined,
+      huggingfaceMirror: 'auto',
+      huggingfaceCustomMirrorUrl: undefined,
+      meteredDownloadPolicy: 'ask',
+    });
+  });
+
+  it('switches proxy modes, updates custom proxy URL, and tests connection', async () => {
+    render(<SettingsNetworkTab />);
+
+    const proxyModeTrigger = await screen.findByRole('button', {
+      name: 'Proxy Mode',
+    });
+    fireEvent.click(proxyModeTrigger);
+    fireEvent.click(screen.getByRole('option', { name: 'Custom Proxy' }));
+
+    await waitFor(() => {
+      expect(useConfigStore.getState().config.networkProxy?.mode).toBe('custom');
+    });
+
+    const urlInput = document.getElementById(
+      'settings-network-proxy-url-input'
+    ) as HTMLInputElement;
+    expect(urlInput).not.toBeNull();
+    fireEvent.change(urlInput, { target: { value: 'socks5://127.0.0.1:1080' } });
+
+    await waitFor(() => {
+      expect(useConfigStore.getState().config.networkProxy?.url).toBe('socks5://127.0.0.1:1080');
+    });
+
+    const testBtn = screen.getByRole('button', { name: 'Test Connection' });
+    fireEvent.click(testBtn);
+
+    await waitFor(() => {
+      expect(testNetworkProxy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          mode: 'custom',
+          url: 'socks5://127.0.0.1:1080',
+        })
+      );
+      expect(screen.getByText('Connected to https://github.com (42 ms)')).not.toBeNull();
+    });
+  });
+
+  it('configures separate GitHub and Hugging Face mirrors including custom URLs', async () => {
+    render(<SettingsNetworkTab />);
+
+    const githubTrigger = await screen.findByRole('button', {
+      name: 'GitHub Mirror',
+    });
+    fireEvent.click(githubTrigger);
+    fireEvent.click(screen.getByRole('option', { name: 'Mirror 1 (ghproxy.com)' }));
+
+    await waitFor(() => {
+      expect(useConfigStore.getState().config.githubMirror).toBe('ghproxy');
+    });
+
+    const hfTrigger = screen.getByRole('button', {
+      name: 'Hugging Face Mirror',
+    });
+    fireEvent.click(hfTrigger);
+    fireEvent.click(screen.getByRole('option', { name: 'Custom Mirror URL' }));
+
+    await waitFor(() => {
+      expect(useConfigStore.getState().config.huggingfaceMirror).toBe('custom');
+    });
+
+    const customHfInput = document.getElementById(
+      'settings-network-huggingface-custom-url-input'
+    ) as HTMLInputElement;
+    expect(customHfInput).not.toBeNull();
+    fireEvent.change(customHfInput, { target: { value: 'https://hf.example.com' } });
+
+    await waitFor(() => {
+      expect(useConfigStore.getState().config.huggingfaceCustomMirrorUrl).toBe(
+        'https://hf.example.com'
+      );
+    });
+  });
+
+  it('updates metered download policy and shows current metered network status', async () => {
+    vi.mocked(getNetworkStatus).mockResolvedValueOnce({
+      isMetered: true,
+      source: 'windows',
+    });
+
+    render(<SettingsNetworkTab />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Metered Connection')).not.toBeNull();
+    });
+
+    const meteredTrigger = screen.getByRole('button', {
+      name: 'Downloads on Metered Networks',
+    });
+    fireEvent.click(meteredTrigger);
+    fireEvent.click(screen.getByRole('option', { name: 'Unmetered / Wi-Fi only' }));
+
+    await waitFor(() => {
+      expect(useConfigStore.getState().config.meteredDownloadPolicy).toBe('block');
+    });
+  });
+});

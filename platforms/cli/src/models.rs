@@ -246,14 +246,58 @@ pub struct ModelDownloadArgs {
     /// Suppresses progress logs.
     #[arg(short = 'q', long, help = "Hide per-download progress output")]
     quiet: bool,
-    /// Download mirror strategy: auto, direct, ghproxy, ghnet, or hf-mirror.
+    /// Legacy download mirror strategy: auto, direct, ghproxy, ghnet, or hf-mirror.
     #[arg(
         long,
         value_name = "MIRROR",
         value_parser = ["auto", "direct", "ghproxy", "ghnet", "hf-mirror"],
-        help = "Download mirror strategy: auto, direct, ghproxy, ghnet, or hf-mirror"
+        help = "Legacy download mirror strategy: auto, direct, ghproxy, ghnet, or hf-mirror"
     )]
     pub mirror: Option<String>,
+    /// GitHub mirror strategy: auto, direct, ghnet, ghproxy, or custom.
+    #[arg(
+        long,
+        value_name = "STRATEGY",
+        value_parser = ["auto", "direct", "ghnet", "ghproxy", "custom"],
+        help = "GitHub mirror strategy: auto, direct, ghnet, ghproxy, or custom"
+    )]
+    pub github_mirror: Option<String>,
+    /// Custom GitHub mirror prefix URL when --github-mirror=custom.
+    #[arg(
+        long,
+        value_name = "URL",
+        help = "Custom GitHub mirror prefix URL when --github-mirror=custom"
+    )]
+    pub github_custom_mirror_url: Option<String>,
+    /// Hugging Face mirror strategy: auto, direct, hf-mirror, or custom.
+    #[arg(
+        long,
+        value_name = "STRATEGY",
+        value_parser = ["auto", "direct", "hf-mirror", "custom"],
+        help = "Hugging Face mirror strategy: auto, direct, hf-mirror, or custom"
+    )]
+    pub hf_mirror: Option<String>,
+    /// Custom Hugging Face mirror origin URL when --hf-mirror=custom.
+    #[arg(
+        long,
+        value_name = "URL",
+        help = "Custom Hugging Face mirror origin URL when --hf-mirror=custom"
+    )]
+    pub hf_custom_mirror_url: Option<String>,
+    /// Network proxy: system, direct, or a proxy URL (http://, https://, socks5://, socks5h://).
+    #[arg(
+        long,
+        value_name = "PROXY",
+        help = "Network proxy: system, direct, or a proxy URL (http://..., https://..., socks5://...)"
+    )]
+    pub proxy: Option<String>,
+    /// Comma-separated hosts to bypass custom proxy (loopback is always bypassed).
+    #[arg(
+        long,
+        value_name = "HOSTS",
+        help = "Comma-separated hosts to bypass custom proxy (loopback is always bypassed)"
+    )]
+    pub proxy_bypass: Option<String>,
     /// Overwrites invalid installed files without prompting.
     #[arg(
         short = 'y',
@@ -555,10 +599,18 @@ async fn run_model_download(
 ) -> CliResult<CliOutput> {
     let quiet = args.quiet;
     let yes = args.yes;
-    let mirror = args
-        .mirror
-        .as_deref()
-        .map(sona_model_downloads::parse_download_mirror);
+    let mirror_prefs = crate::network::resolve_cli_mirror_preferences(
+        args.mirror.as_deref(),
+        args.github_mirror.as_deref(),
+        args.github_custom_mirror_url.as_deref(),
+        args.hf_mirror.as_deref(),
+        args.hf_custom_mirror_url.as_deref(),
+    )?;
+    let proxy_config = crate::network::resolve_cli_proxy_config(
+        args.proxy.as_deref(),
+        args.proxy_bypass.as_deref(),
+    )?;
+    sona_core::network::set_global_network_proxy_config(proxy_config.clone());
     let models_dir = resolve_models_dir(args.models_dir)?;
     let mut stderr_lines = Vec::new();
 
@@ -586,7 +638,16 @@ async fn run_model_download(
     }
 
     for model in &download_queue {
-        download_one_model(model, yes, quiet, mirror, &mut stderr_lines, io).await?;
+        download_one_model(
+            model,
+            yes,
+            quiet,
+            &mirror_prefs,
+            &proxy_config,
+            &mut stderr_lines,
+            io,
+        )
+        .await?;
     }
     Ok(CliOutput::stderr(stderr_lines.join("\n")))
 }
@@ -1055,15 +1116,15 @@ async fn run_model_info(args: ModelInfoArgs) -> CliResult<CliOutput> {
     Ok(CliOutput::stdout(lines.join("\n")))
 }
 
-async fn download_model_with_mirror_choice<F>(
+async fn download_model_with_network_options<F>(
     resolved: &ResolvedModelDownload,
-    mirror: Option<sona_model_downloads::DownloadMirror>,
+    mirror_prefs: &sona_core::network::MirrorPreferences,
+    proxy_config: &sona_core::network::NetworkProxyConfig,
     on_progress: F,
 ) -> Result<PathBuf, sona_model_downloads::DownloadError>
 where
     F: FnMut(u64, u64) + Send + 'static,
 {
-    let strategy = mirror.unwrap_or(sona_model_downloads::DownloadMirror::Auto);
     let notify = std::sync::Arc::new(tokio::sync::Notify::new());
     let notify_clone = notify.clone();
     let ctrl_c_task = tokio::spawn(async move {
@@ -1073,10 +1134,11 @@ where
     });
 
     let mut on_progress = on_progress;
-    let result = sona_model_downloads::download_model_with_cancel_and_mirror(
+    let result = sona_model_downloads::download_model_with_options(
         resolved,
         notify,
-        strategy,
+        mirror_prefs,
+        proxy_config,
         move |progress| {
             if progress.stage == sona_model_downloads::ModelDownloadStage::Downloading {
                 on_progress(progress.downloaded_bytes, progress.total_bytes);
@@ -1087,6 +1149,26 @@ where
 
     ctrl_c_task.abort();
     result
+}
+
+#[cfg(test)]
+async fn download_model_with_mirror_choice<F>(
+    resolved: &ResolvedModelDownload,
+    mirror: Option<sona_model_downloads::DownloadMirror>,
+    on_progress: F,
+) -> Result<PathBuf, sona_model_downloads::DownloadError>
+where
+    F: FnMut(u64, u64) + Send + 'static,
+{
+    let strategy = mirror.unwrap_or(sona_model_downloads::DownloadMirror::Auto);
+    let mirror_prefs = sona_core::network::MirrorPreferences::from_legacy_mirror(strategy.as_str());
+    download_model_with_network_options(
+        resolved,
+        &mirror_prefs,
+        &sona_core::network::NetworkProxyConfig::default(),
+        on_progress,
+    )
+    .await
 }
 
 fn format_bytes(bytes: u64) -> String {
@@ -1105,7 +1187,8 @@ async fn download_one_model(
     resolved: &ResolvedModelDownload,
     yes: bool,
     quiet: bool,
-    mirror: Option<sona_model_downloads::DownloadMirror>,
+    mirror_prefs: &sona_core::network::MirrorPreferences,
+    proxy_config: &sona_core::network::NetworkProxyConfig,
     stderr_lines: &mut Vec<String>,
     io: &mut (dyn crate::CliIo + Send),
 ) -> CliResult<()> {
@@ -1214,10 +1297,14 @@ async fn download_one_model(
     let stderr_is_terminal = io.stderr_is_terminal();
     let display_id = resolved.model.id.clone();
 
-    let download_fut =
-        download_model_with_mirror_choice(resolved, mirror, move |downloaded, total| {
+    let download_fut = download_model_with_network_options(
+        resolved,
+        mirror_prefs,
+        proxy_config,
+        move |downloaded, total| {
             let _ = tx.send((downloaded, total));
-        });
+        },
+    );
     tokio::pin!(download_fut);
 
     let mut last_percentage: Option<i32> = None;

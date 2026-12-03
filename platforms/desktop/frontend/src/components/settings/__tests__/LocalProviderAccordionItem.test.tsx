@@ -49,10 +49,24 @@ vi.mock('../../../services/tauri/platform/dialog', () => ({
   openDialog: vi.fn(),
 }));
 
-vi.mock('../../../stores/configStore', () => ({
-  useConfigStore: (selector: (state: { config: { modelDownloadMirror: string } }) => unknown) =>
-    selector({ config: { modelDownloadMirror: 'direct' } }),
-}));
+vi.mock('../../../stores/configStore', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../stores/configStore')>();
+  return {
+    ...actual,
+    useConfigStore: Object.assign(
+      (
+        selector: (state: {
+          config: { githubMirror: string; huggingfaceMirror: string };
+        }) => unknown
+      ) => selector({ config: { githubMirror: 'direct', huggingfaceMirror: 'direct' } }),
+      {
+        getState: () => ({
+          config: { githubMirror: 'direct', huggingfaceMirror: 'direct' },
+        }),
+      }
+    ),
+  };
+});
 
 const mockConfirm = vi.fn().mockResolvedValue(true);
 const mockCheckboxConfirm = vi.fn().mockResolvedValue({ confirmed: true, checked: false });

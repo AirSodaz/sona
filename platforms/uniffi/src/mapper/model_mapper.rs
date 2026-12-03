@@ -1,3 +1,6 @@
+use std::sync::Arc;
+
+use crate::FfiSecret;
 use sona_core::models::config::ModelFileConfig;
 use sona_core::models::downloads::{RequiredCompanionModels, ResolvedModelDownload};
 use sona_core::models::preset_models::{
@@ -597,5 +600,154 @@ pub fn resolved_model_download_to_ffi(
         download_path: resolved.download_path.to_string_lossy().into_owned(),
         install_path: resolved.install_path.to_string_lossy().into_owned(),
         required_companions: required_companion_models_to_ffi(required_companions),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiNetworkProxyMode {
+    System,
+    Direct,
+    Custom,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FfiNetworkProxyConfig {
+    pub mode: FfiNetworkProxyMode,
+    pub url: String,
+    pub username: Option<String>,
+    pub password: Option<Arc<FfiSecret>>,
+    pub bypass: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FfiProxyTestResult {
+    pub ok: bool,
+    pub latency_ms: u64,
+    pub tested_url: String,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiGitHubMirrorStrategy {
+    Auto,
+    Direct,
+    Ghnet,
+    Ghproxy,
+    Custom,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiHuggingFaceMirrorStrategy {
+    Auto,
+    Direct,
+    HfMirror,
+    Custom,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FfiMirrorPreferences {
+    pub github_mirror: FfiGitHubMirrorStrategy,
+    pub github_custom_mirror_url: Option<String>,
+    pub huggingface_mirror: FfiHuggingFaceMirrorStrategy,
+    pub huggingface_custom_mirror_url: Option<String>,
+}
+
+pub(crate) fn network_proxy_config_to_ffi(
+    config: &sona_core::network::NetworkProxyConfig,
+) -> FfiNetworkProxyConfig {
+    FfiNetworkProxyConfig {
+        mode: match config.mode {
+            sona_core::network::NetworkProxyMode::System => FfiNetworkProxyMode::System,
+            sona_core::network::NetworkProxyMode::Direct => FfiNetworkProxyMode::Direct,
+            sona_core::network::NetworkProxyMode::Custom => FfiNetworkProxyMode::Custom,
+        },
+        url: config.url.clone(),
+        username: config.username.clone(),
+        password: config
+            .password
+            .as_deref()
+            .filter(|value| !value.is_empty())
+            .map(|value| FfiSecret::new(value.to_string())),
+        bypass: config.bypass.clone(),
+    }
+}
+
+pub(crate) fn network_proxy_config_from_ffi(
+    ffi: FfiNetworkProxyConfig,
+) -> Result<sona_core::network::NetworkProxyConfig, String> {
+    let mode = match ffi.mode {
+        FfiNetworkProxyMode::System => sona_core::network::NetworkProxyMode::System,
+        FfiNetworkProxyMode::Direct => sona_core::network::NetworkProxyMode::Direct,
+        FfiNetworkProxyMode::Custom => sona_core::network::NetworkProxyMode::Custom,
+    };
+    let url = ffi.url.trim().to_string();
+    if mode == sona_core::network::NetworkProxyMode::Custom {
+        sona_core::network::validate_proxy_url(&url).map_err(|err| err.to_string())?;
+    }
+    let bypass = if ffi.bypass.trim().is_empty() {
+        sona_core::network::DEFAULT_PROXY_BYPASS.to_string()
+    } else {
+        ffi.bypass
+    };
+    Ok(sona_core::network::NetworkProxyConfig {
+        mode,
+        url,
+        username: ffi
+            .username
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty()),
+        password: ffi
+            .password
+            .as_deref()
+            .map(|secret| secret.expose().to_string())
+            .filter(|value| !value.is_empty()),
+        bypass,
+    })
+}
+
+pub(crate) fn mirror_preferences_from_ffi(
+    ffi: FfiMirrorPreferences,
+) -> sona_core::network::MirrorPreferences {
+    sona_core::network::MirrorPreferences {
+        github_mirror: match ffi.github_mirror {
+            FfiGitHubMirrorStrategy::Auto => sona_core::network::GitHubMirrorStrategy::Auto,
+            FfiGitHubMirrorStrategy::Direct => sona_core::network::GitHubMirrorStrategy::Direct,
+            FfiGitHubMirrorStrategy::Ghnet => sona_core::network::GitHubMirrorStrategy::Ghnet,
+            FfiGitHubMirrorStrategy::Ghproxy => sona_core::network::GitHubMirrorStrategy::Ghproxy,
+            FfiGitHubMirrorStrategy::Custom => sona_core::network::GitHubMirrorStrategy::Custom,
+        },
+        github_custom_mirror_url: ffi
+            .github_custom_mirror_url
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty()),
+        huggingface_mirror: match ffi.huggingface_mirror {
+            FfiHuggingFaceMirrorStrategy::Auto => {
+                sona_core::network::HuggingFaceMirrorStrategy::Auto
+            }
+            FfiHuggingFaceMirrorStrategy::Direct => {
+                sona_core::network::HuggingFaceMirrorStrategy::Direct
+            }
+            FfiHuggingFaceMirrorStrategy::HfMirror => {
+                sona_core::network::HuggingFaceMirrorStrategy::HfMirror
+            }
+            FfiHuggingFaceMirrorStrategy::Custom => {
+                sona_core::network::HuggingFaceMirrorStrategy::Custom
+            }
+        },
+        huggingface_custom_mirror_url: ffi
+            .huggingface_custom_mirror_url
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty()),
+    }
+}
+
+pub(crate) fn proxy_probe_result_to_ffi(
+    result: sona_model_downloads::ProxyProbeResult,
+) -> FfiProxyTestResult {
+    FfiProxyTestResult {
+        ok: result.ok,
+        latency_ms: result.latency_ms,
+        tested_url: result.tested_url,
+        error: result.error,
     }
 }

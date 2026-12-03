@@ -1,6 +1,8 @@
 package com.sona.android.application.recording
 
 import com.sona.android.application.settings.DownloadMirror
+import com.sona.android.application.settings.MirrorPreferences
+import com.sona.android.application.settings.NetworkProxyConfig
 import kotlinx.coroutines.flow.Flow
 
 enum class AsrSelectionSlot {
@@ -162,6 +164,14 @@ interface LocalAsrModelStoragePort {
         modelId: String,
         numThreads: Int,
         mirror: DownloadMirror,
+        progress: LocalAsrDownloadProgressListener,
+    ): LocalAsrModel = downloadModel(modelId, numThreads, progress)
+
+    suspend fun downloadModel(
+        modelId: String,
+        numThreads: Int,
+        mirrorPreferences: MirrorPreferences,
+        proxy: NetworkProxyConfig,
         progress: LocalAsrDownloadProgressListener,
     ): LocalAsrModel = downloadModel(modelId, numThreads, progress)
 

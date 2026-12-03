@@ -12,9 +12,15 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStoreFile
 import com.sona.android.application.settings.AppLogLevel
-import com.sona.android.application.settings.DownloadMirror
+import com.sona.android.application.settings.DEFAULT_PROXY_BYPASS
 import com.sona.android.application.settings.GeneralSettings
 import com.sona.android.application.settings.GeneralSettingsPort
+import com.sona.android.application.settings.GitHubMirrorStrategy
+import com.sona.android.application.settings.HuggingFaceMirrorStrategy
+import com.sona.android.application.settings.MeteredDownloadPolicy
+import com.sona.android.application.settings.MirrorPreferences
+import com.sona.android.application.settings.NetworkProxyConfig
+import com.sona.android.application.settings.NetworkProxyMode
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -38,11 +44,38 @@ class AndroidGeneralSettingsRepository internal constructor(
             }
         }
         .map { preferences ->
+            val legacyMirrors = MirrorPreferences.fromLegacyMirror(preferences[DOWNLOAD_MIRROR])
+            val githubMirror = preferences[GITHUB_MIRROR]
+                ?.let(GitHubMirrorStrategy::fromWireValue)
+                ?: legacyMirrors.githubMirror
+            val huggingfaceMirror = preferences[HUGGINGFACE_MIRROR]
+                ?.let(HuggingFaceMirrorStrategy::fromWireValue)
+                ?: legacyMirrors.huggingfaceMirror
+            val meteredDownloadPolicy = preferences[METERED_DOWNLOAD_POLICY]
+                ?.let(MeteredDownloadPolicy::fromWireValue)
+                ?: if (preferences[WIFI_ONLY_UPDATES] == true) {
+                    MeteredDownloadPolicy.BLOCK
+                } else {
+                    MeteredDownloadPolicy.ASK
+                }
+            val networkProxy = NetworkProxyConfig(
+                mode = NetworkProxyMode.fromWireValue(preferences[PROXY_MODE]),
+                url = preferences[PROXY_URL].orEmpty(),
+                username = preferences[PROXY_USERNAME]?.takeIf { it.isNotBlank() },
+                password = preferences[PROXY_PASSWORD]?.takeIf { it.isNotEmpty() },
+                bypass = preferences[PROXY_BYPASS]?.takeIf { it.isNotBlank() } ?: DEFAULT_PROXY_BYPASS,
+            )
+
             GeneralSettings(
                 autoCheckUpdates = preferences[AUTO_CHECK_UPDATES] ?: true,
-                wifiOnlyUpdates = preferences[WIFI_ONLY_UPDATES] ?: false,
                 ignoredUpdateVersionCode = preferences[IGNORED_UPDATE_VERSION_CODE],
-                downloadMirror = DownloadMirror.fromWireValue(preferences[DOWNLOAD_MIRROR]),
+                githubMirror = githubMirror,
+                githubCustomMirrorUrl = preferences[GITHUB_CUSTOM_MIRROR_URL]?.takeIf { it.isNotBlank() },
+                huggingfaceMirror = huggingfaceMirror,
+                huggingfaceCustomMirrorUrl = preferences[HUGGINGFACE_CUSTOM_MIRROR_URL]
+                    ?.takeIf { it.isNotBlank() },
+                networkProxy = networkProxy,
+                meteredDownloadPolicy = meteredDownloadPolicy,
                 logLevel = AppLogLevel.fromWireValue(preferences[LOG_LEVEL], defaultLogLevel),
             )
         }
@@ -52,10 +85,6 @@ class AndroidGeneralSettingsRepository internal constructor(
 
     override suspend fun setAutoCheckUpdates(enabled: Boolean) {
         dataStore.edit { it[AUTO_CHECK_UPDATES] = enabled }
-    }
-
-    override suspend fun setWifiOnlyUpdates(enabled: Boolean) {
-        dataStore.edit { it[WIFI_ONLY_UPDATES] = enabled }
     }
 
     override suspend fun setIgnoredUpdateVersionCode(versionCode: Int?) {
@@ -68,8 +97,64 @@ class AndroidGeneralSettingsRepository internal constructor(
         }
     }
 
-    override suspend fun setDownloadMirror(mirror: DownloadMirror) {
-        dataStore.edit { it[DOWNLOAD_MIRROR] = mirror.wireValue }
+    override suspend fun setGitHubMirror(strategy: GitHubMirrorStrategy) {
+        dataStore.edit { it[GITHUB_MIRROR] = strategy.wireValue }
+    }
+
+    override suspend fun setGitHubCustomMirrorUrl(url: String?) {
+        dataStore.edit { preferences ->
+            val trimmed = url?.trim()?.takeIf { it.isNotEmpty() }
+            if (trimmed == null) {
+                preferences.remove(GITHUB_CUSTOM_MIRROR_URL)
+            } else {
+                preferences[GITHUB_CUSTOM_MIRROR_URL] = trimmed
+            }
+        }
+    }
+
+    override suspend fun setHuggingFaceMirror(strategy: HuggingFaceMirrorStrategy) {
+        dataStore.edit { it[HUGGINGFACE_MIRROR] = strategy.wireValue }
+    }
+
+    override suspend fun setHuggingFaceCustomMirrorUrl(url: String?) {
+        dataStore.edit { preferences ->
+            val trimmed = url?.trim()?.takeIf { it.isNotEmpty() }
+            if (trimmed == null) {
+                preferences.remove(HUGGINGFACE_CUSTOM_MIRROR_URL)
+            } else {
+                preferences[HUGGINGFACE_CUSTOM_MIRROR_URL] = trimmed
+            }
+        }
+    }
+
+    override suspend fun setNetworkProxy(proxy: NetworkProxyConfig) {
+        dataStore.edit { preferences ->
+            preferences[PROXY_MODE] = proxy.mode.wireValue
+            val url = proxy.url.trim()
+            if (url.isEmpty()) {
+                preferences.remove(PROXY_URL)
+            } else {
+                preferences[PROXY_URL] = url
+            }
+            val username = proxy.username?.trim()?.takeIf { it.isNotEmpty() }
+            if (username == null) {
+                preferences.remove(PROXY_USERNAME)
+            } else {
+                preferences[PROXY_USERNAME] = username
+            }
+            val password = proxy.password?.takeIf { it.isNotEmpty() }
+            if (password == null) {
+                preferences.remove(PROXY_PASSWORD)
+            } else {
+                preferences[PROXY_PASSWORD] = password
+            }
+            val bypass = proxy.bypass.trim().ifEmpty { DEFAULT_PROXY_BYPASS }
+            preferences[PROXY_BYPASS] = bypass
+        }
+    }
+
+    override suspend fun setMeteredDownloadPolicy(policy: MeteredDownloadPolicy) {
+        dataStore.edit { it[METERED_DOWNLOAD_POLICY] = policy.wireValue }
     }
 
     override suspend fun setLogLevel(level: AppLogLevel) {
@@ -82,6 +167,17 @@ class AndroidGeneralSettingsRepository internal constructor(
         private val WIFI_ONLY_UPDATES = booleanPreferencesKey("wifi_only_updates")
         private val IGNORED_UPDATE_VERSION_CODE = intPreferencesKey("ignored_update_version_code")
         private val DOWNLOAD_MIRROR = stringPreferencesKey("download_mirror")
+        private val GITHUB_MIRROR = stringPreferencesKey("github_mirror")
+        private val GITHUB_CUSTOM_MIRROR_URL = stringPreferencesKey("github_custom_mirror_url")
+        private val HUGGINGFACE_MIRROR = stringPreferencesKey("huggingface_mirror")
+        private val HUGGINGFACE_CUSTOM_MIRROR_URL =
+            stringPreferencesKey("huggingface_custom_mirror_url")
+        private val PROXY_MODE = stringPreferencesKey("network_proxy_mode")
+        private val PROXY_URL = stringPreferencesKey("network_proxy_url")
+        private val PROXY_USERNAME = stringPreferencesKey("network_proxy_username")
+        private val PROXY_PASSWORD = stringPreferencesKey("network_proxy_password")
+        private val PROXY_BYPASS = stringPreferencesKey("network_proxy_bypass")
+        private val METERED_DOWNLOAD_POLICY = stringPreferencesKey("metered_download_policy")
         private val LOG_LEVEL = stringPreferencesKey("log_level")
 
         @JvmStatic

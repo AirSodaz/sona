@@ -13,12 +13,18 @@ import com.sona.android.application.settings.AppUpdatePort
 import com.sona.android.application.settings.DownloadMirror
 import com.sona.android.application.settings.DownloadUrlResolver
 import com.sona.android.application.settings.MAXIMUM_ANDROID_VERSION_CODE
+import com.sona.android.application.settings.MirrorPreferences
+import com.sona.android.application.settings.NetworkProxyConfig
+import com.sona.android.application.settings.NetworkProxyMode
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.net.URL
+import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CoroutineDispatcher
@@ -35,18 +41,29 @@ import kotlinx.serialization.json.longOrNull
 
 class AndroidAppUpdateAdapter internal constructor(
     private val updatesDir: File,
-    private val connectionFactory: (URL) -> HttpURLConnection,
+    private val connectionFactory: (URL, NetworkProxyConfig) -> HttpURLConnection,
     private val ioDispatcher: CoroutineDispatcher,
 ) : AppUpdatePort, AppUpdateDownloadPort {
+    internal constructor(
+        updatesDir: File,
+        connectionFactory: (URL) -> HttpURLConnection,
+        ioDispatcher: CoroutineDispatcher,
+    ) : this(
+        updatesDir = updatesDir,
+        connectionFactory = { url, _ -> connectionFactory(url) },
+        ioDispatcher = ioDispatcher,
+    )
+
     constructor(context: Context) : this(
         updatesDir = File(context.applicationContext.cacheDir, "updates"),
-        connectionFactory = { url -> url.openConnection() as HttpURLConnection },
+        connectionFactory = ::openProxiedHttpConnection,
         ioDispatcher = Dispatchers.IO,
     )
 
     override suspend fun latestRelease(
         channel: AppUpdateChannel,
-        mirror: DownloadMirror,
+        mirror: MirrorPreferences,
+        proxy: NetworkProxyConfig,
     ): AppReleaseInfo = withContext(ioDispatcher) {
         val endpoint = endpointFor(channel)
         val candidates = DownloadUrlResolver.candidatesForGitHubUrl(endpoint.manifestUrl, mirror)
@@ -54,7 +71,7 @@ class AndroidAppUpdateAdapter internal constructor(
         for (candidateUrl in candidates) {
             coroutineContext.ensureActive()
             try {
-                val payload = fetchManifestUtf8(candidateUrl)
+                val payload = fetchManifestUtf8(candidateUrl, proxy)
                 return@withContext parseUpdateManifest(
                     payload = payload,
                     expectedChannel = channel,
@@ -68,9 +85,10 @@ class AndroidAppUpdateAdapter internal constructor(
         throw (lastError ?: IOException("Failed to fetch update manifest"))
     }
 
-    private fun fetchManifestUtf8(manifestUrl: String): String {
-        val connection = connectionFactory(URL(manifestUrl))
+    private fun fetchManifestUtf8(manifestUrl: String, proxy: NetworkProxyConfig): String {
+        val connection = connectionFactory(URL(manifestUrl), proxy)
         return try {
+            applyProxyAuthHeaderIfNeeded(connection, proxy)
             connection.requestMethod = "GET"
             connection.instanceFollowRedirects = true
             connection.connectTimeout = CONNECT_TIMEOUT_MILLIS
@@ -92,7 +110,8 @@ class AndroidAppUpdateAdapter internal constructor(
     override suspend fun downloadApk(
         asset: AppApkAsset,
         versionCode: Int,
-        mirror: DownloadMirror,
+        mirror: MirrorPreferences,
+        proxy: NetworkProxyConfig,
         onProgress: (AppUpdateDownloadProgress) -> Unit,
     ): String = withContext(ioDispatcher) {
         updatesDir.mkdirs()
@@ -120,6 +139,7 @@ class AndroidAppUpdateAdapter internal constructor(
                 downloadSingleCandidate(
                     candidateUrl = candidateUrl,
                     asset = asset,
+                    proxy = proxy,
                     partFile = partFile,
                     finalFile = finalFile,
                     onProgress = onProgress,
@@ -148,14 +168,16 @@ class AndroidAppUpdateAdapter internal constructor(
     private suspend fun downloadSingleCandidate(
         candidateUrl: String,
         asset: AppApkAsset,
+        proxy: NetworkProxyConfig,
         partFile: File,
         finalFile: File,
         onProgress: (AppUpdateDownloadProgress) -> Unit,
     ) {
         val existingBytes = if (partFile.isFile) partFile.length() else 0L
         val shouldResume = existingBytes in 1L until asset.sizeBytes
-        val connection = connectionFactory(URL(candidateUrl))
+        val connection = connectionFactory(URL(candidateUrl), proxy)
         try {
+            applyProxyAuthHeaderIfNeeded(connection, proxy)
             connection.requestMethod = "GET"
             connection.instanceFollowRedirects = true
             connection.connectTimeout = CONNECT_TIMEOUT_MILLIS
@@ -435,4 +457,64 @@ private fun parseAssets(assetsObj: JsonObject): Map<String, AppApkAsset> {
         }
     }
     return result
+}
+
+internal fun resolveJavaNetProxy(url: URL, proxy: NetworkProxyConfig): Proxy? {
+    return when (proxy.mode) {
+        NetworkProxyMode.SYSTEM -> null
+        NetworkProxyMode.DIRECT -> Proxy.NO_PROXY
+        NetworkProxyMode.CUSTOM -> {
+            if (DownloadUrlResolver.shouldBypassHost(url.host, proxy.bypass)) {
+                return Proxy.NO_PROXY
+            }
+            val parsed = DownloadUrlResolver.parseProxyUrl(proxy.url)
+                ?: throw IOException("Invalid custom proxy URL")
+            val type = if (parsed.scheme.startsWith("socks")) Proxy.Type.SOCKS else Proxy.Type.HTTP
+            Proxy(type, InetSocketAddress(parsed.host, parsed.port))
+        }
+    }
+}
+
+private fun openProxiedHttpConnection(url: URL, proxy: NetworkProxyConfig): HttpURLConnection {
+    val resolvedProxy = resolveJavaNetProxy(url, proxy)
+    return if (resolvedProxy == null) {
+        url.openConnection() as HttpURLConnection
+    } else {
+        url.openConnection(resolvedProxy) as HttpURLConnection
+    }
+}
+
+private fun applyProxyAuthHeaderIfNeeded(
+    connection: HttpURLConnection,
+    proxy: NetworkProxyConfig,
+) {
+    if (proxy.mode != NetworkProxyMode.CUSTOM) return
+    val username = proxy.username?.trim()?.takeIf { it.isNotEmpty() } ?: return
+    val parsed = DownloadUrlResolver.parseProxyUrl(proxy.url) ?: return
+    if (parsed.scheme.startsWith("socks")) return
+    val credentials = "$username:${proxy.password.orEmpty()}"
+    connection.setRequestProperty(
+        "Proxy-Authorization",
+        "Basic ${encodeBase64(credentials.toByteArray(StandardCharsets.UTF_8))}",
+    )
+}
+
+private fun encodeBase64(bytes: ByteArray): String {
+    val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    val out = StringBuilder((bytes.size + 2) / 3 * 4)
+    var index = 0
+    while (index < bytes.size) {
+        val b0 = bytes[index].toInt() and 0xFF
+        val hasB1 = index + 1 < bytes.size
+        val hasB2 = index + 2 < bytes.size
+        val b1 = if (hasB1) bytes[index + 1].toInt() and 0xFF else 0
+        val b2 = if (hasB2) bytes[index + 2].toInt() and 0xFF else 0
+        val block = (b0 shl 16) or (b1 shl 8) or b2
+        out.append(alphabet[(block ushr 18) and 0x3F])
+        out.append(alphabet[(block ushr 12) and 0x3F])
+        out.append(if (hasB1) alphabet[(block ushr 6) and 0x3F] else '=')
+        out.append(if (hasB2) alphabet[block and 0x3F] else '=')
+        index += 3
+    }
+    return out.toString()
 }

@@ -52,6 +52,7 @@ pub fn init(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         let adapter = sqlite_context.app_config_adapter(Arc::new(sona_runtime_fs::SystemClock));
         adapter.load_config().ok().flatten()
     };
+    crate::platform::network::sync_global_network_proxy_from_config(initial_config.as_ref());
 
     if let Some(minimize) = initial_config.as_ref().and_then(|config_val| {
         config_val

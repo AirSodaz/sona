@@ -12,6 +12,7 @@ pub mod live_audio;
 pub mod live_output;
 pub mod logger;
 mod models;
+mod network;
 mod online_asr;
 pub(crate) mod runtime;
 mod serve;

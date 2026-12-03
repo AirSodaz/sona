@@ -17,10 +17,9 @@ pub struct VolcengineTranscriptionModel {
 
 impl VolcengineTranscriptionModel {
     pub fn new(config: VolcengineDoubaoConfigFields) -> Self {
-        Self {
-            config,
-            client: reqwest::Client::new(),
-        }
+        let client = crate::build_online_asr_http_client(reqwest::Client::builder())
+            .unwrap_or_else(|_| reqwest::Client::new());
+        Self { config, client }
     }
 
     pub fn with_client(config: VolcengineDoubaoConfigFields, client: reqwest::Client) -> Self {

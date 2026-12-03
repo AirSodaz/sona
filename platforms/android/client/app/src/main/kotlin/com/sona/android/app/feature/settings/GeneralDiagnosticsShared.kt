@@ -105,21 +105,65 @@ internal fun formatByteSize(bytes: Long): String {
 }
 
 @StringRes
-internal fun DownloadMirror.labelRes(): Int = when (this) {
-    DownloadMirror.AUTO -> R.string.mirror_auto
-    DownloadMirror.DIRECT -> R.string.mirror_direct
-    DownloadMirror.GH_PROXY -> R.string.mirror_ghproxy
-    DownloadMirror.GH_NET -> R.string.mirror_ghnet
-    DownloadMirror.HF_MIRROR -> R.string.mirror_hfmirror
+internal fun com.sona.android.application.settings.GitHubMirrorStrategy.labelRes(): Int = when (this) {
+    com.sona.android.application.settings.GitHubMirrorStrategy.AUTO -> R.string.mirror_auto
+    com.sona.android.application.settings.GitHubMirrorStrategy.DIRECT -> R.string.mirror_direct
+    com.sona.android.application.settings.GitHubMirrorStrategy.GH_PROXY -> R.string.mirror_ghproxy
+    com.sona.android.application.settings.GitHubMirrorStrategy.GH_NET -> R.string.mirror_ghnet
+    com.sona.android.application.settings.GitHubMirrorStrategy.CUSTOM -> R.string.network_mirror_custom
 }
 
 @StringRes
-internal fun DownloadMirror.descriptionRes(): Int = when (this) {
-    DownloadMirror.AUTO -> R.string.mirror_auto_desc
-    DownloadMirror.DIRECT -> R.string.mirror_direct_desc
-    DownloadMirror.GH_PROXY -> R.string.mirror_ghproxy_desc
-    DownloadMirror.GH_NET -> R.string.mirror_ghnet_desc
-    DownloadMirror.HF_MIRROR -> R.string.mirror_hfmirror_desc
+internal fun com.sona.android.application.settings.GitHubMirrorStrategy.descriptionRes(): Int = when (this) {
+    com.sona.android.application.settings.GitHubMirrorStrategy.AUTO -> R.string.mirror_auto_desc
+    com.sona.android.application.settings.GitHubMirrorStrategy.DIRECT -> R.string.mirror_direct_desc
+    com.sona.android.application.settings.GitHubMirrorStrategy.GH_PROXY -> R.string.mirror_ghproxy_desc
+    com.sona.android.application.settings.GitHubMirrorStrategy.GH_NET -> R.string.mirror_ghnet_desc
+    com.sona.android.application.settings.GitHubMirrorStrategy.CUSTOM -> R.string.network_github_mirror_custom_desc
+}
+
+@StringRes
+internal fun com.sona.android.application.settings.HuggingFaceMirrorStrategy.labelRes(): Int = when (this) {
+    com.sona.android.application.settings.HuggingFaceMirrorStrategy.AUTO -> R.string.mirror_auto
+    com.sona.android.application.settings.HuggingFaceMirrorStrategy.DIRECT -> R.string.mirror_direct
+    com.sona.android.application.settings.HuggingFaceMirrorStrategy.HF_MIRROR -> R.string.mirror_hfmirror
+    com.sona.android.application.settings.HuggingFaceMirrorStrategy.CUSTOM -> R.string.network_mirror_custom
+}
+
+@StringRes
+internal fun com.sona.android.application.settings.HuggingFaceMirrorStrategy.descriptionRes(): Int = when (this) {
+    com.sona.android.application.settings.HuggingFaceMirrorStrategy.AUTO -> R.string.network_hf_mirror_auto_desc
+    com.sona.android.application.settings.HuggingFaceMirrorStrategy.DIRECT -> R.string.mirror_direct_desc
+    com.sona.android.application.settings.HuggingFaceMirrorStrategy.HF_MIRROR -> R.string.mirror_hfmirror_desc
+    com.sona.android.application.settings.HuggingFaceMirrorStrategy.CUSTOM -> R.string.network_hf_mirror_custom_desc
+}
+
+@StringRes
+internal fun com.sona.android.application.settings.NetworkProxyMode.labelRes(): Int = when (this) {
+    com.sona.android.application.settings.NetworkProxyMode.SYSTEM -> R.string.network_proxy_mode_system
+    com.sona.android.application.settings.NetworkProxyMode.DIRECT -> R.string.network_proxy_mode_direct
+    com.sona.android.application.settings.NetworkProxyMode.CUSTOM -> R.string.network_proxy_mode_custom
+}
+
+@StringRes
+internal fun com.sona.android.application.settings.NetworkProxyMode.descriptionRes(): Int = when (this) {
+    com.sona.android.application.settings.NetworkProxyMode.SYSTEM -> R.string.network_proxy_mode_system_desc
+    com.sona.android.application.settings.NetworkProxyMode.DIRECT -> R.string.network_proxy_mode_direct_desc
+    com.sona.android.application.settings.NetworkProxyMode.CUSTOM -> R.string.network_proxy_mode_custom_desc
+}
+
+@StringRes
+internal fun com.sona.android.application.settings.MeteredDownloadPolicy.labelRes(): Int = when (this) {
+    com.sona.android.application.settings.MeteredDownloadPolicy.ASK -> R.string.network_metered_policy_ask
+    com.sona.android.application.settings.MeteredDownloadPolicy.ALLOW -> R.string.network_metered_policy_allow
+    com.sona.android.application.settings.MeteredDownloadPolicy.BLOCK -> R.string.network_metered_policy_block
+}
+
+@StringRes
+internal fun com.sona.android.application.settings.MeteredDownloadPolicy.descriptionRes(): Int = when (this) {
+    com.sona.android.application.settings.MeteredDownloadPolicy.ASK -> R.string.network_metered_policy_ask_desc
+    com.sona.android.application.settings.MeteredDownloadPolicy.ALLOW -> R.string.network_metered_policy_allow_desc
+    com.sona.android.application.settings.MeteredDownloadPolicy.BLOCK -> R.string.network_metered_policy_block_desc
 }
 
 @StringRes

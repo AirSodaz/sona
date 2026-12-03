@@ -1,13 +1,28 @@
 import { create } from 'zustand';
 import i18n from '../i18n';
+import { confirmDownloadOnMeteredNetwork } from '../services/networkDownloadGuard';
 import { runGuardedQuit } from '../services/quitGuard';
+import {
+  type AppUpdateDownloadEvent,
+  checkAppUpdateWithNetwork,
+  downloadAndInstallAppUpdate,
+} from '../services/tauri/network';
 import { openUrl } from '../services/tauri/platform/opener';
 import { relaunch } from '../services/tauri/platform/process';
-import { check, type Update } from '../services/tauri/platform/updater';
 import { getAppReleaseChannel, isUpdateSupported } from '../utils/channel';
 import { buildErrorDialogViewModel, extractErrorMessage } from '../utils/errorUtils';
 import { logger } from '../utils/logger';
+import { resolveMirrorPreferencesFromConfig, useConfigStore } from './configStore';
 import { useErrorDialogStore } from './errorDialogStore';
+
+export interface AppUpdateInfo {
+  version: string;
+  currentVersion: string;
+  date?: string | null;
+  body?: string | null;
+  /** Optional mock hook retained for unit tests. */
+  downloadAndInstall?: (cb: (event: AppUpdateDownloadEvent) => void) => Promise<void>;
+}
 
 export type UpdateStatus =
   | 'idle'
@@ -32,7 +47,7 @@ export function clearUptodateResetTimer(): void {
 interface AppUpdaterState {
   status: UpdateStatus;
   error: string | null;
-  updateInfo: Update | null;
+  updateInfo: AppUpdateInfo | null;
   progress: number;
   dismissedVersion: string | null;
   notificationVisible: boolean;
@@ -117,9 +132,21 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
       hasAutoCheckedThisSession: manual ? state.hasAutoCheckedThisSession : true,
     });
     try {
-      const update = await check();
+      const cfg = useConfigStore.getState().config;
+      const mirrorPrefs = resolveMirrorPreferencesFromConfig(cfg);
+      const result = await checkAppUpdateWithNetwork({
+        githubMirror: mirrorPrefs.githubMirror,
+        githubCustomMirrorUrl: mirrorPrefs.githubCustomMirrorUrl ?? undefined,
+        proxy: cfg.networkProxy,
+      });
 
-      if (update) {
+      if (result.available && result.version) {
+        const update: AppUpdateInfo = {
+          version: result.version,
+          currentVersion: result.currentVersion,
+          date: result.date ?? null,
+          body: result.body ?? null,
+        };
         const dismissedVersion = get().dismissedVersion;
         set({
           updateInfo: update,
@@ -182,6 +209,13 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
       return;
     }
 
+    const allowed = await confirmDownloadOnMeteredNetwork({
+      itemLabel: `Sona v${updateInfo.version}`,
+    });
+    if (!allowed) {
+      return;
+    }
+
     set({
       status: 'downloading',
       error: null,
@@ -192,7 +226,7 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
       let downloaded = 0;
       let contentLength = 0;
 
-      await updateInfo.downloadAndInstall((event) => {
+      const handleEvent = (event: AppUpdateDownloadEvent) => {
         if (event.event === 'Started') {
           contentLength = event.data.contentLength || 0;
           return;
@@ -211,7 +245,19 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
         set({
           status: 'installing',
         });
-      });
+      };
+
+      if (updateInfo.downloadAndInstall) {
+        await updateInfo.downloadAndInstall(handleEvent);
+      } else {
+        const cfg = useConfigStore.getState().config;
+        const mirrorPrefs = resolveMirrorPreferencesFromConfig(cfg);
+        await downloadAndInstallAppUpdate(handleEvent, {
+          githubMirror: mirrorPrefs.githubMirror,
+          githubCustomMirrorUrl: mirrorPrefs.githubCustomMirrorUrl ?? undefined,
+          proxy: cfg.networkProxy,
+        });
+      }
 
       set({
         status: 'downloaded',

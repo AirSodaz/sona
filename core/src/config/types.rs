@@ -10,6 +10,7 @@ use super::{
     HotwordSetRecord, PolishKeywordSetRecord, PolishPresetRecord, SummaryTemplateRecord,
     TextReplacementRuleRecord, TextReplacementSetRecord, VoiceTypingContextRuleRecord,
 };
+use crate::network::NetworkProxyConfig;
 use crate::ports::asr::{AsrEngine, AsrMode};
 use crate::transcription::speaker::SpeakerProfile;
 
@@ -284,6 +285,18 @@ pub struct AppConfig {
     pub speaker_diarization_sensitivity: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_download_mirror: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_proxy: Option<NetworkProxyConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github_mirror: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github_custom_mirror_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub huggingface_mirror: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub huggingface_custom_mirror_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metered_download_policy: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lock_window: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

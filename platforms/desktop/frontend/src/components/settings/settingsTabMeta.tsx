@@ -1,4 +1,4 @@
-import { BarChart3, Bot, Cloud, HardDrive, Server } from 'lucide-react';
+import { BarChart3, Bot, Cloud, Globe, HardDrive, Server } from 'lucide-react';
 import type React from 'react';
 import type { SettingsTab } from '../../types/settings';
 import {
@@ -47,6 +47,11 @@ export const SETTINGS_TAB_META: Record<SettingsTab, SettingsTabMetaItem> = {
     labelKey: 'settings.sync.title',
     defaultValue: 'Cloud Sync',
     Icon: () => <Cloud size={18} />,
+  },
+  network: {
+    labelKey: 'settings.network.title',
+    defaultValue: 'Network',
+    Icon: () => <Globe size={18} />,
   },
   api_server: {
     labelKey: 'settings.api_server.title',

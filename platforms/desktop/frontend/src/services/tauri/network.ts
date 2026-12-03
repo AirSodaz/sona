@@ -1,0 +1,44 @@
+import type { NetworkProxyConfig } from '../../types/config';
+import { TauriCommand } from './commands';
+import type { TauriCommandArgs, TauriCommandResult } from './contracts';
+import { createTauriChannel, invokeTauri } from './invoke';
+
+export type NetworkStatusSnapshot = TauriCommandResult<typeof TauriCommand.network.getStatus>;
+export type ProxyTestResult = TauriCommandResult<typeof TauriCommand.network.testProxy>;
+export type AppUpdateCheckDto = TauriCommandResult<typeof TauriCommand.network.checkAppUpdate>;
+
+export type AppUpdateDownloadEvent =
+  | { event: 'Started'; data: { contentLength?: number | null } }
+  | { event: 'Progress'; data: { chunkLength: number } }
+  | { event: 'Finished' };
+
+export async function getNetworkStatus(): Promise<NetworkStatusSnapshot> {
+  return invokeTauri(TauriCommand.network.getStatus);
+}
+
+export async function testNetworkProxy(
+  proxy: NetworkProxyConfig,
+  targetUrl?: string
+): Promise<ProxyTestResult> {
+  return invokeTauri(TauriCommand.network.testProxy, { proxy, targetUrl });
+}
+
+export async function checkAppUpdateWithNetwork(
+  args: TauriCommandArgs<typeof TauriCommand.network.checkAppUpdate> = {}
+): Promise<AppUpdateCheckDto> {
+  return invokeTauri(TauriCommand.network.checkAppUpdate, args);
+}
+
+export async function downloadAndInstallAppUpdate(
+  onEvent: (event: AppUpdateDownloadEvent) => void,
+  options: Omit<
+    TauriCommandArgs<typeof TauriCommand.network.downloadAndInstallAppUpdate>,
+    'onEvent'
+  > = {}
+): Promise<void> {
+  const channel = createTauriChannel<AppUpdateDownloadEvent>(onEvent);
+  return invokeTauri(TauriCommand.network.downloadAndInstallAppUpdate, {
+    ...options,
+    onEvent: channel,
+  });
+}

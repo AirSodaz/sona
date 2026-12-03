@@ -126,6 +126,8 @@ class MainActivity : AppCompatActivity() {
                     onBeforeClearTempCaches = aboutSettingsViewModel::cancelDownloadAndAwait,
                     onUpdateCacheCleared = aboutSettingsViewModel::onUpdateCacheCleared,
                     build = buildInfo,
+                    networkStatus = container.networkStatus,
+                    networkProxyTest = container.networkProxyTest,
                 ),
             )
             val onlineModelsViewModel: OnlineModelsViewModel = viewModel(
@@ -144,6 +146,8 @@ class MainActivity : AppCompatActivity() {
                     container.recognitionModelCatalog,
                     container.recognitionDeviceCapabilities,
                     com.sona.android.app.notification.AndroidModelDownloadNotificationManager(applicationContext),
+                    container.generalSettings,
+                    container.networkStatus,
                 ),
             )
             val syncSettingsViewModel: SyncSettingsViewModel = viewModel(
@@ -237,8 +241,15 @@ class MainActivity : AppCompatActivity() {
                 onDismissStartupUpdateBanner = aboutSettingsViewModel::dismissBannerForSession,
                 onGeneralDiagnosticsShown = generalDiagnosticsViewModel::refresh,
                 onAutoCheckUpdatesChanged = generalDiagnosticsViewModel::setAutoCheckUpdates,
-                onWifiOnlyUpdatesChanged = generalDiagnosticsViewModel::setWifiOnlyUpdates,
-                onDownloadMirrorChanged = generalDiagnosticsViewModel::setDownloadMirror,
+                onNetworkProxyChanged = generalDiagnosticsViewModel::setNetworkProxy,
+                onTestNetworkProxy = { generalDiagnosticsViewModel.testNetworkProxy() },
+                onGitHubMirrorChanged = generalDiagnosticsViewModel::setGitHubMirror,
+                onGitHubCustomMirrorUrlChanged = generalDiagnosticsViewModel::setGitHubCustomMirrorUrl,
+                onHuggingFaceMirrorChanged = generalDiagnosticsViewModel::setHuggingFaceMirror,
+                onHuggingFaceCustomMirrorUrlChanged =
+                    generalDiagnosticsViewModel::setHuggingFaceCustomMirrorUrl,
+                onMeteredDownloadPolicyChanged = generalDiagnosticsViewModel::setMeteredDownloadPolicy,
+                onRefreshNetworkStatus = generalDiagnosticsViewModel::refreshNetworkStatus,
                 onLogLevelChanged = generalDiagnosticsViewModel::setLogLevel,
                 onRefreshDiagnostics = generalDiagnosticsViewModel::refresh,
                 onClearTempCaches = generalDiagnosticsViewModel::clearTemporaryCaches,
@@ -316,7 +327,9 @@ class MainActivity : AppCompatActivity() {
                 onSetOnlineModelAdded = onlineModelsViewModel::setModelAdded,
                 onTestOnlineModelConnection = onlineModelsViewModel::testModelConnection,
                 onSelectModel = recognitionSettingsViewModel::selectModel,
-                onDownloadLocalModel = recognitionSettingsViewModel::downloadLocalModel,
+                onDownloadLocalModel = { modelId -> recognitionSettingsViewModel.downloadLocalModel(modelId) },
+                onConfirmMeteredModelDownload = recognitionSettingsViewModel::confirmMeteredDownload,
+                onDismissMeteredModelDialogs = recognitionSettingsViewModel::dismissMeteredDownloadDialogs,
                 onValidateLocalModel = recognitionSettingsViewModel::validateLocalModel,
                 onDeleteLocalModel = recognitionSettingsViewModel::deleteLocalModel,
                 onRefreshRecognitionCatalog = recognitionSettingsViewModel::refreshCatalog,

@@ -13,7 +13,11 @@ fn update_help_succeeds_and_displays_options() {
     let output = sona_cli::run_cli_from_args(["sona-cli", "update", "--help"])
         .expect("update help should succeed");
     assert_eq!(output.stderr, "");
-    let help = output.stdout;
+    let help = output
+        .stdout
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     assert!(help.contains("--check"));
     assert!(help.contains("--force"));
     assert!(help.contains("--channel"));
@@ -22,6 +26,10 @@ fn update_help_succeeds_and_displays_options() {
     assert!(help.contains("--download-only"));
     assert!(help.contains("--output"));
     assert!(help.contains("--mirror"));
+    assert!(help.contains("--github-mirror"));
+    assert!(help.contains("--github-custom-mirror-url"));
+    assert!(help.contains("--proxy"));
+    assert!(help.contains("--proxy-bypass"));
     assert!(help.contains("-y"));
     assert!(help.contains("--quiet"));
     assert!(help.contains("--json"));

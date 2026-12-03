@@ -39,6 +39,9 @@ impl JellyfinClient {
         if profile.allow_invalid_certs {
             builder = builder.danger_accept_invalid_certs(true);
         }
+        let proxy_cfg = sona_core::network::global_network_proxy_config();
+        let builder = sona_core::apply_network_proxy_to_reqwest_builder!(builder, &proxy_cfg)
+            .map_err(MediaServerError::Network)?;
 
         let client = builder
             .build()
@@ -77,6 +80,9 @@ impl JellyfinClient {
         if allow_invalid_certs {
             builder = builder.danger_accept_invalid_certs(true);
         }
+        let proxy_cfg = sona_core::network::global_network_proxy_config();
+        let builder = sona_core::apply_network_proxy_to_reqwest_builder!(builder, &proxy_cfg)
+            .map_err(MediaServerError::Network)?;
         let client = builder
             .build()
             .map_err(|e| MediaServerError::Network(e.to_string()))?;

@@ -107,14 +107,19 @@ class AppUpdateException(
 ) : RuntimeException(message, cause)
 
 fun interface AppUpdatePort {
-    suspend fun latestRelease(channel: AppUpdateChannel, mirror: DownloadMirror): AppReleaseInfo
+    suspend fun latestRelease(
+        channel: AppUpdateChannel,
+        mirror: MirrorPreferences,
+        proxy: NetworkProxyConfig,
+    ): AppReleaseInfo
 }
 
 interface AppUpdateDownloadPort {
     suspend fun downloadApk(
         asset: AppApkAsset,
         versionCode: Int,
-        mirror: DownloadMirror,
+        mirror: MirrorPreferences,
+        proxy: NetworkProxyConfig,
         onProgress: (AppUpdateDownloadProgress) -> Unit,
     ): String
 
@@ -142,12 +147,13 @@ class CheckForAppUpdate(
 ) {
     suspend operator fun invoke(
         current: AppBuildInfo,
-        mirror: DownloadMirror = DownloadMirror.AUTO,
+        mirror: MirrorPreferences = MirrorPreferences(),
+        proxy: NetworkProxyConfig = NetworkProxyConfig(),
     ): AppUpdateCheckResult {
         require(current.isUpdateSupported) {
             "Auto-update is not supported for ${current.channel.wireValue} channel"
         }
-        val latest = updates.latestRelease(current.channel, mirror)
+        val latest = updates.latestRelease(current.channel, mirror, proxy)
         require(latest.channel == current.channel) {
             "The update channel does not match the current build"
         }
@@ -157,4 +163,9 @@ class CheckForAppUpdate(
             AppUpdateCheckResult.UpToDate(latest)
         }
     }
+
+    suspend operator fun invoke(
+        current: AppBuildInfo,
+        mirror: DownloadMirror,
+    ): AppUpdateCheckResult = invoke(current, mirror.toMirrorPreferences(), NetworkProxyConfig())
 }

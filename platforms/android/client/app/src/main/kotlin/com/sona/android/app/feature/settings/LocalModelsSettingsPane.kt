@@ -85,6 +85,8 @@ internal fun LocalModelsSettingsPane(
     state: RecognitionSettingsUiState,
     onSelectModel: (AsrSelectionSlot, AsrModelSelection?) -> Unit,
     onDownloadModel: (String) -> Unit,
+    onConfirmMeteredDownload: () -> Unit = {},
+    onDismissMeteredDownloadDialogs: () -> Unit = {},
     onValidateModel: (String) -> Unit,
     onDeleteModel: (String) -> Unit,
     onRefreshCatalog: () -> Unit,
@@ -149,6 +151,38 @@ internal fun LocalModelsSettingsPane(
             dismissButton = {
                 TextButton(onClick = { pendingDeleteModelId = null }) {
                     Text(stringResource(R.string.action_cancel))
+                }
+            },
+        )
+    }
+
+    state.pendingMeteredDownloadModelId?.let { modelId ->
+        val modelName = state.catalogModels.firstOrNull { it.id == modelId }?.displayName ?: modelId
+        AlertDialog(
+            onDismissRequest = onDismissMeteredDownloadDialogs,
+            title = { Text(stringResource(R.string.network_metered_confirm_title)) },
+            text = { Text(stringResource(R.string.network_metered_confirm_model_message, modelName)) },
+            confirmButton = {
+                TextButton(onClick = onConfirmMeteredDownload) {
+                    Text(stringResource(R.string.action_download_model))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismissMeteredDownloadDialogs) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
+        )
+    }
+
+    if (state.meteredDownloadBlocked) {
+        AlertDialog(
+            onDismissRequest = onDismissMeteredDownloadDialogs,
+            title = { Text(stringResource(R.string.network_metered_blocked_title)) },
+            text = { Text(stringResource(R.string.network_metered_blocked_message)) },
+            confirmButton = {
+                TextButton(onClick = onDismissMeteredDownloadDialogs) {
+                    Text(stringResource(R.string.action_dismiss))
                 }
             },
         )

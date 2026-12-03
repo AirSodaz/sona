@@ -1,5 +1,9 @@
 use super::defaults::*;
 use super::types::MigrationResult;
+use crate::network::{
+    DEFAULT_PROXY_BYPASS, GitHubMirrorStrategy, HuggingFaceMirrorStrategy, MeteredDownloadPolicy,
+    MirrorPreferences, NetworkProxyMode,
+};
 use crate::ports::asr::{
     VOLCENGINE_DOUBAO_LEGACY_PROVIDER_KEY, VOLCENGINE_DOUBAO_PROVIDER_ID, online_asr_providers,
 };
@@ -97,6 +101,15 @@ fn should_upgrade_config(config: &Value) -> bool {
     }
 
     if config.get("keepMicrophoneActive").is_none() {
+        return true;
+    }
+
+    if config.get("modelDownloadMirror").is_some()
+        || !config.get("networkProxy").is_some_and(Value::is_object)
+        || config.get("githubMirror").is_none()
+        || config.get("huggingfaceMirror").is_none()
+        || config.get("meteredDownloadPolicy").is_none()
+    {
         return true;
     }
 
@@ -266,9 +279,119 @@ fn normalize_current_config(existing: Value) -> Value {
         .or_else(|| string_at(&original, "language"))
         .unwrap_or_else(|| default_lang.clone());
     set(&mut config, "batchLanguage", json!(batch_language));
+    normalize_network_fields(&original, &mut config);
     sanitize_typed_config_fields(&mut config);
     set(&mut config, "__original", original);
     config
+}
+
+fn normalize_network_proxy_value(raw: Option<&Value>) -> Value {
+    let obj = raw.and_then(Value::as_object);
+    let mode = obj
+        .and_then(|map| map.get("mode"))
+        .and_then(Value::as_str)
+        .map(NetworkProxyMode::parse)
+        .unwrap_or(NetworkProxyMode::System);
+    let url = obj
+        .and_then(|map| map.get("url"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_string();
+    let bypass = obj
+        .and_then(|map| map.get("bypass"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_PROXY_BYPASS)
+        .to_string();
+    let mut proxy = Map::new();
+    proxy.insert("mode".to_string(), json!(mode.as_str()));
+    proxy.insert("url".to_string(), json!(url));
+    if let Some(username) = obj
+        .and_then(|map| map.get("username"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        proxy.insert("username".to_string(), json!(username));
+    }
+    if let Some(password) = obj
+        .and_then(|map| map.get("password"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        proxy.insert("password".to_string(), json!(password));
+    }
+    proxy.insert("bypass".to_string(), json!(bypass));
+    Value::Object(proxy)
+}
+
+fn normalize_network_fields(source: &Value, target: &mut Value) {
+    let legacy = source
+        .get("modelDownloadMirror")
+        .and_then(Value::as_str)
+        .map(MirrorPreferences::from_legacy_mirror);
+
+    let github_mirror = source
+        .get("githubMirror")
+        .and_then(Value::as_str)
+        .map(|s| GitHubMirrorStrategy::parse(s).as_str())
+        .unwrap_or_else(|| {
+            legacy
+                .as_ref()
+                .map_or("auto", |prefs| prefs.github_mirror.as_str())
+        });
+    let huggingface_mirror = source
+        .get("huggingfaceMirror")
+        .and_then(Value::as_str)
+        .map(|s| HuggingFaceMirrorStrategy::parse(s).as_str())
+        .unwrap_or_else(|| {
+            legacy
+                .as_ref()
+                .map_or("auto", |prefs| prefs.huggingface_mirror.as_str())
+        });
+    let github_custom_mirror_url = source
+        .get("githubCustomMirrorUrl")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default();
+    let huggingface_custom_mirror_url = source
+        .get("huggingfaceCustomMirrorUrl")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default();
+    let metered_download_policy = source
+        .get("meteredDownloadPolicy")
+        .and_then(Value::as_str)
+        .map(|s| MeteredDownloadPolicy::parse(s).as_str())
+        .unwrap_or("ask");
+
+    set(
+        target,
+        "networkProxy",
+        normalize_network_proxy_value(source.get("networkProxy")),
+    );
+    set(target, "githubMirror", json!(github_mirror));
+    set(
+        target,
+        "githubCustomMirrorUrl",
+        json!(github_custom_mirror_url),
+    );
+    set(target, "huggingfaceMirror", json!(huggingface_mirror));
+    set(
+        target,
+        "huggingfaceCustomMirrorUrl",
+        json!(huggingface_custom_mirror_url),
+    );
+    set(
+        target,
+        "meteredDownloadPolicy",
+        json!(metered_download_policy),
+    );
+    if let Some(obj) = target.as_object_mut() {
+        obj.remove("modelDownloadMirror");
+    }
 }
 
 fn remove_internal_marker(mut value: Value) -> Value {
@@ -402,6 +525,13 @@ fn current_config_needs_persist(existing: &Value, normalized: &Value) -> bool {
         || existing.get("gameModeProcessList") != normalized.get("gameModeProcessList")
         || existing.get("voiceTypingRealtimePreview")
             != normalized.get("voiceTypingRealtimePreview")
+        || existing.get("networkProxy") != normalized.get("networkProxy")
+        || existing.get("githubMirror") != normalized.get("githubMirror")
+        || existing.get("githubCustomMirrorUrl") != normalized.get("githubCustomMirrorUrl")
+        || existing.get("huggingfaceMirror") != normalized.get("huggingfaceMirror")
+        || existing.get("huggingfaceCustomMirrorUrl")
+            != normalized.get("huggingfaceCustomMirrorUrl")
+        || existing.get("meteredDownloadPolicy") != normalized.get("meteredDownloadPolicy")
     {
         return true;
     }
@@ -1011,11 +1141,13 @@ fn upgrade_config(parsed: Value, default_rule_set_name: &str) -> Value {
             "autoPolishFrequency",
             "autoTranslate",
             "autoSummary",
+            "modelDownloadMirror",
         ] {
             object.remove(key);
         }
     }
 
+    normalize_network_fields(&parsed, &mut config);
     sanitize_typed_config_fields(&mut config);
     config
 }
@@ -1055,6 +1187,15 @@ fn sanitize_typed_config_fields(config: &mut Value) {
             "gpuAcceleration",
             &["auto", "cpu", "vulkan", "metal", "cuda"][..],
         ),
+        (
+            "githubMirror",
+            &["auto", "direct", "ghnet", "ghproxy", "custom"][..],
+        ),
+        (
+            "huggingfaceMirror",
+            &["auto", "direct", "hf-mirror", "custom"][..],
+        ),
+        ("meteredDownloadPolicy", &["allow", "ask", "block"][..]),
     ] {
         repair_field_type(config, &defaults, key, |value| {
             value.as_str().is_some_and(|value| allowed.contains(&value))
@@ -1078,7 +1219,8 @@ fn sanitize_typed_config_fields(config: &mut Value) {
         "batchSpeakerSegmentationModelPath",
         "batchSpeakerEmbeddingModelPath",
         "batchAlignmentModelPath",
-        "modelDownloadMirror",
+        "githubCustomMirrorUrl",
+        "huggingfaceCustomMirrorUrl",
         "captionFontColor",
         "captionTranslationFontColor",
         "captionBackgroundColor",

@@ -59,6 +59,9 @@ impl EmbyClient {
         if config.allow_invalid_certs {
             builder = builder.danger_accept_invalid_certs(true);
         }
+        let proxy_cfg = sona_core::network::global_network_proxy_config();
+        let builder = sona_core::apply_network_proxy_to_reqwest_builder!(builder, &proxy_cfg)
+            .map_err(EmbyError::Network)?;
 
         let client = builder
             .build()
@@ -93,6 +96,9 @@ impl EmbyClient {
         if allow_invalid_certs {
             builder = builder.danger_accept_invalid_certs(true);
         }
+        let proxy_cfg = sona_core::network::global_network_proxy_config();
+        let builder = sona_core::apply_network_proxy_to_reqwest_builder!(builder, &proxy_cfg)
+            .map_err(EmbyError::Network)?;
         let client = builder
             .build()
             .map_err(|e| EmbyError::Network(e.to_string()))?;

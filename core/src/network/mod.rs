@@ -1,0 +1,117 @@
+pub mod metered;
+pub mod mirror;
+pub mod proxy;
+
+pub use metered::MeteredDownloadPolicy;
+pub use mirror::{
+    DownloadSource, GHNET_PREFIX, GHPROXY_PREFIX, GitHubMirrorStrategy, HF_MIRROR_ORIGIN,
+    HUGGINGFACE_ORIGIN, HuggingFaceMirrorStrategy, MirrorPreferences, detect_download_source,
+    normalize_custom_github_mirror_prefix, normalize_custom_huggingface_mirror_origin,
+    resolve_download_candidates,
+};
+pub use proxy::{
+    DEFAULT_PROXY_BYPASS, NetworkProxyConfig, NetworkProxyMode, ParsedProxyUrl,
+    ProxyValidationError, ResolvedProxyPlan, default_proxy_bypass, effective_bypass_entries,
+    format_no_proxy_list, global_network_proxy_config, network_proxy_generation,
+    set_global_network_proxy_config, should_bypass_host, should_bypass_url, validate_proxy_url,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GITHUB_URL: &str =
+        "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx";
+    const HUGGINGFACE_URL: &str =
+        "https://huggingface.co/ggml-org/Qwen3-ASR-0.6B-GGUF/resolve/abc/model.gguf?download=true";
+    const MODELSCOPE_URL: &str =
+        "https://www.modelscope.cn/models/org/name/resolve/master/file.onnx";
+
+    #[test]
+    fn resolves_github_candidates_with_explicit_mirror_first() {
+        let auto_prefs = MirrorPreferences::default();
+        assert_eq!(
+            resolve_download_candidates(GITHUB_URL, &auto_prefs, Some(MODELSCOPE_URL)),
+            vec![
+                GITHUB_URL.to_string(),
+                format!("{GHNET_PREFIX}{GITHUB_URL}"),
+                format!("{GHPROXY_PREFIX}{GITHUB_URL}"),
+                MODELSCOPE_URL.to_string(),
+            ]
+        );
+
+        let ghproxy_prefs = MirrorPreferences {
+            github_mirror: GitHubMirrorStrategy::Ghproxy,
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_download_candidates(GITHUB_URL, &ghproxy_prefs, None),
+            vec![
+                format!("{GHPROXY_PREFIX}{GITHUB_URL}"),
+                GITHUB_URL.to_string(),
+                format!("{GHNET_PREFIX}{GITHUB_URL}"),
+            ]
+        );
+
+        let custom_prefs = MirrorPreferences {
+            github_mirror: GitHubMirrorStrategy::Custom,
+            github_custom_mirror_url: Some("https://gh.example.com".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_download_candidates(GITHUB_URL, &custom_prefs, None),
+            vec![
+                format!("https://gh.example.com/{GITHUB_URL}"),
+                GITHUB_URL.to_string(),
+                format!("{GHNET_PREFIX}{GITHUB_URL}"),
+            ]
+        );
+    }
+
+    #[test]
+    fn resolves_huggingface_candidates_independently_from_github() {
+        let prefs = MirrorPreferences {
+            github_mirror: GitHubMirrorStrategy::Direct,
+            huggingface_mirror: HuggingFaceMirrorStrategy::Custom,
+            huggingface_custom_mirror_url: Some("https://hf.internal.example/".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_download_candidates(HUGGINGFACE_URL, &prefs, Some(MODELSCOPE_URL)),
+            vec![
+                "https://hf.internal.example/ggml-org/Qwen3-ASR-0.6B-GGUF/resolve/abc/model.gguf?download=true".to_string(),
+                HUGGINGFACE_URL.to_string(),
+                "https://hf-mirror.com/ggml-org/Qwen3-ASR-0.6B-GGUF/resolve/abc/model.gguf?download=true".to_string(),
+                MODELSCOPE_URL.to_string(),
+            ]
+        );
+        assert_eq!(
+            resolve_download_candidates(GITHUB_URL, &prefs, None),
+            vec![GITHUB_URL.to_string()]
+        );
+    }
+
+    #[test]
+    fn validates_proxy_urls_and_loopback_bypass() {
+        let parsed = validate_proxy_url("socks5://127.0.0.1:1080").unwrap();
+        assert_eq!(parsed.scheme, "socks5");
+        assert_eq!(parsed.host, "127.0.0.1");
+        assert_eq!(parsed.port, 1080);
+
+        let parsed_http = validate_proxy_url("127.0.0.1:7890").unwrap();
+        assert_eq!(parsed_http.normalized_url, "http://127.0.0.1:7890");
+
+        assert!(validate_proxy_url("").is_err());
+        assert!(validate_proxy_url("ftp://127.0.0.1:21").is_err());
+
+        assert!(should_bypass_host("localhost", ""));
+        assert!(should_bypass_host("127.0.0.1", ""));
+        assert!(should_bypass_host("::1", ""));
+        assert!(should_bypass_host("api.internal.local", "*.internal.local"));
+        assert!(should_bypass_host("192.168.1.42", "192.168.0.0/16"));
+        assert!(!should_bypass_host(
+            "github.com",
+            "localhost,192.168.0.0/16"
+        ));
+    }
+}

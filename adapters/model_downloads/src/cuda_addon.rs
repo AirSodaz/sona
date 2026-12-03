@@ -7,7 +7,7 @@ use tokio::sync::Notify;
 use crate::downloads::{
     DownloadClient, DownloadError, DownloadFileOperation, sha256_file, temporary_download_path,
 };
-use crate::mirror::{DownloadMirror, download_candidates};
+use crate::mirror::{DownloadMirror, MirrorPreferences, download_candidates_for_preferences};
 use crate::models::{ModelDownloadProgress, ModelDownloadStage};
 use sona_core::runtime::cuda_addon::{
     CudaAddonInspection, CudaAddonManifest, EXPECTED_CUDA_ADDON_LLAMA_CPP_REF,
@@ -70,14 +70,15 @@ static RELEASE_CACHE: LazyLock<Mutex<Option<CachedReleaseLookup>>> =
 static RELEASE_LOOKUP_LOCK: LazyLock<tokio::sync::Mutex<()>> =
     LazyLock::new(|| tokio::sync::Mutex::new(()));
 
-fn mirror_cache_key(mirror: DownloadMirror) -> &'static str {
-    match mirror {
-        DownloadMirror::Auto => "auto",
-        DownloadMirror::Direct => "direct",
-        DownloadMirror::GhProxy => "ghproxy",
-        DownloadMirror::GhNet => "ghnet",
-        DownloadMirror::HfMirror => "hf-mirror",
-    }
+fn mirror_cache_key(prefs: &MirrorPreferences) -> String {
+    format!(
+        "{}:{}",
+        prefs.github_mirror.as_str(),
+        prefs
+            .github_custom_mirror_url
+            .as_deref()
+            .unwrap_or_default()
+    )
 }
 
 fn cached_release_lookup(
@@ -112,11 +113,11 @@ fn store_release_lookup(
 async fn fetch_release_text(
     client: &DownloadClient,
     url: &str,
-    mirror: DownloadMirror,
+    prefs: &MirrorPreferences,
     accept: Option<&str>,
 ) -> Result<String, String> {
     let mut last_error = None;
-    for candidate in download_candidates(url, mirror, None) {
+    for candidate in download_candidates_for_preferences(url, prefs, None) {
         let mut request = client
             .http_client()
             .get(&candidate)
@@ -144,12 +145,27 @@ pub async fn find_compatible_cuda_addon_release(
     target_arch: &str,
     mirror: DownloadMirror,
 ) -> Result<CompatibleCudaAddonRelease, CudaAddonReleaseError> {
+    find_compatible_cuda_addon_release_with_preferences(
+        client,
+        target_os,
+        target_arch,
+        &mirror.to_preferences(),
+    )
+    .await
+}
+
+pub async fn find_compatible_cuda_addon_release_with_preferences(
+    client: &DownloadClient,
+    target_os: &str,
+    target_arch: &str,
+    mirror_prefs: &MirrorPreferences,
+) -> Result<CompatibleCudaAddonRelease, CudaAddonReleaseError> {
     find_compatible_cuda_addon_release_from_api(
         client,
         CUDA_ADDON_RELEASES_API,
         target_os,
         target_arch,
-        mirror,
+        mirror_prefs,
     )
     .await
 }
@@ -159,11 +175,11 @@ async fn find_compatible_cuda_addon_release_from_api(
     api_url: &str,
     target_os: &str,
     target_arch: &str,
-    mirror: DownloadMirror,
+    mirror_prefs: &MirrorPreferences,
 ) -> Result<CompatibleCudaAddonRelease, CudaAddonReleaseError> {
     let cache_key = format!(
         "{api_url}|{target_os}-{target_arch}|{}",
-        mirror_cache_key(mirror)
+        mirror_cache_key(mirror_prefs)
     );
     if let Some(result) = cached_release_lookup(&cache_key) {
         return result;
@@ -176,7 +192,8 @@ async fn find_compatible_cuda_addon_release_from_api(
     }
 
     let result =
-        scan_compatible_cuda_addon_release(client, api_url, target_os, target_arch, mirror).await;
+        scan_compatible_cuda_addon_release(client, api_url, target_os, target_arch, mirror_prefs)
+            .await;
     store_release_lookup(&cache_key, &result);
     result
 }
@@ -213,13 +230,17 @@ async fn scan_compatible_cuda_addon_release(
     api_url: &str,
     target_os: &str,
     target_arch: &str,
-    mirror: DownloadMirror,
+    mirror_prefs: &MirrorPreferences,
 ) -> Result<CompatibleCudaAddonRelease, CudaAddonReleaseError> {
     let deadline = Instant::now() + RELEASE_SCAN_TIMEOUT;
-    let releases_body =
-        fetch_release_text(client, api_url, mirror, Some("application/vnd.github+json"))
-            .await
-            .map_err(CudaAddonReleaseError::QueryFailed)?;
+    let releases_body = fetch_release_text(
+        client,
+        api_url,
+        mirror_prefs,
+        Some("application/vnd.github+json"),
+    )
+    .await
+    .map_err(CudaAddonReleaseError::QueryFailed)?;
     let releases: Vec<serde_json::Value> = serde_json::from_str(&releases_body)
         .map_err(|error| CudaAddonReleaseError::InvalidResponse(error.to_string()))?;
 
@@ -243,7 +264,7 @@ async fn scan_compatible_cuda_addon_release(
         // A release-metadata fetch that fails means ordering information is no
         // longer trustworthy: report it instead of walking older releases, which
         // would burn the scan budget and could surface a stale release as an update.
-        let manifest_body = fetch_release_text(client, asset_url, mirror, None)
+        let manifest_body = fetch_release_text(client, asset_url, mirror_prefs, None)
             .await
             .map_err(
                 |last_error| CudaAddonReleaseError::ManifestInspectionFailed {
@@ -391,7 +412,7 @@ mod tests {
             &server.releases_url(),
             "windows",
             "x86_64",
-            DownloadMirror::Direct,
+            &DownloadMirror::Direct.to_preferences(),
         )
         .await
         .unwrap();
@@ -417,7 +438,7 @@ mod tests {
                 &server.releases_url(),
                 "windows",
                 "x86_64",
-                DownloadMirror::Direct,
+                &DownloadMirror::Direct.to_preferences(),
             )
             .await
             .unwrap();
@@ -435,7 +456,7 @@ mod tests {
             &server.releases_url(),
             "windows",
             "x86_64",
-            DownloadMirror::Direct,
+            &DownloadMirror::Direct.to_preferences(),
         )
         .await
         .unwrap_err();
@@ -552,6 +573,35 @@ pub async fn download_and_install_cuda_addon_with_prepare<F, P, Fut>(
     mirror: DownloadMirror,
     cancel_notify: Arc<Notify>,
     on_progress: F,
+    prepare_before_install: P,
+) -> Result<CudaAddonInspection, DownloadError>
+where
+    F: FnMut(ModelDownloadProgress) + Send + 'static,
+    P: FnMut() -> Fut + Send,
+    Fut: std::future::Future<Output = Result<(), String>> + Send,
+{
+    download_and_install_cuda_addon_with_prepare_and_preferences(
+        client,
+        target_dir,
+        download_url,
+        expected_sha256,
+        &mirror.to_preferences(),
+        cancel_notify,
+        on_progress,
+        prepare_before_install,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn download_and_install_cuda_addon_with_prepare_and_preferences<F, P, Fut>(
+    client: &DownloadClient,
+    target_dir: &Path,
+    download_url: &str,
+    expected_sha256: Option<&str>,
+    mirror_prefs: &MirrorPreferences,
+    cancel_notify: Arc<Notify>,
+    on_progress: F,
     mut prepare_before_install: P,
 ) -> Result<CudaAddonInspection, DownloadError>
 where
@@ -559,7 +609,7 @@ where
     P: FnMut() -> Fut + Send,
     Fut: std::future::Future<Output = Result<(), String>> + Send,
 {
-    let candidates = download_candidates(download_url, mirror, None);
+    let candidates = download_candidates_for_preferences(download_url, mirror_prefs, None);
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

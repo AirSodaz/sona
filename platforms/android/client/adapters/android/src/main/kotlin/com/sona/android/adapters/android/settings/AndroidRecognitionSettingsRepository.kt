@@ -22,7 +22,7 @@ import com.sona.android.application.recording.OnlineAsrCatalogPort
 import com.sona.android.application.recording.OnlineAsrProviderIds
 import com.sona.android.application.recording.RecognitionSettings
 import com.sona.android.application.recording.RecognitionSettingsPort
-import com.sona.android.application.settings.DownloadMirror
+import com.sona.android.application.settings.GeneralSettings
 import com.sona.android.application.settings.GeneralSettingsPort
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
@@ -75,8 +75,14 @@ class AndroidRecognitionSettingsRepository internal constructor(
         ) {
             "Not enough storage for this model."
         }
-        val mirror = generalSettings?.load()?.downloadMirror ?: DownloadMirror.AUTO
-        val installed = storage.downloadModel(model.id, capabilities.recommendedThreads, mirror, progress)
+        val settings = generalSettings?.load() ?: GeneralSettings()
+        val installed = storage.downloadModel(
+            modelId = model.id,
+            numThreads = capabilities.recommendedThreads,
+            mirrorPreferences = settings.mirrorPreferences,
+            proxy = settings.networkProxy,
+            progress = progress,
+        )
         bumpRevision()
         installed
     }

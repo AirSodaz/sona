@@ -44,6 +44,7 @@ import com.sona.android.adapters.uniffi.llm.loadLlmProviders
 import com.sona.android.adapters.uniffi.recording.UniffiStreamingProviderCatalogAdapter
 import com.sona.android.adapters.uniffi.recording.UniffiStreamingTranscriptionAdapter
 import com.sona.android.adapters.uniffi.settings.UniffiDiagnosticsAdapter
+import com.sona.android.adapters.uniffi.settings.UniffiNetworkProxyAdapter
 import com.sona.android.adapters.uniffi.settings.UniffiStorageUsageAdapter
 import com.sona.android.adapters.uniffi.sync.UniffiSyncSecretStoreRegistrar
 import com.sona.android.adapters.uniffi.sync.UniffiSyncAdapter
@@ -81,6 +82,7 @@ import com.sona.android.application.settings.AppearanceSettingsPort
 import com.sona.android.application.settings.CheckForAppUpdate
 import com.sona.android.application.settings.DiagnosticsPort
 import com.sona.android.application.settings.GeneralSettingsPort
+import com.sona.android.application.settings.NetworkProxyTestPort
 import com.sona.android.application.settings.NetworkStatusPort
 import com.sona.android.application.settings.StorageUsagePort
 import com.sona.android.application.sync.SyncSecretStorePort
@@ -110,6 +112,7 @@ class SonaAppContainer(context: Context) {
             runCatching {
                 generalSettingsRepository.settings.collect { settings ->
                     logger.applyLogLevel(settings.logLevel)
+                    UniffiNetworkProxyAdapter.applyGlobalProxy(settings.networkProxy)
                 }
             }
         }
@@ -178,6 +181,7 @@ class SonaAppContainer(context: Context) {
     val appUpdateDownloader: AppUpdateDownloadPort = appUpdates
     val apkInstaller: ApkInstallerPort = apkInstallerAdapter
     val networkStatus: NetworkStatusPort = networkStatusAdapter
+    val networkProxyTest: NetworkProxyTestPort = UniffiNetworkProxyAdapter()
     val storageUsage: StorageUsagePort = UniffiStorageUsageAdapter(appDataDir, appContext.cacheDir)
     val diagnostics: DiagnosticsPort = UniffiDiagnosticsAdapter(
         appDataDir = appDataDir,

@@ -5,27 +5,32 @@ pub mod mirror;
 mod models;
 
 pub use app_update::{
-    check_app_update, check_app_update_with_version, download_update_package,
-    fetch_updater_manifest, install_update_package, verify_update_signature,
+    check_app_update, check_app_update_with_version, check_app_update_with_version_and_preferences,
+    download_update_package, download_update_package_with_preferences, fetch_updater_manifest,
+    fetch_updater_manifest_with_preferences, install_update_package, verify_update_signature,
 };
 pub use cuda_addon::{
     CompatibleCudaAddonRelease, CudaAddonReleaseError, default_cuda_addon_download_url,
     download_and_install_cuda_addon, download_and_install_cuda_addon_with_prepare,
-    find_compatible_cuda_addon_release,
+    download_and_install_cuda_addon_with_prepare_and_preferences,
+    find_compatible_cuda_addon_release, find_compatible_cuda_addon_release_with_preferences,
 };
 pub use downloads::{
     DownloadClient, DownloadError, DownloadFileOperation, DownloadFileSystemError,
-    complete_download_file, download_file, publish_download_file, remove_download_file,
-    sha256_file, temporary_download_path, verify_download_file,
+    ProxyProbeResult, apply_proxy_to_reqwest_builder, complete_download_file, download_file,
+    probe_proxy_connection, publish_download_file, remove_download_file, sha256_file,
+    temporary_download_path, verify_download_file,
 };
 pub use mirror::{
-    DownloadMirror, DownloadSource, apply_download_mirror, detect_download_source,
-    download_candidates, parse_download_mirror,
+    DownloadMirror, DownloadSource, GitHubMirrorStrategy, HuggingFaceMirrorStrategy,
+    MirrorPreferences, apply_download_mirror, detect_download_source, download_candidates,
+    download_candidates_for_preferences, parse_download_mirror,
 };
 pub use models::{
     DeleteModelResult, ModelDownloadProgress, ModelDownloadStage, delete_installed_model,
     download_model, download_model_with_cancel, download_model_with_cancel_and_mirror,
-    installed_model_is_complete, installed_model_is_valid, remove_model_install_path,
+    download_model_with_options, installed_model_is_complete, installed_model_is_valid,
+    remove_model_install_path,
 };
 pub use sona_core::models::downloads::{
     InterruptedDownloadInfo, clean_interrupted_download, inspect_interrupted_download,
