@@ -655,20 +655,23 @@ pub struct FfiMirrorPreferences {
 pub(crate) fn network_proxy_config_to_ffi(
     config: &sona_core::network::NetworkProxyConfig,
 ) -> FfiNetworkProxyConfig {
+    let normalized = config
+        .normalized_for_storage()
+        .unwrap_or_else(|_| config.clone());
     FfiNetworkProxyConfig {
-        mode: match config.mode {
+        mode: match normalized.mode {
             sona_core::network::NetworkProxyMode::System => FfiNetworkProxyMode::System,
             sona_core::network::NetworkProxyMode::Direct => FfiNetworkProxyMode::Direct,
             sona_core::network::NetworkProxyMode::Custom => FfiNetworkProxyMode::Custom,
         },
-        url: config.url.clone(),
-        username: config.username.clone(),
-        password: config
+        url: normalized.url,
+        username: normalized.username,
+        password: normalized
             .password
             .as_deref()
             .filter(|value| !value.is_empty())
             .map(|value| FfiSecret::new(value.to_string())),
-        bypass: config.bypass.clone(),
+        bypass: normalized.bypass,
     }
 }
 
@@ -680,18 +683,14 @@ pub(crate) fn network_proxy_config_from_ffi(
         FfiNetworkProxyMode::Direct => sona_core::network::NetworkProxyMode::Direct,
         FfiNetworkProxyMode::Custom => sona_core::network::NetworkProxyMode::Custom,
     };
-    let url = ffi.url.trim().to_string();
-    if mode == sona_core::network::NetworkProxyMode::Custom {
-        sona_core::network::validate_proxy_url(&url).map_err(|err| err.to_string())?;
-    }
     let bypass = if ffi.bypass.trim().is_empty() {
         sona_core::network::DEFAULT_PROXY_BYPASS.to_string()
     } else {
         ffi.bypass
     };
-    Ok(sona_core::network::NetworkProxyConfig {
+    sona_core::network::NetworkProxyConfig {
         mode,
-        url,
+        url: ffi.url.trim().to_string(),
         username: ffi
             .username
             .map(|value| value.trim().to_string())
@@ -702,43 +701,75 @@ pub(crate) fn network_proxy_config_from_ffi(
             .map(|secret| secret.expose().to_string())
             .filter(|value| !value.is_empty()),
         bypass,
-    })
+    }
+    .normalized_for_storage()
+    .map_err(|err| err.to_string())
 }
 
 pub(crate) fn mirror_preferences_from_ffi(
     ffi: FfiMirrorPreferences,
-) -> sona_core::network::MirrorPreferences {
-    sona_core::network::MirrorPreferences {
-        github_mirror: match ffi.github_mirror {
-            FfiGitHubMirrorStrategy::Auto => sona_core::network::GitHubMirrorStrategy::Auto,
-            FfiGitHubMirrorStrategy::Direct => sona_core::network::GitHubMirrorStrategy::Direct,
-            FfiGitHubMirrorStrategy::Ghnet => sona_core::network::GitHubMirrorStrategy::Ghnet,
-            FfiGitHubMirrorStrategy::Ghproxy => sona_core::network::GitHubMirrorStrategy::Ghproxy,
-            FfiGitHubMirrorStrategy::Custom => sona_core::network::GitHubMirrorStrategy::Custom,
-        },
-        github_custom_mirror_url: ffi
-            .github_custom_mirror_url
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty()),
-        huggingface_mirror: match ffi.huggingface_mirror {
-            FfiHuggingFaceMirrorStrategy::Auto => {
-                sona_core::network::HuggingFaceMirrorStrategy::Auto
-            }
-            FfiHuggingFaceMirrorStrategy::Direct => {
-                sona_core::network::HuggingFaceMirrorStrategy::Direct
-            }
-            FfiHuggingFaceMirrorStrategy::HfMirror => {
-                sona_core::network::HuggingFaceMirrorStrategy::HfMirror
-            }
-            FfiHuggingFaceMirrorStrategy::Custom => {
-                sona_core::network::HuggingFaceMirrorStrategy::Custom
-            }
-        },
-        huggingface_custom_mirror_url: ffi
-            .huggingface_custom_mirror_url
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty()),
-    }
+) -> Result<sona_core::network::MirrorPreferences, String> {
+    let github_mirror = match ffi.github_mirror {
+        FfiGitHubMirrorStrategy::Auto => sona_core::network::GitHubMirrorStrategy::Auto,
+        FfiGitHubMirrorStrategy::Direct => sona_core::network::GitHubMirrorStrategy::Direct,
+        FfiGitHubMirrorStrategy::Ghnet => sona_core::network::GitHubMirrorStrategy::Ghnet,
+        FfiGitHubMirrorStrategy::Ghproxy => sona_core::network::GitHubMirrorStrategy::Ghproxy,
+        FfiGitHubMirrorStrategy::Custom => sona_core::network::GitHubMirrorStrategy::Custom,
+    };
+    let github_custom_mirror_url = ffi
+        .github_custom_mirror_url
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    let validated_github_custom =
+        if github_mirror == sona_core::network::GitHubMirrorStrategy::Custom {
+            let raw = github_custom_mirror_url
+                .as_deref()
+                .ok_or_else(|| "Custom GitHub mirror URL cannot be empty".to_string())?;
+            Some(
+                sona_core::network::normalize_custom_github_mirror_prefix(raw).ok_or_else(
+                    || "Custom GitHub mirror URL must be http:// or https://".to_string(),
+                )?,
+            )
+        } else {
+            github_custom_mirror_url
+        };
+
+    let huggingface_mirror = match ffi.huggingface_mirror {
+        FfiHuggingFaceMirrorStrategy::Auto => sona_core::network::HuggingFaceMirrorStrategy::Auto,
+        FfiHuggingFaceMirrorStrategy::Direct => {
+            sona_core::network::HuggingFaceMirrorStrategy::Direct
+        }
+        FfiHuggingFaceMirrorStrategy::HfMirror => {
+            sona_core::network::HuggingFaceMirrorStrategy::HfMirror
+        }
+        FfiHuggingFaceMirrorStrategy::Custom => {
+            sona_core::network::HuggingFaceMirrorStrategy::Custom
+        }
+    };
+    let huggingface_custom_mirror_url = ffi
+        .huggingface_custom_mirror_url
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    let validated_hf_custom =
+        if huggingface_mirror == sona_core::network::HuggingFaceMirrorStrategy::Custom {
+            let raw = huggingface_custom_mirror_url
+                .as_deref()
+                .ok_or_else(|| "Custom Hugging Face mirror URL cannot be empty".to_string())?;
+            Some(
+                sona_core::network::normalize_custom_huggingface_mirror_origin(raw).ok_or_else(
+                    || "Custom Hugging Face mirror URL must be http:// or https://".to_string(),
+                )?,
+            )
+        } else {
+            huggingface_custom_mirror_url
+        };
+
+    Ok(sona_core::network::MirrorPreferences {
+        github_mirror,
+        github_custom_mirror_url: validated_github_custom,
+        huggingface_mirror,
+        huggingface_custom_mirror_url: validated_hf_custom,
+    })
 }
 
 pub(crate) fn proxy_probe_result_to_ffi(

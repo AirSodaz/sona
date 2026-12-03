@@ -21,11 +21,14 @@ import com.sona.android.application.settings.NetworkStatusPort
 import com.sona.android.application.settings.ProxyTestResult
 import com.sona.android.application.settings.StorageUsagePort
 import com.sona.android.application.settings.StorageUsageSummary
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -119,6 +122,55 @@ class GeneralDiagnosticsViewModelTest {
         assertTrue(report.contains("Commit: abc1234 (dirty)"))
         assertTrue(report.contains("Update Supported: false"))
         assertEquals(GeneralDiagnosticsNotice.LOGS_EXPORTED, vm.state.value.notice)
+    }
+
+    @Test
+    fun `setNetworkProxy cancels in-flight proxy test and clears proxyTesting flag`() = runTest {
+        val gate = CompletableDeferred<ProxyTestResult>()
+        val repo = InMemoryGeneralSettingsPort()
+        val vm = GeneralDiagnosticsViewModel(
+            generalSettings = repo,
+            storageUsage = InMemoryStoragePort(),
+            diagnostics = DiagnosticsPort { mic, notif ->
+                DiagnosticsSummary(
+                    overallStatus = "ready",
+                    deviceAbi = "arm64-v8a",
+                    deviceTier = "high",
+                    cpuCores = 8,
+                    totalMemoryBytes = 8_000_000_000L,
+                    availableStorageBytes = 20_000_000_000L,
+                    microphonePermissionGranted = mic,
+                    notificationPermissionGranted = notif,
+                    liveModelCheck = DiagnosticsModelCheck("live", "Volcengine", true, "credential_configured"),
+                    batchModelCheck = DiagnosticsModelCheck("batch", "SenseVoice", true, "installed"),
+                    logFileSizeBytes = 0L,
+                    scannedAt = "2026-12-03T00:00:00Z",
+                )
+            },
+            appLogs = InMemoryAppLogPort(),
+            fileTransfers = InMemoryFileTransferPort(),
+            permissionChecker = { true to true },
+            onBeforeClearTempCaches = {},
+            onUpdateCacheCleared = {},
+            build = AppBuildInfo(
+                appName = "Sona",
+                versionName = "0.10.8",
+                versionCode = 1,
+                channel = AppUpdateChannel.DEV,
+            ),
+            networkStatus = NetworkStatusPort { false },
+            networkProxyTest = NetworkProxyTestPort { _, _ -> gate.await() },
+        )
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+
+        vm.testNetworkProxy()
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+        assertTrue(vm.state.value.proxyTesting)
+
+        vm.setNetworkProxy(NetworkProxyConfig(mode = NetworkProxyMode.DIRECT))
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+        assertFalse(vm.state.value.proxyTesting)
+        assertNull(vm.state.value.proxyTestResult)
     }
 
     private class InMemoryGeneralSettingsPort : GeneralSettingsPort {

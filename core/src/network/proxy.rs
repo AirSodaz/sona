@@ -1,4 +1,4 @@
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv6Addr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{OnceLock, RwLock};
 
@@ -6,7 +6,9 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "specta")]
 use specta::Type;
 
-pub const DEFAULT_PROXY_BYPASS: &str = "localhost,127.0.0.1,::1";
+pub const LEGACY_DEFAULT_PROXY_BYPASS: &str = "localhost,127.0.0.1,::1";
+pub const DEFAULT_PROXY_BYPASS: &str =
+    "localhost,127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,*.local";
 
 /// Mode controlling how outbound HTTP/WebSocket traffic uses proxies.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -312,7 +314,7 @@ fn ip_in_cidr(ip: IpAddr, net: IpAddr, prefix_len: u8) -> bool {
 #[must_use]
 pub fn should_bypass_url(url: &str, bypass: &str) -> bool {
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let authority = rest.split(['/', '\\', '?', '#']).next().unwrap_or_default();
     let host_port = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
     let host = if host_port.starts_with('[') {
         host_port
@@ -377,13 +379,67 @@ impl NetworkProxyConfig {
         }
     }
 
-    #[must_use]
-    pub fn is_loopback_v4_or_v6(ip: IpAddr) -> bool {
-        match ip {
-            IpAddr::V4(v4) => v4 == Ipv4Addr::LOCALHOST || v4.is_loopback(),
-            IpAddr::V6(v6) => v6 == Ipv6Addr::LOCALHOST || v6.is_loopback(),
+    /// Returns a normalized copy suitable for persistence and FFI exchange:
+    /// - Strips embedded `user:pass@` from `url` into `username`/`password` for `Custom` mode
+    /// - Trims whitespace and drops empty credentials
+    /// - Fills empty or legacy loopback-only bypass lists with [`DEFAULT_PROXY_BYPASS`]
+    pub fn normalized_for_storage(&self) -> Result<Self, ProxyValidationError> {
+        let bypass = match self.bypass.trim() {
+            "" | LEGACY_DEFAULT_PROXY_BYPASS => default_proxy_bypass(),
+            other => other.to_string(),
+        };
+        let explicit_username = self
+            .username
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let explicit_password = self
+            .password
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+
+        match self.mode {
+            NetworkProxyMode::System | NetworkProxyMode::Direct => Ok(Self {
+                mode: self.mode,
+                url: self.url.trim().to_string(),
+                username: explicit_username,
+                password: explicit_password,
+                bypass,
+            }),
+            NetworkProxyMode::Custom => {
+                let parsed = validate_proxy_url(&self.url)?;
+                let (username, password) = if explicit_username.is_some() {
+                    (explicit_username, explicit_password)
+                } else {
+                    (parsed.username, explicit_password.or(parsed.password))
+                };
+                Ok(Self {
+                    mode: NetworkProxyMode::Custom,
+                    url: parsed.normalized_url,
+                    username,
+                    password,
+                    bypass,
+                })
+            }
         }
     }
+}
+
+/// Redacts embedded URL credentials, explicit proxy password, and bearer/key tokens
+/// from error or diagnostic strings before exposing them to logs, IPC, or UI.
+#[must_use]
+pub fn sanitize_proxy_error_text(input: &str, proxy: &NetworkProxyConfig) -> String {
+    let mut sanitized =
+        crate::runtime::logging::sanitize_credentials_text(input, proxy.password.as_deref());
+    if let Ok(parsed) = validate_proxy_url(&proxy.url)
+        && let Some(embedded_pw) = parsed.password.as_deref()
+    {
+        sanitized =
+            crate::runtime::logging::sanitize_credentials_text(&sanitized, Some(embedded_pw));
+    }
+    sanitized
 }
 
 /// Resolves an environment-configured system proxy URL for `target_url`, respecting
@@ -494,4 +550,148 @@ macro_rules! apply_network_proxy_to_reqwest_builder {
             Err(err) => Err(err.to_string()),
         }
     }};
+}
+
+/// Defines a `reqwest`-backed `aimux_provider_utils::fetch::Fetch` transport
+/// that respects Sona's unified `global_network_proxy_config()` and rebuilds
+/// automatically when `network_proxy_generation()` increments.
+#[macro_export]
+macro_rules! define_aimux_proxy_fetch {
+    ($vis:vis $name:ident) => {
+        #[derive(Debug, Default)]
+        $vis struct $name {
+            cached: std::sync::RwLock<Option<(u64, reqwest::Client)>>,
+        }
+
+        impl $name {
+            #[must_use]
+            $vis fn shared() -> aimux_provider_utils::fetch::FetchFunction {
+                static INSTANCE: std::sync::OnceLock<std::sync::Arc<$name>> =
+                    std::sync::OnceLock::new();
+                let client = INSTANCE.get_or_init(|| std::sync::Arc::new(Self::default()));
+                std::sync::Arc::clone(client) as aimux_provider_utils::fetch::FetchFunction
+            }
+
+            fn client(&self) -> Result<reqwest::Client, aimux_provider_utils::fetch::FetchError> {
+                let generation = $crate::network::network_proxy_generation();
+                if let Ok(guard) = self.cached.read()
+                    && let Some((cached_gen, client)) = guard.as_ref()
+                    && *cached_gen == generation
+                {
+                    return Ok(client.clone());
+                }
+                let proxy_cfg = $crate::network::global_network_proxy_config();
+                let builder = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .connect_timeout(std::time::Duration::from_secs(10));
+                let builder = $crate::apply_network_proxy_to_reqwest_builder!(builder, &proxy_cfg)
+                    .map_err(|msg| {
+                        aimux_provider_utils::fetch::FetchError::Other(
+                            aimux_core::SourceError::from(
+                                $crate::network::sanitize_proxy_error_text(&msg, &proxy_cfg),
+                            ),
+                        )
+                    })?;
+                let client = builder.build().map_err(|err| {
+                    aimux_provider_utils::fetch::FetchError::Other(
+                        aimux_core::SourceError::from(
+                            $crate::network::sanitize_proxy_error_text(
+                                &err.to_string(),
+                                &proxy_cfg,
+                            ),
+                        ),
+                    )
+                })?;
+                if let Ok(mut guard) = self.cached.write() {
+                    *guard = Some((generation, client.clone()));
+                }
+                Ok(client)
+            }
+        }
+
+        #[async_trait::async_trait]
+        impl aimux_provider_utils::fetch::Fetch for $name {
+            async fn fetch(
+                &self,
+                request: aimux_provider_utils::fetch::FetchRequest,
+            ) -> Result<
+                aimux_provider_utils::fetch::FetchResponse,
+                aimux_provider_utils::fetch::FetchError,
+            > {
+                use futures_util::StreamExt as _;
+
+                if request
+                    .signal
+                    .as_ref()
+                    .is_some_and(aimux_core::AbortSignal::is_aborted)
+                {
+                    return Err(aimux_provider_utils::fetch::FetchError::Aborted);
+                }
+                let client = self.client()?;
+                let mut builder = client
+                    .request(request.method, request.url)
+                    .headers(request.headers);
+                if !request.body.is_empty() {
+                    builder = builder.body(request.body);
+                }
+                if let Some(timeout) = request.timeout {
+                    builder = builder.timeout(timeout);
+                }
+                let send_fut = builder.send();
+                let response = if let Some(signal) = request.signal.as_ref() {
+                    tokio::select! {
+                        biased;
+                        () = signal.cancelled() => {
+                            return Err(aimux_provider_utils::fetch::FetchError::Aborted);
+                        }
+                        res = send_fut => res,
+                    }
+                } else {
+                    send_fut.await
+                };
+                let response = response.map_err(|err| {
+                    let err = err.without_url();
+                    if err.is_builder() {
+                        aimux_provider_utils::fetch::FetchError::Other(
+                            aimux_core::SourceError::new(&err),
+                        )
+                    } else if err.is_connect() {
+                        aimux_provider_utils::fetch::FetchError::Connect(
+                            aimux_core::SourceError::new(&err),
+                        )
+                    } else if err.is_timeout() {
+                        aimux_provider_utils::fetch::FetchError::Timeout
+                    } else {
+                        aimux_provider_utils::fetch::FetchError::Io(
+                            aimux_core::SourceError::new(&err),
+                        )
+                    }
+                })?;
+                let status = response.status();
+                let headers = response.headers().clone();
+                let url = response.url().clone();
+                let body = response
+                    .bytes_stream()
+                    .map(|chunk| {
+                        chunk.map_err(|err| {
+                            let err = err.without_url();
+                            if err.is_timeout() {
+                                aimux_provider_utils::fetch::FetchError::Timeout
+                            } else {
+                                aimux_provider_utils::fetch::FetchError::Io(
+                                    aimux_core::SourceError::new(&err),
+                                )
+                            }
+                        })
+                    })
+                    .boxed();
+                Ok(aimux_provider_utils::fetch::FetchResponse {
+                    status,
+                    headers,
+                    url,
+                    body,
+                })
+            }
+        }
+    };
 }

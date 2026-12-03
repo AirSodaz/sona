@@ -3,7 +3,10 @@ import { resolveMirrorPreferencesFromConfig, useConfigStore } from '../stores/co
 import type { AppConfig } from '../types/config';
 import { type ModelInfo, PRESET_MODELS } from '../types/modelCatalog';
 import { modelService } from './modelService';
-import { confirmDownloadOnMeteredNetwork } from './networkDownloadGuard';
+import {
+  checkDownloadOnMeteredNetwork,
+  MeteredDownloadCancelledError,
+} from './networkDownloadGuard';
 
 export const RECOMMENDED_RECOGNITION_MODEL_ID =
   'sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17';
@@ -72,10 +75,14 @@ export async function downloadRecommendedOnboardingModels(
   signal?: AbortSignal
 ): Promise<RecommendedOnboardingPaths> {
   const recommended = getRecommendedOnboardingModels();
-  const allowed = await confirmDownloadOnMeteredNetwork({
+  const meteredCheck = await checkDownloadOnMeteredNetwork({
     itemLabel: recommended.map((m) => m.name).join(', '),
+    suppressBlockedAlert: true,
   });
-  if (!allowed) {
+  if (!meteredCheck.allowed) {
+    if (meteredCheck.reason === 'cancelled') {
+      throw new MeteredDownloadCancelledError();
+    }
     throw new Error(
       i18n.t('settings.network.metered_blocked_message', {
         defaultValue:

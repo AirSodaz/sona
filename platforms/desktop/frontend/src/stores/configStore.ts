@@ -111,7 +111,8 @@ export const DEFAULT_CONFIG: AppConfig = {
   networkProxy: {
     mode: 'system',
     url: '',
-    bypass: 'localhost,127.0.0.1,::1',
+    bypass:
+      'localhost,127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,*.local',
   },
   githubMirror: 'auto',
   githubCustomMirrorUrl: '',

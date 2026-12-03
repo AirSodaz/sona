@@ -5,13 +5,76 @@ use sona_core::network::{
     GitHubMirrorStrategy, HuggingFaceMirrorStrategy, MeteredDownloadPolicy, MirrorPreferences,
     NetworkProxyConfig, set_global_network_proxy_config,
 };
-use sona_model_downloads::probe_proxy_connection;
+use sona_model_downloads::probe_proxy_connection_with_options;
+pub use sona_model_downloads::{NetworkStatusSnapshot, detect_metered_network};
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct NetworkStatusSnapshot {
-    pub is_metered: bool,
-    pub source: String,
+#[derive(Clone, Debug)]
+pub struct ProxyAwareHttpClient {
+    allow_invalid_certs: bool,
+    user_agent: &'static str,
+    connect_timeout: std::time::Duration,
+    timeout: std::time::Duration,
+    cached: std::sync::Arc<std::sync::RwLock<(u64, reqwest::Client)>>,
+}
+
+impl ProxyAwareHttpClient {
+    pub fn build(
+        allow_invalid_certs: bool,
+        user_agent: &'static str,
+        connect_timeout: std::time::Duration,
+        timeout: std::time::Duration,
+    ) -> Result<Self, String> {
+        let generation = sona_core::network::network_proxy_generation();
+        let initial =
+            Self::build_client(allow_invalid_certs, user_agent, connect_timeout, timeout)?;
+        Ok(Self {
+            allow_invalid_certs,
+            user_agent,
+            connect_timeout,
+            timeout,
+            cached: std::sync::Arc::new(std::sync::RwLock::new((generation, initial))),
+        })
+    }
+
+    fn build_client(
+        allow_invalid_certs: bool,
+        user_agent: &'static str,
+        connect_timeout: std::time::Duration,
+        timeout: std::time::Duration,
+    ) -> Result<reqwest::Client, String> {
+        let mut builder = reqwest::Client::builder()
+            .connect_timeout(connect_timeout)
+            .timeout(timeout)
+            .user_agent(user_agent);
+        if allow_invalid_certs {
+            builder = builder.danger_accept_invalid_certs(true);
+        }
+        let proxy_cfg = sona_core::network::global_network_proxy_config();
+        let builder = sona_core::apply_network_proxy_to_reqwest_builder!(builder, &proxy_cfg)
+            .map_err(|err| sona_core::network::sanitize_proxy_error_text(&err, &proxy_cfg))?;
+        builder.build().map_err(|err| {
+            sona_core::network::sanitize_proxy_error_text(&err.to_string(), &proxy_cfg)
+        })
+    }
+
+    pub fn get(&self) -> Result<reqwest::Client, String> {
+        let generation = sona_core::network::network_proxy_generation();
+        if let Ok(guard) = self.cached.read()
+            && guard.0 == generation
+        {
+            return Ok(guard.1.clone());
+        }
+        let rebuilt = Self::build_client(
+            self.allow_invalid_certs,
+            self.user_agent,
+            self.connect_timeout,
+            self.timeout,
+        )?;
+        if let Ok(mut guard) = self.cached.write() {
+            *guard = (generation, rebuilt.clone());
+        }
+        Ok(rebuilt)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,94 +176,13 @@ pub fn sync_global_network_proxy_value(value: &Value) {
     }
 }
 
-/// Detects whether the current active OS network connection is metered.
-#[must_use]
-pub fn detect_metered_network() -> NetworkStatusSnapshot {
-    #[cfg(target_os = "windows")]
-    {
-        detect_windows_metered_network()
-    }
-    #[cfg(target_os = "linux")]
-    {
-        detect_linux_metered_network()
-    }
-    #[cfg(target_os = "macos")]
-    {
-        NetworkStatusSnapshot {
-            is_metered: false,
-            source: "macos".to_string(),
-        }
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
-    {
-        NetworkStatusSnapshot {
-            is_metered: false,
-            source: "unknown".to_string(),
-        }
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn detect_windows_metered_network() -> NetworkStatusSnapshot {
-    use windows::Networking::Connectivity::{NetworkCostType, NetworkInformation};
-
-    let metered =
-        (|| -> windows::core::Result<bool> {
-            let profile = NetworkInformation::GetInternetConnectionProfile()?;
-            let cost = profile.GetConnectionCost()?;
-            let cost_type = cost.NetworkCostType()?;
-            let roaming = cost.Roaming().unwrap_or(false);
-            Ok(roaming
-                || cost_type == NetworkCostType::Fixed
-                || cost_type == NetworkCostType::Variable)
-        })()
-        .unwrap_or(false);
-
-    NetworkStatusSnapshot {
-        is_metered: metered,
-        source: "windows".to_string(),
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn detect_linux_metered_network() -> NetworkStatusSnapshot {
-    let output = std::process::Command::new("busctl")
-        .args([
-            "get-property",
-            "org.freedesktop.NetworkManager",
-            "/org/freedesktop/NetworkManager",
-            "org.freedesktop.NetworkManager",
-            "Metered",
-        ])
-        .output();
-
-    if let Ok(out) = output
-        && out.status.success()
-    {
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        // NetworkManager NM_METERED: 1 = YES, 3 = GUESS_YES
-        let metered = stdout
-            .split_whitespace()
-            .last()
-            .is_some_and(|val| val == "1" || val == "3");
-        return NetworkStatusSnapshot {
-            is_metered: metered,
-            source: "linux".to_string(),
-        };
-    }
-
-    NetworkStatusSnapshot {
-        is_metered: false,
-        source: "unknown".to_string(),
-    }
-}
-
 /// Tests connectivity through the provided [`NetworkProxyConfig`] against a target URL.
+/// Rejects local/LAN target URLs at the IPC boundary.
 pub async fn test_network_proxy(
     proxy: NetworkProxyConfig,
     target_url: Option<String>,
 ) -> ProxyTestResult {
-    let result = probe_proxy_connection(&proxy, target_url.as_deref()).await;
+    let result = probe_proxy_connection_with_options(&proxy, target_url.as_deref(), true).await;
     ProxyTestResult {
         ok: result.ok,
         latency_ms: result.latency_ms,

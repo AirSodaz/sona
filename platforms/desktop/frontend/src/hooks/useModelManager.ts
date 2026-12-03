@@ -288,9 +288,13 @@ export function useModelManager(isOpen: boolean) {
         const model = getCatalogModel(modelId);
         if (model && !downloads[modelId]) {
           try {
-            const meteredAllowed = await confirmDownloadOnMeteredNetwork({ itemLabel: model.name });
-            if (!meteredAllowed) {
-              return;
+            if (!customEvent.detail?.skipMeteredConfirm) {
+              const meteredAllowed = await confirmDownloadOnMeteredNetwork({
+                itemLabel: model.name,
+              });
+              if (!meteredAllowed) {
+                return;
+              }
             }
             const mirrorPrefs = resolveMirrorPreferencesFromConfig(config);
             const path = await modelService.downloadModel(
@@ -472,7 +476,7 @@ export function useModelManager(isOpen: boolean) {
           } else {
             document.dispatchEvent(
               new CustomEvent('download-background-model', {
-                detail: { modelId: dependency.modelId },
+                detail: { modelId: dependency.modelId, skipMeteredConfirm: true },
               })
             );
           }

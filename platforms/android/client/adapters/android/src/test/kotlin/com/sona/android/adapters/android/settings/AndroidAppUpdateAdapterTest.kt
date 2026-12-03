@@ -447,11 +447,130 @@ class AndroidAppUpdateAdapterTest {
         assertNull(rangeHeaders.single())
     }
 
+    @Test
+    fun `manifest fetch disables auto redirects and re-evaluates bypass per redirect hop`() = runTest {
+        val capturedByHost = mutableListOf<Triple<String, Boolean, Boolean>>()
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val adapter = AndroidAppUpdateAdapter(
+            updatesDir = temporaryFolder.newFolder("updates-redirect-bypass"),
+            connectionFactory = { url ->
+                if (url.host == "github.com") {
+                    FakeConnection(
+                        url = url,
+                        response = ByteArray(0),
+                        responseCodeValue = 302,
+                        headersMap = mapOf("Location" to "https://cdn.internal.local/android-update.json"),
+                        onConnect = { headers ->
+                            capturedByHost += Triple(
+                                url.host,
+                                headers.containsKey("Proxy-Authorization"),
+                                false,
+                            )
+                        },
+                    )
+                } else {
+                    FakeConnection(
+                        url = url,
+                        response = manifest().toByteArray(),
+                        onConnect = { headers ->
+                            val resolved = resolveJavaNetProxy(
+                                url,
+                                NetworkProxyConfig(
+                                    mode = NetworkProxyMode.CUSTOM,
+                                    url = "http://127.0.0.1:7890",
+                                    bypass = "*.internal.local",
+                                ),
+                            )
+                            capturedByHost += Triple(
+                                url.host,
+                                headers.containsKey("Proxy-Authorization"),
+                                resolved == Proxy.NO_PROXY,
+                            )
+                        },
+                    )
+                }
+            },
+            ioDispatcher = dispatcher,
+        )
+
+        adapter.latestRelease(
+            channel = AppUpdateChannel.STABLE,
+            mirror = DownloadMirror.DIRECT.toMirrorPreferences(),
+            proxy = NetworkProxyConfig(
+                mode = NetworkProxyMode.CUSTOM,
+                url = "http://alice:secret@127.0.0.1:7890",
+                bypass = "*.internal.local",
+            ),
+        )
+
+        assertEquals(2, capturedByHost.size)
+        assertTrue(capturedByHost[0].second)
+        assertFalse(capturedByHost[1].second)
+        assertTrue(capturedByHost[1].third)
+    }
+
+    @Test
+    fun `buildProxyAuthContext extracts URL credentials and ScopedProxyAuthenticator scopes by host and port`() {
+        val targetUrl = URL("https://github.com/AirSodaz/sona")
+        val httpAuth = buildProxyAuthContext(
+            targetUrl,
+            NetworkProxyConfig(
+                mode = NetworkProxyMode.CUSTOM,
+                url = "http://alice:sec%40ret@127.0.0.1:7890",
+            ),
+        )
+        assertNotNull(httpAuth)
+        assertEquals("alice", httpAuth?.username)
+        assertEquals("sec@ret", String(httpAuth!!.password))
+        assertFalse(httpAuth.isSocks)
+
+        val socksAuth = buildProxyAuthContext(
+            targetUrl,
+            NetworkProxyConfig(
+                mode = NetworkProxyMode.CUSTOM,
+                url = "socks5://bob:pw@127.0.0.1:1080",
+            ),
+        )
+        assertNotNull(socksAuth)
+        assertTrue(socksAuth!!.isSocks)
+
+        assertNull(
+            buildProxyAuthContext(
+                URL("https://192.168.1.10/manifest.json"),
+                NetworkProxyConfig(
+                    mode = NetworkProxyMode.CUSTOM,
+                    url = "http://alice:secret@127.0.0.1:7890",
+                ),
+            ),
+        )
+
+        val matched = ScopedProxyAuthenticator.withProxyAuth(httpAuth, installDefault = false) {
+            ScopedProxyAuthenticator.requestPasswordAuthenticationForTest(
+                host = "127.0.0.1",
+                port = 7890,
+                protocol = "http",
+                requestorType = java.net.Authenticator.RequestorType.PROXY,
+            )
+        }
+        assertEquals("alice", matched?.userName)
+
+        val wrongHost = ScopedProxyAuthenticator.withProxyAuth(httpAuth, installDefault = false) {
+            ScopedProxyAuthenticator.requestPasswordAuthenticationForTest(
+                host = "evil.example",
+                port = 7890,
+                protocol = "http",
+                requestorType = java.net.Authenticator.RequestorType.PROXY,
+            )
+        }
+        assertNull(wrongHost)
+    }
+
     private class FakeConnection(
         url: URL,
         private val response: ByteArray,
         private val responseCodeValue: Int = HTTP_OK,
         private val contentLengthHeader: String? = null,
+        private val headersMap: Map<String, String> = emptyMap(),
         private val onConnect: ((Map<String, String>) -> Unit)? = null,
     ) : HttpURLConnection(url) {
         private val headers = mutableMapOf<String, String>()
@@ -471,8 +590,11 @@ class AndroidAppUpdateAdapterTest {
             return responseCodeValue
         }
 
-        override fun getHeaderField(name: String?): String? =
-            if (name.equals("Content-Length", ignoreCase = true)) contentLengthHeader else null
+        override fun getHeaderField(name: String?): String? {
+            if (name == null) return null
+            if (name.equals("Content-Length", ignoreCase = true)) return contentLengthHeader
+            return headersMap.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
+        }
 
         override fun getInputStream() = ByteArrayInputStream(response)
     }

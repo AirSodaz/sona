@@ -2,19 +2,19 @@ pub mod metered;
 pub mod mirror;
 pub mod proxy;
 
-pub use metered::MeteredDownloadPolicy;
+pub use metered::{MeteredDownloadDecision, MeteredDownloadPolicy};
 pub use mirror::{
     DownloadSource, GHNET_PREFIX, GHPROXY_PREFIX, GitHubMirrorStrategy, HF_MIRROR_ORIGIN,
     HUGGINGFACE_ORIGIN, HuggingFaceMirrorStrategy, MirrorPreferences, detect_download_source,
     normalize_custom_github_mirror_prefix, normalize_custom_huggingface_mirror_origin,
-    resolve_download_candidates,
+    resolve_download_candidates, rewrite_huggingface_url,
 };
 pub use proxy::{
-    DEFAULT_PROXY_BYPASS, NetworkProxyConfig, NetworkProxyMode, ParsedProxyUrl,
-    ProxyValidationError, ResolvedProxyPlan, default_proxy_bypass, effective_bypass_entries,
-    env_system_proxy_url_for_target, format_no_proxy_list, global_network_proxy_config,
-    network_proxy_generation, set_global_network_proxy_config, should_bypass_host,
-    should_bypass_url, validate_proxy_url,
+    DEFAULT_PROXY_BYPASS, LEGACY_DEFAULT_PROXY_BYPASS, NetworkProxyConfig, NetworkProxyMode,
+    ParsedProxyUrl, ProxyValidationError, ResolvedProxyPlan, default_proxy_bypass,
+    effective_bypass_entries, env_system_proxy_url_for_target, format_no_proxy_list,
+    global_network_proxy_config, network_proxy_generation, sanitize_proxy_error_text,
+    set_global_network_proxy_config, should_bypass_host, should_bypass_url, validate_proxy_url,
 };
 
 #[cfg(test)]
@@ -145,9 +145,77 @@ mod tests {
         assert!(should_bypass_host("::1", ""));
         assert!(should_bypass_host("api.internal.local", "*.internal.local"));
         assert!(should_bypass_host("192.168.1.42", "192.168.0.0/16"));
+        assert!(should_bypass_host("192.168.1.42", DEFAULT_PROXY_BYPASS));
+        assert!(should_bypass_host("nas.local", DEFAULT_PROXY_BYPASS));
         assert!(!should_bypass_host(
             "github.com",
             "localhost,192.168.0.0/16"
         ));
+    }
+
+    #[test]
+    fn handles_utf8_userinfo_backslash_and_sanitization() {
+        let prefs = MirrorPreferences {
+            huggingface_mirror: HuggingFaceMirrorStrategy::HfMirror,
+            ..Default::default()
+        };
+        let utf8_hf = "https://用户🦀@huggingface.co/ggml-org/model.gguf?download=true";
+        assert_eq!(detect_download_source(utf8_hf), DownloadSource::HuggingFace);
+        assert_eq!(
+            resolve_download_candidates(utf8_hf, &prefs, None),
+            vec![
+                "https://hf-mirror.com/ggml-org/model.gguf?download=true".to_string(),
+                utf8_hf.to_string(),
+            ]
+        );
+
+        assert_eq!(
+            detect_download_source("https://github.com\\evil.example/file"),
+            DownloadSource::GitHub
+        );
+        assert!(should_bypass_url(
+            "http://192.168.1.10\\path",
+            DEFAULT_PROXY_BYPASS
+        ));
+        assert_eq!(
+            normalize_custom_github_mirror_prefix("https://gh.example.com/\n"),
+            Some("https://gh.example.com/".to_string())
+        );
+        assert_eq!(
+            normalize_custom_github_mirror_prefix("https://gh.example.com/bad path"),
+            None
+        );
+
+        let dirty_proxy = NetworkProxyConfig {
+            mode: NetworkProxyMode::Custom,
+            url: "http://alice:s3cr3t@127.0.0.1:7890".to_string(),
+            username: None,
+            password: None,
+            bypass: LEGACY_DEFAULT_PROXY_BYPASS.to_string(),
+        };
+        let stored = dirty_proxy.normalized_for_storage().unwrap();
+        assert_eq!(stored.url, "http://127.0.0.1:7890");
+        assert_eq!(stored.username.as_deref(), Some("alice"));
+        assert_eq!(stored.password.as_deref(), Some("s3cr3t"));
+        assert_eq!(stored.bypass, DEFAULT_PROXY_BYPASS);
+
+        let sanitized = sanitize_proxy_error_text(
+            "proxy http://alice:s3cr3t@127.0.0.1:7890 failed with token=abc",
+            &dirty_proxy,
+        );
+        assert!(!sanitized.contains("s3cr3t"));
+
+        assert_eq!(
+            MeteredDownloadPolicy::Ask.evaluate(true, false),
+            MeteredDownloadDecision::Confirm
+        );
+        assert_eq!(
+            MeteredDownloadPolicy::Ask.evaluate(true, true),
+            MeteredDownloadDecision::Allow
+        );
+        assert_eq!(
+            MeteredDownloadPolicy::Block.evaluate(true, true),
+            MeteredDownloadDecision::Block
+        );
     }
 }

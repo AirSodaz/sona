@@ -19,14 +19,18 @@ hex = { workspace = true }
 log = { workspace = true }
 minisign-verify = { workspace = true }
 reqwest = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 sona-core = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["fs", "io-util", "sync", "macros", "signal"] }
+tokio = { workspace = true, features = ["fs", "io-util", "sync", "macros", "signal", "process", "time"] }
 tar = { workspace = true }
 tempfile = { workspace = true }
 uuid = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Networking_Connectivity"] }
 
 [dev-dependencies]
 axum = { workspace = true, features = ["macros"] }

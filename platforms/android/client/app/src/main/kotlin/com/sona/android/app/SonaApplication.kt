@@ -44,8 +44,9 @@ class SonaApplication : Application(), Configuration.Provider {
             throw IllegalStateException("Failed to initialize native TLS verifier: ${e.message}", e)
         }
         SonaNotificationChannels.createChannels(this)
-        container.syncWork.schedulePeriodic()
         CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
+            container.awaitInitialNetworkSettingsApplied()
+            container.syncWork.schedulePeriodic()
             container.audioImportJobsController.reconcileAndSchedule()
         }
     }

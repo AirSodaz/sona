@@ -14,13 +14,19 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -28,7 +34,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
@@ -78,6 +89,10 @@ internal fun NetworkSettingsPane(
     var huggingfaceMirrorDialogVisible by rememberSaveable { mutableStateOf(false) }
     var huggingfaceCustomUrlDialogVisible by rememberSaveable { mutableStateOf(false) }
     var meteredPolicyDialogVisible by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        onRefreshNetworkStatus()
+    }
 
     Column(
         modifier = modifier
@@ -207,10 +222,6 @@ internal fun NetworkSettingsPane(
             InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
                 SingleLineSettingRow(
                     headline = stringResource(R.string.network_current_connection),
-                    trailingValue = stringResource(
-                        if (state.isMeteredNetwork) R.string.network_status_metered
-                        else R.string.network_status_unmetered,
-                    ),
                     trailingContent = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
@@ -282,7 +293,7 @@ internal fun NetworkSettingsPane(
     }
 
     if (proxyUrlDialogVisible) {
-        var draft by remember(proxy.url) { mutableStateOf(proxy.url) }
+        var draft by rememberSaveable(proxy.url) { mutableStateOf(proxy.url) }
         val valid = DownloadUrlResolver.isValidProxyUrl(draft)
         SonaTextInputDialog(
             title = stringResource(R.string.network_proxy_address),
@@ -298,7 +309,9 @@ internal fun NetworkSettingsPane(
                     proxy.mode
                 }
                 pendingCustomProxyActivation = false
-                onNetworkProxyChanged(proxy.copy(mode = targetMode, url = draft.trim()))
+                onNetworkProxyChanged(
+                    proxy.copy(mode = targetMode, url = draft.trim()).normalizedForStorage(),
+                )
                 proxyUrlDialogVisible = false
             },
             onDismiss = {
@@ -323,40 +336,74 @@ internal fun NetworkSettingsPane(
     }
 
     if (proxyAuthDialogVisible) {
-        var usernameDraft by remember(proxy.username) { mutableStateOf(proxy.username.orEmpty()) }
-        var passwordDraft by remember(proxy.password) { mutableStateOf(proxy.password.orEmpty()) }
-        SonaTextInputDialog(
-            title = stringResource(R.string.network_proxy_auth),
-            value = usernameDraft,
-            onValueChange = { usernameDraft = it },
-            label = stringResource(R.string.network_proxy_username),
-            confirmText = stringResource(R.string.action_save),
-            confirmEnabled = true,
-            onConfirm = {
-                onNetworkProxyChanged(
-                    proxy.copy(
-                        username = usernameDraft.trim().takeIf { it.isNotEmpty() },
-                        password = passwordDraft.takeIf { it.isNotEmpty() },
-                    ),
-                )
-                proxyAuthDialogVisible = false
+        var usernameDraft by rememberSaveable(proxy.username) {
+            mutableStateOf(proxy.username.orEmpty())
+        }
+        var passwordDraft by rememberSaveable(proxy.password) {
+            mutableStateOf(proxy.password.orEmpty())
+        }
+        val passwordFocusRequester = remember { FocusRequester() }
+        val submitAuth = {
+            onNetworkProxyChanged(
+                proxy.copy(
+                    username = usernameDraft.trim().takeIf { it.isNotEmpty() },
+                    password = passwordDraft.takeIf { it.isNotEmpty() },
+                ),
+            )
+            proxyAuthDialogVisible = false
+        }
+        AlertDialog(
+            onDismissRequest = { proxyAuthDialogVisible = false },
+            title = { Text(stringResource(R.string.network_proxy_auth)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = usernameDraft,
+                        onValueChange = { usernameDraft = it },
+                        label = { Text(stringResource(R.string.network_proxy_username)) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            imeAction = ImeAction.Next,
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onNext = { passwordFocusRequester.requestFocus() },
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = passwordDraft,
+                        onValueChange = { passwordDraft = it },
+                        label = { Text(stringResource(R.string.network_proxy_password)) },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            imeAction = ImeAction.Done,
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = { submitAuth() },
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(passwordFocusRequester),
+                    )
+                }
             },
-            onDismiss = { proxyAuthDialogVisible = false },
-            extraContent = {
-                androidx.compose.material3.OutlinedTextField(
-                    value = passwordDraft,
-                    onValueChange = { passwordDraft = it },
-                    label = { Text(stringResource(R.string.network_proxy_password)) },
-                    singleLine = true,
-                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
+            confirmButton = {
+                Button(onClick = submitAuth) {
+                    Text(stringResource(R.string.action_save))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { proxyAuthDialogVisible = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
             },
         )
     }
 
     if (proxyBypassDialogVisible) {
-        var draft by remember(proxy.bypass) { mutableStateOf(proxy.bypass) }
+        var draft by rememberSaveable(proxy.bypass) { mutableStateOf(proxy.bypass) }
         SonaTextInputDialog(
             title = stringResource(R.string.network_proxy_bypass),
             value = draft,
@@ -405,7 +452,7 @@ internal fun NetworkSettingsPane(
     }
 
     if (githubCustomUrlDialogVisible) {
-        var draft by remember(state.settings.githubCustomMirrorUrl) {
+        var draft by rememberSaveable(state.settings.githubCustomMirrorUrl) {
             mutableStateOf(state.settings.githubCustomMirrorUrl.orEmpty())
         }
         val valid = DownloadUrlResolver.normalizeCustomGitHubMirrorPrefix(draft) != null
@@ -459,7 +506,7 @@ internal fun NetworkSettingsPane(
     }
 
     if (huggingfaceCustomUrlDialogVisible) {
-        var draft by remember(state.settings.huggingfaceCustomMirrorUrl) {
+        var draft by rememberSaveable(state.settings.huggingfaceCustomMirrorUrl) {
             mutableStateOf(state.settings.huggingfaceCustomMirrorUrl.orEmpty())
         }
         val valid = DownloadUrlResolver.normalizeCustomHuggingFaceMirrorOrigin(draft) != null

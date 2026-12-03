@@ -312,4 +312,29 @@ describe('appUpdaterStore', () => {
 
     expect(progressSnapshots).toEqual([60, 0, 50, 100]);
   });
+
+  it('aborts installUpdate when metered network guard rejects download', async () => {
+    const { getNetworkStatus } = await import('../../services/tauri/network');
+    const { useConfigStore } = await import('../configStore');
+    const { useDialogStore } = await import('../dialogStore');
+
+    vi.mocked(getNetworkStatus).mockResolvedValueOnce({ isMetered: true, source: 'windows' });
+    useConfigStore.setState((state) => ({
+      config: { ...state.config, meteredDownloadPolicy: 'block' },
+    }));
+    const alertSpy = vi.spyOn(useDialogStore.getState(), 'alert').mockResolvedValueOnce(undefined);
+
+    const downloadAndInstall = vi.fn();
+    useAppUpdaterStore.setState({
+      status: 'available',
+      updateInfo: makeUpdate('1.2.3', { downloadAndInstall }) as any,
+      notificationVisible: true,
+    });
+
+    await useAppUpdaterStore.getState().installUpdate();
+
+    expect(alertSpy).toHaveBeenCalledTimes(1);
+    expect(downloadAndInstall).not.toHaveBeenCalled();
+    expect(useAppUpdaterStore.getState().status).toBe('available');
+  });
 });

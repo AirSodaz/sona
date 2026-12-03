@@ -601,14 +601,14 @@
     <string name="network_proxy_mode_direct_desc">略過系統代理直接連線目標伺服器</string>
     <string name="network_proxy_mode_custom_desc">透過自訂 HTTP、HTTPS 或 SOCKS5 代理路由應用流量</string>
     <string name="network_proxy_address">代理位址</string>
-    <string name="network_proxy_address_hint">支援 http://、https://、socks5://、socks5h://，須包含主機與連接埠。</string>
+    <string name="network_proxy_address_hint">支援 http://、https://、socks5://、socks5h://、socks4://、socks4a://，須包含主機與連接埠。</string>
     <string name="network_proxy_address_invalid">請輸入包含主機與連接埠的有效代理位址（例如 http://127.0.0.1:7890）。</string>
     <string name="network_proxy_auth">代理驗證</string>
     <string name="network_proxy_auth_none">無</string>
     <string name="network_proxy_username">使用者名稱（選填）</string>
     <string name="network_proxy_password">密碼（選填）</string>
     <string name="network_proxy_bypass">略過清單</string>
-    <string name="network_proxy_bypass_hint">使用逗號分隔不經過代理的主機；本機回環（localhost、127.0.0.1、::1）永遠預設略過。</string>
+    <string name="network_proxy_bypass_hint">使用逗號分隔不經過代理的主機；本機回環（localhost、127.0.0.1、::1）永遠略過，預設清單亦包含常見區域網路網段。</string>
     <string name="network_proxy_test_title">連線測試</string>
     <string name="network_proxy_test_action">測試</string>
     <string name="network_proxy_testing">測試中…</string>

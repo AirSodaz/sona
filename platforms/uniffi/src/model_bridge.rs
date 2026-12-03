@@ -173,7 +173,8 @@ pub(crate) async fn download_local_asr_model_with_network(
     proxy: FfiNetworkProxyConfig,
     observer: Arc<dyn FfiModelDownloadObserver>,
 ) -> SonaCoreBindingResult<FfiInstalledLocalAsrModel> {
-    let mirror_prefs = mirror_preferences_from_ffi(mirror_preferences);
+    let mirror_prefs = mirror_preferences_from_ffi(mirror_preferences)
+        .map_err(|reason| invalid_model_input(&reason))?;
     download_local_asr_model_with_options(
         model_id,
         models_dir,
@@ -502,6 +503,7 @@ fn invalid_model_input(reason: &str) -> SonaCoreBindingError {
 fn map_download_error(error: DownloadError) -> SonaCoreBindingError {
     let code = match &error {
         DownloadError::Cancelled => "cancelled",
+        DownloadError::MeteredNetworkBlocked => "metered_blocked",
         DownloadError::Network(_)
         | DownloadError::HttpStatus(_)
         | DownloadError::HttpClient { .. }

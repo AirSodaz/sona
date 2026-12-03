@@ -20,7 +20,7 @@ const MODELS_DEV_TIMEOUT: Duration = Duration::from_secs(8);
 pub struct ModelsDevCatalog {
     endpoint: String,
     timeout: Duration,
-    client: Arc<RwLock<(u64, reqwest::Client)>>,
+    client: Arc<RwLock<Option<(u64, reqwest::Client)>>>,
     cache: Arc<RwLock<Option<CachedCatalog>>>,
     cache_dir: Arc<RwLock<Option<PathBuf>>>,
     download_lock: Arc<tokio::sync::Mutex<()>>,
@@ -47,14 +47,17 @@ impl ModelsDevCatalog {
         Self::with_endpoint_and_cache_dir(endpoint, timeout, None)
     }
 
-    fn build_http_client(timeout: Duration) -> reqwest::Client {
+    fn build_http_client(timeout: Duration) -> Result<reqwest::Client, LlmPortError> {
         let proxy_cfg = sona_core::network::global_network_proxy_config();
         let builder = reqwest::Client::builder().timeout(timeout);
         let builder = sona_core::apply_network_proxy_to_reqwest_builder!(builder, &proxy_cfg)
-            .unwrap_or_else(|_| reqwest::Client::builder().timeout(timeout));
-        builder
-            .build()
-            .expect("models.dev HTTP client should build")
+            .map_err(|msg| {
+                LlmPortError::new(
+                    LlmPortErrorKind::Network,
+                    sona_core::network::sanitize_proxy_error_text(&msg, &proxy_cfg),
+                )
+            })?;
+        builder.build().map_err(reqwest_port_error)
     }
 
     pub fn with_endpoint_and_cache_dir(
@@ -62,29 +65,29 @@ impl ModelsDevCatalog {
         timeout: Duration,
         cache_dir: Option<PathBuf>,
     ) -> Self {
-        let generation = sona_core::network::network_proxy_generation();
         Self {
             endpoint: endpoint.into(),
             timeout,
-            client: Arc::new(RwLock::new((generation, Self::build_http_client(timeout)))),
+            client: Arc::new(RwLock::new(None)),
             cache: Arc::new(RwLock::new(None)),
             cache_dir: Arc::new(RwLock::new(cache_dir)),
             download_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
-    fn http_client(&self) -> reqwest::Client {
+    fn http_client(&self) -> Result<reqwest::Client, LlmPortError> {
         let generation = sona_core::network::network_proxy_generation();
         if let Ok(guard) = self.client.read()
-            && guard.0 == generation
+            && let Some((cached_gen, client)) = guard.as_ref()
+            && *cached_gen == generation
         {
-            return guard.1.clone();
+            return Ok(client.clone());
         }
-        let rebuilt = Self::build_http_client(self.timeout);
+        let rebuilt = Self::build_http_client(self.timeout)?;
         if let Ok(mut guard) = self.client.write() {
-            *guard = (generation, rebuilt.clone());
+            *guard = Some((generation, rebuilt.clone()));
         }
-        rebuilt
+        Ok(rebuilt)
     }
 
     pub fn set_cache_dir(&self, dir: PathBuf) {
@@ -209,7 +212,7 @@ impl ModelsDevCatalog {
         // 4. Network fetch with atomic disk persistence and Stale-on-Error recovery
         let fetch_result = async {
             let response = self
-                .http_client()
+                .http_client()?
                 .get(&self.endpoint)
                 .send()
                 .await

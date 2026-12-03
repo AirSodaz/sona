@@ -55,14 +55,7 @@ pub fn apply_download_mirror(url: &str, mirror: DownloadMirror) -> Option<String
         (DownloadMirror::GhProxy, DownloadSource::GitHub) => Some(format!("{GHPROXY_PREFIX}{url}")),
         (DownloadMirror::GhNet, DownloadSource::GitHub) => Some(format!("{GHNET_PREFIX}{url}")),
         (DownloadMirror::HfMirror, DownloadSource::HuggingFace) => {
-            let path_and_query = url.strip_prefix(HUGGINGFACE_ORIGIN)?;
-            if !path_and_query.starts_with('/')
-                && !path_and_query.starts_with('?')
-                && !path_and_query.starts_with('#')
-            {
-                return None;
-            }
-            Some(format!("{HF_MIRROR_ORIGIN}{path_and_query}"))
+            sona_core::network::rewrite_huggingface_url(url, HF_MIRROR_ORIGIN)
         }
         _ => None,
     }

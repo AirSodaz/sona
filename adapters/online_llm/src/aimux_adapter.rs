@@ -23,6 +23,8 @@ use sona_core::llm::streaming_protocol::DualStreamAccumulator;
 use sona_core::llm::tasks::LlmProviderStrategy;
 use sona_core::ports::llm::{LlmPortError, LlmPortErrorKind};
 
+sona_core::define_aimux_proxy_fetch!(pub(crate) SonaLlmProxyFetch);
+
 pub fn map_aimux_error(error: AiMuxError) -> LlmPortError {
     let msg = error.to_string();
     let lower = msg.to_ascii_lowercase();
@@ -160,7 +162,10 @@ pub fn create_aimux_provider_with_version(
 
     match strategy {
         LlmProviderStrategy::AzureOpenAi => {
-            let mut azure_settings = aimux_providers::AzureOpenAIProviderSettings::default();
+            let mut azure_settings = aimux_providers::AzureOpenAIProviderSettings {
+                fetch: Some(SonaLlmProxyFetch::shared()),
+                ..Default::default()
+            };
             if !api_key.is_empty() {
                 azure_settings.api_key = Some(api_key.to_string().into());
             }
@@ -182,7 +187,10 @@ pub fn create_aimux_provider_with_version(
             Ok(Arc::new(provider))
         }
         LlmProviderStrategy::Anthropic => {
-            let mut anthropic_settings = aimux_providers::AnthropicProviderSettings::default();
+            let mut anthropic_settings = aimux_providers::AnthropicProviderSettings {
+                fetch: Some(SonaLlmProxyFetch::shared()),
+                ..Default::default()
+            };
             if !api_key.is_empty() {
                 anthropic_settings.api_key = Some(api_key.to_string());
             }
@@ -194,7 +202,10 @@ pub fn create_aimux_provider_with_version(
             Ok(Arc::new(provider))
         }
         LlmProviderStrategy::Gemini => {
-            let mut google_settings = aimux_providers::GoogleProviderSettings::default();
+            let mut google_settings = aimux_providers::GoogleProviderSettings {
+                fetch: Some(SonaLlmProxyFetch::shared()),
+                ..Default::default()
+            };
             if !api_key.is_empty() {
                 google_settings.api_key = Some(api_key.to_string());
             }
@@ -216,7 +227,10 @@ pub fn create_aimux_provider_with_version(
                     trimmed.to_string()
                 }
             };
-            let mut cohere_settings = aimux_providers::CohereProviderSettings::default();
+            let mut cohere_settings = aimux_providers::CohereProviderSettings {
+                fetch: Some(SonaLlmProxyFetch::shared()),
+                ..Default::default()
+            };
             if !api_key.is_empty() {
                 cohere_settings.api_key = Some(api_key.to_string());
             }
@@ -226,7 +240,10 @@ pub fn create_aimux_provider_with_version(
             Ok(Arc::new(provider))
         }
         LlmProviderStrategy::XAi => {
-            let mut xai_settings = aimux_providers::XAIProviderSettings::default();
+            let mut xai_settings = aimux_providers::XAIProviderSettings {
+                fetch: Some(SonaLlmProxyFetch::shared()),
+                ..Default::default()
+            };
             if !api_key.is_empty() {
                 xai_settings.api_key = Some(api_key.to_string());
             }
@@ -238,7 +255,10 @@ pub fn create_aimux_provider_with_version(
             Ok(Arc::new(provider))
         }
         LlmProviderStrategy::MistralAi => {
-            let mut mistral_settings = aimux_providers::MistralProviderSettings::default();
+            let mut mistral_settings = aimux_providers::MistralProviderSettings {
+                fetch: Some(SonaLlmProxyFetch::shared()),
+                ..Default::default()
+            };
             if !api_key.is_empty() {
                 mistral_settings.api_key = Some(api_key.to_string());
             }
@@ -263,6 +283,7 @@ pub fn create_aimux_provider_with_version(
                     None
                 },
                 base_url: Some(effective_base),
+                fetch: Some(SonaLlmProxyFetch::shared()),
                 ..Default::default()
             };
             aimux_providers::create_provider("openrouter", settings).map_err(map_aimux_error)
@@ -281,6 +302,7 @@ pub fn create_aimux_provider_with_version(
             let settings = aimux_providers::PresetSettings {
                 api_key: Some(key.to_string().into()),
                 base_url: effective_base,
+                fetch: Some(SonaLlmProxyFetch::shared()),
                 ..Default::default()
             };
             aimux_providers::create_provider("ollama", settings).map_err(map_aimux_error)
@@ -299,6 +321,7 @@ pub fn create_aimux_provider_with_version(
             let settings = aimux_providers::PresetSettings {
                 api_key: Some(key.to_string().into()),
                 base_url: Some(effective_base),
+                fetch: Some(SonaLlmProxyFetch::shared()),
                 ..Default::default()
             };
             aimux_providers::create_provider("lmstudio", settings).map_err(map_aimux_error)
@@ -318,6 +341,7 @@ pub fn create_aimux_provider_with_version(
                 name: "llamafile".to_string(),
                 base_url: effective_base,
                 api_key: key,
+                fetch: Some(SonaLlmProxyFetch::shared()),
                 ..Default::default()
             };
             let provider = aimux_providers::openai_compatible::create_openai_compatible(settings)
@@ -339,6 +363,7 @@ pub fn create_aimux_provider_with_version(
                 name: "openai_compatible".to_string(),
                 base_url: effective_base,
                 api_key: key,
+                fetch: Some(SonaLlmProxyFetch::shared()),
                 ..Default::default()
             };
             let provider = aimux_providers::openai_compatible::create_openai_compatible(settings)
@@ -399,6 +424,7 @@ pub fn create_aimux_provider_with_version(
                         None
                     },
                     base_url: effective_base.clone(),
+                    fetch: Some(SonaLlmProxyFetch::shared()),
                     ..Default::default()
                 };
                 return aimux_providers::create_provider(name, settings).map_err(map_aimux_error);
@@ -414,6 +440,7 @@ pub fn create_aimux_provider_with_version(
                 },
                 base_url: Some(fallback_base),
                 name: Some("openai".to_string()),
+                fetch: Some(SonaLlmProxyFetch::shared()),
                 ..Default::default()
             };
             let provider =

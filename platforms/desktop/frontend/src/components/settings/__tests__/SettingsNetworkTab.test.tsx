@@ -145,4 +145,65 @@ describe('SettingsNetworkTab', () => {
       expect(useConfigStore.getState().config.meteredDownloadPolicy).toBe('block');
     });
   });
+
+  it('disables proxy test button for invalid proxy URLs and renders failed proxy test errors', async () => {
+    render(<SettingsNetworkTab />);
+
+    const proxyModeTrigger = await screen.findByRole('button', {
+      name: 'Proxy Mode',
+    });
+    fireEvent.click(proxyModeTrigger);
+    fireEvent.click(screen.getByRole('option', { name: 'Custom Proxy' }));
+
+    expect(
+      screen.getByText('Enter a valid proxy URL above to activate Custom Proxy mode.')
+    ).not.toBeNull();
+    const testBtn = screen.getByRole('button', { name: 'Test Connection' }) as HTMLButtonElement;
+    expect(testBtn.disabled).toBe(true);
+
+    const urlInput = document.getElementById(
+      'settings-network-proxy-url-input'
+    ) as HTMLInputElement;
+    fireEvent.change(urlInput, { target: { value: 'socks5://[not-ipv6]:8080' } });
+    expect(testBtn.disabled).toBe(true);
+    expect(useConfigStore.getState().config.networkProxy?.mode).toBe('system');
+
+    fireEvent.change(urlInput, { target: { value: 'http://127.0.0.1:7890' } });
+    const usernameInput = document.getElementById(
+      'settings-network-proxy-username-input'
+    ) as HTMLInputElement;
+    const passwordInput = document.getElementById(
+      'settings-network-proxy-password-input'
+    ) as HTMLInputElement;
+    const bypassInput = document.getElementById(
+      'settings-network-proxy-bypass-input'
+    ) as HTMLInputElement;
+
+    fireEvent.change(usernameInput, { target: { value: 'alice' } });
+    fireEvent.change(passwordInput, { target: { value: 's3cr3t' } });
+    fireEvent.change(bypassInput, { target: { value: 'localhost,10.0.0.0/8' } });
+
+    await waitFor(() => {
+      expect(useConfigStore.getState().config.networkProxy).toEqual({
+        mode: 'custom',
+        url: 'http://127.0.0.1:7890',
+        username: 'alice',
+        password: 's3cr3t',
+        bypass: 'localhost,10.0.0.0/8',
+      });
+    });
+
+    vi.mocked(testNetworkProxy).mockResolvedValueOnce({
+      ok: false,
+      latencyMs: 12,
+      testedUrl: 'https://github.com',
+      error: 'Connection refused',
+    });
+
+    fireEvent.click(testBtn);
+
+    await waitFor(() => {
+      expect(screen.getByText('Connection failed: Connection refused')).not.toBeNull();
+    });
+  });
 });

@@ -1,6 +1,11 @@
 use reqwest::header::RANGE;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sona_core::network::{NetworkProxyConfig, global_network_proxy_config};
+use sona_core::network::{
+    MeteredDownloadDecision, MeteredDownloadPolicy, NetworkProxyConfig,
+    global_network_proxy_config, sanitize_proxy_error_text,
+};
+use sona_core::runtime::logging::{redacted_endpoint, sanitize_log_text};
 use std::io::SeekFrom;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -55,6 +60,8 @@ pub enum DownloadError {
     Io(#[from] std::io::Error),
     #[error("Download cancelled")]
     Cancelled,
+    #[error("Download blocked by metered network policy")]
+    MeteredNetworkBlocked,
     #[error("Range not satisfiable: server reset download")]
     RangeNotSatisfiable,
     #[error("Download failed with status: {0}")]
@@ -141,17 +148,7 @@ pub struct DownloadClient {
     client: reqwest::Client,
 }
 
-impl Default for DownloadClient {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl DownloadClient {
-    pub fn new() -> Self {
-        Self::try_new().expect("failed to create Sona download HTTP client")
-    }
-
     pub fn try_new() -> Result<Self, DownloadError> {
         Self::from_proxy_config(&global_network_proxy_config())
     }
@@ -201,8 +198,11 @@ pub fn apply_proxy_to_reqwest_builder(
     builder: reqwest::ClientBuilder,
     proxy: &NetworkProxyConfig,
 ) -> Result<reqwest::ClientBuilder, DownloadError> {
-    sona_core::apply_network_proxy_to_reqwest_builder!(builder, proxy)
-        .map_err(|reason| DownloadError::HttpClient { reason })
+    sona_core::apply_network_proxy_to_reqwest_builder!(builder, proxy).map_err(|reason| {
+        DownloadError::HttpClient {
+            reason: sanitize_proxy_error_text(&reason, proxy),
+        }
+    })
 }
 
 pub async fn remove_download_file(temp_path: &Path) {
@@ -370,7 +370,7 @@ pub async fn download_file(
                         "[ModelDownload] Download network error (attempt {}/{}): {}",
                         attempt,
                         max_retries,
-                        e
+                        sanitize_log_text(&e.to_string())
                     );
                     tokio::select! {
                         biased;
@@ -518,6 +518,101 @@ async fn open_and_lock_download_file(temp_path: &Path) -> Result<tokio::fs::File
     Ok(tokio::fs::File::from_std(std_file))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkStatusSnapshot {
+    pub is_metered: bool,
+    pub source: String,
+}
+
+/// Detects whether the current active OS network connection is metered.
+pub async fn detect_metered_network() -> NetworkStatusSnapshot {
+    #[cfg(target_os = "windows")]
+    {
+        detect_windows_metered_network()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        detect_linux_metered_network().await
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    {
+        NetworkStatusSnapshot {
+            is_metered: false,
+            source: "unknown".to_string(),
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn detect_windows_metered_network() -> NetworkStatusSnapshot {
+    use windows::Networking::Connectivity::{NetworkCostType, NetworkInformation};
+
+    let metered =
+        (|| -> windows::core::Result<bool> {
+            let profile = NetworkInformation::GetInternetConnectionProfile()?;
+            let cost = profile.GetConnectionCost()?;
+            let cost_type = cost.NetworkCostType()?;
+            let roaming = cost.Roaming().unwrap_or(false);
+            Ok(roaming
+                || cost_type == NetworkCostType::Fixed
+                || cost_type == NetworkCostType::Variable)
+        })()
+        .unwrap_or(false);
+
+    NetworkStatusSnapshot {
+        is_metered: metered,
+        source: "windows".to_string(),
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn detect_linux_metered_network() -> NetworkStatusSnapshot {
+    let command = tokio::process::Command::new("busctl")
+        .args([
+            "get-property",
+            "org.freedesktop.NetworkManager",
+            "/org/freedesktop/NetworkManager",
+            "org.freedesktop.NetworkManager",
+            "Metered",
+        ])
+        .output();
+
+    if let Ok(Ok(out)) = tokio::time::timeout(std::time::Duration::from_secs(2), command).await
+        && out.status.success()
+    {
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        // NetworkManager NM_METERED: 1 = YES, 3 = GUESS_YES
+        let metered = stdout
+            .split_whitespace()
+            .last()
+            .is_some_and(|val| val == "1" || val == "3");
+        return NetworkStatusSnapshot {
+            is_metered: metered,
+            source: "linux".to_string(),
+        };
+    }
+
+    NetworkStatusSnapshot {
+        is_metered: false,
+        source: "unknown".to_string(),
+    }
+}
+
+/// Evaluates [`MeteredDownloadPolicy`] against the active OS network status.
+/// Returns `Err(DownloadError::MeteredNetworkBlocked)` when blocked by policy.
+pub async fn enforce_metered_download_policy(
+    policy: MeteredDownloadPolicy,
+    allow_metered: bool,
+) -> Result<MeteredDownloadDecision, DownloadError> {
+    let status = detect_metered_network().await;
+    let decision = policy.evaluate(status.is_metered, allow_metered);
+    if decision == MeteredDownloadDecision::Block {
+        return Err(DownloadError::MeteredNetworkBlocked);
+    }
+    Ok(decision)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProxyProbeResult {
     pub ok: bool,
@@ -526,18 +621,68 @@ pub struct ProxyProbeResult {
     pub error: Option<String>,
 }
 
+fn validate_probe_target_url(
+    target_url: Option<&str>,
+    reject_local_or_lan: bool,
+) -> Result<String, String> {
+    let raw = target_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("https://github.com");
+    if raw.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("Target URL must not contain whitespace or control characters".to_string());
+    }
+    let parsed = reqwest::Url::parse(raw).map_err(|err| {
+        format!(
+            "Invalid target URL: {}",
+            sanitize_log_text(&err.to_string())
+        )
+    })?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("Target URL must use http:// or https://".to_string());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("Target URL must not include embedded credentials".to_string());
+    }
+    let Some(host) = parsed.host_str().filter(|h| !h.is_empty()) else {
+        return Err("Target URL must include a valid host".to_string());
+    };
+    if reject_local_or_lan && sona_core::runtime::network::is_local_or_lan_host_str(host) {
+        return Err("Target URL must not point to a local or private network host".to_string());
+    }
+    Ok(parsed.to_string())
+}
+
 /// Tests connectivity through the provided [`NetworkProxyConfig`] against a target URL.
 pub async fn probe_proxy_connection(
     proxy: &NetworkProxyConfig,
     target_url: Option<&str>,
 ) -> ProxyProbeResult {
-    let tested_url = target_url
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("https://github.com")
-        .to_string();
+    probe_proxy_connection_with_options(proxy, target_url, false).await
+}
 
+/// Tests connectivity through the provided [`NetworkProxyConfig`], optionally rejecting
+/// local/LAN targets (intended for IPC/FFI boundaries).
+pub async fn probe_proxy_connection_with_options(
+    proxy: &NetworkProxyConfig,
+    target_url: Option<&str>,
+    reject_local_or_lan: bool,
+) -> ProxyProbeResult {
     let start = std::time::Instant::now();
+    let tested_url = match validate_probe_target_url(target_url, reject_local_or_lan) {
+        Ok(url) => url,
+        Err(err) => {
+            return ProxyProbeResult {
+                ok: false,
+                latency_ms: start.elapsed().as_millis() as u64,
+                tested_url: target_url
+                    .map(redacted_endpoint)
+                    .unwrap_or_else(|| "https://github.com".to_string()),
+                error: Some(err),
+            };
+        }
+    };
+
     let client = match DownloadClient::from_proxy_config(proxy) {
         Ok(client) => client,
         Err(err) => {
@@ -545,7 +690,7 @@ pub async fn probe_proxy_connection(
                 ok: false,
                 latency_ms: start.elapsed().as_millis() as u64,
                 tested_url,
-                error: Some(err.to_string()),
+                error: Some(sanitize_proxy_error_text(&err.to_string(), proxy)),
             };
         }
     };
@@ -577,7 +722,7 @@ pub async fn probe_proxy_connection(
             ok: false,
             latency_ms,
             tested_url,
-            error: Some(err.to_string()),
+            error: Some(sanitize_proxy_error_text(&err.to_string(), proxy)),
         },
     }
 }
@@ -751,7 +896,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let temp_path = dir.path().join("model.onnx.download");
         let notify = Arc::new(Notify::new());
-        let client = DownloadClient::new();
+        let client = DownloadClient::try_new().unwrap();
 
         client
             .download_file(&url, &temp_path, notify, None)

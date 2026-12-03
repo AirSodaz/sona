@@ -217,11 +217,15 @@ pub(crate) fn build_online_asr_http_client(
     builder: reqwest::ClientBuilder,
 ) -> Result<reqwest::Client, AsrPortError> {
     let proxy_cfg = sona_core::network::global_network_proxy_config();
-    let builder = sona_core::apply_network_proxy_to_reqwest_builder!(builder, &proxy_cfg)
-        .map_err(|e| AsrPortError::runtime(format!("Failed to configure proxy: {e}")))?;
-    builder
-        .build()
-        .map_err(|e| AsrPortError::runtime(format!("Failed to build HTTP client: {e}")))
+    let builder =
+        sona_core::apply_network_proxy_to_reqwest_builder!(builder, &proxy_cfg).map_err(|e| {
+            let safe = sona_core::network::sanitize_proxy_error_text(&e, &proxy_cfg);
+            AsrPortError::runtime(format!("Failed to configure proxy: {safe}"))
+        })?;
+    builder.build().map_err(|e| {
+        let safe = sona_core::network::sanitize_proxy_error_text(&e.to_string(), &proxy_cfg);
+        AsrPortError::runtime(format!("Failed to build HTTP client: {safe}"))
+    })
 }
 
 #[async_trait]

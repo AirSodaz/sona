@@ -104,8 +104,9 @@ pub async fn fetch_updater_manifest_with_preferences(
         let manifest: AppUpdateManifest = match serde_json::from_str(&body) {
             Ok(m) => m,
             Err(e) => {
+                let endpoint = sona_core::runtime::logging::redacted_endpoint(candidate);
                 last_err = Some(DownloadError::Validation(format!(
-                    "Failed to parse updater manifest from {candidate}: {e}"
+                    "Failed to parse updater manifest from {endpoint}: {e}"
                 )));
                 continue;
             }
@@ -115,8 +116,9 @@ pub async fn fetch_updater_manifest_with_preferences(
     }
 
     Err(last_err.unwrap_or_else(|| {
+        let endpoint = sona_core::runtime::logging::redacted_endpoint(endpoint_url);
         DownloadError::Validation(format!(
-            "Failed to fetch updater manifest from {endpoint_url} (no candidates succeeded)"
+            "Failed to fetch updater manifest from {endpoint} (no candidates succeeded)"
         ))
     }))
 }
@@ -274,9 +276,8 @@ pub async fn download_update_package_with_preferences(
 
     if !downloaded {
         return Err(last_err.unwrap_or_else(|| {
-            DownloadError::Validation(format!(
-                "Failed to download update package from {asset_url}"
-            ))
+            let endpoint = sona_core::runtime::logging::redacted_endpoint(asset_url);
+            DownloadError::Validation(format!("Failed to download update package from {endpoint}"))
         }));
     }
 
@@ -687,7 +688,7 @@ mod tests {
             axum::serve(listener, app).await.unwrap();
         });
 
-        let client = DownloadClient::new();
+        let client = DownloadClient::try_new().unwrap();
         let endpoint = format!("http://{addr}/updater.json");
 
         let result = check_app_update_with_version(
@@ -709,7 +710,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_download_update_package_cancellation() {
-        let client = DownloadClient::new();
+        let client = DownloadClient::try_new().unwrap();
         let cancel_notify = Arc::new(Notify::new());
         cancel_notify.notify_one();
 

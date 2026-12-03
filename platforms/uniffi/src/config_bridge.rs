@@ -9,7 +9,7 @@ use sona_core::config::{
     resolve_effective_config as core_resolve_effective_config,
 };
 use sona_core::network::set_global_network_proxy_config;
-use sona_model_downloads::probe_proxy_connection;
+use sona_model_downloads::probe_proxy_connection_with_options;
 
 pub(crate) fn default_config_json() -> String {
     default_config().to_string()
@@ -52,6 +52,6 @@ pub(crate) async fn test_network_proxy(
     let parsed = network_proxy_config_from_ffi(proxy)
         .map_err(|reason| SonaCoreBindingError::InvalidInput { reason })?;
     Ok(proxy_probe_result_to_ffi(
-        probe_proxy_connection(&parsed, target_url.as_deref()).await,
+        probe_proxy_connection_with_options(&parsed, target_url.as_deref(), true).await,
     ))
 }

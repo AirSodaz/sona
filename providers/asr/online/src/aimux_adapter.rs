@@ -33,6 +33,8 @@ use crate::{
     resolve_volcengine_config, segments_from_volcengine_response,
 };
 
+sona_core::define_aimux_proxy_fetch!(pub(crate) SonaAsrProxyFetch);
+
 /// Normalized fields resolved from an online ASR provider request and manifest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OnlineProviderConfigFields {
@@ -329,12 +331,13 @@ pub fn create_aimux_transcription_model(
         VOLCENGINE_DOUBAO_PROVIDER_ID => {
             let config = resolve_volcengine_config(request, VolcengineMode::Batch)
                 .map_err(AsrPortError::from)?;
-            Ok(Arc::new(VolcengineTranscriptionModel::new(config)))
+            Ok(Arc::new(VolcengineTranscriptionModel::try_new(config)?))
         }
         OPENAI_WHISPER_PROVIDER_ID => {
             let config = resolve_online_provider_config(request, OPENAI_WHISPER_PROVIDER_ID)?;
             let mut settings = OpenAIProviderSettings {
                 api_key: Some(config.api_key),
+                fetch: Some(SonaAsrProxyFetch::shared()),
                 ..Default::default()
             };
             if let Some(endpoint) = &config.batch_endpoint {
@@ -356,6 +359,7 @@ pub fn create_aimux_transcription_model(
             let mut settings = OpenAIProviderSettings {
                 api_key: Some(config.api_key),
                 name: Some("groq".to_string()),
+                fetch: Some(SonaAsrProxyFetch::shared()),
                 ..Default::default()
             };
             if let Some(endpoint) = &config.batch_endpoint {
@@ -377,6 +381,7 @@ pub fn create_aimux_transcription_model(
             let mut settings = OpenAIProviderSettings {
                 api_key: Some(config.api_key),
                 name: Some("mistral".to_string()),
+                fetch: Some(SonaAsrProxyFetch::shared()),
                 ..Default::default()
             };
             if let Some(endpoint) = &config.batch_endpoint {
@@ -397,6 +402,7 @@ pub fn create_aimux_transcription_model(
             let config = resolve_online_provider_config(request, DEEPGRAM_PROVIDER_ID)?;
             let mut settings = DeepgramProviderSettings {
                 api_key: Some(config.api_key.into()),
+                fetch: Some(SonaAsrProxyFetch::shared()),
                 ..Default::default()
             };
             if let Some(endpoint) = &config.batch_endpoint {
@@ -417,6 +423,7 @@ pub fn create_aimux_transcription_model(
             let config = resolve_online_provider_config(request, ASSEMBLYAI_PROVIDER_ID)?;
             let mut settings = AssemblyAIProviderSettings {
                 api_key: Some(config.api_key.into()),
+                fetch: Some(SonaAsrProxyFetch::shared()),
                 ..Default::default()
             };
             if let Some(endpoint) = &config.batch_endpoint {
@@ -437,6 +444,7 @@ pub fn create_aimux_transcription_model(
             let config = resolve_online_provider_config(request, ELEVENLABS_PROVIDER_ID)?;
             let mut settings = ElevenLabsProviderSettings {
                 api_key: Some(config.api_key.into()),
+                fetch: Some(SonaAsrProxyFetch::shared()),
                 ..Default::default()
             };
             if let Some(endpoint) = &config.batch_endpoint {
@@ -455,7 +463,10 @@ pub fn create_aimux_transcription_model(
         }
         AZURE_SPEECH_PROVIDER_ID => {
             let config = resolve_online_provider_config(request, AZURE_SPEECH_PROVIDER_ID)?;
-            let mut settings = AzureOpenAIProviderSettings::default();
+            let mut settings = AzureOpenAIProviderSettings {
+                fetch: Some(SonaAsrProxyFetch::shared()),
+                ..Default::default()
+            };
             if !config.api_key.is_empty() {
                 settings.api_key = Some(config.api_key.into());
             }
@@ -473,7 +484,10 @@ pub fn create_aimux_transcription_model(
         }
         GOOGLE_GEMINI_ASR_PROVIDER_ID => {
             let config = resolve_online_provider_config(request, GOOGLE_GEMINI_ASR_PROVIDER_ID)?;
-            let mut settings = GoogleProviderSettings::default();
+            let mut settings = GoogleProviderSettings {
+                fetch: Some(SonaAsrProxyFetch::shared()),
+                ..Default::default()
+            };
             if !config.api_key.is_empty() {
                 settings.api_key = Some(config.api_key);
             }
@@ -490,7 +504,10 @@ pub fn create_aimux_transcription_model(
         }
         XAI_ASR_PROVIDER_ID => {
             let config = resolve_online_provider_config(request, XAI_ASR_PROVIDER_ID)?;
-            let mut settings = XAIProviderSettings::default();
+            let mut settings = XAIProviderSettings {
+                fetch: Some(SonaAsrProxyFetch::shared()),
+                ..Default::default()
+            };
             if !config.api_key.is_empty() {
                 settings.api_key = Some(config.api_key);
             }
@@ -502,7 +519,10 @@ pub fn create_aimux_transcription_model(
         }
         GLADIA_PROVIDER_ID => {
             let config = resolve_online_provider_config(request, GLADIA_PROVIDER_ID)?;
-            let mut settings = GladiaProviderSettings::default();
+            let mut settings = GladiaProviderSettings {
+                fetch: Some(SonaAsrProxyFetch::shared()),
+                ..Default::default()
+            };
             if !config.api_key.is_empty() {
                 settings.api_key = Some(config.api_key.into());
             }
@@ -519,7 +539,10 @@ pub fn create_aimux_transcription_model(
         }
         REVAI_PROVIDER_ID => {
             let config = resolve_online_provider_config(request, REVAI_PROVIDER_ID)?;
-            let mut settings = RevaiProviderSettings::default();
+            let mut settings = RevaiProviderSettings {
+                fetch: Some(SonaAsrProxyFetch::shared()),
+                ..Default::default()
+            };
             if !config.api_key.is_empty() {
                 settings.api_key = Some(config.api_key.into());
             }
@@ -536,7 +559,10 @@ pub fn create_aimux_transcription_model(
         }
         FAL_WHISPER_PROVIDER_ID => {
             let config = resolve_online_provider_config(request, FAL_WHISPER_PROVIDER_ID)?;
-            let mut settings = FalProviderSettings::default();
+            let mut settings = FalProviderSettings {
+                fetch: Some(SonaAsrProxyFetch::shared()),
+                ..Default::default()
+            };
             if !config.api_key.is_empty() {
                 settings.api_key = Some(config.api_key.into());
             }

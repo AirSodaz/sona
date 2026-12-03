@@ -75,6 +75,7 @@ pub struct UpdateArgs {
     #[arg(
         long,
         value_name = "STRATEGY",
+        value_parser = ["auto", "direct", "ghproxy", "ghnet", "hf-mirror"],
         help = "Legacy download mirror strategy: auto, direct, ghproxy, or ghnet"
     )]
     pub mirror: Option<String>,
@@ -104,13 +105,29 @@ pub struct UpdateArgs {
     )]
     pub proxy: Option<String>,
 
-    /// Comma-separated hosts to bypass custom proxy (loopback is always bypassed).
+    /// Comma-separated hosts to bypass custom proxy (loopback and LAN are bypassed by default).
     #[arg(
         long,
         value_name = "HOSTS",
-        help = "Comma-separated hosts to bypass custom proxy (loopback is always bypassed)"
+        help = "Comma-separated hosts to bypass custom proxy (loopback and LAN are bypassed by default)"
     )]
     pub proxy_bypass: Option<String>,
+
+    /// Policy when active network is metered: allow, ask, or block.
+    #[arg(
+        long,
+        value_name = "POLICY",
+        value_parser = ["allow", "ask", "block"],
+        help = "Metered network download policy: allow, ask, or block"
+    )]
+    pub metered_policy: Option<String>,
+
+    /// Allows download to proceed without prompting when active network is metered.
+    #[arg(
+        long,
+        help = "Allow update download to proceed on a metered network when policy is 'ask'"
+    )]
+    pub allow_metered: bool,
 
     /// Skip confirmation prompt in interactive sessions.
     #[arg(short = 'y', long, help = "Skip confirmation prompt")]
@@ -140,6 +157,7 @@ fn map_download_error(error: DownloadError) -> CliError {
     let message = error.to_string();
     match error {
         DownloadError::Cancelled => CliError::Cancelled(message),
+        DownloadError::MeteredNetworkBlocked => CliError::Validation(message),
         DownloadError::Network(_)
         | DownloadError::HttpStatus(_)
         | DownloadError::HttpClient { .. }
@@ -353,6 +371,14 @@ pub async fn run_update(args: UpdateArgs, io: &mut (dyn CliIo + Send)) -> CliRes
             return Ok(CliOutput::stderr("Update cancelled by user.\n".to_string()));
         }
     }
+
+    crate::network::enforce_cli_metered_policy(
+        args.metered_policy.as_deref(),
+        args.allow_metered,
+        args.yes,
+        io,
+    )
+    .await?;
 
     // Setup cancellation and progress
     let cancel_notify = Arc::new(Notify::new());

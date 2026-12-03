@@ -59,7 +59,6 @@ class GeneralSettingsTest {
                 "https://gh.example.com/$ghUrl",
                 ghUrl,
                 "https://ghproxy.net/$ghUrl",
-                "https://mirror.ghproxy.com/$ghUrl",
             ),
             DownloadUrlResolver.candidatesForUrl(ghUrl, prefs),
         )
@@ -121,5 +120,39 @@ class GeneralSettingsTest {
         assertEquals(MeteredDownloadPolicy.ASK, MeteredDownloadPolicy.fromWireValue("unknown"))
         assertEquals(AppLogLevel.WARN, AppLogLevel.fromWireValue("WARN"))
         assertEquals(AppLogLevel.INFO, AppLogLevel.fromWireValue("invalid"))
+    }
+
+    @Test
+    fun `proxy URL parsing rejects unbracketed IPv6, whitespace, and extracts embedded credentials`() {
+        assertNull(DownloadUrlResolver.parseProxyUrl("http://2001:db8::1:7890"))
+        assertNull(DownloadUrlResolver.parseProxyUrl("http://[localhost]:7890"))
+        assertNull(DownloadUrlResolver.parseProxyUrl("http://127.0.0.1:7890/bad path"))
+        assertNull(DownloadUrlResolver.parseProxyUrl("http://127.0.0.1:7890\u0007"))
+
+        val parsed = DownloadUrlResolver.parseProxyUrl("http://alice%2B1:sec%40ret@127.0.0.1:7890")
+        assertNotNull(parsed)
+        assertEquals("http://127.0.0.1:7890", parsed?.normalizedUrl)
+        assertEquals("alice+1", parsed?.username)
+        assertEquals("sec@ret", parsed?.password)
+
+        val stored = NetworkProxyConfig(
+            mode = NetworkProxyMode.CUSTOM,
+            url = "http://alice:secret@[::1]:7890/",
+            bypass = "",
+        ).normalizedForStorage()
+        assertEquals("http://[::1]:7890", stored.url)
+        assertEquals("alice", stored.username)
+        assertEquals("secret", stored.password)
+        assertEquals(DEFAULT_PROXY_BYPASS, stored.bypass)
+    }
+
+    @Test
+    fun `default proxy bypass covers private LAN ranges and local domains`() {
+        assertTrue(DownloadUrlResolver.shouldBypassHost("10.0.0.5", DEFAULT_PROXY_BYPASS))
+        assertTrue(DownloadUrlResolver.shouldBypassHost("172.16.4.2", DEFAULT_PROXY_BYPASS))
+        assertTrue(DownloadUrlResolver.shouldBypassHost("192.168.1.100", DEFAULT_PROXY_BYPASS))
+        assertTrue(DownloadUrlResolver.shouldBypassHost("169.254.1.9", DEFAULT_PROXY_BYPASS))
+        assertTrue(DownloadUrlResolver.shouldBypassHost("nas.local", DEFAULT_PROXY_BYPASS))
+        assertFalse(DownloadUrlResolver.shouldBypassHost("api.github.com", DEFAULT_PROXY_BYPASS))
     }
 }

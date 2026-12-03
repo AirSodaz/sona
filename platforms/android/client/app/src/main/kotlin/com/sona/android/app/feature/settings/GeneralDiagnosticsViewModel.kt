@@ -146,7 +146,9 @@ class GeneralDiagnosticsViewModel(
     }
 
     fun setNetworkProxy(proxy: NetworkProxyConfig) {
-        mutableState.update { it.copy(proxyTestResult = null) }
+        proxyTestJob?.cancel()
+        proxyTestJob = null
+        mutableState.update { it.copy(proxyTesting = false, proxyTestResult = null) }
         viewModelScope.launch { generalSettings.setNetworkProxy(proxy) }
     }
 

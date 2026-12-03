@@ -291,13 +291,27 @@ pub struct ModelDownloadArgs {
         help = "Network proxy: system, direct, or a proxy URL (http://..., https://..., socks5://...)"
     )]
     pub proxy: Option<String>,
-    /// Comma-separated hosts to bypass custom proxy (loopback is always bypassed).
+    /// Comma-separated hosts to bypass custom proxy (loopback and LAN are bypassed by default).
     #[arg(
         long,
         value_name = "HOSTS",
-        help = "Comma-separated hosts to bypass custom proxy (loopback is always bypassed)"
+        help = "Comma-separated hosts to bypass custom proxy (loopback and LAN are bypassed by default)"
     )]
     pub proxy_bypass: Option<String>,
+    /// Policy when active network is metered: allow, ask, or block.
+    #[arg(
+        long,
+        value_name = "POLICY",
+        value_parser = ["allow", "ask", "block"],
+        help = "Metered network download policy: allow, ask, or block"
+    )]
+    pub metered_policy: Option<String>,
+    /// Allows download to proceed without prompting when active network is metered.
+    #[arg(
+        long,
+        help = "Allow download to proceed on a metered network when policy is 'ask'"
+    )]
+    pub allow_metered: bool,
     /// Overwrites invalid installed files without prompting.
     #[arg(
         short = 'y',
@@ -610,6 +624,13 @@ async fn run_model_download(
         args.proxy.as_deref(),
         args.proxy_bypass.as_deref(),
     )?;
+    crate::network::enforce_cli_metered_policy(
+        args.metered_policy.as_deref(),
+        args.allow_metered,
+        yes,
+        io,
+    )
+    .await?;
     sona_core::network::set_global_network_proxy_config(proxy_config.clone());
     let models_dir = resolve_models_dir(args.models_dir)?;
     let mut stderr_lines = Vec::new();
@@ -1396,6 +1417,7 @@ fn map_download_error(error: sona_model_downloads::DownloadError) -> CliError {
     let message = error.to_string();
     match error {
         sona_model_downloads::DownloadError::Cancelled => CliError::Cancelled(message),
+        sona_model_downloads::DownloadError::MeteredNetworkBlocked => CliError::Validation(message),
         sona_model_downloads::DownloadError::Network(_)
         | sona_model_downloads::DownloadError::HttpStatus(_)
         | sona_model_downloads::DownloadError::HttpClient { .. }

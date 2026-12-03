@@ -456,7 +456,15 @@ Downloads a preset model into the models directory
 | `<MODEL_IDS>` | - | - | Preset model id(s) or alias(es), for example whisper-turbo or sensevoice |
 | `--models-dir` | - | - | Override the target models directory |
 | `--quiet` | `-q` | - | Hide per-download progress output |
-| `--mirror` | - | - | Download mirror strategy: auto, direct, ghproxy, ghnet, or hf-mirror |
+| `--mirror` | - | - | Legacy download mirror strategy: auto, direct, ghproxy, ghnet, or hf-mirror |
+| `--github-mirror` | - | - | GitHub mirror strategy: auto, direct, ghnet, ghproxy, or custom |
+| `--github-custom-mirror-url` | - | - | Custom GitHub mirror prefix URL when --github-mirror=custom |
+| `--hf-mirror` | - | - | Hugging Face mirror strategy: auto, direct, hf-mirror, or custom |
+| `--hf-custom-mirror-url` | - | - | Custom Hugging Face mirror origin URL when --hf-mirror=custom |
+| `--proxy` | - | - | Network proxy: system, direct, or a proxy URL (http://..., https://..., socks5://...) |
+| `--proxy-bypass` | - | - | Comma-separated hosts to bypass custom proxy (loopback and LAN are bypassed by default) |
+| `--metered-policy` | - | - | Metered network download policy: allow, ask, or block |
+| `--allow-metered` | - | - | Allow download to proceed on a metered network when policy is 'ask' |
 | `--yes` | `-y` | - | Overwrite invalid files without prompting for confirmation (alias: -F, --force) |
 
 **Usage & Examples:**
@@ -711,7 +719,13 @@ Check for updates and download Sona Desktop installation packages (CLI self-upda
 | `--gui` | - | - | Run installer with graphical interface instead of silent mode |
 | `--download-only` | - | - | Download and verify the update package without installing |
 | `--output` | `-o` | - | Target output path for downloaded package |
-| `--mirror` | - | - | Download mirror strategy: auto, direct, ghproxy, or ghnet |
+| `--mirror` | - | - | Legacy download mirror strategy: auto, direct, ghproxy, or ghnet |
+| `--github-mirror` | - | - | GitHub mirror strategy: auto, direct, ghnet, ghproxy, or custom |
+| `--github-custom-mirror-url` | - | - | Custom GitHub mirror prefix URL when --github-mirror=custom |
+| `--proxy` | - | - | Network proxy: system, direct, or a proxy URL (http://..., https://..., socks5://...) |
+| `--proxy-bypass` | - | - | Comma-separated hosts to bypass custom proxy (loopback and LAN are bypassed by default) |
+| `--metered-policy` | - | - | Metered network download policy: allow, ask, or block |
+| `--allow-metered` | - | - | Allow update download to proceed on a metered network when policy is 'ask' |
 | `--yes` | `-y` | - | Skip confirmation prompt |
 | `--quiet` | `-q` | - | Hide per-download progress output |
 | `--json` | `-j` | - | Print machine-readable JSON |

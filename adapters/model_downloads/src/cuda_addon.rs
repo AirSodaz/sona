@@ -5,7 +5,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::Notify;
 
 use crate::downloads::{
-    DownloadClient, DownloadError, DownloadFileOperation, sha256_file, temporary_download_path,
+    DownloadClient, DownloadError, DownloadFileOperation, remove_download_file, sha256_file,
+    temporary_download_path,
 };
 use crate::mirror::{DownloadMirror, MirrorPreferences, download_candidates_for_preferences};
 use crate::models::{ModelDownloadProgress, ModelDownloadStage};
@@ -110,14 +111,15 @@ fn store_release_lookup(
     }
 }
 
-async fn fetch_release_text(
+async fn fetch_release_json<T: serde::de::DeserializeOwned>(
     client: &DownloadClient,
     url: &str,
     prefs: &MirrorPreferences,
     accept: Option<&str>,
-) -> Result<String, String> {
+) -> Result<T, String> {
     let mut last_error = None;
     for candidate in download_candidates_for_preferences(url, prefs, None) {
+        let endpoint = sona_core::runtime::logging::redacted_endpoint(&candidate);
         let mut request = client
             .http_client()
             .get(&candidate)
@@ -128,15 +130,25 @@ async fn fetch_release_text(
         match request.send().await {
             Ok(response) => match response.error_for_status() {
                 Ok(response) => match response.text().await {
-                    Ok(body) => return Ok(body),
-                    Err(error) => last_error = Some(format!("Failed to read {candidate}: {error}")),
+                    Ok(body) => match serde_json::from_str::<T>(&body) {
+                        Ok(parsed) => return Ok(parsed),
+                        Err(error) => {
+                            last_error = Some(format!("Invalid JSON from {endpoint}: {error}"))
+                        }
+                    },
+                    Err(error) => last_error = Some(format!("Failed to read {endpoint}: {error}")),
                 },
-                Err(error) => last_error = Some(format!("Request to {candidate} failed: {error}")),
+                Err(error) => last_error = Some(format!("Request to {endpoint} failed: {error}")),
             },
-            Err(error) => last_error = Some(format!("Request to {candidate} failed: {error}")),
+            Err(error) => last_error = Some(format!("Request to {endpoint} failed: {error}")),
         }
     }
-    Err(last_error.unwrap_or_else(|| format!("Request to {url} failed")))
+    Err(last_error.unwrap_or_else(|| {
+        format!(
+            "Request to {} failed",
+            sona_core::runtime::logging::redacted_endpoint(url)
+        )
+    }))
 }
 
 pub async fn find_compatible_cuda_addon_release(
@@ -233,7 +245,7 @@ async fn scan_compatible_cuda_addon_release(
     mirror_prefs: &MirrorPreferences,
 ) -> Result<CompatibleCudaAddonRelease, CudaAddonReleaseError> {
     let deadline = Instant::now() + RELEASE_SCAN_TIMEOUT;
-    let releases_body = fetch_release_text(
+    let releases: Vec<serde_json::Value> = fetch_release_json(
         client,
         api_url,
         mirror_prefs,
@@ -241,8 +253,6 @@ async fn scan_compatible_cuda_addon_release(
     )
     .await
     .map_err(CudaAddonReleaseError::QueryFailed)?;
-    let releases: Vec<serde_json::Value> = serde_json::from_str(&releases_body)
-        .map_err(|error| CudaAddonReleaseError::InvalidResponse(error.to_string()))?;
 
     let platform_key = format!("{target_os}-{target_arch}");
 
@@ -264,19 +274,16 @@ async fn scan_compatible_cuda_addon_release(
         // A release-metadata fetch that fails means ordering information is no
         // longer trustworthy: report it instead of walking older releases, which
         // would burn the scan budget and could surface a stale release as an update.
-        let manifest_body = fetch_release_text(client, asset_url, mirror_prefs, None)
-            .await
-            .map_err(
-                |last_error| CudaAddonReleaseError::ManifestInspectionFailed {
-                    count: 1,
-                    last_error,
-                },
-            )?;
-        let manifest: CudaAddonManifest = match serde_json::from_str(&manifest_body) {
-            Ok(manifest) => manifest,
-            // An asset that is not a manifest is not a lookup failure.
-            Err(_) => continue,
-        };
+        let manifest: CudaAddonManifest =
+            match fetch_release_json(client, asset_url, mirror_prefs, None).await {
+                Ok(manifest) => manifest,
+                Err(last_error) => {
+                    return Err(CudaAddonReleaseError::ManifestInspectionFailed {
+                        count: 1,
+                        last_error,
+                    });
+                }
+            };
         let expected_tag = format!("cuda-addon-v{}", manifest.addon_version);
         if manifest.schema_version != 1
             || tag_name != expected_tag.as_str()
@@ -408,7 +415,7 @@ mod tests {
         let server = start_server(get(manifest)).await;
 
         let release = find_compatible_cuda_addon_release_from_api(
-            &DownloadClient::new(),
+            &DownloadClient::try_new().unwrap(),
             &server.releases_url(),
             "windows",
             "x86_64",
@@ -430,7 +437,7 @@ mod tests {
     #[tokio::test]
     async fn release_lookup_is_memoized() {
         let server = start_server(get(manifest)).await;
-        let client = DownloadClient::new();
+        let client = DownloadClient::try_new().unwrap();
 
         for _ in 0..3 {
             find_compatible_cuda_addon_release_from_api(
@@ -452,7 +459,7 @@ mod tests {
         let server = start_server(get(unavailable_manifest)).await;
 
         let error = find_compatible_cuda_addon_release_from_api(
-            &DownloadClient::new(),
+            &DownloadClient::try_new().unwrap(),
             &server.releases_url(),
             "windows",
             "x86_64",
@@ -632,12 +639,15 @@ where
     let mut last_error = None;
     let mut downloaded = false;
 
-    for candidate_url in candidates {
+    for (candidate_index, candidate_url) in candidates.iter().enumerate() {
+        if candidate_index > 0 {
+            remove_download_file(&temp_download_path).await;
+        }
         let notify = cancel_notify.clone();
         let download_progress = progress.clone();
         let download_result = client
             .download_file(
-                &candidate_url,
+                candidate_url,
                 &temp_download_path,
                 notify,
                 Some(Box::new(move |downloaded, total| {
@@ -657,7 +667,12 @@ where
                 downloaded = true;
                 break;
             }
+            Err(DownloadError::Cancelled) => {
+                remove_download_file(&temp_download_path).await;
+                return Err(DownloadError::Cancelled);
+            }
             Err(error) => {
+                remove_download_file(&temp_download_path).await;
                 last_error = Some(error);
             }
         }

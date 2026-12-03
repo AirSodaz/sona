@@ -11,6 +11,7 @@ role = "outbound-adapter"
 
 [dependencies]
 aimux-core = { workspace = true }
+aimux-provider-utils = { workspace = true }
 aimux-providers = { workspace = true }
 async-trait = { workspace = true }
 futures-util = { workspace = true }

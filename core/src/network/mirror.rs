@@ -139,7 +139,7 @@ impl MirrorPreferences {
 
 fn host_of(url: &str) -> &str {
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let authority = rest.split(['/', '\\', '?', '#']).next().unwrap_or_default();
     let host_port = authority
         .rsplit_once('@')
         .map_or(authority, |(_, host)| host);
@@ -185,13 +185,17 @@ pub fn detect_download_source(url: &str) -> DownloadSource {
 
 fn has_valid_http_scheme_and_host(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
     let (scheme, rest) = trimmed.split_once("://")?;
     let lower_scheme = scheme.to_ascii_lowercase();
     if lower_scheme != "http" && lower_scheme != "https" {
         return None;
     }
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    if authority.is_empty() || authority.contains(char::is_whitespace) {
+    let authority = rest.split(['/', '\\', '?', '#']).next().unwrap_or_default();
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
+    if host_port.is_empty() || host_port.starts_with(':') {
         return None;
     }
     Some(format!("{lower_scheme}://{rest}"))
@@ -215,26 +219,34 @@ pub fn normalize_custom_huggingface_mirror_origin(raw: &str) -> Option<String> {
     Some(trimmed.trim_end_matches('/').to_string())
 }
 
-fn rewrite_huggingface_url(url: &str, mirror_base: &str) -> Option<String> {
+pub fn rewrite_huggingface_url(url: &str, mirror_base: &str) -> Option<String> {
     let (scheme, rest_after_scheme) = url.split_once("://")?;
     let lower_scheme = scheme.to_ascii_lowercase();
     if lower_scheme != "http" && lower_scheme != "https" {
         return None;
     }
-    let rest = if rest_after_scheme.len() >= "huggingface.co".len()
-        && rest_after_scheme[.."huggingface.co".len()].eq_ignore_ascii_case("huggingface.co")
-    {
-        &rest_after_scheme["huggingface.co".len()..]
-    } else {
+    let authority = rest_after_scheme
+        .split(['/', '\\', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    let host_port = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let host = if host_port.starts_with('[') {
         return None;
+    } else {
+        host_port
+            .split(':')
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches('.')
     };
-    if !rest.is_empty()
-        && !rest.starts_with('/')
-        && !rest.starts_with('?')
-        && !rest.starts_with('#')
+    if !host.eq_ignore_ascii_case("huggingface.co")
+        && !host.eq_ignore_ascii_case("www.huggingface.co")
     {
         return None;
     }
+    let rest = &rest_after_scheme[authority.len()..];
     let normalized_base = mirror_base.trim_end_matches('/');
     Some(format!("{normalized_base}{rest}"))
 }

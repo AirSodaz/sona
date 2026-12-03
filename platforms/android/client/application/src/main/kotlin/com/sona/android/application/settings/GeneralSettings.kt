@@ -4,9 +4,13 @@ import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.URI
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
 import kotlinx.coroutines.flow.Flow
 
-const val DEFAULT_PROXY_BYPASS = "localhost,127.0.0.1,::1"
+const val LEGACY_DEFAULT_PROXY_BYPASS = "localhost,127.0.0.1,::1"
+const val DEFAULT_PROXY_BYPASS =
+    "localhost,127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,*.local"
 
 enum class DownloadMirror(val wireValue: String) {
     AUTO("auto"),
@@ -99,13 +103,32 @@ data class NetworkProxyConfig(
     val username: String? = null,
     val password: String? = null,
     val bypass: String = DEFAULT_PROXY_BYPASS,
-)
+) {
+    fun normalizedForStorage(): NetworkProxyConfig {
+        val trimmedUrl = url.trim()
+        val parsed = trimmedUrl.takeIf { it.isNotEmpty() }?.let(DownloadUrlResolver::parseProxyUrl)
+        val normalizedUrl = parsed?.normalizedUrl ?: trimmedUrl
+        val normalizedUsername = username?.trim()?.takeIf { it.isNotEmpty() }
+            ?: parsed?.username?.trim()?.takeIf { it.isNotEmpty() }
+        val normalizedPassword = password?.takeIf { it.isNotEmpty() }
+            ?: parsed?.password?.takeIf { it.isNotEmpty() }
+        val normalizedBypass = bypass.trim().ifEmpty { DEFAULT_PROXY_BYPASS }
+        return copy(
+            url = normalizedUrl,
+            username = normalizedUsername,
+            password = normalizedPassword,
+            bypass = normalizedBypass,
+        )
+    }
+}
 
 data class ParsedProxyUrl(
     val scheme: String,
     val host: String,
     val port: Int,
     val normalizedUrl: String,
+    val username: String? = null,
+    val password: String? = null,
 )
 
 data class ProxyTestResult(
@@ -213,7 +236,6 @@ object DownloadUrlResolver {
                         ?.let { add("$it$originalUrl") }
                     add(originalUrl)
                     add(ghNet)
-                    add(ghProxy)
                 }
             }.distinct()
         }
@@ -255,8 +277,10 @@ object DownloadUrlResolver {
     fun parseProxyUrl(raw: String): ParsedProxyUrl? {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return null
+        if (trimmed.any { it.isWhitespace() || it.isISOControl() }) return null
         val (scheme, rest) = if ("://" in trimmed) {
             val idx = trimmed.indexOf("://")
+            if (idx <= 0) return null
             trimmed.substring(0, idx).lowercase() to trimmed.substring(idx + 3)
         } else {
             "http" to trimmed
@@ -264,30 +288,66 @@ object DownloadUrlResolver {
         if (scheme !in setOf("http", "https", "socks5", "socks5h", "socks4", "socks4a")) {
             return null
         }
-        val authority = rest.substringBefore('/').substringBefore('?').substringBefore('#')
-        if (authority.isEmpty() || authority.any(Char::isWhitespace)) return null
-        val hostPort = authority.substringAfterLast('@')
+        val authority = rest.substringBefore('/').substringBefore('\\').substringBefore('?').substringBefore('#')
+        if (authority.isEmpty()) return null
+
+        val atIdx = authority.lastIndexOf('@')
+        val (rawUserInfo, hostPort) = if (atIdx >= 0) {
+            authority.substring(0, atIdx) to authority.substring(atIdx + 1)
+        } else {
+            null to authority
+        }
+        if (hostPort.isEmpty()) return null
+
         val (host, portStr) = if (hostPort.startsWith('[')) {
             val closeIdx = hostPort.indexOf(']')
             if (closeIdx <= 1) return null
             val remainder = hostPort.substring(closeIdx + 1)
             if (!remainder.startsWith(':')) return null
-            hostPort.substring(1, closeIdx) to remainder.substring(1)
+            val candidateHost = hostPort.substring(1, closeIdx)
+            if ('[' in candidateHost || ']' in candidateHost) return null
+            (parseIpLiteralOrNull(candidateHost) as? Inet6Address) ?: return null
+            candidateHost to remainder.substring(1)
         } else {
-            val colonIdx = hostPort.lastIndexOf(':')
+            val colonIdx = hostPort.indexOf(':')
             if (colonIdx <= 0) return null
-            hostPort.substring(0, colonIdx) to hostPort.substring(colonIdx + 1)
+            val candidateHost = hostPort.substring(0, colonIdx)
+            val candidatePort = hostPort.substring(colonIdx + 1)
+            // Reject unbracketed IPv6 or extra colons.
+            if (':' in candidatePort || '[' in candidateHost || ']' in candidateHost) return null
+            candidateHost to candidatePort
         }
         val port = portStr.toIntOrNull() ?: return null
         if (port !in 1..65535 || host.isBlank()) return null
+
+        var username: String? = null
+        var password: String? = null
+        if (!rawUserInfo.isNullOrEmpty()) {
+            val userColonIdx = rawUserInfo.indexOf(':')
+            if (userColonIdx >= 0) {
+                username = decodeUserInfoPart(rawUserInfo.substring(0, userColonIdx))
+                    .takeIf { it.isNotEmpty() }
+                password = decodeUserInfoPart(rawUserInfo.substring(userColonIdx + 1))
+                    .takeIf { it.isNotEmpty() }
+            } else {
+                username = decodeUserInfoPart(rawUserInfo).takeIf { it.isNotEmpty() }
+            }
+        }
+
         val bracketHost = if (':' in host) "[$host]" else host
         return ParsedProxyUrl(
             scheme = scheme,
             host = host,
             port = port,
             normalizedUrl = "$scheme://$bracketHost:$port",
+            username = username,
+            password = password,
         )
     }
+
+    private fun decodeUserInfoPart(raw: String): String =
+        runCatching { URLDecoder.decode(raw.replace("+", "%2B"), StandardCharsets.UTF_8) }
+            .getOrElse { raw }
 
     fun isValidProxyUrl(raw: String): Boolean = parseProxyUrl(raw) != null
 
@@ -307,7 +367,7 @@ object DownloadUrlResolver {
             return true
         }
         val entries = bypass
-            .split(',', ';', '\n', '\r', ' ', '\t')
+            .split(',', ';', '\n', '\r', ' ', '\t', '\\')
             .map { it.trim().trimStart('[').trimEnd(']').lowercase() }
             .filter { it.isNotEmpty() }
         return entries.any { rule ->
@@ -372,13 +432,15 @@ object DownloadUrlResolver {
     private fun hasValidHttpSchemeAndHost(raw: String?): String? {
         val trimmed = raw?.trim().orEmpty()
         if (trimmed.isEmpty()) return null
+        if (trimmed.any { it.isWhitespace() || it.isISOControl() }) return null
         val sepIdx = trimmed.indexOf("://")
         if (sepIdx <= 0) return null
         val lowerScheme = trimmed.substring(0, sepIdx).lowercase()
         if (lowerScheme != "http" && lowerScheme != "https") return null
         val rest = trimmed.substring(sepIdx + 3)
-        val authority = rest.substringBefore('/').substringBefore('?').substringBefore('#')
-        if (authority.isEmpty() || authority.any(Char::isWhitespace)) return null
+        val authority = rest.substringBefore('/').substringBefore('\\').substringBefore('?').substringBefore('#')
+        val hostPort = authority.substringAfterLast('@')
+        if (hostPort.isEmpty() || hostPort.startsWith(':')) return null
         return "$lowerScheme://$rest"
     }
 
@@ -400,7 +462,14 @@ object DownloadUrlResolver {
         val fromUri = runCatching { URI(url).host?.trimEnd('.')?.lowercase() }.getOrNull()
         if (!fromUri.isNullOrBlank()) return fromUri
         val afterScheme = if ("://" in url) url.substringAfter("://") else url
-        return afterScheme.substringBefore('/').substringBefore('?').substringBefore('#').lowercase()
+        val authority = afterScheme.substringBefore('/').substringBefore('\\').substringBefore('?').substringBefore('#')
+        val hostPort = authority.substringAfterLast('@')
+        val bareHost = if (hostPort.startsWith('[')) {
+            hostPort.substringAfter('[').substringBefore(']')
+        } else {
+            hostPort.substringBefore(':')
+        }
+        return bareHost.trimEnd('.').lowercase()
     }
 
     private fun isGitHubHost(url: String): Boolean {

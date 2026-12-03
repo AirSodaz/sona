@@ -1,8 +1,9 @@
 use super::defaults::*;
 use super::types::MigrationResult;
 use crate::network::{
-    DEFAULT_PROXY_BYPASS, GitHubMirrorStrategy, HuggingFaceMirrorStrategy, MeteredDownloadPolicy,
-    MirrorPreferences, NetworkProxyMode,
+    DEFAULT_PROXY_BYPASS, GitHubMirrorStrategy, HuggingFaceMirrorStrategy,
+    LEGACY_DEFAULT_PROXY_BYPASS, MeteredDownloadPolicy, MirrorPreferences, NetworkProxyConfig,
+    NetworkProxyMode,
 };
 use crate::ports::asr::{
     VOLCENGINE_DOUBAO_LEGACY_PROVIDER_KEY, VOLCENGINE_DOUBAO_PROVIDER_ID, online_asr_providers,
@@ -292,38 +293,61 @@ fn normalize_network_proxy_value(raw: Option<&Value>) -> Value {
         .and_then(Value::as_str)
         .map(NetworkProxyMode::parse)
         .unwrap_or(NetworkProxyMode::System);
-    let url = obj
+    let raw_url = obj
         .and_then(|map| map.get("url"))
         .and_then(Value::as_str)
         .map(str::trim)
         .unwrap_or_default()
         .to_string();
-    let bypass = obj
-        .and_then(|map| map.get("bypass"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(DEFAULT_PROXY_BYPASS)
-        .to_string();
-    let mut proxy = Map::new();
-    proxy.insert("mode".to_string(), json!(mode.as_str()));
-    proxy.insert("url".to_string(), json!(url));
-    if let Some(username) = obj
+    let explicit_username = obj
         .and_then(|map| map.get("username"))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-    {
-        proxy.insert("username".to_string(), json!(username));
-    }
-    if let Some(password) = obj
+        .map(ToString::to_string);
+    let explicit_password = obj
         .and_then(|map| map.get("password"))
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
-    {
+        .map(ToString::to_string);
+    let raw_bypass = obj
+        .and_then(|map| map.get("bypass"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_string();
+
+    let candidate = NetworkProxyConfig {
+        mode,
+        url: raw_url.clone(),
+        username: explicit_username.clone(),
+        password: explicit_password.clone(),
+        bypass: raw_bypass.clone(),
+    };
+    let normalized = candidate.normalized_for_storage().unwrap_or_else(|_| {
+        let bypass = match raw_bypass.as_str() {
+            "" | LEGACY_DEFAULT_PROXY_BYPASS => DEFAULT_PROXY_BYPASS.to_string(),
+            other => other.to_string(),
+        };
+        NetworkProxyConfig {
+            mode,
+            url: raw_url,
+            username: explicit_username,
+            password: explicit_password,
+            bypass,
+        }
+    });
+
+    let mut proxy = Map::new();
+    proxy.insert("mode".to_string(), json!(normalized.mode.as_str()));
+    proxy.insert("url".to_string(), json!(normalized.url));
+    if let Some(username) = normalized.username {
+        proxy.insert("username".to_string(), json!(username));
+    }
+    if let Some(password) = normalized.password {
         proxy.insert("password".to_string(), json!(password));
     }
-    proxy.insert("bypass".to_string(), json!(bypass));
+    proxy.insert("bypass".to_string(), json!(normalized.bypass));
     Value::Object(proxy)
 }
 

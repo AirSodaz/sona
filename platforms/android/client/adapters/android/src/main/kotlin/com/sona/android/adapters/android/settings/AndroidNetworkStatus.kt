@@ -2,22 +2,22 @@ package com.sona.android.adapters.android.settings
 
 import android.content.Context
 import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
 import com.sona.android.application.settings.NetworkStatusPort
 
-class AndroidNetworkStatus(
-    context: Context,
+class AndroidNetworkStatus internal constructor(
+    private val meteredStatusProvider: () -> Boolean,
 ) : NetworkStatusPort {
-    private val connectivityManager =
-        context.applicationContext.getSystemService(ConnectivityManager::class.java)
+    constructor(context: Context) : this(
+        meteredStatusProvider = {
+            val manager = context.applicationContext.getSystemService(ConnectivityManager::class.java)
+            resolveMeteredStatus(manager)
+        },
+    )
 
-    override fun isActiveNetworkMetered(): Boolean {
-        val manager = connectivityManager ?: return false
-        val network = manager.activeNetwork ?: return manager.isActiveNetworkMetered
-        val capabilities = manager.getNetworkCapabilities(network)
-        if (capabilities != null) {
-            return !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-        }
-        return manager.isActiveNetworkMetered
+    override fun isActiveNetworkMetered(): Boolean = meteredStatusProvider()
+
+    companion object {
+        internal fun resolveMeteredStatus(manager: ConnectivityManager?): Boolean =
+            manager?.isActiveNetworkMetered ?: false
     }
 }

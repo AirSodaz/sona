@@ -170,6 +170,12 @@ export function useFirstRunGuide() {
       setModelStepStatus('idle');
       setModelDownloadStatus('completed', 100);
     } catch (error) {
+      if (error instanceof Error && error.name === 'MeteredDownloadCancelledError') {
+        setModelStepStatus('idle');
+        setModelError('');
+        setModelDownloadStatus('idle', 0);
+        return;
+      }
       logger.error('[Onboarding] Failed to download recommended models:', error);
       setModelStepStatus('error');
       const errorMsg = error instanceof Error ? error.message : t('first_run.models.error_detail');

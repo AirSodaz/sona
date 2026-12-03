@@ -17,9 +17,10 @@ pub use cuda_addon::{
 };
 pub use downloads::{
     DownloadClient, DownloadError, DownloadFileOperation, DownloadFileSystemError,
-    ProxyProbeResult, apply_proxy_to_reqwest_builder, complete_download_file, download_file,
-    probe_proxy_connection, publish_download_file, remove_download_file, sha256_file,
-    temporary_download_path, verify_download_file,
+    NetworkStatusSnapshot, ProxyProbeResult, apply_proxy_to_reqwest_builder,
+    complete_download_file, detect_metered_network, download_file, enforce_metered_download_policy,
+    probe_proxy_connection, probe_proxy_connection_with_options, publish_download_file,
+    remove_download_file, sha256_file, temporary_download_path, verify_download_file,
 };
 pub use mirror::{
     DownloadMirror, DownloadSource, GitHubMirrorStrategy, HuggingFaceMirrorStrategy,

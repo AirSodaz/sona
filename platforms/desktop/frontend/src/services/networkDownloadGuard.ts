@@ -5,20 +5,31 @@ import { getNetworkStatus } from './tauri/network';
 
 export interface MeteredDownloadGuardOptions {
   itemLabel?: string;
+  suppressBlockedAlert?: boolean;
+}
+
+export interface MeteredDownloadCheckResult {
+  allowed: boolean;
+  reason: 'allowed' | 'blocked' | 'cancelled';
+}
+
+export class MeteredDownloadCancelledError extends Error {
+  constructor() {
+    super('Download cancelled on metered network');
+    this.name = 'MeteredDownloadCancelledError';
+  }
 }
 
 /**
  * Checks the user's metered-network download policy before starting a large
- * download (client update package, local ASR/LLM model, or CUDA runtime addon).
- *
- * Returns `true` if the download may proceed, or `false` if blocked or cancelled.
+ * download and returns both whether to proceed and why it was stopped.
  */
-export async function confirmDownloadOnMeteredNetwork(
+export async function checkDownloadOnMeteredNetwork(
   options: MeteredDownloadGuardOptions = {}
-): Promise<boolean> {
+): Promise<MeteredDownloadCheckResult> {
   const policy = useConfigStore.getState?.()?.config?.meteredDownloadPolicy ?? 'ask';
   if (policy === 'allow') {
-    return true;
+    return { allowed: true, reason: 'allowed' };
   }
 
   let isMetered = false;
@@ -27,27 +38,29 @@ export async function confirmDownloadOnMeteredNetwork(
     isMetered = Boolean(status?.isMetered);
   } catch {
     // Non-Tauri test environments or unavailable OS status fall back to unmetered.
-    return true;
+    return { allowed: true, reason: 'allowed' };
   }
 
   if (!isMetered) {
-    return true;
+    return { allowed: true, reason: 'allowed' };
   }
 
   if (policy === 'block') {
-    await useDialogStore.getState().alert(
-      i18n.t('settings.network.metered_blocked_message', {
-        defaultValue:
-          'You are currently on a metered network. Downloads are blocked by your Network settings.',
-      }),
-      {
-        title: i18n.t('settings.network.metered_blocked_title', {
-          defaultValue: 'Metered Network Download Blocked',
+    if (!options.suppressBlockedAlert) {
+      await useDialogStore.getState().alert(
+        i18n.t('settings.network.metered_blocked_message', {
+          defaultValue:
+            'You are currently on a metered network. Downloads are blocked by your Network settings.',
         }),
-        variant: 'warning',
-      }
-    );
-    return false;
+        {
+          title: i18n.t('settings.network.metered_blocked_title', {
+            defaultValue: 'Metered Network Download Blocked',
+          }),
+          variant: 'warning',
+        }
+      );
+    }
+    return { allowed: false, reason: 'blocked' };
   }
 
   const itemLabel = options.itemLabel?.trim();
@@ -61,11 +74,25 @@ export async function confirmDownloadOnMeteredNetwork(
           'You are on a metered network. Downloading this file may incur data charges. Continue?',
       });
 
-  return useDialogStore.getState().confirm(message, {
+  const confirmed = await useDialogStore.getState().confirm(message, {
     title: i18n.t('settings.network.metered_confirm_title', {
       defaultValue: 'Download on Metered Network?',
     }),
     confirmLabel: i18n.t('common.download', { defaultValue: 'Download' }),
     variant: 'warning',
   });
+  return confirmed ? { allowed: true, reason: 'allowed' } : { allowed: false, reason: 'cancelled' };
+}
+
+/**
+ * Checks the user's metered-network download policy before starting a large
+ * download (client update package, local ASR/LLM model, or CUDA runtime addon).
+ *
+ * Returns `true` if the download may proceed, or `false` if blocked or cancelled.
+ */
+export async function confirmDownloadOnMeteredNetwork(
+  options: MeteredDownloadGuardOptions = {}
+): Promise<boolean> {
+  const result = await checkDownloadOnMeteredNetwork(options);
+  return result.allowed;
 }

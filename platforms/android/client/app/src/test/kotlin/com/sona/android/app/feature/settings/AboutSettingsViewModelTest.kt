@@ -208,6 +208,22 @@ class AboutSettingsViewModelTest {
         wifiOnlyVm.startDownload()
         val error = wifiOnlyVm.state.value.updateStatus as AboutUpdateStatus.Error
         assertEquals(AppUpdateErrorCategory.WIFI_REQUIRED, error.category)
+
+        settings.setMeteredDownloadPolicy(MeteredDownloadPolicy.ALLOW)
+        val allowInstaller = FakeApkInstaller(canInstall = true)
+        val allowVm = viewModel(
+            updates = updates,
+            downloader = FakeDownloader(),
+            installer = allowInstaller,
+            settings = settings,
+            networkStatus = NetworkStatusPort { true },
+        )
+        allowVm.checkForUpdates()
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+        allowVm.startDownload()
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+        assertFalse(allowVm.state.value.showCellularConfirmDialog)
+        assertEquals("/cache/sona-update-12.apk", allowInstaller.installedPath)
     }
 
     @Test

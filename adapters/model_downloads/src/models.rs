@@ -269,7 +269,7 @@ where
         resolved,
         cancel,
         &mirror.to_preferences(),
-        &NetworkProxyConfig::default(),
+        &sona_core::network::global_network_proxy_config(),
         on_progress,
     )
     .await

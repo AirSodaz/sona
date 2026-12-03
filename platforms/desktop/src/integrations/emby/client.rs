@@ -12,7 +12,7 @@ use super::types::{
 
 #[derive(Clone, Debug)]
 pub struct EmbyClient {
-    client: reqwest::Client,
+    http: crate::platform::network::ProxyAwareHttpClient,
     config: EmbyConnectionConfig,
     base_url: String,
 }
@@ -52,26 +52,23 @@ impl EmbyClient {
             return Err(EmbyError::Network("Server URL cannot be empty".to_string()));
         }
 
-        let mut builder = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(30))
-            .user_agent("Sona-Desktop/1.0");
-        if config.allow_invalid_certs {
-            builder = builder.danger_accept_invalid_certs(true);
-        }
-        let proxy_cfg = sona_core::network::global_network_proxy_config();
-        let builder = sona_core::apply_network_proxy_to_reqwest_builder!(builder, &proxy_cfg)
-            .map_err(EmbyError::Network)?;
-
-        let client = builder
-            .build()
-            .map_err(|e| EmbyError::Network(e.to_string()))?;
+        let http = crate::platform::network::ProxyAwareHttpClient::build(
+            config.allow_invalid_certs,
+            "Sona-Desktop/1.0",
+            Duration::from_secs(10),
+            Duration::from_secs(30),
+        )
+        .map_err(EmbyError::Network)?;
 
         Ok(Self {
-            client,
+            http,
             config,
             base_url,
         })
+    }
+
+    fn http_client(&self) -> Result<reqwest::Client, EmbyError> {
+        self.http.get().map_err(EmbyError::Network)
     }
 
     pub async fn authenticate_by_name(
@@ -186,10 +183,11 @@ impl EmbyClient {
     }
 
     pub async fn test_connection(&self) -> Result<EmbyServerInfo, EmbyError> {
+        let client = self.http_client()?;
         // 1. Check System Info
         let system_info_url = self.url("/System/Info");
         let req = self.apply_auth(
-            self.client
+            client
                 .get(&system_info_url)
                 .query(&[("api_key", &self.config.api_key)]),
         );
@@ -236,7 +234,7 @@ impl EmbyClient {
         // 2. Check SubtitleManager plugin presence via /Plugins
         let plugins_url = self.url("/Plugins");
         let plugins_req = self.apply_auth(
-            self.client
+            client
                 .get(&plugins_url)
                 .query(&[("api_key", &self.config.api_key)]),
         );
@@ -262,9 +260,10 @@ impl EmbyClient {
     }
 
     pub async fn discover_admin_user_id(&self) -> Option<String> {
+        let client = self.http_client().ok()?;
         let users_url = self.url("/Users");
         let req = self.apply_auth(
-            self.client
+            client
                 .get(&users_url)
                 .query(&[("api_key", &self.config.api_key)]),
         );
@@ -289,12 +288,9 @@ impl EmbyClient {
     }
 
     pub async fn get_libraries(&self) -> Result<Vec<EmbyLibrary>, EmbyError> {
+        let client = self.http_client()?;
         let url = self.url("/Library/MediaFolders");
-        let req = self.apply_auth(
-            self.client
-                .get(&url)
-                .query(&[("api_key", &self.config.api_key)]),
-        );
+        let req = self.apply_auth(client.get(&url).query(&[("api_key", &self.config.api_key)]));
 
         let resp = req
             .send()
@@ -375,7 +371,8 @@ impl EmbyClient {
             query.push(("SearchTerm", st));
         }
 
-        let req = self.apply_auth(self.client.get(&url).query(&query));
+        let client = self.http_client()?;
+        let req = self.apply_auth(client.get(&url).query(&query));
         let resp = req
             .send()
             .await
@@ -544,9 +541,10 @@ impl EmbyClient {
         })
     }
     pub async fn get_item_streams(&self, item_id: &str) -> Result<Vec<EmbyStreamInfo>, EmbyError> {
+        let client = self.http_client()?;
         let clean_id = Self::validate_item_id(item_id)?;
         let url = self.url(&format!("/Items/{clean_id}"));
-        let req = self.apply_auth(self.client.get(&url).query(&[
+        let req = self.apply_auth(client.get(&url).query(&[
             ("Fields", "MediaStreams"),
             ("api_key", &self.config.api_key),
         ]));
@@ -638,13 +636,14 @@ impl EmbyClient {
                 .map_err(|e| EmbyError::Io(e.to_string()))?;
         }
 
+        let client = self.http_client()?;
         let mut last_err = None;
         for attempt in 0..3 {
             let part_path =
                 destination_path.with_extension(format!("part_{}", uuid::Uuid::new_v4()));
             let mut part_guard = PartFileGuard::new(&part_path);
             let mut req = self.apply_auth(
-                self.client
+                client
                     .get(&url)
                     .timeout(Duration::from_secs(600))
                     .query(&[("api_key", &self.config.api_key)]),
@@ -770,9 +769,10 @@ impl EmbyClient {
             query.push(("UserId", admin_id.as_str()));
         }
 
+        let client = self.http_client()?;
         let auth_header = self.build_auth_header(admin_id_opt.as_deref());
         let req = self
-            .apply_auth(self.client.post(&url).query(&query))
+            .apply_auth(client.post(&url).query(&query))
             .header("X-Emby-Authorization", auth_header);
         let resp = req
             .send()
@@ -829,10 +829,11 @@ impl EmbyClient {
             query.push(("UserId", admin_id.as_str()));
         }
 
+        let client = self.http_client()?;
         let auth_header = self.build_auth_header(admin_id_opt.as_deref());
         let request = self
             .apply_auth(
-                self.client
+                client
                     .post(&url)
                     .query(&query)
                     .header("Content-Type", "text/plain; charset=utf-8")
@@ -882,10 +883,11 @@ impl EmbyClient {
     }
 
     pub async fn refresh_item_metadata(&self, item_id: &str) -> Result<(), EmbyError> {
+        let client = self.http_client()?;
         let clean_id = Self::validate_item_id(item_id)?;
         let url = self.url(&format!("/Items/{clean_id}/Refresh"));
         let req = self.apply_auth(
-            self.client
+            client
                 .post(&url)
                 .query(&[("api_key", &self.config.api_key)]),
         );
@@ -909,7 +911,7 @@ impl EmbyClient {
         }
         tokio::time::sleep(Duration::from_millis(1500)).await;
         let item_url = self.url(&format!("/Items/{clean_id}"));
-        let poll_req = self.apply_auth(self.client.get(&item_url).query(&[
+        let poll_req = self.apply_auth(client.get(&item_url).query(&[
             ("Fields", "MediaStreams"),
             ("api_key", &self.config.api_key),
         ]));

@@ -157,6 +157,21 @@ class RecognitionSettingsViewModelTest {
             advanceUntilIdle()
             assertEquals(true, blockViewModel.uiState.value.meteredDownloadBlocked)
             assertEquals(0, blockViewModel.uiState.value.installedModels.size)
+
+            val allowViewModel = createViewModel(
+                port = FakeRecognitionSettingsPort(),
+                generalSettings = FakeGeneralSettingsForRecognition(
+                    GeneralSettings(meteredDownloadPolicy = MeteredDownloadPolicy.ALLOW),
+                ),
+                networkStatus = NetworkStatusPort { true },
+            )
+            advanceUntilIdle()
+
+            allowViewModel.downloadLocalModel("sensevoice")
+            advanceUntilIdle()
+            assertEquals(null, allowViewModel.uiState.value.pendingMeteredDownloadModelId)
+            assertEquals(false, allowViewModel.uiState.value.meteredDownloadBlocked)
+            assertEquals(1, allowViewModel.uiState.value.installedModels.size)
         }
 
     private fun createViewModel(

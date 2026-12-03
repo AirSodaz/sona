@@ -10,6 +10,7 @@ import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.MonitorHeart
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.sona.android.app.R
@@ -68,7 +69,7 @@ internal enum class SettingsSection(
     NETWORK(
         route = "network",
         labelRes = R.string.settings_network_heading,
-        icon = Icons.Rounded.Language,
+        icon = Icons.Rounded.Public,
         category = SettingsCategory.APP_AND_SUPPORT,
     ),
     DIAGNOSTICS_LOGS(

@@ -92,7 +92,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 
 class SonaAppContainer(context: Context) {
@@ -101,7 +104,16 @@ class SonaAppContainer(context: Context) {
     private val appDataDir = appContext.filesDir.absolutePath
     private val bootstrapPort = UniffiSonaBootstrapAdapter()
     private val appearanceSettingsRepository = AndroidAppearanceSettingsRepository.create(appContext)
-    private val generalSettingsRepository = AndroidGeneralSettingsRepository.create(appContext, BuildConfig.DEBUG)
+    private val syncSecretStore = AndroidSyncSecretStore.create(appContext)
+    private val syncSecretStoreRegistration = UniffiSyncSecretStoreRegistrar().apply {
+        register(appDataDir, syncSecretStore)
+    }
+    private val generalSettingsRepository = AndroidGeneralSettingsRepository.create(
+        appContext,
+        BuildConfig.DEBUG,
+        secretStore = syncSecretStore,
+    )
+    private val initialNetworkSettingsApplied = CompletableDeferred<Unit>()
     private val fileLogger = AndroidFileLogger(
         context = appContext,
         initialLevel = if (BuildConfig.DEBUG) AppLogLevel.DEBUG else AppLogLevel.INFO,
@@ -109,10 +121,20 @@ class SonaAppContainer(context: Context) {
     ).also { logger ->
         UniffiMobileLoggerAdapter.setSink(logger::append)
         processScope.launch(Dispatchers.IO) {
-            runCatching {
+            try {
                 generalSettingsRepository.settings.collect { settings ->
-                    logger.applyLogLevel(settings.logLevel)
-                    UniffiNetworkProxyAdapter.applyGlobalProxy(settings.networkProxy)
+                    runCatching {
+                        logger.applyLogLevel(settings.logLevel)
+                        UniffiNetworkProxyAdapter.applyGlobalProxy(settings.networkProxy, appContext)
+                    }
+                    if (!initialNetworkSettingsApplied.isCompleted) {
+                        initialNetworkSettingsApplied.complete(Unit)
+                    }
+                }
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                if (!initialNetworkSettingsApplied.isCompleted) {
+                    initialNetworkSettingsApplied.complete(Unit)
                 }
             }
         }
@@ -140,10 +162,6 @@ class SonaAppContainer(context: Context) {
         generalSettingsRepository,
         onlineAsrCatalogAdapter,
     )
-    private val syncSecretStore = AndroidSyncSecretStore.create(appContext)
-    private val syncSecretStoreRegistration = UniffiSyncSecretStoreRegistrar().apply {
-        register(appDataDir, syncSecretStore)
-    }
     private val sync = UniffiSyncAdapter(
         appDataDir = appDataDir,
         onSyncDataChanged = onlineAsrConfigAdapter::refreshFromStore,
@@ -174,6 +192,12 @@ class SonaAppContainer(context: Context) {
     private val recordingIds = UuidRecordingIdPort()
 
     val loadSonaBootstrap = LoadSonaBootstrap(bootstrapPort)
+    suspend fun awaitInitialNetworkSettingsApplied(timeoutMillis: Long = 1_500L) {
+        withTimeoutOrNull(timeoutMillis) {
+            initialNetworkSettingsApplied.await()
+        }
+    }
+
     val appearanceSettings: AppearanceSettingsPort = appearanceSettingsRepository
     val generalSettings: GeneralSettingsPort = generalSettingsRepository
     val appLogs: AppLogPort = fileLogger
@@ -181,7 +205,7 @@ class SonaAppContainer(context: Context) {
     val appUpdateDownloader: AppUpdateDownloadPort = appUpdates
     val apkInstaller: ApkInstallerPort = apkInstallerAdapter
     val networkStatus: NetworkStatusPort = networkStatusAdapter
-    val networkProxyTest: NetworkProxyTestPort = UniffiNetworkProxyAdapter()
+    val networkProxyTest: NetworkProxyTestPort = UniffiNetworkProxyAdapter(appContext)
     val storageUsage: StorageUsagePort = UniffiStorageUsageAdapter(appDataDir, appContext.cacheDir)
     val diagnostics: DiagnosticsPort = UniffiDiagnosticsAdapter(
         appDataDir = appDataDir,
@@ -202,6 +226,7 @@ class SonaAppContainer(context: Context) {
     val llmConfiguration: LlmConfigurationPort = llmConfigurationRepository
     val llmTasks: LlmTaskPort = object : LlmTaskPort {
         private suspend fun adapter(): UniffiLlmAdapter {
+            awaitInitialNetworkSettingsApplied()
             val config = llmConfigurationRepository.configuration.first()
             check(config.configured) { "LLM configuration is missing." }
             val key = llmConfigurationRepository.loadApiKey().orEmpty()

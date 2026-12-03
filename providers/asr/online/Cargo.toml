@@ -11,11 +11,11 @@ role = "provider"
 
 [dependencies]
 aimux-core = { workspace = true }
+aimux-provider-utils = { workspace = true }
 aimux-providers = { workspace = true }
 async-trait = { workspace = true }
 base64 = { workspace = true }
 futures-util = { workspace = true }
-parking_lot = { workspace = true }
 log = { workspace = true }
 reqwest = { workspace = true, features = ["rustls", "json", "multipart"] }
 serde = { workspace = true }
@@ -29,3 +29,6 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 rustls-pki-types = "1"
 webpki-roots = "0.26"
 uuid = { workspace = true }
+
+[dev-dependencies]
+parking_lot = { workspace = true }

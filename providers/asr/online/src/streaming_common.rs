@@ -339,6 +339,16 @@ async fn establish_socks4_tunnel<S: AsyncRead + AsyncWrite + Unpin>(
     Ok(())
 }
 
+const WS_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+const WS_PROXY_HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+async fn connect_tcp_with_timeout(host: &str, port: u16) -> Result<TcpStream, String> {
+    tokio::time::timeout(WS_CONNECT_TIMEOUT, TcpStream::connect((host, port)))
+        .await
+        .map_err(|_| format!("TCP connection to {host}:{port} timed out"))?
+        .map_err(|e| e.to_string())
+}
+
 async fn open_proxied_tcp_stream(
     proxy_url: &str,
     username: Option<&str>,
@@ -349,7 +359,7 @@ async fn open_proxied_tcp_stream(
     let parsed = validate_proxy_url(proxy_url).map_err(|e| e.to_string())?;
     let resolved_user = username.or(parsed.username.as_deref());
     let resolved_pass = password.or(parsed.password.as_deref());
-    let tcp = TcpStream::connect((parsed.host.as_str(), parsed.port))
+    let tcp = connect_tcp_with_timeout(parsed.host.as_str(), parsed.port)
         .await
         .map_err(|e| format!("Failed to connect to proxy {}: {e}", parsed.normalized_url))?;
 
@@ -357,57 +367,65 @@ async fn open_proxied_tcp_stream(
         let connector = build_proxy_tls_connector().map_err(|e| e.to_string())?;
         let server_name = rustls_pki_types::ServerName::try_from(parsed.host.clone())
             .map_err(|e| format!("Invalid proxy TLS server name '{}': {e}", parsed.host))?;
-        let tls = connector
-            .connect(server_name, tcp)
-            .await
-            .map_err(|e| format!("Proxy TLS handshake failed: {e}"))?;
+        let tls = tokio::time::timeout(
+            WS_PROXY_HANDSHAKE_TIMEOUT,
+            connector.connect(server_name, tcp),
+        )
+        .await
+        .map_err(|_| "Proxy TLS handshake timed out".to_string())?
+        .map_err(|e| format!("Proxy TLS handshake failed: {e}"))?;
         ProxyTcpStream::Tls(Box::new(tls))
     } else {
         ProxyTcpStream::Plain(tcp)
     };
 
-    match parsed.scheme.as_str() {
-        "http" | "https" => establish_http_connect(
-            &mut stream,
-            target_host,
-            target_port,
-            resolved_user,
-            resolved_pass,
-        )
-        .await
-        .map_err(|e| e.to_string())?,
-        "socks5" => establish_socks5_tunnel(
-            &mut stream,
-            target_host,
-            target_port,
-            resolved_user,
-            resolved_pass,
-            false,
-        )
-        .await
-        .map_err(|e| e.to_string())?,
-        "socks5h" => establish_socks5_tunnel(
-            &mut stream,
-            target_host,
-            target_port,
-            resolved_user,
-            resolved_pass,
-            true,
-        )
-        .await
-        .map_err(|e| e.to_string())?,
-        "socks4" => {
-            establish_socks4_tunnel(&mut stream, target_host, target_port, resolved_user, false)
-                .await
-                .map_err(|e| e.to_string())?
+    let tunnel_fut = async {
+        match parsed.scheme.as_str() {
+            "http" | "https" => establish_http_connect(
+                &mut stream,
+                target_host,
+                target_port,
+                resolved_user,
+                resolved_pass,
+            )
+            .await
+            .map_err(|e| e.to_string()),
+            "socks5" => establish_socks5_tunnel(
+                &mut stream,
+                target_host,
+                target_port,
+                resolved_user,
+                resolved_pass,
+                false,
+            )
+            .await
+            .map_err(|e| e.to_string()),
+            "socks5h" => establish_socks5_tunnel(
+                &mut stream,
+                target_host,
+                target_port,
+                resolved_user,
+                resolved_pass,
+                true,
+            )
+            .await
+            .map_err(|e| e.to_string()),
+            "socks4" => {
+                establish_socks4_tunnel(&mut stream, target_host, target_port, resolved_user, false)
+                    .await
+                    .map_err(|e| e.to_string())
+            }
+            "socks4a" => {
+                establish_socks4_tunnel(&mut stream, target_host, target_port, resolved_user, true)
+                    .await
+                    .map_err(|e| e.to_string())
+            }
+            other => Err(format!("Unsupported proxy scheme '{other}'")),
         }
-        "socks4a" => {
-            establish_socks4_tunnel(&mut stream, target_host, target_port, resolved_user, true)
-                .await
-                .map_err(|e| e.to_string())?
-        }
-        other => return Err(format!("Unsupported proxy scheme '{other}'")),
-    }
+    };
+    tokio::time::timeout(WS_PROXY_HANDSHAKE_TIMEOUT, tunnel_fut)
+        .await
+        .map_err(|_| "Proxy tunnel handshake timed out".to_string())??;
 
     Ok(stream)
 }
@@ -430,23 +448,21 @@ where
     let uri_string = uri.to_string();
 
     let proxy_cfg = global_network_proxy_config();
-    let plan = proxy_cfg.resolve_plan().map_err(|e| e.to_string())?;
+    let plan = proxy_cfg
+        .resolve_plan()
+        .map_err(|e| sona_core::network::sanitize_proxy_error_text(&e.to_string(), &proxy_cfg))?;
 
     let stream = match plan {
-        ResolvedProxyPlan::Direct => ProxyTcpStream::Plain(
-            TcpStream::connect((target_host.as_str(), target_port))
-                .await
-                .map_err(|e| e.to_string())?,
-        ),
+        ResolvedProxyPlan::Direct => {
+            ProxyTcpStream::Plain(connect_tcp_with_timeout(&target_host, target_port).await?)
+        }
         ResolvedProxyPlan::System { no_proxy } => {
             if let Some(sys_proxy) = env_system_proxy_url_for_target(&uri_string, &no_proxy) {
-                open_proxied_tcp_stream(&sys_proxy, None, None, &target_host, target_port).await?
+                open_proxied_tcp_stream(&sys_proxy, None, None, &target_host, target_port)
+                    .await
+                    .map_err(|e| sona_core::network::sanitize_proxy_error_text(&e, &proxy_cfg))?
             } else {
-                ProxyTcpStream::Plain(
-                    TcpStream::connect((target_host.as_str(), target_port))
-                        .await
-                        .map_err(|e| e.to_string())?,
-                )
+                ProxyTcpStream::Plain(connect_tcp_with_timeout(&target_host, target_port).await?)
             }
         }
         ResolvedProxyPlan::Custom {
@@ -456,11 +472,7 @@ where
             no_proxy,
         } => {
             if should_bypass_host(&target_host, &no_proxy) {
-                ProxyTcpStream::Plain(
-                    TcpStream::connect((target_host.as_str(), target_port))
-                        .await
-                        .map_err(|e| e.to_string())?,
-                )
+                ProxyTcpStream::Plain(connect_tcp_with_timeout(&target_host, target_port).await?)
             } else {
                 open_proxied_tcp_stream(
                     &proxy_url,
@@ -469,14 +481,19 @@ where
                     &target_host,
                     target_port,
                 )
-                .await?
+                .await
+                .map_err(|e| sona_core::network::sanitize_proxy_error_text(&e, &proxy_cfg))?
             }
         }
     };
 
-    tokio_tungstenite::client_async_tls_with_config(req, stream, None, None)
-        .await
-        .map_err(|e| e.to_string())
+    tokio::time::timeout(
+        WS_CONNECT_TIMEOUT,
+        tokio_tungstenite::client_async_tls_with_config(req, stream, None, None),
+    )
+    .await
+    .map_err(|_| "WebSocket handshake timed out".to_string())?
+    .map_err(|e| sona_core::network::sanitize_proxy_error_text(&e.to_string(), &proxy_cfg))
 }
 
 pub fn new_segment_id() -> String {

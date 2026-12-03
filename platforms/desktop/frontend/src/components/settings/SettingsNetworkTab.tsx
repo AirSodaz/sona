@@ -1,6 +1,6 @@
 import { Download, Globe, Network, RefreshCw, ShieldAlert } from 'lucide-react';
 import type React from 'react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   getNetworkStatus,
@@ -34,12 +34,33 @@ const DEFAULT_PROXY_CONFIG: NetworkProxyConfig = {
   url: '',
   username: '',
   password: '',
-  bypass: 'localhost,127.0.0.1,::1',
+  bypass: 'localhost,127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,*.local',
 };
 
-function isValidCustomProxyUrl(raw: string): boolean {
+function toPersistedProxy(draft: NetworkProxyConfig): NetworkProxyConfig {
+  return {
+    mode: draft.mode,
+    url: draft.url.trim(),
+    username: draft.username?.trim() || undefined,
+    password: draft.password || undefined,
+    bypass: draft.bypass.trim() || DEFAULT_PROXY_CONFIG.bypass,
+  };
+}
+
+function hasWhitespaceOrControlChars(value: string): boolean {
+  if (/\s/.test(value)) return true;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function isValidCustomProxyUrl(raw: string): boolean {
   const trimmed = raw.trim();
-  if (!trimmed) return false;
+  if (!trimmed || hasWhitespaceOrControlChars(trimmed)) return false;
   const normalized = trimmed.includes('://') ? trimmed : `http://${trimmed}`;
   try {
     const parsed = new URL(normalized);
@@ -48,15 +69,20 @@ function isValidCustomProxyUrl(raw: string): boolean {
       return false;
     }
     const authority = normalized.slice(normalized.indexOf('://') + 3).split(/[/?#]/)[0] ?? '';
+    if (!authority) {
+      return false;
+    }
     const hostPort = authority.includes('@')
       ? authority.slice(authority.lastIndexOf('@') + 1)
       : authority;
     const portMatch = hostPort.startsWith('[')
-      ? /^\[[^\]]+\]:(\d+)$/.exec(hostPort)
-      : /^[^:]+:(\d+)$/.exec(hostPort);
+      ? /^\[([^\]]+)\]:(\d+)$/.exec(hostPort)
+      : /^([^:]+):(\d+)$/.exec(hostPort);
     if (!portMatch) return false;
-    const port = Number(portMatch[1]);
-    return Boolean(parsed.hostname) && Number.isInteger(port) && port >= 1 && port <= 65535;
+    const port = Number(portMatch[2]);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
+    const hostCheck = new URL(`http://${hostPort}`);
+    return Boolean(hostCheck.hostname);
   } catch {
     return false;
   }
@@ -118,6 +144,7 @@ export function SettingsNetworkTab(): React.JSX.Element {
   const [statusLoading, setStatusLoading] = useState(false);
   const [proxyTesting, setProxyTesting] = useState(false);
   const [proxyTestResult, setProxyTestResult] = useState<ProxyTestResult | null>(null);
+  const proxyTestRequestIdRef = useRef(0);
 
   const refreshNetworkStatus = useCallback(async () => {
     setStatusLoading(true);
@@ -137,6 +164,8 @@ export function SettingsNetworkTab(): React.JSX.Element {
 
   const updateProxy = useCallback(
     (patch: Partial<NetworkProxyConfig>) => {
+      proxyTestRequestIdRef.current += 1;
+      setProxyTesting(false);
       setProxyTestResult(null);
       const nextDraft: NetworkProxyConfig = {
         ...proxyDraft,
@@ -144,7 +173,7 @@ export function SettingsNetworkTab(): React.JSX.Element {
       };
       setProxyDraft(nextDraft);
       if (nextDraft.mode !== 'custom' || isValidCustomProxyUrl(nextDraft.url)) {
-        updateConfig({ networkProxy: nextDraft });
+        updateConfig({ networkProxy: toPersistedProxy(nextDraft) });
       }
     },
     [proxyDraft, updateConfig]
@@ -183,20 +212,27 @@ export function SettingsNetworkTab(): React.JSX.Element {
   );
 
   const handleTestProxy = useCallback(async () => {
+    const requestId = ++proxyTestRequestIdRef.current;
     setProxyTesting(true);
     setProxyTestResult(null);
     try {
-      const result = await testNetworkProxy(proxy);
-      setProxyTestResult(result);
+      const result = await testNetworkProxy(toPersistedProxy(proxy));
+      if (proxyTestRequestIdRef.current === requestId) {
+        setProxyTestResult(result);
+      }
     } catch (error) {
-      setProxyTestResult({
-        ok: false,
-        latencyMs: 0,
-        testedUrl: 'https://github.com',
-        error: String(error),
-      });
+      if (proxyTestRequestIdRef.current === requestId) {
+        setProxyTestResult({
+          ok: false,
+          latencyMs: 0,
+          testedUrl: 'https://github.com',
+          error: String(error),
+        });
+      }
     } finally {
-      setProxyTesting(false);
+      if (proxyTestRequestIdRef.current === requestId) {
+        setProxyTesting(false);
+      }
     }
   }, [proxy]);
 
@@ -292,12 +328,17 @@ export function SettingsNetworkTab(): React.JSX.Element {
     [t]
   );
 
+  const customProxyUrlMissing = proxy.mode === 'custom' && proxy.url.trim().length === 0;
   const customProxyUrlInvalid =
     proxy.mode === 'custom' && proxy.url.trim().length > 0 && !isValidCustomProxyUrl(proxy.url);
+  const customGithubMissing =
+    githubMirror === 'custom' && githubCustomMirrorUrl.trim().length === 0;
   const customGithubInvalid =
     githubMirror === 'custom' &&
     githubCustomMirrorUrl.trim().length > 0 &&
     !normalizeCustomGitHubMirrorPrefix(githubCustomMirrorUrl);
+  const customHfMissing =
+    huggingfaceMirror === 'custom' && huggingfaceCustomMirrorUrl.trim().length === 0;
   const customHfInvalid =
     huggingfaceMirror === 'custom' &&
     huggingfaceCustomMirrorUrl.trim().length > 0 &&
@@ -357,20 +398,30 @@ export function SettingsNetworkTab(): React.JSX.Element {
               id="settings-network-proxy-url"
               title={t('settings.network.proxy_url', { defaultValue: 'Proxy Address' })}
               hint={
-                customProxyUrlInvalid
-                  ? t('settings.network.proxy_url_invalid', {
-                      defaultValue:
-                        'Enter a valid HTTP, HTTPS, or SOCKS5 proxy URL including port (e.g. http://127.0.0.1:7890).',
-                    })
-                  : t('settings.network.proxy_url_hint', {
-                      defaultValue: 'Supports http://, https://, socks5://, and socks5h://.',
-                    })
+                <span id="settings-network-proxy-url-hint">
+                  {customProxyUrlInvalid
+                    ? t('settings.network.proxy_url_invalid', {
+                        defaultValue:
+                          'Enter a valid HTTP, HTTPS, or SOCKS5 proxy URL including port (e.g. http://127.0.0.1:7890).',
+                      })
+                    : customProxyUrlMissing
+                      ? t('settings.network.proxy_url_required', {
+                          defaultValue:
+                            'Enter a valid proxy URL above to activate Custom Proxy mode.',
+                        })
+                      : t('settings.network.proxy_url_hint', {
+                          defaultValue: 'Supports http://, https://, socks5://, and socks5h://.',
+                        })}
+                </span>
               }
               indent
             >
               <input
                 id="settings-network-proxy-url-input"
                 type="text"
+                aria-label={t('settings.network.proxy_url', { defaultValue: 'Proxy Address' })}
+                aria-invalid={customProxyUrlInvalid}
+                aria-describedby="settings-network-proxy-url-hint"
                 className={`settings-input ${customProxyUrlInvalid ? 'invalid' : ''}`}
                 style={{ width: '280px' }}
                 placeholder="http://127.0.0.1:7890"
@@ -387,6 +438,9 @@ export function SettingsNetworkTab(): React.JSX.Element {
               <input
                 id="settings-network-proxy-username-input"
                 type="text"
+                aria-label={t('settings.network.proxy_username', {
+                  defaultValue: 'Username (Optional)',
+                })}
                 className="settings-input"
                 style={{ width: '220px' }}
                 value={proxy.username ?? ''}
@@ -402,6 +456,9 @@ export function SettingsNetworkTab(): React.JSX.Element {
               <input
                 id="settings-network-proxy-password-input"
                 type="password"
+                aria-label={t('settings.network.proxy_password', {
+                  defaultValue: 'Password (Optional)',
+                })}
                 className="settings-input"
                 style={{ width: '220px' }}
                 value={proxy.password ?? ''}
@@ -412,18 +469,24 @@ export function SettingsNetworkTab(): React.JSX.Element {
             <SettingsItem
               id="settings-network-proxy-bypass"
               title={t('settings.network.proxy_bypass', { defaultValue: 'Bypass List' })}
-              hint={t('settings.network.proxy_bypass_hint', {
-                defaultValue:
-                  'Comma-separated hosts or CIDR ranges that bypass the proxy. Loopback (localhost, 127.0.0.1, ::1) is always bypassed by default.',
-              })}
+              hint={
+                <span id="settings-network-proxy-bypass-hint">
+                  {t('settings.network.proxy_bypass_hint', {
+                    defaultValue:
+                      'Comma-separated hosts or CIDR ranges that bypass the proxy. Loopback (localhost, 127.0.0.1, ::1) is always bypassed by default.',
+                  })}
+                </span>
+              }
               indent
             >
               <input
                 id="settings-network-proxy-bypass-input"
                 type="text"
+                aria-label={t('settings.network.proxy_bypass', { defaultValue: 'Bypass List' })}
+                aria-describedby="settings-network-proxy-bypass-hint"
                 className="settings-input"
                 style={{ width: '280px' }}
-                placeholder="localhost,127.0.0.1,::1"
+                placeholder={DEFAULT_PROXY_CONFIG.bypass}
                 value={proxy.bypass}
                 onChange={(e) => updateProxy({ bypass: e.target.value })}
               />
@@ -435,20 +498,22 @@ export function SettingsNetworkTab(): React.JSX.Element {
           id="settings-network-proxy-test"
           title={t('settings.network.proxy_test_title', { defaultValue: 'Connection Test' })}
           hint={
-            proxyTestResult
-              ? proxyTestResult.ok
-                ? t('settings.network.proxy_test_success', {
-                    ms: proxyTestResult.latencyMs,
-                    url: proxyTestResult.testedUrl,
-                    defaultValue: `Connected to ${proxyTestResult.testedUrl} (${proxyTestResult.latencyMs} ms)`,
-                  })
-                : t('settings.network.proxy_test_failed', {
-                    error: proxyTestResult.error ?? 'Unknown error',
-                    defaultValue: `Connection failed: ${proxyTestResult.error ?? 'Unknown error'}`,
-                  })
-              : t('settings.network.proxy_test_hint', {
-                  defaultValue: 'Verify connectivity using the active proxy configuration.',
-                })
+            <span role="status" aria-live="polite">
+              {proxyTestResult
+                ? proxyTestResult.ok
+                  ? t('settings.network.proxy_test_success', {
+                      ms: proxyTestResult.latencyMs,
+                      url: proxyTestResult.testedUrl,
+                      defaultValue: `Connected to ${proxyTestResult.testedUrl} (${proxyTestResult.latencyMs} ms)`,
+                    })
+                  : t('settings.network.proxy_test_failed', {
+                      error: proxyTestResult.error ?? 'Unknown error',
+                      defaultValue: `Connection failed: ${proxyTestResult.error ?? 'Unknown error'}`,
+                    })
+                : t('settings.network.proxy_test_hint', {
+                    defaultValue: 'Verify connectivity using the active proxy configuration.',
+                  })}
+            </span>
           }
         >
           <Button
@@ -502,19 +567,31 @@ export function SettingsNetworkTab(): React.JSX.Element {
               defaultValue: 'Custom GitHub Mirror Prefix',
             })}
             hint={
-              customGithubInvalid
-                ? t('settings.network.custom_mirror_invalid', {
-                    defaultValue: 'Enter a valid http:// or https:// mirror URL.',
-                  })
-                : t('settings.network.github_custom_url_hint', {
-                    defaultValue: 'Prefix prepended to GitHub URLs, e.g. https://ghproxy.net/',
-                  })
+              <span id="settings-network-github-custom-url-hint">
+                {customGithubInvalid
+                  ? t('settings.network.custom_mirror_invalid', {
+                      defaultValue: 'Enter a valid http:// or https:// mirror URL.',
+                    })
+                  : customGithubMissing
+                    ? t('settings.network.custom_mirror_required', {
+                        defaultValue:
+                          'Enter a valid mirror URL above to activate Custom Mirror mode.',
+                      })
+                    : t('settings.network.github_custom_url_hint', {
+                        defaultValue: 'Prefix prepended to GitHub URLs, e.g. https://ghproxy.net/',
+                      })}
+              </span>
             }
             indent
           >
             <input
               id="settings-network-github-custom-url-input"
               type="text"
+              aria-label={t('settings.network.github_custom_url', {
+                defaultValue: 'Custom GitHub Mirror Prefix',
+              })}
+              aria-invalid={customGithubInvalid}
+              aria-describedby="settings-network-github-custom-url-hint"
               className={`settings-input ${customGithubInvalid ? 'invalid' : ''}`}
               style={{ width: '280px' }}
               placeholder="https://ghproxy.net/"
@@ -553,20 +630,32 @@ export function SettingsNetworkTab(): React.JSX.Element {
               defaultValue: 'Custom Hugging Face Mirror URL',
             })}
             hint={
-              customHfInvalid
-                ? t('settings.network.custom_mirror_invalid', {
-                    defaultValue: 'Enter a valid http:// or https:// mirror URL.',
-                  })
-                : t('settings.network.huggingface_custom_url_hint', {
-                    defaultValue:
-                      'Mirror origin replacing https://huggingface.co, e.g. https://hf-mirror.com',
-                  })
+              <span id="settings-network-huggingface-custom-url-hint">
+                {customHfInvalid
+                  ? t('settings.network.custom_mirror_invalid', {
+                      defaultValue: 'Enter a valid http:// or https:// mirror URL.',
+                    })
+                  : customHfMissing
+                    ? t('settings.network.custom_mirror_required', {
+                        defaultValue:
+                          'Enter a valid mirror URL above to activate Custom Mirror mode.',
+                      })
+                    : t('settings.network.huggingface_custom_url_hint', {
+                        defaultValue:
+                          'Mirror origin replacing https://huggingface.co, e.g. https://hf-mirror.com',
+                      })}
+              </span>
             }
             indent
           >
             <input
               id="settings-network-huggingface-custom-url-input"
               type="text"
+              aria-label={t('settings.network.huggingface_custom_url', {
+                defaultValue: 'Custom Hugging Face Mirror URL',
+              })}
+              aria-invalid={customHfInvalid}
+              aria-describedby="settings-network-huggingface-custom-url-hint"
               className={`settings-input ${customHfInvalid ? 'invalid' : ''}`}
               style={{ width: '280px' }}
               placeholder="https://hf-mirror.com"

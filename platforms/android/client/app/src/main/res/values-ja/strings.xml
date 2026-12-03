@@ -601,14 +601,14 @@
     <string name="network_proxy_mode_direct_desc">システムプロキシをバイパスして直接接続します</string>
     <string name="network_proxy_mode_custom_desc">アプリの通信をカスタム HTTP / HTTPS / SOCKS5 プロキシ経由でルーティングします</string>
     <string name="network_proxy_address">プロキシアドレス</string>
-    <string name="network_proxy_address_hint">http://、https://、socks5://、socks5h://（ホストとポート必須）に対応しています。</string>
+    <string name="network_proxy_address_hint">http://、https://、socks5://、socks5h://、socks4://、socks4a://（ホストとポート必須）に対応しています。</string>
     <string name="network_proxy_address_invalid">ホストとポートを含む有効なプロキシ URL（例: http://127.0.0.1:7890）を入力してください。</string>
     <string name="network_proxy_auth">プロキシ認証</string>
     <string name="network_proxy_auth_none">なし</string>
     <string name="network_proxy_username">ユーザー名（任意）</string>
     <string name="network_proxy_password">パスワード（任意）</string>
     <string name="network_proxy_bypass">バイパスリスト</string>
-    <string name="network_proxy_bypass_hint">カンマ区切りでプロキシをバイパスするホストを指定します。ループバック（localhost、127.0.0.1、::1）は常にバイパスされます。</string>
+    <string name="network_proxy_bypass_hint">カンマ区切りでプロキシをバイパスするホストを指定します。ループバック（localhost、127.0.0.1、::1）は常にバイパスされ、既定リストには一般的な LAN/プライベート範囲も含まれます。</string>
     <string name="network_proxy_test_title">接続テスト</string>
     <string name="network_proxy_test_action">テスト</string>
     <string name="network_proxy_testing">テスト中…</string>

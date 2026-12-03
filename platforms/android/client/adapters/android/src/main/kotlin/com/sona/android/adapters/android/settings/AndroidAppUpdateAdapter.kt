@@ -20,12 +20,15 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.net.Authenticator
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
+import java.net.PasswordAuthentication
 import java.net.Proxy
 import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -86,26 +89,24 @@ class AndroidAppUpdateAdapter internal constructor(
     }
 
     private fun fetchManifestUtf8(manifestUrl: String, proxy: NetworkProxyConfig): String {
-        val url = URL(manifestUrl)
-        val connection = connectionFactory(url, proxy)
-        return try {
-            applyProxyAuthHeaderIfNeeded(url, connection, proxy)
-            connection.requestMethod = "GET"
-            connection.instanceFollowRedirects = true
-            connection.connectTimeout = CONNECT_TIMEOUT_MILLIS
-            connection.readTimeout = READ_TIMEOUT_MILLIS
-            connection.useCaches = false
-            connection.setRequestProperty("Accept", "application/json")
-            connection.setRequestProperty("User-Agent", "Sona-Android-Update")
-
-            val responseCode = connection.responseCode
-            if (responseCode !in 200..299) {
-                throw IOException("Unexpected update response ($responseCode)")
-            }
-            connection.inputStream.use(::readLimitedUtf8)
-        } finally {
-            connection.disconnect()
-        }
+        return withProxiedConnectionFollowingRedirects(
+            initialUrl = URL(manifestUrl),
+            proxy = proxy,
+            configure = { connection, _ ->
+                connection.requestMethod = "GET"
+                connection.connectTimeout = CONNECT_TIMEOUT_MILLIS
+                connection.readTimeout = READ_TIMEOUT_MILLIS
+                connection.useCaches = false
+                connection.setRequestProperty("Accept", "application/json")
+                connection.setRequestProperty("User-Agent", "Sona-Android-Update")
+            },
+            consume = { connection, responseCode, _ ->
+                if (responseCode !in 200..299) {
+                    throw IOException("Unexpected update response ($responseCode)")
+                }
+                connection.inputStream.use(::readLimitedUtf8)
+            },
+        )
     }
 
     override suspend fun downloadApk(
@@ -179,112 +180,157 @@ class AndroidAppUpdateAdapter internal constructor(
     ) {
         val existingBytes = if (partFile.isFile) partFile.length() else 0L
         val shouldResume = existingBytes in 1L until asset.sizeBytes
-        val url = URL(candidateUrl)
-        val connection = connectionFactory(url, proxy)
-        try {
-            applyProxyAuthHeaderIfNeeded(url, connection, proxy)
-            connection.requestMethod = "GET"
-            connection.instanceFollowRedirects = true
-            connection.connectTimeout = CONNECT_TIMEOUT_MILLIS
-            connection.readTimeout = DOWNLOAD_READ_TIMEOUT_MILLIS
-            connection.useCaches = false
-            connection.setRequestProperty("User-Agent", "Sona-Android-Update")
-            if (shouldResume) {
-                connection.setRequestProperty("Range", "bytes=$existingBytes-")
-            }
-
-            val responseCode = connection.responseCode
-            if (responseCode == HTTP_RANGE_NOT_SATISFIABLE) {
-                partFile.delete()
-                throw IOException("Range not satisfiable; restarting download")
-            }
-            if (responseCode !in 200..299) {
-                throw IOException("Unexpected APK download status ($responseCode)")
-            }
-
-            val append = shouldResume && responseCode == HttpURLConnection.HTTP_PARTIAL
-            val startingBytes = if (append) existingBytes else 0L
-            val contentLength = connection.contentLengthLongCompat()
-            val expectedTotal = when {
-                append && contentLength > 0L -> startingBytes + contentLength
-                !append && contentLength > 0L -> contentLength
-                else -> asset.sizeBytes
-            }
-
-            var downloaded = startingBytes
-            var lastReportedBytes = -1L
-            var lastReportMs = 0L
-
-            onProgress(
-                AppUpdateDownloadProgress(
-                    downloadedBytes = downloaded,
-                    totalBytes = expectedTotal,
-                    stage = AppUpdateDownloadStage.DOWNLOADING,
-                ),
-            )
-
-            connection.inputStream.use { input ->
-                FileOutputStream(partFile, append).use { output ->
-                    val buffer = ByteArray(DOWNLOAD_BUFFER_BYTES)
-                    while (true) {
-                        coroutineContext.ensureActive()
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        output.write(buffer, 0, read)
-                        downloaded += read
-                        val now = System.currentTimeMillis()
-                        if (downloaded - lastReportedBytes >= PROGRESS_BYTE_STEP ||
-                            now - lastReportMs >= PROGRESS_TIME_STEP_MS
-                        ) {
-                            lastReportedBytes = downloaded
-                            lastReportMs = now
-                            onProgress(
-                                AppUpdateDownloadProgress(
-                                    downloadedBytes = downloaded,
-                                    totalBytes = expectedTotal,
-                                    stage = AppUpdateDownloadStage.DOWNLOADING,
-                                ),
-                            )
-                        }
-                    }
-                    output.flush()
+        val activeContext = coroutineContext
+        val downloadedResult = withProxiedConnectionFollowingRedirects(
+            initialUrl = URL(candidateUrl),
+            proxy = proxy,
+            configure = { connection, _ ->
+                connection.requestMethod = "GET"
+                connection.connectTimeout = CONNECT_TIMEOUT_MILLIS
+                connection.readTimeout = DOWNLOAD_READ_TIMEOUT_MILLIS
+                connection.useCaches = false
+                connection.setRequestProperty("User-Agent", "Sona-Android-Update")
+                if (shouldResume) {
+                    connection.setRequestProperty("Range", "bytes=$existingBytes-")
                 }
-            }
+            },
+            consume = { connection, responseCode, _ ->
+                if (responseCode == HTTP_RANGE_NOT_SATISFIABLE) {
+                    partFile.delete()
+                    throw IOException("Range not satisfiable; restarting download")
+                }
+                if (responseCode !in 200..299) {
+                    throw IOException("Unexpected APK download status ($responseCode)")
+                }
 
-            onProgress(
-                AppUpdateDownloadProgress(
-                    downloadedBytes = partFile.length(),
-                    totalBytes = expectedTotal,
-                    stage = AppUpdateDownloadStage.VERIFYING,
-                ),
-            )
+                val append = shouldResume && responseCode == HttpURLConnection.HTTP_PARTIAL
+                val startingBytes = if (append) existingBytes else 0L
+                val contentLength = connection.contentLengthLongCompat()
+                val expectedTotal = when {
+                    append && contentLength > 0L -> startingBytes + contentLength
+                    !append && contentLength > 0L -> contentLength
+                    else -> asset.sizeBytes
+                }
 
-            if (!verifyFileSha256(partFile, asset.sha256)) {
-                partFile.delete()
-                throw AppUpdateException(
-                    AppUpdateErrorCategory.VERIFICATION_FAILED,
-                    "Downloaded APK checksum verification failed",
+                var downloaded = startingBytes
+                var lastReportedBytes = -1L
+                var lastReportMs = 0L
+
+                onProgress(
+                    AppUpdateDownloadProgress(
+                        downloadedBytes = downloaded,
+                        totalBytes = expectedTotal,
+                        stage = AppUpdateDownloadStage.DOWNLOADING,
+                    ),
                 )
-            }
 
-            if (finalFile.exists() && !finalFile.delete()) {
-                throw IOException("Unable to replace existing cached APK")
-            }
-            if (!partFile.renameTo(finalFile)) {
-                partFile.copyTo(finalFile, overwrite = true)
-                partFile.delete()
-            }
+                connection.inputStream.use { input ->
+                    FileOutputStream(partFile, append).use { output ->
+                        val buffer = ByteArray(DOWNLOAD_BUFFER_BYTES)
+                        while (true) {
+                            activeContext.ensureActive()
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            output.write(buffer, 0, read)
+                            downloaded += read
+                            val now = System.currentTimeMillis()
+                            if (downloaded - lastReportedBytes >= PROGRESS_BYTE_STEP ||
+                                now - lastReportMs >= PROGRESS_TIME_STEP_MS
+                            ) {
+                                lastReportedBytes = downloaded
+                                lastReportMs = now
+                                onProgress(
+                                    AppUpdateDownloadProgress(
+                                        downloadedBytes = downloaded,
+                                        totalBytes = expectedTotal,
+                                        stage = AppUpdateDownloadStage.DOWNLOADING,
+                                    ),
+                                )
+                            }
+                        }
+                        output.flush()
+                    }
+                }
+                expectedTotal
+            },
+        )
 
-            onProgress(
-                AppUpdateDownloadProgress(
-                    downloadedBytes = finalFile.length(),
-                    totalBytes = asset.sizeBytes,
-                    stage = AppUpdateDownloadStage.READY,
-                ),
+        onProgress(
+            AppUpdateDownloadProgress(
+                downloadedBytes = partFile.length(),
+                totalBytes = downloadedResult,
+                stage = AppUpdateDownloadStage.VERIFYING,
+            ),
+        )
+
+        if (!verifyFileSha256(partFile, asset.sha256)) {
+            partFile.delete()
+            throw AppUpdateException(
+                AppUpdateErrorCategory.VERIFICATION_FAILED,
+                "Downloaded APK checksum verification failed",
             )
-        } finally {
-            connection.disconnect()
         }
+
+        if (finalFile.exists() && !finalFile.delete()) {
+            throw IOException("Unable to replace existing cached APK")
+        }
+        if (!partFile.renameTo(finalFile)) {
+            partFile.copyTo(finalFile, overwrite = true)
+            partFile.delete()
+        }
+
+        onProgress(
+            AppUpdateDownloadProgress(
+                downloadedBytes = finalFile.length(),
+                totalBytes = asset.sizeBytes,
+                stage = AppUpdateDownloadStage.READY,
+            ),
+        )
+    }
+
+    private fun <T> withProxiedConnectionFollowingRedirects(
+        initialUrl: URL,
+        proxy: NetworkProxyConfig,
+        configure: (HttpURLConnection, URL) -> Unit,
+        consume: (HttpURLConnection, Int, URL) -> T,
+    ): T {
+        val normalizedProxy = proxy.normalizedForStorage()
+        var currentUrl = initialUrl
+        for (redirectCount in 0..MAX_REDIRECTS) {
+            val scheme = currentUrl.protocol.lowercase()
+            if (scheme != "http" && scheme != "https") {
+                throw IOException("Unsupported URL scheme for update request")
+            }
+            val authContext = buildProxyAuthContext(currentUrl, normalizedProxy)
+            val connection = connectionFactory(currentUrl, normalizedProxy)
+            var nextUrl: URL? = null
+            try {
+                connection.instanceFollowRedirects = false
+                applyProxyAuthHeaderIfNeeded(currentUrl, connection, normalizedProxy)
+                configure(connection, currentUrl)
+                val responseCode = ScopedProxyAuthenticator.withProxyAuth(authContext) {
+                    connection.responseCode
+                }
+                if (responseCode in REDIRECT_STATUS_CODES) {
+                    val location = connection.getHeaderField("Location")
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                        ?: throw IOException("Redirect response missing Location header ($responseCode)")
+                    if (redirectCount == MAX_REDIRECTS) {
+                        throw IOException("Too many redirects while contacting update server")
+                    }
+                    nextUrl = URL(currentUrl, location)
+                } else {
+                    return ScopedProxyAuthenticator.withProxyAuth(authContext) {
+                        consume(connection, responseCode, currentUrl)
+                    }
+                }
+            } finally {
+                connection.disconnect()
+            }
+            currentUrl = nextUrl
+        }
+        throw IOException("Too many redirects while contacting update server")
     }
 
     override fun findCachedApk(
@@ -377,6 +423,8 @@ class AndroidAppUpdateAdapter internal constructor(
         private const val PROGRESS_BYTE_STEP = 64 * 1024L
         private const val PROGRESS_TIME_STEP_MS = 150L
         private const val HTTP_RANGE_NOT_SATISFIABLE = 416
+        private const val MAX_REDIRECTS = 5
+        private val REDIRECT_STATUS_CODES = setOf(301, 302, 303, 307, 308)
         internal const val MAX_RESPONSE_BYTES = 64 * 1024
         private val VERSION_FILE_REGEX = Regex("""sona-update-(\d+)-[^.]+\.apk(?:\.part)?""")
     }
@@ -489,17 +537,121 @@ private fun openProxiedHttpConnection(url: URL, proxy: NetworkProxyConfig): Http
     }
 }
 
+internal fun buildProxyAuthContext(
+    url: URL,
+    proxy: NetworkProxyConfig,
+): ProxyAuthContext? {
+    val normalized = proxy.normalizedForStorage()
+    if (normalized.mode != NetworkProxyMode.CUSTOM) return null
+    if (DownloadUrlResolver.shouldBypassHost(url.host, normalized.bypass)) return null
+    val username = normalized.username?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val parsed = DownloadUrlResolver.parseProxyUrl(normalized.url) ?: return null
+    return ProxyAuthContext(
+        host = parsed.host,
+        port = parsed.port,
+        username = username,
+        password = normalized.password.orEmpty().toCharArray(),
+        isSocks = parsed.scheme.startsWith("socks"),
+    )
+}
+
+internal data class ProxyAuthContext(
+    val host: String,
+    val port: Int,
+    val username: String,
+    val password: CharArray,
+    val isSocks: Boolean,
+)
+
+internal object ScopedProxyAuthenticator : Authenticator() {
+    private val activeContext = ThreadLocal<ProxyAuthContext?>()
+    private val initialized = AtomicBoolean(false)
+
+    private fun ensureInstalled() {
+        if (initialized.compareAndSet(false, true)) {
+            setDefault(this)
+        }
+    }
+
+    fun <T> withProxyAuth(
+        context: ProxyAuthContext?,
+        installDefault: Boolean = true,
+        block: () -> T,
+    ): T {
+        if (context == null) return block()
+        if (installDefault) {
+            ensureInstalled()
+        }
+        val previous = activeContext.get()
+        activeContext.set(context)
+        return try {
+            block()
+        } finally {
+            if (previous == null) {
+                activeContext.remove()
+            } else {
+                activeContext.set(previous)
+            }
+        }
+    }
+
+    public override fun getPasswordAuthentication(): PasswordAuthentication? =
+        evaluateProxyAuthRequest(
+            requestHost = requestingHost,
+            requestSiteHost = requestingSite?.hostAddress,
+            requestPort = requestingPort,
+            requestProtocol = requestingProtocol,
+            requestorType = requestorType,
+        )
+
+    internal fun requestPasswordAuthenticationForTest(
+        host: String?,
+        port: Int,
+        protocol: String?,
+        requestorType: RequestorType,
+    ): PasswordAuthentication? =
+        evaluateProxyAuthRequest(
+            requestHost = host,
+            requestSiteHost = null,
+            requestPort = port,
+            requestProtocol = protocol,
+            requestorType = requestorType,
+        )
+
+    private fun evaluateProxyAuthRequest(
+        requestHost: String?,
+        requestSiteHost: String?,
+        requestPort: Int,
+        requestProtocol: String?,
+        requestorType: RequestorType,
+    ): PasswordAuthentication? {
+        if (requestorType != RequestorType.PROXY) return null
+        val ctx = activeContext.get() ?: return null
+        val reqHost = requestHost?.trim()?.trimStart('[')?.trimEnd(']')
+        val siteHost = requestSiteHost?.trim()?.trimStart('[')?.trimEnd(']')
+        val hostMatches =
+            (reqHost != null && reqHost.equals(ctx.host, ignoreCase = true)) ||
+                (siteHost != null && siteHost.equals(ctx.host, ignoreCase = true))
+        if (!hostMatches) return null
+        if (requestPort > 0 && requestPort != ctx.port) return null
+        val proto = requestProtocol?.trim()?.lowercase().orEmpty()
+        if (ctx.isSocks) {
+            if (proto.isNotEmpty() && !proto.startsWith("socks")) return null
+        } else {
+            if (proto.isNotEmpty() && proto != "http" && proto != "https") return null
+        }
+        return PasswordAuthentication(ctx.username, ctx.password.copyOf())
+    }
+}
+
 private fun applyProxyAuthHeaderIfNeeded(
     url: URL,
     connection: HttpURLConnection,
     proxy: NetworkProxyConfig,
 ) {
-    if (proxy.mode != NetworkProxyMode.CUSTOM) return
-    if (DownloadUrlResolver.shouldBypassHost(url.host, proxy.bypass)) return
-    val username = proxy.username?.trim()?.takeIf { it.isNotEmpty() } ?: return
-    val parsed = DownloadUrlResolver.parseProxyUrl(proxy.url) ?: return
-    if (parsed.scheme.startsWith("socks")) return
-    val credentials = "$username:${proxy.password.orEmpty()}"
+    val auth = buildProxyAuthContext(url, proxy) ?: return
+    if (auth.isSocks) return
+    val credentials = "${auth.username}:${String(auth.password)}"
     connection.setRequestProperty(
         "Proxy-Authorization",
         "Basic ${encodeBase64(credentials.toByteArray(StandardCharsets.UTF_8))}",

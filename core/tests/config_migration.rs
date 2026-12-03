@@ -515,4 +515,61 @@ fn migration_v10_splits_legacy_download_mirror_and_adds_network_defaults() {
     let hf_result = migrate_app_config(Some(hf_legacy), "Default Rules".to_string());
     assert_eq!(hf_result.config["githubMirror"], json!("auto"));
     assert_eq!(hf_result.config["huggingfaceMirror"], json!("hf-mirror"));
+
+    for (legacy_key, expected_gh, expected_hf) in
+        [("direct", "direct", "direct"), ("ghnet", "ghnet", "auto")]
+    {
+        let mut cfg = default_config();
+        let obj = cfg.as_object_mut().unwrap();
+        obj.insert("configVersion".to_string(), json!(9));
+        obj.insert("modelDownloadMirror".to_string(), json!(legacy_key));
+        for key in [
+            "networkProxy",
+            "githubMirror",
+            "githubCustomMirrorUrl",
+            "huggingfaceMirror",
+            "huggingfaceCustomMirrorUrl",
+            "meteredDownloadPolicy",
+        ] {
+            obj.remove(key);
+        }
+        let migrated = migrate_app_config(Some(cfg), "Default Rules".to_string());
+        assert_eq!(migrated.config["githubMirror"], json!(expected_gh));
+        assert_eq!(migrated.config["huggingfaceMirror"], json!(expected_hf));
+    }
+}
+
+#[test]
+fn migration_v10_repairs_dirty_network_fields_and_is_idempotent() {
+    let mut dirty = default_config();
+    let obj = dirty.as_object_mut().unwrap();
+    obj.remove("githubMirror");
+    obj.insert("modelDownloadMirror".to_string(), json!("ghnet"));
+    obj.insert(
+        "networkProxy".to_string(),
+        json!({
+            "mode": "custom",
+            "url": "http://alice:s3cr3t@127.0.0.1:7890",
+            "bypass": "localhost,127.0.0.1,::1",
+        }),
+    );
+
+    let first = migrate_app_config(Some(dirty), "Default Rules".to_string());
+    assert!(first.migrated);
+    assert!(first.config.get("modelDownloadMirror").is_none());
+    assert_eq!(first.config["githubMirror"], json!("ghnet"));
+    assert_eq!(
+        first.config["networkProxy"]["url"],
+        json!("http://127.0.0.1:7890")
+    );
+    assert_eq!(first.config["networkProxy"]["username"], json!("alice"));
+    assert_eq!(first.config["networkProxy"]["password"], json!("s3cr3t"));
+    assert_eq!(
+        first.config["networkProxy"]["bypass"],
+        json!(sona_core::network::DEFAULT_PROXY_BYPASS)
+    );
+
+    let second = migrate_app_config(Some(first.config.clone()), "Default Rules".to_string());
+    assert!(!second.migrated);
+    assert_eq!(second.config, first.config);
 }

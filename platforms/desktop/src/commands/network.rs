@@ -6,11 +6,12 @@ use tauri_plugin_updater::UpdaterExt;
 
 use sona_core::network::{
     GitHubMirrorStrategy, MirrorPreferences, NetworkProxyConfig, ResolvedProxyPlan,
-    resolve_download_candidates,
+    resolve_download_candidates, sanitize_proxy_error_text, should_bypass_url,
 };
 use sona_core::runtime::app_update::{
     DEFAULT_UPDATER_PUBKEY, UpdateChannel, updater_endpoint_for_channel,
 };
+use sona_core::runtime::logging::redacted_endpoint;
 use sona_model_downloads::{DownloadClient, verify_update_signature};
 
 use crate::platform::network::{
@@ -103,8 +104,8 @@ fn resolve_updater_network_options(
 }
 
 #[tauri::command]
-pub fn get_network_status() -> NetworkStatusSnapshot {
-    detect_metered_network()
+pub async fn get_network_status() -> NetworkStatusSnapshot {
+    detect_metered_network().await
 }
 
 #[tauri::command]
@@ -135,14 +136,19 @@ pub async fn check_app_update_with_network(
             .filter_map(|raw| reqwest::Url::parse(&raw).ok())
             .collect();
 
-    let mut builder = app.updater_builder();
+    let mut builder = app
+        .updater_builder()
+        .timeout(std::time::Duration::from_secs(30));
     if !candidate_urls.is_empty() {
         builder = builder
-            .endpoints(candidate_urls)
-            .map_err(|e| e.to_string())?;
+            .endpoints(candidate_urls.clone())
+            .map_err(|e| sanitize_proxy_error_text(&e.to_string(), &proxy_cfg))?;
     }
 
-    match proxy_cfg.resolve_plan().map_err(|e| e.to_string())? {
+    match proxy_cfg
+        .resolve_plan()
+        .map_err(|e| sanitize_proxy_error_text(&e.to_string(), &proxy_cfg))?
+    {
         ResolvedProxyPlan::System { .. } => {}
         ResolvedProxyPlan::Direct => {
             builder = builder.no_proxy();
@@ -151,19 +157,33 @@ pub async fn check_app_update_with_network(
             proxy_url,
             username,
             password,
-            ..
+            no_proxy,
         } => {
-            let mut url = reqwest::Url::parse(&proxy_url).map_err(|e| e.to_string())?;
-            if let Some(user) = username.as_deref() {
-                let _ = url.set_username(user);
-                let _ = url.set_password(password.as_deref());
+            if !candidate_urls.is_empty()
+                && candidate_urls
+                    .iter()
+                    .all(|u| should_bypass_url(u.as_str(), &no_proxy))
+            {
+                builder = builder.no_proxy();
+            } else {
+                let mut url = reqwest::Url::parse(&proxy_url)
+                    .map_err(|e| sanitize_proxy_error_text(&e.to_string(), &proxy_cfg))?;
+                if let Some(user) = username.as_deref() {
+                    let _ = url.set_username(user);
+                    let _ = url.set_password(password.as_deref());
+                }
+                builder = builder.proxy(url);
             }
-            builder = builder.proxy(url);
         }
     }
 
-    let updater = builder.build().map_err(|e| e.to_string())?;
-    let update = updater.check().await.map_err(|e| e.to_string())?;
+    let updater = builder
+        .build()
+        .map_err(|e| sanitize_proxy_error_text(&e.to_string(), &proxy_cfg))?;
+    let update = updater
+        .check()
+        .await
+        .map_err(|e| sanitize_proxy_error_text(&e.to_string(), &proxy_cfg))?;
     let current_version = app.package_info().version.to_string();
 
     if let Some(found) = update {
@@ -205,22 +225,24 @@ pub async fn download_and_install_app_update(
         resolve_updater_network_options(&services, github_mirror, github_custom_mirror_url, proxy);
 
     let candidates = resolve_download_candidates(update.download_url.as_str(), &mirror_prefs, None);
-    let client = DownloadClient::from_proxy_config(&proxy_cfg).map_err(|e| e.to_string())?;
+    let client = DownloadClient::from_proxy_config(&proxy_cfg)
+        .map_err(|e| sanitize_proxy_error_text(&e.to_string(), &proxy_cfg))?;
 
     let mut last_error: Option<String> = None;
     let mut verified_bytes: Option<Vec<u8>> = None;
 
     for candidate in &candidates {
+        let safe_candidate = redacted_endpoint(candidate);
         let response = match client.http_client().get(candidate).send().await {
             Ok(resp) => resp,
             Err(err) => {
-                last_error = Some(err.to_string());
+                last_error = Some(sanitize_proxy_error_text(&err.to_string(), &proxy_cfg));
                 continue;
             }
         };
 
         if !response.status().is_success() {
-            last_error = Some(format!("HTTP {} from {candidate}", response.status()));
+            last_error = Some(format!("HTTP {} from {safe_candidate}", response.status()));
             continue;
         }
 
@@ -229,7 +251,7 @@ pub async fn download_and_install_app_update(
             && len > MAX_UPDATE_PACKAGE_BYTES as u64
         {
             last_error = Some(format!(
-                "Update package from {candidate} exceeds maximum size ({len} bytes)"
+                "Update package from {safe_candidate} exceeds maximum size ({len} bytes)"
             ));
             continue;
         }
@@ -247,7 +269,7 @@ pub async fn download_and_install_app_update(
                     let len = bytes.len();
                     if buffer.len().saturating_add(len) > MAX_UPDATE_PACKAGE_BYTES {
                         stream_err = Some(format!(
-                            "Update package from {candidate} exceeded maximum allowed size"
+                            "Update package from {safe_candidate} exceeded maximum allowed size"
                         ));
                         break;
                     }
@@ -255,7 +277,7 @@ pub async fn download_and_install_app_update(
                     let _ = on_event.send(AppUpdateDownloadEvent::Progress { chunk_length: len });
                 }
                 Err(err) => {
-                    stream_err = Some(err.to_string());
+                    stream_err = Some(sanitize_proxy_error_text(&err.to_string(), &proxy_cfg));
                     break;
                 }
             }
@@ -268,7 +290,7 @@ pub async fn download_and_install_app_update(
         if let Err(err) =
             verify_update_signature(&buffer, &update.signature, DEFAULT_UPDATER_PUBKEY)
         {
-            last_error = Some(err.to_string());
+            last_error = Some(sanitize_proxy_error_text(&err.to_string(), &proxy_cfg));
             continue;
         }
 

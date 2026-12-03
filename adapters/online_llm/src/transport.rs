@@ -214,6 +214,7 @@ impl LlmApiUrl {
         let client = builder.build().map_err(reqwest_port_error)?;
 
         let mut lock = map.lock().unwrap_or_else(|p| p.into_inner());
+        lock.retain(|(_, _, cached_gen), _| *cached_gen == proxy_generation);
         lock.insert(key, client.clone());
         Ok(client)
     }
