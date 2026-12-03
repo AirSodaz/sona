@@ -359,6 +359,94 @@ class AndroidAppUpdateAdapterTest {
         )
     }
 
+    @Test
+    fun `manifest fetch omits Proxy-Authorization header when host matches bypass`() = runTest {
+        val capturedHeaders = mutableListOf<Map<String, String>>()
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val adapter = AndroidAppUpdateAdapter(
+            updatesDir = temporaryFolder.newFolder("updates-bypass-auth"),
+            connectionFactory = { url, _ ->
+                FakeConnection(
+                    url = url,
+                    response = manifest().toByteArray(),
+                    onConnect = { headers -> capturedHeaders += headers.toMap() },
+                )
+            },
+            ioDispatcher = dispatcher,
+        )
+
+        adapter.latestRelease(
+            channel = AppUpdateChannel.STABLE,
+            mirror = DownloadMirror.DIRECT.toMirrorPreferences(),
+            proxy = NetworkProxyConfig(
+                mode = NetworkProxyMode.CUSTOM,
+                url = "http://127.0.0.1:7890",
+                username = "alice",
+                password = "secret",
+                bypass = "github.com",
+            ),
+        )
+
+        assertFalse(capturedHeaders.single().containsKey("Proxy-Authorization"))
+    }
+
+    @Test
+    fun `downloadApk deletes partial partFile before trying fallback candidate`() = runTest {
+        val goodBytes = "valid-apk-payload".toByteArray()
+        val sha = sha256Hex(goodBytes)
+        val rangeHeaders = mutableListOf<String?>()
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val updatesDir = temporaryFolder.newFolder("updates-fallback-clean")
+        val adapter = AndroidAppUpdateAdapter(
+            updatesDir = updatesDir,
+            connectionFactory = { url, _ ->
+                if (url.toString().startsWith("https://mirror.ghproxy.com/")) {
+                    object : HttpURLConnection(url) {
+                        override fun connect() = Unit
+                        override fun disconnect() = Unit
+                        override fun usingProxy() = false
+                        override fun getResponseCode() = HTTP_OK
+                        override fun getInputStream() = object : java.io.InputStream() {
+                            private var sent = false
+                            override fun read(): Int {
+                                if (!sent) {
+                                    sent = true
+                                    return 'X'.code
+                                }
+                                throw IOException("simulated mid-stream drop")
+                            }
+                        }
+                    }
+                } else {
+                    FakeConnection(
+                        url = url,
+                        response = goodBytes,
+                        contentLengthHeader = goodBytes.size.toString(),
+                        onConnect = { headers -> rangeHeaders += headers["Range"] },
+                    )
+                }
+            },
+            ioDispatcher = dispatcher,
+        )
+
+        val asset = AppApkAsset(
+            abi = "arm64-v8a",
+            url = "https://github.com/AirSodaz/sona/releases/download/v1.2.4/app.apk",
+            sha256 = sha,
+            sizeBytes = goodBytes.size.toLong(),
+        )
+        val downloadedPath = adapter.downloadApk(
+            asset = asset,
+            versionCode = 42,
+            mirror = MirrorPreferences(githubMirror = GitHubMirrorStrategy.GH_PROXY),
+            proxy = NetworkProxyConfig(),
+            onProgress = {},
+        )
+
+        assertEquals(goodBytes.toList(), File(downloadedPath).readBytes().toList())
+        assertNull(rangeHeaders.single())
+    }
+
     private class FakeConnection(
         url: URL,
         private val response: ByteArray,

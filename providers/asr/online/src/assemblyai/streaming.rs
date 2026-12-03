@@ -32,10 +32,8 @@ use crate::streaming_common::{
 
 const DEFAULT_ASSEMBLYAI_STREAMING_ENDPOINT: &str = "wss://streaming.assemblyai.com/v3/ws";
 
-type AssemblyAIWriter = futures_util::stream::SplitSink<
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
-    Message,
->;
+type AssemblyAIWriter =
+    futures_util::stream::SplitSink<crate::streaming_common::OnlineAsrWsStream, Message>;
 
 #[derive(Clone)]
 pub struct AssemblyAIStreamingSession {
@@ -269,11 +267,11 @@ async fn start_streaming_recognizer_impl(
         "AssemblyAI",
     )?;
 
-    let (ws, _response) = tokio_tungstenite::connect_async(client_request)
+    let (ws, _response) = crate::streaming_common::connect_websocket_with_proxy(client_request)
         .await
         .map_err(|error| SherpaError::StreamingConnectionFailed {
             provider: "AssemblyAI",
-            error: error.to_string(),
+            error,
         })?;
 
     info!(

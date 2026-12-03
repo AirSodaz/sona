@@ -183,16 +183,18 @@ pub fn detect_download_source(url: &str) -> DownloadSource {
     }
 }
 
-fn has_valid_http_scheme_and_host(raw: &str) -> Option<&str> {
+fn has_valid_http_scheme_and_host(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
-    let rest = trimmed
-        .strip_prefix("https://")
-        .or_else(|| trimmed.strip_prefix("http://"))?;
+    let (scheme, rest) = trimmed.split_once("://")?;
+    let lower_scheme = scheme.to_ascii_lowercase();
+    if lower_scheme != "http" && lower_scheme != "https" {
+        return None;
+    }
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     if authority.is_empty() || authority.contains(char::is_whitespace) {
         return None;
     }
-    Some(trimmed)
+    Some(format!("{lower_scheme}://{rest}"))
 }
 
 /// Normalizes a custom GitHub proxy prefix URL (e.g. `https://ghproxy.net` -> `https://ghproxy.net/`).
@@ -200,7 +202,7 @@ fn has_valid_http_scheme_and_host(raw: &str) -> Option<&str> {
 pub fn normalize_custom_github_mirror_prefix(raw: &str) -> Option<String> {
     let trimmed = has_valid_http_scheme_and_host(raw)?;
     if trimmed.ends_with('/') || trimmed.ends_with('=') || trimmed.ends_with('?') {
-        Some(trimmed.to_string())
+        Some(trimmed)
     } else {
         Some(format!("{trimmed}/"))
     }
@@ -214,9 +216,18 @@ pub fn normalize_custom_huggingface_mirror_origin(raw: &str) -> Option<String> {
 }
 
 fn rewrite_huggingface_url(url: &str, mirror_base: &str) -> Option<String> {
-    let rest = url
-        .strip_prefix(HUGGINGFACE_ORIGIN)
-        .or_else(|| url.strip_prefix("http://huggingface.co"))?;
+    let (scheme, rest_after_scheme) = url.split_once("://")?;
+    let lower_scheme = scheme.to_ascii_lowercase();
+    if lower_scheme != "http" && lower_scheme != "https" {
+        return None;
+    }
+    let rest = if rest_after_scheme.len() >= "huggingface.co".len()
+        && rest_after_scheme[.."huggingface.co".len()].eq_ignore_ascii_case("huggingface.co")
+    {
+        &rest_after_scheme["huggingface.co".len()..]
+    } else {
+        return None;
+    };
     if !rest.is_empty()
         && !rest.starts_with('/')
         && !rest.starts_with('?')

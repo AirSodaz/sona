@@ -35,10 +35,8 @@ struct VolcengineStreamingSession {
     last_frame_end_sample: Arc<AtomicU64>,
 }
 
-type VolcengineWriter = futures_util::stream::SplitSink<
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
-    Message,
->;
+type VolcengineWriter =
+    futures_util::stream::SplitSink<crate::streaming_common::OnlineAsrWsStream, Message>;
 
 pub fn create_volcengine_streaming_session(
     instance_id: String,
@@ -131,11 +129,9 @@ async fn start_streaming_recognizer_impl(
     )?;
     insert_header(client_request.headers_mut(), "X-Api-Sequence", "-1")?;
 
-    let (ws, response) = tokio_tungstenite::connect_async(client_request)
+    let (ws, response) = crate::streaming_common::connect_websocket_with_proxy(client_request)
         .await
-        .map_err(|error| SherpaError::VolcengineConnectionFailed {
-            error: error.to_string(),
-        })?;
+        .map_err(|error| SherpaError::VolcengineConnectionFailed { error })?;
     if let Some(logid) = response
         .headers()
         .get("X-Tt-Logid")

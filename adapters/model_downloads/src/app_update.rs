@@ -622,7 +622,7 @@ pub fn install_update_package(
 
 #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 pub fn install_update_package(
-    package_path: &Path,
+    _package_path: &Path,
     _running_exe: &Path,
     _silent: bool,
 ) -> Result<PathBuf, DownloadError> {

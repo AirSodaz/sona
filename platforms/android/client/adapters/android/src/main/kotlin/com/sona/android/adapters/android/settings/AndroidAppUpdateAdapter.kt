@@ -86,9 +86,10 @@ class AndroidAppUpdateAdapter internal constructor(
     }
 
     private fun fetchManifestUtf8(manifestUrl: String, proxy: NetworkProxyConfig): String {
-        val connection = connectionFactory(URL(manifestUrl), proxy)
+        val url = URL(manifestUrl)
+        val connection = connectionFactory(url, proxy)
         return try {
-            applyProxyAuthHeaderIfNeeded(connection, proxy)
+            applyProxyAuthHeaderIfNeeded(url, connection, proxy)
             connection.requestMethod = "GET"
             connection.instanceFollowRedirects = true
             connection.connectTimeout = CONNECT_TIMEOUT_MILLIS
@@ -133,8 +134,11 @@ class AndroidAppUpdateAdapter internal constructor(
         val partFile = File(updatesDir, "${finalFile.name}.part")
         val candidates = DownloadUrlResolver.candidatesForGitHubUrl(asset.url, mirror)
         var lastError: Throwable? = null
-        for (candidateUrl in candidates) {
+        candidates.forEachIndexed { candidateIndex, candidateUrl ->
             coroutineContext.ensureActive()
+            if (candidateIndex > 0 && partFile.exists()) {
+                partFile.delete()
+            }
             try {
                 downloadSingleCandidate(
                     candidateUrl = candidateUrl,
@@ -175,9 +179,10 @@ class AndroidAppUpdateAdapter internal constructor(
     ) {
         val existingBytes = if (partFile.isFile) partFile.length() else 0L
         val shouldResume = existingBytes in 1L until asset.sizeBytes
-        val connection = connectionFactory(URL(candidateUrl), proxy)
+        val url = URL(candidateUrl)
+        val connection = connectionFactory(url, proxy)
         try {
-            applyProxyAuthHeaderIfNeeded(connection, proxy)
+            applyProxyAuthHeaderIfNeeded(url, connection, proxy)
             connection.requestMethod = "GET"
             connection.instanceFollowRedirects = true
             connection.connectTimeout = CONNECT_TIMEOUT_MILLIS
@@ -485,10 +490,12 @@ private fun openProxiedHttpConnection(url: URL, proxy: NetworkProxyConfig): Http
 }
 
 private fun applyProxyAuthHeaderIfNeeded(
+    url: URL,
     connection: HttpURLConnection,
     proxy: NetworkProxyConfig,
 ) {
     if (proxy.mode != NetworkProxyMode.CUSTOM) return
+    if (DownloadUrlResolver.shouldBypassHost(url.host, proxy.bypass)) return
     val username = proxy.username?.trim()?.takeIf { it.isNotEmpty() } ?: return
     val parsed = DownloadUrlResolver.parseProxyUrl(proxy.url) ?: return
     if (parsed.scheme.startsWith("socks")) return

@@ -114,7 +114,7 @@ pub async fn get_cuda_addon_status(
     mirror_prefs: Option<sona_core::network::MirrorPreferences>,
 ) -> Result<sona_core::runtime::cuda_addon::CudaAddonInspection, String> {
     let prefs = resolve_command_mirror_preferences(&services, mirror, mirror_prefs);
-    let client = services.downloads.client();
+    let client = services.downloads.client()?;
     crate::platform::model_downloads::get_cuda_addon_status_with_preferences(
         &services.active_data_dir(),
         &client,

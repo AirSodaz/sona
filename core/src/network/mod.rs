@@ -12,8 +12,9 @@ pub use mirror::{
 pub use proxy::{
     DEFAULT_PROXY_BYPASS, NetworkProxyConfig, NetworkProxyMode, ParsedProxyUrl,
     ProxyValidationError, ResolvedProxyPlan, default_proxy_bypass, effective_bypass_entries,
-    format_no_proxy_list, global_network_proxy_config, network_proxy_generation,
-    set_global_network_proxy_config, should_bypass_host, should_bypass_url, validate_proxy_url,
+    env_system_proxy_url_for_target, format_no_proxy_list, global_network_proxy_config,
+    network_proxy_generation, set_global_network_proxy_config, should_bypass_host,
+    should_bypass_url, validate_proxy_url,
 };
 
 #[cfg(test)]
@@ -102,7 +103,42 @@ mod tests {
         assert_eq!(parsed_http.normalized_url, "http://127.0.0.1:7890");
 
         assert!(validate_proxy_url("").is_err());
-        assert!(validate_proxy_url("ftp://127.0.0.1:21").is_err());
+        assert!(validate_proxy_url("http://[]:8080").is_err());
+        assert!(validate_proxy_url("http://[not-ipv6]:8080").is_err());
+        let ftp_err = validate_proxy_url("ftp://127.0.0.1:21")
+            .unwrap_err()
+            .to_string();
+        assert!(ftp_err.contains("socks4"));
+
+        let ipv6 = validate_proxy_url("socks5://[::1]:1080").unwrap();
+        assert_eq!(ipv6.host, "::1");
+        assert_eq!(ipv6.port, 1080);
+
+        let with_auth = NetworkProxyConfig {
+            mode: NetworkProxyMode::Custom,
+            url: "http://alice:s3cr3t@127.0.0.1:7890".to_string(),
+            username: None,
+            password: None,
+            bypass: default_proxy_bypass(),
+        };
+        assert_eq!(
+            with_auth.resolve_plan().unwrap(),
+            ResolvedProxyPlan::Custom {
+                proxy_url: "http://127.0.0.1:7890".to_string(),
+                username: Some("alice".to_string()),
+                password: Some("s3cr3t".to_string()),
+                no_proxy: DEFAULT_PROXY_BYPASS.to_string(),
+            }
+        );
+
+        assert_eq!(
+            normalize_custom_github_mirror_prefix("HTTPS://gh.example.com"),
+            Some("https://gh.example.com/".to_string())
+        );
+        assert_eq!(
+            normalize_custom_huggingface_mirror_origin("HTTP://hf.example.com/"),
+            Some("http://hf.example.com".to_string())
+        );
 
         assert!(should_bypass_host("localhost", ""));
         assert!(should_bypass_host("127.0.0.1", ""));

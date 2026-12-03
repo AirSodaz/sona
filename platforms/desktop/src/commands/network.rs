@@ -60,15 +60,20 @@ pub enum AppUpdateDownloadEvent {
     Finished,
 }
 
-fn current_update_channel() -> UpdateChannel {
-    match option_env!("SONA_BUILD_CHANNEL")
+const MAX_UPDATE_PACKAGE_BYTES: usize = 512 * 1024 * 1024;
+const MAX_UPDATE_PREALLOC_BYTES: usize = 64 * 1024 * 1024;
+
+fn current_update_channel() -> Result<UpdateChannel, String> {
+    let channel = option_env!("SONA_BUILD_CHANNEL")
         .unwrap_or("dev")
         .trim()
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "nightly" => UpdateChannel::Nightly,
-        _ => UpdateChannel::Stable,
+        .to_ascii_lowercase();
+    match channel.as_str() {
+        "nightly" => Ok(UpdateChannel::Nightly),
+        "stable" => Ok(UpdateChannel::Stable),
+        other => Err(format!(
+            "Auto-update is disabled for {other} builds. Please download an official release from https://github.com/AirSodaz/sona/releases"
+        )),
     }
 }
 
@@ -122,7 +127,7 @@ pub async fn check_app_update_with_network(
     let (mirror_prefs, proxy_cfg) =
         resolve_updater_network_options(&services, github_mirror, github_custom_mirror_url, proxy);
 
-    let channel = current_update_channel();
+    let channel = current_update_channel()?;
     let base_endpoint = updater_endpoint_for_channel(channel);
     let candidate_urls: Vec<reqwest::Url> =
         resolve_download_candidates(base_endpoint, &mirror_prefs, None)
@@ -220,15 +225,32 @@ pub async fn download_and_install_app_update(
         }
 
         let content_length = response.content_length();
+        if let Some(len) = content_length
+            && len > MAX_UPDATE_PACKAGE_BYTES as u64
+        {
+            last_error = Some(format!(
+                "Update package from {candidate} exceeds maximum size ({len} bytes)"
+            ));
+            continue;
+        }
         let _ = on_event.send(AppUpdateDownloadEvent::Started { content_length });
 
-        let mut buffer = Vec::with_capacity(content_length.unwrap_or(0) as usize);
+        let prealloc = content_length
+            .and_then(|len| usize::try_from(len).ok())
+            .map_or(0, |len| len.min(MAX_UPDATE_PREALLOC_BYTES));
+        let mut buffer = Vec::with_capacity(prealloc);
         let mut stream = response.bytes_stream();
         let mut stream_err = None;
         while let Some(chunk) = stream.next().await {
             match chunk {
                 Ok(bytes) => {
                     let len = bytes.len();
+                    if buffer.len().saturating_add(len) > MAX_UPDATE_PACKAGE_BYTES {
+                        stream_err = Some(format!(
+                            "Update package from {candidate} exceeded maximum allowed size"
+                        ));
+                        break;
+                    }
                     buffer.extend_from_slice(&bytes);
                     let _ = on_event.send(AppUpdateDownloadEvent::Progress { chunk_length: len });
                 }

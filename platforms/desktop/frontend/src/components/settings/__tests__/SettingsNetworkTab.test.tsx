@@ -60,9 +60,8 @@ describe('SettingsNetworkTab', () => {
     fireEvent.click(proxyModeTrigger);
     fireEvent.click(screen.getByRole('option', { name: 'Custom Proxy' }));
 
-    await waitFor(() => {
-      expect(useConfigStore.getState().config.networkProxy?.mode).toBe('custom');
-    });
+    // Mode stays unpersisted as 'system' until a valid proxy URL is entered
+    expect(useConfigStore.getState().config.networkProxy?.mode).toBe('system');
 
     const urlInput = document.getElementById(
       'settings-network-proxy-url-input'
@@ -71,6 +70,7 @@ describe('SettingsNetworkTab', () => {
     fireEvent.change(urlInput, { target: { value: 'socks5://127.0.0.1:1080' } });
 
     await waitFor(() => {
+      expect(useConfigStore.getState().config.networkProxy?.mode).toBe('custom');
       expect(useConfigStore.getState().config.networkProxy?.url).toBe('socks5://127.0.0.1:1080');
     });
 
@@ -107,9 +107,7 @@ describe('SettingsNetworkTab', () => {
     fireEvent.click(hfTrigger);
     fireEvent.click(screen.getByRole('option', { name: 'Custom Mirror URL' }));
 
-    await waitFor(() => {
-      expect(useConfigStore.getState().config.huggingfaceMirror).toBe('custom');
-    });
+    expect(useConfigStore.getState().config.huggingfaceMirror).toBe('auto');
 
     const customHfInput = document.getElementById(
       'settings-network-huggingface-custom-url-input'
@@ -118,6 +116,7 @@ describe('SettingsNetworkTab', () => {
     fireEvent.change(customHfInput, { target: { value: 'https://hf.example.com' } });
 
     await waitFor(() => {
+      expect(useConfigStore.getState().config.huggingfaceMirror).toBe('custom');
       expect(useConfigStore.getState().config.huggingfaceCustomMirrorUrl).toBe(
         'https://hf.example.com'
       );

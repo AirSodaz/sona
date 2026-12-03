@@ -288,6 +288,10 @@ export function useModelManager(isOpen: boolean) {
         const model = getCatalogModel(modelId);
         if (model && !downloads[modelId]) {
           try {
+            const meteredAllowed = await confirmDownloadOnMeteredNetwork({ itemLabel: model.name });
+            if (!meteredAllowed) {
+              return;
+            }
             const mirrorPrefs = resolveMirrorPreferencesFromConfig(config);
             const path = await modelService.downloadModel(
               modelId,

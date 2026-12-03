@@ -285,4 +285,31 @@ describe('appUpdaterStore', () => {
     await useAppUpdaterStore.getState().checkUpdate(true);
     expect(checkMock).not.toHaveBeenCalled();
   });
+
+  it('resets downloaded byte counter when a fallback mirror restarts download', async () => {
+    const progressSnapshots: number[] = [];
+    const downloadAndInstall = vi.fn(async (cb: (event: any) => void) => {
+      cb({ event: 'Started', data: { contentLength: 100 } });
+      cb({ event: 'Progress', data: { chunkLength: 60 } });
+      progressSnapshots.push(useAppUpdaterStore.getState().progress);
+      // Simulate mirror fallback restarting with a new Started event
+      cb({ event: 'Started', data: { contentLength: 100 } });
+      progressSnapshots.push(useAppUpdaterStore.getState().progress);
+      cb({ event: 'Progress', data: { chunkLength: 50 } });
+      progressSnapshots.push(useAppUpdaterStore.getState().progress);
+      cb({ event: 'Progress', data: { chunkLength: 50 } });
+      progressSnapshots.push(useAppUpdaterStore.getState().progress);
+      cb({ event: 'Finished' });
+    });
+
+    useAppUpdaterStore.setState({
+      status: 'available',
+      updateInfo: makeUpdate('1.2.3', { downloadAndInstall }) as any,
+      notificationVisible: true,
+    });
+
+    await useAppUpdaterStore.getState().installUpdate();
+
+    expect(progressSnapshots).toEqual([60, 0, 50, 100]);
+  });
 });

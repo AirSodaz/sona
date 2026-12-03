@@ -6661,13 +6661,17 @@ dependencies = [
  "log",
  "parking_lot 0.13.0",
  "reqwest 0.13.5",
+ "rustls",
+ "rustls-pki-types",
  "serde",
  "serde_json",
  "sona-core",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
  "tokio-tungstenite 0.30.0",
  "uuid",
+ "webpki-roots 0.26.11",
 ]
 
 [[package]]

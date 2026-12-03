@@ -32,6 +32,17 @@ async fn remove_job_file_if_local(path: &StdPath) {
         let _ = tokio::fs::remove_file(path).await;
     }
 }
+fn build_webhook_client(
+    proxy_cfg: &sona_core::network::NetworkProxyConfig,
+) -> Result<reqwest::Client, String> {
+    let builder = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(5))
+        .timeout(std::time::Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none());
+    let builder = sona_core::apply_network_proxy_to_reqwest_builder!(builder, proxy_cfg)?;
+    builder.build().map_err(|error| error.to_string())
+}
+
 pub(crate) async fn send_webhook(job: &TranscriptionJob, status: &JobStatus) {
     let Some(webhook_url) = &job.webhook_url else {
         return;
@@ -72,37 +83,37 @@ pub(crate) async fn send_webhook(job: &TranscriptionJob, status: &JobStatus) {
 
     let payload_str = serde_json::to_string(&payload).unwrap_or_default();
 
-    static WEBHOOK_CLIENT: std::sync::LazyLock<std::sync::RwLock<(u64, reqwest::Client)>> =
-        std::sync::LazyLock::new(|| {
-            let generation = sona_core::network::network_proxy_generation();
-            let proxy_cfg = sona_core::network::global_network_proxy_config();
-            let builder = reqwest::Client::builder()
-                .connect_timeout(std::time::Duration::from_secs(5))
-                .timeout(std::time::Duration::from_secs(15))
-                .redirect(reqwest::redirect::Policy::none());
-            let builder = sona_core::apply_network_proxy_to_reqwest_builder!(builder, &proxy_cfg)
-                .unwrap_or_else(|_| reqwest::Client::builder());
-            let client = builder.build().unwrap_or_default();
-            std::sync::RwLock::new((generation, client))
-        });
+    static WEBHOOK_CLIENT: std::sync::LazyLock<std::sync::RwLock<Option<(u64, reqwest::Client)>>> =
+        std::sync::LazyLock::new(|| std::sync::RwLock::new(None));
     let generation = sona_core::network::network_proxy_generation();
-    let client = if let Ok(guard) = WEBHOOK_CLIENT.read()
-        && guard.0 == generation
-    {
-        guard.1.clone()
-    } else {
-        let proxy_cfg = sona_core::network::global_network_proxy_config();
-        let builder = reqwest::Client::builder()
-            .connect_timeout(std::time::Duration::from_secs(5))
-            .timeout(std::time::Duration::from_secs(15))
-            .redirect(reqwest::redirect::Policy::none());
-        let builder = sona_core::apply_network_proxy_to_reqwest_builder!(builder, &proxy_cfg)
-            .unwrap_or_else(|_| reqwest::Client::builder());
-        let rebuilt = builder.build().unwrap_or_default();
-        if let Ok(mut guard) = WEBHOOK_CLIENT.write() {
-            *guard = (generation, rebuilt.clone());
+    let cached = WEBHOOK_CLIENT.read().ok().and_then(|guard| {
+        guard
+            .as_ref()
+            .filter(|(g, _)| *g == generation)
+            .map(|(_, client)| client.clone())
+    });
+    let client = match cached {
+        Some(client) => client,
+        None => {
+            let proxy_cfg = sona_core::network::global_network_proxy_config();
+            match build_webhook_client(&proxy_cfg) {
+                Ok(rebuilt) => {
+                    if let Ok(mut guard) = WEBHOOK_CLIENT.write() {
+                        *guard = Some((generation, rebuilt.clone()));
+                    }
+                    rebuilt
+                }
+                Err(error) => {
+                    log::warn!(
+                        "[Server] webhook skipped due to proxy configuration error: job_id={} endpoint={} error={}",
+                        job.job_id,
+                        redacted_endpoint(webhook_url),
+                        sanitize_log_text(&error)
+                    );
+                    return;
+                }
+            }
         }
-        rebuilt
     };
 
     let mut request = client
@@ -353,5 +364,24 @@ pub fn build_local_transcribe_options(
         quiet: true,
         force: true,
         ffmpeg_path: defaults.ffmpeg_path.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sona_core::network::{NetworkProxyConfig, NetworkProxyMode};
+
+    #[test]
+    fn webhook_client_fails_closed_on_invalid_custom_proxy() {
+        let invalid = NetworkProxyConfig {
+            mode: NetworkProxyMode::Custom,
+            url: String::new(),
+            ..Default::default()
+        };
+        assert!(build_webhook_client(&invalid).is_err());
+
+        let valid = NetworkProxyConfig::default();
+        assert!(build_webhook_client(&valid).is_ok());
     }
 }

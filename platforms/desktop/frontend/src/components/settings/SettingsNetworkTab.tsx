@@ -47,7 +47,15 @@ function isValidCustomProxyUrl(raw: string): boolean {
     if (!['http', 'https', 'socks5', 'socks5h', 'socks4', 'socks4a'].includes(scheme)) {
       return false;
     }
-    const port = Number(parsed.port);
+    const authority = normalized.slice(normalized.indexOf('://') + 3).split(/[/?#]/)[0] ?? '';
+    const hostPort = authority.includes('@')
+      ? authority.slice(authority.lastIndexOf('@') + 1)
+      : authority;
+    const portMatch = hostPort.startsWith('[')
+      ? /^\[[^\]]+\]:(\d+)$/.exec(hostPort)
+      : /^[^:]+:(\d+)$/.exec(hostPort);
+    if (!portMatch) return false;
+    const port = Number(portMatch[1]);
     return Boolean(parsed.hostname) && Number.isInteger(port) && port >= 1 && port <= 65535;
   } catch {
     return false;
@@ -59,7 +67,7 @@ export function SettingsNetworkTab(): React.JSX.Element {
   const networkConfig = useNetworkConfig();
   const updateConfig = useSetConfig();
 
-  const proxy: NetworkProxyConfig = useMemo(
+  const persistedProxy: NetworkProxyConfig = useMemo(
     () => ({
       ...DEFAULT_PROXY_CONFIG,
       ...networkConfig.networkProxy,
@@ -67,11 +75,44 @@ export function SettingsNetworkTab(): React.JSX.Element {
     [networkConfig.networkProxy]
   );
 
-  const githubMirror = networkConfig.githubMirror ?? 'auto';
-  const githubCustomMirrorUrl = networkConfig.githubCustomMirrorUrl ?? '';
-  const huggingfaceMirror = networkConfig.huggingfaceMirror ?? 'auto';
-  const huggingfaceCustomMirrorUrl = networkConfig.huggingfaceCustomMirrorUrl ?? '';
+  const persistedGithubMirror = networkConfig.githubMirror ?? 'auto';
+  const persistedGithubCustomMirrorUrl = networkConfig.githubCustomMirrorUrl ?? '';
+  const persistedHuggingfaceMirror = networkConfig.huggingfaceMirror ?? 'auto';
+  const persistedHuggingfaceCustomMirrorUrl = networkConfig.huggingfaceCustomMirrorUrl ?? '';
   const meteredPolicy = networkConfig.meteredDownloadPolicy ?? 'ask';
+
+  const [proxyDraft, setProxyDraft] = useState<NetworkProxyConfig>(persistedProxy);
+  const [githubMirrorDraft, setGithubMirrorDraft] =
+    useState<GitHubMirrorStrategy>(persistedGithubMirror);
+  const [githubCustomUrlDraft, setGithubCustomUrlDraft] = useState<string>(
+    persistedGithubCustomMirrorUrl
+  );
+  const [hfMirrorDraft, setHfMirrorDraft] = useState<HuggingFaceMirrorStrategy>(
+    persistedHuggingfaceMirror
+  );
+  const [hfCustomUrlDraft, setHfCustomUrlDraft] = useState<string>(
+    persistedHuggingfaceCustomMirrorUrl
+  );
+
+  useEffect(() => {
+    setProxyDraft(persistedProxy);
+  }, [persistedProxy]);
+
+  useEffect(() => {
+    setGithubMirrorDraft(persistedGithubMirror);
+    setGithubCustomUrlDraft(persistedGithubCustomMirrorUrl);
+  }, [persistedGithubMirror, persistedGithubCustomMirrorUrl]);
+
+  useEffect(() => {
+    setHfMirrorDraft(persistedHuggingfaceMirror);
+    setHfCustomUrlDraft(persistedHuggingfaceCustomMirrorUrl);
+  }, [persistedHuggingfaceMirror, persistedHuggingfaceCustomMirrorUrl]);
+
+  const proxy = proxyDraft;
+  const githubMirror = githubMirrorDraft;
+  const githubCustomMirrorUrl = githubCustomUrlDraft;
+  const huggingfaceMirror = hfMirrorDraft;
+  const huggingfaceCustomMirrorUrl = hfCustomUrlDraft;
 
   const [networkStatus, setNetworkStatus] = useState<NetworkStatusSnapshot | null>(null);
   const [statusLoading, setStatusLoading] = useState(false);
@@ -97,14 +138,48 @@ export function SettingsNetworkTab(): React.JSX.Element {
   const updateProxy = useCallback(
     (patch: Partial<NetworkProxyConfig>) => {
       setProxyTestResult(null);
-      updateConfig({
-        networkProxy: {
-          ...proxy,
-          ...patch,
-        },
-      });
+      const nextDraft: NetworkProxyConfig = {
+        ...proxyDraft,
+        ...patch,
+      };
+      setProxyDraft(nextDraft);
+      if (nextDraft.mode !== 'custom' || isValidCustomProxyUrl(nextDraft.url)) {
+        updateConfig({ networkProxy: nextDraft });
+      }
     },
-    [proxy, updateConfig]
+    [proxyDraft, updateConfig]
+  );
+
+  const updateGithubMirrorDraft = useCallback(
+    (nextStrategy: GitHubMirrorStrategy, nextCustomUrl: string) => {
+      setGithubMirrorDraft(nextStrategy);
+      setGithubCustomUrlDraft(nextCustomUrl);
+      if (nextStrategy !== 'custom') {
+        updateConfig({ githubMirror: nextStrategy });
+      } else if (normalizeCustomGitHubMirrorPrefix(nextCustomUrl)) {
+        updateConfig({
+          githubMirror: 'custom',
+          githubCustomMirrorUrl: nextCustomUrl.trim(),
+        });
+      }
+    },
+    [updateConfig]
+  );
+
+  const updateHfMirrorDraft = useCallback(
+    (nextStrategy: HuggingFaceMirrorStrategy, nextCustomUrl: string) => {
+      setHfMirrorDraft(nextStrategy);
+      setHfCustomUrlDraft(nextCustomUrl);
+      if (nextStrategy !== 'custom') {
+        updateConfig({ huggingfaceMirror: nextStrategy });
+      } else if (normalizeCustomHuggingFaceMirrorOrigin(nextCustomUrl)) {
+        updateConfig({
+          huggingfaceMirror: 'custom',
+          huggingfaceCustomMirrorUrl: nextCustomUrl.trim(),
+        });
+      }
+    },
+    [updateConfig]
   );
 
   const handleTestProxy = useCallback(async () => {
@@ -412,7 +487,9 @@ export function SettingsNetworkTab(): React.JSX.Element {
               id="settings-network-github-mirror-select"
               aria-label={t('settings.network.github_mirror', { defaultValue: 'GitHub Mirror' })}
               value={githubMirror}
-              onChange={(value) => updateConfig({ githubMirror: value as GitHubMirrorStrategy })}
+              onChange={(value) =>
+                updateGithubMirrorDraft(value as GitHubMirrorStrategy, githubCustomMirrorUrl)
+              }
               options={githubMirrorOptions}
             />
           </div>
@@ -442,7 +519,7 @@ export function SettingsNetworkTab(): React.JSX.Element {
               style={{ width: '280px' }}
               placeholder="https://ghproxy.net/"
               value={githubCustomMirrorUrl}
-              onChange={(e) => updateConfig({ githubCustomMirrorUrl: e.target.value })}
+              onChange={(e) => updateGithubMirrorDraft('custom', e.target.value)}
             />
           </SettingsItem>
         )}
@@ -462,7 +539,7 @@ export function SettingsNetworkTab(): React.JSX.Element {
               })}
               value={huggingfaceMirror}
               onChange={(value) =>
-                updateConfig({ huggingfaceMirror: value as HuggingFaceMirrorStrategy })
+                updateHfMirrorDraft(value as HuggingFaceMirrorStrategy, huggingfaceCustomMirrorUrl)
               }
               options={huggingfaceMirrorOptions}
             />
@@ -494,7 +571,7 @@ export function SettingsNetworkTab(): React.JSX.Element {
               style={{ width: '280px' }}
               placeholder="https://hf-mirror.com"
               value={huggingfaceCustomMirrorUrl}
-              onChange={(e) => updateConfig({ huggingfaceCustomMirrorUrl: e.target.value })}
+              onChange={(e) => updateHfMirrorDraft('custom', e.target.value)}
             />
           </SettingsItem>
         )}

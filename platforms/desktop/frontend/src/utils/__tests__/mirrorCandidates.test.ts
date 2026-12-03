@@ -115,7 +115,7 @@ describe('downloadCandidates', () => {
           githubMirror: 'direct',
           githubCustomMirrorUrl: null,
           huggingfaceMirror: 'custom',
-          huggingfaceCustomMirrorUrl: 'https://hf.example.com/',
+          huggingfaceCustomMirrorUrl: 'HTTPS://hf.example.com/',
         },
         null
       )

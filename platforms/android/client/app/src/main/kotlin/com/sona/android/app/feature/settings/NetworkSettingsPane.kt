@@ -70,6 +70,7 @@ internal fun NetworkSettingsPane(
 
     var proxyModeDialogVisible by rememberSaveable { mutableStateOf(false) }
     var proxyUrlDialogVisible by rememberSaveable { mutableStateOf(false) }
+    var pendingCustomProxyActivation by rememberSaveable { mutableStateOf(false) }
     var proxyAuthDialogVisible by rememberSaveable { mutableStateOf(false) }
     var proxyBypassDialogVisible by rememberSaveable { mutableStateOf(false) }
     var githubMirrorDialogVisible by rememberSaveable { mutableStateOf(false) }
@@ -267,7 +268,15 @@ internal fun NetworkSettingsPane(
                 )
             },
             selectedValue = proxy.mode,
-            onSelect = { mode -> onNetworkProxyChanged(proxy.copy(mode = mode)) },
+            onSelect = { mode ->
+                if (mode == NetworkProxyMode.CUSTOM && !DownloadUrlResolver.isValidProxyUrl(proxy.url)) {
+                    pendingCustomProxyActivation = true
+                    proxyUrlDialogVisible = true
+                } else {
+                    pendingCustomProxyActivation = false
+                    onNetworkProxyChanged(proxy.copy(mode = mode))
+                }
+            },
             onDismiss = { proxyModeDialogVisible = false },
         )
     }
@@ -283,10 +292,19 @@ internal fun NetworkSettingsPane(
             confirmText = stringResource(R.string.action_save),
             confirmEnabled = valid,
             onConfirm = {
-                onNetworkProxyChanged(proxy.copy(url = draft.trim()))
+                val targetMode = if (pendingCustomProxyActivation) {
+                    NetworkProxyMode.CUSTOM
+                } else {
+                    proxy.mode
+                }
+                pendingCustomProxyActivation = false
+                onNetworkProxyChanged(proxy.copy(mode = targetMode, url = draft.trim()))
                 proxyUrlDialogVisible = false
             },
-            onDismiss = { proxyUrlDialogVisible = false },
+            onDismiss = {
+                pendingCustomProxyActivation = false
+                proxyUrlDialogVisible = false
+            },
             extraContent = {
                 Text(
                     text = stringResource(

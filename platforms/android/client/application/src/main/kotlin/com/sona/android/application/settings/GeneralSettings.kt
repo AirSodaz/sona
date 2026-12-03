@@ -1,5 +1,8 @@
 package com.sona.android.application.settings
 
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
 import java.net.URI
 import kotlinx.coroutines.flow.Flow
 
@@ -289,22 +292,28 @@ object DownloadUrlResolver {
     fun isValidProxyUrl(raw: String): Boolean = parseProxyUrl(raw) != null
 
     fun shouldBypassHost(host: String, bypass: String): Boolean {
-        val normalizedHost = host.trim().trimEnd('.').lowercase()
+        val normalizedHost = host
+            .trim()
+            .trimStart('[')
+            .trimEnd(']')
+            .trimEnd('.')
+            .lowercase()
         if (normalizedHost.isEmpty()) return false
-        if (normalizedHost == "localhost" ||
-            normalizedHost == "127.0.0.1" ||
-            normalizedHost == "::1" ||
-            normalizedHost == "[::1]"
-        ) {
+        if (normalizedHost == "localhost" || normalizedHost.endsWith(".localhost")) {
+            return true
+        }
+        val hostAddr = parseIpLiteralOrNull(normalizedHost)
+        if (hostAddr != null && hostAddr.isLoopbackAddress) {
             return true
         }
         val entries = bypass
             .split(',', ';', '\n', '\r', ' ', '\t')
-            .map { it.trim().lowercase() }
+            .map { it.trim().trimStart('[').trimEnd(']').lowercase() }
             .filter { it.isNotEmpty() }
         return entries.any { rule ->
             when {
                 rule == "*" -> true
+                rule == normalizedHost -> true
                 rule.startsWith("*.") -> {
                     val domain = rule.removePrefix("*.").trimEnd('.')
                     normalizedHost == domain || normalizedHost.endsWith(".$domain")
@@ -313,22 +322,64 @@ object DownloadUrlResolver {
                     val domain = rule.removePrefix(".").trimEnd('.')
                     normalizedHost == domain || normalizedHost.endsWith(".$domain")
                 }
-                else -> normalizedHost == rule.trimEnd('.')
+                rule.endsWith("*") -> {
+                    val prefix = rule.removeSuffix("*")
+                    normalizedHost.startsWith(prefix)
+                }
+                '/' in rule -> {
+                    val slashIdx = rule.indexOf('/')
+                    val netAddr = parseIpLiteralOrNull(rule.substring(0, slashIdx))
+                    val prefixLen = rule.substring(slashIdx + 1).toIntOrNull()
+                    hostAddr != null && netAddr != null && prefixLen != null &&
+                        ipInCidr(hostAddr, netAddr, prefixLen)
+                }
+                else -> {
+                    val cleanRule = rule.trimEnd('.')
+                    normalizedHost == cleanRule ||
+                        (parseIpLiteralOrNull(cleanRule) == null && normalizedHost.endsWith(".$cleanRule"))
+                }
             }
         }
+    }
+
+    private fun parseIpLiteralOrNull(raw: String): InetAddress? {
+        if (raw.isEmpty()) return null
+        val looksLikeIp = raw.all { it in '0'..'9' || it == '.' } || ':' in raw
+        if (!looksLikeIp) return null
+        return runCatching { InetAddress.getByName(raw) }.getOrNull()
+    }
+
+    private fun ipInCidr(ip: InetAddress, net: InetAddress, prefixLen: Int): Boolean {
+        val ipBytes = ip.address
+        val netBytes = net.address
+        if (ipBytes.size != netBytes.size) return false
+        val maxBits = ipBytes.size * 8
+        if (prefixLen !in 0..maxBits) return false
+        val fullBytes = prefixLen / 8
+        for (i in 0 until fullBytes) {
+            if (ipBytes[i] != netBytes[i]) return false
+        }
+        val remBits = prefixLen % 8
+        if (remBits > 0) {
+            val mask = (0xFF shl (8 - remBits)) and 0xFF
+            if ((ipBytes[fullBytes].toInt() and mask) != (netBytes[fullBytes].toInt() and mask)) {
+                return false
+            }
+        }
+        return true
     }
 
     private fun hasValidHttpSchemeAndHost(raw: String?): String? {
         val trimmed = raw?.trim().orEmpty()
         if (trimmed.isEmpty()) return null
-        val rest = when {
-            trimmed.startsWith("https://") -> trimmed.removePrefix("https://")
-            trimmed.startsWith("http://") -> trimmed.removePrefix("http://")
-            else -> return null
-        }
+        val sepIdx = trimmed.indexOf("://")
+        if (sepIdx <= 0) return null
+        val lowerScheme = trimmed.substring(0, sepIdx).lowercase()
+        if (lowerScheme != "http" && lowerScheme != "https") return null
+        val rest = trimmed.substring(sepIdx + 3)
         val authority = rest.substringBefore('/').substringBefore('?').substringBefore('#')
         if (authority.isEmpty() || authority.any(Char::isWhitespace)) return null
-        return trimmed
+        return "$lowerScheme://$rest"
     }
 
     private fun rewriteHuggingFaceUrl(url: String, mirrorOrigin: String): String? {

@@ -58,15 +58,14 @@ export function detectDownloadSource(url: string): DownloadSource {
 
 function hasValidHttpSchemeAndHost(raw: string): string | null {
   const trimmed = raw.trim();
-  const rest = trimmed.startsWith('https://')
-    ? trimmed.slice('https://'.length)
-    : trimmed.startsWith('http://')
-      ? trimmed.slice('http://'.length)
-      : null;
-  if (rest === null) return null;
+  const sepIdx = trimmed.indexOf('://');
+  if (sepIdx === -1) return null;
+  const lowerScheme = trimmed.slice(0, sepIdx).toLowerCase();
+  if (lowerScheme !== 'https' && lowerScheme !== 'http') return null;
+  const rest = trimmed.slice(sepIdx + 3);
   const authority = rest.split(/[/?#]/)[0] ?? '';
   if (!authority || /\s/.test(authority)) return null;
-  return trimmed;
+  return `${lowerScheme}://${rest}`;
 }
 
 export function normalizeCustomGitHubMirrorPrefix(raw: string): string | null {

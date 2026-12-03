@@ -89,9 +89,17 @@ class GeneralSettingsTest {
         assertFalse(DownloadUrlResolver.isValidProxyUrl("127.0.0.1"))
 
         assertTrue(DownloadUrlResolver.shouldBypassHost("localhost", ""))
+        assertTrue(DownloadUrlResolver.shouldBypassHost("sub.localhost", ""))
         assertTrue(DownloadUrlResolver.shouldBypassHost("127.0.0.1", ""))
         assertTrue(DownloadUrlResolver.shouldBypassHost("api.internal.example", "*.internal.example"))
-        assertFalse(DownloadUrlResolver.shouldBypassHost("github.com", "*.internal.example"))
+        assertTrue(DownloadUrlResolver.shouldBypassHost("192.168.1.42", "192.168.0.0/16"))
+        assertTrue(DownloadUrlResolver.shouldBypassHost("10.20.30.40", "10.*"))
+        assertTrue(DownloadUrlResolver.shouldBypassHost("api.corp.local", "corp.local"))
+        assertFalse(DownloadUrlResolver.shouldBypassHost("github.com", "*.internal.example,192.168.0.0/16"))
+        assertEquals(
+            "https://hf.example.com",
+            DownloadUrlResolver.normalizeCustomHuggingFaceMirrorOrigin("HTTPS://hf.example.com/"),
+        )
     }
 
     @Test

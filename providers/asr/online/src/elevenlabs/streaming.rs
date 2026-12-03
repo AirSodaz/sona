@@ -34,10 +34,8 @@ use crate::streaming_common::{
 const DEFAULT_ELEVENLABS_STREAMING_ENDPOINT: &str =
     "wss://api.elevenlabs.io/v1/speech-to-text/realtime";
 
-type ElevenLabsWriter = futures_util::stream::SplitSink<
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
-    Message,
->;
+type ElevenLabsWriter =
+    futures_util::stream::SplitSink<crate::streaming_common::OnlineAsrWsStream, Message>;
 
 #[derive(Clone)]
 pub struct ElevenLabsStreamingSession {
@@ -278,11 +276,11 @@ async fn start_streaming_recognizer_impl(
         "ElevenLabs",
     )?;
 
-    let (ws, _response) = tokio_tungstenite::connect_async(client_request)
+    let (ws, _response) = crate::streaming_common::connect_websocket_with_proxy(client_request)
         .await
         .map_err(|error| SherpaError::StreamingConnectionFailed {
             provider: "ElevenLabs",
-            error: error.to_string(),
+            error,
         })?;
 
     info!(

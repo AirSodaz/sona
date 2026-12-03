@@ -1,6 +1,9 @@
+import i18n from '../i18n';
+import { resolveMirrorPreferencesFromConfig, useConfigStore } from '../stores/configStore';
 import type { AppConfig } from '../types/config';
 import { type ModelInfo, PRESET_MODELS } from '../types/modelCatalog';
 import { modelService } from './modelService';
+import { confirmDownloadOnMeteredNetwork } from './networkDownloadGuard';
 
 export const RECOMMENDED_RECOGNITION_MODEL_ID =
   'sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17';
@@ -68,8 +71,22 @@ export async function downloadRecommendedOnboardingModels(
   onUpdate?: (update: OnboardingDownloadUpdate) => void,
   signal?: AbortSignal
 ): Promise<RecommendedOnboardingPaths> {
+  const recommended = getRecommendedOnboardingModels();
+  const allowed = await confirmDownloadOnMeteredNetwork({
+    itemLabel: recommended.map((m) => m.name).join(', '),
+  });
+  if (!allowed) {
+    throw new Error(
+      i18n.t('settings.network.metered_blocked_message', {
+        defaultValue:
+          'You are currently on a metered network. Downloads are blocked by your Network settings.',
+      })
+    );
+  }
+  const mirrorPrefs = resolveMirrorPreferencesFromConfig(useConfigStore.getState?.()?.config ?? {});
+
   const downloads = await Promise.all(
-    getRecommendedOnboardingModels().map(async (model) => {
+    recommended.map(async (model) => {
       const path = await modelService.downloadModel(
         model.id,
         (percentage, status, isFinished) => {
@@ -80,7 +97,8 @@ export async function downloadRecommendedOnboardingModels(
             isFinished,
           });
         },
-        signal
+        signal,
+        mirrorPrefs
       );
 
       return {

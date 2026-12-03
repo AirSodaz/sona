@@ -33,7 +33,7 @@ impl Drop for DownloadRegistrationGuard {
 #[derive(Clone)]
 pub struct DownloadState {
     downloads: Arc<std::sync::Mutex<HashMap<String, Arc<Notify>>>>,
-    client: Arc<std::sync::RwLock<(u64, DownloadClient)>>,
+    client: Arc<std::sync::RwLock<Option<(u64, DownloadClient)>>>,
 }
 
 impl Default for DownloadState {
@@ -44,25 +44,25 @@ impl Default for DownloadState {
 
 impl DownloadState {
     pub fn new() -> Self {
-        let generation = sona_core::network::network_proxy_generation();
         Self {
             downloads: Arc::new(std::sync::Mutex::new(HashMap::new())),
-            client: Arc::new(std::sync::RwLock::new((generation, DownloadClient::new()))),
+            client: Arc::new(std::sync::RwLock::new(None)),
         }
     }
 
-    pub(crate) fn client(&self) -> DownloadClient {
+    pub(crate) fn client(&self) -> Result<DownloadClient, String> {
         let generation = sona_core::network::network_proxy_generation();
         if let Ok(guard) = self.client.read()
-            && guard.0 == generation
+            && let Some((cached_gen, cached_client)) = guard.as_ref()
+            && *cached_gen == generation
         {
-            return guard.1.clone();
+            return Ok(cached_client.clone());
         }
-        let rebuilt = DownloadClient::try_new().unwrap_or_default();
+        let rebuilt = DownloadClient::try_new().map_err(|error| error.to_string())?;
         if let Ok(mut guard) = self.client.write() {
-            *guard = (generation, rebuilt.clone());
+            *guard = Some((generation, rebuilt.clone()));
         }
-        rebuilt
+        Ok(rebuilt)
     }
 
     pub(crate) fn register_download(
@@ -142,7 +142,7 @@ pub async fn download_file(
     });
 
     let result = state
-        .client()
+        .client()?
         .download_file(&url, &temp_path, notify, Some(progress_cb))
         .await;
 
@@ -552,7 +552,7 @@ where
         }
     };
 
-    let client = state.client();
+    let client = state.client()?;
     let result = download_addon(
         &client,
         &cuda_dir,
@@ -672,5 +672,21 @@ mod tests {
 
         drop(new);
         assert!(!state.has_active_downloads().await);
+    }
+
+    #[test]
+    fn download_state_returns_error_without_panicking_on_invalid_custom_proxy() {
+        let previous = sona_core::network::global_network_proxy_config();
+        sona_core::network::set_global_network_proxy_config(
+            sona_core::network::NetworkProxyConfig {
+                mode: sona_core::network::NetworkProxyMode::Custom,
+                url: String::new(),
+                ..Default::default()
+            },
+        );
+        let state = DownloadState::new();
+        let res = state.client();
+        sona_core::network::set_global_network_proxy_config(previous);
+        assert!(res.is_err());
     }
 }

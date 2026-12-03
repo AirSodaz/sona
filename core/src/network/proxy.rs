@@ -78,7 +78,9 @@ impl Default for NetworkProxyConfig {
 pub enum ProxyValidationError {
     #[error("Proxy URL cannot be empty when custom proxy mode is enabled")]
     EmptyUrl,
-    #[error("Unsupported proxy scheme '{0}'. Supported schemes: http, https, socks5, socks5h")]
+    #[error(
+        "Unsupported proxy scheme '{0}'. Supported schemes: http, https, socks5, socks5h, socks4, socks4a"
+    )]
     UnsupportedScheme(String),
     #[error("Proxy URL must include a valid host and port")]
     InvalidAuthority,
@@ -91,7 +93,24 @@ pub struct ParsedProxyUrl {
     pub scheme: String,
     pub host: String,
     pub port: u16,
+    pub username: Option<String>,
+    pub password: Option<String>,
     pub normalized_url: String,
+}
+
+fn parse_proxy_userinfo(raw: &str) -> (Option<String>, Option<String>) {
+    if let Some((user, pass)) = raw.split_once(':') {
+        let username = Some(user.trim())
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let password = (!pass.is_empty()).then(|| pass.to_string());
+        (username, password)
+    } else {
+        let username = Some(raw.trim())
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        (username, None)
+    }
 }
 
 /// Validates a custom proxy URL (`http://`, `https://`, `socks5://`, `socks5h://`, `socks4://`, `socks4a://`).
@@ -119,13 +138,21 @@ pub fn validate_proxy_url(raw: &str) -> Result<ParsedProxyUrl, ProxyValidationEr
         return Err(ProxyValidationError::InvalidAuthority);
     }
 
-    let host_port = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
+    let (username, password, host_port) = if let Some((userinfo, hp)) = authority.rsplit_once('@') {
+        let (user, pass) = parse_proxy_userinfo(userinfo);
+        (user, pass, hp)
+    } else {
+        (None, None, authority)
+    };
 
     let (host, port) = if host_port.starts_with('[') {
         let end = host_port
             .find(']')
             .ok_or(ProxyValidationError::InvalidAuthority)?;
         let host = &host_port[1..end];
+        if host.is_empty() || host.parse::<Ipv6Addr>().is_err() {
+            return Err(ProxyValidationError::InvalidAuthority);
+        }
         let remainder = &host_port[end + 1..];
         let port_str = remainder
             .strip_prefix(':')
@@ -138,7 +165,7 @@ pub fn validate_proxy_url(raw: &str) -> Result<ParsedProxyUrl, ProxyValidationEr
         let (host, port_str) = host_port
             .rsplit_once(':')
             .ok_or(ProxyValidationError::InvalidAuthority)?;
-        if host.is_empty() {
+        if host.is_empty() || host.contains(':') {
             return Err(ProxyValidationError::InvalidAuthority);
         }
         let port = port_str
@@ -156,6 +183,8 @@ pub fn validate_proxy_url(raw: &str) -> Result<ParsedProxyUrl, ProxyValidationEr
         scheme,
         host: host.trim_matches(['[', ']']).to_string(),
         port,
+        username,
+        password,
         normalized_url,
     })
 }
@@ -322,17 +351,22 @@ impl NetworkProxyConfig {
             NetworkProxyMode::Direct => Ok(ResolvedProxyPlan::Direct),
             NetworkProxyMode::Custom => {
                 let parsed = validate_proxy_url(&self.url)?;
-                let username = self
+                let explicit_username = self
                     .username
                     .as_deref()
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(ToString::to_string);
-                let password = self
+                let explicit_password = self
                     .password
                     .as_deref()
                     .filter(|s| !s.is_empty())
                     .map(ToString::to_string);
+                let (username, password) = if explicit_username.is_some() {
+                    (explicit_username, explicit_password)
+                } else {
+                    (parsed.username, explicit_password.or(parsed.password))
+                };
                 Ok(ResolvedProxyPlan::Custom {
                     proxy_url: parsed.normalized_url,
                     username,
@@ -350,6 +384,51 @@ impl NetworkProxyConfig {
             IpAddr::V6(v6) => v6 == Ipv6Addr::LOCALHOST || v6.is_loopback(),
         }
     }
+}
+
+/// Resolves an environment-configured system proxy URL for `target_url`, respecting
+/// `NO_PROXY` / `no_proxy` and the provided `extra_bypass` rules.
+#[must_use]
+pub fn env_system_proxy_url_for_target(target_url: &str, extra_bypass: &str) -> Option<String> {
+    let env_no_proxy = std::env::var("NO_PROXY")
+        .ok()
+        .or_else(|| std::env::var("no_proxy").ok())
+        .unwrap_or_default();
+    let combined_bypass = if extra_bypass.trim().is_empty() {
+        env_no_proxy
+    } else if env_no_proxy.trim().is_empty() {
+        extra_bypass.to_string()
+    } else {
+        format!("{env_no_proxy},{extra_bypass}")
+    };
+    if should_bypass_url(target_url, &combined_bypass) {
+        return None;
+    }
+
+    let scheme = target_url
+        .split_once("://")
+        .map(|(s, _)| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let keys: &[&str] = match scheme.as_str() {
+        "https" | "wss" => &[
+            "HTTPS_PROXY",
+            "https_proxy",
+            "ALL_PROXY",
+            "all_proxy",
+            "HTTP_PROXY",
+            "http_proxy",
+        ],
+        _ => &["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"],
+    };
+    for key in keys {
+        if let Ok(value) = std::env::var(key) {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
 }
 
 static GLOBAL_PROXY_CONFIG: OnceLock<RwLock<NetworkProxyConfig>> = OnceLock::new();

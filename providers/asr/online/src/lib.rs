@@ -200,17 +200,9 @@ impl fmt::Display for VolcengineConfigError {
 
 impl std::error::Error for VolcengineConfigError {}
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct VolcengineDoubaoBatchTranscriber {
     custom_client: Option<reqwest::Client>,
-}
-
-impl Default for VolcengineDoubaoBatchTranscriber {
-    fn default() -> Self {
-        Self {
-            custom_client: None,
-        }
-    }
 }
 
 impl VolcengineDoubaoBatchTranscriber {

@@ -228,7 +228,9 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
 
       const handleEvent = (event: AppUpdateDownloadEvent) => {
         if (event.event === 'Started') {
+          downloaded = 0;
           contentLength = event.data.contentLength || 0;
+          set({ progress: 0 });
           return;
         }
 
@@ -236,7 +238,7 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
           downloaded += event.data.chunkLength;
           if (contentLength > 0) {
             set({
-              progress: Math.round((downloaded / contentLength) * 100),
+              progress: Math.min(100, Math.round((downloaded / contentLength) * 100)),
             });
           }
           return;
