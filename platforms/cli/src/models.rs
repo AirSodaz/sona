@@ -291,13 +291,6 @@ pub struct ModelDownloadArgs {
         help = "Network proxy: system, direct, or a proxy URL (http://..., https://..., socks5://...)"
     )]
     pub proxy: Option<String>,
-    /// Comma-separated hosts to bypass custom proxy (loopback and LAN are bypassed by default).
-    #[arg(
-        long,
-        value_name = "HOSTS",
-        help = "Comma-separated hosts to bypass custom proxy (loopback and LAN are bypassed by default)"
-    )]
-    pub proxy_bypass: Option<String>,
     /// Policy when active network is metered: allow, ask, or block.
     #[arg(
         long,
@@ -620,10 +613,7 @@ async fn run_model_download(
         args.hf_mirror.as_deref(),
         args.hf_custom_mirror_url.as_deref(),
     )?;
-    let proxy_config = crate::network::resolve_cli_proxy_config(
-        args.proxy.as_deref(),
-        args.proxy_bypass.as_deref(),
-    )?;
+    let proxy_config = crate::network::resolve_cli_proxy_config(args.proxy.as_deref())?;
     crate::network::enforce_cli_metered_policy(
         args.metered_policy.as_deref(),
         args.allow_metered,

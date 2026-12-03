@@ -6,9 +6,8 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "specta")]
 use specta::Type;
 
-pub const LEGACY_DEFAULT_PROXY_BYPASS: &str = "localhost,127.0.0.1,::1";
-pub const DEFAULT_PROXY_BYPASS: &str =
-    "localhost,127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,*.local";
+pub const INTERNAL_LOOPBACK_AND_LAN_BYPASS: &str =
+    "localhost,127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,.local";
 
 /// Mode controlling how outbound HTTP/WebSocket traffic uses proxies.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,13 +54,6 @@ pub struct NetworkProxyConfig {
     pub username: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
-    #[serde(default = "default_proxy_bypass")]
-    pub bypass: String,
-}
-
-#[must_use]
-pub fn default_proxy_bypass() -> String {
-    DEFAULT_PROXY_BYPASS.to_string()
 }
 
 impl Default for NetworkProxyConfig {
@@ -71,7 +63,6 @@ impl Default for NetworkProxyConfig {
             url: String::new(),
             username: None,
             password: None,
-            bypass: default_proxy_bypass(),
         }
     }
 }
@@ -191,36 +182,7 @@ pub fn validate_proxy_url(raw: &str) -> Result<ParsedProxyUrl, ProxyValidationEr
     })
 }
 
-/// Parses a comma/semicolon/whitespace-separated bypass list and always
-/// includes loopback defaults (`localhost`, `127.0.0.1`, `::1`).
-#[must_use]
-pub fn effective_bypass_entries(bypass: &str) -> Vec<String> {
-    let mut entries = vec![
-        "localhost".to_string(),
-        "127.0.0.1".to_string(),
-        "::1".to_string(),
-    ];
-    for raw in bypass.split([',', ';', '\n', '\r', ' ', '\t']) {
-        let item = raw.trim().to_ascii_lowercase();
-        if item.is_empty() {
-            continue;
-        }
-        if !entries.iter().any(|existing| existing == &item) {
-            entries.push(item);
-        }
-    }
-    entries
-}
-
-/// Formats the effective bypass list as a comma-separated string for `NoProxy` / env-style filters.
-#[must_use]
-pub fn format_no_proxy_list(bypass: &str) -> String {
-    effective_bypass_entries(bypass).join(",")
-}
-
-/// Returns `true` if `host` is loopback or matches any pattern in `bypass`.
-#[must_use]
-pub fn should_bypass_host(host: &str, bypass: &str) -> bool {
+fn host_matches_bypass_rules(host: &str, rules: &str) -> bool {
     let normalized = host
         .trim()
         .trim_matches(['[', ']'])
@@ -240,7 +202,11 @@ pub fn should_bypass_host(host: &str, bypass: &str) -> bool {
         return true;
     }
 
-    for entry in effective_bypass_entries(bypass) {
+    for raw in rules.split([',', ';', '\n', '\r', ' ', '\t']) {
+        let entry = raw.trim().to_ascii_lowercase();
+        if entry.is_empty() {
+            continue;
+        }
         if entry == "*" {
             return true;
         }
@@ -288,6 +254,13 @@ pub fn should_bypass_host(host: &str, bypass: &str) -> bool {
     false
 }
 
+/// Returns `true` if `host` is a built-in loopback, private LAN, or `.local` target
+/// that should bypass custom proxies silently.
+#[must_use]
+pub fn should_bypass_host(host: &str) -> bool {
+    host_matches_bypass_rules(host, INTERNAL_LOOPBACK_AND_LAN_BYPASS)
+}
+
 fn ip_in_cidr(ip: IpAddr, net: IpAddr, prefix_len: u8) -> bool {
     match (ip, net) {
         (IpAddr::V4(ip4), IpAddr::V4(net4)) if prefix_len <= 32 => {
@@ -310,13 +283,11 @@ fn ip_in_cidr(ip: IpAddr, net: IpAddr, prefix_len: u8) -> bool {
     }
 }
 
-/// Convenience helper for extracting host from a URL and checking bypass rules.
-#[must_use]
-pub fn should_bypass_url(url: &str, bypass: &str) -> bool {
+fn extract_host_from_url(url: &str) -> &str {
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
     let authority = rest.split(['/', '\\', '?', '#']).next().unwrap_or_default();
     let host_port = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
-    let host = if host_port.starts_with('[') {
+    if host_port.starts_with('[') {
         host_port
             .split(']')
             .next()
@@ -324,21 +295,24 @@ pub fn should_bypass_url(url: &str, bypass: &str) -> bool {
             .trim_start_matches('[')
     } else {
         host_port.split(':').next().unwrap_or_default()
-    };
-    should_bypass_host(host, bypass)
+    }
+}
+
+/// Convenience helper for extracting host from a URL and checking built-in loopback/LAN bypass rules.
+#[must_use]
+pub fn should_bypass_url(url: &str) -> bool {
+    should_bypass_host(extract_host_from_url(url))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResolvedProxyPlan {
-    System {
-        no_proxy: String,
-    },
+    System,
     Direct,
     Custom {
         proxy_url: String,
         username: Option<String>,
         password: Option<String>,
-        no_proxy: String,
+        no_proxy: &'static str,
     },
 }
 
@@ -347,9 +321,8 @@ impl NetworkProxyConfig {
     /// Invalid custom proxy URLs fall back cleanly to an error rather than silently
     /// pretending custom proxy succeeded.
     pub fn resolve_plan(&self) -> Result<ResolvedProxyPlan, ProxyValidationError> {
-        let no_proxy = format_no_proxy_list(&self.bypass);
         match self.mode {
-            NetworkProxyMode::System => Ok(ResolvedProxyPlan::System { no_proxy }),
+            NetworkProxyMode::System => Ok(ResolvedProxyPlan::System),
             NetworkProxyMode::Direct => Ok(ResolvedProxyPlan::Direct),
             NetworkProxyMode::Custom => {
                 let parsed = validate_proxy_url(&self.url)?;
@@ -373,7 +346,7 @@ impl NetworkProxyConfig {
                     proxy_url: parsed.normalized_url,
                     username,
                     password,
-                    no_proxy,
+                    no_proxy: INTERNAL_LOOPBACK_AND_LAN_BYPASS,
                 })
             }
         }
@@ -382,12 +355,7 @@ impl NetworkProxyConfig {
     /// Returns a normalized copy suitable for persistence and FFI exchange:
     /// - Strips embedded `user:pass@` from `url` into `username`/`password` for `Custom` mode
     /// - Trims whitespace and drops empty credentials
-    /// - Fills empty or legacy loopback-only bypass lists with [`DEFAULT_PROXY_BYPASS`]
     pub fn normalized_for_storage(&self) -> Result<Self, ProxyValidationError> {
-        let bypass = match self.bypass.trim() {
-            "" | LEGACY_DEFAULT_PROXY_BYPASS => default_proxy_bypass(),
-            other => other.to_string(),
-        };
         let explicit_username = self
             .username
             .as_deref()
@@ -406,7 +374,6 @@ impl NetworkProxyConfig {
                 url: self.url.trim().to_string(),
                 username: explicit_username,
                 password: explicit_password,
-                bypass,
             }),
             NetworkProxyMode::Custom => {
                 let parsed = validate_proxy_url(&self.url)?;
@@ -420,11 +387,23 @@ impl NetworkProxyConfig {
                     url: parsed.normalized_url,
                     username,
                     password,
-                    bypass,
                 })
             }
         }
     }
+}
+
+fn extract_embedded_proxy_password(raw_url: &str) -> Option<String> {
+    if let Ok(parsed) = validate_proxy_url(raw_url) {
+        return parsed.password;
+    }
+    let trimmed = raw_url.trim();
+    let rest = trimmed
+        .split_once("://")
+        .map_or(trimmed, |(_, after)| after);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let (userinfo, _) = authority.rsplit_once('@')?;
+    parse_proxy_userinfo(userinfo).1
 }
 
 /// Redacts embedded URL credentials, explicit proxy password, and bearer/key tokens
@@ -433,31 +412,26 @@ impl NetworkProxyConfig {
 pub fn sanitize_proxy_error_text(input: &str, proxy: &NetworkProxyConfig) -> String {
     let mut sanitized =
         crate::runtime::logging::sanitize_credentials_text(input, proxy.password.as_deref());
-    if let Ok(parsed) = validate_proxy_url(&proxy.url)
-        && let Some(embedded_pw) = parsed.password.as_deref()
-    {
+    if let Some(embedded_pw) = extract_embedded_proxy_password(&proxy.url) {
         sanitized =
-            crate::runtime::logging::sanitize_credentials_text(&sanitized, Some(embedded_pw));
+            crate::runtime::logging::sanitize_credentials_text(&sanitized, Some(&embedded_pw));
     }
     sanitized
 }
 
 /// Resolves an environment-configured system proxy URL for `target_url`, respecting
-/// `NO_PROXY` / `no_proxy` and the provided `extra_bypass` rules.
+/// `NO_PROXY` / `no_proxy` and built-in loopback/LAN bypass rules.
 #[must_use]
-pub fn env_system_proxy_url_for_target(target_url: &str, extra_bypass: &str) -> Option<String> {
+pub fn env_system_proxy_url_for_target(target_url: &str) -> Option<String> {
+    let host = extract_host_from_url(target_url);
+    if should_bypass_host(host) {
+        return None;
+    }
     let env_no_proxy = std::env::var("NO_PROXY")
         .ok()
         .or_else(|| std::env::var("no_proxy").ok())
         .unwrap_or_default();
-    let combined_bypass = if extra_bypass.trim().is_empty() {
-        env_no_proxy
-    } else if env_no_proxy.trim().is_empty() {
-        extra_bypass.to_string()
-    } else {
-        format!("{env_no_proxy},{extra_bypass}")
-    };
-    if should_bypass_url(target_url, &combined_bypass) {
+    if !env_no_proxy.trim().is_empty() && host_matches_bypass_rules(host, &env_no_proxy) {
         return None;
     }
 
@@ -529,7 +503,7 @@ macro_rules! apply_network_proxy_to_reqwest_builder {
         let builder = $builder;
         let proxy_cfg = $proxy;
         match proxy_cfg.resolve_plan() {
-            Ok($crate::network::ResolvedProxyPlan::System { .. }) => Ok(builder),
+            Ok($crate::network::ResolvedProxyPlan::System) => Ok(builder),
             Ok($crate::network::ResolvedProxyPlan::Direct) => Ok(builder.no_proxy()),
             Ok($crate::network::ResolvedProxyPlan::Custom {
                 proxy_url,
@@ -542,7 +516,7 @@ macro_rules! apply_network_proxy_to_reqwest_builder {
                         req_proxy =
                             req_proxy.basic_auth(user, password.as_deref().unwrap_or_default());
                     }
-                    req_proxy = req_proxy.no_proxy(reqwest::NoProxy::from_string(&no_proxy));
+                    req_proxy = req_proxy.no_proxy(reqwest::NoProxy::from_string(no_proxy));
                     Ok(builder.proxy(req_proxy))
                 }
                 Err(err) => Err(err.to_string()),

@@ -7,11 +7,9 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.sona.android.application.settings.AppLogLevel
-import com.sona.android.application.settings.DEFAULT_PROXY_BYPASS
 import com.sona.android.application.settings.GeneralSettings
 import com.sona.android.application.settings.GitHubMirrorStrategy
 import com.sona.android.application.settings.HuggingFaceMirrorStrategy
-import com.sona.android.application.settings.LEGACY_DEFAULT_PROXY_BYPASS
 import com.sona.android.application.settings.MeteredDownloadPolicy
 import com.sona.android.application.settings.NetworkProxyConfig
 import com.sona.android.application.settings.NetworkProxyMode
@@ -52,7 +50,6 @@ class AndroidGeneralSettingsRepositoryTest {
                 url = "socks5://127.0.0.1:1080",
                 username = "alice",
                 password = "secret",
-                bypass = "localhost,127.0.0.1,::1,*.internal.example",
             )
             repo.setAutoCheckUpdates(false)
             repo.setMeteredDownloadPolicy(MeteredDownloadPolicy.BLOCK)
@@ -122,32 +119,30 @@ class AndroidGeneralSettingsRepositoryTest {
                 prefs[stringPreferencesKey("network_proxy_url")] = "http://127.0.0.1:7890"
                 prefs[stringPreferencesKey("network_proxy_username")] = "legacy-user"
                 prefs[stringPreferencesKey("network_proxy_password")] = "legacy-secret"
-                prefs[stringPreferencesKey("network_proxy_bypass")] = LEGACY_DEFAULT_PROXY_BYPASS
+                prefs[stringPreferencesKey("network_proxy_bypass")] = "localhost,127.0.0.1,::1"
             }
 
             val repo = AndroidGeneralSettingsRepository(dataStore, AppLogLevel.INFO, secretStore)
             val migrated = repo.load()
             assertEquals("legacy-secret", migrated.networkProxy.password)
-            assertEquals(DEFAULT_PROXY_BYPASS, migrated.networkProxy.bypass)
             assertEquals(
                 "legacy-secret",
                 secretStore.get(AndroidGeneralSettingsRepository.PROXY_PASSWORD_SECRET_KEY)?.decodeToString(),
             )
             val rawAfterMigration = dataStore.data.first()
             assertFalse(rawAfterMigration.contains(stringPreferencesKey("network_proxy_password")))
+            assertFalse(rawAfterMigration.contains(stringPreferencesKey("network_proxy_bypass")))
 
             repo.setNetworkProxy(
                 NetworkProxyConfig(
                     mode = NetworkProxyMode.CUSTOM,
                     url = "http://alice:top-secret@127.0.0.1:7890",
-                    bypass = LEGACY_DEFAULT_PROXY_BYPASS,
                 ),
             )
             val updated = repo.load()
             assertEquals("http://127.0.0.1:7890", updated.networkProxy.url)
             assertEquals("alice", updated.networkProxy.username)
             assertEquals("top-secret", updated.networkProxy.password)
-            assertEquals(LEGACY_DEFAULT_PROXY_BYPASS, updated.networkProxy.bypass)
             assertFalse(dataStore.data.first().contains(stringPreferencesKey("network_proxy_password")))
             assertEquals(
                 "top-secret",

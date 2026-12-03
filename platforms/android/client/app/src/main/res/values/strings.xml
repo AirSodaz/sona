@@ -618,8 +618,6 @@
     <string name="network_proxy_auth_none">None</string>
     <string name="network_proxy_username">Username (optional)</string>
     <string name="network_proxy_password">Password (optional)</string>
-    <string name="network_proxy_bypass">Bypass list</string>
-    <string name="network_proxy_bypass_hint">Comma-separated hosts to bypass proxy. Loopback (localhost, 127.0.0.1, ::1) is always bypassed, and private/LAN ranges are included in the default list.</string>
     <string name="network_proxy_test_title">Test connection</string>
     <string name="network_proxy_test_action">Test</string>
     <string name="network_proxy_testing">Testing…</string>

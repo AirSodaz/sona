@@ -4,7 +4,6 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.util.Log
 import com.sona.android.adapters.uniffi.recording.toFfi
-import com.sona.android.application.settings.DEFAULT_PROXY_BYPASS
 import com.sona.android.application.settings.NetworkProxyConfig
 import com.sona.android.application.settings.NetworkProxyMode
 import com.sona.android.application.settings.NetworkProxyTestPort
@@ -60,21 +59,16 @@ class UniffiNetworkProxyAdapter(
                     ?.defaultProxy
             }.getOrNull()
             return resolveSystemProxy(
-                fallbackBypass = proxy.bypass,
                 proxyInfoHost = proxyInfo?.host,
                 proxyInfoPort = proxyInfo?.port ?: -1,
-                proxyInfoExclusionList = proxyInfo?.exclusionList?.toList().orEmpty(),
             )
         }
 
         internal fun resolveSystemProxy(
-            fallbackBypass: String = DEFAULT_PROXY_BYPASS,
             proxyInfoHost: String? = null,
             proxyInfoPort: Int = -1,
-            proxyInfoExclusionList: List<String> = emptyList(),
             propertyLookup: (String) -> String? = System::getProperty,
         ): NetworkProxyConfig {
-            val baseBypass = fallbackBypass.trim().ifEmpty { DEFAULT_PROXY_BYPASS }
             val candidates = buildList {
                 if (!proxyInfoHost.isNullOrBlank() && proxyInfoPort in 1..65535) {
                     add(Triple("http", proxyInfoHost.trim(), proxyInfoPort))
@@ -88,20 +82,14 @@ class UniffiNetworkProxyAdapter(
             }
             val selected = candidates.firstOrNull { (_, host, _) ->
                 !host.any { it.isWhitespace() || it.isISOControl() }
-            } ?: return NetworkProxyConfig(mode = NetworkProxyMode.DIRECT, bypass = baseBypass)
+            } ?: return NetworkProxyConfig(mode = NetworkProxyMode.DIRECT)
 
             val (scheme, rawHost, port) = selected
             val cleanHost = rawHost.trim().trimStart('[').trimEnd(']')
             val formattedHost = if (':' in cleanHost) "[$cleanHost]" else cleanHost
-            val mergedBypass = mergeBypassEntries(
-                baseBypass,
-                proxyInfoExclusionList,
-                propertyLookup("http.nonProxyHosts"),
-            )
             return NetworkProxyConfig(
                 mode = NetworkProxyMode.CUSTOM,
                 url = "$scheme://$formattedHost:$port",
-                bypass = mergedBypass,
             )
         }
 
@@ -120,28 +108,6 @@ class UniffiNetworkProxyAdapter(
                 }
             if (port !in 1..65535) return null
             return Triple(scheme, host, port)
-        }
-
-        private fun mergeBypassEntries(
-            baseBypass: String,
-            proxyInfoExclusions: List<String>,
-            nonProxyHostsProperty: String?,
-        ): String {
-            val entries = linkedSetOf<String>()
-            baseBypass.split(',', ';', '\n', '\r', ' ', '\t')
-                .map(String::trim)
-                .filter(String::isNotEmpty)
-                .forEach(entries::add)
-            proxyInfoExclusions
-                .map(String::trim)
-                .filter(String::isNotEmpty)
-                .forEach(entries::add)
-            nonProxyHostsProperty
-                ?.split('|', ',', ';', ' ')
-                ?.map(String::trim)
-                ?.filter(String::isNotEmpty)
-                ?.forEach(entries::add)
-            return entries.joinToString(",").ifEmpty { DEFAULT_PROXY_BYPASS }
         }
     }
 }

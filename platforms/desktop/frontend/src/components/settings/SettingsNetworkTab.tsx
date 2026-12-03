@@ -34,7 +34,6 @@ const DEFAULT_PROXY_CONFIG: NetworkProxyConfig = {
   url: '',
   username: '',
   password: '',
-  bypass: 'localhost,127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,*.local',
 };
 
 function toPersistedProxy(draft: NetworkProxyConfig): NetworkProxyConfig {
@@ -43,7 +42,6 @@ function toPersistedProxy(draft: NetworkProxyConfig): NetworkProxyConfig {
     url: draft.url.trim(),
     username: draft.username?.trim() || undefined,
     password: draft.password || undefined,
-    bypass: draft.bypass.trim() || DEFAULT_PROXY_CONFIG.bypass,
   };
 }
 
@@ -121,17 +119,34 @@ export function SettingsNetworkTab(): React.JSX.Element {
   );
 
   useEffect(() => {
-    setProxyDraft(persistedProxy);
+    setProxyDraft((prev) => {
+      const prevPersisted = toPersistedProxy(prev);
+      if (
+        prevPersisted.mode === persistedProxy.mode &&
+        prevPersisted.url === persistedProxy.url &&
+        prevPersisted.username === persistedProxy.username &&
+        prevPersisted.password === persistedProxy.password
+      ) {
+        return prev;
+      }
+      return persistedProxy;
+    });
   }, [persistedProxy]);
 
   useEffect(() => {
     setGithubMirrorDraft(persistedGithubMirror);
-    setGithubCustomUrlDraft(persistedGithubCustomMirrorUrl);
+    setGithubCustomUrlDraft((prev) =>
+      prev.trim() === persistedGithubCustomMirrorUrl ? prev : persistedGithubCustomMirrorUrl
+    );
   }, [persistedGithubMirror, persistedGithubCustomMirrorUrl]);
 
   useEffect(() => {
     setHfMirrorDraft(persistedHuggingfaceMirror);
-    setHfCustomUrlDraft(persistedHuggingfaceCustomMirrorUrl);
+    setHfCustomUrlDraft((prev) =>
+      prev.trim() === persistedHuggingfaceCustomMirrorUrl
+        ? prev
+        : persistedHuggingfaceCustomMirrorUrl
+    );
   }, [persistedHuggingfaceMirror, persistedHuggingfaceCustomMirrorUrl]);
 
   const proxy = proxyDraft;
@@ -427,6 +442,7 @@ export function SettingsNetworkTab(): React.JSX.Element {
                 placeholder="http://127.0.0.1:7890"
                 value={proxy.url}
                 onChange={(e) => updateProxy({ url: e.target.value })}
+                onBlur={() => setProxyDraft((prev) => ({ ...prev, url: prev.url.trim() }))}
               />
             </SettingsItem>
 
@@ -444,7 +460,10 @@ export function SettingsNetworkTab(): React.JSX.Element {
                 className="settings-input"
                 style={{ width: '220px' }}
                 value={proxy.username ?? ''}
-                onChange={(e) => updateProxy({ username: e.target.value || undefined })}
+                onChange={(e) => updateProxy({ username: e.target.value })}
+                onBlur={() =>
+                  setProxyDraft((prev) => ({ ...prev, username: prev.username?.trim() ?? '' }))
+                }
               />
             </SettingsItem>
 
@@ -463,32 +482,6 @@ export function SettingsNetworkTab(): React.JSX.Element {
                 style={{ width: '220px' }}
                 value={proxy.password ?? ''}
                 onChange={(e) => updateProxy({ password: e.target.value || undefined })}
-              />
-            </SettingsItem>
-
-            <SettingsItem
-              id="settings-network-proxy-bypass"
-              title={t('settings.network.proxy_bypass', { defaultValue: 'Bypass List' })}
-              hint={
-                <span id="settings-network-proxy-bypass-hint">
-                  {t('settings.network.proxy_bypass_hint', {
-                    defaultValue:
-                      'Comma-separated hosts or CIDR ranges that bypass the proxy. Loopback (localhost, 127.0.0.1, ::1) is always bypassed by default.',
-                  })}
-                </span>
-              }
-              indent
-            >
-              <input
-                id="settings-network-proxy-bypass-input"
-                type="text"
-                aria-label={t('settings.network.proxy_bypass', { defaultValue: 'Bypass List' })}
-                aria-describedby="settings-network-proxy-bypass-hint"
-                className="settings-input"
-                style={{ width: '280px' }}
-                placeholder={DEFAULT_PROXY_CONFIG.bypass}
-                value={proxy.bypass}
-                onChange={(e) => updateProxy({ bypass: e.target.value })}
               />
             </SettingsItem>
           </>
@@ -597,6 +590,7 @@ export function SettingsNetworkTab(): React.JSX.Element {
               placeholder="https://ghproxy.net/"
               value={githubCustomMirrorUrl}
               onChange={(e) => updateGithubMirrorDraft('custom', e.target.value)}
+              onBlur={() => setGithubCustomUrlDraft((prev) => prev.trim())}
             />
           </SettingsItem>
         )}
@@ -661,6 +655,7 @@ export function SettingsNetworkTab(): React.JSX.Element {
               placeholder="https://hf-mirror.com"
               value={huggingfaceCustomMirrorUrl}
               onChange={(e) => updateHfMirrorDraft('custom', e.target.value)}
+              onBlur={() => setHfCustomUrlDraft((prev) => prev.trim())}
             />
           </SettingsItem>
         )}

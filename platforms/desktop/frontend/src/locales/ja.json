@@ -2491,8 +2491,6 @@
       "proxy_url_required": "カスタムプロキシを有効にするには有効なプロキシ URL を入力してください。",
       "proxy_username": "ユーザー名（任意）",
       "proxy_password": "パスワード（任意）",
-      "proxy_bypass": "バイパスリスト",
-      "proxy_bypass_hint": "プロキシを経由しないホストや CIDR をカンマ区切りで指定します（localhost / 127.0.0.1 / ::1 は既定で除外）。",
       "proxy_test_title": "接続テスト",
       "proxy_test_hint": "現在のプロキシ設定で接続性を確認します。",
       "proxy_test_button": "接続テスト",

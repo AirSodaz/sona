@@ -186,7 +186,6 @@ export interface NetworkProxyConfig {
   url: string;
   username?: string | null;
   password?: string | null;
-  bypass: string;
 }
 
 export type GitHubMirrorStrategy = 'auto' | 'direct' | 'ghnet' | 'ghproxy' | 'custom';

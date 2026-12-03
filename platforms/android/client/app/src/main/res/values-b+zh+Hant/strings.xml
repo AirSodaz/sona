@@ -607,8 +607,6 @@
     <string name="network_proxy_auth_none">無</string>
     <string name="network_proxy_username">使用者名稱（選填）</string>
     <string name="network_proxy_password">密碼（選填）</string>
-    <string name="network_proxy_bypass">略過清單</string>
-    <string name="network_proxy_bypass_hint">使用逗號分隔不經過代理的主機；本機回環（localhost、127.0.0.1、::1）永遠略過，預設清單亦包含常見區域網路網段。</string>
     <string name="network_proxy_test_title">連線測試</string>
     <string name="network_proxy_test_action">測試</string>
     <string name="network_proxy_testing">測試中…</string>

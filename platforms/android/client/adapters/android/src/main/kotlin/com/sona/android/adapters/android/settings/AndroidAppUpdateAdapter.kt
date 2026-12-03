@@ -320,6 +320,11 @@ class AndroidAppUpdateAdapter internal constructor(
                         throw IOException("Too many redirects while contacting update server")
                     }
                     nextUrl = URL(currentUrl, location)
+                    if (currentUrl.protocol.equals("https", ignoreCase = true) &&
+                        !nextUrl.protocol.equals("https", ignoreCase = true)
+                    ) {
+                        throw IOException("Update redirect cannot downgrade HTTPS")
+                    }
                 } else {
                     return ScopedProxyAuthenticator.withProxyAuth(authContext) {
                         consume(connection, responseCode, currentUrl)
@@ -517,7 +522,7 @@ internal fun resolveJavaNetProxy(url: URL, proxy: NetworkProxyConfig): Proxy? {
         NetworkProxyMode.SYSTEM -> null
         NetworkProxyMode.DIRECT -> Proxy.NO_PROXY
         NetworkProxyMode.CUSTOM -> {
-            if (DownloadUrlResolver.shouldBypassHost(url.host, proxy.bypass)) {
+            if (DownloadUrlResolver.shouldBypassHost(url.host)) {
                 return Proxy.NO_PROXY
             }
             val parsed = DownloadUrlResolver.parseProxyUrl(proxy.url)
@@ -543,7 +548,7 @@ internal fun buildProxyAuthContext(
 ): ProxyAuthContext? {
     val normalized = proxy.normalizedForStorage()
     if (normalized.mode != NetworkProxyMode.CUSTOM) return null
-    if (DownloadUrlResolver.shouldBypassHost(url.host, normalized.bypass)) return null
+    if (DownloadUrlResolver.shouldBypassHost(url.host)) return null
     val username = normalized.username?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     val parsed = DownloadUrlResolver.parseProxyUrl(normalized.url) ?: return null
     return ProxyAuthContext(

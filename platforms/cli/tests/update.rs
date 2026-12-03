@@ -29,7 +29,6 @@ fn update_help_succeeds_and_displays_options() {
     assert!(help.contains("--github-mirror"));
     assert!(help.contains("--github-custom-mirror-url"));
     assert!(help.contains("--proxy"));
-    assert!(help.contains("--proxy-bypass"));
     assert!(help.contains("-y"));
     assert!(help.contains("--quiet"));
     assert!(help.contains("--json"));

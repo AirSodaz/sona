@@ -73,7 +73,7 @@ class GeneralSettingsTest {
     }
 
     @Test
-    fun `proxy URL validation and bypass matching handle schemes, loopback, and wildcards`() {
+    fun `proxy URL validation and built-in loopback and LAN bypass matching`() {
         val http = DownloadUrlResolver.parseProxyUrl("127.0.0.1:7890")
         assertNotNull(http)
         assertEquals("http://127.0.0.1:7890", http?.normalizedUrl)
@@ -87,14 +87,16 @@ class GeneralSettingsTest {
         assertNull(DownloadUrlResolver.parseProxyUrl("ftp://127.0.0.1:21"))
         assertFalse(DownloadUrlResolver.isValidProxyUrl("127.0.0.1"))
 
-        assertTrue(DownloadUrlResolver.shouldBypassHost("localhost", ""))
-        assertTrue(DownloadUrlResolver.shouldBypassHost("sub.localhost", ""))
-        assertTrue(DownloadUrlResolver.shouldBypassHost("127.0.0.1", ""))
-        assertTrue(DownloadUrlResolver.shouldBypassHost("api.internal.example", "*.internal.example"))
-        assertTrue(DownloadUrlResolver.shouldBypassHost("192.168.1.42", "192.168.0.0/16"))
-        assertTrue(DownloadUrlResolver.shouldBypassHost("10.20.30.40", "10.*"))
-        assertTrue(DownloadUrlResolver.shouldBypassHost("api.corp.local", "corp.local"))
-        assertFalse(DownloadUrlResolver.shouldBypassHost("github.com", "*.internal.example,192.168.0.0/16"))
+        assertTrue(DownloadUrlResolver.shouldBypassHost("localhost"))
+        assertTrue(DownloadUrlResolver.shouldBypassHost("sub.localhost"))
+        assertTrue(DownloadUrlResolver.shouldBypassHost("127.0.0.1"))
+        assertTrue(DownloadUrlResolver.shouldBypassHost("::1"))
+        assertTrue(DownloadUrlResolver.shouldBypassHost("10.0.0.5"))
+        assertTrue(DownloadUrlResolver.shouldBypassHost("172.16.4.2"))
+        assertTrue(DownloadUrlResolver.shouldBypassHost("192.168.1.100"))
+        assertTrue(DownloadUrlResolver.shouldBypassHost("169.254.1.9"))
+        assertTrue(DownloadUrlResolver.shouldBypassHost("nas.local"))
+        assertFalse(DownloadUrlResolver.shouldBypassHost("api.github.com"))
         assertEquals(
             "https://hf.example.com",
             DownloadUrlResolver.normalizeCustomHuggingFaceMirrorOrigin("HTTPS://hf.example.com/"),
@@ -138,21 +140,9 @@ class GeneralSettingsTest {
         val stored = NetworkProxyConfig(
             mode = NetworkProxyMode.CUSTOM,
             url = "http://alice:secret@[::1]:7890/",
-            bypass = "",
         ).normalizedForStorage()
         assertEquals("http://[::1]:7890", stored.url)
         assertEquals("alice", stored.username)
         assertEquals("secret", stored.password)
-        assertEquals(DEFAULT_PROXY_BYPASS, stored.bypass)
-    }
-
-    @Test
-    fun `default proxy bypass covers private LAN ranges and local domains`() {
-        assertTrue(DownloadUrlResolver.shouldBypassHost("10.0.0.5", DEFAULT_PROXY_BYPASS))
-        assertTrue(DownloadUrlResolver.shouldBypassHost("172.16.4.2", DEFAULT_PROXY_BYPASS))
-        assertTrue(DownloadUrlResolver.shouldBypassHost("192.168.1.100", DEFAULT_PROXY_BYPASS))
-        assertTrue(DownloadUrlResolver.shouldBypassHost("169.254.1.9", DEFAULT_PROXY_BYPASS))
-        assertTrue(DownloadUrlResolver.shouldBypassHost("nas.local", DEFAULT_PROXY_BYPASS))
-        assertFalse(DownloadUrlResolver.shouldBypassHost("api.github.com", DEFAULT_PROXY_BYPASS))
     }
 }

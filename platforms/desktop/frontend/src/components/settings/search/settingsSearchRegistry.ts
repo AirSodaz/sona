@@ -514,7 +514,7 @@ export const SETTINGS_SEARCH_REGISTRY: readonly SettingsSearchItem[] = [
     sectionKey: 'settings.network.proxy_section_title',
     titleKey: 'settings.network.proxy_mode',
     hintKey: 'settings.network.proxy_mode_hint',
-    keywords: ['proxy', 'http', 'https', 'socks', 'socks5', '代理', '网络代理', 'bypass', '绕过'],
+    keywords: ['proxy', 'http', 'https', 'socks', 'socks5', '代理', '网络代理'],
   },
   {
     id: 'network-github-mirror',

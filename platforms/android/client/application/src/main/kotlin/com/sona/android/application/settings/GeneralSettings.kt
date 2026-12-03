@@ -1,16 +1,11 @@
 package com.sona.android.application.settings
 
-import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.URI
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import kotlinx.coroutines.flow.Flow
-
-const val LEGACY_DEFAULT_PROXY_BYPASS = "localhost,127.0.0.1,::1"
-const val DEFAULT_PROXY_BYPASS =
-    "localhost,127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,*.local"
 
 enum class DownloadMirror(val wireValue: String) {
     AUTO("auto"),
@@ -102,7 +97,6 @@ data class NetworkProxyConfig(
     val url: String = "",
     val username: String? = null,
     val password: String? = null,
-    val bypass: String = DEFAULT_PROXY_BYPASS,
 ) {
     fun normalizedForStorage(): NetworkProxyConfig {
         val trimmedUrl = url.trim()
@@ -112,12 +106,10 @@ data class NetworkProxyConfig(
             ?: parsed?.username?.trim()?.takeIf { it.isNotEmpty() }
         val normalizedPassword = password?.takeIf { it.isNotEmpty() }
             ?: parsed?.password?.takeIf { it.isNotEmpty() }
-        val normalizedBypass = bypass.trim().ifEmpty { DEFAULT_PROXY_BYPASS }
         return copy(
             url = normalizedUrl,
             username = normalizedUsername,
             password = normalizedPassword,
-            bypass = normalizedBypass,
         )
     }
 }
@@ -351,7 +343,14 @@ object DownloadUrlResolver {
 
     fun isValidProxyUrl(raw: String): Boolean = parseProxyUrl(raw) != null
 
-    fun shouldBypassHost(host: String, bypass: String): Boolean {
+    private val BUILTIN_LAN_CIDRS = listOf(
+        "10.0.0.0" to 8,
+        "172.16.0.0" to 12,
+        "192.168.0.0" to 16,
+        "169.254.0.0" to 16,
+    )
+
+    fun shouldBypassHost(host: String): Boolean {
         val normalizedHost = host
             .trim()
             .trimStart('[')
@@ -362,43 +361,16 @@ object DownloadUrlResolver {
         if (normalizedHost == "localhost" || normalizedHost.endsWith(".localhost")) {
             return true
         }
-        val hostAddr = parseIpLiteralOrNull(normalizedHost)
-        if (hostAddr != null && hostAddr.isLoopbackAddress) {
+        if (normalizedHost == "local" || normalizedHost.endsWith(".local")) {
             return true
         }
-        val entries = bypass
-            .split(',', ';', '\n', '\r', ' ', '\t', '\\')
-            .map { it.trim().trimStart('[').trimEnd(']').lowercase() }
-            .filter { it.isNotEmpty() }
-        return entries.any { rule ->
-            when {
-                rule == "*" -> true
-                rule == normalizedHost -> true
-                rule.startsWith("*.") -> {
-                    val domain = rule.removePrefix("*.").trimEnd('.')
-                    normalizedHost == domain || normalizedHost.endsWith(".$domain")
-                }
-                rule.startsWith(".") -> {
-                    val domain = rule.removePrefix(".").trimEnd('.')
-                    normalizedHost == domain || normalizedHost.endsWith(".$domain")
-                }
-                rule.endsWith("*") -> {
-                    val prefix = rule.removeSuffix("*")
-                    normalizedHost.startsWith(prefix)
-                }
-                '/' in rule -> {
-                    val slashIdx = rule.indexOf('/')
-                    val netAddr = parseIpLiteralOrNull(rule.substring(0, slashIdx))
-                    val prefixLen = rule.substring(slashIdx + 1).toIntOrNull()
-                    hostAddr != null && netAddr != null && prefixLen != null &&
-                        ipInCidr(hostAddr, netAddr, prefixLen)
-                }
-                else -> {
-                    val cleanRule = rule.trimEnd('.')
-                    normalizedHost == cleanRule ||
-                        (parseIpLiteralOrNull(cleanRule) == null && normalizedHost.endsWith(".$cleanRule"))
-                }
-            }
+        val hostAddr = parseIpLiteralOrNull(normalizedHost) ?: return false
+        if (hostAddr.isLoopbackAddress) {
+            return true
+        }
+        return BUILTIN_LAN_CIDRS.any { (netStr, prefixLen) ->
+            val netAddr = parseIpLiteralOrNull(netStr) ?: return@any false
+            ipInCidr(hostAddr, netAddr, prefixLen)
         }
     }
 

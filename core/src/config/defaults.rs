@@ -1,6 +1,5 @@
 use serde_json::{Map, Value, json};
 
-use crate::network::DEFAULT_PROXY_BYPASS;
 use crate::ports::asr::online_asr_providers;
 
 pub const CURRENT_CONFIG_VERSION: i64 = 10;
@@ -134,7 +133,6 @@ pub fn default_config() -> Value {
             json!({
                 "mode": "system",
                 "url": "",
-                "bypass": DEFAULT_PROXY_BYPASS,
             }),
         ),
         ("githubMirror", json!("auto")),

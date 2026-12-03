@@ -1,5 +1,7 @@
 package com.sona.android.adapters.uniffi.recording
 
+import android.content.Context
+import com.sona.android.adapters.uniffi.settings.UniffiNetworkProxyAdapter
 import com.sona.android.application.recording.AsrMode
 import com.sona.android.application.recording.LocalAsrDownloadProgress
 import com.sona.android.application.recording.LocalAsrDownloadProgressListener
@@ -79,11 +81,20 @@ class UniffiLocalAsrModelStorageAdapter internal constructor(
     private val modelsDir: String,
     private val bindings: UniffiLocalAsrModelStorageBindings,
     private val modelSources: AndroidModelSourceRepository = AndroidModelSourceRepository(),
+    private val proxyResolver: (NetworkProxyConfig) -> NetworkProxyConfig = { proxy ->
+        UniffiNetworkProxyAdapter.resolveEffectiveProxy(proxy, null)
+    },
 ) : LocalAsrModelStoragePort {
     constructor(
         modelsDir: String,
+        context: Context? = null,
         modelSources: AndroidModelSourceRepository = AndroidModelSourceRepository(),
-    ) : this(modelsDir, GeneratedUniffiLocalAsrModelStorageBindings, modelSources)
+    ) : this(
+        modelsDir = modelsDir,
+        bindings = GeneratedUniffiLocalAsrModelStorageBindings,
+        modelSources = modelSources,
+        proxyResolver = { proxy -> UniffiNetworkProxyAdapter.resolveEffectiveProxy(proxy, context) },
+    )
 
     private val sourceNamesById: Map<String, String> by lazy {
         modelSources.loadSources()
@@ -131,7 +142,7 @@ class UniffiLocalAsrModelStorageAdapter internal constructor(
         modelsDir = modelsDir,
         numThreads = numThreads.toBindingThreads(),
         mirrorPreferences = mirrorPreferences,
-        proxy = proxy,
+        proxy = proxyResolver(proxy),
         observer = object : FfiModelDownloadObserver {
             override fun onProgress(event: FfiModelDownloadProgress) {
                 progress.onProgress(event.toApplication())
@@ -240,5 +251,4 @@ internal fun NetworkProxyConfig.toFfi(): FfiNetworkProxyConfig = FfiNetworkProxy
     url = url,
     username = username,
     password = password?.takeIf { it.isNotEmpty() }?.let(::FfiSecret),
-    bypass = bypass,
 )

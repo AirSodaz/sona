@@ -564,10 +564,7 @@ fn migration_v10_repairs_dirty_network_fields_and_is_idempotent() {
     );
     assert_eq!(first.config["networkProxy"]["username"], json!("alice"));
     assert_eq!(first.config["networkProxy"]["password"], json!("s3cr3t"));
-    assert_eq!(
-        first.config["networkProxy"]["bypass"],
-        json!(sona_core::network::DEFAULT_PROXY_BYPASS)
-    );
+    assert!(first.config["networkProxy"].get("bypass").is_none());
 
     let second = migrate_app_config(Some(first.config.clone()), "Default Rules".to_string());
     assert!(!second.migrated);

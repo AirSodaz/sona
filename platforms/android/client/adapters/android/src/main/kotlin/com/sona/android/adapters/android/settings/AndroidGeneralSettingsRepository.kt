@@ -12,12 +12,10 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStoreFile
 import com.sona.android.application.settings.AppLogLevel
-import com.sona.android.application.settings.DEFAULT_PROXY_BYPASS
 import com.sona.android.application.settings.GeneralSettings
 import com.sona.android.application.settings.GeneralSettingsPort
 import com.sona.android.application.settings.GitHubMirrorStrategy
 import com.sona.android.application.settings.HuggingFaceMirrorStrategy
-import com.sona.android.application.settings.LEGACY_DEFAULT_PROXY_BYPASS
 import com.sona.android.application.settings.MeteredDownloadPolicy
 import com.sona.android.application.settings.MirrorPreferences
 import com.sona.android.application.settings.NetworkProxyConfig
@@ -74,12 +72,10 @@ class AndroidGeneralSettingsRepository internal constructor(
 
         val legacyPassword = preferences[PROXY_PASSWORD]?.takeIf { it.isNotEmpty() }
         var storedPassword = readStoredProxyPassword()
-        val storedBypass = preferences[PROXY_BYPASS]?.trim()
-        val needsBypassUpgrade =
-            preferences[PROXY_BYPASS_LAN_V2_MIGRATED] != true &&
-                (storedBypass.isNullOrEmpty() || storedBypass == LEGACY_DEFAULT_PROXY_BYPASS)
+        val hasStaleBypassPrefs =
+            preferences.contains(PROXY_BYPASS) || preferences.contains(PROXY_BYPASS_LAN_V2_MIGRATED)
 
-        if (legacyPassword != null || preferences.contains(PROXY_PASSWORD) || needsBypassUpgrade) {
+        if (legacyPassword != null || preferences.contains(PROXY_PASSWORD) || hasStaleBypassPrefs) {
             migrationMutex.withLock {
                 if (legacyPassword != null && storedPassword == null) {
                     val migrated = writeStoredProxyPassword(legacyPassword)
@@ -88,34 +84,23 @@ class AndroidGeneralSettingsRepository internal constructor(
                     }
                 }
                 val canRemoveLegacyPassword = legacyPassword == null || storedPassword != null
-                if ((preferences.contains(PROXY_PASSWORD) && canRemoveLegacyPassword) || needsBypassUpgrade) {
+                if ((preferences.contains(PROXY_PASSWORD) && canRemoveLegacyPassword) || hasStaleBypassPrefs) {
                     dataStore.edit { editable ->
                         if (canRemoveLegacyPassword) {
                             editable.remove(PROXY_PASSWORD)
                         }
-                        if (editable[PROXY_BYPASS_LAN_V2_MIGRATED] != true) {
-                            val currentBypass = editable[PROXY_BYPASS]?.trim()
-                            if (currentBypass.isNullOrEmpty() || currentBypass == LEGACY_DEFAULT_PROXY_BYPASS) {
-                                editable[PROXY_BYPASS] = DEFAULT_PROXY_BYPASS
-                            }
-                            editable[PROXY_BYPASS_LAN_V2_MIGRATED] = true
-                        }
+                        editable.remove(PROXY_BYPASS)
+                        editable.remove(PROXY_BYPASS_LAN_V2_MIGRATED)
                     }
                 }
             }
         }
 
-        val effectiveBypass = if (needsBypassUpgrade) {
-            DEFAULT_PROXY_BYPASS
-        } else {
-            storedBypass?.takeIf { it.isNotEmpty() } ?: DEFAULT_PROXY_BYPASS
-        }
         val networkProxy = NetworkProxyConfig(
             mode = NetworkProxyMode.fromWireValue(preferences[PROXY_MODE]),
             url = preferences[PROXY_URL].orEmpty(),
             username = preferences[PROXY_USERNAME]?.takeIf { it.isNotBlank() },
             password = storedPassword ?: legacyPassword,
-            bypass = effectiveBypass,
         )
 
         GeneralSettings(
@@ -219,8 +204,8 @@ class AndroidGeneralSettingsRepository internal constructor(
                 preferences[PROXY_USERNAME] = username
             }
             preferences.remove(PROXY_PASSWORD)
-            preferences[PROXY_BYPASS] = normalized.bypass
-            preferences[PROXY_BYPASS_LAN_V2_MIGRATED] = true
+            preferences.remove(PROXY_BYPASS)
+            preferences.remove(PROXY_BYPASS_LAN_V2_MIGRATED)
         }
         secretVersion.update { it + 1L }
     }

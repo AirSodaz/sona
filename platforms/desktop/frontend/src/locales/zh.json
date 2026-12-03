@@ -3017,8 +3017,6 @@
       "proxy_url_required": "请输入有效的代理地址以启用自定义代理模式。",
       "proxy_username": "用户名（可选）",
       "proxy_password": "密码（可选）",
-      "proxy_bypass": "绕过列表",
-      "proxy_bypass_hint": "使用逗号分隔无需走代理的主机或网段。本地回环地址（localhost、127.0.0.1、::1）默认始终绕过。",
       "proxy_test_title": "连通性测试",
       "proxy_test_hint": "使用当前代理配置测试网络连通性。",
       "proxy_test_button": "测试连接",

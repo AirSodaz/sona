@@ -2491,8 +2491,6 @@
       "proxy_url_required": "請輸入有效的代理位址以啟用自訂代理模式。",
       "proxy_username": "使用者名稱（選填）",
       "proxy_password": "密碼（選填）",
-      "proxy_bypass": "略過清單",
-      "proxy_bypass_hint": "以逗號分隔不經由代理的主機或網段。本機迴路（localhost、127.0.0.1、::1）預設始終略過。",
       "proxy_test_title": "連線測試",
       "proxy_test_hint": "使用目前代理設定測試網路連線。",
       "proxy_test_button": "測試連線",

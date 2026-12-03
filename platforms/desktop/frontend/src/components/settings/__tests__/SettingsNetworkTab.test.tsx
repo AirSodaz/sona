@@ -41,7 +41,6 @@ describe('SettingsNetworkTab', () => {
         url: '',
         username: '',
         password: '',
-        bypass: 'localhost,127.0.0.1,::1',
       },
       githubMirror: 'auto',
       githubCustomMirrorUrl: undefined,
@@ -175,13 +174,12 @@ describe('SettingsNetworkTab', () => {
     const passwordInput = document.getElementById(
       'settings-network-proxy-password-input'
     ) as HTMLInputElement;
-    const bypassInput = document.getElementById(
-      'settings-network-proxy-bypass-input'
-    ) as HTMLInputElement;
+    expect(document.getElementById('settings-network-proxy-bypass-input')).toBeNull();
 
-    fireEvent.change(usernameInput, { target: { value: 'alice' } });
+    fireEvent.change(usernameInput, { target: { value: 'alice ' } });
+    // Draft keeps trailing space while editing instead of snapping under cursor
+    expect(usernameInput.value).toBe('alice ');
     fireEvent.change(passwordInput, { target: { value: 's3cr3t' } });
-    fireEvent.change(bypassInput, { target: { value: 'localhost,10.0.0.0/8' } });
 
     await waitFor(() => {
       expect(useConfigStore.getState().config.networkProxy).toEqual({
@@ -189,9 +187,11 @@ describe('SettingsNetworkTab', () => {
         url: 'http://127.0.0.1:7890',
         username: 'alice',
         password: 's3cr3t',
-        bypass: 'localhost,10.0.0.0/8',
       });
     });
+
+    fireEvent.blur(usernameInput);
+    expect(usernameInput.value).toBe('alice');
 
     vi.mocked(testNetworkProxy).mockResolvedValueOnce({
       ok: false,

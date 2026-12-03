@@ -210,7 +210,12 @@ impl LlmApiUrl {
         }
         let proxy_cfg = sona_core::network::global_network_proxy_config();
         let builder = sona_core::apply_network_proxy_to_reqwest_builder!(builder, &proxy_cfg)
-            .map_err(|msg| LlmPortError::new(LlmPortErrorKind::Network, msg))?;
+            .map_err(|msg| {
+                LlmPortError::new(
+                    LlmPortErrorKind::Network,
+                    sona_core::network::sanitize_proxy_error_text(&msg, &proxy_cfg),
+                )
+            })?;
         let client = builder.build().map_err(reqwest_port_error)?;
 
         let mut lock = map.lock().unwrap_or_else(|p| p.into_inner());

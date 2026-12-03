@@ -462,7 +462,6 @@ Downloads a preset model into the models directory
 | `--hf-mirror` | - | - | Hugging Face mirror strategy: auto, direct, hf-mirror, or custom |
 | `--hf-custom-mirror-url` | - | - | Custom Hugging Face mirror origin URL when --hf-mirror=custom |
 | `--proxy` | - | - | Network proxy: system, direct, or a proxy URL (http://..., https://..., socks5://...) |
-| `--proxy-bypass` | - | - | Comma-separated hosts to bypass custom proxy (loopback and LAN are bypassed by default) |
 | `--metered-policy` | - | - | Metered network download policy: allow, ask, or block |
 | `--allow-metered` | - | - | Allow download to proceed on a metered network when policy is 'ask' |
 | `--yes` | `-y` | - | Overwrite invalid files without prompting for confirmation (alias: -F, --force) |
@@ -723,7 +722,6 @@ Check for updates and download Sona Desktop installation packages (CLI self-upda
 | `--github-mirror` | - | - | GitHub mirror strategy: auto, direct, ghnet, ghproxy, or custom |
 | `--github-custom-mirror-url` | - | - | Custom GitHub mirror prefix URL when --github-mirror=custom |
 | `--proxy` | - | - | Network proxy: system, direct, or a proxy URL (http://..., https://..., socks5://...) |
-| `--proxy-bypass` | - | - | Comma-separated hosts to bypass custom proxy (loopback and LAN are bypassed by default) |
 | `--metered-policy` | - | - | Metered network download policy: allow, ask, or block |
 | `--allow-metered` | - | - | Allow update download to proceed on a metered network when policy is 'ask' |
 | `--yes` | `-y` | - | Skip confirmation prompt |

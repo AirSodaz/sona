@@ -52,7 +52,6 @@ import com.sona.android.app.ui.component.SonaSingleChoiceDialog
 import com.sona.android.app.ui.component.SonaTextInputDialog
 import com.sona.android.app.ui.component.TwoLineItemDivider
 import com.sona.android.app.ui.component.TwoLineItemRow
-import com.sona.android.application.settings.DEFAULT_PROXY_BYPASS
 import com.sona.android.application.settings.DownloadUrlResolver
 import com.sona.android.application.settings.GitHubMirrorStrategy
 import com.sona.android.application.settings.HuggingFaceMirrorStrategy
@@ -83,7 +82,6 @@ internal fun NetworkSettingsPane(
     var proxyUrlDialogVisible by rememberSaveable { mutableStateOf(false) }
     var pendingCustomProxyActivation by rememberSaveable { mutableStateOf(false) }
     var proxyAuthDialogVisible by rememberSaveable { mutableStateOf(false) }
-    var proxyBypassDialogVisible by rememberSaveable { mutableStateOf(false) }
     var githubMirrorDialogVisible by rememberSaveable { mutableStateOf(false) }
     var githubCustomUrlDialogVisible by rememberSaveable { mutableStateOf(false) }
     var huggingfaceMirrorDialogVisible by rememberSaveable { mutableStateOf(false) }
@@ -136,12 +134,6 @@ internal fun NetworkSettingsPane(
                             proxy.username
                         },
                         onClick = { proxyAuthDialogVisible = true },
-                    )
-                    TwoLineItemDivider(startIndent = 18.dp)
-                    SingleLineSettingRow(
-                        headline = stringResource(R.string.network_proxy_bypass),
-                        trailingValue = proxy.bypass,
-                        onClick = { proxyBypassDialogVisible = true },
                     )
                 }
                 TwoLineItemDivider(startIndent = 18.dp)
@@ -398,32 +390,6 @@ internal fun NetworkSettingsPane(
                 TextButton(onClick = { proxyAuthDialogVisible = false }) {
                     Text(stringResource(R.string.action_cancel))
                 }
-            },
-        )
-    }
-
-    if (proxyBypassDialogVisible) {
-        var draft by rememberSaveable(proxy.bypass) { mutableStateOf(proxy.bypass) }
-        SonaTextInputDialog(
-            title = stringResource(R.string.network_proxy_bypass),
-            value = draft,
-            onValueChange = { draft = it },
-            label = DEFAULT_PROXY_BYPASS,
-            confirmText = stringResource(R.string.action_save),
-            confirmEnabled = true,
-            onConfirm = {
-                onNetworkProxyChanged(
-                    proxy.copy(bypass = draft.trim().ifEmpty { DEFAULT_PROXY_BYPASS }),
-                )
-                proxyBypassDialogVisible = false
-            },
-            onDismiss = { proxyBypassDialogVisible = false },
-            extraContent = {
-                Text(
-                    text = stringResource(R.string.network_proxy_bypass_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             },
         )
     }

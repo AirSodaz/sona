@@ -145,7 +145,8 @@ class SonaAppContainer(context: Context) {
     private val localAsrDeviceCapabilities = AndroidLocalAsrDeviceCapabilities.create(appContext)
     private val localAsrModelCatalog = UniffiLocalAsrModelCatalogAdapter()
     private val localAsrModelStorage = UniffiLocalAsrModelStorageAdapter(
-        File(appContext.filesDir, "models").absolutePath,
+        modelsDir = File(appContext.filesDir, "models").absolutePath,
+        context = appContext,
     )
     private val onlineAsrCatalogAdapter = UniffiOnlineAsrCatalogAdapter()
     private val syncScheduler = AndroidSyncScheduler.create(appContext)

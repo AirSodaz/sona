@@ -172,7 +172,8 @@ pub fn sync_global_network_proxy_from_config(config: Option<&Value>) {
 /// Updates only the proxy setting when a single `set_app_setting("networkProxy", ...)` fires.
 pub fn sync_global_network_proxy_value(value: &Value) {
     if let Ok(proxy) = serde_json::from_value::<NetworkProxyConfig>(value.clone()) {
-        set_global_network_proxy_config(proxy);
+        let effective = proxy.normalized_for_storage().unwrap_or(proxy);
+        set_global_network_proxy_config(effective);
     }
 }
 

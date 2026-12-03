@@ -456,8 +456,8 @@ where
         ResolvedProxyPlan::Direct => {
             ProxyTcpStream::Plain(connect_tcp_with_timeout(&target_host, target_port).await?)
         }
-        ResolvedProxyPlan::System { no_proxy } => {
-            if let Some(sys_proxy) = env_system_proxy_url_for_target(&uri_string, &no_proxy) {
+        ResolvedProxyPlan::System => {
+            if let Some(sys_proxy) = env_system_proxy_url_for_target(&uri_string) {
                 open_proxied_tcp_stream(&sys_proxy, None, None, &target_host, target_port)
                     .await
                     .map_err(|e| sona_core::network::sanitize_proxy_error_text(&e, &proxy_cfg))?
@@ -469,9 +469,9 @@ where
             proxy_url,
             username,
             password,
-            no_proxy,
+            ..
         } => {
-            if should_bypass_host(&target_host, &no_proxy) {
+            if should_bypass_host(&target_host) {
                 ProxyTcpStream::Plain(connect_tcp_with_timeout(&target_host, target_port).await?)
             } else {
                 open_proxied_tcp_stream(

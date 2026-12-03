@@ -37,7 +37,7 @@ class UniffiLocalAsrModelStorageAdapterTest {
 
         assertEquals("sensevoice", listed.id)
         assertEquals(GitHubMirrorStrategy.GH_NET, bindings.lastMirrorPreferences?.githubMirror)
-        assertEquals(NetworkProxyMode.SYSTEM, bindings.lastProxy?.mode)
+        assertEquals(NetworkProxyMode.DIRECT, bindings.lastProxy?.mode)
         assertEquals("SenseVoice", listed.displayName)
         assertEquals("/data/models/sensevoice", listed.config.modelPath)
         assertEquals("model.int8.onnx", listed.config.fileConfig?.model)
@@ -75,6 +75,33 @@ class UniffiLocalAsrModelStorageAdapterTest {
 
         val models = adapter.listInstalledModels(2)
         assertEquals(listOf("Qwen3 ASR 0.6B", "Moonshine Tiny EN"), models.map { it.displayName })
+    }
+
+    @Test
+    fun `downloadModel resolves System proxy through proxyResolver before calling bindings`() = runTest {
+        val bindings = FakeBindings()
+        val adapter = UniffiLocalAsrModelStorageAdapter(
+            modelsDir = "/data/models",
+            bindings = bindings,
+            proxyResolver = { proxy ->
+                if (proxy.mode == NetworkProxyMode.SYSTEM) {
+                    NetworkProxyConfig(mode = NetworkProxyMode.CUSTOM, url = "http://10.0.2.2:7890")
+                } else {
+                    proxy
+                }
+            },
+        )
+
+        adapter.downloadModel(
+            modelId = "sensevoice",
+            numThreads = 4,
+            mirrorPreferences = MirrorPreferences(),
+            proxy = NetworkProxyConfig(mode = NetworkProxyMode.SYSTEM),
+            progress = LocalAsrDownloadProgressListener {},
+        )
+
+        assertEquals(NetworkProxyMode.CUSTOM, bindings.lastProxy?.mode)
+        assertEquals("http://10.0.2.2:7890", bindings.lastProxy?.url)
     }
 }
 

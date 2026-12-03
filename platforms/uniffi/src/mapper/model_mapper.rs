@@ -616,7 +616,6 @@ pub struct FfiNetworkProxyConfig {
     pub url: String,
     pub username: Option<String>,
     pub password: Option<Arc<FfiSecret>>,
-    pub bypass: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -671,7 +670,6 @@ pub(crate) fn network_proxy_config_to_ffi(
             .as_deref()
             .filter(|value| !value.is_empty())
             .map(|value| FfiSecret::new(value.to_string())),
-        bypass: normalized.bypass,
     }
 }
 
@@ -682,11 +680,6 @@ pub(crate) fn network_proxy_config_from_ffi(
         FfiNetworkProxyMode::System => sona_core::network::NetworkProxyMode::System,
         FfiNetworkProxyMode::Direct => sona_core::network::NetworkProxyMode::Direct,
         FfiNetworkProxyMode::Custom => sona_core::network::NetworkProxyMode::Custom,
-    };
-    let bypass = if ffi.bypass.trim().is_empty() {
-        sona_core::network::DEFAULT_PROXY_BYPASS.to_string()
-    } else {
-        ffi.bypass
     };
     sona_core::network::NetworkProxyConfig {
         mode,
@@ -700,7 +693,6 @@ pub(crate) fn network_proxy_config_from_ffi(
             .as_deref()
             .map(|secret| secret.expose().to_string())
             .filter(|value| !value.is_empty()),
-        bypass,
     }
     .normalized_for_storage()
     .map_err(|err| err.to_string())

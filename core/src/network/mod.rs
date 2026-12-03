@@ -10,9 +10,8 @@ pub use mirror::{
     resolve_download_candidates, rewrite_huggingface_url,
 };
 pub use proxy::{
-    DEFAULT_PROXY_BYPASS, LEGACY_DEFAULT_PROXY_BYPASS, NetworkProxyConfig, NetworkProxyMode,
-    ParsedProxyUrl, ProxyValidationError, ResolvedProxyPlan, default_proxy_bypass,
-    effective_bypass_entries, env_system_proxy_url_for_target, format_no_proxy_list,
+    INTERNAL_LOOPBACK_AND_LAN_BYPASS, NetworkProxyConfig, NetworkProxyMode, ParsedProxyUrl,
+    ProxyValidationError, ResolvedProxyPlan, env_system_proxy_url_for_target,
     global_network_proxy_config, network_proxy_generation, sanitize_proxy_error_text,
     set_global_network_proxy_config, should_bypass_host, should_bypass_url, validate_proxy_url,
 };
@@ -119,7 +118,6 @@ mod tests {
             url: "http://alice:s3cr3t@127.0.0.1:7890".to_string(),
             username: None,
             password: None,
-            bypass: default_proxy_bypass(),
         };
         assert_eq!(
             with_auth.resolve_plan().unwrap(),
@@ -127,7 +125,7 @@ mod tests {
                 proxy_url: "http://127.0.0.1:7890".to_string(),
                 username: Some("alice".to_string()),
                 password: Some("s3cr3t".to_string()),
-                no_proxy: DEFAULT_PROXY_BYPASS.to_string(),
+                no_proxy: INTERNAL_LOOPBACK_AND_LAN_BYPASS,
             }
         );
 
@@ -140,17 +138,22 @@ mod tests {
             Some("http://hf.example.com".to_string())
         );
 
-        assert!(should_bypass_host("localhost", ""));
-        assert!(should_bypass_host("127.0.0.1", ""));
-        assert!(should_bypass_host("::1", ""));
-        assert!(should_bypass_host("api.internal.local", "*.internal.local"));
-        assert!(should_bypass_host("192.168.1.42", "192.168.0.0/16"));
-        assert!(should_bypass_host("192.168.1.42", DEFAULT_PROXY_BYPASS));
-        assert!(should_bypass_host("nas.local", DEFAULT_PROXY_BYPASS));
-        assert!(!should_bypass_host(
-            "github.com",
-            "localhost,192.168.0.0/16"
-        ));
+        assert!(should_bypass_host("localhost"));
+        assert!(should_bypass_host("127.0.0.1"));
+        assert!(should_bypass_host("::1"));
+        assert!(should_bypass_host("192.168.1.42"));
+        assert!(should_bypass_host("10.0.0.5"));
+        assert!(should_bypass_host("172.16.4.2"));
+        assert!(should_bypass_host("169.254.1.9"));
+        assert!(should_bypass_host("nas.local"));
+        assert!(!should_bypass_host("github.com"));
+        // reqwest::NoProxy treats `*.` literally, so built-in no_proxy rules must use `.local`
+        assert!(
+            INTERNAL_LOOPBACK_AND_LAN_BYPASS
+                .split(',')
+                .any(|entry| entry == ".local")
+        );
+        assert!(!INTERNAL_LOOPBACK_AND_LAN_BYPASS.contains("*."));
     }
 
     #[test]
@@ -173,10 +176,8 @@ mod tests {
             detect_download_source("https://github.com\\evil.example/file"),
             DownloadSource::GitHub
         );
-        assert!(should_bypass_url(
-            "http://192.168.1.10\\path",
-            DEFAULT_PROXY_BYPASS
-        ));
+        assert!(should_bypass_url("http://192.168.1.10\\path"));
+        assert!(should_bypass_url("http://nas.local:8096/System/Info"));
         assert_eq!(
             normalize_custom_github_mirror_prefix("https://gh.example.com/\n"),
             Some("https://gh.example.com/".to_string())
@@ -191,19 +192,29 @@ mod tests {
             url: "http://alice:s3cr3t@127.0.0.1:7890".to_string(),
             username: None,
             password: None,
-            bypass: LEGACY_DEFAULT_PROXY_BYPASS.to_string(),
         };
         let stored = dirty_proxy.normalized_for_storage().unwrap();
         assert_eq!(stored.url, "http://127.0.0.1:7890");
         assert_eq!(stored.username.as_deref(), Some("alice"));
         assert_eq!(stored.password.as_deref(), Some("s3cr3t"));
-        assert_eq!(stored.bypass, DEFAULT_PROXY_BYPASS);
 
         let sanitized = sanitize_proxy_error_text(
             "proxy http://alice:s3cr3t@127.0.0.1:7890 failed with token=abc",
             &dirty_proxy,
         );
         assert!(!sanitized.contains("s3cr3t"));
+
+        let malformed_proxy = NetworkProxyConfig {
+            mode: NetworkProxyMode::Custom,
+            url: "http://alice:m4lf0rm3d@127.0.0.1:notaport".to_string(),
+            username: None,
+            password: None,
+        };
+        let sanitized_malformed = sanitize_proxy_error_text(
+            "failed connecting http://alice:m4lf0rm3d@127.0.0.1:notaport",
+            &malformed_proxy,
+        );
+        assert!(!sanitized_malformed.contains("m4lf0rm3d"));
 
         assert_eq!(
             MeteredDownloadPolicy::Ask.evaluate(true, false),

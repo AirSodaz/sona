@@ -3017,8 +3017,6 @@
       "proxy_url_required": "Enter a valid proxy URL above to activate Custom Proxy mode.",
       "proxy_username": "Username (Optional)",
       "proxy_password": "Password (Optional)",
-      "proxy_bypass": "Bypass List",
-      "proxy_bypass_hint": "Comma-separated hosts or CIDR ranges that bypass the proxy. Loopback (localhost, 127.0.0.1, ::1) is always bypassed by default.",
       "proxy_test_title": "Connection Test",
       "proxy_test_hint": "Verify connectivity using the active proxy configuration.",
       "proxy_test_button": "Test Connection",

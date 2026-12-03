@@ -105,14 +105,6 @@ pub struct UpdateArgs {
     )]
     pub proxy: Option<String>,
 
-    /// Comma-separated hosts to bypass custom proxy (loopback and LAN are bypassed by default).
-    #[arg(
-        long,
-        value_name = "HOSTS",
-        help = "Comma-separated hosts to bypass custom proxy (loopback and LAN are bypassed by default)"
-    )]
-    pub proxy_bypass: Option<String>,
-
     /// Policy when active network is metered: allow, ask, or block.
     #[arg(
         long,
@@ -247,10 +239,7 @@ pub async fn run_update(args: UpdateArgs, io: &mut (dyn CliIo + Send)) -> CliRes
         None,
         None,
     )?;
-    let proxy_config = crate::network::resolve_cli_proxy_config(
-        args.proxy.as_deref(),
-        args.proxy_bypass.as_deref(),
-    )?;
+    let proxy_config = crate::network::resolve_cli_proxy_config(args.proxy.as_deref())?;
     sona_core::network::set_global_network_proxy_config(proxy_config.clone());
     let client = DownloadClient::from_proxy_config(&proxy_config).map_err(map_download_error)?;
     let current_version = args

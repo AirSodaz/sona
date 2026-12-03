@@ -327,22 +327,17 @@ class AndroidAppUpdateAdapterTest {
     }
 
     @Test
-    fun `resolveJavaNetProxy handles system, direct, SOCKS5, HTTP, and bypass rules`() {
+    fun `resolveJavaNetProxy handles system, direct, SOCKS5, HTTP, and built-in bypass rules`() {
         val githubUrl = URL("https://github.com/AirSodaz/sona/releases/latest/download/android-update.json")
         val localhostUrl = URL("https://localhost/android-update.json")
+        val lanUrl = URL("https://192.168.1.20/android-update.json")
+        val localMdnsUrl = URL("https://nas.local/android-update.json")
 
         assertNull(resolveJavaNetProxy(githubUrl, NetworkProxyConfig(mode = NetworkProxyMode.SYSTEM)))
         assertEquals(
             Proxy.NO_PROXY,
             resolveJavaNetProxy(githubUrl, NetworkProxyConfig(mode = NetworkProxyMode.DIRECT)),
         )
-
-        val socksProxy = NetworkProxyConfig(
-            mode = NetworkProxyMode.CUSTOM,
-            url = "socks5://127.0.0.1:1080",
-            bypass = "github.com",
-        )
-        assertEquals(Proxy.NO_PROXY, resolveJavaNetProxy(githubUrl, socksProxy))
 
         val unbypassedSocks = resolveJavaNetProxy(
             githubUrl,
@@ -354,13 +349,27 @@ class AndroidAppUpdateAdapterTest {
             Proxy.NO_PROXY,
             resolveJavaNetProxy(
                 localhostUrl,
-                NetworkProxyConfig(mode = NetworkProxyMode.CUSTOM, url = "http://127.0.0.1:7890", bypass = ""),
+                NetworkProxyConfig(mode = NetworkProxyMode.CUSTOM, url = "http://127.0.0.1:7890"),
+            ),
+        )
+        assertEquals(
+            Proxy.NO_PROXY,
+            resolveJavaNetProxy(
+                lanUrl,
+                NetworkProxyConfig(mode = NetworkProxyMode.CUSTOM, url = "http://127.0.0.1:7890"),
+            ),
+        )
+        assertEquals(
+            Proxy.NO_PROXY,
+            resolveJavaNetProxy(
+                localMdnsUrl,
+                NetworkProxyConfig(mode = NetworkProxyMode.CUSTOM, url = "http://127.0.0.1:7890"),
             ),
         )
     }
 
     @Test
-    fun `manifest fetch omits Proxy-Authorization header when host matches bypass`() = runTest {
+    fun `manifest fetch omits Proxy-Authorization header when host matches built-in LAN bypass`() = runTest {
         val capturedHeaders = mutableListOf<Map<String, String>>()
         val dispatcher = StandardTestDispatcher(testScheduler)
         val adapter = AndroidAppUpdateAdapter(
@@ -375,15 +384,20 @@ class AndroidAppUpdateAdapterTest {
             ioDispatcher = dispatcher,
         )
 
-        adapter.latestRelease(
-            channel = AppUpdateChannel.STABLE,
-            mirror = DownloadMirror.DIRECT.toMirrorPreferences(),
-            proxy = NetworkProxyConfig(
+        val method = AndroidAppUpdateAdapter::class.java.getDeclaredMethod(
+            "fetchManifestUtf8",
+            String::class.java,
+            NetworkProxyConfig::class.java,
+        )
+        method.isAccessible = true
+        method.invoke(
+            adapter,
+            "https://nas.local/android-update.json",
+            NetworkProxyConfig(
                 mode = NetworkProxyMode.CUSTOM,
                 url = "http://127.0.0.1:7890",
                 username = "alice",
                 password = "secret",
-                bypass = "github.com",
             ),
         )
 
@@ -478,7 +492,6 @@ class AndroidAppUpdateAdapterTest {
                                 NetworkProxyConfig(
                                     mode = NetworkProxyMode.CUSTOM,
                                     url = "http://127.0.0.1:7890",
-                                    bypass = "*.internal.local",
                                 ),
                             )
                             capturedByHost += Triple(
@@ -499,7 +512,6 @@ class AndroidAppUpdateAdapterTest {
             proxy = NetworkProxyConfig(
                 mode = NetworkProxyMode.CUSTOM,
                 url = "http://alice:secret@127.0.0.1:7890",
-                bypass = "*.internal.local",
             ),
         )
 

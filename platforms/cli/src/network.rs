@@ -1,38 +1,24 @@
 use sona_core::network::{
-    DEFAULT_PROXY_BYPASS, GitHubMirrorStrategy, HuggingFaceMirrorStrategy, MeteredDownloadDecision,
+    GitHubMirrorStrategy, HuggingFaceMirrorStrategy, MeteredDownloadDecision,
     MeteredDownloadPolicy, MirrorPreferences, NetworkProxyConfig, NetworkProxyMode,
     normalize_custom_github_mirror_prefix, normalize_custom_huggingface_mirror_origin,
 };
 
 use crate::{CliError, CliIo, CliResult};
 
-/// Parses CLI `--proxy` and `--proxy-bypass` options into a unified `NetworkProxyConfig`.
-pub(crate) fn resolve_cli_proxy_config(
-    proxy: Option<&str>,
-    bypass: Option<&str>,
-) -> CliResult<NetworkProxyConfig> {
-    let bypass_str = bypass
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or(DEFAULT_PROXY_BYPASS)
-        .to_string();
-
+/// Parses CLI `--proxy` option into a unified `NetworkProxyConfig`.
+pub(crate) fn resolve_cli_proxy_config(proxy: Option<&str>) -> CliResult<NetworkProxyConfig> {
     let Some(raw_proxy) = proxy.map(str::trim).filter(|value| !value.is_empty()) else {
-        return Ok(NetworkProxyConfig {
-            bypass: bypass_str,
-            ..NetworkProxyConfig::default()
-        });
+        return Ok(NetworkProxyConfig::default());
     };
 
     match raw_proxy.to_ascii_lowercase().as_str() {
         "system" => Ok(NetworkProxyConfig {
             mode: NetworkProxyMode::System,
-            bypass: bypass_str,
             ..NetworkProxyConfig::default()
         }),
         "direct" | "none" => Ok(NetworkProxyConfig {
             mode: NetworkProxyMode::Direct,
-            bypass: bypass_str,
             ..NetworkProxyConfig::default()
         }),
         _ => NetworkProxyConfig {
@@ -40,7 +26,6 @@ pub(crate) fn resolve_cli_proxy_config(
             url: raw_proxy.to_string(),
             username: None,
             password: None,
-            bypass: bypass_str,
         }
         .normalized_for_storage()
         .map_err(|error| CliError::Validation(error.to_string())),
@@ -161,24 +146,20 @@ mod tests {
 
     #[test]
     fn resolve_cli_proxy_config_supports_system_direct_and_custom_urls() {
-        let default_cfg = resolve_cli_proxy_config(None, None).unwrap();
+        let default_cfg = resolve_cli_proxy_config(None).unwrap();
         assert_eq!(default_cfg.mode, NetworkProxyMode::System);
 
-        let direct_cfg = resolve_cli_proxy_config(Some("direct"), None).unwrap();
+        let direct_cfg = resolve_cli_proxy_config(Some("direct")).unwrap();
         assert_eq!(direct_cfg.mode, NetworkProxyMode::Direct);
 
-        let custom_cfg = resolve_cli_proxy_config(
-            Some("socks5://alice:s3cr3t@127.0.0.1:1080"),
-            Some("example.com"),
-        )
-        .unwrap();
+        let custom_cfg =
+            resolve_cli_proxy_config(Some("socks5://alice:s3cr3t@127.0.0.1:1080")).unwrap();
         assert_eq!(custom_cfg.mode, NetworkProxyMode::Custom);
         assert_eq!(custom_cfg.url, "socks5://127.0.0.1:1080");
         assert_eq!(custom_cfg.username.as_deref(), Some("alice"));
         assert_eq!(custom_cfg.password.as_deref(), Some("s3cr3t"));
-        assert_eq!(custom_cfg.bypass, "example.com");
 
-        let invalid = resolve_cli_proxy_config(Some("ftp://127.0.0.1:21"), None);
+        let invalid = resolve_cli_proxy_config(Some("ftp://127.0.0.1:21"));
         assert!(invalid.is_err());
     }
 

@@ -149,7 +149,7 @@ pub async fn check_app_update_with_network(
         .resolve_plan()
         .map_err(|e| sanitize_proxy_error_text(&e.to_string(), &proxy_cfg))?
     {
-        ResolvedProxyPlan::System { .. } => {}
+        ResolvedProxyPlan::System => {}
         ResolvedProxyPlan::Direct => {
             builder = builder.no_proxy();
         }
@@ -157,12 +157,10 @@ pub async fn check_app_update_with_network(
             proxy_url,
             username,
             password,
-            no_proxy,
+            ..
         } => {
             if !candidate_urls.is_empty()
-                && candidate_urls
-                    .iter()
-                    .all(|u| should_bypass_url(u.as_str(), &no_proxy))
+                && candidate_urls.iter().all(|u| should_bypass_url(u.as_str()))
             {
                 builder = builder.no_proxy();
             } else {

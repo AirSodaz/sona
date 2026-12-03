@@ -607,8 +607,6 @@
     <string name="network_proxy_auth_none">없음</string>
     <string name="network_proxy_username">사용자 이름 (선택)</string>
     <string name="network_proxy_password">비밀번호 (선택)</string>
-    <string name="network_proxy_bypass">우회 목록</string>
-    <string name="network_proxy_bypass_hint">프록시를 거치지 않을 호스트를 쉼표로 구분해 입력하세요. 루프백(localhost, 127.0.0.1, ::1)은 항상 우회되며, 기본 목록에는 주요 LAN/사설 대역도 포함됩니다.</string>
     <string name="network_proxy_test_title">연결 테스트</string>
     <string name="network_proxy_test_action">테스트</string>
     <string name="network_proxy_testing">테스트 중…</string>

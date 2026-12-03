@@ -2733,7 +2733,6 @@ export type NetworkProxyConfig_Deserialize = {
 	url?: string,
 	username?: string | null,
 	password?: string | null,
-	bypass?: string,
 };
 
 /**
@@ -2745,7 +2744,6 @@ export type NetworkProxyConfig_Serialize = {
 	url: string,
 	username?: string,
 	password?: string,
-	bypass: string,
 };
 
 /**  Mode controlling how outbound HTTP/WebSocket traffic uses proxies. */
