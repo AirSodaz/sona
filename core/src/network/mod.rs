@@ -11,9 +11,11 @@ pub use mirror::{
 };
 pub use proxy::{
     INTERNAL_LOOPBACK_AND_LAN_BYPASS, NetworkProxyConfig, NetworkProxyMode, ParsedProxyUrl,
-    ProxyValidationError, ResolvedProxyPlan, env_system_proxy_url_for_target,
-    global_network_proxy_config, network_proxy_generation, sanitize_proxy_error_text,
-    set_global_network_proxy_config, should_bypass_host, should_bypass_url, validate_proxy_url,
+    ProxyValidationError, ResolvedProxyPlan, env_proxy_url_for_reqwest,
+    env_proxy_url_for_reqwest_with, env_system_proxy_url_for_target,
+    env_system_proxy_url_for_target_with, global_network_proxy_config, network_proxy_generation,
+    sanitize_proxy_error_text, set_global_network_proxy_config, should_bypass_host,
+    should_bypass_url, validate_proxy_url,
 };
 
 #[cfg(test)]
@@ -228,5 +230,40 @@ mod tests {
             MeteredDownloadPolicy::Block.evaluate(true, true),
             MeteredDownloadDecision::Block
         );
+    }
+
+    #[test]
+    fn env_proxy_mode_resolves_and_normalizes_env_vars_with_no_proxy() {
+        assert_eq!(NetworkProxyMode::parse("env"), NetworkProxyMode::Env);
+        assert_eq!(NetworkProxyMode::Env.as_str(), "env");
+        assert_eq!(
+            NetworkProxyConfig {
+                mode: NetworkProxyMode::Env,
+                ..Default::default()
+            }
+            .resolve_plan()
+            .unwrap(),
+            ResolvedProxyPlan::Env
+        );
+
+        let env_url = env_proxy_url_for_reqwest_with("https://github.com/file", |key| match key {
+            "HTTPS_PROXY" => Some("127.0.0.1:7890".to_string()),
+            _ => None,
+        });
+        assert_eq!(env_url.as_deref(), Some("http://127.0.0.1:7890"));
+
+        let bypassed =
+            env_proxy_url_for_reqwest_with("https://internal.example.com/a", |key| match key {
+                "HTTPS_PROXY" => Some("http://127.0.0.1:7890".to_string()),
+                "NO_PROXY" => Some(".example.com".to_string()),
+                _ => None,
+            });
+        assert_eq!(bypassed, None);
+
+        let invalid = env_proxy_url_for_reqwest_with("https://github.com/file", |key| match key {
+            "HTTPS_PROXY" => Some("ftp://127.0.0.1:21".to_string()),
+            _ => None,
+        });
+        assert_eq!(invalid, None);
     }
 }

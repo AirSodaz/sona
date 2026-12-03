@@ -6,7 +6,8 @@ use tauri_plugin_updater::UpdaterExt;
 
 use sona_core::network::{
     GitHubMirrorStrategy, MirrorPreferences, NetworkProxyConfig, ResolvedProxyPlan,
-    resolve_download_candidates, sanitize_proxy_error_text, should_bypass_url,
+    env_proxy_url_for_reqwest, resolve_download_candidates, sanitize_proxy_error_text,
+    should_bypass_url,
 };
 use sona_core::runtime::app_update::{
     DEFAULT_UPDATER_PUBKEY, UpdateChannel, updater_endpoint_for_channel,
@@ -150,6 +151,18 @@ pub async fn check_app_update_with_network(
         .map_err(|e| sanitize_proxy_error_text(&e.to_string(), &proxy_cfg))?
     {
         ResolvedProxyPlan::System => {}
+        ResolvedProxyPlan::Env => {
+            let env_proxy = candidate_urls
+                .first()
+                .and_then(|url| env_proxy_url_for_reqwest(url.as_str()));
+            if let Some(raw_proxy) = env_proxy {
+                let url = reqwest::Url::parse(&raw_proxy)
+                    .map_err(|e| sanitize_proxy_error_text(&e.to_string(), &proxy_cfg))?;
+                builder = builder.proxy(url);
+            } else {
+                builder = builder.no_proxy();
+            }
+        }
         ResolvedProxyPlan::Direct => {
             builder = builder.no_proxy();
         }

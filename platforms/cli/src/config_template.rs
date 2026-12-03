@@ -29,6 +29,8 @@ const CONFIG_TEMPLATE: &str = r#"# Sona CLI config template
 # api_key_env = "SONA_VOLCENGINE_ASR_API_KEY"
 # online_config = "./online-config.json"
 # ffmpeg_path = "..."
+# Network proxy: env (default), system, direct, or a proxy URL (http://..., socks5://...)
+# proxy = "env"
 
 [transcribe]
 # models_dir = "..."

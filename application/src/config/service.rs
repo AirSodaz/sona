@@ -448,6 +448,7 @@ fn startup_settings_from_projection(
             vad_model_id: None,
             punctuation_model_id: None,
             ffmpeg_path: None,
+            proxy: None,
         },
     }
 }

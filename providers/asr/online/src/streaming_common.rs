@@ -456,7 +456,7 @@ where
         ResolvedProxyPlan::Direct => {
             ProxyTcpStream::Plain(connect_tcp_with_timeout(&target_host, target_port).await?)
         }
-        ResolvedProxyPlan::System => {
+        ResolvedProxyPlan::Env | ResolvedProxyPlan::System => {
             if let Some(sys_proxy) = env_system_proxy_url_for_target(&uri_string) {
                 open_proxied_tcp_stream(&sys_proxy, None, None, &target_host, target_port)
                     .await

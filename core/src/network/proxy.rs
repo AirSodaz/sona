@@ -16,6 +16,7 @@ pub const INTERNAL_LOOPBACK_AND_LAN_BYPASS: &str =
 pub enum NetworkProxyMode {
     #[default]
     System,
+    Env,
     Direct,
     Custom,
 }
@@ -25,6 +26,7 @@ impl NetworkProxyMode {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::System => "system",
+            Self::Env => "env",
             Self::Direct => "direct",
             Self::Custom => "custom",
         }
@@ -33,7 +35,8 @@ impl NetworkProxyMode {
     #[must_use]
     pub fn parse(value: &str) -> Self {
         match value.trim().to_ascii_lowercase().as_str() {
-            "direct" => Self::Direct,
+            "env" => Self::Env,
+            "direct" | "none" => Self::Direct,
             "custom" => Self::Custom,
             _ => Self::System,
         }
@@ -307,6 +310,7 @@ pub fn should_bypass_url(url: &str) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResolvedProxyPlan {
     System,
+    Env,
     Direct,
     Custom {
         proxy_url: String,
@@ -323,6 +327,7 @@ impl NetworkProxyConfig {
     pub fn resolve_plan(&self) -> Result<ResolvedProxyPlan, ProxyValidationError> {
         match self.mode {
             NetworkProxyMode::System => Ok(ResolvedProxyPlan::System),
+            NetworkProxyMode::Env => Ok(ResolvedProxyPlan::Env),
             NetworkProxyMode::Direct => Ok(ResolvedProxyPlan::Direct),
             NetworkProxyMode::Custom => {
                 let parsed = validate_proxy_url(&self.url)?;
@@ -369,12 +374,14 @@ impl NetworkProxyConfig {
             .map(ToString::to_string);
 
         match self.mode {
-            NetworkProxyMode::System | NetworkProxyMode::Direct => Ok(Self {
-                mode: self.mode,
-                url: self.url.trim().to_string(),
-                username: explicit_username,
-                password: explicit_password,
-            }),
+            NetworkProxyMode::System | NetworkProxyMode::Env | NetworkProxyMode::Direct => {
+                Ok(Self {
+                    mode: self.mode,
+                    url: self.url.trim().to_string(),
+                    username: explicit_username,
+                    password: explicit_password,
+                })
+            }
             NetworkProxyMode::Custom => {
                 let parsed = validate_proxy_url(&self.url)?;
                 let (username, password) = if explicit_username.is_some() {
@@ -419,17 +426,25 @@ pub fn sanitize_proxy_error_text(input: &str, proxy: &NetworkProxyConfig) -> Str
     sanitized
 }
 
-/// Resolves an environment-configured system proxy URL for `target_url`, respecting
+/// Resolves an environment-configured proxy URL for `target_url`, respecting
 /// `NO_PROXY` / `no_proxy` and built-in loopback/LAN bypass rules.
 #[must_use]
 pub fn env_system_proxy_url_for_target(target_url: &str) -> Option<String> {
+    env_system_proxy_url_for_target_with(target_url, |key| std::env::var(key).ok())
+}
+
+/// Testable helper resolving an environment proxy URL using a custom env reader.
+#[must_use]
+pub fn env_system_proxy_url_for_target_with<F>(target_url: &str, mut read_env: F) -> Option<String>
+where
+    F: FnMut(&str) -> Option<String>,
+{
     let host = extract_host_from_url(target_url);
     if should_bypass_host(host) {
         return None;
     }
-    let env_no_proxy = std::env::var("NO_PROXY")
-        .ok()
-        .or_else(|| std::env::var("no_proxy").ok())
+    let env_no_proxy = read_env("NO_PROXY")
+        .or_else(|| read_env("no_proxy"))
         .unwrap_or_default();
     if !env_no_proxy.trim().is_empty() && host_matches_bypass_rules(host, &env_no_proxy) {
         return None;
@@ -451,7 +466,7 @@ pub fn env_system_proxy_url_for_target(target_url: &str) -> Option<String> {
         _ => &["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"],
     };
     for key in keys {
-        if let Ok(value) = std::env::var(key) {
+        if let Some(value) = read_env(key) {
             let trimmed = value.trim();
             if !trimmed.is_empty() {
                 return Some(trimmed.to_string());
@@ -459,6 +474,32 @@ pub fn env_system_proxy_url_for_target(target_url: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// Resolves an environment-configured proxy URL normalized with a scheme
+/// suitable for `reqwest::Proxy::custom` / `reqwest::Url::parse`.
+#[must_use]
+pub fn env_proxy_url_for_reqwest(target_url: &str) -> Option<String> {
+    normalize_env_proxy_url(env_system_proxy_url_for_target(target_url))
+}
+
+#[must_use]
+pub fn env_proxy_url_for_reqwest_with<F>(target_url: &str, read_env: F) -> Option<String>
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    normalize_env_proxy_url(env_system_proxy_url_for_target_with(target_url, read_env))
+}
+
+fn normalize_env_proxy_url(raw: Option<String>) -> Option<String> {
+    let raw = raw?;
+    let parsed = validate_proxy_url(&raw).ok()?;
+    let with_scheme = if raw.contains("://") {
+        raw
+    } else {
+        format!("{}://{raw}", parsed.scheme)
+    };
+    Some(with_scheme)
 }
 
 static GLOBAL_PROXY_CONFIG: OnceLock<RwLock<NetworkProxyConfig>> = OnceLock::new();
@@ -504,6 +545,12 @@ macro_rules! apply_network_proxy_to_reqwest_builder {
         let proxy_cfg = $proxy;
         match proxy_cfg.resolve_plan() {
             Ok($crate::network::ResolvedProxyPlan::System) => Ok(builder),
+            Ok($crate::network::ResolvedProxyPlan::Env) => {
+                let env_proxy = reqwest::Proxy::custom(|url| {
+                    $crate::network::env_proxy_url_for_reqwest(url.as_str())
+                });
+                Ok(builder.no_proxy().proxy(env_proxy))
+            }
             Ok($crate::network::ResolvedProxyPlan::Direct) => Ok(builder.no_proxy()),
             Ok($crate::network::ResolvedProxyPlan::Custom {
                 proxy_url,

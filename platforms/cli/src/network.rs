@@ -6,13 +6,50 @@ use sona_core::network::{
 
 use crate::{CliError, CliIo, CliResult};
 
-/// Parses CLI `--proxy` option into a unified `NetworkProxyConfig`.
-pub(crate) fn resolve_cli_proxy_config(proxy: Option<&str>) -> CliResult<NetworkProxyConfig> {
-    let Some(raw_proxy) = proxy.map(str::trim).filter(|value| !value.is_empty()) else {
-        return Ok(NetworkProxyConfig::default());
+/// Parses CLI proxy setting across CLI flag, `SONA_PROXY`, and `sona-cli.toml`.
+/// Precedence: `--proxy` > `SONA_PROXY` > `sona-cli.toml` `proxy` > default `env` mode.
+pub(crate) fn resolve_cli_proxy_config(
+    cli_proxy: Option<&str>,
+    config_proxy: Option<&str>,
+) -> CliResult<NetworkProxyConfig> {
+    let sona_proxy = std::env::var("SONA_PROXY").ok();
+    resolve_cli_proxy_config_with_sources(cli_proxy, sona_proxy.as_deref(), config_proxy)
+}
+
+pub(crate) fn resolve_cli_proxy_config_with_sources(
+    cli_proxy: Option<&str>,
+    env_sona_proxy: Option<&str>,
+    config_proxy: Option<&str>,
+) -> CliResult<NetworkProxyConfig> {
+    let selected = cli_proxy
+        .and_then(normalize_non_empty)
+        .or_else(|| env_sona_proxy.and_then(normalize_non_empty))
+        .or_else(|| config_proxy.and_then(normalize_non_empty));
+
+    let Some(raw_proxy) = selected else {
+        return Ok(NetworkProxyConfig {
+            mode: NetworkProxyMode::Env,
+            ..NetworkProxyConfig::default()
+        });
     };
 
+    parse_proxy_setting(raw_proxy)
+}
+
+pub(crate) fn parse_proxy_setting(raw: &str) -> CliResult<NetworkProxyConfig> {
+    let raw_proxy = raw.trim();
+    if raw_proxy.is_empty() {
+        return Ok(NetworkProxyConfig {
+            mode: NetworkProxyMode::Env,
+            ..NetworkProxyConfig::default()
+        });
+    }
+
     match raw_proxy.to_ascii_lowercase().as_str() {
+        "env" => Ok(NetworkProxyConfig {
+            mode: NetworkProxyMode::Env,
+            ..NetworkProxyConfig::default()
+        }),
         "system" => Ok(NetworkProxyConfig {
             mode: NetworkProxyMode::System,
             ..NetworkProxyConfig::default()
@@ -30,6 +67,33 @@ pub(crate) fn resolve_cli_proxy_config(proxy: Option<&str>) -> CliResult<Network
         .normalized_for_storage()
         .map_err(|error| CliError::Validation(error.to_string())),
     }
+}
+
+pub(crate) fn load_shared_proxy_from_default_config() -> CliResult<Option<String>> {
+    let Some(path) = crate::init_config::resolve_config_path(None) else {
+        return Ok(None);
+    };
+    let unified = sona_runtime_fs::load_unified_config_file(&path)
+        .map_err(|error| CliError::Validation(error.to_string()))?;
+    Ok(unified.shared.proxy)
+}
+
+pub(crate) fn apply_cli_proxy(
+    cli_proxy: Option<&str>,
+    config_proxy: Option<&str>,
+) -> CliResult<NetworkProxyConfig> {
+    let proxy_config = resolve_cli_proxy_config(cli_proxy, config_proxy)?;
+    sona_core::network::set_global_network_proxy_config(proxy_config.clone());
+    Ok(proxy_config)
+}
+
+pub(crate) fn validate_proxy_setting_str(raw: &str) -> CliResult<()> {
+    parse_proxy_setting(raw).map(|_| ())
+}
+
+fn normalize_non_empty(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then_some(trimmed)
 }
 
 /// Resolves split GitHub and Hugging Face CLI mirror flags with legacy `--mirror` fallback.
@@ -145,22 +209,61 @@ mod tests {
     use super::*;
 
     #[test]
-    fn resolve_cli_proxy_config_supports_system_direct_and_custom_urls() {
-        let default_cfg = resolve_cli_proxy_config(None).unwrap();
-        assert_eq!(default_cfg.mode, NetworkProxyMode::System);
+    fn resolve_cli_proxy_config_supports_env_system_direct_and_custom_urls() {
+        let default_cfg = resolve_cli_proxy_config_with_sources(None, None, None).unwrap();
+        assert_eq!(default_cfg.mode, NetworkProxyMode::Env);
 
-        let direct_cfg = resolve_cli_proxy_config(Some("direct")).unwrap();
+        let system_cfg = resolve_cli_proxy_config_with_sources(Some("system"), None, None).unwrap();
+        assert_eq!(system_cfg.mode, NetworkProxyMode::System);
+
+        let direct_cfg = resolve_cli_proxy_config_with_sources(Some("direct"), None, None).unwrap();
         assert_eq!(direct_cfg.mode, NetworkProxyMode::Direct);
 
-        let custom_cfg =
-            resolve_cli_proxy_config(Some("socks5://alice:s3cr3t@127.0.0.1:1080")).unwrap();
+        let none_cfg = resolve_cli_proxy_config_with_sources(Some("none"), None, None).unwrap();
+        assert_eq!(none_cfg.mode, NetworkProxyMode::Direct);
+
+        let custom_cfg = resolve_cli_proxy_config_with_sources(
+            Some("socks5://alice:s3cr3t@127.0.0.1:1080"),
+            None,
+            None,
+        )
+        .unwrap();
         assert_eq!(custom_cfg.mode, NetworkProxyMode::Custom);
         assert_eq!(custom_cfg.url, "socks5://127.0.0.1:1080");
         assert_eq!(custom_cfg.username.as_deref(), Some("alice"));
         assert_eq!(custom_cfg.password.as_deref(), Some("s3cr3t"));
 
-        let invalid = resolve_cli_proxy_config(Some("ftp://127.0.0.1:21"));
+        let invalid = resolve_cli_proxy_config_with_sources(Some("ftp://127.0.0.1:21"), None, None);
         assert!(invalid.is_err());
+    }
+
+    #[test]
+    fn resolve_cli_proxy_config_enforces_precedence_and_ignores_blank_values() {
+        // CLI flag wins over SONA_PROXY and config
+        let cli_wins = resolve_cli_proxy_config_with_sources(
+            Some("direct"),
+            Some("http://127.0.0.1:8888"),
+            Some("http://127.0.0.1:7890"),
+        )
+        .unwrap();
+        assert_eq!(cli_wins.mode, NetworkProxyMode::Direct);
+
+        // SONA_PROXY wins over config when CLI flag is absent or blank
+        let env_wins = resolve_cli_proxy_config_with_sources(
+            Some("   "),
+            Some("http://127.0.0.1:8888"),
+            Some("http://127.0.0.1:7890"),
+        )
+        .unwrap();
+        assert_eq!(env_wins.mode, NetworkProxyMode::Custom);
+        assert_eq!(env_wins.url, "http://127.0.0.1:8888");
+
+        // Config wins when CLI flag and SONA_PROXY are absent or blank
+        let config_wins =
+            resolve_cli_proxy_config_with_sources(None, Some(""), Some("socks5://127.0.0.1:1080"))
+                .unwrap();
+        assert_eq!(config_wins.mode, NetworkProxyMode::Custom);
+        assert_eq!(config_wins.url, "socks5://127.0.0.1:1080");
     }
 
     #[test]

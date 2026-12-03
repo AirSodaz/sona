@@ -211,6 +211,7 @@ pub fn serve_startup_settings_from_app_config(value: &Value) -> ServeStartupSett
             vad_model_id: None,
             punctuation_model_id: None,
             ffmpeg_path: string_field(config, "ffmpegPath"),
+            proxy: None,
         },
     }
 }

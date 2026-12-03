@@ -2747,7 +2747,7 @@ export type NetworkProxyConfig_Serialize = {
 };
 
 /**  Mode controlling how outbound HTTP/WebSocket traffic uses proxies. */
-export type NetworkProxyMode = "system" | "direct" | "custom";
+export type NetworkProxyMode = "system" | "env" | "direct" | "custom";
 
 export type OnlineAsrBatchCapability = {
 	requiresApiKey: boolean,

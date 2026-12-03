@@ -123,9 +123,14 @@ pub struct ServeArgs {
 
 pub async fn run_serve(
     args: ServeArgs,
+    proxy: Option<String>,
     io: &mut (dyn crate::CliIo + Send),
 ) -> CliResult<CliOutput> {
     let config = load_config(args.config.as_ref())?;
+    let _ = crate::network::apply_cli_proxy(
+        proxy.as_deref(),
+        config.as_ref().and_then(|c| c.proxy.as_deref()),
+    )?;
     let cuda_models_dir_hint = args
         .models_dir
         .clone()

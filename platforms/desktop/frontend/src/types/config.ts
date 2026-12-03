@@ -179,7 +179,7 @@ export interface ModelConfig {
 // Network & download settings
 // ---------------------------------------------------------------------------
 
-export type NetworkProxyMode = 'system' | 'direct' | 'custom';
+export type NetworkProxyMode = 'system' | 'env' | 'direct' | 'custom';
 
 export interface NetworkProxyConfig {
   mode: NetworkProxyMode;

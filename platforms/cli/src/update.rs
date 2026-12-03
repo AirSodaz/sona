@@ -97,14 +97,6 @@ pub struct UpdateArgs {
     )]
     pub github_custom_mirror_url: Option<String>,
 
-    /// Network proxy: system, direct, or a proxy URL (http://, https://, socks5://, socks5h://).
-    #[arg(
-        long,
-        value_name = "PROXY",
-        help = "Network proxy: system, direct, or a proxy URL (http://..., https://..., socks5://...)"
-    )]
-    pub proxy: Option<String>,
-
     /// Policy when active network is metered: allow, ask, or block.
     #[arg(
         long,
@@ -224,7 +216,11 @@ pub fn resolve_update_channel(
     UpdateChannel::Stable
 }
 
-pub async fn run_update(args: UpdateArgs, io: &mut (dyn CliIo + Send)) -> CliResult<CliOutput> {
+pub async fn run_update(
+    args: UpdateArgs,
+    proxy: Option<String>,
+    io: &mut (dyn CliIo + Send),
+) -> CliResult<CliOutput> {
     let build_channel = env!("SONA_BUILD_CHANNEL");
     if args.current_version_override.is_none() && (build_channel == "dev" || build_channel == "ci")
     {
@@ -239,8 +235,8 @@ pub async fn run_update(args: UpdateArgs, io: &mut (dyn CliIo + Send)) -> CliRes
         None,
         None,
     )?;
-    let proxy_config = crate::network::resolve_cli_proxy_config(args.proxy.as_deref())?;
-    sona_core::network::set_global_network_proxy_config(proxy_config.clone());
+    let config_proxy = crate::network::load_shared_proxy_from_default_config()?;
+    let proxy_config = crate::network::apply_cli_proxy(proxy.as_deref(), config_proxy.as_deref())?;
     let client = DownloadClient::from_proxy_config(&proxy_config).map_err(map_download_error)?;
     let current_version = args
         .current_version_override

@@ -284,13 +284,6 @@ pub struct ModelDownloadArgs {
         help = "Custom Hugging Face mirror origin URL when --hf-mirror=custom"
     )]
     pub hf_custom_mirror_url: Option<String>,
-    /// Network proxy: system, direct, or a proxy URL (http://, https://, socks5://, socks5h://).
-    #[arg(
-        long,
-        value_name = "PROXY",
-        help = "Network proxy: system, direct, or a proxy URL (http://..., https://..., socks5://...)"
-    )]
-    pub proxy: Option<String>,
     /// Policy when active network is metered: allow, ask, or block.
     #[arg(
         long,
@@ -379,12 +372,13 @@ pub fn run_sync_models(
 
 pub async fn run_models(
     args: ModelsArgs,
+    proxy: Option<String>,
     io: &mut (dyn crate::CliIo + Send),
 ) -> CliResult<CliOutput> {
     match args.command {
         ModelCommands::List(args) => run_model_list(args),
         ModelCommands::Search(args) => run_model_list(args.into()),
-        ModelCommands::Download(args) => run_model_download(args, io).await,
+        ModelCommands::Download(args) => run_model_download(args, proxy, io).await,
         ModelCommands::Delete(args) => run_model_delete(args, io),
         ModelCommands::Verify(args) => run_model_verify(args).await,
         ModelCommands::Path(args) => run_model_path(args),
@@ -602,6 +596,7 @@ fn run_model_list(args: ModelListArgs) -> CliResult<CliOutput> {
 
 async fn run_model_download(
     args: ModelDownloadArgs,
+    proxy: Option<String>,
     io: &mut (dyn crate::CliIo + Send),
 ) -> CliResult<CliOutput> {
     let quiet = args.quiet;
@@ -613,7 +608,8 @@ async fn run_model_download(
         args.hf_mirror.as_deref(),
         args.hf_custom_mirror_url.as_deref(),
     )?;
-    let proxy_config = crate::network::resolve_cli_proxy_config(args.proxy.as_deref())?;
+    let config_proxy = crate::network::load_shared_proxy_from_default_config()?;
+    let proxy_config = crate::network::apply_cli_proxy(proxy.as_deref(), config_proxy.as_deref())?;
     crate::network::enforce_cli_metered_policy(
         args.metered_policy.as_deref(),
         args.allow_metered,
@@ -621,7 +617,6 @@ async fn run_model_download(
         io,
     )
     .await?;
-    sona_core::network::set_global_network_proxy_config(proxy_config.clone());
     let models_dir = resolve_models_dir(args.models_dir)?;
     let mut stderr_lines = Vec::new();
 
