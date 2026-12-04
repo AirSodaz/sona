@@ -373,4 +373,72 @@ class SonaNavMotionTest {
         assertTrue(fadeThrough.targetContentEnter != EnterTransition.None)
         assertTrue(fadeThrough.initialContentExit != ExitTransition.None)
     }
+
+    @Test
+    fun `settings detail section transitions resolve directional z-index for forward and backward`() {
+        val forward = com.sona.android.app.feature.settings.resolveSettingsDetailSectionTransition(
+            isTwoPane = false,
+            allowSinglePaneSectionTransition = true,
+            direction = NavMotionDirection.FORWARD,
+        )
+        val backward = com.sona.android.app.feature.settings.resolveSettingsDetailSectionTransition(
+            isTwoPane = false,
+            allowSinglePaneSectionTransition = true,
+            direction = NavMotionDirection.BACKWARD,
+        )
+        assertEquals(1f, forward.targetContentZIndex, 0.0001f)
+        assertEquals(-1f, backward.targetContentZIndex, 0.0001f)
+    }
+
+    @Test
+    fun `forced peer tab direction resolves target root regardless of sub-route or pop flag`() {
+        assertEquals(
+            NavMotionDirection.FORWARD,
+            resolveForcedPeerTabDirection(
+                targetRoute = "settings",
+                fallbackDirection = NavMotionDirection.NONE,
+                isPop = false,
+            ),
+        )
+        assertEquals(
+            NavMotionDirection.FORWARD,
+            resolveForcedPeerTabDirection(
+                targetRoute = "settings?section=recognition",
+                fallbackDirection = NavMotionDirection.BACKWARD,
+                isPop = true,
+            ),
+        )
+        assertEquals(
+            NavMotionDirection.BACKWARD,
+            resolveForcedPeerTabDirection(
+                targetRoute = "library",
+                fallbackDirection = NavMotionDirection.FORWARD,
+                isPop = false,
+            ),
+        )
+        assertEquals(
+            NavMotionDirection.BACKWARD,
+            resolveForcedPeerTabDirection(
+                targetRoute = LIBRARY_DETAIL_ROUTE,
+                fallbackDirection = NavMotionDirection.FORWARD,
+                isPop = false,
+            ),
+        )
+        assertEquals(
+            NavMotionDirection.BACKWARD,
+            resolveForcedPeerTabDirection(
+                targetRoute = "unknown",
+                fallbackDirection = NavMotionDirection.NONE,
+                isPop = true,
+            ),
+        )
+        assertEquals(
+            NavMotionDirection.FORWARD,
+            resolveForcedPeerTabDirection(
+                targetRoute = "unknown",
+                fallbackDirection = NavMotionDirection.NONE,
+                isPop = false,
+            ),
+        )
+    }
 }

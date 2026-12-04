@@ -198,6 +198,7 @@ internal fun LibraryScreen(
     startupUpdateReadyToInstall: Boolean = false,
     onOpenAppUpdate: () -> Unit = {},
     onDismissAppUpdate: () -> Unit = {},
+    isTabActive: Boolean = true,
     extraBottomPadding: Dp = 0.dp,
 ) {
     val listState = rememberLazyListState()
@@ -383,7 +384,7 @@ internal fun LibraryScreen(
         }
     }
 
-    PredictiveBackHandler(enabled = isSelecting) { progress ->
+    PredictiveBackHandler(enabled = isTabActive && isSelecting) { progress ->
         try {
             progress.collect { backEvent ->
                 selectionBackEdge = backEvent.swipeEdge
@@ -1845,14 +1846,27 @@ private fun AudioImportStage.labelRes(): Int = when (this) {
     AudioImportStage.SAVING -> R.string.library_import_saving
 }
 
+private val cachedLibraryDateFormats = ThreadLocal<Pair<String, DateFormat>>()
+
 internal fun formatLibraryTimestamp(
     timestampEpochMillis: Long,
     locale: Locale = Locale.getDefault(),
     timeZone: TimeZone = TimeZone.getDefault(),
-): String = DateFormat.getDateTimeInstance(
-    DateFormat.MEDIUM,
-    DateFormat.SHORT,
-    locale,
-).apply {
-    this.timeZone = timeZone
-}.format(Date(timestampEpochMillis.coerceAtLeast(0)))
+): String {
+    val cacheKey = "${locale.toLanguageTag()}|${timeZone.id}"
+    val cached = cachedLibraryDateFormats.get()
+    val formatter = if (cached != null && cached.first == cacheKey) {
+        cached.second
+    } else {
+        DateFormat.getDateTimeInstance(
+            DateFormat.MEDIUM,
+            DateFormat.SHORT,
+            locale,
+        ).apply {
+            this.timeZone = timeZone
+        }.also { created ->
+            cachedLibraryDateFormats.set(cacheKey to created)
+        }
+    }
+    return formatter.format(Date(timestampEpochMillis.coerceAtLeast(0)))
+}

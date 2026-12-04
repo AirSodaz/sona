@@ -6,7 +6,6 @@ import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -36,7 +35,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.TopAppBarScrollBehavior
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.util.lerp
 import com.sona.android.app.ui.component.InsetGroupedCard
 import com.sona.android.app.ui.component.SettingsCategoryHeader
 import com.sona.android.app.ui.component.SingleLineSettingRow
@@ -75,15 +81,12 @@ import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
 import com.sona.android.app.navigation.NavMotionDirection
 import com.sona.android.app.navigation.SonaNavMotion
-import com.sona.android.app.navigation.SonaParentPageTransitionContainer
-import com.sona.android.app.navigation.SonaSubPageTransitionContainer
 import com.sona.android.app.navigation.blockPointerEventsWhen
-import com.sona.android.app.navigation.sonaParentInteractiveDepthLayer
+import com.sona.android.app.navigation.rememberDynamicRoundedCornerShape
 import com.sona.android.app.navigation.sonaSubPageEnterFromLeft
 import com.sona.android.app.navigation.sonaSubPageEnterFromRight
 import com.sona.android.app.navigation.sonaSubPageExitToLeft
 import com.sona.android.app.navigation.sonaSubPageExitToRight
-import com.sona.android.app.navigation.sonaSubPageInteractiveExitLayer
 import com.sona.android.app.navigation.sonaTwoPaneSectionTransition
 import com.sona.android.app.ui.component.SonaBackButton
 import com.sona.android.app.ui.component.SonaTopAppBar
@@ -104,25 +107,7 @@ import com.sona.android.application.sync.SyncConflictResolution
 import com.sona.android.application.sync.SyncPreset
 import com.sona.android.application.sync.SyncProviderConfig
 import kotlin.coroutines.cancellation.CancellationException
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-
-private sealed interface SettingsSinglePaneNode {
-    val depth: Int
-    val stateKey: String
-
-    data object List : SettingsSinglePaneNode {
-        override val depth: Int = 0
-        override val stateKey: String = "settings_list"
-    }
-
-    data class Detail(
-        override val depth: Int,
-        val section: SettingsSection,
-    ) : SettingsSinglePaneNode {
-        override val stateKey: String = "settings_detail_${depth}_${section.route}"
-    }
-}
 
 @OptIn(ExperimentalMaterial3AdaptiveApi::class)
 @Composable
@@ -227,6 +212,7 @@ internal fun SettingsScreen(
     onShowingSinglePaneDetailChanged: (Boolean) -> Unit = {},
     onShowingSinglePaneListChanged: (Boolean) -> Unit = {},
     onCloseToLibrary: (() -> Unit)? = null,
+    isTabActive: Boolean = true,
     bottomOverlayPadding: Dp = 0.dp,
 ) {
     val initialDestinationHistory = remember(initialSection) {
@@ -244,15 +230,7 @@ internal fun SettingsScreen(
     var detailSectionStack by rememberSaveable {
         mutableStateOf(listOfNotNull(initialSection?.route))
     }
-    var singlePaneSectionTransitionDirection by remember {
-        mutableStateOf(NavMotionDirection.FORWARD)
-    }
-    var predictiveCancelJob by remember { mutableStateOf<Job?>(null) }
-    var predictiveBackActive by remember { mutableStateOf(false) }
     var predictiveBackCommitting by remember { mutableStateOf(false) }
-    val predictiveBackProgress = remember { Animatable(0f) }
-    var predictiveBackEdge by remember { mutableIntStateOf(0) }
-    var suppressNextAnimatedContent by remember { mutableStateOf(false) }
     var handledSectionRequestToken by rememberSaveable {
         mutableIntStateOf(sectionRequestToken)
     }
@@ -295,14 +273,8 @@ internal fun SettingsScreen(
         }
     }
     val pushDetailSection: (SettingsSection, Boolean) -> Unit = { section, resetStack ->
-        predictiveCancelJob?.cancel()
-        predictiveCancelJob = null
-        predictiveBackActive = false
         predictiveBackCommitting = false
-        suppressNextAnimatedContent = false
-        scope.launch { predictiveBackProgress.snapTo(0f) }
         selectedSectionRoute = section.route
-        singlePaneSectionTransitionDirection = NavMotionDirection.FORWARD
         detailSectionStack = if (resetStack) {
             listOf(section.route)
         } else if (detailSectionStack.lastOrNull() == section.route) {
@@ -321,21 +293,14 @@ internal fun SettingsScreen(
         }
     }
     val navigateBack: () -> Unit = {
-        predictiveCancelJob?.cancel()
-        predictiveCancelJob = null
-        predictiveBackActive = false
         predictiveBackCommitting = false
-        suppressNextAnimatedContent = false
-        scope.launch { predictiveBackProgress.snapTo(0f) }
         consumeCloudCredentialFocusSession()
         if (!isTwoPane && parsedDetailStack.size > 1) {
-            singlePaneSectionTransitionDirection = NavMotionDirection.BACKWARD
             detailSectionStack = detailSectionStack.dropLast(1)
             scope.launch {
                 navigator.navigateBack(BackNavigationBehavior.PopUntilContentChange)
             }
         } else if (!isTwoPane && parsedDetailStack.isNotEmpty()) {
-            singlePaneSectionTransitionDirection = NavMotionDirection.BACKWARD
             detailSectionStack = emptyList()
             scope.launch {
                 navigator.navigateBack(BackNavigationBehavior.PopUntilScaffoldValueChange)
@@ -353,9 +318,6 @@ internal fun SettingsScreen(
         currentOnShowingSinglePaneListChanged(showingSinglePaneList)
         if (showingSinglePaneList) {
             detailSectionStack = emptyList()
-            singlePaneSectionTransitionDirection = NavMotionDirection.FORWARD
-            predictiveBackActive = false
-            predictiveBackProgress.snapTo(0f)
             consumeCloudCredentialFocusSession()
             currentOnReturnedToSettingsList()
         }
@@ -550,88 +512,152 @@ internal fun SettingsScreen(
         )
     } else {
         val stateHolder = rememberSaveableStateHolder()
-        val currentNode = parsedDetailStack.lastOrNull()?.let { section ->
-            SettingsSinglePaneNode.Detail(parsedDetailStack.size, section)
-        } ?: SettingsSinglePaneNode.List
-        val parentNode: SettingsSinglePaneNode? = when {
-            parsedDetailStack.size >= 2 -> SettingsSinglePaneNode.Detail(
-                depth = parsedDetailStack.size - 1,
-                section = parsedDetailStack[parsedDetailStack.lastIndex - 1],
-            )
-
-            parsedDetailStack.size == 1 -> SettingsSinglePaneNode.List
-            else -> null
-        }
-
-        val singlePaneTransition = updateTransition(currentNode, label = "settingsSinglePaneHost")
+        val density = LocalDensity.current
+        val maxCornerRadius = SonaNavMotion.PREDICTIVE_BACK_CORNER_RADIUS_DP.dp
+        val maxElevationPx = with(density) { SonaNavMotion.PREDICTIVE_BACK_ELEVATION_DP.dp.toPx() }
+        var renderedDetailStack by remember { mutableStateOf(parsedDetailStack) }
+        val stackDepthProgress = remember { Animatable(parsedDetailStack.size.toFloat()) }
+        var isPopAnimation by remember { mutableStateOf(false) }
+        var popSwipeEdge by remember { mutableIntStateOf(0) }
+        var isPredictiveScrubbing by remember { mutableStateOf(false) }
         val currentConsumeCloudFocus by rememberUpdatedState(consumeCloudCredentialFocusSession)
         val currentParsedStack by rememberUpdatedState(parsedDetailStack)
 
-        PredictiveBackHandler(enabled = canNavigateBack && !predictiveBackCommitting) { progress ->
-            predictiveCancelJob?.cancel()
-            predictiveCancelJob = null
-            val canScrub = !singlePaneTransition.isRunning
-            if (canScrub) {
-                predictiveBackActive = true
-                predictiveBackProgress.snapTo(0f)
+        LaunchedEffect(parsedDetailStack) {
+            if (isPredictiveScrubbing) return@LaunchedEffect
+            val targetDepth = parsedDetailStack.size
+            val currentRendered = renderedDetailStack
+            when {
+                targetDepth > currentRendered.size -> {
+                    isPopAnimation = false
+                    renderedDetailStack = parsedDetailStack
+                    stackDepthProgress.animateTo(
+                        targetValue = targetDepth.toFloat(),
+                        animationSpec = SonaNavMotion.spatialSpringSpec(),
+                    )
+                }
+
+                targetDepth < currentRendered.size -> {
+                    isPopAnimation = true
+                    stackDepthProgress.animateTo(
+                        targetValue = targetDepth.toFloat(),
+                        animationSpec = SonaNavMotion.spatialSpringSpec(),
+                    )
+                    renderedDetailStack = parsedDetailStack
+                    isPopAnimation = false
+                }
+
+                parsedDetailStack != currentRendered -> {
+                    isPopAnimation = false
+                    renderedDetailStack = parsedDetailStack
+                    stackDepthProgress.snapTo(targetDepth.toFloat())
+                }
             }
+        }
+
+        // Keep enabled while committing so a rapid second back press cannot leak to NavHost.
+        PredictiveBackHandler(enabled = isTabActive && canNavigateBack) { progress ->
+            if (predictiveBackCommitting) {
+                progress.collect { }
+                return@PredictiveBackHandler
+            }
+            val startDepth = currentParsedStack.size
+            if (startDepth <= 0) {
+                progress.collect { }
+                return@PredictiveBackHandler
+            }
+            val targetDepth = (startDepth - 1).coerceAtLeast(0)
+            isPredictiveScrubbing = true
+            isPopAnimation = true
+            renderedDetailStack = currentParsedStack
             try {
                 progress.collect { backEvent ->
-                    if (canScrub) {
-                        predictiveBackEdge = backEvent.swipeEdge
-                        predictiveBackProgress.snapTo(backEvent.progress)
+                    popSwipeEdge = backEvent.swipeEdge
+                    val damped = SonaNavMotion.dampedRubberBandProgress(backEvent.progress)
+                    stackDepthProgress.snapTo((startDepth - damped).coerceAtLeast(targetDepth.toFloat()))
+                }
+                predictiveBackCommitting = true
+                currentConsumeCloudFocus()
+                stackDepthProgress.animateTo(
+                    targetValue = targetDepth.toFloat(),
+                    animationSpec = SonaNavMotion.spatialSpringSpec(),
+                )
+                val updatedStack = if (currentParsedStack.size > 1) {
+                    currentParsedStack.dropLast(1)
+                } else {
+                    emptyList()
+                }
+                detailSectionStack = updatedStack.map(SettingsSection::route)
+                renderedDetailStack = updatedStack
+                isPopAnimation = false
+                predictiveBackCommitting = false
+                isPredictiveScrubbing = false
+            } catch (cancelled: CancellationException) {
+                predictiveBackCommitting = false
+                scope.launch {
+                    try {
+                        stackDepthProgress.animateTo(
+                            targetValue = startDepth.toFloat(),
+                            animationSpec = SonaNavMotion.predictiveBackCancelSpringSpec(),
+                        )
+                    } finally {
+                        isPopAnimation = false
+                        isPredictiveScrubbing = false
                     }
                 }
-                currentConsumeCloudFocus()
-                if (canScrub) {
-                    predictiveBackCommitting = true
-                    predictiveBackProgress.animateTo(
-                        targetValue = 1f,
-                        animationSpec = SonaNavMotion.fastEffectsSpringSpec(),
-                    )
-                    suppressNextAnimatedContent = true
-                }
-                if (currentParsedStack.size > 1) {
-                    singlePaneSectionTransitionDirection = NavMotionDirection.BACKWARD
-                    detailSectionStack = detailSectionStack.dropLast(1)
-                    navigator.navigateBack(BackNavigationBehavior.PopUntilContentChange)
-                } else {
-                    singlePaneSectionTransitionDirection = NavMotionDirection.BACKWARD
-                    detailSectionStack = emptyList()
-                    navigator.navigateBack(BackNavigationBehavior.PopUntilScaffoldValueChange)
-                }
-                if (canScrub) {
-                    predictiveBackCommitting = false
-                    predictiveBackActive = false
-                    predictiveBackProgress.snapTo(0f)
-                }
-            } catch (_: CancellationException) {
-                predictiveBackCommitting = false
-                if (canScrub) {
-                    predictiveCancelJob = scope.launch {
-                        try {
-                            predictiveBackProgress.animateTo(
-                                targetValue = 0f,
-                                animationSpec = SonaNavMotion.predictiveBackCancelSpringSpec(),
-                            )
-                        } finally {
-                            predictiveBackActive = false
+                throw cancelled
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .blockPointerEventsWhen { predictiveBackCommitting },
+        ) {
+            // Base list layer stays mounted underneath so Back never re-composes or jumps scroll/TopAppBar.
+            val listCoverProgress = stackDepthProgress.value.coerceIn(0f, 1f)
+            val listSign = if (isPopAnimation) {
+                SonaNavMotion.resolvePredictiveBackSign(popSwipeEdge)
+            } else {
+                1f
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val cover = stackDepthProgress.value.coerceIn(0f, 1f)
+                        if (cover >= 0.999f) {
+                            alpha = 0f
+                        } else if (cover > 0.001f) {
+                            val scale = lerp(1f, SonaNavMotion.PREDICTIVE_BACK_UNDERLYING_SCALE, cover)
+                            scaleX = scale
+                            scaleY = scale
+                            translationX = -size.width * SonaNavMotion.EXIT_OFFSET_FRACTION * listSign * cover
+                            alpha = 1f
                         }
                     }
-                }
-            }
-        }
-
-        LaunchedEffect(currentNode) {
-            if (suppressNextAnimatedContent) {
-                suppressNextAnimatedContent = false
-            }
-        }
-
-        val renderSinglePaneNode: @Composable (SettingsSinglePaneNode) -> Unit = { node ->
-            stateHolder.SaveableStateProvider(node.stateKey) {
-                when (node) {
-                    SettingsSinglePaneNode.List -> SettingsSectionList(
+                    .drawWithContent {
+                        val cover = stackDepthProgress.value.coerceIn(0f, 1f)
+                        if (cover < 0.999f) {
+                            drawContent()
+                            val scrimAlpha = SonaNavMotion.PARENT_SCRIM_ALPHA * cover
+                            if (scrimAlpha > 0.001f) {
+                                drawRect(color = Color.Black.copy(alpha = scrimAlpha))
+                            }
+                        }
+                    }
+                    .blockPointerEventsWhen { listCoverProgress > 0.01f }
+                    .then(
+                        if (listCoverProgress > 0.5f) {
+                            Modifier.semantics { hideFromAccessibility() }
+                        } else {
+                            Modifier
+                        },
+                    ),
+            ) {
+                stateHolder.SaveableStateProvider("settings_list") {
+                    SettingsSectionList(
                         selectedSection = activeSection,
                         showSelection = false,
                         appLanguage = appLanguage,
@@ -647,88 +673,77 @@ internal fun SettingsScreen(
                             pushDetailSection(section, true)
                         },
                     )
-
-                    is SettingsSinglePaneNode.Detail -> renderDetailScaffold(node.section, true)
                 }
             }
-        }
 
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background),
-        ) {
-            if (predictiveBackActive && parentNode != null) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .sonaParentInteractiveDepthLayer(
-                            revealProgressProvider = { predictiveBackProgress.value },
-                            swipeEdgeProvider = { predictiveBackEdge },
-                        ),
-                ) {
-                    renderSinglePaneNode(parentNode)
-                }
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .blockPointerEventsWhen { predictiveBackCommitting }
-                    .then(
-                        if (predictiveBackActive && parentNode != null) {
-                            Modifier.sonaSubPageInteractiveExitLayer(
-                                progressProvider = { predictiveBackProgress.value },
-                                swipeEdgeProvider = { predictiveBackEdge },
-                            )
-                        } else {
-                            Modifier
-                        },
-                    ),
-            ) {
-                singlePaneTransition.AnimatedContent(
-                    transitionSpec = {
-                        when {
-                            suppressNextAnimatedContent ->
-                                EnterTransition.None togetherWith ExitTransition.None
-
-                            targetState.depth > initialState.depth ->
-                                resolveSettingsDetailSectionTransition(
-                                    isTwoPane = false,
-                                    allowSinglePaneSectionTransition = true,
-                                    direction = NavMotionDirection.FORWARD,
-                                )
-
-                            targetState.depth < initialState.depth ->
-                                resolveSettingsDetailSectionTransition(
-                                    isTwoPane = false,
-                                    allowSinglePaneSectionTransition = true,
-                                    direction = NavMotionDirection.BACKWARD,
-                                )
-
-                            else -> resolveSettingsDetailSectionTransition(
-                                isTwoPane = false,
-                                allowSinglePaneSectionTransition = true,
-                                direction = singlePaneSectionTransitionDirection,
-                            )
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                ) { node ->
-                    val isTargetNode = node == currentNode
-                    val isForward =
-                        singlePaneSectionTransitionDirection != NavMotionDirection.BACKWARD
-                    SonaSubPageTransitionContainer(
-                        scope = this,
-                        enabled = !suppressNextAnimatedContent &&
-                                (if (isForward) isTargetNode && node.depth > 0 else !isTargetNode && node.depth > 0),
-                        enableOnEnter = isForward,
+            // Detail stack layers (1-deep or 2-deep e.g. LocalModels -> OnlineModels)
+            renderedDetailStack.forEachIndexed { index, section ->
+                val sectionDepth = index + 1
+                val enterProgress = (stackDepthProgress.value - (sectionDepth - 1)).coerceIn(0f, 1f)
+                if (enterProgress > 0.001f) {
+                    val coverProgress = (stackDepthProgress.value - sectionDepth).coerceIn(0f, 1f)
+                    val cornerShape = rememberDynamicRoundedCornerShape(section) {
+                        val enterP = (stackDepthProgress.value - (sectionDepth - 1)).coerceIn(0f, 1f)
+                        if (enterP < 0.998f) (1f - enterP) * maxCornerRadius.toPx() else 0f
+                    }
+                    val detailSign = if (isPopAnimation) {
+                        SonaNavMotion.resolvePredictiveBackSign(popSwipeEdge)
+                    } else {
+                        1f
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                val enterP = (stackDepthProgress.value - (sectionDepth - 1)).coerceIn(0f, 1f)
+                                val coverP = (stackDepthProgress.value - sectionDepth).coerceIn(0f, 1f)
+                                if (coverP >= 0.999f) {
+                                    alpha = 0f
+                                } else if (coverP > 0.001f) {
+                                    val s = lerp(1f, SonaNavMotion.PREDICTIVE_BACK_UNDERLYING_SCALE, coverP)
+                                    scaleX = s
+                                    scaleY = s
+                                    translationX = -size.width * SonaNavMotion.EXIT_OFFSET_FRACTION * detailSign * coverP
+                                } else if (enterP < 0.999f) {
+                                    val exitP = 1f - enterP
+                                    translationX = size.width * SonaNavMotion.ENTER_OFFSET_FRACTION * detailSign * exitP
+                                    if (isPopAnimation) {
+                                        val s = lerp(SonaNavMotion.PREDICTIVE_BACK_EXIT_SCALE, 1f, enterP)
+                                        scaleX = s
+                                        scaleY = s
+                                        transformOrigin = SonaNavMotion.resolvePredictiveBackTransformOrigin(popSwipeEdge)
+                                        alpha = SonaNavMotion.evaluatePredictiveFadeOutAlpha(exitP)
+                                    } else {
+                                        alpha = enterP
+                                    }
+                                    shape = cornerShape
+                                    clip = true
+                                    shadowElevation = maxElevationPx * exitP
+                                }
+                            }
+                            .drawWithContent {
+                                val coverP = (stackDepthProgress.value - sectionDepth).coerceIn(0f, 1f)
+                                if (coverP < 0.999f) {
+                                    drawContent()
+                                    val scrimAlpha = SonaNavMotion.PARENT_SCRIM_ALPHA * coverP
+                                    if (scrimAlpha > 0.001f) {
+                                        drawRect(color = Color.Black.copy(alpha = scrimAlpha))
+                                    }
+                                }
+                            }
+                            .blockPointerEventsWhen {
+                                coverProgress > 0.01f || (enterProgress < 0.99f && isPopAnimation)
+                            }
+                            .then(
+                                if (coverProgress > 0.5f) {
+                                    Modifier.semantics { hideFromAccessibility() }
+                                } else {
+                                    Modifier
+                                },
+                            ),
                     ) {
-                        SonaParentPageTransitionContainer(
-                            scope = this,
-                            enableScrim = !suppressNextAnimatedContent &&
-                                    (if (isForward) !isTargetNode else isTargetNode),
-                        ) {
-                            renderSinglePaneNode(node)
+                        stateHolder.SaveableStateProvider("settings_detail_${sectionDepth}_${section.route}") {
+                            renderDetailScaffold(section, true)
                         }
                     }
                 }

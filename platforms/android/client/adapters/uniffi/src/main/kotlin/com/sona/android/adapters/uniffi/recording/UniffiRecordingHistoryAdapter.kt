@@ -57,70 +57,84 @@ import uniffi.sona_uniffi_bind.FfiHistoryCommitTranscriptEditRequestV1
 import uniffi.sona_uniffi_bind.FfiHistorySummaryPayloadV1
 import uniffi.sona_uniffi_bind.FfiHistoryCommitTranscriptEditResultV1
 import uniffi.sona_uniffi_bind.FfiTranscriptSummaryRecordV1
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToLong
 
 class UniffiRecordingHistoryAdapter internal constructor(
     private val appDataDir: String,
     private val bindings: UniffiHistoryBindings,
     private val onLocalChange: () -> Unit = {},
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : RecordingHistoryPort, HistoryWorkspacePort, ImportedRecordingHistoryPort, LlmHistorySummaryPort {
-    constructor(appDataDir: String, onLocalChange: () -> Unit = {}) :
-        this(appDataDir, GeneratedUniffiHistoryBindings, onLocalChange)
+    constructor(
+        appDataDir: String,
+        onLocalChange: () -> Unit = {},
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    ) : this(appDataDir, GeneratedUniffiHistoryBindings, onLocalChange, ioDispatcher)
 
     init {
         require(appDataDir.isNotBlank()) { "History app data directory must not be blank." }
     }
 
-    override suspend fun createLiveDraft(request: CreateLiveDraftRequest): RecordingDraft {
-        val response = bindings.createLiveDraft(
-            appDataDir,
-            FfiHistoryCreateLiveDraftRequestV1(
-                id = request.recordingId,
-                audioExtension = request.audioExtension,
-                projectId = null,
-                icon = null,
-            ),
-        )
-        return RecordingDraft(
-            historyId = response.item.id,
-            destination = RecordingDestination(response.audioAbsolutePath),
-        )
-    }
+    override suspend fun createLiveDraft(request: CreateLiveDraftRequest): RecordingDraft =
+        withContext(ioDispatcher) {
+            val response = bindings.createLiveDraft(
+                appDataDir,
+                FfiHistoryCreateLiveDraftRequestV1(
+                    id = request.recordingId,
+                    audioExtension = request.audioExtension,
+                    projectId = null,
+                    icon = null,
+                ),
+            )
+            RecordingDraft(
+                historyId = response.item.id,
+                destination = RecordingDestination(response.audioAbsolutePath),
+            )
+        }
 
     override suspend fun checkpointTranscript(
         historyId: String,
         segments: List<TranscriptSegment>,
     ) {
-        bindings.updateTranscript(
-            appDataDir,
-            FfiHistoryUpdateTranscriptRequestV1(
-                historyId = historyId,
-                segments = segments.map(TranscriptSegment::toFfi),
-            ),
-        )
+        withContext(ioDispatcher) {
+            bindings.updateTranscript(
+                appDataDir,
+                FfiHistoryUpdateTranscriptRequestV1(
+                    historyId = historyId,
+                    segments = segments.map(TranscriptSegment::toFfi),
+                ),
+            )
+        }
         onLocalChange()
     }
 
     override suspend fun completeLiveDraft(
         request: CompleteLiveDraftRequest,
     ): HistoryRecordingSummary {
-        val response = bindings.completeLiveDraft(
-            appDataDir,
-            FfiHistoryCompleteLiveDraftRequestV1(
-                historyId = request.historyId,
-                segments = request.segments.map(TranscriptSegment::toFfi),
-                duration = request.durationMillis / 1_000.0,
-            ),
-        )
+        val response = withContext(ioDispatcher) {
+            bindings.completeLiveDraft(
+                appDataDir,
+                FfiHistoryCompleteLiveDraftRequestV1(
+                    historyId = request.historyId,
+                    segments = request.segments.map(TranscriptSegment::toFfi),
+                    duration = request.durationMillis / 1_000.0,
+                ),
+            )
+        }
         onLocalChange()
         return HistoryRecordingSummary(historyId = response.id)
     }
 
     override suspend fun deleteDraft(historyId: String) {
-        bindings.purgeItems(
-            appDataDir,
-            FfiHistoryDeleteItemsRequestV1(ids = listOf(historyId)),
-        )
+        withContext(ioDispatcher) {
+            bindings.purgeItems(
+                appDataDir,
+                FfiHistoryDeleteItemsRequestV1(ids = listOf(historyId)),
+            )
+        }
         onLocalChange()
     }
 
@@ -129,57 +143,63 @@ class UniffiRecordingHistoryAdapter internal constructor(
         require(request.limit in 1..MAX_LIBRARY_PAGE_SIZE) {
             "History limit must be between 1 and $MAX_LIBRARY_PAGE_SIZE."
         }
-        val response = bindings.queryWorkspace(
-            appDataDir,
-            FfiHistoryWorkspaceQueryRequestV1(
-                scope = request.scope.toFfi(),
-                query = request.query,
-                filterType = request.filterType.toFfi(),
-                dateFilter = request.dateFilter.toFfi(),
-                sortOrder = request.sortOrder.toFfi(),
-                limit = request.limit.toULong(),
-                offset = request.offset.toULong(),
-            ),
-        )
-        val matches = response.searchMatches.associate { entry ->
-            entry.historyId to entry.searchMatch?.let { match ->
-                HistorySearchMatch(
-                    field = match.matchedField,
-                    snippet = match.displaySnippet.text,
-                    highlightStart = match.displaySnippet.highlightStart.toIntChecked("Search highlight start"),
-                    highlightEnd = match.displaySnippet.highlightEnd.toIntChecked("Search highlight end"),
-                )
+        return withContext(ioDispatcher) {
+            val response = bindings.queryWorkspace(
+                appDataDir,
+                FfiHistoryWorkspaceQueryRequestV1(
+                    scope = request.scope.toFfi(),
+                    query = request.query,
+                    filterType = request.filterType.toFfi(),
+                    dateFilter = request.dateFilter.toFfi(),
+                    sortOrder = request.sortOrder.toFfi(),
+                    limit = request.limit.toULong(),
+                    offset = request.offset.toULong(),
+                ),
+            )
+            val matches = response.searchMatches.associate { entry ->
+                entry.historyId to entry.searchMatch?.let { match ->
+                    HistorySearchMatch(
+                        field = match.matchedField,
+                        snippet = match.displaySnippet.text,
+                        highlightStart = match.displaySnippet.highlightStart.toIntChecked("Search highlight start"),
+                        highlightEnd = match.displaySnippet.highlightEnd.toIntChecked("Search highlight end"),
+                    )
+                }
             }
+            HistoryWorkspacePage(
+                items = response.filteredItems.map { it.toApplication(matches[it.id]) },
+                filteredItemCount = response.filteredItemCount.toLongChecked("Filtered item count"),
+                hasMore = response.hasMore,
+                summary = HistoryWorkspaceSummary(
+                    totalItems = response.summary.totalItems.toLongChecked("History total"),
+                    totalDurationMillis = (response.summary.totalDuration.coerceAtLeast(0.0) * 1_000.0).roundToLong(),
+                    latestTimestampEpochMillis = response.summary.latestTimestamp?.toLongChecked("Latest timestamp"),
+                    recordingCount = response.summary.recordingCount.toLongChecked("Recording count"),
+                    batchCount = response.summary.batchCount.toLongChecked("Batch count"),
+                ),
+                counts = HistoryWorkspaceCounts(
+                    inbox = response.itemCounts.inbox.toLongChecked("Inbox count"),
+                    trash = response.itemCounts.trash.toLongChecked("Trash count"),
+                    byProjectId = response.itemCounts.byProjectId.associate { it.projectId to it.count.toLongChecked("Project count") },
+                ),
+            )
         }
-        return HistoryWorkspacePage(
-            items = response.filteredItems.map { it.toApplication(matches[it.id]) },
-            filteredItemCount = response.filteredItemCount.toLongChecked("Filtered item count"),
-            hasMore = response.hasMore,
-            summary = HistoryWorkspaceSummary(
-                totalItems = response.summary.totalItems.toLongChecked("History total"),
-                totalDurationMillis = (response.summary.totalDuration.coerceAtLeast(0.0) * 1_000.0).roundToLong(),
-                latestTimestampEpochMillis = response.summary.latestTimestamp?.toLongChecked("Latest timestamp"),
-                recordingCount = response.summary.recordingCount.toLongChecked("Recording count"),
-                batchCount = response.summary.batchCount.toLongChecked("Batch count"),
-            ),
-            counts = HistoryWorkspaceCounts(
-                inbox = response.itemCounts.inbox.toLongChecked("Inbox count"),
-                trash = response.itemCounts.trash.toLongChecked("Trash count"),
-                byProjectId = response.itemCounts.byProjectId.associate { it.projectId to it.count.toLongChecked("Project count") },
-            ),
-        )
     }
 
     override suspend fun loadTranscript(historyId: String): List<TranscriptSegment> {
         require(historyId.isNotBlank()) { "History ID must not be blank." }
-        return bindings.loadTranscript(appDataDir, historyId)
-            .orEmpty()
-            .map(FfiTranscriptSegment::toApplication)
+        return withContext(ioDispatcher) {
+            bindings.loadTranscript(appDataDir, historyId)
+                .orEmpty()
+                .map(FfiTranscriptSegment::toApplication)
+        }
     }
 
     override suspend fun contains(historyId: String): Boolean {
         require(historyId.isNotBlank()) { "History ID must not be blank." }
-        return bindings.loadTranscript(appDataDir, historyId) != null
+        return withContext(ioDispatcher) {
+            bindings.loadTranscript(appDataDir, historyId) != null
+        }
     }
 
     override suspend fun saveImported(
@@ -191,17 +211,19 @@ class UniffiRecordingHistoryAdapter internal constructor(
             .substringAfterLast('/')
             .substringAfterLast('\\')
             .ifBlank { "Imported audio.wav" }
-        val response = bindings.saveImported(
-            appDataDir,
-            FfiHistorySaveImportedFileRequestV1(
-                id = request.historyId,
-                sourcePath = sourceName,
-                segments = request.segments.map(TranscriptSegment::toFfi),
-                duration = request.durationMillis.coerceAtLeast(0L) / 1_000.0,
-                projectId = null,
-                convertedSourcePath = request.normalizedWavPath,
-            ),
-        )
+        val response = withContext(ioDispatcher) {
+            bindings.saveImported(
+                appDataDir,
+                FfiHistorySaveImportedFileRequestV1(
+                    id = request.historyId,
+                    sourcePath = sourceName,
+                    segments = request.segments.map(TranscriptSegment::toFfi),
+                    duration = request.durationMillis.coerceAtLeast(0L) / 1_000.0,
+                    projectId = null,
+                    convertedSourcePath = request.normalizedWavPath,
+                ),
+            )
+        }
         onLocalChange()
         return HistoryRecordingSummary(response.id)
     }
@@ -215,87 +237,115 @@ class UniffiRecordingHistoryAdapter internal constructor(
 
     override suspend fun updateTitle(historyId: String, title: String) {
         require(historyId.isNotBlank()) { "History ID must not be blank." }
-        bindings.updateItemMeta(
-            appDataDir,
-            FfiHistoryUpdateItemMetaRequestV1(
-                historyId,
-                FfiHistoryItemMetaPatchV1(
-                    timestamp = null,
-                    duration = null,
-                    audioPath = null,
-                    audioStatus = null,
-                    transcriptPath = null,
-                    title = title.trim(),
-                    previewText = null,
-                    icon = FfiStringPatchV1.Unchanged,
-                    kind = null,
-                    searchContent = null,
-                    status = null,
-                    draftSource = FfiHistoryDraftSourcePatchV1.Unchanged,
+        withContext(ioDispatcher) {
+            bindings.updateItemMeta(
+                appDataDir,
+                FfiHistoryUpdateItemMetaRequestV1(
+                    historyId,
+                    FfiHistoryItemMetaPatchV1(
+                        timestamp = null,
+                        duration = null,
+                        audioPath = null,
+                        audioStatus = null,
+                        transcriptPath = null,
+                        title = title.trim(),
+                        previewText = null,
+                        icon = FfiStringPatchV1.Unchanged,
+                        kind = null,
+                        searchContent = null,
+                        status = null,
+                        draftSource = FfiHistoryDraftSourcePatchV1.Unchanged,
+                    ),
                 ),
-            ),
-        )
+            )
+        }
         onLocalChange()
     }
 
     override suspend fun updateProjectAssignment(ids: List<String>, projectId: String?) {
         require(ids.isNotEmpty() && ids.none(String::isBlank)) { "History IDs must not be empty." }
-        bindings.updateProjectAssignments(
-            appDataDir,
-            FfiHistoryUpdateProjectAssignmentsRequestV1(ids, projectId),
-        )
+        withContext(ioDispatcher) {
+            bindings.updateProjectAssignments(
+                appDataDir,
+                FfiHistoryUpdateProjectAssignmentsRequestV1(ids, projectId),
+            )
+        }
         onLocalChange()
     }
 
     override suspend fun trash(ids: List<String>, deletedAtEpochMillis: Long) {
-        bindings.trashItems(appDataDir, FfiHistoryTrashItemsRequestV1(ids, deletedAtEpochMillis.toULong()))
+        withContext(ioDispatcher) {
+            bindings.trashItems(appDataDir, FfiHistoryTrashItemsRequestV1(ids, deletedAtEpochMillis.toULong()))
+        }
         onLocalChange()
     }
 
     override suspend fun restore(ids: List<String>) {
-        bindings.restoreItems(appDataDir, FfiHistoryDeleteItemsRequestV1(ids))
+        withContext(ioDispatcher) {
+            bindings.restoreItems(appDataDir, FfiHistoryDeleteItemsRequestV1(ids))
+        }
         onLocalChange()
     }
 
     override suspend fun purge(ids: List<String>) {
-        bindings.purgeItems(appDataDir, FfiHistoryDeleteItemsRequestV1(ids))
+        withContext(ioDispatcher) {
+            bindings.purgeItems(appDataDir, FfiHistoryDeleteItemsRequestV1(ids))
+        }
         onLocalChange()
     }
 
     override suspend fun listSnapshots(historyId: String): List<TranscriptSnapshot> =
-        bindings.listSnapshots(appDataDir, historyId).map(FfiTranscriptSnapshotMetadataV1::toApplication)
-
-    override suspend fun loadSnapshot(historyId: String, snapshotId: String): TranscriptSnapshotDetail? =
-        bindings.loadSnapshot(appDataDir, historyId, snapshotId)?.let {
-            TranscriptSnapshotDetail(
-                metadata = it.metadata.toApplication(),
-                segments = it.segments.map(FfiTranscriptSegment::toApplication),
-            )
+        withContext(ioDispatcher) {
+            bindings.listSnapshots(appDataDir, historyId).map(FfiTranscriptSnapshotMetadataV1::toApplication)
         }
 
-    override suspend fun loadSummary(historyId: String): LlmSummary? = bindings.loadSummary(appDataDir, historyId)?.record?.let {
-        LlmSummary(it.templateId, it.content, it.generatedAt, it.sourceFingerprint)
-    }
+    override suspend fun loadSnapshot(historyId: String, snapshotId: String): TranscriptSnapshotDetail? =
+        withContext(ioDispatcher) {
+            bindings.loadSnapshot(appDataDir, historyId, snapshotId)?.let {
+                TranscriptSnapshotDetail(
+                    metadata = it.metadata.toApplication(),
+                    segments = it.segments.map(FfiTranscriptSegment::toApplication),
+                )
+            }
+        }
+
+    override suspend fun loadSummary(historyId: String): LlmSummary? =
+        withContext(ioDispatcher) {
+            bindings.loadSummary(appDataDir, historyId)?.record?.let {
+                LlmSummary(it.templateId, it.content, it.generatedAt, it.sourceFingerprint)
+            }
+        }
 
     override suspend fun saveSummary(historyId: String, summary: LlmSummary) {
-        bindings.saveSummary(appDataDir, historyId, FfiHistorySummaryPayloadV1(summary.templateId, FfiTranscriptSummaryRecordV1(summary.templateId, summary.content, summary.generatedAt, summary.sourceFingerprint)))
+        withContext(ioDispatcher) {
+            bindings.saveSummary(appDataDir, historyId, FfiHistorySummaryPayloadV1(summary.templateId, FfiTranscriptSummaryRecordV1(summary.templateId, summary.content, summary.generatedAt, summary.sourceFingerprint)))
+        }
         onLocalChange()
     }
 
-    override suspend fun deleteSummary(historyId: String) { bindings.deleteSummary(appDataDir, historyId); onLocalChange() }
+    override suspend fun deleteSummary(historyId: String) {
+        withContext(ioDispatcher) { bindings.deleteSummary(appDataDir, historyId) }
+        onLocalChange()
+    }
 
     override suspend fun createSnapshot(historyId: String, reason: TranscriptSnapshotReason) {
-        val segments = loadTranscript(historyId)
-        bindings.createSnapshot(appDataDir, FfiHistoryCreateTranscriptSnapshotRequestV1(historyId, reason.toFfi(), segments.map(TranscriptSegment::toFfi)))
+        withContext(ioDispatcher) {
+            val segments = bindings.loadTranscript(appDataDir, historyId)
+                .orEmpty()
+                .map(FfiTranscriptSegment::toApplication)
+            bindings.createSnapshot(appDataDir, FfiHistoryCreateTranscriptSnapshotRequestV1(historyId, reason.toFfi(), segments.map(TranscriptSegment::toFfi)))
+        }
     }
 
     override suspend fun commitTranscript(historyId: String, baseSegments: List<TranscriptSegment>, segments: List<TranscriptSegment>) {
-        when (val result = bindings.commitTranscriptEdit(appDataDir, FfiHistoryCommitTranscriptEditRequestV1(historyId, "android-llm", baseSegments.map(TranscriptSegment::toFfi), segments.map(TranscriptSegment::toFfi)))) {
-            FfiHistoryCommitTranscriptEditResultV1.Unchanged,
-            is FfiHistoryCommitTranscriptEditResultV1.Committed,
-            -> Unit
-            is FfiHistoryCommitTranscriptEditResultV1.Conflict -> {
-                throw LlmTaskException(LlmFailureCategory.INVALID_RESPONSE)
+        withContext(ioDispatcher) {
+            when (val result = bindings.commitTranscriptEdit(appDataDir, FfiHistoryCommitTranscriptEditRequestV1(historyId, "android-llm", baseSegments.map(TranscriptSegment::toFfi), segments.map(TranscriptSegment::toFfi)))) {
+                FfiHistoryCommitTranscriptEditResultV1.Unchanged,
+                is FfiHistoryCommitTranscriptEditResultV1.Committed,
+                -> Unit
+                is FfiHistoryCommitTranscriptEditResultV1.Conflict -> {
+                    throw LlmTaskException(LlmFailureCategory.INVALID_RESPONSE)
+                }
             }
         }
         onLocalChange()

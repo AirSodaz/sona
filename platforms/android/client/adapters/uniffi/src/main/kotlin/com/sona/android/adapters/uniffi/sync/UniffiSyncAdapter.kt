@@ -19,6 +19,9 @@ import com.sona.android.application.sync.SyncStatus
 import com.sona.android.application.sync.SyncUrlValidationError
 import com.sona.android.application.sync.WebDavSyncProvider
 import com.sona.android.application.sync.validateSyncServerUrl
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import uniffi.sona_uniffi_bind.FfiDiscoveredVaultSummaryV1
@@ -58,19 +61,26 @@ import uniffi.sona_uniffi_bind.syncUnlockWithRecoveryV1
 class UniffiSyncAdapter(
     private val appDataDir: String,
     private val onSyncDataChanged: suspend () -> Unit = {},
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : SyncPort {
     init { require(appDataDir.isNotBlank()) { "Sync app data directory must not be blank." } }
 
-    override suspend fun testProvider(provider: SyncProviderConfig): String =
+    override suspend fun testProvider(provider: SyncProviderConfig): String = withContext(ioDispatcher) {
         syncTestProviderV1(provider.toFfi()).displayName
+    }
 
-    override suspend fun status(): SyncStatus = syncGetStatusV1(appDataDir).toApplication()
+    override suspend fun status(): SyncStatus = withContext(ioDispatcher) {
+        syncGetStatusV1(appDataDir).toApplication()
+    }
 
     override suspend fun discoverVaults(provider: SyncProviderConfig): List<DiscoveredVaultSummary> =
-        syncDiscoverVaultsV1(appDataDir, provider.toFfi()).map { it.toApplication() }
+        withContext(ioDispatcher) {
+            syncDiscoverVaultsV1(appDataDir, provider.toFfi()).map { it.toApplication() }
+        }
 
-    override suspend fun getPairingInfo(): SyncPairingInfo? =
+    override suspend fun getPairingInfo(): SyncPairingInfo? = withContext(ioDispatcher) {
         syncGetPairingInfoV1(appDataDir)?.toApplication()
+    }
 
     override suspend fun createVault(
         provider: SyncProviderConfig,
@@ -78,7 +88,7 @@ class UniffiSyncAdapter(
         masterPassword: String,
         vaultId: String?,
         createRecoveryKey: Boolean,
-    ): SyncCreateResult {
+    ): SyncCreateResult = withContext(ioDispatcher) {
         val request = FfiSyncCreateRequestV1(
             provider = provider.toFfi(),
             preset = preset.toFfi(),
@@ -86,7 +96,7 @@ class UniffiSyncAdapter(
             createRecoveryKey = createRecoveryKey,
             vaultId = vaultId?.takeIf { it.isNotBlank() },
         )
-        return try {
+        try {
             val created = syncCreateVaultV1(appDataDir, request)
             val recoveryKey = if (createRecoveryKey) syncGenerateRecoveryKey(appDataDir) else null
             SyncCreateResult(created.vaultId, created.deviceId, recoveryKey, created.status.toApplication())
@@ -99,13 +109,15 @@ class UniffiSyncAdapter(
         provider: SyncProviderConfig,
         vaultId: String,
         masterPassword: String,
-    ): SyncJoinPreview = joinRequest(provider, vaultId, masterPassword) { request ->
-        syncPreviewJoinV1(appDataDir, request).let {
-            SyncJoinPreview(
-                it.localOperationCount.toLongChecked("Local operation count"),
-                it.remoteOperationCount.toLongChecked("Remote operation count"),
-                it.projectedConflictCount.toLongChecked("Projected conflict count"),
-            )
+    ): SyncJoinPreview = withContext(ioDispatcher) {
+        joinRequest(provider, vaultId, masterPassword) { request ->
+            syncPreviewJoinV1(appDataDir, request).let {
+                SyncJoinPreview(
+                    it.localOperationCount.toLongChecked("Local operation count"),
+                    it.remoteOperationCount.toLongChecked("Remote operation count"),
+                    it.projectedConflictCount.toLongChecked("Projected conflict count"),
+                )
+            }
         }
     }
 
@@ -113,78 +125,111 @@ class UniffiSyncAdapter(
         provider: SyncProviderConfig,
         vaultId: String,
         masterPassword: String,
-    ): SyncRunResult = joinRequest(provider, vaultId, masterPassword) {
-        syncJoinVaultV1(appDataDir, it).toApplication().also { onSyncDataChanged() }
+    ): SyncRunResult {
+        val result = withContext(ioDispatcher) {
+            joinRequest(provider, vaultId, masterPassword) {
+                syncJoinVaultV1(appDataDir, it).toApplication()
+            }
+        }
+        onSyncDataChanged()
+        return result
     }
 
     override suspend fun unlock(providerPassword: String, masterPassword: String): SyncStatus =
-        unlockRequest(providerPassword, masterPassword, null) {
-            syncUnlockV1(appDataDir, it).toApplication()
+        withContext(ioDispatcher) {
+            unlockRequest(providerPassword, masterPassword, null) {
+                syncUnlockV1(appDataDir, it).toApplication()
+            }
         }
 
     override suspend fun unlockWithRecovery(providerPassword: String, recoveryKey: String): SyncStatus =
-        unlockRequest(providerPassword, null, recoveryKey) {
-            syncUnlockWithRecoveryV1(appDataDir, it).toApplication()
+        withContext(ioDispatcher) {
+            unlockRequest(providerPassword, null, recoveryKey) {
+                syncUnlockWithRecoveryV1(appDataDir, it).toApplication()
+            }
         }
 
-    override suspend fun lock() = syncLock(appDataDir)
-    override suspend fun setPaused(paused: Boolean): SyncStatus = syncSetPausedV1(appDataDir, paused).toApplication()
-    override suspend fun disconnect(): SyncStatus = syncDisconnectV1(appDataDir).toApplication()
-    override suspend fun runNow(): SyncRunResult =
-        syncRunNowV1(appDataDir).toApplication().also { onSyncDataChanged() }
+    override suspend fun lock() = withContext(ioDispatcher) { syncLock(appDataDir) }
+
+    override suspend fun setPaused(paused: Boolean): SyncStatus = withContext(ioDispatcher) {
+        syncSetPausedV1(appDataDir, paused).toApplication()
+    }
+
+    override suspend fun disconnect(): SyncStatus = withContext(ioDispatcher) {
+        syncDisconnectV1(appDataDir).toApplication()
+    }
+
+    override suspend fun runNow(): SyncRunResult {
+        val result = withContext(ioDispatcher) {
+            syncRunNowV1(appDataDir).toApplication()
+        }
+        onSyncDataChanged()
+        return result
+    }
+
     override suspend fun changePreset(preset: SyncPreset, confirmShrink: Boolean): SyncStatus =
-        syncChangePresetV1(appDataDir, preset.toFfi(), confirmShrink).toApplication()
+        withContext(ioDispatcher) {
+            syncChangePresetV1(appDataDir, preset.toFfi(), confirmShrink).toApplication()
+        }
 
     override suspend fun changeMasterPassword(currentPassword: String, nextPassword: String) {
-        val request = FfiSyncChangePasswordRequestV1(FfiSecret(currentPassword), FfiSecret(nextPassword))
-        try {
-            syncChangeMasterPasswordV1(appDataDir, request)
-        } finally {
-            request.destroy()
+        withContext(ioDispatcher) {
+            val request = FfiSyncChangePasswordRequestV1(FfiSecret(currentPassword), FfiSecret(nextPassword))
+            try {
+                syncChangeMasterPasswordV1(appDataDir, request)
+            } finally {
+                request.destroy()
+            }
         }
     }
 
-    override suspend fun generateRecoveryKey(): String = syncGenerateRecoveryKey(appDataDir)
+    override suspend fun generateRecoveryKey(): String = withContext(ioDispatcher) {
+        syncGenerateRecoveryKey(appDataDir)
+    }
 
-    override suspend fun listConflicts(): List<SyncConflict> = syncListConflictsV1(appDataDir).map {
-        it.toApplication()
+    override suspend fun listConflicts(): List<SyncConflict> = withContext(ioDispatcher) {
+        syncListConflictsV1(appDataDir).map { it.toApplication() }
     }
 
     override suspend fun conflictDetail(conflictId: String): SyncConflictDetail? {
         require(conflictId.isNotBlank()) { "Conflict ID must not be blank." }
-        return syncGetConflictV1(appDataDir, conflictId)?.let { detail ->
-            SyncConflictDetail(
-                summary = detail.summary.toApplication(),
-                current = SyncOperation(
-                    detail.current.operationId,
-                    detail.current.sourceDeviceId,
-                    detail.current.sourceSequence.toLongChecked("Current source sequence"),
-                    detail.current.entity.kind.name,
-                    detail.current.entity.id,
-                    detail.current.kind.toApplicationLabel(),
-                ),
-                conflicting = SyncOperation(
-                    detail.conflicting.operationId,
-                    detail.conflicting.sourceDeviceId,
-                    detail.conflicting.sourceSequence.toLongChecked("Conflicting source sequence"),
-                    detail.conflicting.entity.kind.name,
-                    detail.conflicting.entity.id,
-                    detail.conflicting.kind.toApplicationLabel(),
-                ),
-            )
+        return withContext(ioDispatcher) {
+            syncGetConflictV1(appDataDir, conflictId)?.let { detail ->
+                SyncConflictDetail(
+                    summary = detail.summary.toApplication(),
+                    current = SyncOperation(
+                        detail.current.operationId,
+                        detail.current.sourceDeviceId,
+                        detail.current.sourceSequence.toLongChecked("Current source sequence"),
+                        detail.current.entity.kind.name,
+                        detail.current.entity.id,
+                        detail.current.kind.toApplicationLabel(),
+                    ),
+                    conflicting = SyncOperation(
+                        detail.conflicting.operationId,
+                        detail.conflicting.sourceDeviceId,
+                        detail.conflicting.sourceSequence.toLongChecked("Conflicting source sequence"),
+                        detail.conflicting.entity.kind.name,
+                        detail.conflicting.entity.id,
+                        detail.conflicting.kind.toApplicationLabel(),
+                    ),
+                )
+            }
         }
     }
 
     override suspend fun resolveConflict(conflictId: String, resolution: SyncConflictResolution) {
-        syncResolveConflictV1(
-            appDataDir,
-            conflictId,
-            when (resolution) {
-                SyncConflictResolution.KEEP_CURRENT -> FfiSyncConflictResolutionV1.KEEP_CURRENT
-                SyncConflictResolution.USE_CONFLICTING -> FfiSyncConflictResolutionV1.USE_CONFLICTING
-                SyncConflictResolution.KEEP_BOTH -> FfiSyncConflictResolutionV1.KEEP_BOTH
-            },
-        )
+        withContext(ioDispatcher) {
+            syncResolveConflictV1(
+                appDataDir,
+                conflictId,
+                when (resolution) {
+                    SyncConflictResolution.KEEP_CURRENT -> FfiSyncConflictResolutionV1.KEEP_CURRENT
+                    SyncConflictResolution.USE_CONFLICTING -> FfiSyncConflictResolutionV1.USE_CONFLICTING
+                    SyncConflictResolution.KEEP_BOTH -> FfiSyncConflictResolutionV1.KEEP_BOTH
+                },
+            )
+        }
         onSyncDataChanged()
     }
 

@@ -1,5 +1,6 @@
 package com.sona.android.app.navigation
 
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -37,8 +38,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
@@ -102,7 +105,13 @@ import com.sona.android.application.sync.SyncPreset
 import com.sona.android.application.sync.SyncProviderConfig
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import kotlin.coroutines.cancellation.CancellationException
+import kotlin.math.abs
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.dropWhile
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -160,6 +169,7 @@ internal fun SonaApp(
     onResumeRecording: () -> Unit = {},
     onStopRecording: () -> Unit,
     onRefreshLibrary: () -> Unit,
+    onSilentRefreshLibrary: () -> Unit = onRefreshLibrary,
     onLoadMoreLibrary: () -> Unit,
     onRetryLibrary: () -> Unit,
     onLoadLibraryTranscript: (String) -> Unit,
@@ -268,6 +278,12 @@ internal fun SonaApp(
     var settingsSectionRequestToken by remember { mutableIntStateOf(0) }
     var settingsSinglePaneDetailActive by remember { mutableStateOf(false) }
     var settingsSinglePaneListActive by remember { mutableStateOf(false) }
+    var dockTabTransitionActive by remember { mutableStateOf(false) }
+    var activeRootTab by rememberSaveable { mutableStateOf(SonaDestination.LIBRARY) }
+    var settingsTabVisited by rememberSaveable { mutableStateOf(activeRootTab == SonaDestination.SETTINGS) }
+    val peerTabProgress = remember { Animatable(if (activeRootTab == SonaDestination.SETTINGS) 1f else 0f) }
+    var isPeerTabScrubbing by remember { mutableStateOf(false) }
+    val tabCoroutineScope = rememberCoroutineScope()
     var detailExitRequestToken by remember { mutableIntStateOf(0) }
     var pendingDetailDestination by remember { mutableStateOf<String?>(null) }
     var recordingSheetExpanded by rememberSaveable { mutableStateOf(false) }
@@ -314,18 +330,57 @@ internal fun SonaApp(
     }
 
     SonaTheme(appearanceSettings = appearanceState.toDomainSettings()) {
+        val windowSizeClass = currentWindowAdaptiveInfoV2().windowSizeClass
+        val chromeMode = SonaAdaptiveNavigationPolicy.resolveChromeMode(windowSizeClass)
+        val useRailNavigation = chromeMode == SonaNavigationChromeMode.NAVIGATION_RAIL
         val navController = rememberNavController()
         val backStackEntry by navController.currentBackStackEntryAsState()
         val visibleEntries by navController.visibleEntries.collectAsState()
         val currentRoute = backStackEntry?.destination?.route ?: SonaDestination.LIBRARY.route
+        val isAtRootShell = currentRoute == SonaDestination.LIBRARY.route
+        LaunchedEffect(activeRootTab) {
+            if (activeRootTab == SonaDestination.SETTINGS) {
+                settingsTabVisited = true
+            }
+            if (!isPeerTabScrubbing) {
+                val target = if (activeRootTab == SonaDestination.SETTINGS) 1f else 0f
+                if (abs(peerTabProgress.value - target) > 0.001f) {
+                    peerTabProgress.animateTo(
+                        targetValue = target,
+                        animationSpec = SonaNavMotion.fastSpatialSpringSpec(),
+                    )
+                }
+            }
+        }
+        LaunchedEffect(activeRootTab, isAtRootShell) {
+            if (isAtRootShell && activeRootTab == SonaDestination.LIBRARY) {
+                if (libraryState.items.isEmpty()) {
+                    onRefreshLibrary()
+                } else {
+                    delay(300L)
+                    onSilentRefreshLibrary()
+                }
+            }
+        }
+        LaunchedEffect(dockTabTransitionActive) {
+            if (dockTabTransitionActive) {
+                withTimeoutOrNull(600L) {
+                    snapshotFlow { visibleEntries.size }
+                        .dropWhile { it <= 1 }
+                        .first { it <= 1 }
+                }
+                dockTabTransitionActive = false
+            }
+        }
         val resolveEffectiveSectionArg: (NavBackStackEntry) -> String? = { entry ->
             SonaNavMotion.resolveEffectiveSettingsSectionArg(
                 route = entry.destination.route,
                 rawSectionArg = entry.arguments?.getString(SETTINGS_SECTION_ARGUMENT),
-                singlePaneListActive = settingsSinglePaneListActive,
+                singlePaneListActive = settingsSinglePaneListActive || useRailNavigation || dockTabTransitionActive,
             )
         }
-        val currentSectionArg = backStackEntry?.let(resolveEffectiveSectionArg)
+        val currentSectionArg = if (isAtRootShell) null else backStackEntry?.let(resolveEffectiveSectionArg)
+        val effectiveCurrentRoute = if (isAtRootShell) activeRootTab.route else currentRoute
         val hasVisibleSubPage = visibleEntries.any { entry ->
             SonaNavMotion.isSubPage(entry.destination.route, resolveEffectiveSectionArg(entry))
         }
@@ -344,16 +399,15 @@ internal fun SonaApp(
             rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
                 uri?.let {
                     onImportAudio(it.toString())
-                    if (currentRoute != SonaDestination.LIBRARY.route) {
+                    activeRootTab = SonaDestination.LIBRARY
+                    if (!isAtRootShell) {
                         if (isLibraryDetail && libraryState.editor.dirty) {
                             pendingDetailDestination = SonaDestination.LIBRARY.route
                             detailExitRequestToken += 1
                         } else {
-                            navController.navigate(SonaDestination.LIBRARY.route) {
-                                popUpTo(SonaDestination.LIBRARY.route) { saveState = true }
-                                launchSingleTop = true
-                                restoreState = true
-                            }
+                            dockTabTransitionActive = true
+                            tabCoroutineScope.launch { peerTabProgress.snapTo(0f) }
+                            navController.popBackStack(SonaDestination.LIBRARY.route, inclusive = false)
                         }
                     }
                 }
@@ -414,9 +468,6 @@ internal fun SonaApp(
         }
 
         val isRecordingActive = recordingState.isCaptureActive()
-        val windowSizeClass = currentWindowAdaptiveInfoV2().windowSizeClass
-        val chromeMode = SonaAdaptiveNavigationPolicy.resolveChromeMode(windowSizeClass)
-        val useRailNavigation = chromeMode == SonaNavigationChromeMode.NAVIGATION_RAIL
 
         LaunchedEffect(pendingOpenHistoryId) {
             val targetId = pendingOpenHistoryId?.takeIf(String::isNotBlank) ?: return@LaunchedEffect
@@ -449,12 +500,17 @@ internal fun SonaApp(
                 detailExitRequestToken += 1
             } else {
                 if (destination == SonaDestination.SETTINGS) {
+                    settingsTabVisited = true
                     requestedSettingsSection = null
                 }
-                navController.navigate(destination.route) {
-                    popUpTo(SonaDestination.LIBRARY.route) { saveState = true }
-                    launchSingleTop = true
-                    restoreState = true
+                if (isAtRootShell) {
+                    activeRootTab = destination
+                } else {
+                    dockTabTransitionActive = true
+                    activeRootTab = destination
+                    val targetP = if (destination == SonaDestination.SETTINGS) 1f else 0f
+                    tabCoroutineScope.launch { peerTabProgress.snapTo(targetP) }
+                    navController.popBackStack(SonaDestination.LIBRARY.route, inclusive = false)
                 }
             }
         }
@@ -472,7 +528,7 @@ internal fun SonaApp(
                 chromeMode == SonaNavigationChromeMode.FLOATING_DOCK
         val showNavigationRail = chromeMode == SonaNavigationChromeMode.NAVIGATION_RAIL
         val showCreateAction = SonaAdaptiveNavigationPolicy.shouldShowCreateAction(
-            route = currentRoute,
+            route = effectiveCurrentRoute,
             isSelectionActive = libraryState.selectedIds.isNotEmpty(),
             isRecordingActive = isRecordingActive,
         )
@@ -562,7 +618,7 @@ internal fun SonaApp(
             ) {
                 Row(modifier = Modifier.fillMaxSize()) {
                     SonaNavigationRail(
-                        currentRoute = currentRoute,
+                        currentRoute = effectiveCurrentRoute,
                         onDestinationSelected = onDestinationSelected,
                         onCreateClick = onCreateClick,
                         recordingState = recordingState,
@@ -594,6 +650,121 @@ internal fun SonaApp(
                                 },
                             ),
                     ) {
+                        val renderSettingsContent: @Composable (
+                            SettingsSection?,
+                            Boolean,
+                            (() -> Unit)?,
+                        ) -> Unit = { initialSectionArg, tabActive, closeToLibraryCallback ->
+                            SettingsScreen(
+                                initialSection = initialSectionArg,
+                                requestedSection = if (initialSectionArg != null) requestedSettingsSection else null,
+                                sectionRequestToken = if (initialSectionArg != null) settingsSectionRequestToken else 0,
+                                bootstrapState = bootstrapState,
+                                appearanceState = appearanceState,
+                                onlineModelsState = onlineModelsState,
+                                recognitionSettingsState = recognitionSettingsState,
+                                syncState = syncState,
+                                generalDiagnosticsState = generalDiagnosticsState,
+                                llmState = llmState,
+                                aboutState = aboutState,
+                                appLanguage = appLanguage,
+                                requestCloudCredentialFocus = cloudCredentialFocusRequested,
+                                onAppLanguageChanged = onAppLanguageChanged,
+                                onThemeModeChanged = onThemeModeChanged,
+                                onPureBlackDarkChanged = onPureBlackDarkChanged,
+                                onSelectSystemDynamicColor = onSelectSystemDynamicColor,
+                                onSelectPalettePreset = onSelectPalettePreset,
+                                onCustomSeedColorChanged = onCustomSeedColorChanged,
+                                onPaletteStyleChanged = onPaletteStyleChanged,
+                                onContrastLevelChanged = onContrastLevelChanged,
+                                onAboutDisposed = onAboutDisposed,
+                                onCheckForUpdates = onCheckForUpdates,
+                                onDownloadUpdate = onDownloadUpdate,
+                                onCancelUpdateDownload = onCancelUpdateDownload,
+                                onInstallUpdate = onInstallUpdate,
+                                onIgnoreUpdate = onIgnoreUpdate,
+                                onClearIgnoredUpdate = onClearIgnoredUpdate,
+                                onConfirmCellularUpdateDownload = onConfirmCellularUpdateDownload,
+                                onDismissCellularUpdateDownload = onDismissCellularUpdateDownload,
+                                onOpenInstallPermissionSettings = onOpenInstallPermissionSettings,
+                                onDismissInstallPermissionDialog = onDismissInstallPermissionDialog,
+                                onRetryUpdateWithMirror = onRetryUpdateWithMirror,
+                                onGeneralDiagnosticsShown = onGeneralDiagnosticsShown,
+                                onAutoCheckUpdatesChanged = onAutoCheckUpdatesChanged,
+                                onGitHubMirrorChanged = onGitHubMirrorChanged,
+                                onGitHubCustomMirrorUrlChanged = onGitHubCustomMirrorUrlChanged,
+                                onHuggingFaceMirrorChanged = onHuggingFaceMirrorChanged,
+                                onHuggingFaceCustomMirrorUrlChanged = onHuggingFaceCustomMirrorUrlChanged,
+                                onMeteredDownloadPolicyChanged = onMeteredDownloadPolicyChanged,
+                                onRefreshNetworkStatus = onRefreshNetworkStatus,
+                                onConfirmMeteredModelDownload = onConfirmMeteredModelDownload,
+                                onDismissMeteredModelDialogs = onDismissMeteredModelDialogs,
+                                onLogLevelChanged = onLogLevelChanged,
+                                onRefreshDiagnostics = onRefreshDiagnostics,
+                                onClearTempCaches = onClearTempCaches,
+                                onExportLogs = onExportLogs,
+                                onClearLogs = onClearLogs,
+                                onBuildDiagnosticReport = onBuildDiagnosticReport,
+                                onDismissGeneralNotice = onDismissGeneralNotice,
+                                onCloudProviderSelected = onCloudProviderSelected,
+                                onOpenOnlineProvider = onOpenOnlineProvider,
+                                onCloudApiKeyInputChanged = onCloudApiKeyInputChanged,
+                                onSaveCloudApiKey = onSaveCloudApiKey,
+                                onClearCloudApiKey = onClearCloudApiKey,
+                                onUpdateOnlineProviderField = onUpdateOnlineProviderField,
+                                onSetOnlineModelAdded = onSetOnlineModelAdded,
+                                onTestOnlineModelConnection = onTestOnlineModelConnection,
+                                onSelectModel = onSelectModel,
+                                onDownloadLocalModel = onDownloadLocalModel,
+                                onValidateLocalModel = onValidateLocalModel,
+                                onDeleteLocalModel = onDeleteLocalModel,
+                                onRefreshRecognitionCatalog = onRefreshRecognitionCatalog,
+                                onRefreshSync = onRefreshSync,
+                                onTestSyncProvider = onTestSyncProvider,
+                                onCreateSync = onCreateSync,
+                                onJoinSync = onJoinSync,
+                                onUnlockSync = onUnlockSync,
+                                onUnlockSyncWithRecovery = onUnlockSyncWithRecovery,
+                                onRunSync = onRunSync,
+                                onPauseSync = onPauseSync,
+                                onLockSync = onLockSync,
+                                onDisconnectSync = onDisconnectSync,
+                                onGenerateSyncRecoveryKey = onGenerateSyncRecoveryKey,
+                                onExportSyncRecoveryKey = onExportSyncRecoveryKey,
+                                onConsumeSyncRecoveryKey = onConsumeSyncRecoveryKey,
+                                onResolveSyncConflict = onResolveSyncConflict,
+                                onLoadSyncConflict = onLoadSyncConflict,
+                                onChangeSyncPreset = onChangeSyncPreset,
+                                onChangeSyncPassword = onChangeSyncPassword,
+                                onDiscoverSyncVaults = onDiscoverSyncVaults,
+                                onCreateSyncWithVaultId = onCreateSyncWithVaultId,
+                                onApplySyncPairingToken = onApplySyncPairingToken,
+                                onClearSyncPairingNotice = onClearSyncPairingNotice,
+                                onGetSyncPairingToken = onGetSyncPairingToken,
+                                onClearSyncTestStatus = onClearSyncTestStatus,
+                                onClearSyncPasswordChangedSuccess = onClearSyncPasswordChangedSuccess,
+                                onLlmProvider = onLlmProvider,
+                                onLlmModel = onLlmModel,
+                                onLlmBaseUrl = onLlmBaseUrl,
+                                onLlmPath = onLlmPath,
+                                onLlmVersion = onLlmVersion,
+                                onLlmApiKey = onLlmApiKey,
+                                onLlmSave = onLlmSave,
+                                onLlmClear = onLlmClear,
+                                onCloudCredentialFocusConsumed = {
+                                    cloudCredentialFocusRequested = false
+                                },
+                                onShowingSinglePaneDetailChanged = { detailActive ->
+                                    settingsSinglePaneDetailActive = detailActive
+                                },
+                                onShowingSinglePaneListChanged = { listActive ->
+                                    settingsSinglePaneListActive = listActive
+                                },
+                                onCloseToLibrary = closeToLibraryCallback,
+                                isTabActive = tabActive,
+                                bottomOverlayPadding = bottomOverlayPadding,
+                            )
+                        }
                         NavHost(
                             navController = navController,
                             startDestination = SonaDestination.LIBRARY.route,
@@ -601,24 +772,28 @@ internal fun SonaApp(
                             enterTransition = {
                                 sonaEnterTransition(
                                     useRailNavigation = useRailNavigation,
+                                    forcePeerTab = dockTabTransitionActive,
                                     sectionArgResolver = resolveEffectiveSectionArg,
                                 )
                             },
                             exitTransition = {
                                 sonaExitTransition(
                                     useRailNavigation = useRailNavigation,
+                                    forcePeerTab = dockTabTransitionActive,
                                     sectionArgResolver = resolveEffectiveSectionArg,
                                 )
                             },
                             popEnterTransition = {
                                 sonaPopEnterTransition(
                                     useRailNavigation = useRailNavigation,
+                                    forcePeerTab = dockTabTransitionActive,
                                     sectionArgResolver = resolveEffectiveSectionArg,
                                 )
                             },
                             popExitTransition = {
                                 sonaPopExitTransition(
                                     useRailNavigation = useRailNavigation,
+                                    forcePeerTab = dockTabTransitionActive,
                                     sectionArgResolver = resolveEffectiveSectionArg,
                                 )
                             },
@@ -638,58 +813,155 @@ internal fun SonaApp(
                             },
                         ) {
                             composable(SonaDestination.LIBRARY.route) {
-                                LaunchedEffect(Unit) { onRefreshLibrary() }
+                                PredictiveBackHandler(
+                                    enabled = isAtRootShell &&
+                                        activeRootTab == SonaDestination.SETTINGS &&
+                                        !settingsSinglePaneDetailActive &&
+                                        libraryState.selectedIds.isEmpty(),
+                                ) { progress ->
+                                    isPeerTabScrubbing = true
+                                    try {
+                                        progress.collect { backEvent ->
+                                            val damped = SonaNavMotion.dampedRubberBandProgress(backEvent.progress)
+                                            peerTabProgress.snapTo((1f - damped).coerceIn(0f, 1f))
+                                        }
+                                        peerTabProgress.animateTo(
+                                            targetValue = 0f,
+                                            animationSpec = SonaNavMotion.fastSpatialSpringSpec(),
+                                        )
+                                        activeRootTab = SonaDestination.LIBRARY
+                                        isPeerTabScrubbing = false
+                                    } catch (cancelled: CancellationException) {
+                                        tabCoroutineScope.launch {
+                                            try {
+                                                peerTabProgress.animateTo(
+                                                    targetValue = 1f,
+                                                    animationSpec = SonaNavMotion.predictiveBackCancelSpringSpec(),
+                                                )
+                                            } finally {
+                                                isPeerTabScrubbing = false
+                                            }
+                                        }
+                                        throw cancelled
+                                    }
+                                }
                                 SonaParentPageTransitionContainer(
                                     scope = this,
-                                    enableScrim = hasVisibleSubPage ||
-                                            (visibleEntries.size > 1 && !isPeerTabTransitionVisible),
+                                    enableScrim = !dockTabTransitionActive && (
+                                        hasVisibleSubPage ||
+                                            (visibleEntries.size > 1 && !isPeerTabTransitionVisible)
+                                    ),
                                 ) {
-                                    LibraryScreen(
-                                        state = libraryState,
-                                        recognitionSettings = recognitionSettingsState,
-                                        onRefresh = onRefreshLibrary,
-                                        onLoadMore = onLoadMoreLibrary,
-                                        onRetry = onRetryLibrary,
-                                        onOpenItem = { historyId ->
-                                            navController.navigate(libraryDetailRoute(historyId))
-                                        },
-                                        onSearchChanged = onLibrarySearchChanged,
-                                        onScopeChanged = onLibraryScopeChanged,
-                                        onFilterChanged = onLibraryFilterChanged,
-                                        onDateChanged = onLibraryDateChanged,
-                                        onSortChanged = onLibrarySortChanged,
-                                        onToggleSelection = onLibrarySelectionToggle(
-                                            onToggleLibrarySelection
-                                        ),
-                                        onClearSelection = onClearLibrarySelection,
-                                        onTrashSelected = onTrashLibrarySelection,
-                                        onRestoreSelected = onRestoreLibrarySelection,
-                                        onPurgeSelected = onPurgeLibrarySelection,
-                                        onTrashItem = onTrashLibraryItem,
-                                        onRestoreItem = onRestoreLibraryItem,
-                                        onMoveSelectedToProject = onMoveSelectedToProject,
-                                        onCreateProject = onCreateHistoryProject,
-                                        onRenameProject = onRenameHistoryProject,
-                                        onDeleteProject = onDeleteHistoryProject,
-                                        onCancelAudioImportJob = onCancelAudioImportJob,
-                                        onDismissFailedImport = onDismissFailedAudioImport,
-                                        onConfigureRecognition = onConfigureRecognition,
-                                        startupUpdateVersionName = if (aboutState.showStartupBanner) {
-                                            when (val update = aboutState.updateStatus) {
-                                                is AboutUpdateStatus.UpdateAvailable -> update.release.versionName
-                                                is AboutUpdateStatus.ReadyToInstall -> update.release.versionName
-                                                else -> null
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(MaterialTheme.colorScheme.background),
+                                    ) {
+                                        val p = peerTabProgress.value.coerceIn(0f, 1f)
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .graphicsLayer {
+                                                    val tabP = peerTabProgress.value.coerceIn(0f, 1f)
+                                                    if (useRailNavigation) {
+                                                        translationY =
+                                                            -size.height * SonaNavMotion.PEER_TAB_VERTICAL_EXIT_FRACTION * tabP
+                                                    } else {
+                                                        translationX =
+                                                            -size.width * SonaNavMotion.PEER_TAB_OFFSET_FRACTION * tabP
+                                                    }
+                                                    alpha = (1f - tabP).coerceIn(0f, 1f)
+                                                }
+                                                .blockPointerEventsWhen { p > 0.05f }
+                                                .then(
+                                                    if (p > 0.5f) {
+                                                        Modifier.semantics { hideFromAccessibility() }
+                                                    } else {
+                                                        Modifier
+                                                    },
+                                                ),
+                                        ) {
+                                            LibraryScreen(
+                                                state = libraryState,
+                                                recognitionSettings = recognitionSettingsState,
+                                                onRefresh = onRefreshLibrary,
+                                                onLoadMore = onLoadMoreLibrary,
+                                                onRetry = onRetryLibrary,
+                                                onOpenItem = { historyId ->
+                                                    navController.navigate(libraryDetailRoute(historyId))
+                                                },
+                                                onSearchChanged = onLibrarySearchChanged,
+                                                onScopeChanged = onLibraryScopeChanged,
+                                                onFilterChanged = onLibraryFilterChanged,
+                                                onDateChanged = onLibraryDateChanged,
+                                                onSortChanged = onLibrarySortChanged,
+                                                onToggleSelection = onLibrarySelectionToggle(
+                                                    onToggleLibrarySelection
+                                                ),
+                                                onClearSelection = onClearLibrarySelection,
+                                                onTrashSelected = onTrashLibrarySelection,
+                                                onRestoreSelected = onRestoreLibrarySelection,
+                                                onPurgeSelected = onPurgeLibrarySelection,
+                                                onTrashItem = onTrashLibraryItem,
+                                                onRestoreItem = onRestoreLibraryItem,
+                                                onMoveSelectedToProject = onMoveSelectedToProject,
+                                                onCreateProject = onCreateHistoryProject,
+                                                onRenameProject = onRenameHistoryProject,
+                                                onDeleteProject = onDeleteHistoryProject,
+                                                onCancelAudioImportJob = onCancelAudioImportJob,
+                                                onDismissFailedImport = onDismissFailedAudioImport,
+                                                onConfigureRecognition = onConfigureRecognition,
+                                                startupUpdateVersionName = if (aboutState.showStartupBanner) {
+                                                    when (val update = aboutState.updateStatus) {
+                                                        is AboutUpdateStatus.UpdateAvailable -> update.release.versionName
+                                                        is AboutUpdateStatus.ReadyToInstall -> update.release.versionName
+                                                        else -> null
+                                                    }
+                                                } else {
+                                                    null
+                                                },
+                                                startupUpdateReadyToInstall = aboutState.updateStatus is AboutUpdateStatus.ReadyToInstall,
+                                                onOpenAppUpdate = {
+                                                    navigateToSettingsSection(SettingsSection.ABOUT, false)
+                                                },
+                                                onDismissAppUpdate = onDismissStartupUpdateBanner,
+                                                isTabActive = isAtRootShell && activeRootTab == SonaDestination.LIBRARY,
+                                                extraBottomPadding = bottomOverlayPadding,
+                                            )
+                                        }
+
+                                        if (settingsTabVisited || activeRootTab == SonaDestination.SETTINGS || p > 0.001f) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .graphicsLayer {
+                                                        val tabP = peerTabProgress.value.coerceIn(0f, 1f)
+                                                        if (useRailNavigation) {
+                                                            translationY =
+                                                                size.height * SonaNavMotion.PEER_TAB_VERTICAL_ENTER_FRACTION * (1f - tabP)
+                                                        } else {
+                                                            translationX =
+                                                                size.width * SonaNavMotion.PEER_TAB_OFFSET_FRACTION * (1f - tabP)
+                                                        }
+                                                        alpha = tabP
+                                                    }
+                                                    .blockPointerEventsWhen { p < 0.95f }
+                                                    .then(
+                                                        if (p < 0.5f) {
+                                                            Modifier.semantics { hideFromAccessibility() }
+                                                        } else {
+                                                            Modifier
+                                                        },
+                                                    ),
+                                            ) {
+                                                renderSettingsContent(
+                                                    null,
+                                                    isAtRootShell && activeRootTab == SonaDestination.SETTINGS,
+                                                    { activeRootTab = SonaDestination.LIBRARY },
+                                                )
                                             }
-                                        } else {
-                                            null
-                                        },
-                                        startupUpdateReadyToInstall = aboutState.updateStatus is AboutUpdateStatus.ReadyToInstall,
-                                        onOpenAppUpdate = {
-                                            navigateToSettingsSection(SettingsSection.ABOUT, false)
-                                        },
-                                        onDismissAppUpdate = onDismissStartupUpdateBanner,
-                                        extraBottomPadding = bottomOverlayPadding,
-                                    )
+                                        }
+                                    }
                                 }
                             }
                             composable(
@@ -765,15 +1037,30 @@ internal fun SonaApp(
                                             if (destination == null) {
                                                 navController.popBackStack()
                                             } else {
-                                                if (destination == SonaDestination.SETTINGS.route) {
-                                                    requestedSettingsSection = null
+                                                val targetDest = SonaDestination.entries.firstOrNull {
+                                                    it.matches(destination)
                                                 }
-                                                navController.navigate(destination) {
-                                                    popUpTo(SonaDestination.LIBRARY.route) {
-                                                        saveState = true
+                                                if (targetDest != null) {
+                                                    if (targetDest == SonaDestination.SETTINGS) {
+                                                        settingsTabVisited = true
+                                                        requestedSettingsSection = null
                                                     }
-                                                    launchSingleTop = true
-                                                    restoreState = true
+                                                    dockTabTransitionActive = true
+                                                    activeRootTab = targetDest
+                                                    val targetP = if (targetDest == SonaDestination.SETTINGS) 1f else 0f
+                                                    tabCoroutineScope.launch { peerTabProgress.snapTo(targetP) }
+                                                    navController.popBackStack(
+                                                        SonaDestination.LIBRARY.route,
+                                                        inclusive = false,
+                                                    )
+                                                } else {
+                                                    navController.navigate(destination) {
+                                                        popUpTo(SonaDestination.LIBRARY.route) {
+                                                            saveState = true
+                                                        }
+                                                        launchSingleTop = true
+                                                        restoreState = true
+                                                    }
                                                 }
                                             }
                                         },
@@ -816,128 +1103,26 @@ internal fun SonaApp(
                             ) { entry ->
                                 val entrySection =
                                     entry.arguments?.getString(SETTINGS_SECTION_ARGUMENT)
-                                val isSettingsSubPageEntry = SonaNavMotion.isSettingsSubSection(
-                                    route = entry.destination.route,
-                                    sectionArg = resolveEffectiveSectionArg(entry),
-                                )
+                                val isSettingsSubPageEntry = !dockTabTransitionActive &&
+                                    SonaNavMotion.isSettingsSubSection(
+                                        route = entry.destination.route,
+                                        sectionArg = resolveEffectiveSectionArg(entry),
+                                    )
                                 SonaParentPageTransitionContainer(
                                     scope = this,
-                                    enableScrim = !isSettingsSubPageEntry && hasVisibleSubPage,
+                                    enableScrim = !dockTabTransitionActive &&
+                                        !isSettingsSubPageEntry &&
+                                        hasVisibleSubPage,
                                 ) {
                                     SonaSubPageTransitionContainer(
                                         scope = this,
                                         enabled = isSettingsSubPageEntry,
                                         enableOnEnter = isSettingsSubPageEntry,
                                     ) {
-                                        SettingsScreen(
-                                            initialSection = SettingsSection.fromRoute(entrySection),
-                                            requestedSection = requestedSettingsSection,
-                                            sectionRequestToken = settingsSectionRequestToken,
-                                            bootstrapState = bootstrapState,
-                                            appearanceState = appearanceState,
-                                            onlineModelsState = onlineModelsState,
-                                            recognitionSettingsState = recognitionSettingsState,
-                                            syncState = syncState,
-                                            generalDiagnosticsState = generalDiagnosticsState,
-                                            llmState = llmState,
-                                            aboutState = aboutState,
-                                            appLanguage = appLanguage,
-                                            requestCloudCredentialFocus = cloudCredentialFocusRequested,
-                                            onAppLanguageChanged = onAppLanguageChanged,
-                                            onThemeModeChanged = onThemeModeChanged,
-                                            onPureBlackDarkChanged = onPureBlackDarkChanged,
-                                            onSelectSystemDynamicColor = onSelectSystemDynamicColor,
-                                            onSelectPalettePreset = onSelectPalettePreset,
-                                            onCustomSeedColorChanged = onCustomSeedColorChanged,
-                                            onPaletteStyleChanged = onPaletteStyleChanged,
-                                            onContrastLevelChanged = onContrastLevelChanged,
-                                            onAboutDisposed = onAboutDisposed,
-                                            onCheckForUpdates = onCheckForUpdates,
-                                            onDownloadUpdate = onDownloadUpdate,
-                                            onCancelUpdateDownload = onCancelUpdateDownload,
-                                            onInstallUpdate = onInstallUpdate,
-                                            onIgnoreUpdate = onIgnoreUpdate,
-                                            onClearIgnoredUpdate = onClearIgnoredUpdate,
-                                            onConfirmCellularUpdateDownload = onConfirmCellularUpdateDownload,
-                                            onDismissCellularUpdateDownload = onDismissCellularUpdateDownload,
-                                            onOpenInstallPermissionSettings = onOpenInstallPermissionSettings,
-                                            onDismissInstallPermissionDialog = onDismissInstallPermissionDialog,
-                                            onRetryUpdateWithMirror = onRetryUpdateWithMirror,
-                                            onGeneralDiagnosticsShown = onGeneralDiagnosticsShown,
-                                            onAutoCheckUpdatesChanged = onAutoCheckUpdatesChanged,
-                                            onGitHubMirrorChanged = onGitHubMirrorChanged,
-                                            onGitHubCustomMirrorUrlChanged = onGitHubCustomMirrorUrlChanged,
-                                            onHuggingFaceMirrorChanged = onHuggingFaceMirrorChanged,
-                                            onHuggingFaceCustomMirrorUrlChanged = onHuggingFaceCustomMirrorUrlChanged,
-                                            onMeteredDownloadPolicyChanged = onMeteredDownloadPolicyChanged,
-                                            onRefreshNetworkStatus = onRefreshNetworkStatus,
-                                            onConfirmMeteredModelDownload = onConfirmMeteredModelDownload,
-                                            onDismissMeteredModelDialogs = onDismissMeteredModelDialogs,
-                                            onLogLevelChanged = onLogLevelChanged,
-                                            onRefreshDiagnostics = onRefreshDiagnostics,
-                                            onClearTempCaches = onClearTempCaches,
-                                            onExportLogs = onExportLogs,
-                                            onClearLogs = onClearLogs,
-                                            onBuildDiagnosticReport = onBuildDiagnosticReport,
-                                            onDismissGeneralNotice = onDismissGeneralNotice,
-                                            onCloudProviderSelected = onCloudProviderSelected,
-                                            onOpenOnlineProvider = onOpenOnlineProvider,
-                                            onCloudApiKeyInputChanged = onCloudApiKeyInputChanged,
-                                            onSaveCloudApiKey = onSaveCloudApiKey,
-                                            onClearCloudApiKey = onClearCloudApiKey,
-                                            onUpdateOnlineProviderField = onUpdateOnlineProviderField,
-                                            onSetOnlineModelAdded = onSetOnlineModelAdded,
-                                            onTestOnlineModelConnection = onTestOnlineModelConnection,
-                                            onSelectModel = onSelectModel,
-                                            onDownloadLocalModel = onDownloadLocalModel,
-                                            onValidateLocalModel = onValidateLocalModel,
-                                            onDeleteLocalModel = onDeleteLocalModel,
-                                            onRefreshRecognitionCatalog = onRefreshRecognitionCatalog,
-                                            onRefreshSync = onRefreshSync,
-                                            onTestSyncProvider = onTestSyncProvider,
-                                            onCreateSync = onCreateSync,
-                                            onJoinSync = onJoinSync,
-                                            onUnlockSync = onUnlockSync,
-                                            onUnlockSyncWithRecovery = onUnlockSyncWithRecovery,
-                                            onRunSync = onRunSync,
-                                            onPauseSync = onPauseSync,
-                                            onLockSync = onLockSync,
-                                            onDisconnectSync = onDisconnectSync,
-                                            onGenerateSyncRecoveryKey = onGenerateSyncRecoveryKey,
-                                            onExportSyncRecoveryKey = onExportSyncRecoveryKey,
-                                            onConsumeSyncRecoveryKey = onConsumeSyncRecoveryKey,
-                                            onResolveSyncConflict = onResolveSyncConflict,
-                                            onLoadSyncConflict = onLoadSyncConflict,
-                                            onChangeSyncPreset = onChangeSyncPreset,
-                                            onChangeSyncPassword = onChangeSyncPassword,
-                                            onDiscoverSyncVaults = onDiscoverSyncVaults,
-                                            onCreateSyncWithVaultId = onCreateSyncWithVaultId,
-                                            onApplySyncPairingToken = onApplySyncPairingToken,
-                                            onClearSyncPairingNotice = onClearSyncPairingNotice,
-                                            onGetSyncPairingToken = onGetSyncPairingToken,
-                                            onClearSyncTestStatus = onClearSyncTestStatus,
-                                            onClearSyncPasswordChangedSuccess = onClearSyncPasswordChangedSuccess,
-                                            onLlmProvider = onLlmProvider,
-                                            onLlmModel = onLlmModel,
-                                            onLlmBaseUrl = onLlmBaseUrl,
-                                            onLlmPath = onLlmPath,
-                                            onLlmVersion = onLlmVersion,
-                                            onLlmApiKey = onLlmApiKey,
-                                            onLlmSave = onLlmSave,
-                                            onLlmClear = onLlmClear,
-                                            onCloudCredentialFocusConsumed = {
-                                                cloudCredentialFocusRequested = false
-                                            },
-                                            onShowingSinglePaneDetailChanged = { detailActive ->
-                                                settingsSinglePaneDetailActive = detailActive
-                                            },
-                                            onShowingSinglePaneListChanged = { listActive ->
-                                                settingsSinglePaneListActive = listActive
-                                            },
-                                            onCloseToLibrary = {
-                                                navController.popBackStack()
-                                            },
-                                            bottomOverlayPadding = bottomOverlayPadding,
+                                        renderSettingsContent(
+                                            SettingsSection.fromRoute(entrySection),
+                                            true,
+                                            { navController.popBackStack() },
                                         )
                                     }
                                 }
@@ -984,7 +1169,7 @@ internal fun SonaApp(
                             }
 
                             SonaFloatingDock(
-                                currentRoute = currentRoute,
+                                currentRoute = effectiveCurrentRoute,
                                 currentSectionArg = currentSectionArg,
                                 recordingState = recordingState,
                                 showCreateAction = showCreateAction,
