@@ -106,6 +106,9 @@ test('Android app launches into library with global floating capture dock and fi
   const dock = clientSource(
     'app', 'kotlin', 'com', 'sona', 'android', 'app', 'navigation', 'SonaFloatingDock.kt',
   );
+  const shared = clientSource(
+    'app', 'kotlin', 'com', 'sona', 'android', 'app', 'navigation', 'SonaNavigationShared.kt',
+  );
   const libraryScreen = clientSource(
     'app', 'kotlin', 'com', 'sona', 'android', 'app', 'feature', 'library',
     'LibraryScreen.kt',
@@ -118,8 +121,12 @@ test('Android app launches into library with global floating capture dock and fi
   assert.match(navigation, /startDestination = SonaDestination\.LIBRARY\.route/u);
   assert.match(navigation, /ActivityResultContracts\.OpenDocument/u);
   assert.match(navigation, /onImportAudio/u);
-  assert.match(dock, /onRecordClick/u);
-  assert.match(dock, /onImportAudioClick/u);
+  assert.match(navigation, /SonaCreateMenuOverlay/u);
+  assert.match(navigation, /onStartLiveRecording/u);
+  assert.match(navigation, /onStartBatchTranscription/u);
+  assert.match(dock, /onCreateClick/u);
+  assert.match(shared, /onStartLiveRecording/u);
+  assert.match(shared, /onStartBatchTranscription/u);
   assert.match(libraryScreen, /AudioImportTaskStatus/u);
   assert.match(libraryScreen, /AudioImportJobState\.Failed/u);
 });
