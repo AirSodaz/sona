@@ -5,6 +5,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -113,9 +115,10 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.sona.android.app.R
 import com.sona.android.app.feature.settings.AppLanguage
+import com.sona.android.app.navigation.NavMotionDirection
 import com.sona.android.app.navigation.SonaNavMotion
 import com.sona.android.app.navigation.predictiveBackCardLayer
-import com.sona.android.app.navigation.sonaTwoPaneSectionTransition
+import com.sona.android.app.navigation.sonaDirectionalPaneTransition
 import com.sona.android.app.ui.component.SonaBackButton
 import com.sona.android.app.ui.component.SonaTopAppBar
 import com.sona.android.application.data.TranscriptExportFormat
@@ -615,16 +618,35 @@ internal fun LibraryDetailScreen(
         )
     }
 
+    val dirtyRubberBandProgress = SonaNavMotion.dampedRubberBandProgress(dirtyBackProgress.value)
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .predictiveBackCardLayer(
-                progressProvider = { dirtyBackProgress.value },
-                swipeEdgeProvider = { dirtyBackEdge },
-            )
-            .background(MaterialTheme.colorScheme.background),
+            .background(
+                if (dirtyRubberBandProgress > 0.002f) {
+                    MaterialTheme.colorScheme.surfaceContainerLowest
+                } else {
+                    MaterialTheme.colorScheme.background
+                },
+            ),
         contentAlignment = Alignment.TopCenter,
     ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .predictiveBackCardLayer(
+                    progressProvider = {
+                        SonaNavMotion.dampedRubberBandProgress(dirtyBackProgress.value)
+                    },
+                    swipeEdgeProvider = { dirtyBackEdge },
+                    maxScaleLoss = SonaNavMotion.DIRTY_BACK_MAX_SCALE_LOSS,
+                    maxShiftX = SonaNavMotion.DIRTY_BACK_MAX_SHIFT_DP.dp,
+                    maxDropY = SonaNavMotion.DIRTY_BACK_MAX_DROP_DP.dp,
+                    maxCornerRadius = 24.dp,
+                )
+                .background(MaterialTheme.colorScheme.background),
+            contentAlignment = Alignment.TopCenter,
+        ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -852,7 +874,14 @@ internal fun LibraryDetailScreen(
                 }
                 AnimatedContent(
                     targetState = activeWorkspaceTab,
-                    transitionSpec = { sonaTwoPaneSectionTransition() },
+                    transitionSpec = {
+                        val direction = when {
+                            targetState.ordinal > initialState.ordinal -> NavMotionDirection.FORWARD
+                            targetState.ordinal < initialState.ordinal -> NavMotionDirection.BACKWARD
+                            else -> NavMotionDirection.NONE
+                        }
+                        sonaDirectionalPaneTransition(direction)
+                    },
                     label = "detailWorkspaceTab",
                     modifier = Modifier.fillMaxSize(),
                 ) { tab ->
@@ -906,19 +935,21 @@ internal fun LibraryDetailScreen(
                     (
                         fadeIn(animationSpec = dockMotionScheme.fastEffectsSpec()) +
                             slideInVertically(
-                                initialOffsetY = { it / 2 },
+                                initialOffsetY = { it / 4 },
                                 animationSpec = dockMotionScheme.fastSpatialSpec(),
                             )
                         ) togetherWith (
                         fadeOut(animationSpec = dockMotionScheme.fastEffectsSpec()) +
                             slideOutVertically(
-                                targetOffsetY = { it / 2 },
+                                targetOffsetY = { it / 4 },
                                 animationSpec = dockMotionScheme.fastSpatialSpec(),
                             )
-                        )
+                        ) using SizeTransform(clip = false)
                 },
                 label = "detailBottomWorkspaceBar",
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(animationSpec = dockMotionScheme.fastSpatialSpec()),
             ) { mode ->
                 when (mode) {
                     2 -> Column(
@@ -949,8 +980,13 @@ internal fun LibraryDetailScreen(
                         onSetSpeed = onSetPlaybackSpeed,
                         modifier = bottomDockInsetsModifier,
                     )
-                    else -> Spacer(modifier = Modifier.fillMaxWidth())
+                    else -> Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(0.dp),
+                    )
                 }
+            }
             }
         }
     }

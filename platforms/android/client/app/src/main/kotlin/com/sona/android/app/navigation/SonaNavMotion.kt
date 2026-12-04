@@ -7,6 +7,7 @@ import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.DurationBasedAnimationSpec
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.animateDp
 import androidx.compose.animation.core.animateFloat
@@ -19,6 +20,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -41,7 +43,9 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.lerp
 import androidx.navigation.NavBackStackEntry
+import kotlin.math.exp
 
 internal enum class NavMotionDirection {
     FORWARD,
@@ -59,12 +63,20 @@ internal enum class PeerTabTransitionStyle {
 internal object SonaNavMotion {
     const val ENTER_OFFSET_FRACTION = 0.22f
     const val EXIT_OFFSET_FRACTION = 0.08f
+    const val PEER_TAB_OFFSET_FRACTION = 0.28f
+    const val PEER_TAB_VERTICAL_ENTER_FRACTION = 0.03f
+    const val PEER_TAB_VERTICAL_EXIT_FRACTION = 0.02f
+    const val DETAIL_TAB_OFFSET_FRACTION = 0.14f
     const val PREDICTIVE_BACK_EXIT_SCALE = 0.90f
     const val PREDICTIVE_BACK_UNDERLYING_SCALE = 0.94f
     const val PREDICTIVE_BACK_CORNER_RADIUS_DP = 28f
     const val PREDICTIVE_BACK_ELEVATION_DP = 8f
     const val PARENT_SCRIM_ALPHA = 0.22f
     const val PREDICTIVE_FADE_DURATION_MS = 420
+    const val RECORDING_PULSE_DURATION_MS = 680
+    const val DIRTY_BACK_MAX_SCALE_LOSS = 0.025f
+    const val DIRTY_BACK_MAX_SHIFT_DP = 14f
+    const val DIRTY_BACK_MAX_DROP_DP = 8f
 
     /** Matches `androidx.activity.BackEventCompat.EDGE_RIGHT`. */
     const val SWIPE_EDGE_RIGHT = 1
@@ -88,6 +100,9 @@ internal object SonaNavMotion {
     fun <T> fastSpatialSpringSpec(): FiniteAnimationSpec<T> =
         expressiveMotionScheme.fastSpatialSpec()
 
+    fun <T> slowSpatialSpringSpec(): FiniteAnimationSpec<T> =
+        expressiveMotionScheme.slowSpatialSpec()
+
     fun <T> effectsSpringSpec(): FiniteAnimationSpec<T> =
         expressiveMotionScheme.defaultEffectsSpec()
 
@@ -106,10 +121,56 @@ internal object SonaNavMotion {
         easing = PredictiveFadeEasing,
     )
 
+    fun evaluatePredictiveFadeOutAlpha(progress: Float): Float =
+        1f - PredictiveFadeEasing.transform(progress.coerceIn(0f, 1f))
+
     fun predictiveBackCancelSpringSpec(): FiniteAnimationSpec<Float> = spring(
         dampingRatio = 0.85f,
         stiffness = 400f,
     )
+
+    fun createMenuExpandSpringSpec(): FiniteAnimationSpec<Float> = spring(
+        dampingRatio = 0.84f,
+        stiffness = 420f,
+        visibilityThreshold = 0.001f,
+    )
+
+    fun createMenuCollapseSpringSpec(): FiniteAnimationSpec<Float> = spring(
+        dampingRatio = 0.92f,
+        stiffness = 580f,
+        visibilityThreshold = 0.001f,
+    )
+
+    fun recordSheetDragCancelSpringSpec(): FiniteAnimationSpec<Float> = spring(
+        dampingRatio = 0.8f,
+        stiffness = 380f,
+    )
+
+    fun recordSheetExitSpringSpec(): FiniteAnimationSpec<Float> = spring(
+        dampingRatio = 0.95f,
+        stiffness = 520f,
+        visibilityThreshold = 0.001f,
+    )
+
+    fun pulseBreathTweenSpec(): DurationBasedAnimationSpec<Float> = tween(
+        durationMillis = RECORDING_PULSE_DURATION_MS,
+    )
+
+    fun tactilePressSpringSpec(): FiniteAnimationSpec<Float> = spring(
+        dampingRatio = 0.75f,
+        stiffness = 400f,
+    )
+
+    fun <T> switchThumbSpringSpec(): FiniteAnimationSpec<T> =
+        expressiveMotionScheme.fastSpatialSpec()
+
+    fun dampedRubberBandProgress(rawProgress: Float, factor: Float = 2.2f): Float {
+        val clamped = rawProgress.coerceIn(0f, 1f)
+        if (clamped <= 0f) return 0f
+        if (clamped >= 1f) return 1f
+        val denom = 1f - exp(-factor)
+        return if (denom > 0f) ((1f - exp(-clamped * factor)) / denom).coerceIn(0f, 1f) else clamped
+    }
 
     fun isSettingsSubSection(route: String?, sectionArg: String? = null): Boolean {
         if (sectionArg != null && sectionArg.isNotBlank() && sectionArg != "{section}") {
@@ -340,10 +401,54 @@ internal fun sonaTwoPaneSectionTransition(): ContentTransform =
     (
         fadeIn(animationSpec = SonaNavMotion.effectsSpringSpec()) +
             slideInVertically(
-                initialOffsetY = { fullHeight -> (fullHeight * 0.03f).toInt() },
+                initialOffsetY = { fullHeight ->
+                    (fullHeight * SonaNavMotion.PEER_TAB_VERTICAL_ENTER_FRACTION).toInt()
+                },
                 animationSpec = SonaNavMotion.spatialSpringSpec(),
             )
     ) togetherWith fadeOut(animationSpec = SonaNavMotion.fastEffectsSpringSpec())
+
+/**
+ * Directional Shared Axis X for intra-screen workspace tabs (e.g. Transcript <-> AI Summary).
+ */
+internal fun sonaDirectionalPaneTransition(direction: NavMotionDirection): ContentTransform =
+    when (direction) {
+        NavMotionDirection.FORWARD -> (
+            slideInHorizontally(
+                initialOffsetX = { fullWidth -> (fullWidth * SonaNavMotion.DETAIL_TAB_OFFSET_FRACTION).toInt() },
+                animationSpec = SonaNavMotion.fastSpatialSpringSpec(),
+            ) + fadeIn(animationSpec = SonaNavMotion.effectsSpringSpec())
+            ) togetherWith (
+            slideOutHorizontally(
+                targetOffsetX = { fullWidth -> -(fullWidth * SonaNavMotion.DETAIL_TAB_OFFSET_FRACTION).toInt() },
+                animationSpec = SonaNavMotion.fastSpatialSpringSpec(),
+            ) + fadeOut(animationSpec = SonaNavMotion.fastEffectsSpringSpec())
+            )
+        NavMotionDirection.BACKWARD -> (
+            slideInHorizontally(
+                initialOffsetX = { fullWidth -> -(fullWidth * SonaNavMotion.DETAIL_TAB_OFFSET_FRACTION).toInt() },
+                animationSpec = SonaNavMotion.fastSpatialSpringSpec(),
+            ) + fadeIn(animationSpec = SonaNavMotion.effectsSpringSpec())
+            ) togetherWith (
+            slideOutHorizontally(
+                targetOffsetX = { fullWidth -> (fullWidth * SonaNavMotion.DETAIL_TAB_OFFSET_FRACTION).toInt() },
+                animationSpec = SonaNavMotion.fastSpatialSpringSpec(),
+            ) + fadeOut(animationSpec = SonaNavMotion.fastEffectsSpringSpec())
+            )
+        NavMotionDirection.NONE -> EnterTransition.None togetherWith ExitTransition.None
+    }
+
+/**
+ * M3 Expressive FadeThrough for intra-pane lifecycle state transitions (e.g. Sync setup <-> locked <-> connected).
+ */
+internal fun sonaFadeThroughTransition(): ContentTransform =
+    (
+        fadeIn(animationSpec = SonaNavMotion.effectsSpringSpec()) +
+            scaleIn(
+                initialScale = 0.96f,
+                animationSpec = SonaNavMotion.fastSpatialSpringSpec(),
+            )
+        ) togetherWith fadeOut(animationSpec = SonaNavMotion.fastEffectsSpringSpec())
 
 internal fun resolvePeerTabTransitionStyle(
     direction: NavMotionDirection,
@@ -367,14 +472,20 @@ internal fun peerTabEnterTransition(
     PeerTabTransitionStyle.VERTICAL_FADE_THROUGH -> fadeIn(
         animationSpec = SonaNavMotion.effectsSpringSpec(),
     ) + slideInVertically(
-        initialOffsetY = { fullHeight -> (fullHeight * 0.03f).toInt() },
+        initialOffsetY = { fullHeight ->
+            (fullHeight * SonaNavMotion.PEER_TAB_VERTICAL_ENTER_FRACTION).toInt()
+        },
         animationSpec = SonaNavMotion.spatialSpringSpec(),
     )
     PeerTabTransitionStyle.HORIZONTAL_SLIDE -> {
         val sign = if (direction == NavMotionDirection.FORWARD) 1 else -1
         slideInHorizontally(
-            initialOffsetX = { fullWidth -> sign * fullWidth },
+            initialOffsetX = { fullWidth ->
+                (fullWidth * SonaNavMotion.PEER_TAB_OFFSET_FRACTION * sign).toInt()
+            },
             animationSpec = SonaNavMotion.spatialSpringSpec(),
+        ) + fadeIn(
+            animationSpec = SonaNavMotion.effectsSpringSpec(),
         )
     }
 }
@@ -386,12 +497,21 @@ internal fun peerTabExitTransition(
     PeerTabTransitionStyle.NONE -> ExitTransition.None
     PeerTabTransitionStyle.VERTICAL_FADE_THROUGH -> fadeOut(
         animationSpec = SonaNavMotion.fastEffectsSpringSpec(),
+    ) + slideOutVertically(
+        targetOffsetY = { fullHeight ->
+            -(fullHeight * SonaNavMotion.PEER_TAB_VERTICAL_EXIT_FRACTION).toInt()
+        },
+        animationSpec = SonaNavMotion.spatialSpringSpec(),
     )
     PeerTabTransitionStyle.HORIZONTAL_SLIDE -> {
         val sign = if (direction == NavMotionDirection.FORWARD) -1 else 1
         slideOutHorizontally(
-            targetOffsetX = { fullWidth -> sign * fullWidth },
+            targetOffsetX = { fullWidth ->
+                (fullWidth * SonaNavMotion.PEER_TAB_OFFSET_FRACTION * sign).toInt()
+            },
             animationSpec = SonaNavMotion.spatialSpringSpec(),
+        ) + fadeOut(
+            animationSpec = SonaNavMotion.fastEffectsSpringSpec(),
         )
     }
 }
@@ -468,11 +588,15 @@ internal fun AnimatedContentTransitionScope<NavBackStackEntry>.sonaPopExitTransi
 
 internal fun AnimatedContentTransitionScope<NavBackStackEntry>.sonaPredictivePopEnterTransition(
     swipeEdge: Int,
+    useRailNavigation: Boolean = false,
     sectionArgResolver: (NavBackStackEntry) -> String? = {
         it.arguments?.getString(SETTINGS_SECTION_ARGUMENT)
     },
 ): EnterTransition {
     val direction = resolveMotionDirection(isPop = true, sectionArgResolver = sectionArgResolver)
+    if (isPeerTabTransition(sectionArgResolver = sectionArgResolver)) {
+        return peerTabEnterTransition(direction, useRailNavigation = useRailNavigation)
+    }
     val sign = SonaNavMotion.resolvePredictiveBackSign(swipeEdge)
     return when (direction) {
         NavMotionDirection.BACKWARD,
@@ -486,11 +610,15 @@ internal fun AnimatedContentTransitionScope<NavBackStackEntry>.sonaPredictivePop
 
 internal fun AnimatedContentTransitionScope<NavBackStackEntry>.sonaPredictivePopExitTransition(
     swipeEdge: Int,
+    useRailNavigation: Boolean = false,
     sectionArgResolver: (NavBackStackEntry) -> String? = {
         it.arguments?.getString(SETTINGS_SECTION_ARGUMENT)
     },
 ): ExitTransition {
     val direction = resolveMotionDirection(isPop = true, sectionArgResolver = sectionArgResolver)
+    if (isPeerTabTransition(sectionArgResolver = sectionArgResolver)) {
+        return peerTabExitTransition(direction, useRailNavigation = useRailNavigation)
+    }
     val sign = SonaNavMotion.resolvePredictiveBackSign(swipeEdge)
     val origin = SonaNavMotion.resolvePredictiveBackTransformOrigin(swipeEdge)
     return when (direction) {
@@ -613,6 +741,72 @@ internal fun SonaSubPageTransitionContainer(
             },
     ) {
         content()
+    }
+}
+
+/**
+ * Applies interactive Shared Axis X + rounded card + elevation scrubbing for foreground sub-pages
+ * driven directly by a `0f..1f` predictive back progress (matching `sonaPredictivePopExitTransition`).
+ */
+@Composable
+internal fun Modifier.sonaSubPageInteractiveExitLayer(
+    progressProvider: () -> Float,
+    swipeEdgeProvider: () -> Int,
+): Modifier {
+    val density = LocalDensity.current
+    val maxCornerRadius = SonaNavMotion.PREDICTIVE_BACK_CORNER_RADIUS_DP.dp
+    val maxCornerPx = with(density) { maxCornerRadius.toPx() }
+    val maxElevationPx = with(density) { SonaNavMotion.PREDICTIVE_BACK_ELEVATION_DP.dp.toPx() }
+    val currentProgressProvider by rememberUpdatedState(progressProvider)
+    val currentSwipeEdgeProvider by rememberUpdatedState(swipeEdgeProvider)
+    val cornerShape = rememberDynamicRoundedCornerShape(maxCornerRadius) {
+        currentProgressProvider().coerceIn(0f, 1f) * maxCornerRadius.toPx()
+    }
+    return graphicsLayer {
+        val p = currentProgressProvider().coerceIn(0f, 1f)
+        if (p > 0.002f) {
+            val swipeEdge = currentSwipeEdgeProvider()
+            val sign = SonaNavMotion.resolvePredictiveBackSign(swipeEdge)
+            val scale = lerp(1f, SonaNavMotion.PREDICTIVE_BACK_EXIT_SCALE, p)
+            scaleX = scale
+            scaleY = scale
+            transformOrigin = SonaNavMotion.resolvePredictiveBackTransformOrigin(swipeEdge)
+            translationX = size.width * SonaNavMotion.ENTER_OFFSET_FRACTION * sign * p
+            alpha = SonaNavMotion.evaluatePredictiveFadeOutAlpha(p)
+            if (maxCornerPx > 0f) {
+                shape = cornerShape
+                clip = true
+                shadowElevation = maxElevationPx * p
+            }
+        }
+    }
+}
+
+/**
+ * Applies underlying depth parallax, scale recovery, and scrim dimming for parent pages revealed
+ * underneath an interactively scrubbed sub-page (`progress = 0f` when hidden, `1f` when fully revealed).
+ */
+@Composable
+internal fun Modifier.sonaParentInteractiveDepthLayer(
+    revealProgressProvider: () -> Float,
+    swipeEdgeProvider: () -> Int,
+): Modifier {
+    val currentRevealProvider by rememberUpdatedState(revealProgressProvider)
+    val currentSwipeEdgeProvider by rememberUpdatedState(swipeEdgeProvider)
+    return graphicsLayer {
+        val reveal = currentRevealProvider().coerceIn(0f, 1f)
+        val sign = SonaNavMotion.resolvePredictiveBackSign(currentSwipeEdgeProvider())
+        val scale = lerp(SonaNavMotion.PREDICTIVE_BACK_UNDERLYING_SCALE, 1f, reveal)
+        scaleX = scale
+        scaleY = scale
+        translationX = -size.width * SonaNavMotion.EXIT_OFFSET_FRACTION * sign * (1f - reveal)
+    }.drawWithContent {
+        drawContent()
+        val reveal = currentRevealProvider().coerceIn(0f, 1f)
+        val scrimAlpha = SonaNavMotion.PARENT_SCRIM_ALPHA * (1f - reveal)
+        if (scrimAlpha > 0.001f) {
+            drawRect(color = Color.Black.copy(alpha = scrimAlpha))
+        }
     }
 }
 

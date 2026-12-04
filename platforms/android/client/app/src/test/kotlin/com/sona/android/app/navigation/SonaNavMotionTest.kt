@@ -302,5 +302,50 @@ class SonaNavMotionTest {
             peerTabExitTransition(NavMotionDirection.BACKWARD, useRailNavigation = true) !=
                 ExitTransition.None,
         )
+        assertTrue(
+            peerTabEnterTransition(NavMotionDirection.FORWARD, useRailNavigation = false) !=
+                EnterTransition.None,
+        )
+        assertTrue(
+            peerTabExitTransition(NavMotionDirection.BACKWARD, useRailNavigation = false) !=
+                ExitTransition.None,
+        )
+    }
+
+    @Test
+    fun `damped rubber band progress stays bounded and concave for dirty back feedback`() {
+        assertEquals(0f, SonaNavMotion.dampedRubberBandProgress(0f), 0.0001f)
+        assertEquals(0f, SonaNavMotion.dampedRubberBandProgress(-0.5f), 0.0001f)
+        assertEquals(1f, SonaNavMotion.dampedRubberBandProgress(1f), 0.0001f)
+        assertEquals(1f, SonaNavMotion.dampedRubberBandProgress(1.5f), 0.0001f)
+        val mid = SonaNavMotion.dampedRubberBandProgress(0.5f)
+        assertTrue(mid > 0.5f && mid < 1f)
+    }
+
+    @Test
+    fun `predictive fade out alpha stays opaque early and fades to zero`() {
+        assertEquals(1f, SonaNavMotion.evaluatePredictiveFadeOutAlpha(0f), 0.0001f)
+        assertEquals(0f, SonaNavMotion.evaluatePredictiveFadeOutAlpha(1f), 0.0001f)
+        val quarter = SonaNavMotion.evaluatePredictiveFadeOutAlpha(0.25f)
+        val threeQuarters = SonaNavMotion.evaluatePredictiveFadeOutAlpha(0.75f)
+        assertTrue(quarter > 0.9f)
+        assertTrue(threeQuarters in 0.0f..0.8f)
+    }
+
+    @Test
+    fun `directional workspace pane and fade through transitions resolve non-empty transforms`() {
+        val forward = sonaDirectionalPaneTransition(NavMotionDirection.FORWARD)
+        val backward = sonaDirectionalPaneTransition(NavMotionDirection.BACKWARD)
+        val none = sonaDirectionalPaneTransition(NavMotionDirection.NONE)
+        val fadeThrough = sonaFadeThroughTransition()
+
+        assertTrue(forward.targetContentEnter != EnterTransition.None)
+        assertTrue(forward.initialContentExit != ExitTransition.None)
+        assertTrue(backward.targetContentEnter != EnterTransition.None)
+        assertTrue(backward.initialContentExit != ExitTransition.None)
+        assertEquals(EnterTransition.None, none.targetContentEnter)
+        assertEquals(ExitTransition.None, none.initialContentExit)
+        assertTrue(fadeThrough.targetContentEnter != EnterTransition.None)
+        assertTrue(fadeThrough.initialContentExit != ExitTransition.None)
     }
 }

@@ -8,6 +8,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -41,11 +42,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.lerp
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -264,10 +268,10 @@ internal fun SonaApp(
     var settingsSectionRequestToken by remember { mutableIntStateOf(0) }
     var settingsSinglePaneDetailActive by remember { mutableStateOf(false) }
     var settingsSinglePaneListActive by remember { mutableStateOf(false) }
-    var peerTabTransitionActive by remember { mutableStateOf(false) }
     var detailExitRequestToken by remember { mutableIntStateOf(0) }
     var pendingDetailDestination by remember { mutableStateOf<String?>(null) }
     var recordingSheetExpanded by rememberSaveable { mutableStateOf(false) }
+    val recordSheetOpenProgress = remember { Animatable(if (recordingSheetExpanded) 1f else 0f) }
     var createMenuExpanded by rememberSaveable { mutableStateOf(false) }
     val createMenuMorphProgress = remember { Animatable(0f) }
     var dockAnchorBoundsInRoot by remember { mutableStateOf<Rect?>(null) }
@@ -322,11 +326,10 @@ internal fun SonaApp(
         val hasVisibleSubPage = visibleEntries.any { entry ->
             SonaNavMotion.isSubPage(entry.destination.route, resolveEffectiveSectionArg(entry))
         }
-        LaunchedEffect(visibleEntries.size) {
-            if (visibleEntries.size <= 1) {
-                peerTabTransitionActive = false
+        val isPeerTabTransitionVisible = visibleEntries.size >= 2 &&
+            visibleEntries.all { entry ->
+                SonaNavMotion.isRootTab(entry.destination.route, resolveEffectiveSectionArg(entry))
             }
-        }
         val registeredRoute = backStackEntry?.destination?.route
         val isLibraryDetail = registeredRoute == LIBRARY_DETAIL_ROUTE ||
             (currentRoute.startsWith("${SonaDestination.LIBRARY.route}/") && currentRoute != SonaDestination.LIBRARY.route)
@@ -364,7 +367,6 @@ internal fun SonaApp(
             cloudCredentialFocusRequested = focusCloud
             requestedSettingsSection = section
             settingsSinglePaneListActive = false
-            peerTabTransitionActive = false
             settingsSectionRequestToken += 1
             navController.navigate(settingsRoute(section)) {
                 popUpTo(SonaDestination.LIBRARY.route) { saveState = true }
@@ -441,9 +443,6 @@ internal fun SonaApp(
             } else {
                 if (destination == SonaDestination.SETTINGS) {
                     requestedSettingsSection = null
-                    peerTabTransitionActive = !SonaDestination.SETTINGS.matches(currentRoute)
-                } else if (destination == SonaDestination.LIBRARY) {
-                    peerTabTransitionActive = currentRoute != SonaDestination.LIBRARY.route
                 }
                 navController.navigate(destination.route) {
                     popUpTo(SonaDestination.LIBRARY.route) { saveState = true }
@@ -475,6 +474,16 @@ internal fun SonaApp(
             SonaNavigationChromeMode.NAVIGATION_RAIL -> railAnchorBoundsInRoot
         }
 
+        LaunchedEffect(recordingSheetExpanded) {
+            recordSheetOpenProgress.animateTo(
+                targetValue = if (recordingSheetExpanded) 1f else 0f,
+                animationSpec = if (recordingSheetExpanded) {
+                    SonaNavMotion.spatialSpringSpec()
+                } else {
+                    SonaNavMotion.recordSheetExitSpringSpec()
+                },
+            )
+        }
         LaunchedEffect(chromeMode) {
             createMenuExpanded = false
             createMenuMorphProgress.snapTo(0f)
@@ -491,11 +500,12 @@ internal fun SonaApp(
         ) {
             if (isRecordingActive ||
                 recordingSheetExpanded ||
-                !showCreateAction ||
                 (!showFloatingDock && !showNavigationRail)
             ) {
                 createMenuExpanded = false
                 createMenuMorphProgress.snapTo(0f)
+            } else if (!showCreateAction) {
+                createMenuExpanded = false
             }
         }
 
@@ -518,12 +528,24 @@ internal fun SonaApp(
                 showCreateAction &&
                 (showFloatingDock || showNavigationRail)
 
+        val isRecordSheetOverlayActive = recordingSheetExpanded ||
+            recordSheetOpenProgress.isRunning ||
+            recordSheetOpenProgress.value > 0.002f
+
         Box(modifier = Modifier.fillMaxSize()) {
             Surface(
                 modifier = Modifier
                     .fillMaxSize()
+                    .graphicsLayer {
+                        val sheetP = recordSheetOpenProgress.value.coerceIn(0f, 1f)
+                        if (sheetP > 0.002f) {
+                            val s = lerp(1f, 0.96f, sheetP)
+                            scaleX = s
+                            scaleY = s
+                        }
+                    }
                     .then(
-                        if (createMenuVisible) {
+                        if (createMenuVisible || recordingSheetExpanded) {
                             Modifier.semantics { hideFromAccessibility() }
                         } else {
                             Modifier
@@ -594,12 +616,14 @@ internal fun SonaApp(
                             predictivePopEnterTransition = { swipeEdge ->
                                 sonaPredictivePopEnterTransition(
                                     swipeEdge = swipeEdge,
+                                    useRailNavigation = useRailNavigation,
                                     sectionArgResolver = resolveEffectiveSectionArg,
                                 )
                             },
                             predictivePopExitTransition = { swipeEdge ->
                                 sonaPredictivePopExitTransition(
                                     swipeEdge = swipeEdge,
+                                    useRailNavigation = useRailNavigation,
                                     sectionArgResolver = resolveEffectiveSectionArg,
                                 )
                             },
@@ -609,7 +633,7 @@ internal fun SonaApp(
                         SonaParentPageTransitionContainer(
                             scope = this,
                             enableScrim = hasVisibleSubPage ||
-                                (visibleEntries.size > 1 && !peerTabTransitionActive),
+                                (visibleEntries.size > 1 && !isPeerTabTransitionVisible),
                         ) {
                             LibraryScreen(
                                 state = libraryState,
@@ -760,7 +784,8 @@ internal fun SonaApp(
                         val isSettingsSubPageEntry = !entrySection.isNullOrBlank() && !settingsSinglePaneListActive
                         SonaSubPageTransitionContainer(
                             scope = this,
-                            enabled = isSettingsSubPageEntry || !peerTabTransitionActive,
+                            enabled = isSettingsSubPageEntry ||
+                                (visibleEntries.size > 1 && !isPeerTabTransitionVisible),
                             enableOnEnter = isSettingsSubPageEntry,
                         ) {
                             SettingsScreen(
@@ -964,29 +989,23 @@ internal fun SonaApp(
                 )
             }
 
-            // Full-Screen Live Recording Sheet Overlay
-            val overlayMotionScheme = MaterialTheme.motionScheme
-            AnimatedVisibility(
-                visible = recordingSheetExpanded,
-                enter = slideInVertically(
-                    initialOffsetY = { it / 2 },
-                    animationSpec = overlayMotionScheme.defaultSpatialSpec(),
-                ) + fadeIn(
-                    animationSpec = overlayMotionScheme.defaultEffectsSpec(),
-                ),
-                exit = slideOutVertically(
-                    targetOffsetY = { it / 2 },
-                    animationSpec = overlayMotionScheme.fastSpatialSpec(),
-                ) + fadeOut(
-                    animationSpec = overlayMotionScheme.fastEffectsSpec(),
-                ),
-            ) {
+            // Full-Screen Live Recording Sheet Overlay (continuous gesture-to-exit handoff)
+            if (isRecordSheetOverlayActive) {
+                val scrimAlpha = (0.28f * recordSheetOpenProgress.value).coerceIn(0f, 0.28f)
+                if (scrimAlpha > 0.001f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = scrimAlpha)),
+                    )
+                }
                 RecordScreen(
                     bootstrapState = bootstrapState,
                     recordingState = recordingState,
                     onlineModelsState = onlineModelsState,
                     recognitionSettings = recognitionSettingsState,
                     isExpanded = recordingSheetExpanded,
+                    openProgressProvider = { recordSheetOpenProgress.value },
                     persistedSegments = lastRecordingSegments,
                     completedToast = visibleCompletedToast,
                     autoStartRequestToken = autoStartRequestToken,

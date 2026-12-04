@@ -273,4 +273,43 @@ class SonaFloatingDockTest {
         )
         assertEquals(ltrAbove, endMorph)
     }
+
+    @Test
+    fun `sliding indicator geometry stretches leading edge ahead of trailing edge across tabs`() {
+        val leftSlot = Rect(left = 0f, top = 4f, right = 80f, bottom = 56f)
+        val rightSlot = Rect(left = 84f, top = 4f, right = 164f, bottom = 56f)
+
+        val forwardMid = SonaSlidingIndicatorGeometry.resolveRect(
+            previous = leftSlot,
+            target = rightSlot,
+            leadingProgress = 0.8f,
+            trailingProgress = 0.3f,
+            isHorizontal = true,
+        )
+        assertTrue(forwardMid.width > leftSlot.width)
+        assertEquals(84f * 0.3f, forwardMid.left, 0.01f)
+        assertEquals(80f + 84f * 0.8f, forwardMid.right, 0.01f)
+
+        val backwardMid = SonaSlidingIndicatorGeometry.resolveRect(
+            previous = rightSlot,
+            target = leftSlot,
+            leadingProgress = 0.8f,
+            trailingProgress = 0.3f,
+            isHorizontal = true,
+        )
+        assertTrue(backwardMid.width > rightSlot.width)
+        assertEquals(84f * (1f - 0.8f), backwardMid.left, 0.01f)
+        assertEquals(80f + 84f * (1f - 0.3f), backwardMid.right, 0.01f)
+
+        val verticalTop = Rect(left = 4f, top = 0f, right = 68f, bottom = 52f)
+        val verticalBottom = Rect(left = 4f, top = 56f, right = 68f, bottom = 108f)
+        val verticalEnd = SonaSlidingIndicatorGeometry.resolveRect(
+            previous = verticalTop,
+            target = verticalBottom,
+            leadingProgress = 1f,
+            trailingProgress = 1f,
+            isHorizontal = false,
+        )
+        assertEquals(verticalBottom, verticalEnd)
+    }
 }

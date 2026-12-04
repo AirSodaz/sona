@@ -1,5 +1,7 @@
 package com.sona.android.app.feature.settings
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,6 +42,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
+import com.sona.android.app.navigation.SonaNavMotion
+import com.sona.android.app.navigation.sonaFadeThroughTransition
 import com.sona.android.app.feature.settings.sync.DisconnectConfirmDialog
 import com.sona.android.app.feature.settings.sync.ImportPairingCodeDialog
 import com.sona.android.app.feature.settings.sync.MultiVaultSelectionDialog
@@ -202,88 +206,102 @@ internal fun SyncSettingsPane(
                 }
             }
 
-            when (state.status.state) {
-                SyncLifecycleState.DISABLED -> SyncSetupSection(
-                    form = setupForm,
-                    onFormChange = {
-                        externalSetupErrorRes = null
-                        setupForm = it
-                    },
-                    state = state,
-                    externalErrorRes = externalSetupErrorRes,
-                    onOpenImportPairing = { showImportPairingDialog = true },
-                    onTestProvider = onTestProvider,
-                    onClearTestStatus = onClearTestStatus,
-                    onSubmitConnect = { providerConfig ->
-                        externalSetupErrorRes = null
-                        val isRecoveryMode = setupForm.unlockMethod == "recovery"
-                        val trimmedVault = setupForm.vaultId.trim()
-                        if (trimmedVault.isNotEmpty()) {
-                            onJoin(providerConfig, trimmedVault, setupForm.masterPassword)
-                        } else if (onDiscoverVaults != null) {
-                            onDiscoverVaults(providerConfig) { vaults ->
-                                when {
-                                    vaults.isEmpty() -> {
-                                        if (isRecoveryMode) {
-                                            externalSetupErrorRes = R.string.sync_recovery_no_vault_found
-                                        } else {
-                                            createVaultHelper(
-                                                providerConfig,
-                                                "default",
-                                                setupForm.selectedPresetScope,
-                                                setupForm.masterPassword,
-                                                setupForm.createRecoveryKey,
-                                            )
+            val syncSectionGroup = when (state.status.state) {
+                SyncLifecycleState.DISABLED -> 0
+                SyncLifecycleState.LOCKED -> 1
+                else -> 2
+            }
+            AnimatedContent(
+                targetState = syncSectionGroup,
+                transitionSpec = { sonaFadeThroughTransition() },
+                label = "syncLifecycleSection",
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(animationSpec = SonaNavMotion.fastSpatialSpringSpec()),
+            ) { group ->
+                when (group) {
+                    0 -> SyncSetupSection(
+                        form = setupForm,
+                        onFormChange = {
+                            externalSetupErrorRes = null
+                            setupForm = it
+                        },
+                        state = state,
+                        externalErrorRes = externalSetupErrorRes,
+                        onOpenImportPairing = { showImportPairingDialog = true },
+                        onTestProvider = onTestProvider,
+                        onClearTestStatus = onClearTestStatus,
+                        onSubmitConnect = { providerConfig ->
+                            externalSetupErrorRes = null
+                            val isRecoveryMode = setupForm.unlockMethod == "recovery"
+                            val trimmedVault = setupForm.vaultId.trim()
+                            if (trimmedVault.isNotEmpty()) {
+                                onJoin(providerConfig, trimmedVault, setupForm.masterPassword)
+                            } else if (onDiscoverVaults != null) {
+                                onDiscoverVaults(providerConfig) { vaults ->
+                                    when {
+                                        vaults.isEmpty() -> {
+                                            if (isRecoveryMode) {
+                                                externalSetupErrorRes = R.string.sync_recovery_no_vault_found
+                                            } else {
+                                                createVaultHelper(
+                                                    providerConfig,
+                                                    "default",
+                                                    setupForm.selectedPresetScope,
+                                                    setupForm.masterPassword,
+                                                    setupForm.createRecoveryKey,
+                                                )
+                                            }
+                                        }
+                                        vaults.size == 1 -> onJoin(
+                                            providerConfig,
+                                            vaults.first().vaultId,
+                                            setupForm.masterPassword,
+                                        )
+                                        else -> {
+                                            pendingConnectProvider = providerConfig
+                                            discoveredVaultsToResolve = vaults
                                         }
                                     }
-                                    vaults.size == 1 -> onJoin(
-                                        providerConfig,
-                                        vaults.first().vaultId,
-                                        setupForm.masterPassword,
-                                    )
-                                    else -> {
-                                        pendingConnectProvider = providerConfig
-                                        discoveredVaultsToResolve = vaults
-                                    }
                                 }
+                            } else if (isRecoveryMode) {
+                                externalSetupErrorRes = R.string.sync_recovery_no_vault_found
+                            } else {
+                                createVaultHelper(
+                                    providerConfig,
+                                    "default",
+                                    setupForm.selectedPresetScope,
+                                    setupForm.masterPassword,
+                                    setupForm.createRecoveryKey,
+                                )
                             }
-                        } else if (isRecoveryMode) {
-                            externalSetupErrorRes = R.string.sync_recovery_no_vault_found
-                        } else {
-                            createVaultHelper(
-                                providerConfig,
-                                "default",
-                                setupForm.selectedPresetScope,
-                                setupForm.masterPassword,
-                                setupForm.createRecoveryKey,
-                            )
-                        }
-                    },
-                )
+                        },
+                    )
 
-                SyncLifecycleState.LOCKED -> SyncLockedSection(
-                    state = state,
-                    onUnlock = onUnlock,
-                    onUnlockWithRecovery = onUnlockWithRecovery,
-                    onRequestDisconnect = { showDisconnectConfirm = true },
-                )
+                    1 -> SyncLockedSection(
+                        state = state,
+                        onUnlock = onUnlock,
+                        onUnlockWithRecovery = onUnlockWithRecovery,
+                        onRequestDisconnect = { showDisconnectConfirm = true },
+                    )
 
-                else -> SyncConnectedSection(
-                    state = state,
-                    onRunNow = onRunNow,
-                    onSetPaused = onSetPaused,
-                    onLock = onLock,
-                    onOpenPairDevice = { showPairDeviceModal = true },
-                    onChangePreset = onChangePreset,
-                    onGenerateRecoveryKey = onGenerateRecoveryKey,
-                    onExportRecoveryKey = onExportRecoveryKey,
-                    onConsumeRecoveryKey = onConsumeRecoveryKey,
-                    onChangePassword = onChangePassword,
-                    onClearPasswordChangedSuccess = onClearPasswordChangedSuccess,
-                    onLoadConflict = onLoadConflict,
-                    onResolveConflict = onResolveConflict,
-                    onRequestDisconnect = { showDisconnectConfirm = true },
-                )
+                    else -> SyncConnectedSection(
+                        state = state,
+                        onRunNow = onRunNow,
+                        onSetPaused = onSetPaused,
+                        onLock = onLock,
+                        onOpenPairDevice = { showPairDeviceModal = true },
+                        onChangePreset = onChangePreset,
+                        onGenerateRecoveryKey = onGenerateRecoveryKey,
+                        onExportRecoveryKey = onExportRecoveryKey,
+                        onConsumeRecoveryKey = onConsumeRecoveryKey,
+                        onChangePassword = onChangePassword,
+                        onClearPasswordChangedSuccess = onClearPasswordChangedSuccess,
+                        onLoadConflict = onLoadConflict,
+                        onResolveConflict = onResolveConflict,
+                        onRequestDisconnect = { showDisconnectConfirm = true },
+                    )
+                }
             }
         }
     }

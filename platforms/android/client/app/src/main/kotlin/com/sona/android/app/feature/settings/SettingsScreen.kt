@@ -45,10 +45,11 @@ import com.sona.android.app.ui.component.SonaOptionItem
 import com.sona.android.app.ui.component.SonaSingleChoiceDialog
 import com.sona.android.app.ui.component.TwoLineItemDivider
 import androidx.compose.material3.adaptive.ExperimentalMaterial3AdaptiveApi
+import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
 import androidx.compose.material3.adaptive.layout.AnimatedPane
 import androidx.compose.material3.adaptive.layout.ListDetailPaneScaffoldRole
-import androidx.compose.material3.adaptive.layout.PaneAdaptedValue
 import androidx.compose.material3.adaptive.layout.ThreePaneScaffoldDestinationItem
+import androidx.compose.material3.adaptive.layout.calculatePaneScaffoldDirective
 import androidx.compose.material3.adaptive.navigation.BackNavigationBehavior
 import androidx.compose.material3.adaptive.navigation.NavigableListDetailPaneScaffold
 import androidx.compose.material3.adaptive.navigation.rememberListDetailPaneScaffoldNavigator
@@ -62,8 +63,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -75,11 +76,12 @@ import com.sona.android.app.navigation.NavMotionDirection
 import com.sona.android.app.navigation.SonaNavMotion
 import com.sona.android.app.navigation.SonaParentPageTransitionContainer
 import com.sona.android.app.navigation.SonaSubPageTransitionContainer
-import com.sona.android.app.navigation.predictiveBackCardLayer
+import com.sona.android.app.navigation.sonaParentInteractiveDepthLayer
 import com.sona.android.app.navigation.sonaSubPageEnterFromLeft
 import com.sona.android.app.navigation.sonaSubPageEnterFromRight
 import com.sona.android.app.navigation.sonaSubPageExitToLeft
 import com.sona.android.app.navigation.sonaSubPageExitToRight
+import com.sona.android.app.navigation.sonaSubPageInteractiveExitLayer
 import com.sona.android.app.navigation.sonaTwoPaneSectionTransition
 import com.sona.android.app.ui.component.SonaBackButton
 import com.sona.android.app.ui.component.SonaTopAppBar
@@ -102,6 +104,23 @@ import com.sona.android.application.sync.SyncProviderConfig
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+
+private sealed interface SettingsSinglePaneNode {
+    val depth: Int
+    val stateKey: String
+
+    data object List : SettingsSinglePaneNode {
+        override val depth: Int = 0
+        override val stateKey: String = "settings_list"
+    }
+
+    data class Detail(
+        override val depth: Int,
+        val section: SettingsSection,
+    ) : SettingsSinglePaneNode {
+        override val stateKey: String = "settings_detail_${depth}_${section.route}"
+    }
+}
 
 @OptIn(ExperimentalMaterial3AdaptiveApi::class)
 @Composable
@@ -211,7 +230,9 @@ internal fun SettingsScreen(
     val initialDestinationHistory = remember(initialSection) {
         settingsDestinationHistory(initialSection)
     }
+    val scaffoldDirective = calculatePaneScaffoldDirective(currentWindowAdaptiveInfoV2())
     val navigator = rememberListDetailPaneScaffoldNavigator<SettingsSection>(
+        scaffoldDirective = scaffoldDirective,
         initialDestinationHistory = initialDestinationHistory,
     )
     val scope = rememberCoroutineScope()
@@ -224,10 +245,11 @@ internal fun SettingsScreen(
     var singlePaneSectionTransitionDirection by remember {
         mutableStateOf(NavMotionDirection.FORWARD)
     }
-    var cancelSeekJob by remember { mutableStateOf<Job?>(null) }
-    val nestedBackProgress = remember { Animatable(0f) }
-    var nestedBackEdge by remember { mutableIntStateOf(0) }
-    var nestedBackSection by remember { mutableStateOf<SettingsSection?>(null) }
+    var predictiveCancelJob by remember { mutableStateOf<Job?>(null) }
+    var predictiveBackActive by remember { mutableStateOf(false) }
+    val predictiveBackProgress = remember { Animatable(0f) }
+    var predictiveBackEdge by remember { mutableIntStateOf(0) }
+    var suppressNextAnimatedContent by remember { mutableStateOf(false) }
     var handledSectionRequestToken by rememberSaveable {
         mutableIntStateOf(sectionRequestToken)
     }
@@ -244,23 +266,23 @@ internal fun SettingsScreen(
     val currentOnShowingSinglePaneListChanged by rememberUpdatedState(
         onShowingSinglePaneListChanged,
     )
+    val parsedDetailStack = remember(detailSectionStack) {
+        detailSectionStack.mapNotNull(SettingsSection::fromRoute)
+    }
     val selectedSection = SettingsSection.fromRoute(selectedSectionRoute)
         ?: SettingsSection.APPEARANCE
     val currentDetailSection = navigator.currentDestination
         ?.takeIf { it.pane == ListDetailPaneScaffoldRole.Detail }
         ?.contentKey
-    val activeSection = currentDetailSection ?: selectedSection
-    val listPaneVisible = navigator.scaffoldValue[ListDetailPaneScaffoldRole.List] ==
-        PaneAdaptedValue.Expanded
-    val detailPaneVisible = navigator.scaffoldValue[ListDetailPaneScaffoldRole.Detail] ==
-        PaneAdaptedValue.Expanded
-    val isTwoPane = listPaneVisible && detailPaneVisible
-    val showingSinglePaneList = !isTwoPane &&
-        navigator.currentDestination?.pane == ListDetailPaneScaffoldRole.List
-    val showingSinglePaneDetail = !isTwoPane &&
-        navigator.currentDestination?.pane == ListDetailPaneScaffoldRole.Detail
-    val canNavigateBack = !listPaneVisible && navigator.canNavigateBack()
-    val hasNestedDetailBack = !isTwoPane && detailSectionStack.size > 1
+    val isTwoPane = scaffoldDirective.maxHorizontalPartitions > 1
+    val activeSection = if (isTwoPane) {
+        currentDetailSection ?: selectedSection
+    } else {
+        parsedDetailStack.lastOrNull() ?: selectedSection
+    }
+    val showingSinglePaneList = !isTwoPane && parsedDetailStack.isEmpty()
+    val showingSinglePaneDetail = !isTwoPane && parsedDetailStack.isNotEmpty()
+    val canNavigateBack = !isTwoPane && parsedDetailStack.isNotEmpty()
     val showDetailBack = canNavigateBack || (isTwoPane && initialSection != null && onCloseToLibrary != null)
     val consumeCloudCredentialFocusSession = {
         if (cloudCredentialFocusSessionActive) {
@@ -269,10 +291,11 @@ internal fun SettingsScreen(
         }
     }
     val pushDetailSection: (SettingsSection, Boolean) -> Unit = { section, resetStack ->
-        cancelSeekJob?.cancel()
-        cancelSeekJob = null
-        nestedBackSection = null
-        scope.launch { nestedBackProgress.snapTo(0f) }
+        predictiveCancelJob?.cancel()
+        predictiveCancelJob = null
+        predictiveBackActive = false
+        suppressNextAnimatedContent = false
+        scope.launch { predictiveBackProgress.snapTo(0f) }
         selectedSectionRoute = section.route
         singlePaneSectionTransitionDirection = NavMotionDirection.FORWARD
         detailSectionStack = if (resetStack) {
@@ -293,16 +316,20 @@ internal fun SettingsScreen(
         }
     }
     val navigateBack: () -> Unit = {
-        cancelSeekJob?.cancel()
-        cancelSeekJob = null
+        predictiveCancelJob?.cancel()
+        predictiveCancelJob = null
+        predictiveBackActive = false
+        suppressNextAnimatedContent = false
+        scope.launch { predictiveBackProgress.snapTo(0f) }
         consumeCloudCredentialFocusSession()
-        if (hasNestedDetailBack) {
+        if (!isTwoPane && parsedDetailStack.size > 1) {
             singlePaneSectionTransitionDirection = NavMotionDirection.BACKWARD
             detailSectionStack = detailSectionStack.dropLast(1)
             scope.launch {
                 navigator.navigateBack(BackNavigationBehavior.PopUntilContentChange)
             }
-        } else if (canNavigateBack) {
+        } else if (!isTwoPane && parsedDetailStack.isNotEmpty()) {
+            singlePaneSectionTransitionDirection = NavMotionDirection.BACKWARD
             detailSectionStack = emptyList()
             scope.launch {
                 navigator.navigateBack(BackNavigationBehavior.PopUntilScaffoldValueChange)
@@ -321,8 +348,8 @@ internal fun SettingsScreen(
         if (showingSinglePaneList) {
             detailSectionStack = emptyList()
             singlePaneSectionTransitionDirection = NavMotionDirection.FORWARD
-            nestedBackSection = null
-            nestedBackProgress.snapTo(0f)
+            predictiveBackActive = false
+            predictiveBackProgress.snapTo(0f)
             consumeCloudCredentialFocusSession()
             currentOnReturnedToSettingsList()
         }
@@ -340,8 +367,8 @@ internal fun SettingsScreen(
             currentOnShowingSinglePaneListChanged(false)
         }
     }
-    LaunchedEffect(currentDetailSection) {
-        if (currentDetailSection != null && currentDetailSection.route != selectedSectionRoute) {
+    LaunchedEffect(currentDetailSection, isTwoPane) {
+        if (isTwoPane && currentDetailSection != null && currentDetailSection.route != selectedSectionRoute) {
             selectedSectionRoute = currentDetailSection.route
         }
     }
@@ -349,28 +376,144 @@ internal fun SettingsScreen(
         if (sectionRequestToken > 0 && sectionRequestToken != handledSectionRequestToken) {
             handledSectionRequestToken = sectionRequestToken
             (requestedSection ?: initialSection)?.let { section ->
-                val resetStack = navigator.currentDestination?.pane != ListDetailPaneScaffoldRole.Detail
+                val resetStack = parsedDetailStack.isEmpty()
                 pushDetailSection(section, resetStack)
             }
         }
     }
 
-    NavigableListDetailPaneScaffold(
-        modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
-        navigator = navigator,
-        listPane = {
-            AnimatedPane(
-                enterTransition = sonaSubPageEnterFromLeft(),
-                exitTransition = sonaSubPageExitToLeft(),
-                boundsAnimationSpec = SonaNavMotion.boundsSpringSpec(),
-            ) {
-                SonaParentPageTransitionContainer(
-                    scope = this,
-                    enableScrim = !isTwoPane,
+    val renderDetailScaffold: @Composable (SettingsSection, Boolean) -> Unit = { sectionToRender, detailShowBack ->
+        val pageScrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
+        LaunchedEffect(sectionToRender, isTwoPane) {
+            if (isTwoPane) {
+                pageScrollBehavior.state.contentOffset = 0f
+            }
+        }
+        SettingsDetailScaffold(
+            section = sectionToRender,
+            showBack = detailShowBack,
+            onBack = navigateBack,
+            scrollBehavior = pageScrollBehavior,
+        ) {
+            SettingsDetailPane(
+                section = sectionToRender,
+                isTwoPane = isTwoPane,
+                bootstrapState = bootstrapState,
+                appearanceState = appearanceState,
+                onlineModelsState = onlineModelsState,
+                recognitionSettingsState = recognitionSettingsState,
+                syncState = syncState,
+                generalDiagnosticsState = generalDiagnosticsState,
+                aboutState = aboutState,
+                llmState = llmState,
+                requestCloudCredentialFocus = cloudCredentialFocusSessionActive,
+                onCloudCredentialFocusConsumed = consumeCloudCredentialFocusSession,
+                onThemeModeChanged = onThemeModeChanged,
+                onPureBlackDarkChanged = onPureBlackDarkChanged,
+                onSelectSystemDynamicColor = onSelectSystemDynamicColor,
+                onSelectPalettePreset = onSelectPalettePreset,
+                onCustomSeedColorChanged = onCustomSeedColorChanged,
+                onPaletteStyleChanged = onPaletteStyleChanged,
+                onContrastLevelChanged = onContrastLevelChanged,
+                onAboutDisposed = onAboutDisposed,
+                onCheckForUpdates = onCheckForUpdates,
+                onDownloadUpdate = onDownloadUpdate,
+                onCancelUpdateDownload = onCancelUpdateDownload,
+                onInstallUpdate = onInstallUpdate,
+                onIgnoreUpdate = onIgnoreUpdate,
+                onClearIgnoredUpdate = onClearIgnoredUpdate,
+                onConfirmCellularUpdateDownload = onConfirmCellularUpdateDownload,
+                onDismissCellularUpdateDownload = onDismissCellularUpdateDownload,
+                onOpenInstallPermissionSettings = onOpenInstallPermissionSettings,
+                onDismissInstallPermissionDialog = onDismissInstallPermissionDialog,
+                onRetryUpdateWithMirror = onRetryUpdateWithMirror,
+                onGeneralDiagnosticsShown = onGeneralDiagnosticsShown,
+                onAutoCheckUpdatesChanged = onAutoCheckUpdatesChanged,
+                onGitHubMirrorChanged = onGitHubMirrorChanged,
+                onGitHubCustomMirrorUrlChanged = onGitHubCustomMirrorUrlChanged,
+                onHuggingFaceMirrorChanged = onHuggingFaceMirrorChanged,
+                onHuggingFaceCustomMirrorUrlChanged = onHuggingFaceCustomMirrorUrlChanged,
+                onMeteredDownloadPolicyChanged = onMeteredDownloadPolicyChanged,
+                onRefreshNetworkStatus = onRefreshNetworkStatus,
+                onConfirmMeteredModelDownload = onConfirmMeteredModelDownload,
+                onDismissMeteredModelDialogs = onDismissMeteredModelDialogs,
+                onLogLevelChanged = onLogLevelChanged,
+                onRefreshDiagnostics = onRefreshDiagnostics,
+                onClearTempCaches = onClearTempCaches,
+                onExportLogs = onExportLogs,
+                onClearLogs = onClearLogs,
+                onBuildDiagnosticReport = onBuildDiagnosticReport,
+                onDismissGeneralNotice = onDismissGeneralNotice,
+                onOpenModelsSettings = { target ->
+                    pushDetailSection(target, false)
+                },
+                onOpenOnlineProvider = onOpenOnlineProvider,
+                onCloudApiKeyInputChanged = onCloudApiKeyInputChanged,
+                onSaveCloudApiKey = onSaveCloudApiKey,
+                onClearCloudApiKey = onClearCloudApiKey,
+                onUpdateOnlineProviderField = onUpdateOnlineProviderField,
+                onSetOnlineModelAdded = onSetOnlineModelAdded,
+                onTestOnlineModelConnection = onTestOnlineModelConnection,
+                onSelectModel = onSelectModel,
+                onDownloadLocalModel = onDownloadLocalModel,
+                onValidateLocalModel = onValidateLocalModel,
+                onDeleteLocalModel = onDeleteLocalModel,
+                onRefreshRecognitionCatalog = onRefreshRecognitionCatalog,
+                onRefreshSync = onRefreshSync,
+                onTestSyncProvider = onTestSyncProvider,
+                onCreateSync = onCreateSync,
+                onJoinSync = onJoinSync,
+                onUnlockSync = onUnlockSync,
+                onUnlockSyncWithRecovery = onUnlockSyncWithRecovery,
+                onRunSync = onRunSync,
+                onPauseSync = onPauseSync,
+                onLockSync = onLockSync,
+                onDisconnectSync = onDisconnectSync,
+                onGenerateSyncRecoveryKey = onGenerateSyncRecoveryKey,
+                onExportSyncRecoveryKey = onExportSyncRecoveryKey,
+                onConsumeSyncRecoveryKey = onConsumeSyncRecoveryKey,
+                onResolveSyncConflict = onResolveSyncConflict,
+                onLoadSyncConflict = onLoadSyncConflict,
+                onChangeSyncPreset = onChangeSyncPreset,
+                onChangeSyncPassword = onChangeSyncPassword,
+                onDiscoverSyncVaults = onDiscoverSyncVaults,
+                onCreateSyncWithVaultId = onCreateSyncWithVaultId,
+                onApplySyncPairingToken = onApplySyncPairingToken,
+                onClearSyncPairingNotice = onClearSyncPairingNotice,
+                onGetSyncPairingToken = onGetSyncPairingToken,
+                onClearSyncTestStatus = onClearSyncTestStatus,
+                onClearSyncPasswordChangedSuccess = onClearSyncPasswordChangedSuccess,
+                onLlmProvider = onLlmProvider,
+                onLlmModel = onLlmModel,
+                onLlmBaseUrl = onLlmBaseUrl,
+                onLlmPath = onLlmPath,
+                onLlmVersion = onLlmVersion,
+                onLlmApiKey = onLlmApiKey,
+                onLlmSave = onLlmSave,
+                onLlmClear = onLlmClear,
+                extraBottomPadding = bottomOverlayPadding,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+            )
+        }
+    }
+
+    if (isTwoPane) {
+        NavigableListDetailPaneScaffold(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background),
+            navigator = navigator,
+            listPane = {
+                AnimatedPane(
+                    enterTransition = sonaSubPageEnterFromLeft(),
+                    exitTransition = sonaSubPageExitToLeft(),
+                    boundsAnimationSpec = SonaNavMotion.boundsSpringSpec(),
                 ) {
                     SettingsSectionList(
                         selectedSection = activeSection,
-                        showSelection = isTwoPane,
+                        showSelection = true,
                         appLanguage = appLanguage,
                         onAppLanguageChanged = onAppLanguageChanged,
                         storageBytes = generalDiagnosticsState.storageSummary?.totalAppBytes,
@@ -385,208 +528,182 @@ internal fun SettingsScreen(
                         },
                     )
                 }
-            }
-        },
-        detailPane = {
-            AnimatedPane(
-                enterTransition = sonaSubPageEnterFromRight(),
-                exitTransition = sonaSubPageExitToRight(
-                    fadeSpec = SonaNavMotion.predictivePopFadeOutSpec(),
-                ),
-                boundsAnimationSpec = SonaNavMotion.boundsSpringSpec(),
-            ) {
-                val currentConsumeCloudFocus by rememberUpdatedState(consumeCloudCredentialFocusSession)
-                val currentHasNestedDetailBack by rememberUpdatedState(hasNestedDetailBack)
-                val currentActiveSection by rememberUpdatedState(activeSection)
-
-                PredictiveBackHandler(enabled = canNavigateBack) { progress ->
-                    cancelSeekJob?.cancel()
-                    cancelSeekJob = null
-                    var lastSeekFraction = 0f
-                    val isNestedDetail = currentHasNestedDetailBack
-                    if (isNestedDetail) {
-                        nestedBackSection = currentActiveSection
-                    }
-                    try {
-                        progress.collect { backEvent ->
-                            if (isNestedDetail) {
-                                nestedBackEdge = backEvent.swipeEdge
-                                nestedBackProgress.snapTo(backEvent.progress)
-                            } else {
-                                lastSeekFraction = (backEvent.progress * 0.35f).coerceIn(0f, 1f)
-                                navigator.seekBack(
-                                    BackNavigationBehavior.PopUntilScaffoldValueChange,
-                                    fraction = lastSeekFraction,
-                                )
-                            }
-                        }
-                        currentConsumeCloudFocus()
-                        if (isNestedDetail) {
-                            singlePaneSectionTransitionDirection = NavMotionDirection.BACKWARD
-                            detailSectionStack = detailSectionStack.dropLast(1)
-                            navigator.navigateBack(BackNavigationBehavior.PopUntilContentChange)
-                        } else {
-                            detailSectionStack = emptyList()
-                            navigator.navigateBack(BackNavigationBehavior.PopUntilScaffoldValueChange)
-                        }
-                    } catch (_: CancellationException) {
-                        cancelSeekJob = scope.launch {
-                            if (isNestedDetail) {
-                                try {
-                                    nestedBackProgress.animateTo(
-                                        targetValue = 0f,
-                                        animationSpec = SonaNavMotion.predictiveBackCancelSpringSpec(),
-                                    )
-                                } finally {
-                                    nestedBackSection = null
-                                }
-                            } else {
-                                val cancelAnim = Animatable(lastSeekFraction)
-                                val seekUpdater = launch {
-                                    snapshotFlow { cancelAnim.value }.collect { fraction ->
-                                        navigator.seekBack(
-                                            BackNavigationBehavior.PopUntilScaffoldValueChange,
-                                            fraction = fraction,
-                                        )
-                                    }
-                                }
-                                try {
-                                    cancelAnim.animateTo(
-                                        targetValue = 0f,
-                                        animationSpec = SonaNavMotion.predictiveBackCancelSpringSpec(),
-                                    )
-                                } finally {
-                                    seekUpdater.cancel()
-                                }
-                                navigator.seekBack(
-                                    BackNavigationBehavior.PopUntilScaffoldValueChange,
-                                    fraction = 0f,
-                                )
-                            }
-                        }
-                    }
-                }
-                SonaSubPageTransitionContainer(
-                    scope = this,
-                    enabled = !isTwoPane,
+            },
+            detailPane = {
+                AnimatedPane(
+                    enterTransition = sonaSubPageEnterFromRight(),
+                    exitTransition = sonaSubPageExitToRight(
+                        fadeSpec = SonaNavMotion.predictivePopFadeOutSpec(),
+                    ),
+                    boundsAnimationSpec = SonaNavMotion.boundsSpringSpec(),
                 ) {
-                    SettingsDetailPane(
-                        section = activeSection,
-                        isTwoPane = isTwoPane,
-                        allowSinglePaneSectionTransition = showingSinglePaneDetail,
-                        singlePaneTransitionDirection = singlePaneSectionTransitionDirection,
-                        nestedBackSection = nestedBackSection,
-                        nestedBackProgressProvider = { nestedBackProgress.value },
-                        nestedBackEdgeProvider = { nestedBackEdge },
-                        onNestedBackSectionDisposed = { disposedSection ->
-                            if (nestedBackSection == disposedSection) {
-                                scope.launch {
-                                    nestedBackProgress.snapTo(0f)
-                                    nestedBackSection = null
-                                }
-                            }
-                        },
-                        showBack = showDetailBack,
-                        bootstrapState = bootstrapState,
-                        appearanceState = appearanceState,
-                        onlineModelsState = onlineModelsState,
-                        recognitionSettingsState = recognitionSettingsState,
-                        syncState = syncState,
-                        generalDiagnosticsState = generalDiagnosticsState,
-                        aboutState = aboutState,
-                        llmState = llmState,
-                        requestCloudCredentialFocus = cloudCredentialFocusSessionActive,
-                        onCloudCredentialFocusConsumed = consumeCloudCredentialFocusSession,
-                        onBack = navigateBack,
-                        onThemeModeChanged = onThemeModeChanged,
-                        onPureBlackDarkChanged = onPureBlackDarkChanged,
-                        onSelectSystemDynamicColor = onSelectSystemDynamicColor,
-                        onSelectPalettePreset = onSelectPalettePreset,
-                        onCustomSeedColorChanged = onCustomSeedColorChanged,
-                        onPaletteStyleChanged = onPaletteStyleChanged,
-                        onContrastLevelChanged = onContrastLevelChanged,
-                        onAboutDisposed = onAboutDisposed,
-                        onCheckForUpdates = onCheckForUpdates,
-                        onDownloadUpdate = onDownloadUpdate,
-                        onCancelUpdateDownload = onCancelUpdateDownload,
-                        onInstallUpdate = onInstallUpdate,
-                        onIgnoreUpdate = onIgnoreUpdate,
-                        onClearIgnoredUpdate = onClearIgnoredUpdate,
-                        onConfirmCellularUpdateDownload = onConfirmCellularUpdateDownload,
-                        onDismissCellularUpdateDownload = onDismissCellularUpdateDownload,
-                        onOpenInstallPermissionSettings = onOpenInstallPermissionSettings,
-                        onDismissInstallPermissionDialog = onDismissInstallPermissionDialog,
-                        onRetryUpdateWithMirror = onRetryUpdateWithMirror,
-                        onGeneralDiagnosticsShown = onGeneralDiagnosticsShown,
-                        onAutoCheckUpdatesChanged = onAutoCheckUpdatesChanged,
-                        onGitHubMirrorChanged = onGitHubMirrorChanged,
-                        onGitHubCustomMirrorUrlChanged = onGitHubCustomMirrorUrlChanged,
-                        onHuggingFaceMirrorChanged = onHuggingFaceMirrorChanged,
-                        onHuggingFaceCustomMirrorUrlChanged = onHuggingFaceCustomMirrorUrlChanged,
-                        onMeteredDownloadPolicyChanged = onMeteredDownloadPolicyChanged,
-                        onRefreshNetworkStatus = onRefreshNetworkStatus,
-                        onConfirmMeteredModelDownload = onConfirmMeteredModelDownload,
-                        onDismissMeteredModelDialogs = onDismissMeteredModelDialogs,
-                        onLogLevelChanged = onLogLevelChanged,
-                        onRefreshDiagnostics = onRefreshDiagnostics,
-                        onClearTempCaches = onClearTempCaches,
-                        onExportLogs = onExportLogs,
-                        onClearLogs = onClearLogs,
-                        onBuildDiagnosticReport = onBuildDiagnosticReport,
-                        onDismissGeneralNotice = onDismissGeneralNotice,
-                        onOpenModelsSettings = { target ->
-                            pushDetailSection(target, false)
-                        },
-                        onOpenOnlineProvider = onOpenOnlineProvider,
-                        onCloudApiKeyInputChanged = onCloudApiKeyInputChanged,
-                        onSaveCloudApiKey = onSaveCloudApiKey,
-                        onClearCloudApiKey = onClearCloudApiKey,
-                        onUpdateOnlineProviderField = onUpdateOnlineProviderField,
-                        onSetOnlineModelAdded = onSetOnlineModelAdded,
-                        onTestOnlineModelConnection = onTestOnlineModelConnection,
-                        onSelectModel = onSelectModel,
-                        onDownloadLocalModel = onDownloadLocalModel,
-                        onValidateLocalModel = onValidateLocalModel,
-                        onDeleteLocalModel = onDeleteLocalModel,
-                        onRefreshRecognitionCatalog = onRefreshRecognitionCatalog,
-                        onRefreshSync = onRefreshSync,
-                        onTestSyncProvider = onTestSyncProvider,
-                        onCreateSync = onCreateSync,
-                        onJoinSync = onJoinSync,
-                        onUnlockSync = onUnlockSync,
-                        onUnlockSyncWithRecovery = onUnlockSyncWithRecovery,
-                        onRunSync = onRunSync,
-                        onPauseSync = onPauseSync,
-                        onLockSync = onLockSync,
-                        onDisconnectSync = onDisconnectSync,
-                        onGenerateSyncRecoveryKey = onGenerateSyncRecoveryKey,
-                        onExportSyncRecoveryKey = onExportSyncRecoveryKey,
-                        onConsumeSyncRecoveryKey = onConsumeSyncRecoveryKey,
-                        onResolveSyncConflict = onResolveSyncConflict,
-                        onLoadSyncConflict = onLoadSyncConflict,
-                        onChangeSyncPreset = onChangeSyncPreset,
-                        onChangeSyncPassword = onChangeSyncPassword,
-                        onDiscoverSyncVaults = onDiscoverSyncVaults,
-                        onCreateSyncWithVaultId = onCreateSyncWithVaultId,
-                        onApplySyncPairingToken = onApplySyncPairingToken,
-                        onClearSyncPairingNotice = onClearSyncPairingNotice,
-                        onGetSyncPairingToken = onGetSyncPairingToken,
-                        onClearSyncTestStatus = onClearSyncTestStatus,
-                        onClearSyncPasswordChangedSuccess = onClearSyncPasswordChangedSuccess,
-                        onLlmProvider = onLlmProvider,
-                        onLlmModel = onLlmModel,
-                        onLlmBaseUrl = onLlmBaseUrl,
-                        onLlmPath = onLlmPath,
-                        onLlmVersion = onLlmVersion,
-                        onLlmApiKey = onLlmApiKey,
-                        onLlmSave = onLlmSave,
-                        onLlmClear = onLlmClear,
-                        extraBottomPadding = bottomOverlayPadding,
-                    )
+                    renderDetailScaffold(activeSection, showDetailBack)
+                }
+            },
+        )
+    } else {
+        val stateHolder = rememberSaveableStateHolder()
+        val currentNode = parsedDetailStack.lastOrNull()?.let { section ->
+            SettingsSinglePaneNode.Detail(parsedDetailStack.size, section)
+        } ?: SettingsSinglePaneNode.List
+        val parentNode: SettingsSinglePaneNode? = when {
+            parsedDetailStack.size >= 2 -> SettingsSinglePaneNode.Detail(
+                depth = parsedDetailStack.size - 1,
+                section = parsedDetailStack[parsedDetailStack.lastIndex - 1],
+            )
+            parsedDetailStack.size == 1 -> SettingsSinglePaneNode.List
+            else -> null
+        }
+
+        val currentConsumeCloudFocus by rememberUpdatedState(consumeCloudCredentialFocusSession)
+        val currentParsedStack by rememberUpdatedState(parsedDetailStack)
+
+        PredictiveBackHandler(enabled = canNavigateBack) { progress ->
+            predictiveCancelJob?.cancel()
+            predictiveCancelJob = null
+            predictiveBackActive = true
+            predictiveBackProgress.snapTo(0f)
+            try {
+                progress.collect { backEvent ->
+                    predictiveBackEdge = backEvent.swipeEdge
+                    predictiveBackProgress.snapTo(backEvent.progress)
+                }
+                currentConsumeCloudFocus()
+                predictiveBackProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = SonaNavMotion.fastSpatialSpringSpec(),
+                )
+                suppressNextAnimatedContent = true
+                if (currentParsedStack.size > 1) {
+                    singlePaneSectionTransitionDirection = NavMotionDirection.BACKWARD
+                    detailSectionStack = detailSectionStack.dropLast(1)
+                    navigator.navigateBack(BackNavigationBehavior.PopUntilContentChange)
+                } else {
+                    singlePaneSectionTransitionDirection = NavMotionDirection.BACKWARD
+                    detailSectionStack = emptyList()
+                    navigator.navigateBack(BackNavigationBehavior.PopUntilScaffoldValueChange)
+                }
+                predictiveBackActive = false
+                predictiveBackProgress.snapTo(0f)
+            } catch (_: CancellationException) {
+                predictiveCancelJob = scope.launch {
+                    try {
+                        predictiveBackProgress.animateTo(
+                            targetValue = 0f,
+                            animationSpec = SonaNavMotion.predictiveBackCancelSpringSpec(),
+                        )
+                    } finally {
+                        predictiveBackActive = false
+                    }
                 }
             }
-        },
-    )
+        }
+
+        LaunchedEffect(currentNode) {
+            if (suppressNextAnimatedContent) {
+                suppressNextAnimatedContent = false
+            }
+        }
+
+        val renderSinglePaneNode: @Composable (SettingsSinglePaneNode) -> Unit = { node ->
+            stateHolder.SaveableStateProvider(node.stateKey) {
+                when (node) {
+                    SettingsSinglePaneNode.List -> SettingsSectionList(
+                        selectedSection = activeSection,
+                        showSelection = false,
+                        appLanguage = appLanguage,
+                        onAppLanguageChanged = onAppLanguageChanged,
+                        storageBytes = generalDiagnosticsState.storageSummary?.totalAppBytes,
+                        versionName = aboutState.build.displayVersion,
+                        hasUpdateBadge = aboutState.hasActionableUpdateBadge,
+                        extraBottomPadding = bottomOverlayPadding,
+                        onSectionSelected = { section ->
+                            if (section != SettingsSection.ONLINE_MODELS) {
+                                consumeCloudCredentialFocusSession()
+                            }
+                            pushDetailSection(section, true)
+                        },
+                    )
+                    is SettingsSinglePaneNode.Detail -> renderDetailScaffold(node.section, true)
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background),
+        ) {
+            if (predictiveBackActive && parentNode != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .sonaParentInteractiveDepthLayer(
+                            revealProgressProvider = { predictiveBackProgress.value },
+                            swipeEdgeProvider = { predictiveBackEdge },
+                        ),
+                ) {
+                    renderSinglePaneNode(parentNode)
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .sonaSubPageInteractiveExitLayer(
+                            progressProvider = { predictiveBackProgress.value },
+                            swipeEdgeProvider = { predictiveBackEdge },
+                        ),
+                ) {
+                    renderSinglePaneNode(currentNode)
+                }
+            } else {
+                AnimatedContent(
+                    targetState = currentNode,
+                    transitionSpec = {
+                        when {
+                            suppressNextAnimatedContent ->
+                                EnterTransition.None togetherWith ExitTransition.None
+                            targetState.depth > initialState.depth ->
+                                resolveSettingsDetailSectionTransition(
+                                    isTwoPane = false,
+                                    allowSinglePaneSectionTransition = true,
+                                    direction = NavMotionDirection.FORWARD,
+                                )
+                            targetState.depth < initialState.depth ->
+                                resolveSettingsDetailSectionTransition(
+                                    isTwoPane = false,
+                                    allowSinglePaneSectionTransition = true,
+                                    direction = NavMotionDirection.BACKWARD,
+                                )
+                            else -> resolveSettingsDetailSectionTransition(
+                                isTwoPane = false,
+                                allowSinglePaneSectionTransition = true,
+                                direction = singlePaneSectionTransitionDirection,
+                            )
+                        }
+                    },
+                    label = "settingsSinglePaneHost",
+                    modifier = Modifier.fillMaxSize(),
+                ) { node ->
+                    val isTargetNode = node == currentNode
+                    val isForward = singlePaneSectionTransitionDirection != NavMotionDirection.BACKWARD
+                    SonaSubPageTransitionContainer(
+                        scope = this,
+                        enabled = !suppressNextAnimatedContent &&
+                            (if (isForward) isTargetNode && node.depth > 0 else !isTargetNode && node.depth > 0),
+                        enableOnEnter = isForward,
+                    ) {
+                        SonaParentPageTransitionContainer(
+                            scope = this,
+                            enableScrim = !suppressNextAnimatedContent &&
+                                (if (isForward) !isTargetNode else isTargetNode),
+                        ) {
+                            renderSinglePaneNode(node)
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3AdaptiveApi::class)
@@ -782,15 +899,9 @@ private fun SettingsListEntryRow(
 private fun SettingsDetailPane(
     section: SettingsSection,
     isTwoPane: Boolean,
-    allowSinglePaneSectionTransition: Boolean,
-    singlePaneTransitionDirection: NavMotionDirection,
-    nestedBackSection: SettingsSection?,
-    nestedBackProgressProvider: () -> Float,
-    nestedBackEdgeProvider: () -> Int,
-    onNestedBackSectionDisposed: (SettingsSection) -> Unit,
-    showBack: Boolean,
     bootstrapState: SonaBootstrapUiState,
     appearanceState: AppearanceSettingsUiState,
+    modifier: Modifier = Modifier,
     onlineModelsState: OnlineModelsUiState = OnlineModelsUiState(),
     recognitionSettingsState: RecognitionSettingsUiState,
     syncState: SyncSettingsUiState,
@@ -799,7 +910,6 @@ private fun SettingsDetailPane(
     llmState: LlmSettingsUiState,
     requestCloudCredentialFocus: Boolean,
     onCloudCredentialFocusConsumed: () -> Unit,
-    onBack: () -> Unit,
     onThemeModeChanged: (ThemeMode) -> Unit = {},
     onPureBlackDarkChanged: (Boolean) -> Unit = {},
     onSelectSystemDynamicColor: () -> Unit = {},
@@ -1022,87 +1132,21 @@ private fun SettingsDetailPane(
         }
     }
     if (isTwoPane) {
-        val detailScrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
-        LaunchedEffect(section) {
-            detailScrollBehavior.state.contentOffset = 0f
-        }
-        SettingsDetailScaffold(
-            section = section,
-            showBack = showBack,
-            onBack = onBack,
-            scrollBehavior = detailScrollBehavior,
-        ) {
-            AnimatedContent(
-                targetState = section,
-                transitionSpec = {
-                    resolveSettingsDetailSectionTransition(
-                        isTwoPane = true,
-                        allowSinglePaneSectionTransition = false,
-                    )
-                },
-                label = "settingsDetailSection",
-                modifier = Modifier.weight(1f),
-            ) { activeSection ->
-                renderSectionContent(activeSection, Modifier.fillMaxSize())
-            }
-        }
-    } else {
         AnimatedContent(
             targetState = section,
             transitionSpec = {
                 resolveSettingsDetailSectionTransition(
-                    isTwoPane = false,
-                    allowSinglePaneSectionTransition = allowSinglePaneSectionTransition,
-                    direction = singlePaneTransitionDirection,
+                    isTwoPane = true,
+                    allowSinglePaneSectionTransition = false,
                 )
             },
             label = "settingsDetailSection",
-            modifier = Modifier.fillMaxSize(),
+            modifier = modifier.fillMaxSize(),
         ) { activeSection ->
-            val isTargetSection = activeSection == section
-            val isForward = singlePaneTransitionDirection != NavMotionDirection.BACKWARD
-            val isNestedBackLayer = nestedBackSection == activeSection
-            val pageScrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
-            if (isNestedBackLayer) {
-                DisposableEffect(activeSection) {
-                    onDispose {
-                        onNestedBackSectionDisposed(activeSection)
-                    }
-                }
-            }
-            SonaSubPageTransitionContainer(
-                scope = this,
-                enabled = allowSinglePaneSectionTransition && (if (isForward) isTargetSection else !isTargetSection),
-                enableOnEnter = isForward,
-            ) {
-                SonaParentPageTransitionContainer(
-                    scope = this,
-                    enableScrim = allowSinglePaneSectionTransition && (if (isForward) !isTargetSection else isTargetSection),
-                ) {
-                    SettingsDetailScaffold(
-                        section = activeSection,
-                        showBack = showBack,
-                        onBack = onBack,
-                        scrollBehavior = pageScrollBehavior,
-                        modifier = if (isNestedBackLayer) {
-                            Modifier.predictiveBackCardLayer(
-                                progressProvider = nestedBackProgressProvider,
-                                swipeEdgeProvider = nestedBackEdgeProvider,
-                            )
-                        } else {
-                            Modifier
-                        },
-                    ) {
-                        renderSectionContent(
-                            activeSection,
-                            Modifier
-                                .fillMaxWidth()
-                                .weight(1f),
-                        )
-                    }
-                }
-            }
+            renderSectionContent(activeSection, Modifier.fillMaxSize())
         }
+    } else {
+        renderSectionContent(section, modifier.fillMaxSize())
     }
 }
 

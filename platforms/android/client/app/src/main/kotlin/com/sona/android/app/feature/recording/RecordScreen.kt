@@ -22,8 +22,6 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -123,6 +121,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.lerp
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -158,6 +157,7 @@ internal fun RecordScreen(
     onlineModelsState: OnlineModelsUiState = OnlineModelsUiState(),
     recognitionSettings: RecognitionSettingsUiState,
     isExpanded: Boolean = true,
+    openProgressProvider: () -> Float = { 1f },
     persistedSegments: List<TranscriptSegment> = emptyList(),
     completedToast: LiveRecordingState.Completed? = null,
     autoStartRequestToken: Int = 0,
@@ -454,14 +454,16 @@ internal fun RecordScreen(
     val dragDismissVelocityThresholdPx = with(density) { 400.dp.toPx() }
     val dragCancelVelocityThresholdPx = with(density) { 250.dp.toPx() }
     val sheetCornerShape = rememberDynamicRoundedCornerShape {
+        val openP = openProgressProvider().coerceIn(0f, 1f)
         val p = predictiveProgress.value
         val dragRatio = (sheetDragOffsetY.value / 120.dp.toPx()).coerceIn(0f, 1f)
-        val activeRatio = maxOf(p, dragRatio)
+        val activeRatio = maxOf(p, dragRatio, 1f - openP)
         28.dp.toPx() * activeRatio
     }
     var containerCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var topBarCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val currentMinimizeRecordScreen by rememberUpdatedState(minimizeRecordScreen)
+    val currentOpenProgressProvider by rememberUpdatedState(openProgressProvider)
 
     Box(
         modifier = Modifier
@@ -522,7 +524,7 @@ internal fun RecordScreen(
                         sheetCoroutineScope.launch {
                             sheetDragOffsetY.animateTo(
                                 targetValue = 0f,
-                                animationSpec = spring(dampingRatio = 0.8f, stiffness = 380f),
+                                animationSpec = SonaNavMotion.recordSheetDragCancelSpringSpec(),
                             )
                         }
                     }
@@ -533,20 +535,26 @@ internal fun RecordScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    val p = predictiveProgress.value.coerceIn(0f, 1f)
-                    val dragY = sheetDragOffsetY.value.coerceAtLeast(0f)
-                    val dragRatio = (dragY / dragDismissThresholdPx).coerceIn(0f, 1f)
-                    val scale = 1f - (p * 0.10f) - (dragRatio * 0.04f)
-                    val edgeSign = if (predictiveSwipeEdge == BackEventCompat.EDGE_RIGHT) -1f else 1f
-                    scaleX = scale
-                    scaleY = scale
-                    translationX = p * predictiveShiftPx * edgeSign
-                    translationY = dragY + (p * predictiveDropPx)
-                    val activeRatio = maxOf(p, dragRatio)
-                    if (activeRatio > 0.01f && maxPredictiveCornerPx > 0f) {
+                    val openP = currentOpenProgressProvider().coerceIn(0f, 1f)
+                    val transform = computeRecordSheetTransform(
+                        openProgress = openP,
+                        predictiveProgress = predictiveProgress.value,
+                        dragOffsetPx = sheetDragOffsetY.value,
+                        dragDismissThresholdPx = dragDismissThresholdPx,
+                        containerHeightPx = size.height,
+                        predictiveShiftPx = predictiveShiftPx,
+                        predictiveDropPx = predictiveDropPx,
+                        swipeEdge = predictiveSwipeEdge,
+                    )
+                    scaleX = transform.scale
+                    scaleY = transform.scale
+                    translationX = transform.translationX
+                    translationY = transform.translationY
+                    alpha = transform.alpha
+                    if (transform.cornerRatio > 0.01f && maxPredictiveCornerPx > 0f) {
                         shape = sheetCornerShape
                         clip = true
-                        shadowElevation = sheetElevationPx * activeRatio
+                        shadowElevation = sheetElevationPx * transform.cornerRatio
                     }
                 },
             color = MaterialTheme.colorScheme.background,
@@ -647,7 +655,7 @@ internal fun RecordScreen(
                                             initialValue = 1f,
                                             targetValue = 0.28f,
                                             animationSpec = infiniteRepeatable(
-                                                animation = tween(680),
+                                                animation = SonaNavMotion.pulseBreathTweenSpec(),
                                                 repeatMode = RepeatMode.Reverse,
                                             ),
                                             label = "topBarPulseAlpha",
@@ -1804,6 +1812,45 @@ private fun Context.openAppSettings() {
             ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         )
     }
+}
+
+internal data class RecordSheetTransform(
+    val scale: Float,
+    val translationX: Float,
+    val translationY: Float,
+    val alpha: Float,
+    val cornerRatio: Float,
+)
+
+internal fun computeRecordSheetTransform(
+    openProgress: Float,
+    predictiveProgress: Float,
+    dragOffsetPx: Float,
+    dragDismissThresholdPx: Float,
+    containerHeightPx: Float,
+    predictiveShiftPx: Float,
+    predictiveDropPx: Float,
+    swipeEdge: Int,
+): RecordSheetTransform {
+    val openP = openProgress.coerceIn(0f, 1f)
+    val p = predictiveProgress.coerceIn(0f, 1f)
+    val dragY = dragOffsetPx.coerceAtLeast(0f)
+    val dragRatio = if (dragDismissThresholdPx > 0f) {
+        (dragY / dragDismissThresholdPx).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val edgeSign = SonaNavMotion.resolvePredictiveBackSign(swipeEdge)
+    val modalOffsetY = (1f - openP) * (containerHeightPx * 0.52f)
+    val modalScale = lerp(0.95f, 1f, openP)
+    val gestureScale = 1f - (p * 0.10f) - (dragRatio * 0.04f)
+    return RecordSheetTransform(
+        scale = modalScale * gestureScale,
+        translationX = p * predictiveShiftPx * edgeSign,
+        translationY = dragY + (p * predictiveDropPx) + modalOffsetY,
+        alpha = openP * (1f - p * 0.15f),
+        cornerRatio = maxOf(p, dragRatio, 1f - openP),
+    )
 }
 
 internal fun shouldDismissRecordSheetDrag(

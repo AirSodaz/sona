@@ -1,12 +1,9 @@
 package com.sona.android.app.navigation
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
@@ -14,7 +11,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -22,7 +18,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -30,10 +25,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -169,7 +171,26 @@ fun SonaFloatingDock(
                 isActiveRecording = isRecordingActive,
             )
 
-            Row(
+            val actionRevealProgress by animateFloatAsState(
+                targetValue = if (showCreateAction) 1f else 0f,
+                animationSpec = motionScheme.fastSpatialSpec(),
+                label = "floatingDockCreateReveal",
+            )
+            val selectedIndex = destinations.indexOfFirst { it.matches(currentRoute) }
+                .coerceAtLeast(0)
+            val slotBounds = remember { mutableStateMapOf<Int, Rect>() }
+            var pillRowCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+            val indicatorRectProvider = rememberSlidingIndicatorRectProvider(
+                selectedIndex = selectedIndex,
+                slotBounds = slotBounds,
+                isHorizontal = true,
+            )
+
+            SonaAdaptiveActionRowOrColumnLayout(
+                revealProgress = actionRevealProgress,
+                itemSpacing = layoutSpec.itemSpacing,
+                isHorizontal = true,
+                actionBeforeNav = false,
                 modifier = Modifier
                     .padding(
                         horizontal = layoutSpec.horizontalMargin,
@@ -178,90 +199,68 @@ fun SonaFloatingDock(
                     .wrapContentWidth()
                     .height(IntrinsicSize.Min)
                     .defaultMinSize(minHeight = SonaFloatingDockDefaults.DockHeight),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                // Content-hugging Navigation Pill (Library + Settings)
-                Surface(
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .fillMaxHeight()
-                        .defaultMinSize(minHeight = SonaFloatingDockDefaults.DockHeight)
-                        .shadow(
-                            elevation = SonaFloatingDockDefaults.Elevation,
-                            shape = SonaFloatingDockDefaults.ContainerShape,
-                            clip = false,
-                        ),
-                    shape = SonaFloatingDockDefaults.ContainerShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    tonalElevation = 2.dp,
-                    shadowElevation = 0.dp,
-                    border = BorderStroke(
-                        width = 0.8.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-                    ),
-                ) {
-                    Row(
+                navContent = {
+                    // Content-hugging Navigation Pill (Library + Settings)
+                    Surface(
                         modifier = Modifier
-                            .wrapContentWidth()
-                            .padding(SonaNavChromeTokens.PillContainerPadding),
-                        horizontalArrangement = Arrangement.spacedBy(SonaNavChromeTokens.PillItemSpacing),
-                        verticalAlignment = Alignment.CenterVertically,
+                            .fillMaxHeight()
+                            .defaultMinSize(minHeight = SonaFloatingDockDefaults.DockHeight)
+                            .shadow(
+                                elevation = SonaFloatingDockDefaults.Elevation,
+                                shape = SonaFloatingDockDefaults.ContainerShape,
+                                clip = false,
+                            ),
+                        shape = SonaFloatingDockDefaults.ContainerShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        tonalElevation = 2.dp,
+                        shadowElevation = 0.dp,
+                        border = BorderStroke(
+                            width = 0.8.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                        ),
                     ) {
-                        destinations.forEach { destination ->
-                            SonaNavigationPillItem(
-                                destination = destination,
-                                isSelected = destination.matches(currentRoute),
-                                minWidth = layoutSpec.tabMinWidth,
-                                horizontalPadding = layoutSpec.tabHorizontalPadding,
-                                verticalPadding = 4.dp,
-                                showLabel = layoutSpec.showTabLabels,
-                                onClick = { onDestinationSelected(destination) },
-                                modifier = Modifier.fillMaxHeight(),
-                            )
+                        Row(
+                            modifier = Modifier
+                                .wrapContentWidth()
+                                .padding(SonaNavChromeTokens.PillContainerPadding)
+                                .onGloballyPositioned { pillRowCoordinates = it }
+                                .sonaSlidingPillIndicatorBackground(
+                                    indicatorRectProvider = indicatorRectProvider,
+                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                ),
+                            horizontalArrangement = Arrangement.spacedBy(SonaNavChromeTokens.PillItemSpacing),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            destinations.forEachIndexed { index, destination ->
+                                SonaNavigationPillItem(
+                                    destination = destination,
+                                    isSelected = destination.matches(currentRoute),
+                                    minWidth = layoutSpec.tabMinWidth,
+                                    horizontalPadding = layoutSpec.tabHorizontalPadding,
+                                    verticalPadding = 4.dp,
+                                    showLabel = layoutSpec.showTabLabels,
+                                    containerCoordinatesProvider = { pillRowCoordinates },
+                                    onBoundsInContainerChanged = { bounds ->
+                                        slotBounds[index] = bounds
+                                    },
+                                    onClick = { onDestinationSelected(destination) },
+                                    modifier = Modifier.fillMaxHeight(),
+                                )
+                            }
                         }
                     }
-                }
-
-                // Detached Create / Active Recording Action Button
-                AnimatedVisibility(
-                    visible = showCreateAction,
-                    enter = expandHorizontally(
-                        expandFrom = Alignment.Start,
-                        clip = false,
-                        animationSpec = motionScheme.fastSpatialSpec(),
-                    ) + fadeIn(
-                        animationSpec = motionScheme.fastEffectsSpec(),
-                    ) + scaleIn(
-                        initialScale = 0.85f,
-                        animationSpec = motionScheme.fastSpatialSpec(),
-                    ),
-                    exit = shrinkHorizontally(
-                        shrinkTowards = Alignment.Start,
-                        clip = false,
-                        animationSpec = motionScheme.fastSpatialSpec(),
-                    ) + fadeOut(
-                        animationSpec = motionScheme.fastEffectsSpec(),
-                    ) + scaleOut(
-                        targetScale = 0.85f,
-                        animationSpec = motionScheme.fastSpatialSpec(),
-                    ),
-                ) {
-                    Row(
+                },
+                actionContent = {
+                    SonaCreateActionButton(
+                        recordingState = recordingState,
+                        hideButton = hideCreateButton || actionRevealProgress <= 0.01f,
+                        timerHorizontalPadding = layoutSpec.timerHorizontalPadding,
+                        onClick = onCreateClick,
+                        onBoundsChanged = onCreateAnchorBoundsChanged,
                         modifier = Modifier.fillMaxHeight(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Spacer(modifier = Modifier.width(layoutSpec.itemSpacing))
-                        SonaCreateActionButton(
-                            recordingState = recordingState,
-                            hideButton = hideCreateButton,
-                            timerHorizontalPadding = layoutSpec.timerHorizontalPadding,
-                            onClick = onCreateClick,
-                            onBoundsChanged = onCreateAnchorBoundsChanged,
-                            modifier = Modifier.fillMaxHeight(),
-                        )
-                    }
-                }
-            }
+                    )
+                },
+            )
         }
     }
 }

@@ -1,26 +1,21 @@
 package com.sona.android.app.navigation
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBars
@@ -33,10 +28,17 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.dp
 import com.sona.android.application.recording.LiveRecordingState
 
@@ -114,7 +116,26 @@ fun SonaNavigationRail(
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            Column(
+            val actionRevealProgress by animateFloatAsState(
+                targetValue = if (showCreateAction) 1f else 0f,
+                animationSpec = motionScheme.fastSpatialSpec(),
+                label = "navigationRailCreateReveal",
+            )
+            val selectedIndex = destinations.indexOfFirst { it.matches(currentRoute) }
+                .coerceAtLeast(0)
+            val slotBounds = remember { mutableStateMapOf<Int, Rect>() }
+            var pillColumnCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+            val indicatorRectProvider = rememberSlidingIndicatorRectProvider(
+                selectedIndex = selectedIndex,
+                slotBounds = slotBounds,
+                isHorizontal = false,
+            )
+
+            SonaAdaptiveActionRowOrColumnLayout(
+                revealProgress = actionRevealProgress,
+                itemSpacing = SonaNavigationRailDefaults.ItemSpacing,
+                isHorizontal = false,
+                actionBeforeNav = true,
                 modifier = Modifier
                     .verticalScroll(rememberScrollState())
                     .padding(
@@ -123,79 +144,63 @@ fun SonaNavigationRail(
                         top = SonaNavigationRailDefaults.OuterVerticalMargin,
                         bottom = SonaNavigationRailDefaults.OuterVerticalMargin,
                     ),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                AnimatedVisibility(
-                    visible = showCreateAction,
-                    enter = expandVertically(
-                        expandFrom = Alignment.CenterVertically,
-                        clip = false,
-                        animationSpec = motionScheme.fastSpatialSpec(),
-                    ) + fadeIn(
-                        animationSpec = motionScheme.fastEffectsSpec(),
-                    ) + scaleIn(
-                        initialScale = 0.85f,
-                        animationSpec = motionScheme.fastSpatialSpec(),
-                    ),
-                    exit = shrinkVertically(
-                        shrinkTowards = Alignment.CenterVertically,
-                        clip = false,
-                        animationSpec = motionScheme.fastSpatialSpec(),
-                    ) + fadeOut(
-                        animationSpec = motionScheme.fastEffectsSpec(),
-                    ) + scaleOut(
-                        targetScale = 0.85f,
-                        animationSpec = motionScheme.fastSpatialSpec(),
-                    ),
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        SonaCreateActionButton(
-                            recordingState = recordingState,
-                            hideButton = hideCreateButton,
-                            onClick = onCreateClick,
-                            onBoundsChanged = onCreateAnchorBoundsChanged,
-                        )
-                        Spacer(modifier = Modifier.height(SonaNavigationRailDefaults.ItemSpacing))
-                    }
-                }
-
-                Surface(
-                    modifier = Modifier
-                        .widthIn(min = SonaNavigationRailDefaults.PillMinWidth)
-                        .shadow(
-                            elevation = SonaNavigationRailDefaults.Elevation,
-                            shape = SonaNavigationRailDefaults.ContainerShape,
-                            clip = false,
+                actionContent = {
+                    SonaCreateActionButton(
+                        recordingState = recordingState,
+                        hideButton = hideCreateButton || actionRevealProgress <= 0.01f,
+                        onClick = onCreateClick,
+                        onBoundsChanged = onCreateAnchorBoundsChanged,
+                    )
+                },
+                navContent = {
+                    Surface(
+                        modifier = Modifier
+                            .widthIn(min = SonaNavigationRailDefaults.PillMinWidth)
+                            .shadow(
+                                elevation = SonaNavigationRailDefaults.Elevation,
+                                shape = SonaNavigationRailDefaults.ContainerShape,
+                                clip = false,
+                            ),
+                        shape = SonaNavigationRailDefaults.ContainerShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        tonalElevation = 2.dp,
+                        shadowElevation = 0.dp,
+                        border = BorderStroke(
+                            width = 0.8.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
                         ),
-                    shape = SonaNavigationRailDefaults.ContainerShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    tonalElevation = 2.dp,
-                    shadowElevation = 0.dp,
-                    border = BorderStroke(
-                        width = 0.8.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-                    ),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(SonaNavChromeTokens.PillContainerPadding),
-                        verticalArrangement = Arrangement.spacedBy(SonaNavChromeTokens.PillItemSpacing),
-                        horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        destinations.forEach { destination ->
-                            SonaNavigationPillItem(
-                                destination = destination,
-                                isSelected = destination.matches(currentRoute),
-                                minWidth = SonaNavigationRailDefaults.ItemMinWidth,
-                                minHeight = SonaNavigationRailDefaults.ItemMinHeight,
-                                horizontalPadding = 8.dp,
-                                verticalPadding = 8.dp,
-                                showLabel = true,
-                                onClick = { onDestinationSelected(destination) },
-                            )
+                        Column(
+                            modifier = Modifier
+                                .padding(SonaNavChromeTokens.PillContainerPadding)
+                                .onGloballyPositioned { pillColumnCoordinates = it }
+                                .sonaSlidingPillIndicatorBackground(
+                                    indicatorRectProvider = indicatorRectProvider,
+                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                ),
+                            verticalArrangement = Arrangement.spacedBy(SonaNavChromeTokens.PillItemSpacing),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            destinations.forEachIndexed { index, destination ->
+                                SonaNavigationPillItem(
+                                    destination = destination,
+                                    isSelected = destination.matches(currentRoute),
+                                    minWidth = SonaNavigationRailDefaults.ItemMinWidth,
+                                    minHeight = SonaNavigationRailDefaults.ItemMinHeight,
+                                    horizontalPadding = 8.dp,
+                                    verticalPadding = 8.dp,
+                                    showLabel = true,
+                                    containerCoordinatesProvider = { pillColumnCoordinates },
+                                    onBoundsInContainerChanged = { bounds ->
+                                        slotBounds[index] = bounds
+                                    },
+                                    onClick = { onDestinationSelected(destination) },
+                                )
+                            }
                         }
                     }
-                }
-            }
+                },
+            )
         }
     }
 }
