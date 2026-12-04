@@ -858,28 +858,24 @@ internal fun SonaApp(
                                             .background(MaterialTheme.colorScheme.background),
                                     ) {
                                         val p = peerTabProgress.value.coerceIn(0f, 1f)
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .graphicsLayer {
-                                                    val tabP = peerTabProgress.value.coerceIn(0f, 1f)
-                                                    if (useRailNavigation) {
-                                                        translationY =
-                                                            -size.height * SonaNavMotion.PEER_TAB_VERTICAL_EXIT_FRACTION * tabP
-                                                    } else {
-                                                        translationX =
-                                                            -size.width * SonaNavMotion.PEER_TAB_OFFSET_FRACTION * tabP
-                                                    }
-                                                    alpha = (1f - tabP).coerceIn(0f, 1f)
+                                        val layerStates = resolvePeerTabLayerStates(
+                                            activeTab = activeRootTab,
+                                            progress = p,
+                                            isScrubbing = isPeerTabScrubbing,
+                                        )
+                                        PeerTabLayerContainer(
+                                            layerState = layerStates.library,
+                                            graphicsLayerBlock = {
+                                                val tabP = peerTabProgress.value.coerceIn(0f, 1f)
+                                                if (useRailNavigation) {
+                                                    translationY =
+                                                        -size.height * SonaNavMotion.PEER_TAB_VERTICAL_EXIT_FRACTION * tabP
+                                                } else {
+                                                    translationX =
+                                                        -size.width * SonaNavMotion.PEER_TAB_OFFSET_FRACTION * tabP
                                                 }
-                                                .blockPointerEventsWhen { p > 0.05f }
-                                                .then(
-                                                    if (p > 0.5f) {
-                                                        Modifier.semantics { hideFromAccessibility() }
-                                                    } else {
-                                                        Modifier
-                                                    },
-                                                ),
+                                                alpha = (1f - tabP).coerceIn(0f, 1f)
+                                            },
                                         ) {
                                             LibraryScreen(
                                                 state = libraryState,
@@ -931,28 +927,19 @@ internal fun SonaApp(
                                         }
 
                                         if (settingsTabVisited || activeRootTab == SonaDestination.SETTINGS || p > 0.001f) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxSize()
-                                                    .graphicsLayer {
-                                                        val tabP = peerTabProgress.value.coerceIn(0f, 1f)
-                                                        if (useRailNavigation) {
-                                                            translationY =
-                                                                size.height * SonaNavMotion.PEER_TAB_VERTICAL_ENTER_FRACTION * (1f - tabP)
-                                                        } else {
-                                                            translationX =
-                                                                size.width * SonaNavMotion.PEER_TAB_OFFSET_FRACTION * (1f - tabP)
-                                                        }
-                                                        alpha = tabP
+                                            PeerTabLayerContainer(
+                                                layerState = layerStates.settings,
+                                                graphicsLayerBlock = {
+                                                    val tabP = peerTabProgress.value.coerceIn(0f, 1f)
+                                                    if (useRailNavigation) {
+                                                        translationY =
+                                                            size.height * SonaNavMotion.PEER_TAB_VERTICAL_ENTER_FRACTION * (1f - tabP)
+                                                    } else {
+                                                        translationX =
+                                                            size.width * SonaNavMotion.PEER_TAB_OFFSET_FRACTION * (1f - tabP)
                                                     }
-                                                    .blockPointerEventsWhen { p < 0.95f }
-                                                    .then(
-                                                        if (p < 0.5f) {
-                                                            Modifier.semantics { hideFromAccessibility() }
-                                                        } else {
-                                                            Modifier
-                                                        },
-                                                    ),
+                                                    alpha = tabP
+                                                },
                                             ) {
                                                 renderSettingsContent(
                                                     null,

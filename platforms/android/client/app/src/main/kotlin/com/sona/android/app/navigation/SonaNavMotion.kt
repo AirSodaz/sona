@@ -38,16 +38,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
+import androidx.compose.ui.zIndex
 import androidx.navigation.NavBackStackEntry
 import kotlin.math.exp
 
@@ -913,6 +918,87 @@ internal fun Modifier.blockPointerEventsWhen(
                     break
                 }
             }
+        }
+    }
+}
+
+internal data class PeerTabLayerState(
+    val placed: Boolean,
+    val zIndex: Float,
+    val pointerBlocked: Boolean,
+    val hideFromAccessibility: Boolean,
+)
+
+internal data class PeerTabLayerStates(
+    val library: PeerTabLayerState,
+    val settings: PeerTabLayerState,
+)
+
+/**
+ * Resolves placement, z-order, pointer blocking, and accessibility visibility for the peer root
+ * tabs (`Library` at progress `0f`, `Settings` at progress `1f`).
+ */
+internal fun resolvePeerTabLayerStates(
+    activeTab: SonaDestination,
+    progress: Float,
+    isScrubbing: Boolean = false,
+): PeerTabLayerStates {
+    val p = progress.coerceIn(0f, 1f)
+    val settingsOnTop = activeTab == SonaDestination.SETTINGS || isScrubbing
+    return PeerTabLayerStates(
+        library = PeerTabLayerState(
+            placed = activeTab == SonaDestination.LIBRARY || p < 0.999f,
+            zIndex = if (settingsOnTop) 0f else 1f,
+            pointerBlocked = p > 0.05f,
+            hideFromAccessibility = p > 0.5f,
+        ),
+        settings = PeerTabLayerState(
+            placed = activeTab == SonaDestination.SETTINGS || p > 0.001f,
+            zIndex = if (settingsOnTop) 1f else 0f,
+            pointerBlocked = p < 0.95f,
+            hideFromAccessibility = p < 0.5f,
+        ),
+    )
+}
+
+/**
+ * Hosts a peer root tab layer whose composition stays alive while keeping hidden layers unplaced
+ * (`isPlaced == false`) so they neither draw nor intercept sibling pointer hit-testing.
+ */
+@Composable
+internal fun PeerTabLayerContainer(
+    layerState: PeerTabLayerState,
+    graphicsLayerBlock: GraphicsLayerScope.() -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val currentPlaced by rememberUpdatedState(layerState.placed)
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(layerState.zIndex)
+            .layout { measurable, constraints ->
+                val placeable = measurable.measure(constraints)
+                layout(placeable.width, placeable.height) {
+                    if (currentPlaced) {
+                        placeable.place(0, 0)
+                    }
+                }
+            },
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer(block = graphicsLayerBlock)
+                .blockPointerEventsWhen { layerState.pointerBlocked }
+                .then(
+                    if (layerState.hideFromAccessibility) {
+                        Modifier.semantics { hideFromAccessibility() }
+                    } else {
+                        Modifier
+                    },
+                ),
+        ) {
+            content()
         }
     }
 }

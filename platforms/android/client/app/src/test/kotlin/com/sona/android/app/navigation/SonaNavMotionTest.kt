@@ -441,4 +441,63 @@ class SonaNavMotionTest {
             ),
         )
     }
+
+    @Test
+    fun `peer tab layer states unplace hidden tab and prioritize active tab z-order`() {
+        val librarySettled = resolvePeerTabLayerStates(
+            activeTab = SonaDestination.LIBRARY,
+            progress = 0f,
+            isScrubbing = false,
+        )
+        assertTrue(librarySettled.library.placed)
+        assertEquals(1f, librarySettled.library.zIndex, 0.0001f)
+        assertFalse(librarySettled.library.pointerBlocked)
+        assertFalse(librarySettled.library.hideFromAccessibility)
+        assertFalse(librarySettled.settings.placed)
+        assertEquals(0f, librarySettled.settings.zIndex, 0.0001f)
+        assertTrue(librarySettled.settings.hideFromAccessibility)
+
+        val settingsSettled = resolvePeerTabLayerStates(
+            activeTab = SonaDestination.SETTINGS,
+            progress = 1f,
+            isScrubbing = false,
+        )
+        assertFalse(settingsSettled.library.placed)
+        assertEquals(0f, settingsSettled.library.zIndex, 0.0001f)
+        assertTrue(settingsSettled.library.hideFromAccessibility)
+        assertTrue(settingsSettled.settings.placed)
+        assertEquals(1f, settingsSettled.settings.zIndex, 0.0001f)
+        assertFalse(settingsSettled.settings.pointerBlocked)
+        assertFalse(settingsSettled.settings.hideFromAccessibility)
+
+        val returningToLibraryMid = resolvePeerTabLayerStates(
+            activeTab = SonaDestination.LIBRARY,
+            progress = 0.5f,
+            isScrubbing = false,
+        )
+        assertTrue(returningToLibraryMid.library.placed)
+        assertTrue(returningToLibraryMid.settings.placed)
+        assertEquals(1f, returningToLibraryMid.library.zIndex, 0.0001f)
+        assertEquals(0f, returningToLibraryMid.settings.zIndex, 0.0001f)
+        assertTrue(returningToLibraryMid.library.pointerBlocked)
+        assertTrue(returningToLibraryMid.settings.pointerBlocked)
+
+        val returningToLibraryTail = resolvePeerTabLayerStates(
+            activeTab = SonaDestination.LIBRARY,
+            progress = 0.03f,
+            isScrubbing = false,
+        )
+        assertFalse(returningToLibraryTail.library.pointerBlocked)
+        assertEquals(1f, returningToLibraryTail.library.zIndex, 0.0001f)
+
+        val predictiveScrubFromSettings = resolvePeerTabLayerStates(
+            activeTab = SonaDestination.SETTINGS,
+            progress = 0.4f,
+            isScrubbing = true,
+        )
+        assertTrue(predictiveScrubFromSettings.library.placed)
+        assertTrue(predictiveScrubFromSettings.settings.placed)
+        assertEquals(0f, predictiveScrubFromSettings.library.zIndex, 0.0001f)
+        assertEquals(1f, predictiveScrubFromSettings.settings.zIndex, 0.0001f)
+    }
 }
