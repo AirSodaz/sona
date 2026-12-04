@@ -31,6 +31,9 @@ uuid = { workspace = true }
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["Networking_Connectivity"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+tempfile = { workspace = true }
+
 [dev-dependencies]
 axum = { workspace = true, features = ["macros"] }
 tempfile = { workspace = true }
