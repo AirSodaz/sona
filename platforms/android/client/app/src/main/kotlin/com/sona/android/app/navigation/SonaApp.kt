@@ -337,10 +337,15 @@ internal fun SonaApp(
             uri?.let {
                 onImportAudio(it.toString())
                 if (currentRoute != SonaDestination.LIBRARY.route) {
-                    navController.navigate(SonaDestination.LIBRARY.route) {
-                        popUpTo(SonaDestination.LIBRARY.route) { saveState = true }
-                        launchSingleTop = true
-                        restoreState = true
+                    if (isLibraryDetail && libraryState.editor.dirty) {
+                        pendingDetailDestination = SonaDestination.LIBRARY.route
+                        detailExitRequestToken += 1
+                    } else {
+                        navController.navigate(SonaDestination.LIBRARY.route) {
+                            popUpTo(SonaDestination.LIBRARY.route) { saveState = true }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
                     }
                 }
             }

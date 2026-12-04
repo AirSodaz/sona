@@ -45,6 +45,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -347,6 +348,7 @@ internal fun SonaCreateMenuOverlay(
 ) {
     var actionDispatched by remember { mutableStateOf(false) }
     var isPredictiveScrubbing by remember { mutableStateOf(false) }
+    val currentExpanded by rememberUpdatedState(expanded)
     val coroutineScope = rememberCoroutineScope()
 
     LaunchedEffect(expanded) {
@@ -391,11 +393,13 @@ internal fun SonaCreateMenuOverlay(
             onDismiss()
         } catch (_: CancellationException) {
             isPredictiveScrubbing = false
-            coroutineScope.launch {
-                morphProgress.animateTo(
-                    targetValue = 1f,
-                    animationSpec = SonaNavMotion.predictiveBackCancelSpringSpec(),
-                )
+            if (currentExpanded) {
+                coroutineScope.launch {
+                    morphProgress.animateTo(
+                        targetValue = 1f,
+                        animationSpec = SonaNavMotion.predictiveBackCancelSpringSpec(),
+                    )
+                }
             }
         }
     }
@@ -638,6 +642,14 @@ internal fun SonaCreateMenuOverlay(
             val toggleCanClick = expanded || !actionDispatched
 
             Surface(
+                onClick = {
+                    if (expanded) {
+                        onDismiss()
+                    } else if (!actionDispatched) {
+                        onReopen()
+                    }
+                },
+                enabled = toggleCanClick,
                 modifier = Modifier
                     .offset {
                         IntOffset(
@@ -646,18 +658,6 @@ internal fun SonaCreateMenuOverlay(
                         )
                     }
                     .size(width = anchorWidthDp, height = anchorHeightDp)
-                    .clip(toggleShape)
-                    .clickable(
-                        enabled = toggleCanClick,
-                        role = Role.Button,
-                        onClick = {
-                            if (expanded) {
-                                onDismiss()
-                            } else if (!actionDispatched) {
-                                onReopen()
-                            }
-                        },
-                    )
                     .semantics { contentDescription = toggleDesc },
                 shape = toggleShape,
                 color = buttonContainerColor,

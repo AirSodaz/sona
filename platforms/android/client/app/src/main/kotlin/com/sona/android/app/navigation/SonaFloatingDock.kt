@@ -390,6 +390,7 @@ private fun FloatingCreateActionButton(
                 fadeIn(animationSpec = motionScheme.fastEffectsSpec()) togetherWith
                     fadeOut(animationSpec = motionScheme.fastEffectsSpec())
             },
+            contentAlignment = Alignment.Center,
             label = "floatingCreateContent",
         ) { active ->
             if (active) {
