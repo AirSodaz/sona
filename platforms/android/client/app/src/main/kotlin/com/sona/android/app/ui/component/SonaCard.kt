@@ -1,7 +1,6 @@
 package com.sona.android.app.ui.component
 
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -41,6 +40,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.sona.android.app.navigation.SonaNavMotion
 
 /**
  * Standard corner radius and spacing tokens for MD3 & One UI Inset-Grouped cards.
@@ -103,10 +103,7 @@ fun SonaElevatedCard(
 
     val scale by animateFloatAsState(
         targetValue = if (isPressed && enabled && onClick != null) 0.985f else 1.0f,
-        animationSpec = spring(
-            dampingRatio = 0.75f,
-            stiffness = 400f,
-        ),
+        animationSpec = SonaNavMotion.tactilePressSpringSpec(),
         label = "elevatedCardPressScale",
     )
 

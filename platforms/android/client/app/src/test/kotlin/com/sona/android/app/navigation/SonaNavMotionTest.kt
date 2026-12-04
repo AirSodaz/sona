@@ -20,7 +20,12 @@ class SonaNavMotionTest {
         assertFalse(SonaNavMotion.isRootTab("home"))
         assertFalse(SonaNavMotion.isRootTab("settings?section=recognition"))
         assertFalse(SonaNavMotion.isRootTab("settings?section=data_recovery"))
-        assertFalse(SonaNavMotion.isRootTab("settings?section={section}", sectionArg = "recognition"))
+        assertFalse(
+            SonaNavMotion.isRootTab(
+                "settings?section={section}",
+                sectionArg = "recognition"
+            )
+        )
         assertFalse(SonaNavMotion.isRootTab("library/item-1"))
         assertFalse(SonaNavMotion.isRootTab(LIBRARY_DETAIL_ROUTE))
         assertFalse(SonaNavMotion.isRootTab(null))
@@ -34,7 +39,10 @@ class SonaNavMotionTest {
 
         assertEquals(-1, SonaNavMotion.rootTabIndex("home"))
         assertEquals(-1, SonaNavMotion.rootTabIndex("settings?section=recognition"))
-        assertEquals(-1, SonaNavMotion.rootTabIndex("settings?section={section}", sectionArg = "recognition"))
+        assertEquals(
+            -1,
+            SonaNavMotion.rootTabIndex("settings?section={section}", sectionArg = "recognition")
+        )
         assertEquals(-1, SonaNavMotion.rootTabIndex("other"))
         assertEquals(-1, SonaNavMotion.rootTabIndex(null))
     }
@@ -45,7 +53,12 @@ class SonaNavMotionTest {
         assertTrue(SonaNavMotion.isSubPage("library/history-abc"))
         assertTrue(SonaNavMotion.isSubPage("settings?section=recognition"))
         assertTrue(SonaNavMotion.isSubPage("settings?section=data_recovery"))
-        assertTrue(SonaNavMotion.isSubPage("settings?section={section}", sectionArg = "recognition"))
+        assertTrue(
+            SonaNavMotion.isSubPage(
+                "settings?section={section}",
+                sectionArg = "recognition"
+            )
+        )
 
         assertFalse(SonaNavMotion.isSubPage("library"))
         assertFalse(SonaNavMotion.isSubPage("settings"))
@@ -86,7 +99,11 @@ class SonaNavMotionTest {
         )
         assertEquals(
             NavMotionDirection.FORWARD,
-            SonaNavMotion.resolveMotionDirection("library", "settings?section=recognition", isPop = false),
+            SonaNavMotion.resolveMotionDirection(
+                "library",
+                "settings?section=recognition",
+                isPop = false
+            ),
         )
         assertEquals(
             NavMotionDirection.FORWARD,
@@ -111,7 +128,11 @@ class SonaNavMotionTest {
         )
         assertEquals(
             NavMotionDirection.BACKWARD,
-            SonaNavMotion.resolveMotionDirection("settings?section=recognition", "library", isPop = true),
+            SonaNavMotion.resolveMotionDirection(
+                "settings?section=recognition",
+                "library",
+                isPop = true
+            ),
         )
         assertEquals(
             NavMotionDirection.BACKWARD,
@@ -215,7 +236,11 @@ class SonaNavMotionTest {
     @Test
     fun `predictive back edge helpers align exit direction and transform origin`() {
         assertEquals(1f, SonaNavMotion.resolvePredictiveBackSign(0), 0.0001f)
-        assertEquals(-1f, SonaNavMotion.resolvePredictiveBackSign(SonaNavMotion.SWIPE_EDGE_RIGHT), 0.0001f)
+        assertEquals(
+            -1f,
+            SonaNavMotion.resolvePredictiveBackSign(SonaNavMotion.SWIPE_EDGE_RIGHT),
+            0.0001f
+        )
         assertEquals(1f, SonaNavMotion.resolvePredictiveBackSign(2), 0.0001f)
         assertEquals(
             TransformOrigin(0.75f, 0.5f),
@@ -296,11 +321,279 @@ class SonaNavMotionTest {
         )
         assertTrue(
             peerTabEnterTransition(NavMotionDirection.FORWARD, useRailNavigation = true) !=
-                EnterTransition.None,
+                    EnterTransition.None,
         )
         assertTrue(
             peerTabExitTransition(NavMotionDirection.BACKWARD, useRailNavigation = true) !=
-                ExitTransition.None,
+                    ExitTransition.None,
+        )
+        assertTrue(
+            peerTabEnterTransition(NavMotionDirection.FORWARD, useRailNavigation = false) !=
+                    EnterTransition.None,
+        )
+        assertTrue(
+            peerTabExitTransition(NavMotionDirection.BACKWARD, useRailNavigation = false) !=
+                    ExitTransition.None,
+        )
+    }
+
+    @Test
+    fun `damped rubber band progress stays bounded and concave for dirty back feedback`() {
+        assertEquals(0f, SonaNavMotion.dampedRubberBandProgress(0f), 0.0001f)
+        assertEquals(0f, SonaNavMotion.dampedRubberBandProgress(-0.5f), 0.0001f)
+        assertEquals(1f, SonaNavMotion.dampedRubberBandProgress(1f), 0.0001f)
+        assertEquals(1f, SonaNavMotion.dampedRubberBandProgress(1.5f), 0.0001f)
+        val mid = SonaNavMotion.dampedRubberBandProgress(0.5f)
+        assertTrue(mid > 0.5f && mid < 1f)
+    }
+
+    @Test
+    fun `predictive fade out alpha stays opaque early and fades to zero`() {
+        assertEquals(1f, SonaNavMotion.evaluatePredictiveFadeOutAlpha(0f), 0.0001f)
+        assertEquals(0f, SonaNavMotion.evaluatePredictiveFadeOutAlpha(1f), 0.0001f)
+        val quarter = SonaNavMotion.evaluatePredictiveFadeOutAlpha(0.25f)
+        val threeQuarters = SonaNavMotion.evaluatePredictiveFadeOutAlpha(0.75f)
+        assertTrue(quarter > 0.9f)
+        assertTrue(threeQuarters in 0.0f..0.8f)
+    }
+
+    @Test
+    fun `directional workspace pane and fade through transitions resolve non-empty transforms`() {
+        val forward = sonaDirectionalPaneTransition(NavMotionDirection.FORWARD)
+        val backward = sonaDirectionalPaneTransition(NavMotionDirection.BACKWARD)
+        val none = sonaDirectionalPaneTransition(NavMotionDirection.NONE)
+        val fadeThrough = sonaFadeThroughTransition()
+
+        assertTrue(forward.targetContentEnter != EnterTransition.None)
+        assertTrue(forward.initialContentExit != ExitTransition.None)
+        assertTrue(backward.targetContentEnter != EnterTransition.None)
+        assertTrue(backward.initialContentExit != ExitTransition.None)
+        assertEquals(EnterTransition.None, none.targetContentEnter)
+        assertEquals(ExitTransition.None, none.initialContentExit)
+        assertTrue(fadeThrough.targetContentEnter != EnterTransition.None)
+        assertTrue(fadeThrough.initialContentExit != ExitTransition.None)
+    }
+
+    @Test
+    fun `settings detail section transitions resolve directional z-index for forward and backward`() {
+        val forward = com.sona.android.app.feature.settings.resolveSettingsDetailSectionTransition(
+            isTwoPane = false,
+            allowSinglePaneSectionTransition = true,
+            direction = NavMotionDirection.FORWARD,
+        )
+        val backward = com.sona.android.app.feature.settings.resolveSettingsDetailSectionTransition(
+            isTwoPane = false,
+            allowSinglePaneSectionTransition = true,
+            direction = NavMotionDirection.BACKWARD,
+        )
+        assertEquals(1f, forward.targetContentZIndex, 0.0001f)
+        assertEquals(-1f, backward.targetContentZIndex, 0.0001f)
+    }
+
+    @Test
+    fun `forced peer tab direction resolves target root regardless of sub-route or pop flag`() {
+        assertEquals(
+            NavMotionDirection.FORWARD,
+            resolveForcedPeerTabDirection(
+                targetRoute = "settings",
+                fallbackDirection = NavMotionDirection.NONE,
+                isPop = false,
+            ),
+        )
+        assertEquals(
+            NavMotionDirection.FORWARD,
+            resolveForcedPeerTabDirection(
+                targetRoute = "settings?section=recognition",
+                fallbackDirection = NavMotionDirection.BACKWARD,
+                isPop = true,
+            ),
+        )
+        assertEquals(
+            NavMotionDirection.BACKWARD,
+            resolveForcedPeerTabDirection(
+                targetRoute = "library",
+                fallbackDirection = NavMotionDirection.FORWARD,
+                isPop = false,
+            ),
+        )
+        assertEquals(
+            NavMotionDirection.BACKWARD,
+            resolveForcedPeerTabDirection(
+                targetRoute = LIBRARY_DETAIL_ROUTE,
+                fallbackDirection = NavMotionDirection.FORWARD,
+                isPop = false,
+            ),
+        )
+        assertEquals(
+            NavMotionDirection.BACKWARD,
+            resolveForcedPeerTabDirection(
+                targetRoute = "unknown",
+                fallbackDirection = NavMotionDirection.NONE,
+                isPop = true,
+            ),
+        )
+        assertEquals(
+            NavMotionDirection.FORWARD,
+            resolveForcedPeerTabDirection(
+                targetRoute = "unknown",
+                fallbackDirection = NavMotionDirection.NONE,
+                isPop = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `peer tab layer states unplace hidden tab and prioritize active tab z-order`() {
+        val librarySettled = resolvePeerTabLayerStates(
+            activeTab = SonaDestination.LIBRARY,
+            progress = 0f,
+            isScrubbing = false,
+        )
+        assertTrue(librarySettled.library.placed)
+        assertEquals(1f, librarySettled.library.zIndex, 0.0001f)
+        assertFalse(librarySettled.library.pointerBlocked)
+        assertFalse(librarySettled.library.hideFromAccessibility)
+        assertFalse(librarySettled.settings.placed)
+        assertEquals(0f, librarySettled.settings.zIndex, 0.0001f)
+        assertTrue(librarySettled.settings.hideFromAccessibility)
+
+        val settingsSettled = resolvePeerTabLayerStates(
+            activeTab = SonaDestination.SETTINGS,
+            progress = 1f,
+            isScrubbing = false,
+        )
+        assertFalse(settingsSettled.library.placed)
+        assertEquals(0f, settingsSettled.library.zIndex, 0.0001f)
+        assertTrue(settingsSettled.library.hideFromAccessibility)
+        assertTrue(settingsSettled.settings.placed)
+        assertEquals(1f, settingsSettled.settings.zIndex, 0.0001f)
+        assertFalse(settingsSettled.settings.pointerBlocked)
+        assertFalse(settingsSettled.settings.hideFromAccessibility)
+
+        val returningToLibraryMid = resolvePeerTabLayerStates(
+            activeTab = SonaDestination.LIBRARY,
+            progress = 0.5f,
+            isScrubbing = false,
+        )
+        assertTrue(returningToLibraryMid.library.placed)
+        assertTrue(returningToLibraryMid.settings.placed)
+        assertEquals(1f, returningToLibraryMid.library.zIndex, 0.0001f)
+        assertEquals(0f, returningToLibraryMid.settings.zIndex, 0.0001f)
+        assertTrue(returningToLibraryMid.library.pointerBlocked)
+        assertTrue(returningToLibraryMid.settings.pointerBlocked)
+
+        val returningToLibraryTail = resolvePeerTabLayerStates(
+            activeTab = SonaDestination.LIBRARY,
+            progress = 0.03f,
+            isScrubbing = false,
+        )
+        assertFalse(returningToLibraryTail.library.pointerBlocked)
+        assertEquals(1f, returningToLibraryTail.library.zIndex, 0.0001f)
+
+        val predictiveScrubFromSettings = resolvePeerTabLayerStates(
+            activeTab = SonaDestination.SETTINGS,
+            progress = 0.4f,
+            isScrubbing = true,
+        )
+        assertTrue(predictiveScrubFromSettings.library.placed)
+        assertTrue(predictiveScrubFromSettings.settings.placed)
+        assertEquals(0f, predictiveScrubFromSettings.library.zIndex, 0.0001f)
+        assertEquals(1f, predictiveScrubFromSettings.settings.zIndex, 0.0001f)
+    }
+
+    @Test
+    fun `root destination action avoids peer-tab reversal when tapping settings from settings sub-route`() {
+        assertEquals(
+            RootDestinationAction.POP_SETTINGS_SUBPAGE_TO_SETTINGS_ROOT,
+            resolveRootDestinationAction(
+                destination = SonaDestination.SETTINGS,
+                currentRoute = "settings?section={section}",
+                isAtRootShell = false,
+                isLibraryDetail = false,
+                isEditorDirty = false,
+                useRailNavigation = false,
+                settingsSinglePaneListActive = false,
+            ),
+        )
+        assertEquals(
+            RootDestinationAction.NO_OP,
+            resolveRootDestinationAction(
+                destination = SonaDestination.SETTINGS,
+                currentRoute = "settings?section={section}",
+                isAtRootShell = false,
+                isLibraryDetail = false,
+                isEditorDirty = false,
+                useRailNavigation = true,
+                settingsSinglePaneListActive = false,
+            ),
+        )
+        assertEquals(
+            RootDestinationAction.NO_OP,
+            resolveRootDestinationAction(
+                destination = SonaDestination.SETTINGS,
+                currentRoute = "settings?section={section}",
+                isAtRootShell = false,
+                isLibraryDetail = false,
+                isEditorDirty = false,
+                useRailNavigation = false,
+                settingsSinglePaneListActive = true,
+            ),
+        )
+        assertEquals(
+            RootDestinationAction.POP_TO_ROOT_TAB_WITH_TRANSITION,
+            resolveRootDestinationAction(
+                destination = SonaDestination.LIBRARY,
+                currentRoute = "settings?section={section}",
+                isAtRootShell = false,
+                isLibraryDetail = false,
+                isEditorDirty = false,
+                useRailNavigation = false,
+                settingsSinglePaneListActive = false,
+            ),
+        )
+        assertEquals(
+            RootDestinationAction.GUARD_DIRTY_DETAIL,
+            resolveRootDestinationAction(
+                destination = SonaDestination.SETTINGS,
+                currentRoute = LIBRARY_DETAIL_ROUTE,
+                isAtRootShell = false,
+                isLibraryDetail = true,
+                isEditorDirty = true,
+                useRailNavigation = true,
+                settingsSinglePaneListActive = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `settings root predictive back stays enabled even when library has active selection`() {
+        assertTrue(
+            shouldEnableSettingsRootPredictiveBack(
+                isAtRootShell = true,
+                activeRootTab = SonaDestination.SETTINGS,
+                settingsSinglePaneDetailActive = false,
+            ),
+        )
+        assertFalse(
+            shouldEnableSettingsRootPredictiveBack(
+                isAtRootShell = true,
+                activeRootTab = SonaDestination.SETTINGS,
+                settingsSinglePaneDetailActive = true,
+            ),
+        )
+        assertFalse(
+            shouldEnableSettingsRootPredictiveBack(
+                isAtRootShell = true,
+                activeRootTab = SonaDestination.LIBRARY,
+                settingsSinglePaneDetailActive = false,
+            ),
+        )
+        assertFalse(
+            shouldEnableSettingsRootPredictiveBack(
+                isAtRootShell = false,
+                activeRootTab = SonaDestination.SETTINGS,
+                settingsSinglePaneDetailActive = false,
+            ),
         )
     }
 }

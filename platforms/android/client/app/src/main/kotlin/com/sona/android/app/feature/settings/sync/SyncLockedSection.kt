@@ -11,9 +11,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -40,6 +38,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
 import com.sona.android.app.feature.settings.SyncSettingsUiState
@@ -127,26 +126,22 @@ internal fun SyncLockedSection(
                 SegmentedButton(
                     selected = unlockMethod == "password",
                     onClick = { unlockMethod = "password" },
+                    enabled = !state.busy,
                     shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                    icon = {
-                        SegmentedButtonDefaults.Icon(active = unlockMethod == "password") {
-                            Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(16.dp))
-                        }
-                    },
+                    contentPadding = SyncSegmentedButtonContentPadding,
+                    icon = {},
                 ) {
-                    Text(stringResource(R.string.sync_use_master_password), maxLines = 1)
+                    SyncSegmentedButtonLabel(stringResource(R.string.sync_use_master_password))
                 }
                 SegmentedButton(
                     selected = unlockMethod == "recovery",
                     onClick = { unlockMethod = "recovery" },
+                    enabled = !state.busy,
                     shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                    icon = {
-                        SegmentedButtonDefaults.Icon(active = unlockMethod == "recovery") {
-                            Icon(Icons.Rounded.Shield, contentDescription = null, modifier = Modifier.size(16.dp))
-                        }
-                    },
+                    contentPadding = SyncSegmentedButtonContentPadding,
+                    icon = {},
                 ) {
-                    Text(stringResource(R.string.sync_recovery_key), maxLines = 1)
+                    SyncSegmentedButtonLabel(stringResource(R.string.sync_recovery_key))
                 }
             }
 
@@ -187,7 +182,12 @@ internal fun SyncLockedSection(
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text(stringResource(R.string.sync_disconnect))
+                    Text(
+                        text = stringResource(R.string.sync_disconnect),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
                 Button(
                     onClick = submitUnlock,
@@ -202,7 +202,12 @@ internal fun SyncLockedSection(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                     }
-                    Text(stringResource(R.string.sync_unlock))
+                    Text(
+                        text = stringResource(R.string.sync_unlock),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }

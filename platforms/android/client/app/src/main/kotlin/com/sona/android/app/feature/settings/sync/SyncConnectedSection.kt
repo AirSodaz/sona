@@ -5,18 +5,18 @@ import android.content.Context
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -28,8 +28,6 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Pause
@@ -44,16 +42,14 @@ import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedCard
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -76,10 +72,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
 import com.sona.android.app.feature.settings.SyncSettingsUiState
 import com.sona.android.app.ui.component.InsetGroupedCard
+import com.sona.android.app.ui.component.SonaCardDefaults
 import com.sona.android.app.ui.theme.LocalSonaSemanticColors
 import com.sona.android.application.sync.SyncConflictResolution
 import com.sona.android.application.sync.SyncLifecycleState
@@ -132,15 +130,21 @@ internal fun SyncConnectedSection(
     val isPaused = state.status.state == SyncLifecycleState.PAUSED
     val locationSummary = remember(state.pairingInfo) { pairingLocationSummary(state.pairingInfo) }
 
+    // NOTE: Wrap all top-level cards in a Column because SyncSettingsPane hosts
+    // this section inside AnimatedContent (a Box-like container).
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
+    ) {
     // 1. Status Hero Card
     InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
         Column(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(
@@ -167,18 +171,9 @@ internal fun SyncConnectedSection(
                             text = stringResource(state.status.state.labelRes()),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        ) {
-                            Text(
-                                text = providerDisplayLabel(state.status.providerId),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                            )
-                        }
                     }
 
                     val vaultMeta = buildString {
@@ -188,23 +183,50 @@ internal fun SyncConnectedSection(
                             append(locationSummary)
                         }
                     }
-                    if (vaultMeta.isNotBlank()) {
-                        Text(
-                            text = vaultMeta,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        ) {
+                            Text(
+                                text = providerDisplayLabel(state.status.providerId),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
+                        if (vaultMeta.isNotBlank()) {
+                            Text(
+                                text = vaultMeta,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                        }
                     }
                 }
 
-                OutlinedButton(
+                FilledTonalButton(
                     onClick = onOpenPairDevice,
                     enabled = !state.busy && !isSyncing,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                 ) {
                     Icon(Icons.Rounded.QrCode, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(stringResource(R.string.sync_pair_btn))
+                    Text(
+                        text = stringResource(R.string.sync_pair_btn),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
 
@@ -300,14 +322,15 @@ internal fun SyncConnectedSection(
                 }
             }
 
-            FlowRow(
+            Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Button(
                     onClick = onRunNow,
                     enabled = !state.busy && !isSyncing && !isPaused,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1.15f),
                 ) {
                     if (isSyncing) {
                         CircularProgressIndicator(
@@ -318,13 +341,20 @@ internal fun SyncConnectedSection(
                     } else {
                         Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
                     }
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(stringResource(if (isSyncing) R.string.sync_state_syncing else R.string.sync_now))
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = stringResource(if (isSyncing) R.string.sync_state_syncing else R.string.sync_now),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
 
-                OutlinedButton(
+                FilledTonalButton(
                     onClick = { onSetPaused(!isPaused) },
                     enabled = !state.busy && !isSyncing,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(0.95f),
                 ) {
                     Icon(
                         if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
@@ -332,16 +362,28 @@ internal fun SyncConnectedSection(
                         modifier = Modifier.size(16.dp),
                     )
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text(stringResource(if (isPaused) R.string.sync_resume else R.string.sync_pause))
+                    Text(
+                        text = stringResource(if (isPaused) R.string.sync_resume else R.string.sync_pause),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
 
-                OutlinedButton(
+                FilledTonalButton(
                     onClick = onLock,
                     enabled = !state.busy && !isSyncing,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(0.9f),
                 ) {
                     Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text(stringResource(R.string.sync_lock))
+                    Text(
+                        text = stringResource(R.string.sync_lock),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }
@@ -350,7 +392,9 @@ internal fun SyncConnectedSection(
     // 2. Sync Scope Section (Direct Mobile Selection + Shrink Confirmation Dialog)
     InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
         Column(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier
+                .padding(horizontal = 18.dp, vertical = 16.dp)
+                .selectableGroup(),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
@@ -372,322 +416,256 @@ internal fun SyncConnectedSection(
                         }
                     }
                 }
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (isSelected) {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerHigh
-                    },
-                    border = if (isSelected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(enabled = !state.busy && !isSyncing) { onPresetTap() },
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        RadioButton(
-                            selected = isSelected,
-                            onClick = onPresetTap,
-                            enabled = !state.busy && !isSyncing,
-                        )
-                        Row(
-                            modifier = Modifier.weight(1f),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text(
-                                text = stringResource(preset.labelRes()),
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium,
-                            )
-                            if (preset == SyncPreset.STANDARD) {
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.sync_recommended),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+                SyncPresetOptionRow(
+                    preset = preset,
+                    selected = isSelected,
+                    enabled = !state.busy && !isSyncing,
+                    onSelect = onPresetTap,
+                )
             }
         }
     }
 
     // 3. Vault Security & Recovery Accordion
-    InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { securityExpanded = !securityExpanded },
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+    SyncAccordionCard(
+        title = stringResource(R.string.sync_security_title),
+        expanded = securityExpanded,
+        onToggleExpanded = { securityExpanded = !securityExpanded },
+        leadingIcon = Icons.Rounded.Shield,
+    ) {
+        Text(
+            text = stringResource(R.string.sync_recovery_key_manage_title),
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Medium,
+        )
+
+        OutlinedButton(
+            onClick = {
+                isRecoveryKeyRevealed = false
+                copiedRecoveryKey = false
+                onGenerateRecoveryKey()
+            },
+            enabled = !state.busy && !isSyncing,
+        ) {
+            Text(stringResource(R.string.sync_generate_recovery_key))
+        }
+
+        state.recoveryKey?.let { key ->
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = SonaCardDefaults.SubGroupShape,
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f),
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(Icons.Rounded.Shield, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                    Text(
-                        text = stringResource(R.string.sync_security_title),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-                Icon(
-                    if (securityExpanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = null,
-                )
-            }
-
-            if (securityExpanded) {
-                Spacer(modifier = Modifier.height(12.dp))
-                HorizontalDivider()
-                Spacer(modifier = Modifier.height(12.dp))
-
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(
-                        text = stringResource(R.string.sync_recovery_key_manage_title),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Medium,
-                    )
-
-                    OutlinedButton(
-                        onClick = {
-                            isRecoveryKeyRevealed = false
-                            copiedRecoveryKey = false
-                            onGenerateRecoveryKey()
-                        },
-                        enabled = !state.busy && !isSyncing,
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(stringResource(R.string.sync_generate_recovery_key))
-                    }
-
-                    state.recoveryKey?.let { key ->
-                        OutlinedCard(
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = CardDefaults.outlinedCardColors(
-                                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.2f),
-                            ),
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.sync_active_recovery_key),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                    IconButton(
-                                        onClick = onConsumeRecoveryKey,
-                                        modifier = Modifier.size(24.dp),
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.Close,
-                                            contentDescription = stringResource(R.string.action_dismiss),
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                    }
-                                }
-                                Text(
-                                    text = if (isRecoveryKeyRevealed) {
-                                        formatPartiallyMaskedKey(key)
-                                    } else {
-                                        "••••••••••••••••••••••••"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontFamily = FontFamily.Monospace,
-                                )
-                                Text(
-                                    text = stringResource(R.string.sync_recovery_key_save_warning),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    OutlinedButton(onClick = { isRecoveryKeyRevealed = !isRecoveryKeyRevealed }) {
-                                        Icon(
-                                            if (isRecoveryKeyRevealed) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(stringResource(if (isRecoveryKeyRevealed) R.string.sync_hide_key else R.string.sync_view_key))
-                                    }
-                                    OutlinedButton(
-                                        onClick = {
-                                            copyToClipboard(clipboard, "Sona Recovery Key", key, sensitive = true)
-                                            copiedRecoveryKey = true
-                                        },
-                                    ) {
-                                        Icon(
-                                            if (copiedRecoveryKey) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(stringResource(if (copiedRecoveryKey) R.string.sync_copied else R.string.action_copy))
-                                    }
-                                    OutlinedButton(onClick = { keyExporter.launch("sona-recovery-key.txt") }) {
-                                        Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(stringResource(R.string.action_export))
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    HorizontalDivider()
-
-                    Text(
-                        text = stringResource(R.string.sync_change_master_password),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Medium,
-                    )
-
-                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                        SegmentedButton(
-                            selected = passwordChangeMode == "password",
-                            onClick = { passwordChangeMode = "password" },
-                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                        ) {
-                            Text(stringResource(R.string.sync_change_password_mode_current), maxLines = 1)
-                        }
-                        SegmentedButton(
-                            selected = passwordChangeMode == "recovery",
-                            onClick = { passwordChangeMode = "recovery" },
-                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                        ) {
-                            Text(stringResource(R.string.sync_change_password_mode_recovery), maxLines = 1)
-                        }
-                    }
-
-                    val canUpdatePassword = currentPasswordInput.isNotBlank() &&
-                        nextPasswordInput.isNotBlank() &&
-                        confirmPasswordInput.isNotBlank() &&
-                        !state.busy &&
-                        !isSyncing
-
-                    LaunchedEffect(state.passwordChangedSuccess) {
-                        if (state.passwordChangedSuccess) {
-                            currentPasswordInput = ""
-                            nextPasswordInput = ""
-                            confirmPasswordInput = ""
-                            passwordError = null
-                        }
-                    }
-
-                    val mismatchMessage = stringResource(R.string.sync_password_mismatch)
-                    val submitPasswordChange = {
-                        if (nextPasswordInput != confirmPasswordInput) {
-                            passwordError = mismatchMessage
-                        } else {
-                            passwordError = null
-                            onChangePassword(currentPasswordInput, nextPasswordInput)
-                        }
-                    }
-
-                    SecretField(
-                        value = currentPasswordInput,
-                        onChange = {
-                            currentPasswordInput = it
-                            passwordError = null
-                            onClearPasswordChangedSuccess()
-                        },
-                        labelRes = if (passwordChangeMode == "password") R.string.sync_current_master_password else R.string.sync_recovery_key,
-                        enabled = !state.busy && !isSyncing,
-                        monospace = passwordChangeMode == "recovery",
-                        imeAction = ImeAction.Next,
-                        keyboardActions = KeyboardActions(
-                            onNext = { focusManager.moveFocus(FocusDirection.Down) },
-                        ),
-                    )
-
-                    SecretField(
-                        value = nextPasswordInput,
-                        onChange = {
-                            nextPasswordInput = it
-                            passwordError = null
-                            onClearPasswordChangedSuccess()
-                        },
-                        labelRes = R.string.sync_new_master_password,
-                        enabled = !state.busy && !isSyncing,
-                        imeAction = ImeAction.Next,
-                        keyboardActions = KeyboardActions(
-                            onNext = { focusManager.moveFocus(FocusDirection.Down) },
-                        ),
-                    )
-
-                    SecretField(
-                        value = confirmPasswordInput,
-                        onChange = {
-                            confirmPasswordInput = it
-                            passwordError = null
-                            onClearPasswordChangedSuccess()
-                        },
-                        labelRes = R.string.sync_confirm_new_password,
-                        enabled = !state.busy && !isSyncing,
-                        imeAction = ImeAction.Done,
-                        keyboardActions = KeyboardActions(
-                            onDone = {
-                                keyboardController?.hide()
-                                focusManager.clearFocus()
-                                if (canUpdatePassword) submitPasswordChange()
-                            },
-                        ),
-                    )
-
-                    passwordError?.let { err ->
-                        Text(text = err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                    }
-                    if (state.passwordChangedSuccess) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        Text(
+                            text = stringResource(R.string.sync_active_recovery_key),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        IconButton(
+                            onClick = onConsumeRecoveryKey,
+                            modifier = Modifier.size(28.dp),
                         ) {
                             Icon(
-                                Icons.Rounded.CheckCircle,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
+                                Icons.Rounded.Close,
+                                contentDescription = stringResource(R.string.action_dismiss),
                                 modifier = Modifier.size(16.dp),
-                            )
-                            Text(
-                                text = stringResource(R.string.sync_password_changed_success),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary,
                             )
                         }
                     }
-
-                    OutlinedButton(
-                        onClick = submitPasswordChange,
-                        enabled = canUpdatePassword,
+                    Text(
+                        text = if (isRecoveryKeyRevealed) {
+                            formatPartiallyMaskedKey(key)
+                        } else {
+                            "••••••••••••••••••••••••"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                    Text(
+                        text = stringResource(R.string.sync_recovery_key_save_warning),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Text(stringResource(R.string.sync_change_master_password))
+                        OutlinedButton(onClick = { isRecoveryKeyRevealed = !isRecoveryKeyRevealed }) {
+                            Icon(
+                                if (isRecoveryKeyRevealed) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(stringResource(if (isRecoveryKeyRevealed) R.string.sync_hide_key else R.string.sync_view_key))
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                copyToClipboard(clipboard, "Sona Recovery Key", key, sensitive = true)
+                                copiedRecoveryKey = true
+                            },
+                        ) {
+                            Icon(
+                                if (copiedRecoveryKey) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(stringResource(if (copiedRecoveryKey) R.string.sync_copied else R.string.action_copy))
+                        }
+                        OutlinedButton(onClick = { keyExporter.launch("sona-recovery-key.txt") }) {
+                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(stringResource(R.string.action_export))
+                        }
                     }
                 }
             }
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+        Text(
+            text = stringResource(R.string.sync_change_master_password),
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Medium,
+        )
+
+        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+            SegmentedButton(
+                selected = passwordChangeMode == "password",
+                onClick = { passwordChangeMode = "password" },
+                enabled = !state.busy && !isSyncing,
+                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                contentPadding = SyncSegmentedButtonContentPadding,
+                icon = {},
+            ) {
+                SyncSegmentedButtonLabel(stringResource(R.string.sync_change_password_mode_current))
+            }
+            SegmentedButton(
+                selected = passwordChangeMode == "recovery",
+                onClick = { passwordChangeMode = "recovery" },
+                enabled = !state.busy && !isSyncing,
+                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                contentPadding = SyncSegmentedButtonContentPadding,
+                icon = {},
+            ) {
+                SyncSegmentedButtonLabel(stringResource(R.string.sync_change_password_mode_recovery))
+            }
+        }
+
+        val canUpdatePassword = currentPasswordInput.isNotBlank() &&
+            nextPasswordInput.isNotBlank() &&
+            confirmPasswordInput.isNotBlank() &&
+            !state.busy &&
+            !isSyncing
+
+        LaunchedEffect(state.passwordChangedSuccess) {
+            if (state.passwordChangedSuccess) {
+                currentPasswordInput = ""
+                nextPasswordInput = ""
+                confirmPasswordInput = ""
+                passwordError = null
+            }
+        }
+
+        val mismatchMessage = stringResource(R.string.sync_password_mismatch)
+        val submitPasswordChange = {
+            if (nextPasswordInput != confirmPasswordInput) {
+                passwordError = mismatchMessage
+            } else {
+                passwordError = null
+                onChangePassword(currentPasswordInput, nextPasswordInput)
+            }
+        }
+
+        SecretField(
+            value = currentPasswordInput,
+            onChange = {
+                currentPasswordInput = it
+                passwordError = null
+                onClearPasswordChangedSuccess()
+            },
+            labelRes = if (passwordChangeMode == "password") R.string.sync_current_master_password else R.string.sync_recovery_key,
+            enabled = !state.busy && !isSyncing,
+            monospace = passwordChangeMode == "recovery",
+            imeAction = ImeAction.Next,
+            keyboardActions = KeyboardActions(
+                onNext = { focusManager.moveFocus(FocusDirection.Down) },
+            ),
+        )
+
+        SecretField(
+            value = nextPasswordInput,
+            onChange = {
+                nextPasswordInput = it
+                passwordError = null
+                onClearPasswordChangedSuccess()
+            },
+            labelRes = R.string.sync_new_master_password,
+            enabled = !state.busy && !isSyncing,
+            imeAction = ImeAction.Next,
+            keyboardActions = KeyboardActions(
+                onNext = { focusManager.moveFocus(FocusDirection.Down) },
+            ),
+        )
+
+        SecretField(
+            value = confirmPasswordInput,
+            onChange = {
+                confirmPasswordInput = it
+                passwordError = null
+                onClearPasswordChangedSuccess()
+            },
+            labelRes = R.string.sync_confirm_new_password,
+            enabled = !state.busy && !isSyncing,
+            imeAction = ImeAction.Done,
+            keyboardActions = KeyboardActions(
+                onDone = {
+                    keyboardController?.hide()
+                    focusManager.clearFocus()
+                    if (canUpdatePassword) submitPasswordChange()
+                },
+            ),
+        )
+
+        passwordError?.let { err ->
+            Text(text = err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        }
+        if (state.passwordChangedSuccess) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    Icons.Rounded.CheckCircle,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = stringResource(R.string.sync_password_changed_success),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+
+        OutlinedButton(
+            onClick = submitPasswordChange,
+            enabled = canUpdatePassword,
+        ) {
+            Text(stringResource(R.string.sync_change_master_password))
         }
     }
 
@@ -701,20 +679,18 @@ internal fun SyncConnectedSection(
     )
 
     // 5. Danger Zone
-    OutlinedCard(
+    InsetGroupedCard(
         modifier = Modifier.fillMaxWidth(),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
-        colors = CardDefaults.outlinedCardColors(
-            containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.1f),
-        ),
+        containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f),
+        elevation = 0.dp,
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
                 text = stringResource(R.string.sync_danger_zone),
-                style = MaterialTheme.typography.titleSmall,
+                style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.error,
                 fontWeight = FontWeight.SemiBold,
             )
@@ -727,11 +703,11 @@ internal fun SyncConnectedSection(
                 onClick = onRequestDisconnect,
                 enabled = !state.busy && !isSyncing,
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
             ) {
                 Text(stringResource(R.string.sync_disconnect))
             }
         }
+    }
     }
 
     pendingShrinkPreset?.let { targetPreset ->

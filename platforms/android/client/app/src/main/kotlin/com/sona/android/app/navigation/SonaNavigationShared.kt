@@ -1,7 +1,10 @@
 package com.sona.android.app.navigation
 
 import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.RepeatMode
@@ -9,8 +12,12 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -19,10 +26,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -32,6 +40,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -50,6 +59,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -61,6 +72,8 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -68,20 +81,23 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
 import androidx.window.core.layout.WindowSizeClass
 import com.sona.android.app.R
+import com.sona.android.app.feature.recording.formatRecordingTimer
 import com.sona.android.app.ui.theme.LocalSonaSemanticColors
 import com.sona.android.application.recording.LiveRecordingState
 import kotlin.coroutines.cancellation.CancellationException
@@ -96,6 +112,20 @@ enum class SonaNavigationChromeMode {
 enum class SonaCreateMenuPlacement {
     ABOVE_END,
     END_TOP,
+}
+
+internal object SonaNavChromeTokens {
+    val ContainerShape = RoundedCornerShape(32.dp)
+    val PillShape = RoundedCornerShape(22.dp)
+    val CaptureShape = RoundedCornerShape(28.dp)
+    val IdleCreateCornerRadius = 28.dp
+    val ExpandedCreateCornerRadius = 20.dp
+    val Elevation = 6.dp
+    val CreateButtonSize = 62.dp
+    val ItemSpacing = 10.dp
+    val PillContainerPadding = 6.dp
+    val PillItemSpacing = 4.dp
+    val TimerHorizontalPadding = 18.dp
 }
 
 internal object SonaAdaptiveNavigationPolicy {
@@ -120,33 +150,284 @@ internal object SonaAdaptiveNavigationPolicy {
             SonaNavigationChromeMode.FLOATING_DOCK -> SonaCreateMenuPlacement.ABOVE_END
             SonaNavigationChromeMode.NAVIGATION_RAIL -> SonaCreateMenuPlacement.END_TOP
         }
+
+    fun shouldShowCreateAction(
+        route: String?,
+        isSelectionActive: Boolean,
+        isRecordingActive: Boolean,
+    ): Boolean = isRecordingActive ||
+            (route?.substringBefore('?') == SonaDestination.LIBRARY.route && !isSelectionActive)
 }
 
 internal fun LiveRecordingState.isCaptureActive(): Boolean =
     this is LiveRecordingState.Preparing ||
-        this is LiveRecordingState.Recording ||
-        this is LiveRecordingState.Stopping
+            this is LiveRecordingState.Recording ||
+            this is LiveRecordingState.Stopping
 
 @Immutable
 internal data class NavItemAppearance(
-    val containerColor: Color,
     val contentColor: Color,
+    val contentAlpha: Float,
     val scale: Float,
 )
+
+internal object SonaSlidingIndicatorGeometry {
+    /**
+     * Interpolates a 1D span (`start..end`) between previous and target bounds using staggered
+     * leading and trailing progress values so the pill stretches smoothly across tabs.
+     */
+    fun resolveSpan(
+        previousStart: Float,
+        previousEnd: Float,
+        targetStart: Float,
+        targetEnd: Float,
+        leadingProgress: Float,
+        trailingProgress: Float,
+    ): Pair<Float, Float> {
+        val clampedLeading = leadingProgress.coerceIn(0f, 1.2f)
+        val clampedTrailing = trailingProgress.coerceIn(0f, 1.2f)
+        val movingForward = (targetStart + targetEnd) >= (previousStart + previousEnd)
+        val start = if (movingForward) {
+            lerp(previousStart, targetStart, clampedTrailing)
+        } else {
+            lerp(previousStart, targetStart, clampedLeading)
+        }
+        val end = if (movingForward) {
+            lerp(previousEnd, targetEnd, clampedLeading)
+        } else {
+            lerp(previousEnd, targetEnd, clampedTrailing)
+        }
+        return minOf(start, end) to maxOf(start, end)
+    }
+
+    fun resolveRect(
+        previous: Rect,
+        target: Rect,
+        leadingProgress: Float,
+        trailingProgress: Float,
+        isHorizontal: Boolean,
+    ): Rect = if (isHorizontal) {
+        val (left, right) = resolveSpan(
+            previousStart = previous.left,
+            previousEnd = previous.right,
+            targetStart = target.left,
+            targetEnd = target.right,
+            leadingProgress = leadingProgress,
+            trailingProgress = trailingProgress,
+        )
+        val top = lerp(previous.top, target.top, leadingProgress.coerceIn(0f, 1f))
+        val bottom = lerp(previous.bottom, target.bottom, leadingProgress.coerceIn(0f, 1f))
+        Rect(left = left, top = top, right = right, bottom = bottom)
+    } else {
+        val (top, bottom) = resolveSpan(
+            previousStart = previous.top,
+            previousEnd = previous.bottom,
+            targetStart = target.top,
+            targetEnd = target.bottom,
+            leadingProgress = leadingProgress,
+            trailingProgress = trailingProgress,
+        )
+        val left = lerp(previous.left, target.left, leadingProgress.coerceIn(0f, 1f))
+        val right = lerp(previous.right, target.right, leadingProgress.coerceIn(0f, 1f))
+        Rect(left = left, top = top, right = right, bottom = bottom)
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun rememberSlidingIndicatorRectProvider(
+    selectedIndex: Int,
+    slotBounds: Map<Int, Rect>,
+    isHorizontal: Boolean,
+): () -> Rect? {
+    val leadingAnim = remember { Animatable(1f) }
+    val trailingAnim = remember { Animatable(1f) }
+    var fromRect by remember { mutableStateOf<Rect?>(null) }
+    var toRect by remember { mutableStateOf<Rect?>(null) }
+    var lastSelectedIndex by remember { mutableStateOf(selectedIndex) }
+    val motionScheme = MaterialTheme.motionScheme
+
+    val targetBounds = slotBounds[selectedIndex]
+    LaunchedEffect(selectedIndex, targetBounds) {
+        val target = targetBounds ?: return@LaunchedEffect
+        val currentFrom = fromRect
+        val currentTo = toRect
+        if (currentFrom == null || currentTo == null) {
+            fromRect = target
+            toRect = target
+            lastSelectedIndex = selectedIndex
+            leadingAnim.snapTo(1f)
+            trailingAnim.snapTo(1f)
+            return@LaunchedEffect
+        }
+        if (lastSelectedIndex == selectedIndex) {
+            // Layout resize/re-measure without tab change: keep snapped on current tab bounds.
+            fromRect = target
+            toRect = target
+            leadingAnim.snapTo(1f)
+            trailingAnim.snapTo(1f)
+            return@LaunchedEffect
+        }
+        val currentSnapshot = SonaSlidingIndicatorGeometry.resolveRect(
+            previous = currentFrom,
+            target = currentTo,
+            leadingProgress = leadingAnim.value,
+            trailingProgress = trailingAnim.value,
+            isHorizontal = isHorizontal,
+        )
+        fromRect = currentSnapshot
+        toRect = target
+        lastSelectedIndex = selectedIndex
+        leadingAnim.snapTo(0f)
+        trailingAnim.snapTo(0f)
+        launch {
+            leadingAnim.animateTo(
+                targetValue = 1f,
+                animationSpec = motionScheme.fastSpatialSpec(),
+            )
+        }
+        launch {
+            trailingAnim.animateTo(
+                targetValue = 1f,
+                animationSpec = motionScheme.defaultSpatialSpec(),
+            )
+        }
+    }
+
+    return remember(isHorizontal) {
+        {
+            val from = fromRect
+            val to = toRect
+            if (from != null && to != null) {
+                SonaSlidingIndicatorGeometry.resolveRect(
+                    previous = from,
+                    target = to,
+                    leadingProgress = leadingAnim.value,
+                    trailingProgress = trailingAnim.value,
+                    isHorizontal = isHorizontal,
+                )
+            } else {
+                null
+            }
+        }
+    }
+}
+
+@Composable
+internal fun Modifier.sonaSlidingPillIndicatorBackground(
+    indicatorRectProvider: () -> Rect?,
+    indicatorColor: Color,
+    cornerRadius: Dp = 22.dp,
+): Modifier = drawBehind {
+    val rect = indicatorRectProvider() ?: return@drawBehind
+    if (rect.width > 0.5f && rect.height > 0.5f) {
+        val radiusPx = cornerRadius.toPx()
+        drawRoundRect(
+            color = indicatorColor,
+            topLeft = rect.topLeft,
+            size = rect.size,
+            cornerRadius = CornerRadius(radiusPx, radiusPx),
+        )
+    }
+}
+
+@Composable
+internal fun SonaAdaptiveActionRowOrColumnLayout(
+    revealProgress: Float,
+    itemSpacing: Dp,
+    isHorizontal: Boolean,
+    actionBeforeNav: Boolean,
+    modifier: Modifier = Modifier,
+    navContent: @Composable () -> Unit,
+    actionContent: @Composable () -> Unit,
+) {
+    val density = LocalDensity.current
+    val spacingPx = with(density) { itemSpacing.roundToPx() }
+    Layout(
+        contents = listOf(navContent, actionContent),
+        modifier = modifier,
+    ) { (navMeasurables, actionMeasurables), constraints ->
+        val navPlaceable = navMeasurables.first().measure(constraints)
+        val actionPlaceable = actionMeasurables.first().measure(
+            constraints.copy(minWidth = 0, minHeight = 0),
+        )
+        val p = revealProgress.coerceIn(0f, 1f)
+        if (isHorizontal) {
+            val actionSlotWidth = (actionPlaceable.width * p).roundToInt()
+            val gapPx = (spacingPx * p).roundToInt()
+            val totalWidth = (navPlaceable.width + gapPx + actionSlotWidth)
+                .coerceIn(constraints.minWidth, constraints.maxWidth)
+            val totalHeight = maxOf(navPlaceable.height, actionPlaceable.height)
+                .coerceIn(constraints.minHeight, constraints.maxHeight)
+            layout(totalWidth, totalHeight) {
+                val navY = (totalHeight - navPlaceable.height) / 2
+                val actionY = (totalHeight - actionPlaceable.height) / 2
+                if (actionBeforeNav) {
+                    if (p > 0.01f) {
+                        val actionX = actionSlotWidth - actionPlaceable.width
+                        actionPlaceable.placeRelativeWithLayer(x = actionX, y = actionY) {
+                            val s = lerp(0.80f, 1f, p)
+                            scaleX = s
+                            scaleY = s
+                            alpha = p
+                        }
+                    }
+                    navPlaceable.placeRelative(x = actionSlotWidth + gapPx, y = navY)
+                } else {
+                    navPlaceable.placeRelative(x = 0, y = navY)
+                    if (p > 0.01f) {
+                        val actionX = navPlaceable.width + gapPx
+                        actionPlaceable.placeRelativeWithLayer(x = actionX, y = actionY) {
+                            val s = lerp(0.80f, 1f, p)
+                            scaleX = s
+                            scaleY = s
+                            alpha = p
+                        }
+                    }
+                }
+            }
+        } else {
+            val actionSlotHeight = (actionPlaceable.height * p).roundToInt()
+            val gapPx = (spacingPx * p).roundToInt()
+            val totalHeight = (navPlaceable.height + gapPx + actionSlotHeight)
+                .coerceIn(constraints.minHeight, constraints.maxHeight)
+            val totalWidth = maxOf(navPlaceable.width, actionPlaceable.width)
+                .coerceIn(constraints.minWidth, constraints.maxWidth)
+            layout(totalWidth, totalHeight) {
+                val navX = (totalWidth - navPlaceable.width) / 2
+                val actionX = (totalWidth - actionPlaceable.width) / 2
+                if (actionBeforeNav) {
+                    if (p > 0.01f) {
+                        val actionY = actionSlotHeight - actionPlaceable.height
+                        actionPlaceable.placeRelativeWithLayer(x = actionX, y = actionY) {
+                            val s = lerp(0.80f, 1f, p)
+                            scaleX = s
+                            scaleY = s
+                            alpha = p
+                        }
+                    }
+                    navPlaceable.placeRelative(x = navX, y = actionSlotHeight + gapPx)
+                } else {
+                    navPlaceable.placeRelative(x = navX, y = 0)
+                    if (p > 0.01f) {
+                        val actionY = navPlaceable.height + gapPx
+                        actionPlaceable.placeRelativeWithLayer(x = actionX, y = actionY) {
+                            val s = lerp(0.80f, 1f, p)
+                            scaleX = s
+                            scaleY = s
+                            alpha = p
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun rememberNavItemAppearance(isSelected: Boolean): NavItemAppearance {
     val motionScheme = MaterialTheme.motionScheme
-    val containerColor by animateColorAsState(
-        targetValue = if (isSelected) {
-            MaterialTheme.colorScheme.primaryContainer
-        } else {
-            Color.Transparent
-        },
-        animationSpec = motionScheme.fastEffectsSpec(),
-        label = "navItemContainerColor",
-    )
     val contentColor by animateColorAsState(
         targetValue = if (isSelected) {
             MaterialTheme.colorScheme.onPrimaryContainer
@@ -156,14 +437,19 @@ internal fun rememberNavItemAppearance(isSelected: Boolean): NavItemAppearance {
         animationSpec = motionScheme.fastEffectsSpec(),
         label = "navItemContentColor",
     )
+    val contentAlpha by animateFloatAsState(
+        targetValue = if (isSelected) 1f else 0.80f,
+        animationSpec = motionScheme.fastEffectsSpec(),
+        label = "navItemContentAlpha",
+    )
     val scale by animateFloatAsState(
         targetValue = if (isSelected) 1f else 0.94f,
         animationSpec = motionScheme.fastSpatialSpec(),
         label = "navItemPillScale",
     )
     return NavItemAppearance(
-        containerColor = containerColor,
         contentColor = contentColor,
+        contentAlpha = contentAlpha,
         scale = scale,
     )
 }
@@ -218,7 +504,7 @@ internal fun RecordingPulseDot(
             initialValue = 1f,
             targetValue = 0.3f,
             animationSpec = infiniteRepeatable(
-                animation = tween(700),
+                animation = SonaNavMotion.pulseBreathTweenSpec(),
                 repeatMode = RepeatMode.Reverse,
             ),
             label = "capturePulseAlpha",
@@ -232,6 +518,245 @@ internal fun RecordingPulseDot(
             .graphicsLayer { alpha = pulseAlphaState?.value ?: 0.6f }
             .background(color, CircleShape),
     )
+}
+
+@Composable
+internal fun SonaNavigationPillItem(
+    destination: SonaDestination,
+    isSelected: Boolean,
+    minWidth: Dp,
+    horizontalPadding: Dp,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    verticalPadding: Dp = 4.dp,
+    minHeight: Dp = Dp.Unspecified,
+    showLabel: Boolean = true,
+    containerCoordinatesProvider: (() -> LayoutCoordinates?)? = null,
+    onBoundsInContainerChanged: ((Rect) -> Unit)? = null,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val label = stringResource(destination.labelRes)
+    val appearance = rememberNavItemAppearance(isSelected)
+
+    Box(
+        modifier = modifier
+            .defaultMinSize(minWidth = minWidth, minHeight = minHeight)
+            .onGloballyPositioned { coordinates ->
+                val container = containerCoordinatesProvider?.invoke()
+                if (container != null && container.isAttached && coordinates.isAttached) {
+                    onBoundsInContainerChanged?.invoke(
+                        container.localBoundingBoxOf(coordinates, clipBounds = false),
+                    )
+                }
+            }
+            .clip(SonaNavChromeTokens.PillShape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = ripple(bounded = true),
+                role = Role.Tab,
+                onClick = onClick,
+            )
+            .semantics {
+                selected = isSelected
+                if (!showLabel) {
+                    contentDescription = label
+                }
+            }
+            .padding(horizontal = horizontalPadding, vertical = verticalPadding),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+            modifier = Modifier
+                .graphicsLayer {
+                    scaleX = appearance.scale
+                    scaleY = appearance.scale
+                    alpha = appearance.contentAlpha
+                },
+        ) {
+            Icon(
+                imageVector = destination.icon,
+                contentDescription = null,
+                tint = appearance.contentColor,
+                modifier = Modifier.size(if (showLabel) 20.dp else 22.dp),
+            )
+            if (showLabel) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = label,
+                    color = appearance.contentColor,
+                    fontSize = 11.sp,
+                    lineHeight = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun SonaCreateActionButton(
+    recordingState: LiveRecordingState,
+    hideButton: Boolean,
+    onClick: () -> Unit,
+    onBoundsChanged: (Rect) -> Unit,
+    modifier: Modifier = Modifier,
+    timerHorizontalPadding: Dp = SonaNavChromeTokens.TimerHorizontalPadding,
+    shadowElevation: Dp = SonaNavChromeTokens.Elevation,
+    verticalActiveLayout: Boolean = false,
+) {
+    val isActive = recordingState.isCaptureActive()
+    val isBusy = recordingState is LiveRecordingState.Preparing ||
+            recordingState is LiveRecordingState.Stopping
+    val isPaused = (recordingState as? LiveRecordingState.Recording)?.isPaused == true
+    val elapsedMillis = (recordingState as? LiveRecordingState.Recording)?.elapsedMillis ?: 0L
+    val motionScheme = MaterialTheme.motionScheme
+    val colors = rememberCaptureCapsuleColors(
+        isActive = isActive,
+        isPaused = isPaused,
+    )
+
+    val buttonDescription = if (isActive) {
+        stringResource(R.string.recording_active)
+    } else {
+        stringResource(R.string.create_action_description)
+    }
+
+    Surface(
+        onClick = onClick,
+        enabled = !hideButton,
+        modifier = modifier
+            .defaultMinSize(
+                minWidth = SonaNavChromeTokens.CreateButtonSize,
+                minHeight = SonaNavChromeTokens.CreateButtonSize,
+            )
+            .onGloballyPositioned { coordinates ->
+                onBoundsChanged(coordinates.boundsInRoot())
+            }
+            .graphicsLayer { alpha = if (hideButton) 0f else 1f }
+            .shadow(
+                elevation = if (hideButton) 0.dp else shadowElevation,
+                shape = SonaNavChromeTokens.CaptureShape,
+                clip = false,
+            )
+            .then(
+                if (hideButton) {
+                    Modifier.clearAndSetSemantics {}
+                } else {
+                    Modifier.semantics { contentDescription = buttonDescription }
+                },
+            ),
+        shape = SonaNavChromeTokens.CaptureShape,
+        color = colors.containerColor,
+        contentColor = colors.contentColor,
+        shadowElevation = 0.dp,
+    ) {
+        Box(
+            modifier = Modifier.animateContentSize(animationSpec = motionScheme.fastSpatialSpec()),
+            contentAlignment = Alignment.Center,
+        ) {
+            AnimatedContent(
+                targetState = isActive,
+                transitionSpec = {
+                    (
+                        fadeIn(animationSpec = motionScheme.fastEffectsSpec()) +
+                            scaleIn(
+                                initialScale = 0.86f,
+                                animationSpec = motionScheme.fastSpatialSpec(),
+                            )
+                        ) togetherWith (
+                        fadeOut(animationSpec = motionScheme.fastEffectsSpec()) +
+                            scaleOut(
+                                targetScale = 0.86f,
+                                animationSpec = motionScheme.fastSpatialSpec(),
+                            )
+                        ) using SizeTransform(clip = false) { _, _ -> snap() }
+                },
+                contentAlignment = Alignment.Center,
+                label = "createActionButtonContent",
+            ) { active ->
+                if (active) {
+                    val statusIndicator: @Composable () -> Unit = {
+                        if (isBusy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                color = colors.contentColor,
+                                strokeWidth = 2.dp,
+                            )
+                        } else {
+                            RecordingPulseDot(
+                                isPaused = isPaused,
+                                color = colors.contentColor,
+                            )
+                        }
+                    }
+                    val timerTextStyle = if (verticalActiveLayout) {
+                        MaterialTheme.typography.labelMedium
+                    } else {
+                        MaterialTheme.typography.titleMedium
+                    }.copy(fontFeatureSettings = "tnum")
+                    val timerText: @Composable () -> Unit = {
+                        Text(
+                            text = formatRecordingTimer(elapsedMillis),
+                            style = timerTextStyle,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (verticalActiveLayout) {
+                        Column(
+                            modifier = Modifier
+                                .defaultMinSize(
+                                    minWidth = SonaNavChromeTokens.CreateButtonSize,
+                                    minHeight = SonaNavChromeTokens.CreateButtonSize,
+                                )
+                                .padding(horizontal = 6.dp, vertical = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(
+                                3.dp,
+                                Alignment.CenterVertically,
+                            ),
+                        ) {
+                            statusIndicator()
+                            timerText()
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = SonaNavChromeTokens.CreateButtonSize)
+                                .padding(horizontal = timerHorizontalPadding, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(
+                                8.dp,
+                                Alignment.CenterHorizontally,
+                            ),
+                        ) {
+                            statusIndicator()
+                            timerText()
+                        }
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier.size(SonaNavChromeTokens.CreateButtonSize),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 internal object SonaCreateMenuGeometry {
@@ -256,6 +781,7 @@ internal object SonaCreateMenuGeometry {
             } else {
                 anchorRect.right - cardWidthPx
             }
+
             SonaCreateMenuPlacement.END_TOP -> if (layoutDirection == LayoutDirection.Rtl) {
                 anchorRect.left - menuGapPx - cardWidthPx
             } else {
@@ -309,6 +835,7 @@ internal object SonaCreateMenuGeometry {
                     bottom = bottom,
                 )
             }
+
             SonaCreateMenuPlacement.END_TOP -> {
                 val top = lerp(anchorRect.top, targetRect.top, progress)
                 val (left, right) = if (layoutDirection == LayoutDirection.Rtl) {
@@ -359,17 +886,9 @@ internal fun SonaCreateMenuOverlay(
             morphProgress.animateTo(
                 targetValue = if (expanded) 1f else 0f,
                 animationSpec = if (expanded) {
-                    spring(
-                        dampingRatio = 0.84f,
-                        stiffness = 420f,
-                        visibilityThreshold = 0.001f,
-                    )
+                    SonaNavMotion.createMenuExpandSpringSpec()
                 } else {
-                    spring(
-                        dampingRatio = 0.92f,
-                        stiffness = 580f,
-                        visibilityThreshold = 0.001f,
-                    )
+                    SonaNavMotion.createMenuCollapseSpringSpec()
                 },
             )
         }
@@ -454,19 +973,9 @@ internal fun SonaCreateMenuOverlay(
             val screenEdgePaddingPx = with(density) { 16.dp.roundToPx() }
             val shadowBufferDp = 20.dp
             val shadowBufferPx = with(density) { shadowBufferDp.roundToPx() }
-            val idleCornerRadius = when (placement) {
-                SonaCreateMenuPlacement.ABOVE_END -> SonaFloatingDockDefaults.IdleCreateCornerRadius
-                SonaCreateMenuPlacement.END_TOP -> SonaNavigationRailDefaults.FabCornerRadius
-            }
-            val expandedCornerRadius = when (placement) {
-                SonaCreateMenuPlacement.ABOVE_END -> SonaFloatingDockDefaults.ExpandedCreateCornerRadius
-                SonaCreateMenuPlacement.END_TOP -> SonaNavigationRailDefaults.FabCornerRadius
-            }
-            val anchorElevation = if (placement == SonaCreateMenuPlacement.ABOVE_END) {
-                SonaFloatingDockDefaults.Elevation
-            } else {
-                4.dp
-            }
+            val idleCornerRadius = SonaNavChromeTokens.IdleCreateCornerRadius
+            val expandedCornerRadius = SonaNavChromeTokens.ExpandedCreateCornerRadius
+            val anchorElevation = SonaNavChromeTokens.Elevation
             val primaryColor = MaterialTheme.colorScheme.primary
             val onPrimaryColor = MaterialTheme.colorScheme.onPrimary
             val expandedToggleContainerColor = MaterialTheme.colorScheme.primaryContainer
@@ -474,13 +983,14 @@ internal fun SonaCreateMenuOverlay(
             val surfaceContainerHighColor = MaterialTheme.colorScheme.surfaceContainerHigh
             val outlineVariantColor = MaterialTheme.colorScheme.outlineVariant
 
-            val cardAlpha = ((progress - 0.03f) / 0.22f).coerceIn(0f, 1f)
+            val cardAlpha = ((progress - 0.01f) / 0.16f).coerceIn(0f, 1f)
+            val detachShadowFactor = ((progress - 0.12f) / 0.38f).coerceIn(0f, 1f)
             if (cardAlpha > 0.005f) {
                 val contentReveal = ((progress - 0.18f) / 0.65f).coerceIn(0f, 1f)
                 val canTriggerMenuItem = !actionDispatched && (expanded || progress > 0.45f)
                 val cardCornerRadius = lerp(idleCornerRadius, 24.dp, clampedProgress)
                 val borderAlpha = ((progress - 0.28f) / 0.72f).coerceIn(0f, 1f) * 0.45f
-                val cardShadowElevation = 8.dp * cardAlpha
+                val cardShadowElevation = 8.dp * detachShadowFactor
                 val flowOffsetPx = with(density) { (12.dp * (1f - contentReveal)).toPx() }
                 val contentShiftX = when (placement) {
                     SonaCreateMenuPlacement.ABOVE_END -> 0f
@@ -533,7 +1043,8 @@ internal fun SonaCreateMenuOverlay(
                     }
 
                     val targetWidthPx = contentPlaceables.maxOfOrNull { it.width }?.toFloat() ?: 0f
-                    val targetHeightPx = contentPlaceables.maxOfOrNull { it.height }?.toFloat() ?: 0f
+                    val targetHeightPx =
+                        contentPlaceables.maxOfOrNull { it.height }?.toFloat() ?: 0f
                     val targetRect = SonaCreateMenuGeometry.resolveTargetRect(
                         anchorRect = relativeAnchor,
                         cardWidthPx = targetWidthPx,
@@ -641,36 +1152,51 @@ internal fun SonaCreateMenuOverlay(
             )
             val toggleCanClick = expanded || !actionDispatched
 
-            Surface(
-                onClick = {
-                    if (expanded) {
-                        onDismiss()
-                    } else if (!actionDispatched) {
-                        onReopen()
+            Layout(
+                modifier = Modifier.fillMaxSize(),
+                content = {
+                    Surface(
+                        onClick = {
+                            if (expanded) {
+                                onDismiss()
+                            } else if (!actionDispatched) {
+                                onReopen()
+                            }
+                        },
+                        enabled = toggleCanClick,
+                        modifier = Modifier
+                            .size(width = anchorWidthDp, height = anchorHeightDp)
+                            .shadow(
+                                elevation = anchorElevation,
+                                shape = toggleShape,
+                                clip = false,
+                            )
+                            .semantics { contentDescription = toggleDesc },
+                        shape = toggleShape,
+                        color = buttonContainerColor,
+                        contentColor = buttonContentColor,
+                        shadowElevation = 0.dp,
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = null,
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .graphicsLayer { rotationZ = buttonRotation },
+                            )
+                        }
                     }
                 },
-                enabled = toggleCanClick,
-                modifier = Modifier
-                    .offset {
-                        IntOffset(
-                            x = relativeAnchor.left.roundToInt(),
-                            y = relativeAnchor.top.roundToInt(),
-                        )
-                    }
-                    .size(width = anchorWidthDp, height = anchorHeightDp)
-                    .semantics { contentDescription = toggleDesc },
-                shape = toggleShape,
-                color = buttonContainerColor,
-                contentColor = buttonContentColor,
-                shadowElevation = anchorElevation,
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = null,
-                        modifier = Modifier
-                            .size(24.dp)
-                            .graphicsLayer { rotationZ = buttonRotation },
+            ) { measurables, constraints ->
+                val togglePlaceable = measurables.first().measure(
+                    constraints.copy(minWidth = 0, minHeight = 0),
+                )
+                layout(constraints.maxWidth, constraints.maxHeight) {
+                    // Place in physical root-relative coordinates so RTL mirroring does not flip X.
+                    togglePlaceable.place(
+                        x = relativeAnchor.left.roundToInt(),
+                        y = relativeAnchor.top.roundToInt(),
                     )
                 }
             }

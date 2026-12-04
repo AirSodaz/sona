@@ -329,41 +329,67 @@ class LibraryViewModel(
         }
     }
 
-    fun refresh() {
+    fun refresh() = refresh(showIndicator = true)
+
+    fun refreshSilently() = refresh(showIndicator = false)
+
+    private fun refresh(showIndicator: Boolean) {
         val generation = ++listGeneration
         listJob?.cancel()
-        val hasItems = mutableState.value.items.isNotEmpty()
-        mutableState.update {
-            it.copy(
-                isInitialLoading = !hasItems,
-                isRefreshing = hasItems,
-                isLoadingMore = false,
-                listError = null,
-            )
+        val currentState = mutableState.value
+        val hasItems = currentState.items.isNotEmpty()
+        if (!hasItems || showIndicator || currentState.isLoadingMore || currentState.listError != null) {
+            mutableState.update {
+                it.copy(
+                    isInitialLoading = !hasItems,
+                    isRefreshing = showIndicator && hasItems,
+                    isLoadingMore = false,
+                    listError = null,
+                )
+            }
         }
         listJob = viewModelScope.launch {
             try {
                 val page = library.query(mutableState.value.query.copy(offset = 0, limit = PAGE_SIZE))
                 if (generation != listGeneration) return@launch
+                val loadedProjects = runCatching { projects.listProjects() }.getOrNull()
+                if (generation != listGeneration) return@launch
                 nextOffset = page.items.size
                 failedListOperation = null
                 val allScopeCount = page.counts.inbox + page.counts.byProjectId.values.sum()
-                mutableState.update {
-                    it.copy(
-                        items = page.items.distinctBy(HistoryItem::historyId),
-                        hasMore = page.hasMore && page.items.isNotEmpty(),
-                        isInitialLoading = false,
-                        isRefreshing = false,
-                        listError = null,
-                        workspaceCount = page.filteredItemCount,
-                        allCount = allScopeCount,
-                        inboxCount = page.counts.inbox,
-                        trashCount = page.counts.trash,
-                        projectCounts = page.counts.byProjectId,
-                    )
-                }
-                runCatching { projects.listProjects() }.getOrNull()?.let { loaded ->
-                    mutableState.update { it.copy(projects = loaded) }
+                val nextItems = page.items.distinctBy(HistoryItem::historyId)
+                val nextHasMore = page.hasMore && page.items.isNotEmpty()
+                mutableState.update { state ->
+                    val nextProjects = loadedProjects ?: state.projects
+                    if (
+                        state.items == nextItems &&
+                        state.hasMore == nextHasMore &&
+                        !state.isInitialLoading &&
+                        !state.isRefreshing &&
+                        state.listError == null &&
+                        state.workspaceCount == page.filteredItemCount &&
+                        state.allCount == allScopeCount &&
+                        state.inboxCount == page.counts.inbox &&
+                        state.trashCount == page.counts.trash &&
+                        state.projectCounts == page.counts.byProjectId &&
+                        state.projects == nextProjects
+                    ) {
+                        state
+                    } else {
+                        state.copy(
+                            items = nextItems,
+                            hasMore = nextHasMore,
+                            isInitialLoading = false,
+                            isRefreshing = false,
+                            listError = null,
+                            workspaceCount = page.filteredItemCount,
+                            allCount = allScopeCount,
+                            inboxCount = page.counts.inbox,
+                            trashCount = page.counts.trash,
+                            projectCounts = page.counts.byProjectId,
+                            projects = nextProjects,
+                        )
+                    }
                 }
             } catch (error: CancellationException) {
                 throw error

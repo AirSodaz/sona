@@ -1,14 +1,13 @@
 package com.sona.android.app.ui.component
 
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
@@ -18,14 +17,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.sona.android.app.navigation.SonaNavMotion
 
 /**
  * Spring specification for morphing state indicators and switch thumbs.
  */
-internal val SonaSwitchSpringSpec = spring<Float>(
-    dampingRatio = 0.75f,
-    stiffness = 380f,
-)
+internal val SonaSwitchSpringSpec = SonaNavMotion.switchThumbSpringSpec<Float>()
 
 /**
  * Material 3 switch with an expressive morphing state indicator in the thumb.
@@ -34,6 +31,7 @@ internal val SonaSwitchSpringSpec = spring<Float>(
  * - Unchecked: Shrinks to subtle close icon (10.dp) with onSurfaceVariant tone.
  * - Track & thumb colors strictly aligned with MD3 token standards.
  */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun SonaSwitch(
     checked: Boolean,
@@ -41,12 +39,10 @@ fun SonaSwitch(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
+    val motionScheme = MaterialTheme.motionScheme
     val iconSize by animateDpAsState(
         targetValue = if (checked) 16.dp else 10.dp,
-        animationSpec = spring(
-            dampingRatio = 0.75f,
-            stiffness = 380f,
-        ),
+        animationSpec = motionScheme.fastSpatialSpec(),
         label = "switchIconSize",
     )
 
@@ -62,10 +58,7 @@ fun SonaSwitch(
             ) {
                 Crossfade(
                     targetState = checked,
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioNoBouncy,
-                        stiffness = Spring.StiffnessMediumLow,
-                    ),
+                    animationSpec = motionScheme.fastEffectsSpec(),
                     label = "switchThumbMorph",
                 ) { isChecked ->
                     if (isChecked) {

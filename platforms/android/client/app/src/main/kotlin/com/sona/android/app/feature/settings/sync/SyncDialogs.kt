@@ -2,7 +2,6 @@ package com.sona.android.app.feature.settings.sync
 
 import android.content.ClipboardManager
 import android.content.Context
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,6 +11,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -26,9 +28,9 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -38,16 +40,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
+import com.sona.android.app.ui.component.SonaCardDefaults
 import com.sona.android.application.sync.DiscoveredVaultSummary
 import com.sona.android.application.sync.SyncPairingInfo
 import com.sona.android.application.sync.SyncPairingPayload
@@ -221,8 +226,12 @@ internal fun PairNewDeviceDialog(
                     style = MaterialTheme.typography.bodySmall,
                 )
 
-                OutlinedCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Surface(
+                    shape = SonaCardDefaults.SubGroupShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         if (pairingInfo?.providerId == "s3" || pairingInfo?.endpoint != null) {
                             pairingInfo.endpoint?.let {
                                 Text(stringResource(R.string.sync_pair_summary_endpoint, it), style = MaterialTheme.typography.bodySmall)
@@ -295,28 +304,35 @@ internal fun MultiVaultSelectionDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.sync_multi_vault_title)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.selectableGroup(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Text(
                     text = stringResource(R.string.sync_multi_vault_desc),
                     style = MaterialTheme.typography.bodySmall,
                 )
 
                 vaults.forEach { v ->
+                    val selected = !isCreatingNew && selectedVaultToJoin == v.vaultId
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable {
-                                isCreatingNew = false
-                                selectedVaultToJoin = v.vaultId
-                            },
+                            .clip(RoundedCornerShape(12.dp))
+                            .selectable(
+                                selected = selected,
+                                role = Role.RadioButton,
+                                onClick = {
+                                    isCreatingNew = false
+                                    selectedVaultToJoin = v.vaultId
+                                },
+                            )
+                            .padding(horizontal = 6.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         RadioButton(
-                            selected = !isCreatingNew && selectedVaultToJoin == v.vaultId,
-                            onClick = {
-                                isCreatingNew = false
-                                selectedVaultToJoin = v.vaultId
-                            },
+                            selected = selected,
+                            onClick = null,
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Column {
@@ -334,12 +350,18 @@ internal fun MultiVaultSelectionDialog(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { isCreatingNew = true },
+                            .clip(RoundedCornerShape(12.dp))
+                            .selectable(
+                                selected = isCreatingNew,
+                                role = Role.RadioButton,
+                                onClick = { isCreatingNew = true },
+                            )
+                            .padding(horizontal = 6.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         RadioButton(
                             selected = isCreatingNew,
-                            onClick = { isCreatingNew = true },
+                            onClick = null,
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(stringResource(R.string.sync_create_new_vault_option), fontWeight = FontWeight.Medium)

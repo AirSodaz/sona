@@ -661,6 +661,34 @@ class LibraryViewModelTest {
         assertEquals("Hello", viewModel.state.value.editor.draftSegments.single().text)
     }
 
+    @Test
+    fun `refreshSilently does not trigger pull-to-refresh indicator when items already exist`() = runTest {
+        val port = FakeLibraryPort().apply {
+            val initial = page(listOf(item("history-1")), hasMore = false)
+            pages.addLast(initial)
+            pages.addLast(initial)
+        }
+        val viewModel = libraryViewModel(port)
+
+        viewModel.refresh()
+        advanceUntilIdle()
+        assertEquals(listOf("history-1"), viewModel.state.value.items.map { it.historyId })
+        assertFalse(viewModel.state.value.isRefreshing)
+
+        val pending = PendingResult<HistoryWorkspacePage>()
+        port.pages.clear()
+        port.pendingPages.addLast(pending)
+        viewModel.refreshSilently()
+        runCurrent()
+        assertFalse(viewModel.state.value.isRefreshing)
+        assertFalse(viewModel.state.value.isInitialLoading)
+
+        pending.complete(page(listOf(item("history-1"), item("history-2")), hasMore = false))
+        advanceUntilIdle()
+        assertEquals(listOf("history-1", "history-2"), viewModel.state.value.items.map { it.historyId })
+        assertFalse(viewModel.state.value.isRefreshing)
+    }
+
     private fun libraryViewModel(
         port: HistoryWorkspacePort,
         transcribe: TranscribeRecordingWithCloud = TranscribeRecordingWithCloud(

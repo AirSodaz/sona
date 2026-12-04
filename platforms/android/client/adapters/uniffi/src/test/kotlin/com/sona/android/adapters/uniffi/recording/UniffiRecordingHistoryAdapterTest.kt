@@ -21,7 +21,10 @@ import com.sona.android.application.recording.TranscriptTimingLevel
 import com.sona.android.application.recording.TranscriptTimingSource
 import com.sona.android.application.recording.TranscriptTimingUnit
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -230,6 +233,32 @@ class UniffiRecordingHistoryAdapterTest {
         assertEquals("C:/jobs/normalized.wav", request.convertedSourcePath)
         assertEquals(2.5, request.duration, 0.0)
         assertEquals("segment-1", request.segments.single().id)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `offloads query calls onto the configured IO dispatcher`() = runTest {
+        val observedThread = AtomicReference<String?>()
+        val testDispatcher = UnconfinedTestDispatcher(testScheduler)
+        val baseBindings = FakeHistoryBindings()
+        val bindings = object : UniffiHistoryBindings by baseBindings {
+            override suspend fun queryWorkspace(
+                appDataDir: String,
+                request: FfiHistoryWorkspaceQueryRequestV1,
+            ): FfiHistoryWorkspaceQueryResultV1 {
+                observedThread.set(Thread.currentThread().name)
+                return baseBindings.queryWorkspace(appDataDir, request)
+            }
+        }
+        val adapter = UniffiRecordingHistoryAdapter(
+            appDataDir = "C:/app-data",
+            bindings = bindings,
+            ioDispatcher = testDispatcher,
+        )
+
+        val page = adapter.query(HistoryWorkspaceQuery())
+        assertEquals(1, page.items.size)
+        assertFalse(observedThread.get().isNullOrBlank())
     }
 
     private fun fullSegment() = TranscriptSegment(

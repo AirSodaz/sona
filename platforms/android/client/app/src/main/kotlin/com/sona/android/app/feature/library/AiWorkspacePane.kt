@@ -43,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
 import com.sona.android.app.feature.settings.AppLanguage
@@ -64,6 +65,7 @@ internal fun AiWorkspacePane(
     onPolish: () -> Unit,
     onRetryLlm: () -> Unit,
     modifier: Modifier = Modifier,
+    extraBottomPadding: Dp = 0.dp,
 ) {
     var translatePickerExpanded by remember { mutableStateOf(false) }
     var targetLanguage by remember(appLanguage) {
@@ -76,7 +78,7 @@ internal fun AiWorkspacePane(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(vertical = 12.dp),
+            .padding(top = 12.dp, bottom = 12.dp + extraBottomPadding),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         // Action Pills
@@ -138,18 +140,19 @@ internal fun AiWorkspacePane(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        AppLanguage.entries.filter { it != AppLanguage.SYSTEM }.forEach { language ->
-                            val languageName = stringResource(language.labelRes)
-                            FilterChip(
-                                selected = targetLanguage == language,
-                                onClick = {
-                                    targetLanguage = language
-                                    translatePickerExpanded = false
-                                    onTranslate(language.languageTag, languageName)
-                                },
-                                label = { Text(languageName) },
-                            )
-                        }
+                        AppLanguage.entries.filter { it != AppLanguage.SYSTEM }
+                            .forEach { language ->
+                                val languageName = stringResource(language.labelRes)
+                                FilterChip(
+                                    selected = targetLanguage == language,
+                                    onClick = {
+                                        targetLanguage = language
+                                        translatePickerExpanded = false
+                                        onTranslate(language.languageTag, languageName)
+                                    },
+                                    label = { Text(languageName) },
+                                )
+                            }
                     }
                 }
             }
@@ -179,6 +182,7 @@ internal fun AiWorkspacePane(
                     }
                 }
             }
+
             is LlmTaskState.Failed -> {
                 Surface(
                     shape = RoundedCornerShape(20.dp),
@@ -202,6 +206,7 @@ internal fun AiWorkspacePane(
                     }
                 }
             }
+
             else -> Unit
         }
 

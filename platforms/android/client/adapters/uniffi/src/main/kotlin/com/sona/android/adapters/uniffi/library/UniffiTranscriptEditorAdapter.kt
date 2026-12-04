@@ -14,6 +14,9 @@ import com.sona.android.application.library.TranscriptSnapshot
 import com.sona.android.application.library.TranscriptSnapshotReason
 import com.sona.android.application.recording.TranscriptSegment
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import uniffi.sona_uniffi_bind.FfiHistoryCommitTranscriptEditRequestV1
 import uniffi.sona_uniffi_bind.FfiHistoryCommitTranscriptEditResultV1
 import uniffi.sona_uniffi_bind.FfiTranscriptEditOperationV1
@@ -25,6 +28,7 @@ import uniffi.sona_uniffi_bind.resolveHistoryAudioSourceV1
 class UniffiTranscriptEditorAdapter(
     private val appDataDir: String,
     private val onLocalChange: () -> Unit = {},
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : TranscriptEditorPort, HistoryMediaSourcePort {
     init { require(appDataDir.isNotBlank()) { "History app data directory must not be blank." } }
 
@@ -32,36 +36,44 @@ class UniffiTranscriptEditorAdapter(
         segments: List<TranscriptSegment>,
         operation: TranscriptEditOperation,
     ): List<TranscriptSegment> = mapFailure(TranscriptEditFailure.INVALID_EDIT) {
-        applyTranscriptEditV1(segments.map(TranscriptSegment::toFfi), operation.toFfi())
-            .map { it.toApplication() }
+        withContext(ioDispatcher) {
+            applyTranscriptEditV1(segments.map(TranscriptSegment::toFfi), operation.toFfi())
+                .map { it.toApplication() }
+        }
     }
 
     override suspend fun commit(request: CommitTranscriptEditRequest): CommitTranscriptEditResult =
         mapFailure(TranscriptEditFailure.PERSISTENCE) {
-            when (val result = commitHistoryTranscriptEditV1(
-                appDataDir,
-                FfiHistoryCommitTranscriptEditRequestV1(
-                    historyId = request.historyId,
-                    editSessionId = request.editSessionId,
-                    baseSegments = request.baseSegments.map(TranscriptSegment::toFfi),
-                    editedSegments = request.editedSegments.map(TranscriptSegment::toFfi),
-                ),
-            )) {
-                FfiHistoryCommitTranscriptEditResultV1.Unchanged -> CommitTranscriptEditResult.Unchanged
-                is FfiHistoryCommitTranscriptEditResultV1.Committed -> {
-                    onLocalChange()
-                    CommitTranscriptEditResult.Committed(result.snapshot.toApplication())
+            val mapped = withContext(ioDispatcher) {
+                when (val result = commitHistoryTranscriptEditV1(
+                    appDataDir,
+                    FfiHistoryCommitTranscriptEditRequestV1(
+                        historyId = request.historyId,
+                        editSessionId = request.editSessionId,
+                        baseSegments = request.baseSegments.map(TranscriptSegment::toFfi),
+                        editedSegments = request.editedSegments.map(TranscriptSegment::toFfi),
+                    ),
+                )) {
+                    FfiHistoryCommitTranscriptEditResultV1.Unchanged -> CommitTranscriptEditResult.Unchanged
+                    is FfiHistoryCommitTranscriptEditResultV1.Committed ->
+                        CommitTranscriptEditResult.Committed(result.snapshot.toApplication())
+                    is FfiHistoryCommitTranscriptEditResultV1.Conflict -> CommitTranscriptEditResult.Conflict(
+                        result.currentSegments.map { it.toApplication() },
+                    )
                 }
-                is FfiHistoryCommitTranscriptEditResultV1.Conflict -> CommitTranscriptEditResult.Conflict(
-                    result.currentSegments.map { it.toApplication() },
-                )
             }
+            if (mapped is CommitTranscriptEditResult.Committed) {
+                onLocalChange()
+            }
+            mapped
         }
 
     override suspend fun resolve(historyId: String): HistoryMediaSource? =
         mapFailure(TranscriptEditFailure.NOT_FOUND) {
             require(historyId.isNotBlank()) { "History ID must not be blank." }
-            resolveHistoryAudioSourceV1(appDataDir, historyId)?.let(::HistoryMediaSource)
+            withContext(ioDispatcher) {
+                resolveHistoryAudioSourceV1(appDataDir, historyId)?.let(::HistoryMediaSource)
+            }
         }
 }
 

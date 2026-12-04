@@ -1,6 +1,7 @@
 package com.sona.android.app.feature.settings
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,16 +17,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Warning
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -40,6 +41,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
+import com.sona.android.app.navigation.SonaNavMotion
+import com.sona.android.app.navigation.sonaFadeThroughTransition
 import com.sona.android.app.feature.settings.sync.DisconnectConfirmDialog
 import com.sona.android.app.feature.settings.sync.ImportPairingCodeDialog
 import com.sona.android.app.feature.settings.sync.MultiVaultSelectionDialog
@@ -112,13 +115,14 @@ internal fun SyncSettingsPane(
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
 
-    val createVaultHelper: (SyncProviderConfig, String?, SyncPreset, String, Boolean) -> Unit = { provider, targetVaultId, presetScope, master, createRecovery ->
-        if (onCreateWithVaultId != null) {
-            onCreateWithVaultId(provider, presetScope, master, targetVaultId, createRecovery)
-        } else {
-            onCreate(provider, presetScope, master)
+    val createVaultHelper: (SyncProviderConfig, String?, SyncPreset, String, Boolean) -> Unit =
+        { provider, targetVaultId, presetScope, master, createRecovery ->
+            if (onCreateWithVaultId != null) {
+                onCreateWithVaultId(provider, presetScope, master, targetVaultId, createRecovery)
+            } else {
+                onCreate(provider, presetScope, master)
+            }
         }
-    }
 
     Box(modifier = modifier.fillMaxSize()) {
         Column(
@@ -138,21 +142,20 @@ internal fun SyncSettingsPane(
                         maxOf(navBarBottom + 16.dp, extraBottomPadding + 12.dp)
                     },
                 ),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             val pairingNoticeText = state.pairingImportedVaultId?.let { vault ->
                 stringResource(R.string.sync_pairing_imported_notice, vault)
             } ?: state.pairingSuccessNotice
             pairingNoticeText?.let { notice ->
-                OutlinedCard(
-                    colors = CardDefaults.outlinedCardColors(
-                        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f),
-                    ),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
-                        modifier = Modifier.padding(12.dp),
+                        modifier = Modifier.padding(start = 16.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
@@ -160,18 +163,19 @@ internal fun SyncSettingsPane(
                             Icons.Rounded.CheckCircle,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp),
                         )
                         Text(
                             text = notice,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier.weight(1f),
                         )
                         IconButton(onClick = { onClearPairingNotice?.invoke() }) {
                             Icon(
                                 Icons.Rounded.Close,
                                 contentDescription = stringResource(R.string.action_close),
-                                modifier = Modifier.size(16.dp),
+                                modifier = Modifier.size(18.dp),
                             )
                         }
                     }
@@ -184,106 +188,134 @@ internal fun SyncSettingsPane(
                 null -> state.error
             }
             syncErrorText?.let { err ->
-                OutlinedCard(
-                    colors = CardDefaults.outlinedCardColors(
-                        containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.3f),
-                    ),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
-                        modifier = Modifier.padding(12.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Icon(Icons.Rounded.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error)
-                        Text(text = err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                        Icon(
+                            Icons.Rounded.Warning,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Text(
+                            text = err,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 }
             }
 
-            when (state.status.state) {
-                SyncLifecycleState.DISABLED -> SyncSetupSection(
-                    form = setupForm,
-                    onFormChange = {
-                        externalSetupErrorRes = null
-                        setupForm = it
-                    },
-                    state = state,
-                    externalErrorRes = externalSetupErrorRes,
-                    onOpenImportPairing = { showImportPairingDialog = true },
-                    onTestProvider = onTestProvider,
-                    onClearTestStatus = onClearTestStatus,
-                    onSubmitConnect = { providerConfig ->
-                        externalSetupErrorRes = null
-                        val isRecoveryMode = setupForm.unlockMethod == "recovery"
-                        val trimmedVault = setupForm.vaultId.trim()
-                        if (trimmedVault.isNotEmpty()) {
-                            onJoin(providerConfig, trimmedVault, setupForm.masterPassword)
-                        } else if (onDiscoverVaults != null) {
-                            onDiscoverVaults(providerConfig) { vaults ->
-                                when {
-                                    vaults.isEmpty() -> {
-                                        if (isRecoveryMode) {
-                                            externalSetupErrorRes = R.string.sync_recovery_no_vault_found
-                                        } else {
-                                            createVaultHelper(
-                                                providerConfig,
-                                                "default",
-                                                setupForm.selectedPresetScope,
-                                                setupForm.masterPassword,
-                                                setupForm.createRecoveryKey,
-                                            )
+            val syncSectionGroup = when (state.status.state) {
+                SyncLifecycleState.DISABLED -> 0
+                SyncLifecycleState.LOCKED -> 1
+                else -> 2
+            }
+            AnimatedContent(
+                targetState = syncSectionGroup,
+                transitionSpec = {
+                    sonaFadeThroughTransition() using SizeTransform(clip = true) { _, _ ->
+                        SonaNavMotion.fastSpatialSpringSpec()
+                    }
+                },
+                label = "syncLifecycleSection",
+                modifier = Modifier.fillMaxWidth(),
+            ) { group ->
+                when (group) {
+                    0 -> SyncSetupSection(
+                        form = setupForm,
+                        onFormChange = {
+                            externalSetupErrorRes = null
+                            setupForm = it
+                        },
+                        state = state,
+                        externalErrorRes = externalSetupErrorRes,
+                        onOpenImportPairing = { showImportPairingDialog = true },
+                        onTestProvider = onTestProvider,
+                        onClearTestStatus = onClearTestStatus,
+                        onSubmitConnect = { providerConfig ->
+                            externalSetupErrorRes = null
+                            val isRecoveryMode = setupForm.unlockMethod == "recovery"
+                            val trimmedVault = setupForm.vaultId.trim()
+                            if (trimmedVault.isNotEmpty()) {
+                                onJoin(providerConfig, trimmedVault, setupForm.masterPassword)
+                            } else if (onDiscoverVaults != null) {
+                                onDiscoverVaults(providerConfig) { vaults ->
+                                    when {
+                                        vaults.isEmpty() -> {
+                                            if (isRecoveryMode) {
+                                                externalSetupErrorRes =
+                                                    R.string.sync_recovery_no_vault_found
+                                            } else {
+                                                createVaultHelper(
+                                                    providerConfig,
+                                                    "default",
+                                                    setupForm.selectedPresetScope,
+                                                    setupForm.masterPassword,
+                                                    setupForm.createRecoveryKey,
+                                                )
+                                            }
+                                        }
+
+                                        vaults.size == 1 -> onJoin(
+                                            providerConfig,
+                                            vaults.first().vaultId,
+                                            setupForm.masterPassword,
+                                        )
+
+                                        else -> {
+                                            pendingConnectProvider = providerConfig
+                                            discoveredVaultsToResolve = vaults
                                         }
                                     }
-                                    vaults.size == 1 -> onJoin(
-                                        providerConfig,
-                                        vaults.first().vaultId,
-                                        setupForm.masterPassword,
-                                    )
-                                    else -> {
-                                        pendingConnectProvider = providerConfig
-                                        discoveredVaultsToResolve = vaults
-                                    }
                                 }
+                            } else if (isRecoveryMode) {
+                                externalSetupErrorRes = R.string.sync_recovery_no_vault_found
+                            } else {
+                                createVaultHelper(
+                                    providerConfig,
+                                    "default",
+                                    setupForm.selectedPresetScope,
+                                    setupForm.masterPassword,
+                                    setupForm.createRecoveryKey,
+                                )
                             }
-                        } else if (isRecoveryMode) {
-                            externalSetupErrorRes = R.string.sync_recovery_no_vault_found
-                        } else {
-                            createVaultHelper(
-                                providerConfig,
-                                "default",
-                                setupForm.selectedPresetScope,
-                                setupForm.masterPassword,
-                                setupForm.createRecoveryKey,
-                            )
-                        }
-                    },
-                )
+                        },
+                    )
 
-                SyncLifecycleState.LOCKED -> SyncLockedSection(
-                    state = state,
-                    onUnlock = onUnlock,
-                    onUnlockWithRecovery = onUnlockWithRecovery,
-                    onRequestDisconnect = { showDisconnectConfirm = true },
-                )
+                    1 -> SyncLockedSection(
+                        state = state,
+                        onUnlock = onUnlock,
+                        onUnlockWithRecovery = onUnlockWithRecovery,
+                        onRequestDisconnect = { showDisconnectConfirm = true },
+                    )
 
-                else -> SyncConnectedSection(
-                    state = state,
-                    onRunNow = onRunNow,
-                    onSetPaused = onSetPaused,
-                    onLock = onLock,
-                    onOpenPairDevice = { showPairDeviceModal = true },
-                    onChangePreset = onChangePreset,
-                    onGenerateRecoveryKey = onGenerateRecoveryKey,
-                    onExportRecoveryKey = onExportRecoveryKey,
-                    onConsumeRecoveryKey = onConsumeRecoveryKey,
-                    onChangePassword = onChangePassword,
-                    onClearPasswordChangedSuccess = onClearPasswordChangedSuccess,
-                    onLoadConflict = onLoadConflict,
-                    onResolveConflict = onResolveConflict,
-                    onRequestDisconnect = { showDisconnectConfirm = true },
-                )
+                    else -> SyncConnectedSection(
+                        state = state,
+                        onRunNow = onRunNow,
+                        onSetPaused = onSetPaused,
+                        onLock = onLock,
+                        onOpenPairDevice = { showPairDeviceModal = true },
+                        onChangePreset = onChangePreset,
+                        onGenerateRecoveryKey = onGenerateRecoveryKey,
+                        onExportRecoveryKey = onExportRecoveryKey,
+                        onConsumeRecoveryKey = onConsumeRecoveryKey,
+                        onChangePassword = onChangePassword,
+                        onClearPasswordChangedSuccess = onClearPasswordChangedSuccess,
+                        onLoadConflict = onLoadConflict,
+                        onResolveConflict = onResolveConflict,
+                        onRequestDisconnect = { showDisconnectConfirm = true },
+                    )
+                }
             }
         }
     }
@@ -307,6 +339,7 @@ internal fun SyncSettingsPane(
                         s3ForcePathStyle = payload.forcePathStyle,
                         vaultId = payload.vaultId,
                     )
+
                     is SyncPairingPayload.WebDav -> setupForm.copy(
                         protocolType = SyncProtocolType.WEBDAV,
                         selectedWebDavPreset = detectProviderPresetId(payload.serverUrl),

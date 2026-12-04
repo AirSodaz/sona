@@ -260,6 +260,7 @@ class MainActivity : AppCompatActivity() {
                 onResumeRecording = recordingViewModel::resumeRecording,
                 onStopRecording = recordingViewModel::stopRecording,
                 onRefreshLibrary = libraryViewModel::refresh,
+                onSilentRefreshLibrary = libraryViewModel::refreshSilently,
                 onLoadMoreLibrary = libraryViewModel::loadNextPage,
                 onRetryLibrary = libraryViewModel::retryList,
                 onLoadLibraryTranscript = libraryViewModel::loadTranscript,

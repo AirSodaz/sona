@@ -50,6 +50,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
 import com.sona.android.application.recording.TranscriptSegment
@@ -64,6 +65,7 @@ internal fun TranscriptStream(
     playbackPositionMillis: Long? = null,
     onSeek: (Long) -> Unit = {},
     onEditSegment: (String?) -> Unit = {},
+    extraBottomPadding: Dp = 0.dp,
 ) {
     if (segments.isEmpty()) {
         Box(modifier = modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -81,7 +83,7 @@ internal fun TranscriptStream(
     val activeIndex = playbackPositionMillis?.let { position ->
         segments.indexOfFirst { segment ->
             position >= (segment.startSeconds * 1_000).toLong() &&
-                position < (segment.endSeconds * 1_000).toLong()
+                    position < (segment.endSeconds * 1_000).toLong()
         }.takeIf { it >= 0 }
     }
     var followPlayback by remember { mutableStateOf(true) }
@@ -106,138 +108,139 @@ internal fun TranscriptStream(
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(vertical = 8.dp),
+            contentPadding = PaddingValues(top = 8.dp, bottom = 8.dp + extraBottomPadding),
         ) {
-        items(segments, key = TranscriptSegment::id) { segment ->
-            val active = playbackPositionMillis?.let { position ->
-                position >= (segment.startSeconds * 1_000).toLong() &&
-                    position < (segment.endSeconds * 1_000).toLong()
-            } == true
-            val isEditingTarget = editor?.active == true && editor.editingSegmentId == segment.id
+            items(segments, key = TranscriptSegment::id) { segment ->
+                val active = playbackPositionMillis?.let { position ->
+                    position >= (segment.startSeconds * 1_000).toLong() &&
+                            position < (segment.endSeconds * 1_000).toLong()
+                } == true
+                val isEditingTarget =
+                    editor?.active == true && editor.editingSegmentId == segment.id
 
-            val rowBackground by animateColorAsState(
-                targetValue = when {
-                    isEditingTarget -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                    active -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
-                    else -> Color.Transparent
-                },
-                label = "transcriptRowBg",
-            )
+                val rowBackground by animateColorAsState(
+                    targetValue = when {
+                        isEditingTarget -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                        active -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
+                        else -> Color.Transparent
+                    },
+                    label = "transcriptRowBg",
+                )
 
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(rowBackground)
-                    .clickable {
-                        if (editor?.active == true) {
-                            onEditSegment(segment.id)
-                        } else {
-                            onSeek((segment.startSeconds * 1_000).toLong())
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(rowBackground)
+                        .clickable {
+                            if (editor?.active == true) {
+                                onEditSegment(segment.id)
+                            } else {
+                                onSeek((segment.startSeconds * 1_000).toLong())
+                            }
                         }
-                    }
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = if (active) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerHigh
-                        },
-                        contentColor = if (active) {
-                            MaterialTheme.colorScheme.onPrimary
-                        } else {
-                            MaterialTheme.colorScheme.primary
-                        },
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(
-                            text = formatMediaTime((segment.startSeconds * 1_000).toLong()),
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFeatureSettings = "tnum",
-                            ),
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                        )
-                    }
-
-                    segment.speaker?.label?.takeIf(String::isNotBlank)?.let { speaker ->
                         Surface(
                             shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                            color = if (active) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            },
+                            contentColor = if (active) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            },
                         ) {
                             Text(
-                                text = speaker,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                text = formatMediaTime((segment.startSeconds * 1_000).toLong()),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFeatureSettings = "tnum",
+                                ),
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            )
+                        }
+
+                        segment.speaker?.label?.takeIf(String::isNotBlank)?.let { speaker ->
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                            ) {
+                                Text(
+                                    text = speaker,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.weight(1f))
+
+                        if (editor?.active == true) {
+                            Icon(
+                                imageVector = Icons.Rounded.Edit,
+                                contentDescription = stringResource(R.string.transcript_edit),
+                                tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.8f),
+                                modifier = Modifier.size(16.dp),
                             )
                         }
                     }
 
-                    Spacer(Modifier.weight(1f))
+                    Text(
+                        text = highlightedSegmentText(
+                            segment = segment,
+                            playbackPositionMillis = playbackPositionMillis,
+                            highlightColor = MaterialTheme.colorScheme.primaryContainer,
+                        ),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
 
-                    if (editor?.active == true) {
-                        Icon(
-                            imageVector = Icons.Rounded.Edit,
-                            contentDescription = stringResource(R.string.transcript_edit),
-                            tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.8f),
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                }
-
-                Text(
-                    text = highlightedSegmentText(
-                        segment = segment,
-                        playbackPositionMillis = playbackPositionMillis,
-                        highlightColor = MaterialTheme.colorScheme.primaryContainer,
-                    ),
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-
-                segment.translation?.takeIf(String::isNotBlank)?.let { translation ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(IntrinsicSize.Min)
-                            .padding(top = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Box(
+                    segment.translation?.takeIf(String::isNotBlank)?.let { translation ->
+                        Row(
                             modifier = Modifier
-                                .width(2.5.dp)
-                                .fillMaxHeight()
-                                .background(
-                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
-                                    shape = RoundedCornerShape(2.dp),
-                                ),
-                        )
-                        Text(
-                            text = translation,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.weight(1f),
-                        )
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Min)
+                                .padding(top = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(2.5.dp)
+                                    .fillMaxHeight()
+                                    .background(
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+                                        shape = RoundedCornerShape(2.dp),
+                                    ),
+                            )
+                            Text(
+                                text = translation,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
                 }
-            }
 
-            HorizontalDivider(
-                modifier = Modifier.padding(horizontal = 14.dp),
-                thickness = 0.5.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
-            )
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 14.dp),
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
+                )
+            }
         }
-    }
 
         AnimatedVisibility(
             visible = !followPlayback && activeIndex != null && editor?.active != true,

@@ -22,8 +22,6 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -31,7 +29,6 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -124,6 +121,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.lerp
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -134,13 +132,12 @@ import com.sona.android.app.feature.settings.OnlineModelsUiState
 import com.sona.android.app.feature.settings.RecognitionSettingsUiState
 import com.sona.android.app.feature.settings.onlineProviderDisplayName
 import com.sona.android.app.navigation.SonaNavMotion
+import com.sona.android.app.navigation.blockPointerEventsWhen
 import com.sona.android.app.navigation.rememberDynamicRoundedCornerShape
 import com.sona.android.app.notification.SonaNotificationChannels
-import com.sona.android.app.ui.component.SonaMiniWaveform
 import com.sona.android.app.ui.component.SonaWaveform
 import com.sona.android.app.ui.component.toWaveformVisualMode
 import com.sona.android.app.ui.theme.LocalSonaRecordingColor
-import com.sona.android.app.ui.theme.LocalSonaRecordingContainerColor
 import com.sona.android.app.ui.theme.LocalSonaSemanticColors
 import com.sona.android.application.recording.AsrMode
 import com.sona.android.application.recording.AsrModelSelection
@@ -153,133 +150,6 @@ import com.sona.android.application.recording.TranscriptSegment
 import kotlinx.coroutines.launch
 import kotlin.coroutines.cancellation.CancellationException
 
-/**
- * Persistent floating mini-bar displayed above the dock when a live recording
- * is running in the background while the user browses the library or settings.
- */
-@Composable
-internal fun RecordMiniBar(
-    recordingState: LiveRecordingState,
-    onExpand: () -> Unit,
-    onPause: () -> Unit,
-    onResume: () -> Unit,
-    onStop: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val recordingColor = LocalSonaRecordingColor.current
-    val isRecording = recordingState is LiveRecordingState.Recording
-    val isPaused = (recordingState as? LiveRecordingState.Recording)?.isPaused == true
-    val isBusy = recordingState is LiveRecordingState.Preparing ||
-        recordingState is LiveRecordingState.Stopping
-    val elapsedMillis = (recordingState as? LiveRecordingState.Recording)?.elapsedMillis ?: 0L
-    val audioBands = (recordingState as? LiveRecordingState.Recording)?.audioBands ?: AudioEnergyBands()
-    val latestText = (recordingState as? LiveRecordingState.Recording)?.segments
-        ?.lastOrNull()?.text?.takeIf { it.isNotBlank() }
-
-    Surface(
-        modifier = modifier
-            .widthIn(max = 480.dp)
-            .fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-        tonalElevation = 4.dp,
-        shadowElevation = 6.dp,
-        border = BorderStroke(
-            width = 0.8.dp,
-            color = recordingColor.copy(alpha = 0.3f),
-        ),
-        onClick = onExpand,
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            if (isBusy) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(18.dp),
-                    strokeWidth = 2.dp,
-                )
-            } else {
-                SonaMiniWaveform(
-                    audioBands = audioBands,
-                    mode = recordingState.toWaveformVisualMode(),
-                    width = 36.dp,
-                    height = 24.dp,
-                )
-            }
-
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = formatRecordingTimer(elapsedMillis),
-                        style = MaterialTheme.typography.titleSmall.copy(
-                            fontFeatureSettings = "tnum",
-                        ),
-                        fontWeight = FontWeight.Bold,
-                        color = if (isRecording && !isPaused) recordingColor else MaterialTheme.colorScheme.onSurface,
-                    )
-                    Text(
-                        text = stringResource(
-                            when {
-                                recordingState is LiveRecordingState.Preparing -> R.string.recording_preparing
-                                recordingState is LiveRecordingState.Stopping -> R.string.recording_stopping
-                                isPaused -> R.string.recording_paused
-                                else -> R.string.recording_active
-                            },
-                        ),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                if (latestText != null) {
-                    Text(
-                        text = latestText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-
-            if (isRecording) {
-                FilledTonalIconButton(
-                    onClick = { if (isPaused) onResume() else onPause() },
-                    modifier = Modifier.size(36.dp),
-                ) {
-                    Icon(
-                        imageVector = if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                        contentDescription = stringResource(
-                            if (isPaused) R.string.record_resume_description else R.string.record_pause_description,
-                        ),
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-                FilledTonalIconButton(
-                    onClick = onStop,
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = LocalSonaRecordingContainerColor.current,
-                        contentColor = LocalSonaSemanticColors.current.onRecordingContainer,
-                    ),
-                    modifier = Modifier.size(36.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Stop,
-                        contentDescription = stringResource(R.string.record_stop_description),
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
-        }
-    }
-}
-
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun RecordScreen(
@@ -288,6 +158,7 @@ internal fun RecordScreen(
     onlineModelsState: OnlineModelsUiState = OnlineModelsUiState(),
     recognitionSettings: RecognitionSettingsUiState,
     isExpanded: Boolean = true,
+    openProgressProvider: () -> Float = { 1f },
     persistedSegments: List<TranscriptSegment> = emptyList(),
     completedToast: LiveRecordingState.Completed? = null,
     autoStartRequestToken: Int = 0,
@@ -367,7 +238,7 @@ internal fun RecordScreen(
 
     val permissionGranted = remember(permissionRevision, context) {
         context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
-            PackageManager.PERMISSION_GRANTED
+                PackageManager.PERMISSION_GRANTED
     }
     val shouldShowRationale = remember(permissionRevision, activity) {
         activity?.shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO) == true
@@ -377,8 +248,8 @@ internal fun RecordScreen(
     }
     val notificationPermissionGranted = remember(permissionRevision, context) {
         Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-            context.checkSelfPermission(SonaNotificationChannels.PERMISSION_POST_NOTIFICATIONS) ==
-            PackageManager.PERMISSION_GRANTED
+                context.checkSelfPermission(SonaNotificationChannels.PERMISSION_POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
     }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -430,7 +301,7 @@ internal fun RecordScreen(
             if (event == Lifecycle.Event.ON_RESUME) {
                 permissionRevision += 1
                 val isGranted = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
-                    PackageManager.PERMISSION_GRANTED
+                        PackageManager.PERMISSION_GRANTED
                 if (isGranted) {
                     permissionIssue = null
                 } else if (effectiveHasRequestedPermission) {
@@ -458,7 +329,7 @@ internal fun RecordScreen(
     val presentation = recordingState.toRecordingPresentation()
     val liveSelection = recognitionSettings.liveSelection
     val onlineCredentialConfigured = liveSelection is AsrModelSelection.Online &&
-        liveSelection.providerId in onlineModelsState.configuredProviderIds
+            liveSelection.providerId in onlineModelsState.configuredProviderIds
     val bootstrapReady = bootstrapState is SonaBootstrapUiState.Ready && when (liveSelection) {
         is AsrModelSelection.Online -> bootstrapState.snapshot.onlineStreamingAvailable
         is AsrModelSelection.Local -> bootstrapState.snapshot.localStreamingSessionAvailable
@@ -469,12 +340,13 @@ internal fun RecordScreen(
         is AsrModelSelection.Local -> recognitionSettings.installedModels.none {
             it.id == liveSelection.modelId
         }
+
         null -> true
     }
     val elapsedMillis = (recordingState as? LiveRecordingState.Recording)?.elapsedMillis ?: 0L
     val isActive = recordingState is LiveRecordingState.Preparing ||
-        recordingState is LiveRecordingState.Recording ||
-        recordingState is LiveRecordingState.Stopping
+            recordingState is LiveRecordingState.Recording ||
+            recordingState is LiveRecordingState.Stopping
 
     val requestRecording = {
         if (configurationMissing || recordingState is LiveRecordingState.NeedsConfiguration) {
@@ -493,14 +365,17 @@ internal fun RecordScreen(
             ) {
                 MicrophonePermissionDecision.START_RECORDING ->
                     startAfterOptionalNotificationPermission()
+
                 MicrophonePermissionDecision.REQUEST_PERMISSION -> {
                     markMicPermissionRequested()
                     permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                 }
+
                 MicrophonePermissionDecision.SHOW_RATIONALE -> {
                     permissionIssue = MicrophonePermissionDecision.SHOW_RATIONALE
                     setupSheetVisible = true
                 }
+
                 MicrophonePermissionDecision.OPEN_APP_SETTINGS -> {
                     permissionIssue = MicrophonePermissionDecision.OPEN_APP_SETTINGS
                     setupSheetVisible = true
@@ -584,14 +459,17 @@ internal fun RecordScreen(
     val dragDismissVelocityThresholdPx = with(density) { 400.dp.toPx() }
     val dragCancelVelocityThresholdPx = with(density) { 250.dp.toPx() }
     val sheetCornerShape = rememberDynamicRoundedCornerShape {
+        val openP = openProgressProvider().coerceIn(0f, 1f)
         val p = predictiveProgress.value
         val dragRatio = (sheetDragOffsetY.value / 120.dp.toPx()).coerceIn(0f, 1f)
-        val activeRatio = maxOf(p, dragRatio)
+        val activeRatio = maxOf(p, dragRatio, 1f - openP)
         28.dp.toPx() * activeRatio
     }
     var containerCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var topBarCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val currentMinimizeRecordScreen by rememberUpdatedState(minimizeRecordScreen)
+    val currentOpenProgressProvider by rememberUpdatedState(openProgressProvider)
+    val currentIsExpanded by rememberUpdatedState(isExpanded)
 
     Box(
         modifier = Modifier
@@ -600,6 +478,9 @@ internal fun RecordScreen(
             .pointerInput(density) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
+                    if (!currentIsExpanded) {
+                        return@awaitEachGesture
+                    }
                     val container = containerCoords
                     val bar = topBarCoords
                     if (container == null || !container.isAttached || bar == null || !bar.isAttached) {
@@ -614,17 +495,18 @@ internal fun RecordScreen(
                     velocityTracker.addPosition(down.uptimeMillis, down.position)
                     var currentDragY = sheetDragOffsetY.value
                     var started = false
-                    val dragStart = awaitVerticalTouchSlopOrCancellation(down.id) { change, overSlop ->
-                        if (overSlop > 0f) {
-                            change.consume()
-                            started = true
-                            velocityTracker.addPosition(change.uptimeMillis, change.position)
-                            currentDragY = (currentDragY + overSlop).coerceAtLeast(0f)
-                            sheetCoroutineScope.launch {
-                                sheetDragOffsetY.snapTo(currentDragY)
+                    val dragStart =
+                        awaitVerticalTouchSlopOrCancellation(down.id) { change, overSlop ->
+                            if (overSlop > 0f) {
+                                change.consume()
+                                started = true
+                                velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                currentDragY = (currentDragY + overSlop).coerceAtLeast(0f)
+                                sheetCoroutineScope.launch {
+                                    sheetDragOffsetY.snapTo(currentDragY)
+                                }
                             }
                         }
-                    }
                     if (!started || dragStart == null) return@awaitEachGesture
 
                     val completed = verticalDrag(dragStart.id) { dragChange ->
@@ -652,7 +534,7 @@ internal fun RecordScreen(
                         sheetCoroutineScope.launch {
                             sheetDragOffsetY.animateTo(
                                 targetValue = 0f,
-                                animationSpec = spring(dampingRatio = 0.8f, stiffness = 380f),
+                                animationSpec = SonaNavMotion.recordSheetDragCancelSpringSpec(),
                             )
                         }
                     }
@@ -662,21 +544,28 @@ internal fun RecordScreen(
         Surface(
             modifier = Modifier
                 .fillMaxSize()
+                .blockPointerEventsWhen { !currentIsExpanded }
                 .graphicsLayer {
-                    val p = predictiveProgress.value.coerceIn(0f, 1f)
-                    val dragY = sheetDragOffsetY.value.coerceAtLeast(0f)
-                    val dragRatio = (dragY / dragDismissThresholdPx).coerceIn(0f, 1f)
-                    val scale = 1f - (p * 0.10f) - (dragRatio * 0.04f)
-                    val edgeSign = if (predictiveSwipeEdge == BackEventCompat.EDGE_RIGHT) -1f else 1f
-                    scaleX = scale
-                    scaleY = scale
-                    translationX = p * predictiveShiftPx * edgeSign
-                    translationY = dragY + (p * predictiveDropPx)
-                    val activeRatio = maxOf(p, dragRatio)
-                    if (activeRatio > 0.01f && maxPredictiveCornerPx > 0f) {
+                    val openP = currentOpenProgressProvider().coerceIn(0f, 1f)
+                    val transform = computeRecordSheetTransform(
+                        openProgress = openP,
+                        predictiveProgress = predictiveProgress.value,
+                        dragOffsetPx = sheetDragOffsetY.value,
+                        dragDismissThresholdPx = dragDismissThresholdPx,
+                        containerHeightPx = size.height,
+                        predictiveShiftPx = predictiveShiftPx,
+                        predictiveDropPx = predictiveDropPx,
+                        swipeEdge = predictiveSwipeEdge,
+                    )
+                    scaleX = transform.scale
+                    scaleY = transform.scale
+                    translationX = transform.translationX
+                    translationY = transform.translationY
+                    alpha = transform.alpha
+                    if (transform.cornerRatio > 0.01f && maxPredictiveCornerPx > 0f) {
                         shape = sheetCornerShape
                         clip = true
-                        shadowElevation = sheetElevationPx * activeRatio
+                        shadowElevation = sheetElevationPx * transform.cornerRatio
                     }
                 },
             color = MaterialTheme.colorScheme.background,
@@ -696,8 +585,10 @@ internal fun RecordScreen(
                     // 1. Minimalist Single-Row Top Bar (Engine Selector or Live Status + Timer)
                     val recordingColor = LocalSonaRecordingColor.current
                     val isRecording = recordingState is LiveRecordingState.Recording
-                    val isPaused = (recordingState as? LiveRecordingState.Recording)?.isPaused == true
-                    val statusCategory = recordingStatusForDisplay(recordingState, configurationMissing)
+                    val isPaused =
+                        (recordingState as? LiveRecordingState.Recording)?.isPaused == true
+                    val statusCategory =
+                        recordingStatusForDisplay(recordingState, configurationMissing)
 
                     Row(
                         modifier = Modifier
@@ -726,7 +617,7 @@ internal fun RecordScreen(
                                 targetState = isActive,
                                 transitionSpec = {
                                     fadeIn(animationSpec = topBarMotionScheme.fastEffectsSpec()) togetherWith
-                                        fadeOut(animationSpec = topBarMotionScheme.fastEffectsSpec())
+                                            fadeOut(animationSpec = topBarMotionScheme.fastEffectsSpec())
                                 },
                                 label = "topBarCenter",
                             ) { active ->
@@ -750,7 +641,9 @@ internal fun RecordScreen(
                                             },
                                         )
                                         Text(
-                                            text = liveSelection.liveModelSummary(recognitionSettings),
+                                            text = liveSelection.liveModelSummary(
+                                                recognitionSettings
+                                            ),
                                             style = MaterialTheme.typography.labelLarge,
                                             color = if (configurationMissing) {
                                                 MaterialTheme.colorScheme.error
@@ -777,7 +670,7 @@ internal fun RecordScreen(
                                             initialValue = 1f,
                                             targetValue = 0.28f,
                                             animationSpec = infiniteRepeatable(
-                                                animation = tween(680),
+                                                animation = SonaNavMotion.pulseBreathTweenSpec(),
                                                 repeatMode = RepeatMode.Reverse,
                                             ),
                                             label = "topBarPulseAlpha",
@@ -786,7 +679,10 @@ internal fun RecordScreen(
                                         null
                                     }
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                                        modifier = Modifier.padding(
+                                            horizontal = 8.dp,
+                                            vertical = 8.dp
+                                        ),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
@@ -801,7 +697,9 @@ internal fun RecordScreen(
                                             Box(
                                                 modifier = Modifier
                                                     .size(8.dp)
-                                                    .graphicsLayer { alpha = pulseAlphaState?.value ?: 0.85f }
+                                                    .graphicsLayer {
+                                                        alpha = pulseAlphaState?.value ?: 0.85f
+                                                    }
                                                     .background(
                                                         color = if (isPaused) {
                                                             MaterialTheme.colorScheme.tertiary
@@ -873,9 +771,13 @@ internal fun RecordScreen(
                             permissionIssue = permissionIssue,
                             onOpenSetup = { setupSheetVisible = true },
                             showNotificationNotice = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                !notificationPermissionGranted &&
-                                effectiveHasRequestedNotificationPermission,
-                            onOpenNotificationSettings = { SonaNotificationChannels.openNotificationSettings(context) },
+                                    !notificationPermissionGranted &&
+                                    effectiveHasRequestedNotificationPermission,
+                            onOpenNotificationSettings = {
+                                SonaNotificationChannels.openNotificationSettings(
+                                    context
+                                )
+                            },
                             shouldShowNotificationRationale = shouldShowNotificationRationale,
                         )
                     }
@@ -945,10 +847,12 @@ internal fun AsrModelSelection?.liveModelSummary(state: RecognitionSettingsUiSta
         is AsrModelSelection.Local -> state.installedModels.firstOrNull { it.id == modelId }
             ?.displayName
             ?: stringResource(R.string.local_model_not_installed)
+
         is AsrModelSelection.Online -> {
             val providerName = onlineProviderDisplayName(providerId)
             if (modelId.isNullOrBlank()) providerName else "$providerName · $modelId"
         }
+
         null -> stringResource(R.string.local_model_not_installed)
     }
 
@@ -994,9 +898,11 @@ private fun FlowingTranscriptStream(
     LaunchedEffect(segments.size, lastSegment?.id, lastSegment?.text) {
         if (segments.isNotEmpty() && autoFollow) {
             withFrameNanos { }
-            val lastItem = listState.layoutInfo.visibleItemsInfo.lastOrNull { it.index == segments.lastIndex }
+            val lastItem =
+                listState.layoutInfo.visibleItemsInfo.lastOrNull { it.index == segments.lastIndex }
             if (lastItem != null) {
-                val viewportBottom = listState.layoutInfo.viewportEndOffset - listState.layoutInfo.afterContentPadding
+                val viewportBottom =
+                    listState.layoutInfo.viewportEndOffset - listState.layoutInfo.afterContentPadding
                 val overflow = (lastItem.offset + lastItem.size) - viewportBottom
                 if (overflow > 0) {
                     listState.scrollBy(overflow.toFloat())
@@ -1164,8 +1070,10 @@ private fun RecordControlDeck(
     val deckMode = when {
         state is LiveRecordingState.Preparing || state is LiveRecordingState.Stopping ->
             RecordControlDeckMode.BUSY
+
         state is LiveRecordingState.Recording ->
             RecordControlDeckMode.RECORDING
+
         else ->
             RecordControlDeckMode.IDLE
     }
@@ -1186,18 +1094,18 @@ private fun RecordControlDeck(
             targetState = deckMode,
             transitionSpec = {
                 (
-                    fadeIn(animationSpec = motionScheme.fastEffectsSpec()) +
-                        scaleIn(
-                            initialScale = 0.94f,
-                            animationSpec = motionScheme.fastSpatialSpec(),
+                        fadeIn(animationSpec = motionScheme.fastEffectsSpec()) +
+                                scaleIn(
+                                    initialScale = 0.94f,
+                                    animationSpec = motionScheme.fastSpatialSpec(),
+                                )
+                        ) togetherWith (
+                        fadeOut(animationSpec = motionScheme.fastEffectsSpec()) +
+                                scaleOut(
+                                    targetScale = 0.94f,
+                                    animationSpec = motionScheme.fastSpatialSpec(),
+                                )
                         )
-                    ) togetherWith (
-                    fadeOut(animationSpec = motionScheme.fastEffectsSpec()) +
-                        scaleOut(
-                            targetScale = 0.94f,
-                            animationSpec = motionScheme.fastSpatialSpec(),
-                        )
-                    )
             },
             label = "recordControlDeckMode",
         ) { mode ->
@@ -1223,6 +1131,7 @@ private fun RecordControlDeck(
                         )
                     }
                 }
+
                 RecordControlDeckMode.RECORDING -> {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1279,6 +1188,7 @@ private fun RecordControlDeck(
                         }
                     }
                 }
+
                 RecordControlDeckMode.IDLE -> {
                     val enabled = presentation.isStartAvailable
                     Button(
@@ -1451,11 +1361,13 @@ private fun RecordingNotices(
         when (state.inputStatus) {
             AudioInputStatus.Active,
             is AudioInputStatus.DeviceChanged,
-            -> Unit
+                -> Unit
+
             AudioInputStatus.Silenced -> NoticePill(
                 text = stringResource(R.string.microphone_silenced),
                 isWarning = true,
             )
+
             AudioInputStatus.MonitoringUnavailable -> NoticePill(
                 text = stringResource(R.string.microphone_monitoring_unavailable),
             )
@@ -1537,7 +1449,8 @@ private fun LiveEngineSelectorSheet(
     onOpenOnlineProvider: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val localStreamingModels = recognitionSettings.installedModels.filter { it.supports(AsrMode.STREAMING) }
+    val localStreamingModels =
+        recognitionSettings.installedModels.filter { it.supports(AsrMode.STREAMING) }
     val current = recognitionSettings.liveSelection
     val onlineOptions = buildLiveOnlineEngineOptions(
         onlineModelsState = onlineModelsState,
@@ -1626,7 +1539,8 @@ internal fun buildLiveOnlineEngineOptions(
 ): List<LiveOnlineEngineOption> {
     val streamingProviders = onlineModelsState.providers.filter { it.supportsStreaming }
     if (streamingProviders.isEmpty()) {
-        val configured = OnlineAsrProviderIds.VOLCENGINE_DOUBAO in onlineModelsState.configuredProviderIds
+        val configured =
+            OnlineAsrProviderIds.VOLCENGINE_DOUBAO in onlineModelsState.configuredProviderIds
         return listOf(
             LiveOnlineEngineOption(
                 providerId = OnlineAsrProviderIds.VOLCENGINE_DOUBAO,
@@ -1634,7 +1548,7 @@ internal fun buildLiveOnlineEngineOptions(
                 modelDisplayName = null,
                 configured = configured,
                 selected = currentSelection is AsrModelSelection.Online &&
-                    currentSelection.providerId == OnlineAsrProviderIds.VOLCENGINE_DOUBAO,
+                        currentSelection.providerId == OnlineAsrProviderIds.VOLCENGINE_DOUBAO,
             ),
         )
     }
@@ -1647,14 +1561,14 @@ internal fun buildLiveOnlineEngineOptions(
         if (configured && addedStreamingModels.isNotEmpty()) {
             addedStreamingModels.map { model ->
                 val isSelected = currentSelection is AsrModelSelection.Online &&
-                    currentSelection.providerId == provider.id &&
-                    (
-                        currentSelection.modelId == model.id ||
-                            (
-                                currentSelection.modelId.isNullOrBlank() &&
-                                    (model.isDefault || addedStreamingModels.size == 1)
+                        currentSelection.providerId == provider.id &&
+                        (
+                                currentSelection.modelId == model.id ||
+                                        (
+                                                currentSelection.modelId.isNullOrBlank() &&
+                                                        (model.isDefault || addedStreamingModels.size == 1)
+                                                )
                                 )
-                        )
                 LiveOnlineEngineOption(
                     providerId = provider.id,
                     modelId = model.id,
@@ -1669,12 +1583,15 @@ internal fun buildLiveOnlineEngineOptions(
                 ?.modelId
                 ?.takeIf { candidate ->
                     candidate.isNotBlank() &&
-                        provider.models.firstOrNull { it.id == candidate }?.supports(AsrMode.STREAMING) != false
+                            provider.models.firstOrNull { it.id == candidate }
+                                ?.supports(AsrMode.STREAMING) != false
                 }
             val configuredModel = config.model?.takeIf { candidate ->
-                provider.models.firstOrNull { it.id == candidate }?.supports(AsrMode.STREAMING) != false
+                provider.models.firstOrNull { it.id == candidate }
+                    ?.supports(AsrMode.STREAMING) != false
             }
-            val fallbackModelId = activeModelId ?: configuredModel ?: provider.defaultModelId(AsrMode.STREAMING)
+            val fallbackModelId =
+                activeModelId ?: configuredModel ?: provider.defaultModelId(AsrMode.STREAMING)
             listOf(
                 LiveOnlineEngineOption(
                     providerId = provider.id,
@@ -1682,7 +1599,7 @@ internal fun buildLiveOnlineEngineOptions(
                     modelDisplayName = null,
                     configured = configured,
                     selected = currentSelection is AsrModelSelection.Online &&
-                        currentSelection.providerId == provider.id,
+                            currentSelection.providerId == provider.id,
                 ),
             )
         }
@@ -1720,7 +1637,11 @@ private fun EngineOptionRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
                 Text(
                     subtitle,
                     style = MaterialTheme.typography.bodySmall,
@@ -1774,8 +1695,10 @@ private fun RecordingSetupSheet(
                     when {
                         permissionIssue == MicrophonePermissionDecision.SHOW_RATIONALE ->
                             R.string.microphone_permission_rationale
+
                         permissionIssue == MicrophonePermissionDecision.OPEN_APP_SETTINGS ->
                             R.string.microphone_permission_settings
+
                         configurationMissing -> R.string.record_setup_sheet_body
                         bootstrapState is SonaBootstrapUiState.Error -> R.string.status_error
                         else -> R.string.status_loading
@@ -1795,6 +1718,7 @@ private fun RecordingSetupSheet(
                         Text(stringResource(R.string.action_grant_permission))
                     }
                 }
+
                 permissionIssue == MicrophonePermissionDecision.OPEN_APP_SETTINGS -> {
                     Button(
                         onClick = onOpenAppSettings,
@@ -1804,6 +1728,7 @@ private fun RecordingSetupSheet(
                         Text(stringResource(R.string.action_open_app_settings))
                     }
                 }
+
                 configurationMissing -> {
                     Button(
                         onClick = if (liveSelection is AsrModelSelection.Online) {
@@ -1824,6 +1749,7 @@ private fun RecordingSetupSheet(
                         Text(stringResource(R.string.recognition_live_model))
                     }
                 }
+
                 bootstrapState is SonaBootstrapUiState.Error -> {
                     Button(
                         onClick = onRetryBootstrap,
@@ -1870,6 +1796,7 @@ private fun BootstrapStatus(
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
+
                 is SonaBootstrapUiState.Ready -> Unit
                 is SonaBootstrapUiState.Error -> {
                     Text(
@@ -1908,6 +1835,7 @@ private fun RecordingStatusCategory.labelRes(): Int = when (this) {
     RecordingStatusCategory.COMPLETED_WITH_WARNING -> R.string.recording_completed_warning
     RecordingStatusCategory.INVALID_CONFIGURATION_FAILURE ->
         R.string.recording_invalid_configuration
+
     RecordingStatusCategory.STARTUP_FAILURE -> R.string.recording_startup_failed
     RecordingStatusCategory.AUDIO_FAILURE -> R.string.recording_audio_failed
     RecordingStatusCategory.STREAMING_FAILURE -> R.string.recording_streaming_failed
@@ -1934,6 +1862,45 @@ private fun Context.openAppSettings() {
             ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         )
     }
+}
+
+internal data class RecordSheetTransform(
+    val scale: Float,
+    val translationX: Float,
+    val translationY: Float,
+    val alpha: Float,
+    val cornerRatio: Float,
+)
+
+internal fun computeRecordSheetTransform(
+    openProgress: Float,
+    predictiveProgress: Float,
+    dragOffsetPx: Float,
+    dragDismissThresholdPx: Float,
+    containerHeightPx: Float,
+    predictiveShiftPx: Float,
+    predictiveDropPx: Float,
+    swipeEdge: Int,
+): RecordSheetTransform {
+    val openP = openProgress.coerceIn(0f, 1f)
+    val p = predictiveProgress.coerceIn(0f, 1f)
+    val dragY = dragOffsetPx.coerceAtLeast(0f)
+    val dragRatio = if (dragDismissThresholdPx > 0f) {
+        (dragY / dragDismissThresholdPx).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val edgeSign = SonaNavMotion.resolvePredictiveBackSign(swipeEdge)
+    val modalOffsetY = (1f - openP) * (containerHeightPx * 0.52f)
+    val modalScale = lerp(0.95f, 1f, openP)
+    val gestureScale = 1f - (p * 0.10f) - (dragRatio * 0.04f)
+    return RecordSheetTransform(
+        scale = modalScale * gestureScale,
+        translationX = p * predictiveShiftPx * edgeSign,
+        translationY = dragY + (p * predictiveDropPx) + modalOffsetY,
+        alpha = openP * (1f - p * 0.15f),
+        cornerRatio = maxOf(p, dragRatio, 1f - openP),
+    )
 }
 
 internal fun shouldDismissRecordSheetDrag(
