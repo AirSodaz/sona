@@ -464,6 +464,7 @@ internal fun RecordScreen(
     var topBarCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val currentMinimizeRecordScreen by rememberUpdatedState(minimizeRecordScreen)
     val currentOpenProgressProvider by rememberUpdatedState(openProgressProvider)
+    val currentIsExpanded by rememberUpdatedState(isExpanded)
 
     Box(
         modifier = Modifier
@@ -472,6 +473,9 @@ internal fun RecordScreen(
             .pointerInput(density) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
+                    if (!currentIsExpanded) {
+                        return@awaitEachGesture
+                    }
                     val container = containerCoords
                     val bar = topBarCoords
                     if (container == null || !container.isAttached || bar == null || !bar.isAttached) {

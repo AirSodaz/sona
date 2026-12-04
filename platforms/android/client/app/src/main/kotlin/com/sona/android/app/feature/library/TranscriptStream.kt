@@ -50,6 +50,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
 import com.sona.android.application.recording.TranscriptSegment
@@ -64,6 +65,7 @@ internal fun TranscriptStream(
     playbackPositionMillis: Long? = null,
     onSeek: (Long) -> Unit = {},
     onEditSegment: (String?) -> Unit = {},
+    extraBottomPadding: Dp = 0.dp,
 ) {
     if (segments.isEmpty()) {
         Box(modifier = modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -106,7 +108,7 @@ internal fun TranscriptStream(
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(vertical = 8.dp),
+            contentPadding = PaddingValues(top = 8.dp, bottom = 8.dp + extraBottomPadding),
         ) {
         items(segments, key = TranscriptSegment::id) { segment ->
             val active = playbackPositionMillis?.let { position ->

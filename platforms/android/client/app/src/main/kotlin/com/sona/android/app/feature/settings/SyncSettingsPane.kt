@@ -1,7 +1,7 @@
 package com.sona.android.app.feature.settings
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.SizeTransform
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -213,11 +213,13 @@ internal fun SyncSettingsPane(
             }
             AnimatedContent(
                 targetState = syncSectionGroup,
-                transitionSpec = { sonaFadeThroughTransition() },
+                transitionSpec = {
+                    sonaFadeThroughTransition() using SizeTransform(clip = true) { _, _ ->
+                        SonaNavMotion.fastSpatialSpringSpec()
+                    }
+                },
                 label = "syncLifecycleSection",
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .animateContentSize(animationSpec = SonaNavMotion.fastSpatialSpringSpec()),
+                modifier = Modifier.fillMaxWidth(),
             ) { group ->
                 when (group) {
                     0 -> SyncSetupSection(

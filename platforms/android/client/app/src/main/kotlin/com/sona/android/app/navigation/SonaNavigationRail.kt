@@ -148,6 +148,7 @@ fun SonaNavigationRail(
                     SonaCreateActionButton(
                         recordingState = recordingState,
                         hideButton = hideCreateButton || actionRevealProgress <= 0.01f,
+                        verticalActiveLayout = true,
                         onClick = onCreateClick,
                         onBoundsChanged = onCreateAnchorBoundsChanged,
                     )

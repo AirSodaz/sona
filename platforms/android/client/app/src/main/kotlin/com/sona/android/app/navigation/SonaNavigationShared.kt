@@ -365,7 +365,7 @@ internal fun SonaAdaptiveActionRowOrColumnLayout(
                 if (actionBeforeNav) {
                     if (p > 0.01f) {
                         val actionX = actionSlotWidth - actionPlaceable.width
-                        actionPlaceable.placeWithLayer(x = actionX, y = actionY) {
+                        actionPlaceable.placeRelativeWithLayer(x = actionX, y = actionY) {
                             val s = lerp(0.80f, 1f, p)
                             scaleX = s
                             scaleY = s
@@ -377,7 +377,7 @@ internal fun SonaAdaptiveActionRowOrColumnLayout(
                     navPlaceable.placeRelative(x = 0, y = navY)
                     if (p > 0.01f) {
                         val actionX = navPlaceable.width + gapPx
-                        actionPlaceable.placeWithLayer(x = actionX, y = actionY) {
+                        actionPlaceable.placeRelativeWithLayer(x = actionX, y = actionY) {
                             val s = lerp(0.80f, 1f, p)
                             scaleX = s
                             scaleY = s
@@ -399,7 +399,7 @@ internal fun SonaAdaptiveActionRowOrColumnLayout(
                 if (actionBeforeNav) {
                     if (p > 0.01f) {
                         val actionY = actionSlotHeight - actionPlaceable.height
-                        actionPlaceable.placeWithLayer(x = actionX, y = actionY) {
+                        actionPlaceable.placeRelativeWithLayer(x = actionX, y = actionY) {
                             val s = lerp(0.80f, 1f, p)
                             scaleX = s
                             scaleY = s
@@ -411,7 +411,7 @@ internal fun SonaAdaptiveActionRowOrColumnLayout(
                     navPlaceable.placeRelative(x = navX, y = 0)
                     if (p > 0.01f) {
                         val actionY = navPlaceable.height + gapPx
-                        actionPlaceable.placeWithLayer(x = actionX, y = actionY) {
+                        actionPlaceable.placeRelativeWithLayer(x = actionX, y = actionY) {
                             val s = lerp(0.80f, 1f, p)
                             scaleX = s
                             scaleY = s
@@ -608,6 +608,7 @@ internal fun SonaCreateActionButton(
     modifier: Modifier = Modifier,
     timerHorizontalPadding: Dp = SonaNavChromeTokens.TimerHorizontalPadding,
     shadowElevation: Dp = SonaNavChromeTokens.Elevation,
+    verticalActiveLayout: Boolean = false,
 ) {
     val isActive = recordingState.isCaptureActive()
     val isBusy = recordingState is LiveRecordingState.Preparing ||
@@ -666,13 +667,7 @@ internal fun SonaCreateActionButton(
             label = "createActionButtonContent",
         ) { active ->
             if (active) {
-                Row(
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = SonaNavChromeTokens.CreateButtonSize)
-                        .padding(horizontal = timerHorizontalPadding, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                ) {
+                val statusIndicator: @Composable () -> Unit = {
                     if (isBusy) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(14.dp),
@@ -685,15 +680,47 @@ internal fun SonaCreateActionButton(
                             color = colors.contentColor,
                         )
                     }
+                }
+                val timerTextStyle = if (verticalActiveLayout) {
+                    MaterialTheme.typography.labelMedium
+                } else {
+                    MaterialTheme.typography.titleMedium
+                }.copy(fontFeatureSettings = "tnum")
+                val timerText: @Composable () -> Unit = {
                     Text(
                         text = formatRecordingTimer(elapsedMillis),
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontFeatureSettings = "tnum",
-                        ),
+                        style = timerTextStyle,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                     )
+                }
+                if (verticalActiveLayout) {
+                    Column(
+                        modifier = Modifier
+                            .defaultMinSize(
+                                minWidth = SonaNavChromeTokens.CreateButtonSize,
+                                minHeight = SonaNavChromeTokens.CreateButtonSize,
+                            )
+                            .padding(horizontal = 6.dp, vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
+                    ) {
+                        statusIndicator()
+                        timerText()
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = SonaNavChromeTokens.CreateButtonSize)
+                            .padding(horizontal = timerHorizontalPadding, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    ) {
+                        statusIndicator()
+                        timerText()
+                    }
                 }
             } else {
                 Box(

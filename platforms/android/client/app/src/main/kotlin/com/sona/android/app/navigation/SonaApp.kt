@@ -562,7 +562,7 @@ internal fun SonaApp(
                         showCreateAction = showCreateAction,
                         hideCreateButton = hideAnchorCreateButton && showNavigationRail,
                         onCreateAnchorBoundsChanged = { bounds ->
-                            if (showNavigationRail) {
+                            if (showNavigationRail && recordSheetOpenProgress.value <= 0.002f) {
                                 railAnchorBoundsInRoot = bounds
                             }
                         },

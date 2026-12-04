@@ -5,7 +5,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -281,78 +280,6 @@ fun SonaWaveform(
             mutedColor = mutedColor,
             idleFloorPx = 3.2.dp.toPx(),
             activeSilenceFloorPx = 4.2.dp.toPx(),
-        )
-    }
-}
-
-/**
- * Compact 3-layer fluid wave indicator for background mini-bars (`RecordMiniBar`).
- */
-@Composable
-fun SonaMiniWaveform(
-    audioBands: AudioEnergyBands,
-    mode: WaveformVisualMode,
-    modifier: Modifier = Modifier,
-    width: Dp = 36.dp,
-    height: Dp = 24.dp,
-    recordingColor: Color = LocalSonaRecordingColor.current,
-    primaryColor: Color = MaterialTheme.colorScheme.primary,
-    tertiaryColor: Color = MaterialTheme.colorScheme.tertiary,
-    mutedColor: Color = MaterialTheme.colorScheme.outlineVariant,
-) {
-    val activeWeight by animateFloatAsState(
-        targetValue = if (mode == WaveformVisualMode.ACTIVE) 1f else 0.35f,
-        animationSpec = spring(dampingRatio = 0.85f, stiffness = 360f),
-        label = "miniWaveformModeWeight",
-    )
-
-    val currentBands by rememberUpdatedState(audioBands)
-    val currentMode by rememberUpdatedState(mode)
-    val physics = remember { WaveformPhysicsState() }
-    var drawFrameNanos by remember { mutableLongStateOf(0L) }
-
-    LaunchedEffect(Unit) {
-        var lastNanos = 0L
-        while (true) {
-            withFrameNanos { frameNanos ->
-                val dt = if (lastNanos == 0L) {
-                    0.016f
-                } else {
-                    ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
-                }
-                lastNanos = frameNanos
-                physics.step(
-                    targetBands = currentBands,
-                    mode = currentMode,
-                    dtSeconds = dt,
-                )
-                drawFrameNanos = frameNanos
-            }
-        }
-    }
-
-    val pointCount = 24
-    val yOffsets = remember { FloatArray(pointCount) }
-    val layerPaths = remember { List(ThreeRibbonLayers.size) { Path() } }
-
-    Canvas(modifier = modifier.size(width = width, height = height)) {
-        @Suppress("UNUSED_VARIABLE")
-        val frameTick = drawFrameNanos
-        drawRibbonLayers(
-            layers = ThreeRibbonLayers,
-            layerEnergies = floatArrayOf(physics.low, physics.mid, physics.high),
-            layerPaths = layerPaths,
-            yOffsets = yOffsets,
-            phaseRad = physics.phaseRad,
-            mode = currentMode,
-            activeWeight = activeWeight,
-            peakCenterFraction = 0.5f,
-            recordingColor = recordingColor,
-            primaryColor = primaryColor,
-            tertiaryColor = tertiaryColor,
-            mutedColor = mutedColor,
-            idleFloorPx = 2.0.dp.toPx(),
-            activeSilenceFloorPx = 2.8.dp.toPx(),
         )
     }
 }

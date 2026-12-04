@@ -6,6 +6,7 @@ import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -555,25 +556,33 @@ internal fun SettingsScreen(
             else -> null
         }
 
+        val singlePaneTransition = updateTransition(currentNode, label = "settingsSinglePaneHost")
         val currentConsumeCloudFocus by rememberUpdatedState(consumeCloudCredentialFocusSession)
         val currentParsedStack by rememberUpdatedState(parsedDetailStack)
 
         PredictiveBackHandler(enabled = canNavigateBack) { progress ->
             predictiveCancelJob?.cancel()
             predictiveCancelJob = null
-            predictiveBackActive = true
-            predictiveBackProgress.snapTo(0f)
+            val canScrub = !singlePaneTransition.isRunning
+            if (canScrub) {
+                predictiveBackActive = true
+                predictiveBackProgress.snapTo(0f)
+            }
             try {
                 progress.collect { backEvent ->
-                    predictiveBackEdge = backEvent.swipeEdge
-                    predictiveBackProgress.snapTo(backEvent.progress)
+                    if (canScrub) {
+                        predictiveBackEdge = backEvent.swipeEdge
+                        predictiveBackProgress.snapTo(backEvent.progress)
+                    }
                 }
                 currentConsumeCloudFocus()
-                predictiveBackProgress.animateTo(
-                    targetValue = 1f,
-                    animationSpec = SonaNavMotion.fastSpatialSpringSpec(),
-                )
-                suppressNextAnimatedContent = true
+                if (canScrub) {
+                    predictiveBackProgress.animateTo(
+                        targetValue = 1f,
+                        animationSpec = SonaNavMotion.fastEffectsSpringSpec(),
+                    )
+                    suppressNextAnimatedContent = true
+                }
                 if (currentParsedStack.size > 1) {
                     singlePaneSectionTransitionDirection = NavMotionDirection.BACKWARD
                     detailSectionStack = detailSectionStack.dropLast(1)
@@ -583,17 +592,21 @@ internal fun SettingsScreen(
                     detailSectionStack = emptyList()
                     navigator.navigateBack(BackNavigationBehavior.PopUntilScaffoldValueChange)
                 }
-                predictiveBackActive = false
-                predictiveBackProgress.snapTo(0f)
+                if (canScrub) {
+                    predictiveBackActive = false
+                    predictiveBackProgress.snapTo(0f)
+                }
             } catch (_: CancellationException) {
-                predictiveCancelJob = scope.launch {
-                    try {
-                        predictiveBackProgress.animateTo(
-                            targetValue = 0f,
-                            animationSpec = SonaNavMotion.predictiveBackCancelSpringSpec(),
-                        )
-                    } finally {
-                        predictiveBackActive = false
+                if (canScrub) {
+                    predictiveCancelJob = scope.launch {
+                        try {
+                            predictiveBackProgress.animateTo(
+                                targetValue = 0f,
+                                animationSpec = SonaNavMotion.predictiveBackCancelSpringSpec(),
+                            )
+                        } finally {
+                            predictiveBackActive = false
+                        }
                     }
                 }
             }
@@ -645,19 +658,22 @@ internal fun SettingsScreen(
                 ) {
                     renderSinglePaneNode(parentNode)
                 }
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .sonaSubPageInteractiveExitLayer(
-                            progressProvider = { predictiveBackProgress.value },
-                            swipeEdgeProvider = { predictiveBackEdge },
-                        ),
-                ) {
-                    renderSinglePaneNode(currentNode)
-                }
-            } else {
-                AnimatedContent(
-                    targetState = currentNode,
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(
+                        if (predictiveBackActive && parentNode != null) {
+                            Modifier.sonaSubPageInteractiveExitLayer(
+                                progressProvider = { predictiveBackProgress.value },
+                                swipeEdgeProvider = { predictiveBackEdge },
+                            )
+                        } else {
+                            Modifier
+                        },
+                    ),
+            ) {
+                singlePaneTransition.AnimatedContent(
                     transitionSpec = {
                         when {
                             suppressNextAnimatedContent ->
@@ -681,7 +697,6 @@ internal fun SettingsScreen(
                             )
                         }
                     },
-                    label = "settingsSinglePaneHost",
                     modifier = Modifier.fillMaxSize(),
                 ) { node ->
                     val isTargetNode = node == currentNode

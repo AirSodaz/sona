@@ -6,7 +6,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -99,6 +98,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -618,17 +618,15 @@ internal fun LibraryDetailScreen(
         )
     }
 
-    val dirtyRubberBandProgress = SonaNavMotion.dampedRubberBandProgress(dirtyBackProgress.value)
+    val backdropColor = MaterialTheme.colorScheme.surfaceContainerLowest
+    val defaultBackgroundColor = MaterialTheme.colorScheme.background
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                if (dirtyRubberBandProgress > 0.002f) {
-                    MaterialTheme.colorScheme.surfaceContainerLowest
-                } else {
-                    MaterialTheme.colorScheme.background
-                },
-            ),
+            .drawBehind {
+                val p = SonaNavMotion.dampedRubberBandProgress(dirtyBackProgress.value)
+                drawRect(if (p > 0.002f) backdropColor else defaultBackgroundColor)
+            },
         contentAlignment = Alignment.TopCenter,
     ) {
         Box(
@@ -864,8 +862,7 @@ internal fun LibraryDetailScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .padding(horizontal = 12.dp)
-                    .padding(bottom = contentBottomPadding),
+                    .padding(horizontal = 12.dp),
             ) {
                 val activeWorkspaceTab = if (selectedTab == DetailWorkspaceTab.AI_SUMMARY && !isEditingThis) {
                     DetailWorkspaceTab.AI_SUMMARY
@@ -895,6 +892,7 @@ internal fun LibraryDetailScreen(
                             onPolish = onPolish,
                             onRetryLlm = onRetryLlm,
                             modifier = Modifier.padding(horizontal = 4.dp),
+                            extraBottomPadding = contentBottomPadding,
                         )
                     } else {
                         when (resolvedDetail) {
@@ -910,6 +908,7 @@ internal fun LibraryDetailScreen(
                                 onSeek = onSeekPlayback,
                                 onEditSegment = onEditSegment,
                                 modifier = Modifier.fillMaxSize(),
+                                extraBottomPadding = contentBottomPadding,
                             )
                             LibraryDetailUiState.None -> Unit
                         }
@@ -944,12 +943,12 @@ internal fun LibraryDetailScreen(
                                 targetOffsetY = { it / 4 },
                                 animationSpec = dockMotionScheme.fastSpatialSpec(),
                             )
-                        ) using SizeTransform(clip = false)
+                        ) using SizeTransform(clip = false) { _, _ ->
+                            dockMotionScheme.fastSpatialSpec()
+                        }
                 },
                 label = "detailBottomWorkspaceBar",
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .animateContentSize(animationSpec = dockMotionScheme.fastSpatialSpec()),
+                modifier = Modifier.fillMaxWidth(),
             ) { mode ->
                 when (mode) {
                     2 -> Column(
