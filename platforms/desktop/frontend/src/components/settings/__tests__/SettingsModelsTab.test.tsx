@@ -1354,32 +1354,6 @@ describe('SettingsModelsTab speaker model selections', () => {
     });
   });
 
-  it('renders download mirror options with GitHub and Hugging Face groups and updates config on change', async () => {
-    setTestConfig({
-      modelDownloadMirror: 'auto',
-    });
-
-    renderTab(new Set());
-    const mirrorDropdownTrigger = await screen.findByRole('button', {
-      name: 'settings.model_download_mirror',
-    });
-    expect(mirrorDropdownTrigger.textContent).toContain('Auto');
-
-    fireEvent.click(mirrorDropdownTrigger);
-
-    expect(screen.getByText('GitHub').classList.contains('dropdown-group-header')).toBe(true);
-    expect(screen.getByText('Hugging Face').classList.contains('dropdown-group-header')).toBe(true);
-    const directOption = screen.getByRole('option', { name: 'Direct (Official)' });
-    expect(directOption).not.toBeNull();
-    const hfOption = screen.getByRole('option', { name: 'Mirror (hf-mirror.com)' });
-    fireEvent.click(hfOption);
-
-    await waitFor(() => {
-      expect(useConfigStore.getState().config.modelDownloadMirror).toBe('hf-mirror');
-      expect(mirrorDropdownTrigger.textContent).toContain('Mirror (hf-mirror.com)');
-    });
-  });
-
   it('hides batch VAD toggle, companion models, and speaker panel when online ASR is selected for batch scenario', async () => {
     setTestConfig({
       batchVadEnabled: true,

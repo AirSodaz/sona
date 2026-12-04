@@ -26,6 +26,7 @@ use crate::{CliError, CliIo, CliResult};
 
 pub(crate) async fn run_transcribe_live(
     args: TranscribeLiveArgs,
+    proxy: Option<String>,
     io: &mut dyn CliIo,
 ) -> CliResult<()> {
     if args.list_providers {
@@ -54,6 +55,10 @@ pub(crate) async fn run_transcribe_live(
 
     validate_direct_input_options(args.input, args.device.as_deref(), args.duration)?;
     let config = load_config(args.config.as_ref())?;
+    let _ = crate::network::apply_cli_proxy(
+        proxy.as_deref(),
+        config.as_ref().and_then(|c| c.proxy.as_deref()),
+    )?;
     let cuda_models_dir_hint = args
         .asr
         .models_dir

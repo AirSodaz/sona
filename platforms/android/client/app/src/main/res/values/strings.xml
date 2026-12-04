@@ -520,8 +520,6 @@
     <string name="general_logs_cleared_notice">Application logs cleared.</string>
     <string name="general_operation_failed">Operation failed. Please try again.</string>
     <string name="general_auto_check_updates">Auto-check for updates</string>
-    <string name="general_wifi_only_updates">Download updates on Wi-Fi only</string>
-    <string name="general_download_mirror">Download mirror</string>
     <string name="general_ignored_version_title">Ignored update version</string>
     <string name="general_ignored_version_reset">Reset</string>
     <string name="general_logging_heading">Logging</string>
@@ -578,7 +576,6 @@
     <string name="settings_local_models_heading">Local Speech Models</string>
     <string name="settings_online_models_heading">Online Speech Models</string>
     <string name="settings_storage_heading">Storage &amp; Cache</string>
-    <string name="settings_updates_heading">Updates &amp; Downloads</string>
     <string name="settings_diagnostics_heading">Diagnostics &amp; Logs</string>
     <string name="model_mode_live">Live</string>
     <string name="model_mode_batch">File</string>
@@ -601,4 +598,31 @@
         <item quantity="one">%1$d model</item>
         <item quantity="other">%1$d models</item>
     </plurals>
+    <string name="settings_network_heading">Network &amp; Downloads</string>
+    <string name="network_refresh">Refresh</string>
+    <string name="network_value_not_set">Not set</string>
+    <string name="network_github_mirror">GitHub download mirror</string>
+    <string name="network_github_custom_url">Custom GitHub mirror prefix</string>
+    <string name="network_github_custom_url_hint">Enter an http:// or https:// mirror prefix prepended to GitHub URLs.</string>
+    <string name="network_github_mirror_custom_desc">Use a custom GitHub mirror prefix first</string>
+    <string name="network_hf_mirror">Hugging Face download mirror</string>
+    <string name="network_hf_custom_url">Custom Hugging Face mirror URL</string>
+    <string name="network_hf_custom_url_hint">Enter an http:// or https:// mirror origin replacing https://huggingface.co.</string>
+    <string name="network_hf_mirror_auto_desc">Connect directly first and fall back to hf-mirror.com if needed</string>
+    <string name="network_hf_mirror_custom_desc">Use a custom Hugging Face mirror URL first</string>
+    <string name="network_mirror_custom">Custom mirror URL</string>
+    <string name="network_current_connection">Current network</string>
+    <string name="network_status_metered">Metered</string>
+    <string name="network_status_unmetered">Unmetered</string>
+    <string name="network_metered_policy">Metered network downloads</string>
+    <string name="network_metered_policy_ask">Ask before downloading</string>
+    <string name="network_metered_policy_allow">Always allow</string>
+    <string name="network_metered_policy_block">Unmetered / Wi-Fi only</string>
+    <string name="network_metered_policy_ask_desc">Prompt for confirmation before large downloads on metered networks</string>
+    <string name="network_metered_policy_allow_desc">Download updates and models without asking on metered networks</string>
+    <string name="network_metered_policy_block_desc">Pause large update and model downloads on metered networks</string>
+    <string name="network_metered_confirm_title">Download on metered network?</string>
+    <string name="network_metered_confirm_model_message">You are currently on a metered network. Downloading %1$s may incur data charges. Continue?</string>
+    <string name="network_metered_blocked_title">Metered network download blocked</string>
+    <string name="network_metered_blocked_message">Downloads are restricted to Wi-Fi or unmetered networks in Network settings.</string>
 </resources>

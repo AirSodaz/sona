@@ -99,7 +99,14 @@ class SonaAppContainer(context: Context) {
     private val appDataDir = appContext.filesDir.absolutePath
     private val bootstrapPort = UniffiSonaBootstrapAdapter()
     private val appearanceSettingsRepository = AndroidAppearanceSettingsRepository.create(appContext)
-    private val generalSettingsRepository = AndroidGeneralSettingsRepository.create(appContext, BuildConfig.DEBUG)
+    private val syncSecretStore = AndroidSyncSecretStore.create(appContext)
+    private val syncSecretStoreRegistration = UniffiSyncSecretStoreRegistrar().apply {
+        register(appDataDir, syncSecretStore)
+    }
+    private val generalSettingsRepository = AndroidGeneralSettingsRepository.create(
+        appContext,
+        BuildConfig.DEBUG,
+    )
     private val fileLogger = AndroidFileLogger(
         context = appContext,
         initialLevel = if (BuildConfig.DEBUG) AppLogLevel.DEBUG else AppLogLevel.INFO,
@@ -120,7 +127,7 @@ class SonaAppContainer(context: Context) {
     private val localAsrDeviceCapabilities = AndroidLocalAsrDeviceCapabilities.create(appContext)
     private val localAsrModelCatalog = UniffiLocalAsrModelCatalogAdapter()
     private val localAsrModelStorage = UniffiLocalAsrModelStorageAdapter(
-        File(appContext.filesDir, "models").absolutePath,
+        modelsDir = File(appContext.filesDir, "models").absolutePath,
     )
     private val onlineAsrCatalogAdapter = UniffiOnlineAsrCatalogAdapter()
     private val syncScheduler = AndroidSyncScheduler.create(appContext)
@@ -137,10 +144,6 @@ class SonaAppContainer(context: Context) {
         generalSettingsRepository,
         onlineAsrCatalogAdapter,
     )
-    private val syncSecretStore = AndroidSyncSecretStore.create(appContext)
-    private val syncSecretStoreRegistration = UniffiSyncSecretStoreRegistrar().apply {
-        register(appDataDir, syncSecretStore)
-    }
     private val sync = UniffiSyncAdapter(
         appDataDir = appDataDir,
         onSyncDataChanged = onlineAsrConfigAdapter::refreshFromStore,
@@ -171,6 +174,7 @@ class SonaAppContainer(context: Context) {
     private val recordingIds = UuidRecordingIdPort()
 
     val loadSonaBootstrap = LoadSonaBootstrap(bootstrapPort)
+
     val appearanceSettings: AppearanceSettingsPort = appearanceSettingsRepository
     val generalSettings: GeneralSettingsPort = generalSettingsRepository
     val appLogs: AppLogPort = fileLogger

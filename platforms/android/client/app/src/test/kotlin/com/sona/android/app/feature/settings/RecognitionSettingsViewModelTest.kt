@@ -18,6 +18,13 @@ import com.sona.android.application.recording.AsrSelectionSlot
 import com.sona.android.application.recording.OnlineAsrProviderIds
 import com.sona.android.application.recording.RecognitionSettings
 import com.sona.android.application.recording.RecognitionSettingsPort
+import com.sona.android.application.settings.AppLogLevel
+import com.sona.android.application.settings.GeneralSettings
+import com.sona.android.application.settings.GeneralSettingsPort
+import com.sona.android.application.settings.GitHubMirrorStrategy
+import com.sona.android.application.settings.HuggingFaceMirrorStrategy
+import com.sona.android.application.settings.MeteredDownloadPolicy
+import com.sona.android.application.settings.NetworkStatusPort
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -113,13 +120,86 @@ class RecognitionSettingsViewModelTest {
             )
         }
 
+    @Test
+    fun `metered network enforces ask and block policies on local model downloads`() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val port = FakeRecognitionSettingsPort()
+            val askViewModel = createViewModel(
+                port = port,
+                generalSettings = FakeGeneralSettingsForRecognition(
+                    GeneralSettings(meteredDownloadPolicy = MeteredDownloadPolicy.ASK),
+                ),
+                networkStatus = NetworkStatusPort { true },
+            )
+            advanceUntilIdle()
+
+            askViewModel.downloadLocalModel("sensevoice")
+            advanceUntilIdle()
+            assertEquals("sensevoice", askViewModel.uiState.value.pendingMeteredDownloadModelId)
+            assertEquals(0, askViewModel.uiState.value.installedModels.size)
+
+            askViewModel.confirmMeteredDownload()
+            advanceUntilIdle()
+            assertEquals(null, askViewModel.uiState.value.pendingMeteredDownloadModelId)
+            assertEquals(1, askViewModel.uiState.value.installedModels.size)
+
+            val blockViewModel = createViewModel(
+                port = FakeRecognitionSettingsPort(),
+                generalSettings = FakeGeneralSettingsForRecognition(
+                    GeneralSettings(meteredDownloadPolicy = MeteredDownloadPolicy.BLOCK),
+                ),
+                networkStatus = NetworkStatusPort { true },
+            )
+            advanceUntilIdle()
+
+            blockViewModel.downloadLocalModel("sensevoice")
+            advanceUntilIdle()
+            assertEquals(true, blockViewModel.uiState.value.meteredDownloadBlocked)
+            assertEquals(0, blockViewModel.uiState.value.installedModels.size)
+
+            val allowViewModel = createViewModel(
+                port = FakeRecognitionSettingsPort(),
+                generalSettings = FakeGeneralSettingsForRecognition(
+                    GeneralSettings(meteredDownloadPolicy = MeteredDownloadPolicy.ALLOW),
+                ),
+                networkStatus = NetworkStatusPort { true },
+            )
+            advanceUntilIdle()
+
+            allowViewModel.downloadLocalModel("sensevoice")
+            advanceUntilIdle()
+            assertEquals(null, allowViewModel.uiState.value.pendingMeteredDownloadModelId)
+            assertEquals(false, allowViewModel.uiState.value.meteredDownloadBlocked)
+            assertEquals(1, allowViewModel.uiState.value.installedModels.size)
+        }
+
     private fun createViewModel(
         port: FakeRecognitionSettingsPort = FakeRecognitionSettingsPort(),
+        generalSettings: GeneralSettingsPort? = null,
+        networkStatus: NetworkStatusPort? = null,
     ): RecognitionSettingsViewModel = RecognitionSettingsViewModel(
         settingsPort = port,
         catalogPort = LocalAsrModelCatalogPort { listOf(catalogModel()) },
         deviceCapabilitiesPort = LocalAsrDeviceCapabilitiesPort { deviceCapabilities() },
+        generalSettings = generalSettings,
+        networkStatus = networkStatus,
     )
+}
+
+private class FakeGeneralSettingsForRecognition(
+    initial: GeneralSettings,
+) : GeneralSettingsPort {
+    private val mutable = MutableStateFlow(initial)
+    override val settings: Flow<GeneralSettings> = mutable
+    override suspend fun load(): GeneralSettings = mutable.value
+    override suspend fun setAutoCheckUpdates(enabled: Boolean) = Unit
+    override suspend fun setIgnoredUpdateVersionCode(versionCode: Int?) = Unit
+    override suspend fun setGitHubMirror(strategy: GitHubMirrorStrategy) = Unit
+    override suspend fun setGitHubCustomMirrorUrl(url: String?) = Unit
+    override suspend fun setHuggingFaceMirror(strategy: HuggingFaceMirrorStrategy) = Unit
+    override suspend fun setHuggingFaceCustomMirrorUrl(url: String?) = Unit
+    override suspend fun setMeteredDownloadPolicy(policy: MeteredDownloadPolicy) = Unit
+    override suspend fun setLogLevel(level: AppLogLevel) = Unit
 }
 
 private class FakeRecognitionSettingsPort : RecognitionSettingsPort {

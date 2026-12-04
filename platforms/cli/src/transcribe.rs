@@ -140,6 +140,7 @@ pub struct TranscribeArgs {
 }
 pub async fn run_transcribe(
     args: TranscribeArgs,
+    proxy: Option<String>,
     io: &mut (dyn crate::CliIo + Send),
 ) -> CliResult<CliOutput> {
     if args.list_providers {
@@ -148,6 +149,10 @@ pub async fn run_transcribe(
         ));
     }
     let config = load_config(args.config.as_ref())?;
+    let _ = crate::network::apply_cli_proxy(
+        proxy.as_deref(),
+        config.as_ref().and_then(|c| c.proxy.as_deref()),
+    )?;
     let cuda_models_dir_hint = args
         .asr
         .models_dir

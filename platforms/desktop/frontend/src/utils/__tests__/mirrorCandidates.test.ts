@@ -4,6 +4,9 @@ import {
   detectDownloadSource,
   downloadCandidates,
   modelscopeMirrorUrl,
+  normalizeCustomGitHubMirrorPrefix,
+  normalizeCustomHuggingFaceMirrorOrigin,
+  resolveMirrorCandidates,
 } from '../mirrorCandidates';
 
 const GITHUB_URL =
@@ -53,6 +56,7 @@ describe('downloadCandidates', () => {
     expect(downloadCandidates(GITHUB_URL, 'auto', ALTERNATE_URL)).toEqual([
       GITHUB_URL,
       `https://ghproxy.net/${GITHUB_URL}`,
+      `https://mirror.ghproxy.com/${GITHUB_URL}`,
       ALTERNATE_URL,
     ]);
   });
@@ -71,8 +75,11 @@ describe('downloadCandidates', () => {
     ]);
   });
 
-  it('skips mirrors that do not serve the host', () => {
-    expect(downloadCandidates(HUGGINGFACE_URL, 'ghproxy', null)).toEqual([HUGGINGFACE_URL]);
+  it('skips GitHub mirrors on HuggingFace URLs and uses split HF defaults', () => {
+    expect(downloadCandidates(HUGGINGFACE_URL, 'ghproxy', null)).toEqual([
+      HUGGINGFACE_URL,
+      'https://hf-mirror.com/ggml-org/Qwen3-ASR-0.6B-GGUF/resolve/abc/model.gguf?download=true',
+    ]);
   });
 
   it('skips the alternate for modelscope URLs and dedupes', () => {
@@ -80,6 +87,44 @@ describe('downloadCandidates', () => {
     expect(downloadCandidates(GITHUB_URL, 'auto', GITHUB_URL)).toEqual([
       GITHUB_URL,
       `https://ghproxy.net/${GITHUB_URL}`,
+      `https://mirror.ghproxy.com/${GITHUB_URL}`,
+    ]);
+  });
+
+  it('prefers custom mirrors when explicitly selected for GitHub and Hugging Face', () => {
+    expect(
+      resolveMirrorCandidates(
+        GITHUB_URL,
+        {
+          githubMirror: 'custom',
+          githubCustomMirrorUrl: 'https://gh.example.com',
+          huggingfaceMirror: 'direct',
+          huggingfaceCustomMirrorUrl: null,
+        },
+        ALTERNATE_URL
+      )
+    ).toEqual([
+      `https://gh.example.com/${GITHUB_URL}`,
+      GITHUB_URL,
+      `https://ghproxy.net/${GITHUB_URL}`,
+      ALTERNATE_URL,
+    ]);
+
+    expect(
+      resolveMirrorCandidates(
+        HUGGINGFACE_URL,
+        {
+          githubMirror: 'direct',
+          githubCustomMirrorUrl: null,
+          huggingfaceMirror: 'custom',
+          huggingfaceCustomMirrorUrl: 'HTTPS://hf.example.com/',
+        },
+        null
+      )
+    ).toEqual([
+      'https://hf.example.com/ggml-org/Qwen3-ASR-0.6B-GGUF/resolve/abc/model.gguf?download=true',
+      HUGGINGFACE_URL,
+      'https://hf-mirror.com/ggml-org/Qwen3-ASR-0.6B-GGUF/resolve/abc/model.gguf?download=true',
     ]);
   });
 });
@@ -87,5 +132,14 @@ describe('downloadCandidates', () => {
 describe('modelscopeMirrorUrl', () => {
   it('returns null for uncurated models', () => {
     expect(modelscopeMirrorUrl('missing-model', 'model.onnx')).toBeNull();
+  });
+
+  it('rejects malformed custom mirror URLs matching Rust core validation', () => {
+    expect(normalizeCustomGitHubMirrorPrefix('https://gh.example.com/bad path')).toBeNull();
+    expect(normalizeCustomGitHubMirrorPrefix('https://:8080')).toBeNull();
+    expect(normalizeCustomHuggingFaceMirrorOrigin('https://hf.example.com/\n')).toBe(
+      'https://hf.example.com'
+    );
+    expect(normalizeCustomHuggingFaceMirrorOrigin('https://hf.example.com/bad\tpath')).toBeNull();
   });
 });

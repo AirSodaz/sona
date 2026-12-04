@@ -138,7 +138,7 @@ export class ModelService {
     modelId: string,
     onProgress?: ProgressCallback,
     signal?: AbortSignal,
-    mirror?: string,
+    mirror?: string | import('../types/config').MirrorPreferences,
     downloadId?: string
   ): Promise<string> {
     const catalogModel = await this.ports.registryService.resolveCatalogModel(modelId);

@@ -12,7 +12,7 @@ class SettingsRouteTest {
         assertEquals("settings?section=local-models", settingsRoute(SettingsSection.LOCAL_MODELS))
         assertEquals("settings?section=online-models", settingsRoute(SettingsSection.ONLINE_MODELS))
         assertEquals("settings?section=storage", settingsRoute(SettingsSection.STORAGE))
-        assertEquals("settings?section=updates-downloads", settingsRoute(SettingsSection.UPDATES_DOWNLOADS))
+        assertEquals("settings?section=network", settingsRoute(SettingsSection.NETWORK))
         assertEquals("settings?section=diagnostics-logs", settingsRoute(SettingsSection.DIAGNOSTICS_LOGS))
     }
 

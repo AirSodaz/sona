@@ -6639,6 +6639,7 @@ dependencies = [
  "log",
  "minisign-verify",
  "reqwest 0.13.5",
+ "serde",
  "serde_json",
  "sha2 0.11.3",
  "sona-core",
@@ -6647,6 +6648,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "uuid",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -6654,6 +6656,7 @@ name = "sona-online-asr"
 version = "0.10.8"
 dependencies = [
  "aimux-core",
+ "aimux-provider-utils",
  "aimux-providers",
  "async-trait",
  "base64 0.23.1",
@@ -6661,13 +6664,18 @@ dependencies = [
  "log",
  "parking_lot 0.13.0",
  "reqwest 0.13.5",
+ "rustls",
+ "rustls-pki-types",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "sona-core",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
  "tokio-tungstenite 0.30.0",
  "uuid",
+ "winreg",
 ]
 
 [[package]]
@@ -6675,6 +6683,7 @@ name = "sona-online-llm"
 version = "0.10.8"
 dependencies = [
  "aimux-core",
+ "aimux-provider-utils",
  "aimux-providers",
  "async-trait",
  "futures-util",

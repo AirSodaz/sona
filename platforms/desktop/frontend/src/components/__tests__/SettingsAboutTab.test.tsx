@@ -34,8 +34,10 @@ vi.mock('../../utils/channel', async (importOriginal) => {
   };
 });
 
-vi.mock('@tauri-apps/plugin-updater', () => ({
-  check: (...args: unknown[]) => checkMock(...args),
+vi.mock('../../services/tauri/network', () => ({
+  checkAppUpdateWithNetwork: (...args: unknown[]) => checkMock(...args),
+  downloadAndInstallAppUpdate: vi.fn().mockResolvedValue(undefined),
+  getNetworkStatus: vi.fn().mockResolvedValue({ isMetered: false, source: 'windows' }),
 }));
 
 vi.mock('@tauri-apps/plugin-process', () => ({
@@ -82,8 +84,10 @@ vi.mock('../../i18n', () => ({
 
 function makeUpdate(version: string) {
   return {
+    available: true,
     currentVersion: '0.6.0',
     version,
+    date: null,
     body: 'Release notes',
     downloadAndInstall: vi.fn().mockResolvedValue(undefined),
   };
@@ -114,7 +118,13 @@ describe('SettingsAboutTab', () => {
 
   it('shows up-to-date message on manual check and automatically reverts to check button', async () => {
     vi.useFakeTimers();
-    checkMock.mockResolvedValueOnce(null);
+    checkMock.mockResolvedValueOnce({
+      available: false,
+      currentVersion: '0.6.0',
+      version: null,
+      date: null,
+      body: null,
+    });
 
     render(<SettingsAboutTab />);
 
@@ -176,7 +186,11 @@ describe('SettingsAboutTab', () => {
     });
 
     await waitFor(() => {
-      expect(checkMock).toHaveBeenCalledWith();
+      expect(checkMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          githubMirror: 'auto',
+        })
+      );
       screen.getByText('settings.update_available:1.2.3');
     });
 

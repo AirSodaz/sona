@@ -2,6 +2,7 @@ pub mod agent_control;
 pub mod cli;
 pub mod logging;
 pub mod models;
+pub mod network;
 pub mod repositories;
 pub mod storage;
 pub mod system;

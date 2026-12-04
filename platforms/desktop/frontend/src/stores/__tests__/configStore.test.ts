@@ -4,9 +4,11 @@ import { describe, expect, it } from 'vitest';
 import {
   CURRENT_CONFIG_VERSION,
   DEFAULT_CONFIG,
+  resolveMirrorPreferencesFromConfig,
   useApiServerConfig,
   useCaptionConfig,
   useConfigStore,
+  useNetworkConfig,
 } from '../configStore';
 
 describe('configStore - useApiServerConfig', () => {
@@ -37,8 +39,8 @@ describe('configStore - useApiServerConfig', () => {
   });
 
   it('exports CURRENT_CONFIG_VERSION aligned with DEFAULT_CONFIG.configVersion', () => {
-    expect(CURRENT_CONFIG_VERSION).toBe(9);
-    expect(DEFAULT_CONFIG.configVersion).toBe(9);
+    expect(CURRENT_CONFIG_VERSION).toBe(10);
+    expect(DEFAULT_CONFIG.configVersion).toBe(10);
   });
 
   it('includes captionTranslationFontSize and captionTranslationFontColor in DEFAULT_CONFIG', () => {
@@ -63,5 +65,29 @@ describe('configStore - useApiServerConfig', () => {
     expect(result.current.captionTextAlign).toBe('center');
     expect(result.current.captionDisappearDelay).toBe(4.0);
     expect(result.current.captionLockShortcut).toBe('Alt+C');
+  });
+
+  it('exposes network settings via useNetworkConfig and resolveMirrorPreferencesFromConfig', () => {
+    useConfigStore.setState((state) => ({
+      config: {
+        ...state.config,
+        githubMirror: 'custom',
+        githubCustomMirrorUrl: 'https://gh.example.com',
+        huggingfaceMirror: 'hf-mirror',
+        meteredDownloadPolicy: 'block',
+      },
+    }));
+
+    const { result } = renderHook(() => useNetworkConfig());
+    expect(result.current.githubMirror).toBe('custom');
+    expect(result.current.huggingfaceMirror).toBe('hf-mirror');
+    expect(result.current.meteredDownloadPolicy).toBe('block');
+
+    expect(resolveMirrorPreferencesFromConfig(result.current)).toEqual({
+      githubMirror: 'custom',
+      githubCustomMirrorUrl: 'https://gh.example.com',
+      huggingfaceMirror: 'hf-mirror',
+      huggingfaceCustomMirrorUrl: null,
+    });
   });
 });

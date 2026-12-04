@@ -510,8 +510,6 @@
     <string name="general_logs_cleared_notice">アプリログを消去しました。</string>
     <string name="general_operation_failed">操作に失敗しました。もう一度お試しください。</string>
     <string name="general_auto_check_updates">起動時にアップデートを自動確認</string>
-    <string name="general_wifi_only_updates">Wi-Fi 接続時のみアップデートをダウンロード</string>
-    <string name="general_download_mirror">ダウンロードミラー</string>
     <string name="general_ignored_version_title">スキップ中のアップデート</string>
     <string name="general_ignored_version_reset">リセット</string>
     <string name="general_logging_heading">ログ記録</string>
@@ -568,7 +566,6 @@
     <string name="settings_local_models_heading">ローカル音声モデル</string>
     <string name="settings_online_models_heading">オンライン音声モデル</string>
     <string name="settings_storage_heading">ストレージとキャッシュ</string>
-    <string name="settings_updates_heading">アップデートとダウンロード</string>
     <string name="settings_diagnostics_heading">診断とログ</string>
     <string name="model_mode_live">リアルタイム</string>
     <string name="model_mode_batch">ファイル</string>
@@ -590,4 +587,31 @@
     <plurals name="online_provider_status_enabled_count">
         <item quantity="other">%1$d 件のモデル</item>
     </plurals>
+    <string name="settings_network_heading">ネットワークとダウンロード</string>
+    <string name="network_refresh">更新</string>
+    <string name="network_value_not_set">未設定</string>
+    <string name="network_github_mirror">GitHub ダウンロードミラー</string>
+    <string name="network_github_custom_url">カスタム GitHub ミラープレフィックス</string>
+    <string name="network_github_custom_url_hint">GitHub URL の先頭に付加する http:// または https:// のプレフィックスを入力してください。</string>
+    <string name="network_github_mirror_custom_desc">カスタム GitHub ミラープレフィックスを優先して使用します</string>
+    <string name="network_hf_mirror">Hugging Face ダウンロードミラー</string>
+    <string name="network_hf_custom_url">カスタム Hugging Face ミラー URL</string>
+    <string name="network_hf_custom_url_hint">https://huggingface.co を置き換える http:// または https:// のオリジンを入力してください。</string>
+    <string name="network_hf_mirror_auto_desc">公式への直接接続を優先し、必要に応じて hf-mirror.com にフォールバックします</string>
+    <string name="network_hf_mirror_custom_desc">カスタム Hugging Face ミラー URL を優先して使用します</string>
+    <string name="network_mirror_custom">カスタムミラー URL</string>
+    <string name="network_current_connection">現在の接続状態</string>
+    <string name="network_status_metered">従量制ネットワーク</string>
+    <string name="network_status_unmetered">非従量制ネットワーク</string>
+    <string name="network_metered_policy">従量制ネットワークでのダウンロード</string>
+    <string name="network_metered_policy_ask">ダウンロード前に確認する</string>
+    <string name="network_metered_policy_allow">常に許可する</string>
+    <string name="network_metered_policy_block">Wi-Fi / 非従量制のみ</string>
+    <string name="network_metered_policy_ask_desc">従量制ネットワークで大容量ダウンロードを行う前に確認ダイアログを表示します</string>
+    <string name="network_metered_policy_allow_desc">従量制ネットワークでも確認なしで更新とモデルをダウンロードします</string>
+    <string name="network_metered_policy_block_desc">従量制ネットワークでは更新とローカルモデルのダウンロードをブロックします</string>
+    <string name="network_metered_confirm_title">従量制ネットワークでダウンロードしますか？</string>
+    <string name="network_metered_confirm_model_message">現在従量制ネットワークに接続しています。%1$s をダウンロードすると通信料が発生する場合があります。続行しますか？</string>
+    <string name="network_metered_blocked_title">従量制ネットワークでのダウンロードがブロックされました</string>
+    <string name="network_metered_blocked_message">ネットワーク設定により、Wi-Fi または非従量制ネットワークでのみダウンロードが許可されています。</string>
 </resources>

@@ -200,23 +200,66 @@ impl fmt::Display for VolcengineConfigError {
 
 impl std::error::Error for VolcengineConfigError {}
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct VolcengineDoubaoBatchTranscriber {
-    client: reqwest::Client,
-}
-
-impl Default for VolcengineDoubaoBatchTranscriber {
-    fn default() -> Self {
-        Self {
-            client: reqwest::Client::new(),
-        }
-    }
+    custom_client: Option<reqwest::Client>,
 }
 
 impl VolcengineDoubaoBatchTranscriber {
     pub fn with_client(client: reqwest::Client) -> Self {
-        Self { client }
+        Self {
+            custom_client: Some(client),
+        }
     }
+}
+
+pub(crate) fn build_online_asr_http_client(
+    builder: reqwest::ClientBuilder,
+) -> Result<reqwest::Client, AsrPortError> {
+    let proxy_cfg = sona_core::network::global_network_proxy_config();
+    let builder =
+        sona_core::apply_network_proxy_to_reqwest_builder!(builder, &proxy_cfg).map_err(|e| {
+            let safe = sona_core::network::sanitize_proxy_error_text(&e, &proxy_cfg);
+            AsrPortError::runtime(format!("Failed to configure proxy: {safe}"))
+        })?;
+    builder.build().map_err(|e| {
+        let safe = sona_core::network::sanitize_proxy_error_text(&e.to_string(), &proxy_cfg);
+        AsrPortError::runtime(format!("Failed to build HTTP client: {safe}"))
+    })
+}
+
+pub(crate) fn cached_online_asr_http_client(
+    connect_timeout_secs: u64,
+    timeout_secs: u64,
+) -> Result<reqwest::Client, AsrPortError> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+
+    type ClientCache = Mutex<HashMap<(u64, u64, u64), reqwest::Client>>;
+    static CLIENTS: OnceLock<ClientCache> = OnceLock::new();
+    let map = CLIENTS.get_or_init(|| Mutex::new(HashMap::new()));
+    let generation = sona_core::network::network_proxy_generation();
+    let key = (generation, connect_timeout_secs, timeout_secs);
+
+    {
+        let lock = map.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(client) = lock.get(&key) {
+            return Ok(client.clone());
+        }
+    }
+
+    let client = build_online_asr_http_client(
+        reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(connect_timeout_secs))
+            .timeout(std::time::Duration::from_secs(timeout_secs)),
+    )?;
+
+    if sona_core::network::network_proxy_generation() == generation {
+        let mut lock = map.lock().unwrap_or_else(|p| p.into_inner());
+        lock.retain(|(cached_gen, _, _), _| *cached_gen == generation);
+        lock.insert(key, client.clone());
+    }
+    Ok(client)
 }
 
 #[async_trait]
@@ -231,7 +274,11 @@ impl OnlineBatchTranscriberPort for VolcengineDoubaoBatchTranscriber {
 
         let config = resolve_volcengine_config(&input.request, VolcengineMode::Batch)
             .map_err(AsrPortError::from)?;
-        let model = VolcengineTranscriptionModel::with_client(config, self.client.clone());
+        let client = match &self.custom_client {
+            Some(client) => client.clone(),
+            None => cached_online_asr_http_client(10, 120)?,
+        };
+        let model = VolcengineTranscriptionModel::with_client(config, client);
         execute_aimux_batch(&model, input).await
     }
 }

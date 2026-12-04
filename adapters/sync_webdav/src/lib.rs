@@ -161,13 +161,52 @@ impl WebDavObjectStoreConfig {
 #[derive(Clone)]
 pub struct WebDavObjectStore {
     config: WebDavObjectStoreConfig,
-    client: Client,
+    client_cache: Arc<RwLock<Option<(u64, Client)>>>,
+    fixed_client: Option<Client>,
     server_url: Url,
     root_url: Url,
     known_collections: Arc<RwLock<HashSet<String>>>,
 }
 
 impl WebDavObjectStore {
+    fn build_client(server_url: &Url, root_url: &Url) -> Result<Client, SyncError> {
+        let builder = Client::builder()
+            .user_agent("Sona/1.0")
+            .https_only(server_url.scheme() == "https")
+            .redirect(webdav_redirect_policy(server_url.clone(), root_url.clone()));
+        let proxy_cfg = sona_core::network::global_network_proxy_config();
+        let builder = sona_core::apply_network_proxy_to_reqwest_builder!(builder, &proxy_cfg)
+            .map_err(|error| {
+                store_error(format!(
+                    "Failed to configure WebDAV proxy: {}",
+                    sona_core::network::sanitize_proxy_error_text(&error, &proxy_cfg)
+                ))
+            })?;
+        builder.build().map_err(|error| {
+            store_error(format!(
+                "Failed to create WebDAV client: {}",
+                sona_core::network::sanitize_proxy_error_text(&error.to_string(), &proxy_cfg)
+            ))
+        })
+    }
+
+    fn client(&self) -> Result<Client, SyncError> {
+        if let Some(client) = &self.fixed_client {
+            return Ok(client.clone());
+        }
+        let generation = sona_core::network::network_proxy_generation();
+        if let Some((cached_gen, client)) = self.client_cache.read().as_ref()
+            && *cached_gen == generation
+        {
+            return Ok(client.clone());
+        }
+        let rebuilt = Self::build_client(&self.server_url, &self.root_url)?;
+        if sona_core::network::network_proxy_generation() == generation {
+            *self.client_cache.write() = Some((generation, rebuilt.clone()));
+        }
+        Ok(rebuilt)
+    }
+
     pub fn new(config: WebDavObjectStoreConfig) -> Result<Self, SyncError> {
         let config = WebDavObjectStoreConfig::new(
             &config.server_url,
@@ -177,15 +216,12 @@ impl WebDavObjectStore {
         )?;
         let server_url = parse_server_url(&config.server_url)?;
         let root_url = build_collection_url(server_url.as_str(), &config.remote_root)?;
-        let client = Client::builder()
-            .user_agent("Sona/1.0")
-            .https_only(server_url.scheme() == "https")
-            .redirect(webdav_redirect_policy(server_url.clone(), root_url.clone()))
-            .build()
-            .map_err(|error| store_error(format!("Failed to create WebDAV client: {error}")))?;
+        let generation = sona_core::network::network_proxy_generation();
+        let client = Self::build_client(&server_url, &root_url)?;
         Ok(Self {
             config,
-            client,
+            client_cache: Arc::new(RwLock::new(Some((generation, client)))),
+            fixed_client: None,
             server_url,
             root_url,
             known_collections: Arc::new(RwLock::new(HashSet::new())),
@@ -224,10 +260,10 @@ impl WebDavObjectStore {
     }
 
     async fn propfind(&self, url: Url, depth: &str) -> Result<reqwest::Response, SyncError> {
+        let client = self.client()?;
         let mut attempts = 0;
         loop {
-            let response = self
-                .client
+            let response = client
                 .request(webdav_method(b"PROPFIND")?, url.clone())
                 .basic_auth(&self.config.username, Some(&self.config.password))
                 .header("Depth", depth)
@@ -235,7 +271,14 @@ impl WebDavObjectStore {
                 .body(PROPFIND_BODY)
                 .send()
                 .await
-                .map_err(|error| store_error(format!("WebDAV PROPFIND failed: {error}")))?;
+                .map_err(|error| {
+                    store_error(format!(
+                        "WebDAV PROPFIND failed: {}",
+                        sona_core::network::sanitize_global_proxy_error_text(
+                            &error.without_url().to_string()
+                        )
+                    ))
+                })?;
             self.validate_response_url(response.url())?;
             if (response.status() == StatusCode::TOO_MANY_REQUESTS
                 || response.status() == StatusCode::SERVICE_UNAVAILABLE)
@@ -304,15 +347,22 @@ impl WebDavObjectStore {
                 self.mark_known_collection(&current);
                 continue;
             }
+            let client = self.client()?;
             let mut attempts = 0;
             let response = loop {
-                let response = self
-                    .client
+                let response = client
                     .request(webdav_method(b"MKCOL")?, current.clone())
                     .basic_auth(&self.config.username, Some(&self.config.password))
                     .send()
                     .await
-                    .map_err(|error| store_error(format!("WebDAV MKCOL failed: {error}")))?;
+                    .map_err(|error| {
+                        store_error(format!(
+                            "WebDAV MKCOL failed: {}",
+                            sona_core::network::sanitize_global_proxy_error_text(
+                                &error.without_url().to_string()
+                            )
+                        ))
+                    })?;
                 self.validate_response_url(response.url())?;
                 if (response.status() == StatusCode::TOO_MANY_REQUESTS
                     || response.status() == StatusCode::SERVICE_UNAVAILABLE)
@@ -539,15 +589,22 @@ impl SyncObjectStore for WebDavObjectStore {
 
     async fn get(&self, key: &SyncObjectKey) -> Result<Option<SyncObject>, SyncError> {
         let url = build_object_url(&self.root_url, key)?;
+        let client = self.client()?;
         let mut attempts = 0;
         let response = loop {
-            let response = self
-                .client
+            let response = client
                 .get(url.clone())
                 .basic_auth(&self.config.username, Some(&self.config.password))
                 .send()
                 .await
-                .map_err(|error| store_error(format!("WebDAV GET failed: {error}")))?;
+                .map_err(|error| {
+                    store_error(format!(
+                        "WebDAV GET failed: {}",
+                        sona_core::network::sanitize_global_proxy_error_text(
+                            &error.without_url().to_string()
+                        )
+                    ))
+                })?;
             self.validate_response_url(response.url())?;
             if (response.status() == StatusCode::TOO_MANY_REQUESTS
                 || response.status() == StatusCode::SERVICE_UNAVAILABLE)
@@ -633,19 +690,23 @@ impl SyncObjectStore for WebDavObjectStore {
         expected_etag: Option<&str>,
     ) -> Result<SyncDeleteResult, SyncError> {
         let url = build_object_url(&self.root_url, key)?;
+        let client = self.client()?;
         let mut attempts = 0;
         let response = loop {
-            let mut request = self
-                .client
+            let mut request = client
                 .delete(url.clone())
                 .basic_auth(&self.config.username, Some(&self.config.password));
             if let Some(etag) = expected_etag {
                 request = request.header(IF_MATCH, etag);
             }
-            let response = request
-                .send()
-                .await
-                .map_err(|error| store_error(format!("WebDAV DELETE failed: {error}")))?;
+            let response = request.send().await.map_err(|error| {
+                store_error(format!(
+                    "WebDAV DELETE failed: {}",
+                    sona_core::network::sanitize_global_proxy_error_text(
+                        &error.without_url().to_string()
+                    )
+                ))
+            })?;
             self.validate_response_url(response.url())?;
             if (response.status() == StatusCode::TOO_MANY_REQUESTS
                 || response.status() == StatusCode::SERVICE_UNAVAILABLE)
@@ -687,10 +748,10 @@ impl WebDavObjectStore {
         let is_conditional_create = condition
             .as_ref()
             .is_some_and(|(name, _)| *name == IF_NONE_MATCH);
+        let client = self.client()?;
         let mut attempts = 0;
         let response = loop {
-            let mut request = self
-                .client
+            let mut request = client
                 .put(url.clone())
                 .basic_auth(&self.config.username, Some(&self.config.password))
                 .header("Content-Type", "application/octet-stream")

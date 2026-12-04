@@ -6,9 +6,10 @@ use crate::downloads::{
     DownloadClient, DownloadError, DownloadFileOperation, publish_download_file, sha256_file,
     temporary_download_path,
 };
-use crate::mirror::{DownloadMirror, download_candidates};
+use crate::mirror::{DownloadMirror, MirrorPreferences, download_candidates_for_preferences};
 use sona_core::models::downloads::{ResolvedModelDownload, resolve_model_download};
 use sona_core::models::mirrors::modelscope_mirror_url;
+use sona_core::network::NetworkProxyConfig;
 
 const MAX_ARCHIVE_ENTRIES: usize = 20_000;
 const MAX_ARCHIVE_FILE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
@@ -253,12 +254,34 @@ where
     download_model_with_cancel_and_mirror(resolved, cancel, DownloadMirror::Auto, on_progress).await
 }
 
-/// Downloads a preset model, trying direct first and falling back per the
-/// mirror strategy (see [`crate::mirror::download_candidates`]).
+/// Downloads a preset model, trying direct/mirror candidates per the legacy
+/// single-mirror strategy.
 pub async fn download_model_with_cancel_and_mirror<F>(
     resolved: &ResolvedModelDownload,
     cancel: Arc<tokio::sync::Notify>,
     mirror: DownloadMirror,
+    on_progress: F,
+) -> Result<PathBuf, DownloadError>
+where
+    F: FnMut(ModelDownloadProgress) + Send + 'static,
+{
+    download_model_with_options(
+        resolved,
+        cancel,
+        &mirror.to_preferences(),
+        &sona_core::network::global_network_proxy_config(),
+        on_progress,
+    )
+    .await
+}
+
+/// Downloads a preset model using unified GitHub/HuggingFace mirror preferences
+/// and network proxy settings.
+pub async fn download_model_with_options<F>(
+    resolved: &ResolvedModelDownload,
+    cancel: Arc<tokio::sync::Notify>,
+    mirror_prefs: &MirrorPreferences,
+    proxy: &NetworkProxyConfig,
     on_progress: F,
 ) -> Result<PathBuf, DownloadError>
 where
@@ -277,7 +300,15 @@ where
 
     let progress = Arc::new(Mutex::new(on_progress));
     if resolved.model.is_multi_file() {
-        return download_multi_file_model(resolved, cancel, progress, install_lock, mirror).await;
+        return download_multi_file_model(
+            resolved,
+            cancel,
+            progress,
+            install_lock,
+            mirror_prefs,
+            proxy,
+        )
+        .await;
     }
     let Some(primary_artifact) = resolved.artifacts.first() else {
         drop(install_lock);
@@ -291,45 +322,27 @@ where
     let expected_sha = primary_artifact.sha256.clone();
     let temp_download_path = temporary_download_path(&resolved.download_path);
     let alternate_url = modelscope_mirror_url(&resolved.model.id, &primary_artifact.filename);
-    let candidates = download_candidates(&primary_url, mirror, alternate_url);
+    let candidates = download_candidates_for_preferences(&primary_url, mirror_prefs, alternate_url);
 
-    let client = DownloadClient::try_new()?;
-    let mut download_error = None;
-    for (candidate_index, candidate_url) in candidates.iter().enumerate() {
-        if candidate_index > 0 {
-            // Never resume a partial file across different sources.
-            let _ = tokio::fs::remove_file(&temp_download_path).await;
-        }
-        let download_progress = progress.clone();
-        let result = client
-            .download_file(
-                candidate_url,
-                &temp_download_path,
-                cancel.clone(),
-                Some(Box::new(move |downloaded_bytes, total_bytes| {
-                    report_progress(
-                        &download_progress,
-                        ModelDownloadProgress {
-                            stage: ModelDownloadStage::Downloading,
-                            downloaded_bytes,
-                            total_bytes,
-                        },
-                    );
-                })),
-            )
-            .await;
-        match result {
-            Ok(()) => {
-                download_error = None;
-                break;
-            }
-            Err(DownloadError::Cancelled) => return Err(DownloadError::Cancelled),
-            Err(error) => download_error = Some(error),
-        }
-    }
-    if let Some(error) = download_error {
-        return Err(error);
-    }
+    let client = DownloadClient::from_proxy_config(proxy)?;
+    let download_progress = progress.clone();
+    download_from_candidates_with_guard(
+        &client,
+        &candidates,
+        &temp_download_path,
+        cancel,
+        move |downloaded_bytes, total_bytes| {
+            report_progress(
+                &download_progress,
+                ModelDownloadProgress {
+                    stage: ModelDownloadStage::Downloading,
+                    downloaded_bytes,
+                    total_bytes,
+                },
+            );
+        },
+    )
+    .await?;
 
     report_progress(
         &progress,
@@ -385,12 +398,75 @@ where
     Ok(resolved.install_path.clone())
 }
 
+fn download_source_sidecar_path(temp_path: &Path) -> PathBuf {
+    let mut s = temp_path.as_os_str().to_os_string();
+    s.push(".source");
+    PathBuf::from(s)
+}
+
+async fn prepare_temp_download_for_candidate(temp_path: &Path, candidate_url: &str) {
+    let sidecar = download_source_sidecar_path(temp_path);
+    let previous = tokio::fs::read_to_string(&sidecar).await.ok();
+    let matches_previous = previous
+        .as_deref()
+        .is_some_and(|stored| stored.trim() == candidate_url);
+    if !matches_previous && tokio::fs::try_exists(temp_path).await.unwrap_or(false) {
+        // Never resume a partial file across different mirror/origin sources.
+        let _ = tokio::fs::remove_file(temp_path).await;
+    }
+    if let Some(parent) = sidecar.parent() {
+        let _ = tokio::fs::create_dir_all(parent).await;
+    }
+    let _ = tokio::fs::write(&sidecar, candidate_url).await;
+}
+
+async fn download_from_candidates_with_guard(
+    client: &DownloadClient,
+    candidates: &[String],
+    temp_path: &Path,
+    cancel: Arc<tokio::sync::Notify>,
+    on_bytes: impl FnMut(u64, u64) + Send + 'static,
+) -> Result<(), DownloadError> {
+    let mut download_error = None;
+    let progress_cb = Arc::new(Mutex::new(on_bytes));
+    for candidate_url in candidates {
+        prepare_temp_download_for_candidate(temp_path, candidate_url).await;
+        let cb_clone = Arc::clone(&progress_cb);
+        let result = client
+            .download_file(
+                candidate_url,
+                temp_path,
+                cancel.clone(),
+                Some(Box::new(move |downloaded_bytes, total_bytes| {
+                    if let Ok(mut guard) = cb_clone.lock() {
+                        guard(downloaded_bytes, total_bytes);
+                    }
+                })),
+            )
+            .await;
+        match result {
+            Ok(()) => {
+                download_error = None;
+                break;
+            }
+            Err(DownloadError::Cancelled) => return Err(DownloadError::Cancelled),
+            Err(error) => download_error = Some(error),
+        }
+    }
+    if let Some(error) = download_error {
+        return Err(error);
+    }
+    let _ = tokio::fs::remove_file(download_source_sidecar_path(temp_path)).await;
+    Ok(())
+}
+
 async fn download_multi_file_model<F>(
     resolved: &ResolvedModelDownload,
     cancel: Arc<tokio::sync::Notify>,
     progress: Arc<Mutex<F>>,
     install_lock: InstallLock,
-    mirror: DownloadMirror,
+    mirror_prefs: &MirrorPreferences,
+    proxy: &NetworkProxyConfig,
 ) -> Result<PathBuf, DownloadError>
 where
     F: FnMut(ModelDownloadProgress) + Send + 'static,
@@ -416,7 +492,7 @@ where
         .iter()
         .map(|artifact| artifact.size_bytes.unwrap_or(0))
         .sum::<u64>();
-    let client = DownloadClient::try_new()?;
+    let client = DownloadClient::from_proxy_config(proxy)?;
     let mut completed_bytes = 0_u64;
 
     for artifact in &resolved.artifacts {
@@ -438,44 +514,27 @@ where
         let temp_path = temporary_download_path(&staged_path);
         let completed_before_artifact = completed_bytes;
         let alternate_url = modelscope_mirror_url(&resolved.model.id, &artifact.filename);
-        let candidates = download_candidates(&artifact.url, mirror, alternate_url);
-        let mut download_error = None;
-        for (candidate_index, candidate_url) in candidates.iter().enumerate() {
-            if candidate_index > 0 {
-                // Never resume a partial file across different sources.
-                let _ = tokio::fs::remove_file(&temp_path).await;
-            }
-            let artifact_progress = progress.clone();
-            let result = client
-                .download_file(
-                    candidate_url,
-                    &temp_path,
-                    cancel.clone(),
-                    Some(Box::new(move |downloaded_bytes, _| {
-                        report_progress(
-                            &artifact_progress,
-                            ModelDownloadProgress {
-                                stage: ModelDownloadStage::Downloading,
-                                downloaded_bytes: completed_before_artifact
-                                    .saturating_add(downloaded_bytes.min(artifact_size)),
-                                total_bytes: expected_total,
-                            },
-                        );
-                    })),
-                )
-                .await;
-            match result {
-                Ok(()) => {
-                    download_error = None;
-                    break;
-                }
-                Err(DownloadError::Cancelled) => return Err(DownloadError::Cancelled),
-                Err(error) => download_error = Some(error),
-            }
-        }
-        if let Some(error) = download_error {
-            return Err(error);
-        }
+        let candidates =
+            download_candidates_for_preferences(&artifact.url, mirror_prefs, alternate_url);
+        let artifact_progress = progress.clone();
+        download_from_candidates_with_guard(
+            &client,
+            &candidates,
+            &temp_path,
+            cancel.clone(),
+            move |downloaded_bytes, _| {
+                report_progress(
+                    &artifact_progress,
+                    ModelDownloadProgress {
+                        stage: ModelDownloadStage::Downloading,
+                        downloaded_bytes: completed_before_artifact
+                            .saturating_add(downloaded_bytes.min(artifact_size)),
+                        total_bytes: expected_total,
+                    },
+                );
+            },
+        )
+        .await?;
 
         report_progress(
             &progress,

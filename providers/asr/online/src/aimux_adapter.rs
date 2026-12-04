@@ -33,6 +33,8 @@ use crate::{
     resolve_volcengine_config, segments_from_volcengine_response,
 };
 
+sona_core::define_aimux_proxy_fetch!(pub(crate) SonaAsrProxyFetch);
+
 /// Normalized fields resolved from an online ASR provider request and manifest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OnlineProviderConfigFields {
@@ -329,12 +331,13 @@ pub fn create_aimux_transcription_model(
         VOLCENGINE_DOUBAO_PROVIDER_ID => {
             let config = resolve_volcengine_config(request, VolcengineMode::Batch)
                 .map_err(AsrPortError::from)?;
-            Ok(Arc::new(VolcengineTranscriptionModel::new(config)))
+            Ok(Arc::new(VolcengineTranscriptionModel::try_new(config)?))
         }
         OPENAI_WHISPER_PROVIDER_ID => {
             let config = resolve_online_provider_config(request, OPENAI_WHISPER_PROVIDER_ID)?;
             let mut settings = OpenAIProviderSettings {
                 api_key: Some(config.api_key),
+                fetch: Some(SonaAsrProxyFetch::shared()),
                 ..Default::default()
             };
             if let Some(endpoint) = &config.batch_endpoint {
@@ -356,6 +359,7 @@ pub fn create_aimux_transcription_model(
             let mut settings = OpenAIProviderSettings {
                 api_key: Some(config.api_key),
                 name: Some("groq".to_string()),
+                fetch: Some(SonaAsrProxyFetch::shared()),
                 ..Default::default()
             };
             if let Some(endpoint) = &config.batch_endpoint {
@@ -377,6 +381,7 @@ pub fn create_aimux_transcription_model(
             let mut settings = OpenAIProviderSettings {
                 api_key: Some(config.api_key),
                 name: Some("mistral".to_string()),
+                fetch: Some(SonaAsrProxyFetch::shared()),
                 ..Default::default()
             };
             if let Some(endpoint) = &config.batch_endpoint {
@@ -397,6 +402,7 @@ pub fn create_aimux_transcription_model(
             let config = resolve_online_provider_config(request, DEEPGRAM_PROVIDER_ID)?;
             let mut settings = DeepgramProviderSettings {
                 api_key: Some(config.api_key.into()),
+                fetch: Some(SonaAsrProxyFetch::shared()),
                 ..Default::default()
             };
             if let Some(endpoint) = &config.batch_endpoint {
@@ -417,6 +423,7 @@ pub fn create_aimux_transcription_model(
             let config = resolve_online_provider_config(request, ASSEMBLYAI_PROVIDER_ID)?;
             let mut settings = AssemblyAIProviderSettings {
                 api_key: Some(config.api_key.into()),
+                fetch: Some(SonaAsrProxyFetch::shared()),
                 ..Default::default()
             };
             if let Some(endpoint) = &config.batch_endpoint {
@@ -437,6 +444,7 @@ pub fn create_aimux_transcription_model(
             let config = resolve_online_provider_config(request, ELEVENLABS_PROVIDER_ID)?;
             let mut settings = ElevenLabsProviderSettings {
                 api_key: Some(config.api_key.into()),
+                fetch: Some(SonaAsrProxyFetch::shared()),
                 ..Default::default()
             };
             if let Some(endpoint) = &config.batch_endpoint {
@@ -455,7 +463,10 @@ pub fn create_aimux_transcription_model(
         }
         AZURE_SPEECH_PROVIDER_ID => {
             let config = resolve_online_provider_config(request, AZURE_SPEECH_PROVIDER_ID)?;
-            let mut settings = AzureOpenAIProviderSettings::default();
+            let mut settings = AzureOpenAIProviderSettings {
+                fetch: Some(SonaAsrProxyFetch::shared()),
+                ..Default::default()
+            };
             if !config.api_key.is_empty() {
                 settings.api_key = Some(config.api_key.into());
             }
@@ -473,7 +484,10 @@ pub fn create_aimux_transcription_model(
         }
         GOOGLE_GEMINI_ASR_PROVIDER_ID => {
             let config = resolve_online_provider_config(request, GOOGLE_GEMINI_ASR_PROVIDER_ID)?;
-            let mut settings = GoogleProviderSettings::default();
+            let mut settings = GoogleProviderSettings {
+                fetch: Some(SonaAsrProxyFetch::shared()),
+                ..Default::default()
+            };
             if !config.api_key.is_empty() {
                 settings.api_key = Some(config.api_key);
             }
@@ -490,7 +504,10 @@ pub fn create_aimux_transcription_model(
         }
         XAI_ASR_PROVIDER_ID => {
             let config = resolve_online_provider_config(request, XAI_ASR_PROVIDER_ID)?;
-            let mut settings = XAIProviderSettings::default();
+            let mut settings = XAIProviderSettings {
+                fetch: Some(SonaAsrProxyFetch::shared()),
+                ..Default::default()
+            };
             if !config.api_key.is_empty() {
                 settings.api_key = Some(config.api_key);
             }
@@ -502,7 +519,10 @@ pub fn create_aimux_transcription_model(
         }
         GLADIA_PROVIDER_ID => {
             let config = resolve_online_provider_config(request, GLADIA_PROVIDER_ID)?;
-            let mut settings = GladiaProviderSettings::default();
+            let mut settings = GladiaProviderSettings {
+                fetch: Some(SonaAsrProxyFetch::shared()),
+                ..Default::default()
+            };
             if !config.api_key.is_empty() {
                 settings.api_key = Some(config.api_key.into());
             }
@@ -519,7 +539,10 @@ pub fn create_aimux_transcription_model(
         }
         REVAI_PROVIDER_ID => {
             let config = resolve_online_provider_config(request, REVAI_PROVIDER_ID)?;
-            let mut settings = RevaiProviderSettings::default();
+            let mut settings = RevaiProviderSettings {
+                fetch: Some(SonaAsrProxyFetch::shared()),
+                ..Default::default()
+            };
             if !config.api_key.is_empty() {
                 settings.api_key = Some(config.api_key.into());
             }
@@ -536,7 +559,10 @@ pub fn create_aimux_transcription_model(
         }
         FAL_WHISPER_PROVIDER_ID => {
             let config = resolve_online_provider_config(request, FAL_WHISPER_PROVIDER_ID)?;
-            let mut settings = FalProviderSettings::default();
+            let mut settings = FalProviderSettings {
+                fetch: Some(SonaAsrProxyFetch::shared()),
+                ..Default::default()
+            };
             if !config.api_key.is_empty() {
                 settings.api_key = Some(config.api_key.into());
             }
@@ -670,11 +696,7 @@ pub async fn execute_aimux_batch(
         MAX_ONLINE_STREAM_DOWNLOAD_BYTES
     };
     let (bytes, media_type) = if is_network_stream {
-        let client = reqwest::Client::builder()
-            .connect_timeout(std::time::Duration::from_secs(15))
-            .timeout(std::time::Duration::from_secs(300))
-            .build()
-            .map_err(|e| AsrPortError::runtime(format!("Failed to build HTTP client: {e}")))?;
+        let client = crate::cached_online_asr_http_client(15, 300)?;
 
         let response = client.get(trimmed_url).send().await.map_err(|e| {
             let kind = if e.is_timeout() {
@@ -682,7 +704,9 @@ pub async fn execute_aimux_batch(
             } else {
                 AsrPortErrorKind::Network
             };
-            AsrPortError::new(kind, format!("Failed to fetch stream URL: {e}"))
+            let msg =
+                sona_core::network::sanitize_global_proxy_error_text(&e.without_url().to_string());
+            AsrPortError::new(kind, format!("Failed to fetch stream URL: {msg}"))
         })?;
 
         let status = response.status();
@@ -742,7 +766,9 @@ pub async fn execute_aimux_batch(
             } else {
                 AsrPortErrorKind::Network
             };
-            AsrPortError::new(kind, format!("Failed reading stream chunk: {e}"))
+            let msg =
+                sona_core::network::sanitize_global_proxy_error_text(&e.without_url().to_string());
+            AsrPortError::new(kind, format!("Failed reading stream chunk: {msg}"))
         })? {
             if stream_bytes.len() + chunk.len() > max_stream_bytes {
                 return Err(AsrPortError::new(

@@ -14,8 +14,9 @@ import {
   buildRestoreDefaultModelConfigPatch,
 } from '../services/modelConfigPatches';
 import { modelService } from '../services/modelService';
+import { confirmDownloadOnMeteredNetwork } from '../services/networkDownloadGuard';
 import { cleanInterruptedDownload } from '../services/tauri/app';
-import { useConfigStore } from '../stores/configStore';
+import { resolveMirrorPreferencesFromConfig, useConfigStore } from '../stores/configStore';
 import { useDialogStore } from '../stores/dialogStore';
 import { useModelDownloadStore } from '../stores/modelDownloadStore';
 import type {
@@ -287,11 +288,20 @@ export function useModelManager(isOpen: boolean) {
         const model = getCatalogModel(modelId);
         if (model && !downloads[modelId]) {
           try {
+            if (!customEvent.detail?.skipMeteredConfirm) {
+              const meteredAllowed = await confirmDownloadOnMeteredNetwork({
+                itemLabel: model.name,
+              });
+              if (!meteredAllowed) {
+                return;
+              }
+            }
+            const mirrorPrefs = resolveMirrorPreferencesFromConfig(config);
             const path = await modelService.downloadModel(
               modelId,
               undefined,
               undefined,
-              config.modelDownloadMirror
+              mirrorPrefs
             );
             await refreshModelCatalogSnapshot();
             setModelPath(model, path);
@@ -306,13 +316,7 @@ export function useModelManager(isOpen: boolean) {
     return () => {
       document.removeEventListener('download-background-model', handleBackgroundDownload);
     };
-  }, [
-    downloads,
-    getCatalogModel,
-    refreshModelCatalogSnapshot,
-    setModelPath,
-    config.modelDownloadMirror,
-  ]);
+  }, [downloads, getCatalogModel, refreshModelCatalogSnapshot, setModelPath, config]);
 
   async function executeDownload(
     modelId: string,
@@ -447,6 +451,11 @@ export function useModelManager(isOpen: boolean) {
         }
       }
 
+      const meteredAllowed = await confirmDownloadOnMeteredNetwork({ itemLabel: model.name });
+      if (!meteredAllowed) {
+        return;
+      }
+
       if (model.modes && model.modes.length > 0) {
         const dependencyUpdates: Partial<typeof config> = {};
         const dependencies = modelCatalog.dependencyRequestsByModelId[model.id] ?? [];
@@ -467,7 +476,7 @@ export function useModelManager(isOpen: boolean) {
           } else {
             document.dispatchEvent(
               new CustomEvent('download-background-model', {
-                detail: { modelId: dependency.modelId },
+                detail: { modelId: dependency.modelId, skipMeteredConfirm: true },
               })
             );
           }
@@ -477,10 +486,10 @@ export function useModelManager(isOpen: boolean) {
         }
       }
 
+      const mirrorPrefs = resolveMirrorPreferencesFromConfig(config);
       await executeDownload(
         model.id,
-        (id, cb, sig, dlId) =>
-          modelService.downloadModel(id, cb, sig, config.modelDownloadMirror, dlId),
+        (id, cb, sig, dlId) => modelService.downloadModel(id, cb, sig, mirrorPrefs, dlId),
         (path) => {
           setModelPath(model, path);
         }

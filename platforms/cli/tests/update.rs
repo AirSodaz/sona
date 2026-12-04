@@ -13,7 +13,11 @@ fn update_help_succeeds_and_displays_options() {
     let output = sona_cli::run_cli_from_args(["sona-cli", "update", "--help"])
         .expect("update help should succeed");
     assert_eq!(output.stderr, "");
-    let help = output.stdout;
+    let help = output
+        .stdout
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     assert!(help.contains("--check"));
     assert!(help.contains("--force"));
     assert!(help.contains("--channel"));
@@ -22,6 +26,9 @@ fn update_help_succeeds_and_displays_options() {
     assert!(help.contains("--download-only"));
     assert!(help.contains("--output"));
     assert!(help.contains("--mirror"));
+    assert!(help.contains("--github-mirror"));
+    assert!(help.contains("--github-custom-mirror-url"));
+    assert!(help.contains("--proxy"));
     assert!(help.contains("-y"));
     assert!(help.contains("--quiet"));
     assert!(help.contains("--json"));
@@ -538,4 +545,63 @@ async fn update_fails_closed_on_dev_or_ci_builds() {
         err_msg.contains("Auto-update is disabled for"),
         "unexpected error: {err_msg}"
     );
+}
+
+#[tokio::test]
+async fn update_check_routes_through_global_proxy_before_subcommand() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let mut platforms = HashMap::new();
+    platforms.insert(
+        current_platform_key().unwrap().to_string(),
+        AppPlatformAsset {
+            url: "http://example.invalid/asset.exe".to_string(),
+            signature: "sig".to_string(),
+        },
+    );
+    let manifest = AppUpdateManifest {
+        version: "99.0.0".to_string(),
+        notes: Some("Proxied release".to_string()),
+        pub_date: Some("2026-04-10T12:00:00Z".to_string()),
+        platforms,
+    };
+    let body = serde_json::to_string(&manifest).unwrap();
+
+    let proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_addr: SocketAddr = proxy_listener.local_addr().unwrap();
+    let (seen_tx, seen_rx) = tokio::sync::oneshot::channel::<String>();
+    tokio::spawn(async move {
+        if let Ok((mut socket, _)) = proxy_listener.accept().await {
+            let mut buf = [0u8; 4096];
+            let n = socket.read(&mut buf).await.unwrap_or(0);
+            let req_text = String::from_utf8_lossy(&buf[..n]).to_string();
+            let _ = seen_tx.send(req_text);
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = socket.write_all(resp.as_bytes()).await;
+            let _ = socket.shutdown().await;
+        }
+    });
+
+    let proxy_url = format!("http://{proxy_addr}");
+    let output = sona_cli::run_cli_from_args_async([
+        "sona-cli",
+        "--proxy",
+        &proxy_url,
+        "update",
+        "--check",
+        "--endpoint",
+        "http://example.invalid/updater.json",
+        "--current-version-override",
+        "0.9.6",
+    ])
+    .await
+    .expect("update --check should succeed via mock HTTP proxy");
+
+    let seen_req = seen_rx.await.unwrap();
+    assert!(seen_req.contains("http://example.invalid/updater.json"));
+    assert!(output.stdout.contains("Proxied release"));
 }

@@ -10,7 +10,8 @@ use crate::integrations::media_server::{
 use crate::services::DesktopServices;
 
 pub fn sanitize_media_server_error(err: impl std::fmt::Display, api_key: Option<&str>) -> String {
-    sona_core::runtime::logging::sanitize_credentials_text(&err.to_string(), api_key)
+    let text = sona_core::runtime::logging::sanitize_credentials_text(&err.to_string(), api_key);
+    sona_core::network::sanitize_global_proxy_error_text(&text)
 }
 
 fn emit_config_updated(services: &DesktopServices, config: &Value) {

@@ -6,11 +6,12 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.MonitorHeart
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Storage
-import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.sona.android.app.R
 
@@ -65,10 +66,10 @@ internal enum class SettingsSection(
         icon = Icons.Rounded.Storage,
         category = SettingsCategory.DATA_AND_SYNC,
     ),
-    UPDATES_DOWNLOADS(
-        route = "updates-downloads",
-        labelRes = R.string.settings_updates_heading,
-        icon = Icons.Rounded.SystemUpdate,
+    NETWORK(
+        route = "network",
+        labelRes = R.string.settings_network_heading,
+        icon = Icons.Rounded.Public,
         category = SettingsCategory.APP_AND_SUPPORT,
     ),
     DIAGNOSTICS_LOGS(
@@ -89,6 +90,7 @@ internal enum class SettingsSection(
         fun fromRoute(route: String?): SettingsSection? = when (route) {
             "recognition" -> ONLINE_MODELS
             "general-diagnostics" -> DIAGNOSTICS_LOGS
+            "updates-downloads" -> NETWORK
             else -> entries.firstOrNull { it.route == route }
         }
     }

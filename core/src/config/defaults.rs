@@ -2,7 +2,7 @@ use serde_json::{Map, Value, json};
 
 use crate::ports::asr::online_asr_providers;
 
-pub const CURRENT_CONFIG_VERSION: i64 = 9;
+pub const CURRENT_CONFIG_VERSION: i64 = 10;
 pub const DEFAULT_POLISH_PRESET_ID: &str = "clean";
 pub const DEFAULT_SUMMARY_TEMPLATE_ID: &str = "general";
 pub const DEFAULT_LLM_PROVIDER: &str = "google_translate_free";
@@ -128,6 +128,18 @@ pub fn default_config() -> Value {
         ("httpServerPort", json!(14200)),
         ("httpServerHost", json!("127.0.0.1")),
         ("httpServerApiKey", json!("")),
+        (
+            "networkProxy",
+            json!({
+                "mode": "system",
+                "url": "",
+            }),
+        ),
+        ("githubMirror", json!("auto")),
+        ("githubCustomMirrorUrl", json!("")),
+        ("huggingfaceMirror", json!("auto")),
+        ("huggingfaceCustomMirrorUrl", json!("")),
+        ("meteredDownloadPolicy", json!("ask")),
         ("historyAudioRetentionDays", Value::Null),
         ("mcpEnabled", json!(true)),
         ("mcpPermissionMode", json!("full")),

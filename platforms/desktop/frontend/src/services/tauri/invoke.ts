@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { Channel, invoke } from '@tauri-apps/api/core';
 import { normalizeError } from '../../utils/errorUtils';
 import type {
   KnownTauriCommandName,
@@ -12,6 +12,12 @@ import { notifySyncLocalChangeForCommand } from './syncLocalChangeBus';
 export interface NormalizedTauriError extends Error {
   code?: string;
   cause?: unknown;
+}
+
+export function createTauriChannel<T>(onMessage: (event: T) => void): Channel<T> {
+  const channel = new Channel<T>();
+  channel.onmessage = onMessage;
+  return channel;
 }
 
 export async function invokeTauri<TCommand extends TauriCommandsWithoutArgs>(

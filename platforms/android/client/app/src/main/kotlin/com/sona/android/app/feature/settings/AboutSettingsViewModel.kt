@@ -14,8 +14,11 @@ import com.sona.android.application.settings.AppUpdateDownloadStage
 import com.sona.android.application.settings.AppUpdateErrorCategory
 import com.sona.android.application.settings.AppUpdateException
 import com.sona.android.application.settings.CheckForAppUpdate
-import com.sona.android.application.settings.DownloadMirror
+import com.sona.android.application.settings.GeneralSettings
 import com.sona.android.application.settings.GeneralSettingsPort
+import com.sona.android.application.settings.GitHubMirrorStrategy
+import com.sona.android.application.settings.MeteredDownloadPolicy
+import com.sona.android.application.settings.MirrorPreferences
 import com.sona.android.application.settings.NetworkStatusPort
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -63,14 +66,21 @@ sealed interface AboutUpdateStatus {
 data class AboutSettingsUiState(
     val build: AppBuildInfo,
     val updateStatus: AboutUpdateStatus = AboutUpdateStatus.Idle,
-    val downloadMirror: DownloadMirror = DownloadMirror.AUTO,
-    val wifiOnlyUpdates: Boolean = false,
+    val githubMirror: GitHubMirrorStrategy = GitHubMirrorStrategy.AUTO,
+    val githubCustomMirrorUrl: String? = null,
+    val meteredDownloadPolicy: MeteredDownloadPolicy = MeteredDownloadPolicy.ASK,
     val ignoredVersionCode: Int? = null,
     val showCellularConfirmDialog: Boolean = false,
     val showInstallPermissionDialog: Boolean = false,
     val pendingInstallApkPath: String? = null,
     val bannerDismissedForSession: Boolean = false,
 ) {
+    val mirrorPreferences: MirrorPreferences
+        get() = MirrorPreferences(
+            githubMirror = githubMirror,
+            githubCustomMirrorUrl = githubCustomMirrorUrl,
+        )
+
     val hasActionableUpdateBadge: Boolean
         get() = when (updateStatus) {
             is AboutUpdateStatus.UpdateAvailable -> !updateStatus.isIgnored
@@ -116,8 +126,9 @@ class AboutSettingsViewModel(
                         }
                         current.copy(
                             updateStatus = updatedStatus,
-                            downloadMirror = settings.downloadMirror,
-                            wifiOnlyUpdates = settings.wifiOnlyUpdates,
+                            githubMirror = settings.githubMirror,
+                            githubCustomMirrorUrl = settings.githubCustomMirrorUrl,
+                            meteredDownloadPolicy = settings.meteredDownloadPolicy,
                             ignoredVersionCode = settings.ignoredUpdateVersionCode,
                         )
                     }
@@ -201,11 +212,11 @@ class AboutSettingsViewModel(
         }
         checkJob = viewModelScope.launch {
             try {
-                val mirror = runCatching { generalSettings?.load()?.downloadMirror }.getOrNull()
-                    ?: mutableState.value.downloadMirror
-                val ignoredCode = runCatching { generalSettings?.load()?.ignoredUpdateVersionCode }.getOrNull()
+                val loaded = runCatching { generalSettings?.load() }.getOrNull()
+                val mirrorPrefs = loaded?.mirrorPreferences ?: mutableState.value.mirrorPreferences
+                val ignoredCode = loaded?.ignoredUpdateVersionCode
                     ?: mutableState.value.ignoredVersionCode
-                val result = checkForAppUpdate(mutableState.value.build, mirror)
+                val result = checkForAppUpdate(mutableState.value.build, mirrorPrefs)
                 val supportedAbis = apkInstaller?.supportedAbis() ?: DEFAULT_SUPPORTED_ABIS
                 val wasSilent = activeCheckSilent
                 mutableState.update { current ->
@@ -275,20 +286,23 @@ class AboutSettingsViewModel(
 
         val metered = networkStatus?.isActiveNetworkMetered() == true
         if (metered) {
-            if (mutableState.value.wifiOnlyUpdates) {
-                mutableState.update {
-                    it.copy(
-                        updateStatus = AboutUpdateStatus.Error(
-                            category = AppUpdateErrorCategory.WIFI_REQUIRED,
-                            release = release,
-                        ),
-                    )
+            when (mutableState.value.meteredDownloadPolicy) {
+                MeteredDownloadPolicy.BLOCK -> {
+                    mutableState.update {
+                        it.copy(
+                            updateStatus = AboutUpdateStatus.Error(
+                                category = AppUpdateErrorCategory.WIFI_REQUIRED,
+                                release = release,
+                            ),
+                        )
+                    }
+                    return
                 }
-                return
-            }
-            if (!allowMetered) {
-                mutableState.update { it.copy(showCellularConfirmDialog = true) }
-                return
+                MeteredDownloadPolicy.ASK -> if (!allowMetered) {
+                    mutableState.update { it.copy(showCellularConfirmDialog = true) }
+                    return
+                }
+                MeteredDownloadPolicy.ALLOW -> Unit
             }
         }
 
@@ -306,8 +320,45 @@ class AboutSettingsViewModel(
         }
         downloadJob = viewModelScope.launch {
             try {
-                val mirror = mutableState.value.downloadMirror
-                val apkPath = downloader.downloadApk(asset, release.versionCode, mirror) { progress ->
+                val loaded = runCatching { generalSettings?.load() }.getOrNull()
+                val freshPolicy = loaded?.meteredDownloadPolicy ?: mutableState.value.meteredDownloadPolicy
+                if (metered) {
+                    when (freshPolicy) {
+                        MeteredDownloadPolicy.BLOCK -> {
+                            mutableState.update {
+                                it.copy(
+                                    meteredDownloadPolicy = freshPolicy,
+                                    updateStatus = AboutUpdateStatus.Error(
+                                        category = AppUpdateErrorCategory.WIFI_REQUIRED,
+                                        release = release,
+                                    ),
+                                )
+                            }
+                            return@launch
+                        }
+                        MeteredDownloadPolicy.ASK -> if (!allowMetered) {
+                            mutableState.update {
+                                it.copy(
+                                    meteredDownloadPolicy = freshPolicy,
+                                    showCellularConfirmDialog = true,
+                                    updateStatus = AboutUpdateStatus.UpdateAvailable(
+                                        release = release,
+                                        matchingAsset = asset,
+                                        isIgnored = it.ignoredVersionCode == release.versionCode,
+                                    ),
+                                )
+                            }
+                            return@launch
+                        }
+                        MeteredDownloadPolicy.ALLOW -> Unit
+                    }
+                }
+                val mirrorPrefs = loaded?.mirrorPreferences ?: mutableState.value.mirrorPreferences
+                val apkPath = downloader.downloadApk(
+                    asset = asset,
+                    versionCode = release.versionCode,
+                    mirror = mirrorPrefs,
+                ) { progress ->
                     if (progress.stage != AppUpdateDownloadStage.READY) {
                         notificationPort?.updateProgress(release.versionName, progress)
                     }
@@ -386,11 +437,11 @@ class AboutSettingsViewModel(
         job.cancelAndJoin()
     }
 
-    fun retryDownloadWithMirror(mirror: DownloadMirror) {
+    fun retryDownloadWithMirror(mirror: GitHubMirrorStrategy) {
         viewModelScope.launch {
-            generalSettings?.setDownloadMirror(mirror)
-            mutableState.update { it.copy(downloadMirror = mirror) }
-            startDownload(allowMetered = true)
+            generalSettings?.setGitHubMirror(mirror)
+            mutableState.update { it.copy(githubMirror = mirror) }
+            startDownload(allowMetered = false)
         }
     }
 

@@ -7,6 +7,8 @@ import com.sona.android.application.settings.AppUpdateDownloadStage
 import com.sona.android.application.settings.AppUpdateErrorCategory
 import com.sona.android.application.settings.AppUpdateException
 import com.sona.android.application.settings.DownloadMirror
+import com.sona.android.application.settings.GitHubMirrorStrategy
+import com.sona.android.application.settings.MirrorPreferences
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
@@ -47,8 +49,14 @@ class AndroidAppUpdateAdapterTest {
             ioDispatcher = dispatcher,
         )
 
-        val stable = adapter.latestRelease(AppUpdateChannel.STABLE, DownloadMirror.DIRECT)
-        val nightly = adapter.latestRelease(AppUpdateChannel.NIGHTLY, DownloadMirror.DIRECT)
+        val stable = adapter.latestRelease(
+            AppUpdateChannel.STABLE,
+            DownloadMirror.DIRECT.toMirrorPreferences(),
+        )
+        val nightly = adapter.latestRelease(
+            AppUpdateChannel.NIGHTLY,
+            DownloadMirror.DIRECT.toMirrorPreferences(),
+        )
 
         assertEquals(
             "https://github.com/AirSodaz/sona/releases/latest/download/android-update.json",
@@ -141,7 +149,10 @@ class AndroidAppUpdateAdapterTest {
             ioDispatcher = dispatcher,
         )
 
-        val release = adapter.latestRelease(AppUpdateChannel.STABLE, DownloadMirror.AUTO)
+        val release = adapter.latestRelease(
+            AppUpdateChannel.STABLE,
+            MirrorPreferences(),
+        )
         assertEquals("1.2.4", release.versionName)
         assertEquals(2, requestedUrls.size)
         assertTrue(requestedUrls[1].startsWith("https://ghproxy.net/"))
@@ -178,7 +189,11 @@ class AndroidAppUpdateAdapterTest {
             sha256 = sha,
             sizeBytes = payload.size.toLong(),
         )
-        val path = adapter.downloadApk(asset, 42, DownloadMirror.DIRECT) { progressEvents += it }
+        val path = adapter.downloadApk(
+            asset,
+            42,
+            DownloadMirror.DIRECT.toMirrorPreferences(),
+        ) { progressEvents += it }
 
         assertEquals("bytes=10-", requestedRanges.single())
         assertTrue(File(path).isFile)
@@ -227,7 +242,11 @@ class AndroidAppUpdateAdapterTest {
         )
 
         val error = runCatching {
-            adapter.downloadApk(asset, 42, DownloadMirror.DIRECT) {}
+            adapter.downloadApk(
+                asset,
+                42,
+                DownloadMirror.DIRECT.toMirrorPreferences(),
+            ) {}
         }.exceptionOrNull()
 
         assertTrue(error is AppUpdateException)
@@ -270,7 +289,10 @@ class AndroidAppUpdateAdapterTest {
             ioDispatcher = dispatcher,
         )
 
-        adapter.latestRelease(AppUpdateChannel.STABLE, DownloadMirror.DIRECT)
+        adapter.latestRelease(
+            AppUpdateChannel.STABLE,
+            DownloadMirror.DIRECT.toMirrorPreferences(),
+        )
     }
 
     @Test(expected = IOException::class)
@@ -287,7 +309,137 @@ class AndroidAppUpdateAdapterTest {
             ioDispatcher = dispatcher,
         )
 
-        adapter.latestRelease(AppUpdateChannel.STABLE, DownloadMirror.DIRECT)
+        adapter.latestRelease(
+            AppUpdateChannel.STABLE,
+            DownloadMirror.DIRECT.toMirrorPreferences(),
+        )
+    }
+
+    @Test
+    fun `downloadApk deletes partial partFile before trying fallback candidate`() = runTest {
+        val goodBytes = "valid-apk-payload".toByteArray()
+        val sha = sha256Hex(goodBytes)
+        val rangeHeaders = mutableListOf<String?>()
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val updatesDir = temporaryFolder.newFolder("updates-fallback-clean")
+        val adapter = AndroidAppUpdateAdapter(
+            updatesDir = updatesDir,
+            connectionFactory = { url ->
+                if (url.toString().startsWith("https://mirror.ghproxy.com/")) {
+                    object : HttpURLConnection(url) {
+                        override fun connect() = Unit
+                        override fun disconnect() = Unit
+                        override fun usingProxy() = false
+                        override fun getResponseCode() = HTTP_OK
+                        override fun getInputStream() = object : java.io.InputStream() {
+                            private var sent = false
+                            override fun read(): Int {
+                                if (!sent) {
+                                    sent = true
+                                    return 'X'.code
+                                }
+                                throw IOException("simulated mid-stream drop")
+                            }
+                        }
+                    }
+                } else {
+                    FakeConnection(
+                        url = url,
+                        response = goodBytes,
+                        contentLengthHeader = goodBytes.size.toString(),
+                        onConnect = { headers -> rangeHeaders += headers["Range"] },
+                    )
+                }
+            },
+            ioDispatcher = dispatcher,
+        )
+
+        val asset = AppApkAsset(
+            abi = "arm64-v8a",
+            url = "https://github.com/AirSodaz/sona/releases/download/v1.2.4/app.apk",
+            sha256 = sha,
+            sizeBytes = goodBytes.size.toLong(),
+        )
+        val downloadedPath = adapter.downloadApk(
+            asset = asset,
+            versionCode = 42,
+            mirror = MirrorPreferences(githubMirror = GitHubMirrorStrategy.GH_PROXY),
+            onProgress = {},
+        )
+
+        assertEquals(goodBytes.toList(), File(downloadedPath).readBytes().toList())
+        assertNull(rangeHeaders.single())
+    }
+
+    @Test(expected = IOException::class)
+    fun `manifest fetch rejects HTTPS to HTTP redirect downgrade`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val adapter = AndroidAppUpdateAdapter(
+            updatesDir = temporaryFolder.newFolder("updates-redirect-downgrade"),
+            connectionFactory = { url ->
+                FakeConnection(
+                    url = url,
+                    response = ByteArray(0),
+                    responseCodeValue = 302,
+                    headersMap = mapOf("Location" to "http://insecure.example/android-update.json"),
+                )
+            },
+            ioDispatcher = dispatcher,
+        )
+
+        adapter.latestRelease(
+            channel = AppUpdateChannel.STABLE,
+            mirror = DownloadMirror.DIRECT.toMirrorPreferences(),
+        )
+    }
+
+    @Test
+    fun `downloadApk retries same candidate from byte zero on HTTP 416`() = runTest {
+        val goodBytes = "fresh-apk-payload".toByteArray()
+        val sha = sha256Hex(goodBytes)
+        val rangeHeaders = mutableListOf<String?>()
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val updatesDir = temporaryFolder.newFolder("updates-416-retry")
+        File(updatesDir, "sona-update-42-arm64-v8a.apk.part").writeBytes("stale".toByteArray())
+
+        var attempt = 0
+        val adapter = AndroidAppUpdateAdapter(
+            updatesDir = updatesDir,
+            connectionFactory = { url ->
+                attempt += 1
+                if (attempt == 1) {
+                    FakeConnection(
+                        url = url,
+                        response = ByteArray(0),
+                        responseCodeValue = 416,
+                        onConnect = { headers -> rangeHeaders += headers["Range"] },
+                    )
+                } else {
+                    FakeConnection(
+                        url = url,
+                        response = goodBytes,
+                        contentLengthHeader = goodBytes.size.toString(),
+                        onConnect = { headers -> rangeHeaders += headers["Range"] },
+                    )
+                }
+            },
+            ioDispatcher = dispatcher,
+        )
+
+        val downloadedPath = adapter.downloadApk(
+            asset = AppApkAsset(
+                abi = "arm64-v8a",
+                url = "https://github.com/AirSodaz/sona/releases/download/v1.2.4/app.apk",
+                sha256 = sha,
+                sizeBytes = goodBytes.size.toLong(),
+            ),
+            versionCode = 42,
+            mirror = MirrorPreferences(githubMirror = GitHubMirrorStrategy.DIRECT),
+            onProgress = {},
+        )
+
+        assertEquals(goodBytes.toList(), File(downloadedPath).readBytes().toList())
+        assertEquals(listOf("bytes=5-", null), rangeHeaders)
     }
 
     private class FakeConnection(
@@ -295,6 +447,7 @@ class AndroidAppUpdateAdapterTest {
         private val response: ByteArray,
         private val responseCodeValue: Int = HTTP_OK,
         private val contentLengthHeader: String? = null,
+        private val headersMap: Map<String, String> = emptyMap(),
         private val onConnect: ((Map<String, String>) -> Unit)? = null,
     ) : HttpURLConnection(url) {
         private val headers = mutableMapOf<String, String>()
@@ -314,8 +467,11 @@ class AndroidAppUpdateAdapterTest {
             return responseCodeValue
         }
 
-        override fun getHeaderField(name: String?): String? =
-            if (name.equals("Content-Length", ignoreCase = true)) contentLengthHeader else null
+        override fun getHeaderField(name: String?): String? {
+            if (name == null) return null
+            if (name.equals("Content-Length", ignoreCase = true)) return contentLengthHeader
+            return headersMap.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
+        }
 
         override fun getInputStream() = ByteArrayInputStream(response)
     }

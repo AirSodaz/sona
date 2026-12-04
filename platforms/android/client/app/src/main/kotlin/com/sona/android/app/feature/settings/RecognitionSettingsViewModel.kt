@@ -14,6 +14,9 @@ import com.sona.android.application.recording.AsrModelSelection
 import com.sona.android.application.recording.AsrSelectionSlot
 import com.sona.android.application.recording.OnlineAsrProviderIds
 import com.sona.android.application.recording.RecognitionSettingsPort
+import com.sona.android.application.settings.GeneralSettingsPort
+import com.sona.android.application.settings.MeteredDownloadPolicy
+import com.sona.android.application.settings.NetworkStatusPort
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -38,6 +41,8 @@ data class RecognitionSettingsUiState(
     val downloadProgress: LocalAsrDownloadProgress? = null,
     val operationError: Boolean = false,
     val validationByModelId: Map<String, Boolean> = emptyMap(),
+    val pendingMeteredDownloadModelId: String? = null,
+    val meteredDownloadBlocked: Boolean = false,
 )
 
 fun interface ModelDownloadNotificationPort {
@@ -55,9 +60,12 @@ class RecognitionSettingsViewModel(
     private val catalogPort: LocalAsrModelCatalogPort,
     private val deviceCapabilitiesPort: LocalAsrDeviceCapabilitiesPort,
     private val notificationPort: ModelDownloadNotificationPort? = null,
+    private val generalSettings: GeneralSettingsPort? = null,
+    private val networkStatus: NetworkStatusPort? = null,
 ) : ViewModel() {
     private val mutableUiState = MutableStateFlow(RecognitionSettingsUiState())
     val uiState: StateFlow<RecognitionSettingsUiState> = mutableUiState.asStateFlow()
+    private var meteredPolicyCheckInFlight = false
 
     init {
         viewModelScope.launch {
@@ -79,8 +87,50 @@ class RecognitionSettingsViewModel(
             settingsPort.selectModel(slot, selection)
     }
 
-    fun downloadLocalModel(modelId: String) {
+    fun downloadLocalModel(modelId: String, allowMetered: Boolean = false) {
         val model = mutableUiState.value.catalogModels.firstOrNull { it.id == modelId } ?: return
+        if (!allowMetered && networkStatus?.isActiveNetworkMetered() == true) {
+            if (mutableUiState.value.operationModelId != null || meteredPolicyCheckInFlight) return
+            meteredPolicyCheckInFlight = true
+            viewModelScope.launch {
+                try {
+                    val policy = runCatching { generalSettings?.load()?.meteredDownloadPolicy }
+                        .getOrNull() ?: MeteredDownloadPolicy.ASK
+                    when (policy) {
+                        MeteredDownloadPolicy.BLOCK -> {
+                            mutableUiState.update { it.copy(meteredDownloadBlocked = true) }
+                        }
+                        MeteredDownloadPolicy.ASK -> {
+                            mutableUiState.update { it.copy(pendingMeteredDownloadModelId = modelId) }
+                        }
+                        MeteredDownloadPolicy.ALLOW -> startModelDownload(model)
+                    }
+                } finally {
+                    meteredPolicyCheckInFlight = false
+                }
+            }
+            return
+        }
+        startModelDownload(model)
+    }
+
+    fun confirmMeteredDownload() {
+        val modelId = mutableUiState.value.pendingMeteredDownloadModelId ?: return
+        mutableUiState.update { it.copy(pendingMeteredDownloadModelId = null) }
+        downloadLocalModel(modelId, allowMetered = true)
+    }
+
+    fun dismissMeteredDownloadDialogs() {
+        mutableUiState.update {
+            it.copy(
+                pendingMeteredDownloadModelId = null,
+                meteredDownloadBlocked = false,
+            )
+        }
+    }
+
+    private fun startModelDownload(model: LocalAsrCatalogModel) {
+        val modelId = model.id
         runOperation(modelId, isDownload = true, clearProgress = true) {
             notificationPort?.update(model, null, ModelDownloadNotificationStage.STARTING)
             try {
@@ -195,6 +245,8 @@ class RecognitionSettingsViewModel(
             catalogPort: LocalAsrModelCatalogPort,
             deviceCapabilitiesPort: LocalAsrDeviceCapabilitiesPort,
             notificationPort: ModelDownloadNotificationPort? = null,
+            generalSettings: GeneralSettingsPort? = null,
+            networkStatus: NetworkStatusPort? = null,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -204,6 +256,8 @@ class RecognitionSettingsViewModel(
                     catalogPort,
                     deviceCapabilitiesPort,
                     notificationPort,
+                    generalSettings,
+                    networkStatus,
                 ) as T
             }
         }

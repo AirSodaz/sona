@@ -59,7 +59,9 @@ pub(crate) fn reqwest_port_error(error: reqwest::Error) -> LlmPortError {
     } else {
         LlmPortErrorKind::Protocol
     };
-    LlmPortError::new(kind, error.to_string())
+    let sanitized =
+        sona_core::network::sanitize_global_proxy_error_text(&error.without_url().to_string());
+    LlmPortError::new(kind, sanitized)
 }
 
 pub(crate) fn http_status_port_error(
@@ -187,11 +189,12 @@ impl LlmApiUrl {
         use std::collections::HashMap;
         use std::sync::{Mutex, OnceLock};
 
-        type ClientKey = (bool, Option<u64>);
+        type ClientKey = (bool, Option<u64>, u64);
         static CLIENTS: OnceLock<Mutex<HashMap<ClientKey, Client>>> = OnceLock::new();
         let map = CLIENTS.get_or_init(|| Mutex::new(HashMap::new()));
 
-        let key = (self.https_only, timeout_seconds);
+        let proxy_generation = sona_core::network::network_proxy_generation();
+        let key = (self.https_only, timeout_seconds, proxy_generation);
 
         {
             let lock = map.lock().unwrap_or_else(|p| p.into_inner());
@@ -207,10 +210,26 @@ impl LlmApiUrl {
         if let Some(secs) = timeout_seconds {
             builder = builder.timeout(Duration::from_secs(secs));
         }
-        let client = builder.build().map_err(reqwest_port_error)?;
+        let proxy_cfg = sona_core::network::global_network_proxy_config();
+        let builder = sona_core::apply_network_proxy_to_reqwest_builder!(builder, &proxy_cfg)
+            .map_err(|msg| {
+                LlmPortError::new(
+                    LlmPortErrorKind::Network,
+                    sona_core::network::sanitize_proxy_error_text(&msg, &proxy_cfg),
+                )
+            })?;
+        let client = builder.build().map_err(|err| {
+            LlmPortError::new(
+                LlmPortErrorKind::Network,
+                sona_core::network::sanitize_proxy_error_text(&err.to_string(), &proxy_cfg),
+            )
+        })?;
 
-        let mut lock = map.lock().unwrap_or_else(|p| p.into_inner());
-        lock.insert(key, client.clone());
+        if sona_core::network::network_proxy_generation() == proxy_generation {
+            let mut lock = map.lock().unwrap_or_else(|p| p.into_inner());
+            lock.retain(|(_, _, cached_gen), _| *cached_gen == proxy_generation);
+            lock.insert(key, client.clone());
+        }
         Ok(client)
     }
 }

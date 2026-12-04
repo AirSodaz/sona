@@ -510,8 +510,6 @@
     <string name="general_logs_cleared_notice">應用程式日誌已清除。</string>
     <string name="general_operation_failed">操作失敗，請重試。</string>
     <string name="general_auto_check_updates">啟動時自動檢查更新</string>
-    <string name="general_wifi_only_updates">僅在 Wi-Fi 下下載更新</string>
-    <string name="general_download_mirror">下載鏡像來源</string>
     <string name="general_ignored_version_title">已略過的更新版本</string>
     <string name="general_ignored_version_reset">重設</string>
     <string name="general_logging_heading">日誌記錄</string>
@@ -568,7 +566,6 @@
     <string name="settings_local_models_heading">本地語音模型</string>
     <string name="settings_online_models_heading">線上語音模型</string>
     <string name="settings_storage_heading">儲存與快取</string>
-    <string name="settings_updates_heading">下載與更新</string>
     <string name="settings_diagnostics_heading">診斷與日誌</string>
     <string name="model_mode_live">即時</string>
     <string name="model_mode_batch">檔案</string>
@@ -590,4 +587,31 @@
     <plurals name="online_provider_status_enabled_count">
         <item quantity="other">%1$d 個模型</item>
     </plurals>
+    <string name="settings_network_heading">網路與下載</string>
+    <string name="network_refresh">重新整理</string>
+    <string name="network_value_not_set">未設定</string>
+    <string name="network_github_mirror">GitHub 下載鏡像</string>
+    <string name="network_github_custom_url">自訂 GitHub 鏡像前綴</string>
+    <string name="network_github_custom_url_hint">請輸入以 http:// 或 https:// 開頭的鏡像前綴，將拼接於 GitHub URL 前。</string>
+    <string name="network_github_mirror_custom_desc">優先使用自訂的 GitHub 鏡像前綴</string>
+    <string name="network_hf_mirror">Hugging Face 下載鏡像</string>
+    <string name="network_hf_custom_url">自訂 Hugging Face 鏡像網址</string>
+    <string name="network_hf_custom_url_hint">請輸入以 http:// 或 https:// 開頭的鏡像來源，用於替換 https://huggingface.co。</string>
+    <string name="network_hf_mirror_auto_desc">優先嘗試官方直連，必要時自動回退至 hf-mirror.com</string>
+    <string name="network_hf_mirror_custom_desc">優先使用自訂的 Hugging Face 鏡像網址</string>
+    <string name="network_mirror_custom">自訂鏡像 URL</string>
+    <string name="network_current_connection">目前網路狀態</string>
+    <string name="network_status_metered">計費網路</string>
+    <string name="network_status_unmetered">非計費網路</string>
+    <string name="network_metered_policy">計費網路下載策略</string>
+    <string name="network_metered_policy_ask">下載前詢問</string>
+    <string name="network_metered_policy_allow">一律允許</string>
+    <string name="network_metered_policy_block">僅限 Wi-Fi / 非計費網路</string>
+    <string name="network_metered_policy_ask_desc">在計費網路下載更新或本地模型前提示確認</string>
+    <string name="network_metered_policy_allow_desc">在計費網路直接下載更新與本地模型</string>
+    <string name="network_metered_policy_block_desc">在計費網路停用大型更新與本地模型下載</string>
+    <string name="network_metered_confirm_title">在計費網路下載？</string>
+    <string name="network_metered_confirm_model_message">目前處於計費網路，下載 %1$s 可能產生流量費用。是否繼續？</string>
+    <string name="network_metered_blocked_title">已封鎖計費網路下載</string>
+    <string name="network_metered_blocked_message">網路設定已限制僅在 Wi-Fi 或非計費網路下載。</string>
 </resources>

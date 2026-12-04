@@ -1,11 +1,14 @@
 import { useShallow } from 'zustand/shallow';
-import type { Update } from '../services/tauri/platform/updater';
-import { type UpdateStatus, useAppUpdaterStore } from '../stores/appUpdaterStore';
+import {
+  type AppUpdateInfo,
+  type UpdateStatus,
+  useAppUpdaterStore,
+} from '../stores/appUpdaterStore';
 
 interface UseAppUpdaterReturn {
   status: UpdateStatus;
   error: string | null;
-  updateInfo: Update | null;
+  updateInfo: AppUpdateInfo | null;
   checkUpdate: (manual?: boolean) => Promise<void>;
   resetStatus: () => void;
   installUpdate: () => Promise<void>;

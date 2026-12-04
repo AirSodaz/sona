@@ -23,6 +23,9 @@ pub fn update_setting(
     value: serde_json::Value,
 ) -> Result<bool, String> {
     services.config.set_setting(&key, &value)?;
+    if key == "networkProxy" {
+        crate::platform::network::sync_global_network_proxy_value(&value);
+    }
     let _ = services.emitter.emit(
         "app-setting-updated",
         serde_json::json!({

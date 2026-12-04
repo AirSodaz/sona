@@ -204,6 +204,35 @@ fn resolve_existing_file_path(config: Option<&PathBuf>, global: bool) -> CliResu
 
 fn check_config_file(path: &std::path::Path) -> CliResult<CliOutput> {
     let mut errors = Vec::new();
+    match sona_runtime_fs::load_unified_config_file(path) {
+        Ok(unified) => {
+            for (section, proxy_val) in [
+                ("proxy", unified.shared.proxy.as_deref()),
+                (
+                    "transcribe.proxy",
+                    unified.transcribe.as_ref().and_then(|c| c.proxy.as_deref()),
+                ),
+                (
+                    "transcribe_live.proxy",
+                    unified
+                        .transcribe_live
+                        .as_ref()
+                        .and_then(|c| c.proxy.as_deref()),
+                ),
+                (
+                    "serve.proxy",
+                    unified.serve.as_ref().and_then(|c| c.proxy.as_deref()),
+                ),
+            ] {
+                if let Some(raw) = proxy_val.map(str::trim).filter(|s| !s.is_empty())
+                    && let Err(err) = crate::network::validate_proxy_setting_str(raw)
+                {
+                    errors.push(format!("[{section}]: {err}"));
+                }
+            }
+        }
+        Err(err) => errors.push(format!("[config]: {err}")),
+    }
     if let Err(err) = sona_runtime_fs::load_transcribe_config_file(path) {
         errors.push(format!("[transcribe]: {err}"));
     }
@@ -721,5 +750,42 @@ model_id = "whisper-base"
 
         set_in_document(&mut doc, "serve.cors", "true").unwrap();
         assert_eq!(doc["serve"]["cors"].as_bool(), Some(true));
+    }
+
+    #[test]
+    fn check_config_file_validates_proxy_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let valid_path = dir.path().join("valid.toml");
+        std::fs::write(
+            &valid_path,
+            r#"
+proxy = "env"
+
+[transcribe]
+proxy = "direct"
+
+[live]
+proxy = "socks5://127.0.0.1:1080"
+
+[serve]
+proxy = "system"
+"#,
+        )
+        .unwrap();
+        let output = check_config_file(&valid_path).expect("valid proxy settings should pass");
+        assert!(!output.stdout.contains("Unrecognized key"));
+
+        let invalid_path = dir.path().join("invalid.toml");
+        std::fs::write(
+            &invalid_path,
+            r#"
+[transcribe]
+proxy = "ftp://127.0.0.1:21"
+"#,
+        )
+        .unwrap();
+        let err = check_config_file(&invalid_path).expect_err("invalid proxy scheme should fail");
+        assert!(matches!(err, CliError::Validation(_)));
+        assert!(err.to_string().contains("transcribe.proxy"));
     }
 }

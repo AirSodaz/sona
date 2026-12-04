@@ -318,11 +318,7 @@ impl AudioStreamReader {
                 ));
             }
 
-            let client = reqwest::Client::builder()
-                .connect_timeout(std::time::Duration::from_secs(15))
-                .timeout(std::time::Duration::from_secs(300))
-                .build()
-                .map_err(|e| AsrPortError::runtime(format!("Failed to build HTTP client: {e}")))?;
+            let client = cached_stream_http_client()?;
 
             let mut response = client.get(trimmed_url).send().await.map_err(|e| {
                 AsrPortError::new(
@@ -330,7 +326,11 @@ impl AudioStreamReader {
                     format!(
                         "Failed to fetch stream URL {}: {}",
                         sona_core::runtime::logging::redacted_endpoint(trimmed_url),
-                        sanitize_stream_diagnostic(&e.to_string())
+                        sanitize_stream_diagnostic(
+                            &sona_core::network::sanitize_global_proxy_error_text(
+                                &e.without_url().to_string()
+                            )
+                        )
                     ),
                 )
             })?;
@@ -576,6 +576,47 @@ impl AudioStreamReader {
             }
         }
     }
+}
+
+fn cached_stream_http_client() -> Result<reqwest::Client, AsrPortError> {
+    use std::sync::{Mutex, OnceLock};
+
+    static CLIENT_CACHE: OnceLock<Mutex<Option<(u64, reqwest::Client)>>> = OnceLock::new();
+    let cache = CLIENT_CACHE.get_or_init(|| Mutex::new(None));
+    let generation = sona_core::network::network_proxy_generation();
+
+    {
+        let guard = cache.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some((cached_gen, client)) = guard.as_ref()
+            && *cached_gen == generation
+        {
+            return Ok(client.clone());
+        }
+    }
+
+    let proxy_cfg = sona_core::network::global_network_proxy_config();
+    let builder = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .timeout(std::time::Duration::from_secs(300));
+    let builder =
+        sona_core::apply_network_proxy_to_reqwest_builder!(builder, &proxy_cfg).map_err(|e| {
+            AsrPortError::runtime(format!(
+                "Failed to configure proxy: {}",
+                sona_core::network::sanitize_proxy_error_text(&e, &proxy_cfg)
+            ))
+        })?;
+    let client = builder.build().map_err(|e| {
+        AsrPortError::runtime(format!(
+            "Failed to build HTTP client: {}",
+            sona_core::network::sanitize_proxy_error_text(&e.to_string(), &proxy_cfg)
+        ))
+    })?;
+
+    if sona_core::network::network_proxy_generation() == generation {
+        let mut guard = cache.lock().unwrap_or_else(|p| p.into_inner());
+        *guard = Some((generation, client.clone()));
+    }
+    Ok(client)
 }
 
 #[cfg(test)]

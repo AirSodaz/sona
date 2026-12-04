@@ -9,9 +9,12 @@ import com.sona.android.application.settings.AppUpdateChannel
 import com.sona.android.application.settings.DiagnosticsModelCheck
 import com.sona.android.application.settings.DiagnosticsPort
 import com.sona.android.application.settings.DiagnosticsSummary
-import com.sona.android.application.settings.DownloadMirror
 import com.sona.android.application.settings.GeneralSettings
 import com.sona.android.application.settings.GeneralSettingsPort
+import com.sona.android.application.settings.GitHubMirrorStrategy
+import com.sona.android.application.settings.HuggingFaceMirrorStrategy
+import com.sona.android.application.settings.MeteredDownloadPolicy
+import com.sona.android.application.settings.NetworkStatusPort
 import com.sona.android.application.settings.StorageUsagePort
 import com.sona.android.application.settings.StorageUsageSummary
 import kotlinx.coroutines.flow.Flow
@@ -70,14 +73,18 @@ class GeneralDiagnosticsViewModelTest {
                 displayVersion = "0.10.7+dev.abc1234.dirty",
                 isUpdateSupported = false,
             ),
+            networkStatus = NetworkStatusPort { true },
         )
 
         mainDispatcherRule.dispatcher.scheduler.runCurrent()
         assertEquals("ready", vm.state.value.diagnosticsSummary?.overallStatus)
         assertEquals(2048L, vm.state.value.logSizeBytes)
         assertEquals(0, logger.applyCalls)
+        assertTrue(vm.state.value.isMeteredNetwork)
 
-        vm.setDownloadMirror(DownloadMirror.GH_NET)
+        vm.setGitHubMirror(GitHubMirrorStrategy.GH_NET)
+        vm.setHuggingFaceMirror(HuggingFaceMirrorStrategy.HF_MIRROR)
+        vm.setMeteredDownloadPolicy(MeteredDownloadPolicy.ALLOW)
         vm.setLogLevel(AppLogLevel.DEBUG)
         vm.clearTemporaryCaches()
         vm.exportLogs("content://test/logs.txt")
@@ -85,7 +92,9 @@ class GeneralDiagnosticsViewModelTest {
 
         assertEquals(1, beforeClearCacheCount)
         assertEquals(1, cacheClearedCallbackCount)
-        assertEquals(DownloadMirror.GH_NET, vm.state.value.settings.downloadMirror)
+        assertEquals(GitHubMirrorStrategy.GH_NET, vm.state.value.settings.githubMirror)
+        assertEquals(HuggingFaceMirrorStrategy.HF_MIRROR, vm.state.value.settings.huggingfaceMirror)
+        assertEquals(MeteredDownloadPolicy.ALLOW, vm.state.value.settings.meteredDownloadPolicy)
         assertEquals(AppLogLevel.DEBUG, logger.currentLogLevel())
         assertEquals(1, logger.applyCalls)
         val report = transfers.publishedTexts.single()
@@ -103,14 +112,23 @@ class GeneralDiagnosticsViewModelTest {
         override suspend fun setAutoCheckUpdates(enabled: Boolean) {
             flow.value = flow.value.copy(autoCheckUpdates = enabled)
         }
-        override suspend fun setWifiOnlyUpdates(enabled: Boolean) {
-            flow.value = flow.value.copy(wifiOnlyUpdates = enabled)
-        }
         override suspend fun setIgnoredUpdateVersionCode(versionCode: Int?) {
             flow.value = flow.value.copy(ignoredUpdateVersionCode = versionCode)
         }
-        override suspend fun setDownloadMirror(mirror: DownloadMirror) {
-            flow.value = flow.value.copy(downloadMirror = mirror)
+        override suspend fun setGitHubMirror(strategy: GitHubMirrorStrategy) {
+            flow.value = flow.value.copy(githubMirror = strategy)
+        }
+        override suspend fun setGitHubCustomMirrorUrl(url: String?) {
+            flow.value = flow.value.copy(githubCustomMirrorUrl = url)
+        }
+        override suspend fun setHuggingFaceMirror(strategy: HuggingFaceMirrorStrategy) {
+            flow.value = flow.value.copy(huggingfaceMirror = strategy)
+        }
+        override suspend fun setHuggingFaceCustomMirrorUrl(url: String?) {
+            flow.value = flow.value.copy(huggingfaceCustomMirrorUrl = url)
+        }
+        override suspend fun setMeteredDownloadPolicy(policy: MeteredDownloadPolicy) {
+            flow.value = flow.value.copy(meteredDownloadPolicy = policy)
         }
         override suspend fun setLogLevel(level: AppLogLevel) {
             flow.value = flow.value.copy(logLevel = level)

@@ -143,6 +143,7 @@ pub fn run_app() -> Result<(), tauri::Error> {
         .plugin(tauri_plugin_deep_link::init())
         .manage(crate::app::server::ApiServerController::default())
         .manage(app_settings)
+        .manage(crate::commands::network::PendingAppUpdateState::default())
         .manage(crate::app::window_state::AuxWindowStateStore::default())
         .manage(crate::platform::automation_runtime::AutomationRuntimeState::default())
         .plugin(tauri_plugin_opener::init())

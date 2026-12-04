@@ -11,6 +11,7 @@ pub mod history;
 pub mod llm;
 pub mod mcp;
 pub mod media_server;
+pub mod network;
 pub mod project;
 pub mod recovery;
 pub mod server;
@@ -90,6 +91,10 @@ pub fn get_handlers() -> impl Fn(tauri::ipc::Invoke) -> bool {
         crate::commands::downloads::activate_cuda_addon,
         crate::commands::downloads::download_cuda_addon,
         crate::commands::downloads::uninstall_cuda_addon,
+        crate::commands::network::get_network_status,
+        crate::commands::network::test_network_proxy,
+        crate::commands::network::check_app_update_with_network,
+        crate::commands::network::download_and_install_app_update,
         crate::commands::sync::sync_get_status,
         crate::commands::sync::sync_test_provider,
         crate::commands::sync::sync_test_webdav_provider,

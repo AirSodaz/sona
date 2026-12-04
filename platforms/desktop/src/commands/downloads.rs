@@ -34,20 +34,39 @@ pub async fn download_file(
     .await
 }
 
+fn resolve_command_mirror_preferences(
+    services: &DesktopServices,
+    mirror: Option<String>,
+    mirror_prefs: Option<sona_core::network::MirrorPreferences>,
+) -> sona_core::network::MirrorPreferences {
+    if let Some(prefs) = mirror_prefs {
+        return prefs;
+    }
+    if let Some(legacy_mirror) = mirror {
+        return sona_model_downloads::parse_download_mirror(&legacy_mirror).to_preferences();
+    }
+    let loaded = services.config.load().ok().flatten();
+    let (_, prefs, _) =
+        crate::platform::network::extract_network_settings_from_config(loaded.as_ref());
+    prefs
+}
+
 #[tauri::command]
 pub async fn download_preset_model(
     services: State<'_, DesktopServices>,
     model_id: String,
     download_id: String,
     mirror: Option<String>,
+    mirror_prefs: Option<sona_core::network::MirrorPreferences>,
 ) -> Result<String, String> {
-    crate::platform::model_downloads::download_preset_model(
+    let prefs = resolve_command_mirror_preferences(&services, mirror, mirror_prefs);
+    crate::platform::model_downloads::download_preset_model_with_preferences(
         services.emitter.clone(),
         &services.active_models_dir(),
         &services.downloads,
         model_id,
         download_id,
-        mirror,
+        prefs,
     )
     .await
 }
@@ -92,11 +111,14 @@ pub async fn clean_interrupted_download(
 pub async fn get_cuda_addon_status(
     services: State<'_, DesktopServices>,
     mirror: Option<String>,
+    mirror_prefs: Option<sona_core::network::MirrorPreferences>,
 ) -> Result<sona_core::runtime::cuda_addon::CudaAddonInspection, String> {
-    crate::platform::model_downloads::get_cuda_addon_status(
+    let prefs = resolve_command_mirror_preferences(&services, mirror, mirror_prefs);
+    let client = services.downloads.client()?;
+    crate::platform::model_downloads::get_cuda_addon_status_with_preferences(
         &services.active_data_dir(),
-        services.downloads.client(),
-        mirror,
+        &client,
+        &prefs,
     )
     .await
 }
@@ -181,10 +203,12 @@ pub async fn download_cuda_addon(
     services: State<'_, DesktopServices>,
     download_id: String,
     mirror: Option<String>,
+    mirror_prefs: Option<sona_core::network::MirrorPreferences>,
     version: Option<String>,
     custom_url: Option<String>,
     expected_sha256: Option<String>,
 ) -> Result<sona_core::runtime::cuda_addon::CudaAddonInspection, String> {
+    let prefs = resolve_command_mirror_preferences(&services, mirror, mirror_prefs);
     let cuda_dir = services
         .active_data_dir()
         .join(sona_core::runtime::cuda_addon::CUDA_ADDON_SUBPATH);
@@ -192,12 +216,12 @@ pub async fn download_cuda_addon(
     let local_model_pool = std::sync::Arc::clone(&services.local_model_pool);
     let translation_pool = std::sync::Arc::clone(&services.translation_pool);
 
-    crate::platform::model_downloads::download_and_install_cuda_addon_with_prepare(
+    crate::platform::model_downloads::download_and_install_cuda_addon_with_prepare_and_preferences(
         services.emitter.clone(),
         &services.active_data_dir(),
         &services.downloads,
         download_id,
-        mirror,
+        prefs,
         version,
         custom_url,
         expected_sha256,

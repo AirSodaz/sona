@@ -599,3 +599,133 @@ pub fn resolved_model_download_to_ffi(
         required_companions: required_companion_models_to_ffi(required_companions),
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiGitHubMirrorStrategy {
+    Auto,
+    Direct,
+    Ghnet,
+    Ghproxy,
+    Custom,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiHuggingFaceMirrorStrategy {
+    Auto,
+    Direct,
+    HfMirror,
+    Custom,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FfiMirrorPreferences {
+    pub github_mirror: FfiGitHubMirrorStrategy,
+    pub github_custom_mirror_url: Option<String>,
+    pub huggingface_mirror: FfiHuggingFaceMirrorStrategy,
+    pub huggingface_custom_mirror_url: Option<String>,
+}
+
+pub(crate) fn mirror_preferences_from_ffi(
+    ffi: FfiMirrorPreferences,
+) -> Result<sona_core::network::MirrorPreferences, String> {
+    let mut github_mirror = match ffi.github_mirror {
+        FfiGitHubMirrorStrategy::Auto => sona_core::network::GitHubMirrorStrategy::Auto,
+        FfiGitHubMirrorStrategy::Direct => sona_core::network::GitHubMirrorStrategy::Direct,
+        FfiGitHubMirrorStrategy::Ghnet => sona_core::network::GitHubMirrorStrategy::Ghnet,
+        FfiGitHubMirrorStrategy::Ghproxy => sona_core::network::GitHubMirrorStrategy::Ghproxy,
+        FfiGitHubMirrorStrategy::Custom => sona_core::network::GitHubMirrorStrategy::Custom,
+    };
+    let github_custom_mirror_url = ffi
+        .github_custom_mirror_url
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    let validated_github_custom =
+        if github_mirror == sona_core::network::GitHubMirrorStrategy::Custom {
+            if let Some(raw) = github_custom_mirror_url.as_deref() {
+                Some(
+                    sona_core::network::normalize_custom_github_mirror_prefix(raw).ok_or_else(
+                        || "Custom GitHub mirror URL must be http:// or https://".to_string(),
+                    )?,
+                )
+            } else {
+                github_mirror = sona_core::network::GitHubMirrorStrategy::Auto;
+                None
+            }
+        } else {
+            github_custom_mirror_url
+        };
+
+    let mut huggingface_mirror = match ffi.huggingface_mirror {
+        FfiHuggingFaceMirrorStrategy::Auto => sona_core::network::HuggingFaceMirrorStrategy::Auto,
+        FfiHuggingFaceMirrorStrategy::Direct => {
+            sona_core::network::HuggingFaceMirrorStrategy::Direct
+        }
+        FfiHuggingFaceMirrorStrategy::HfMirror => {
+            sona_core::network::HuggingFaceMirrorStrategy::HfMirror
+        }
+        FfiHuggingFaceMirrorStrategy::Custom => {
+            sona_core::network::HuggingFaceMirrorStrategy::Custom
+        }
+    };
+    let huggingface_custom_mirror_url = ffi
+        .huggingface_custom_mirror_url
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    let validated_hf_custom = if huggingface_mirror
+        == sona_core::network::HuggingFaceMirrorStrategy::Custom
+    {
+        if let Some(raw) = huggingface_custom_mirror_url.as_deref() {
+            Some(
+                sona_core::network::normalize_custom_huggingface_mirror_origin(raw).ok_or_else(
+                    || "Custom Hugging Face mirror URL must be http:// or https://".to_string(),
+                )?,
+            )
+        } else {
+            huggingface_mirror = sona_core::network::HuggingFaceMirrorStrategy::Auto;
+            None
+        }
+    } else {
+        huggingface_custom_mirror_url
+    };
+
+    Ok(sona_core::network::MirrorPreferences {
+        github_mirror,
+        github_custom_mirror_url: validated_github_custom,
+        huggingface_mirror,
+        huggingface_custom_mirror_url: validated_hf_custom,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mirror_preferences_from_ffi_falls_back_to_auto_when_custom_url_is_empty() {
+        let ffi = FfiMirrorPreferences {
+            github_mirror: FfiGitHubMirrorStrategy::Custom,
+            github_custom_mirror_url: Some("   ".to_string()),
+            huggingface_mirror: FfiHuggingFaceMirrorStrategy::Custom,
+            huggingface_custom_mirror_url: None,
+        };
+        let resolved = mirror_preferences_from_ffi(ffi).expect("empty custom URL should fall back");
+        assert_eq!(
+            resolved.github_mirror,
+            sona_core::network::GitHubMirrorStrategy::Auto
+        );
+        assert_eq!(resolved.github_custom_mirror_url, None);
+        assert_eq!(
+            resolved.huggingface_mirror,
+            sona_core::network::HuggingFaceMirrorStrategy::Auto
+        );
+        assert_eq!(resolved.huggingface_custom_mirror_url, None);
+
+        let invalid = FfiMirrorPreferences {
+            github_mirror: FfiGitHubMirrorStrategy::Custom,
+            github_custom_mirror_url: Some("ftp://bad.example".to_string()),
+            huggingface_mirror: FfiHuggingFaceMirrorStrategy::Auto,
+            huggingface_custom_mirror_url: None,
+        };
+        assert!(mirror_preferences_from_ffi(invalid).is_err());
+    }
+}

@@ -28,7 +28,7 @@ use sona_core::ports::time::{ClockError, ClockPort};
 use sona_core::project::ports::ProjectIdGenerator;
 use sona_core::recovery::normalization::{SourcePathStatus, SourcePathStatusProvider};
 use sona_core::runtime::config::{
-    ServeConfigSection, TranscribeConfigSection, TranscribeLiveConfigSection,
+    ServeConfigSection, TranscribeConfigSection, TranscribeLiveConfigSection, UnifiedConfigFile,
 };
 use sona_core::runtime::cuda_addon::{
     CUDA_ADDON_SUBPATH, CudaAddonInspection, inspect_cuda_addon_directory,
@@ -367,6 +367,14 @@ fn remove_path_if_exists_with(fs: &dyn FileSystemPort, path: &Path) -> Result<()
         Some(_) => fs.remove_file(path),
         None => Ok(()),
     }
+}
+
+pub fn load_unified_config_file(path: &Path) -> Result<UnifiedConfigFile, RuntimeFsError> {
+    let contents = RealFileSystem.read_to_string(path)?;
+    Ok(sona_core::runtime::config::parse_unified_config_file(
+        &contents,
+        &path.display().to_string(),
+    )?)
 }
 
 pub fn load_transcribe_config_file(path: &Path) -> Result<TranscribeConfigSection, RuntimeFsError> {

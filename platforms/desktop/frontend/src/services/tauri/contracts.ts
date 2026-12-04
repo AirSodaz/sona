@@ -31,7 +31,13 @@ import type { ApiServerDashboardSnapshot } from '../../types/apiServer';
 import type { BackupManifestV1, PreparedBackupImport } from '../../types/backup';
 import type { AppBuildInfo } from '../../types/build';
 import type { CliStatus, ShellCompletionStatus } from '../../types/cli';
-import type { AppConfig, AppLogLevel, ResolvedAppTheme } from '../../types/config';
+import type {
+  AppConfig,
+  AppLogLevel,
+  MirrorPreferences,
+  NetworkProxyConfig,
+  ResolvedAppTheme,
+} from '../../types/config';
 import type { DashboardSnapshot } from '../../types/dashboard';
 import type {
   EmbyConnectionConfig,
@@ -158,8 +164,9 @@ type DownloadFileArgs = {
 type DownloadPresetModelArgs = {
   modelId: string;
   downloadId: string;
-  /** Mirror strategy: `auto` | `direct` | `ghproxy` | `ghnet` | `hf-mirror`. */
+  /** @deprecated Legacy single mirror strategy key. */
   mirror?: string;
+  mirrorPrefs?: MirrorPreferences;
 };
 
 type UpdateTrayMenuArgs = {
@@ -810,7 +817,7 @@ type ManualTauriCommandContractMap = {
     result: ApiServerDashboardSnapshot;
   };
   [TauriCommand.cudaAddon.getStatus]: {
-    args: { mirror?: string };
+    args: { mirror?: string; mirrorPrefs?: MirrorPreferences };
     result: CudaAddonInspection;
   };
   [TauriCommand.cudaAddon.getGpuCapabilities]: {
@@ -825,6 +832,7 @@ type ManualTauriCommandContractMap = {
     args: {
       downloadId: string;
       mirror?: string;
+      mirrorPrefs?: MirrorPreferences;
       version?: string;
       customUrl?: string;
       expectedSha256?: string;
@@ -997,6 +1005,37 @@ type ManualTauriCommandContractMap = {
   [TauriCommand.cli.uninstallCompletion]: {
     args: { shell: string };
     result: ShellCompletionStatus;
+  };
+  [TauriCommand.network.getStatus]: {
+    args: undefined;
+    result: { isMetered: boolean; source: string };
+  };
+  [TauriCommand.network.testProxy]: {
+    args: { proxy: NetworkProxyConfig; targetUrl?: string };
+    result: { ok: boolean; latencyMs: number; testedUrl: string; error?: string | null };
+  };
+  [TauriCommand.network.checkAppUpdate]: {
+    args: {
+      githubMirror?: string;
+      githubCustomMirrorUrl?: string;
+      proxy?: NetworkProxyConfig;
+    };
+    result: {
+      available: boolean;
+      currentVersion: string;
+      version?: string | null;
+      date?: string | null;
+      body?: string | null;
+    };
+  };
+  [TauriCommand.network.downloadAndInstallAppUpdate]: {
+    args: {
+      onEvent: unknown;
+      githubMirror?: string;
+      githubCustomMirrorUrl?: string;
+      proxy?: NetworkProxyConfig;
+    };
+    result: undefined;
   };
 };
 

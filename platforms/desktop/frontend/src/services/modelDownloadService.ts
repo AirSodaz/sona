@@ -1,4 +1,5 @@
 import i18n from '../i18n';
+import type { MirrorPreferences } from '../types/config';
 import type { ModelCatalogModel, ModelInfo, ProgressCallback } from '../types/modelCatalog';
 import { extractErrorMessage } from '../utils/errorUtils';
 import { logger } from '../utils/logger';
@@ -24,6 +25,7 @@ type DownloadPresetModel = (input: {
   modelId: string;
   downloadId: string;
   mirror?: string;
+  mirrorPrefs?: MirrorPreferences;
 }) => Promise<string>;
 type ExtractTarBz2 = (input: { archivePath: string; targetDir: string }) => Promise<void>;
 type Listen = <T>(event: string, handler: (event: { payload: T }) => void) => Promise<() => void>;
@@ -45,7 +47,7 @@ interface DownloadModelInput {
   modelsDir?: string;
   onProgress?: ProgressCallback;
   signal?: AbortSignal;
-  mirror?: string;
+  mirror?: string | MirrorPreferences;
   downloadId?: string;
 }
 
@@ -230,7 +232,7 @@ export class ModelDownloadService {
     modelId: string,
     onProgress?: ProgressCallback,
     signal?: AbortSignal,
-    mirror?: string,
+    mirror?: string | MirrorPreferences,
     downloadId?: string
   ): Promise<string> {
     if (!this.ports.downloadPresetModel) {
@@ -297,7 +299,7 @@ export class ModelDownloadService {
       const path = await this.ports.downloadPresetModel({
         modelId,
         downloadId: resolvedDownloadId,
-        mirror,
+        ...(typeof mirror === 'string' ? { mirror } : mirror ? { mirrorPrefs: mirror } : {}),
       });
       onProgress?.(100, i18n.t('settings.model_download_status.done'), true);
       return path;

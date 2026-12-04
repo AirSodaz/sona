@@ -16,11 +16,11 @@ pub struct VolcengineTranscriptionModel {
 }
 
 impl VolcengineTranscriptionModel {
-    pub fn new(config: VolcengineDoubaoConfigFields) -> Self {
-        Self {
-            config,
-            client: reqwest::Client::new(),
-        }
+    pub fn try_new(
+        config: VolcengineDoubaoConfigFields,
+    ) -> Result<Self, sona_core::ports::asr::AsrPortError> {
+        let client = crate::cached_online_asr_http_client(10, 120)?;
+        Ok(Self { config, client })
     }
 
     pub fn with_client(config: VolcengineDoubaoConfigFields, client: reqwest::Client) -> Self {

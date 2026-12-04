@@ -7,6 +7,7 @@ import type {
 } from '../../../bindings';
 import { formatBytes } from '../../../hooks/notifications/modelDownloadAdapter';
 import { parseDownloadProgressPayload } from '../../../services/modelDownloadService';
+import { confirmDownloadOnMeteredNetwork } from '../../../services/networkDownloadGuard';
 import {
   cleanInterruptedDownload,
   deletePresetModel,
@@ -22,7 +23,7 @@ import {
 } from '../../../services/tauri/llm';
 import { openDialog } from '../../../services/tauri/platform/dialog';
 import { listen } from '../../../services/tauri/platform/events';
-import { useConfigStore } from '../../../stores/configStore';
+import { resolveMirrorPreferencesFromConfig, useConfigStore } from '../../../stores/configStore';
 import { useDialogStore } from '../../../stores/dialogStore';
 import { useModelDownloadStore } from '../../../stores/modelDownloadStore';
 import type { LlmAssistantConfig } from '../../../types/config';
@@ -67,7 +68,11 @@ export function LocalProviderAccordionItem({
   applyLlmSettings: _applyLlmSettings,
   t,
 }: LocalProviderAccordionItemProps): React.JSX.Element {
-  const modelDownloadMirror = useConfigStore((state) => state.config.modelDownloadMirror);
+  const appConfigForMirrors = useConfigStore((state) => state.config);
+  const mirrorPrefs = useMemo(
+    () => resolveMirrorPreferencesFromConfig(appConfigForMirrors ?? {}),
+    [appConfigForMirrors]
+  );
   const [activeSubTab, setActiveSubTab] = useState<'llm' | 'nmt'>('llm');
   const [llmData, setLlmData] = useState<LocalLlmCardsResponse>({ modelsDir: '', cards: [] });
   const [nmtData, setNmtData] = useState<LocalLlmCardsResponse>({ modelsDir: '', cards: [] });
@@ -195,6 +200,12 @@ export function LocalProviderAccordionItem({
       }
       inFlightDownloadsRef.current.add(downloadId);
 
+      const meteredAllowed = await confirmDownloadOnMeteredNetwork({ itemLabel: card.name });
+      if (!meteredAllowed) {
+        inFlightDownloadsRef.current.delete(downloadId);
+        return;
+      }
+
       useModelDownloadStore.getState().startDownload({
         modelId: card.id,
         modelName: card.name,
@@ -223,7 +234,7 @@ export function LocalProviderAccordionItem({
         await downloadPresetModel({
           modelId: card.id,
           downloadId,
-          mirror: modelDownloadMirror,
+          mirrorPrefs,
         });
         useModelDownloadStore.getState().completeDownload(card.id, downloadId);
         try {
@@ -250,7 +261,7 @@ export function LocalProviderAccordionItem({
         });
       }
     },
-    [fetchCards, modelDownloadMirror]
+    [fetchCards, mirrorPrefs]
   );
 
   const handleDelete = useCallback(

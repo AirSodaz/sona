@@ -11,6 +11,7 @@ export type SettingsTab =
   | 'automation'
   | 'storage'
   | 'sync'
+  | 'network'
   | 'api_server'
   | 'mcp';
 

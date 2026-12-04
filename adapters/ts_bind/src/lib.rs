@@ -91,6 +91,10 @@ pub use sona_core::models::preset_models::{
     ModelCatalogSnapshot, ModelDependencyConfigKey, ModelDependencyRequest, ModelEngine,
     ModelRules, ModelSelectionOption, ModelSelectionPaths, TimestampSupportHint,
 };
+pub use sona_core::network::{
+    GitHubMirrorStrategy, HuggingFaceMirrorStrategy, MeteredDownloadPolicy, MirrorPreferences,
+    NetworkProxyConfig, NetworkProxyMode,
+};
 pub use sona_core::ports::asr::{
     AsrEngine, AsrEngineConfig, AsrMode, AsrTranscriptionRequest, BatchSegmentationMode,
     OnlineAsrBatchCapability, OnlineAsrCapability, OnlineAsrLocalFileBatchMode, OnlineAsrProvider,
@@ -645,6 +649,12 @@ pub fn desktop_types() -> specta::Types {
         .register::<AppAsrSelections>()
         .register::<AppAsrProviderConfig>()
         .register::<AppAsrConfig>()
+        .register::<NetworkProxyMode>()
+        .register::<NetworkProxyConfig>()
+        .register::<GitHubMirrorStrategy>()
+        .register::<HuggingFaceMirrorStrategy>()
+        .register::<MirrorPreferences>()
+        .register::<MeteredDownloadPolicy>()
         .register::<SummaryTemplateRecord>()
         .register::<PolishPresetRecord>()
         .register::<TextReplacementRuleRecord>()

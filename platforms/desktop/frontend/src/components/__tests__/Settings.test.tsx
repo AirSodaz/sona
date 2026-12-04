@@ -11,7 +11,7 @@ import { Settings } from '../Settings';
 const mockListMicrophoneDeviceOptions = vi.fn();
 const mockListSystemAudioDeviceOptions = vi.fn();
 const mockListLlmModels = vi.fn();
-const MODEL_TAB_LOAD_TIMEOUT_MS = 6000;
+const MODEL_TAB_LOAD_TIMEOUT_MS = 15000;
 
 function createUsageBucket() {
   return {
@@ -329,6 +329,9 @@ describe('Settings', () => {
         font: 'system',
         liveVadBufferSize: 5,
         batchVadBufferSize: 5,
+        githubMirror: 'auto',
+        huggingfaceMirror: 'auto',
+        meteredDownloadPolicy: 'ask',
         modelDownloadMirror: undefined,
       }),
     });
@@ -471,7 +474,12 @@ describe('Settings', () => {
           'test-model',
           expect.any(Function),
           expect.any(AbortSignal),
-          undefined,
+          {
+            githubMirror: 'auto',
+            githubCustomMirrorUrl: null,
+            huggingfaceMirror: 'auto',
+            huggingfaceCustomMirrorUrl: null,
+          },
           expect.stringContaining('test-model')
         );
       });

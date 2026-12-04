@@ -30,10 +30,8 @@ const DEFAULT_MISTRAL_STREAMING_ENDPOINT: &str =
     "wss://api.mistral.ai/v1/audio/transcriptions/realtime";
 const DEFAULT_MISTRAL_STREAMING_MODEL: &str = "voxtral-mini-transcribe-realtime-2602";
 
-type MistralWriter = futures_util::stream::SplitSink<
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
-    Message,
->;
+type MistralWriter =
+    futures_util::stream::SplitSink<crate::streaming_common::OnlineAsrWsStream, Message>;
 
 #[derive(Clone)]
 pub struct MistralStreamingSession {
@@ -228,11 +226,11 @@ async fn start_streaming_recognizer_impl(
         "Mistral",
     )?;
 
-    let (ws, _response) = tokio_tungstenite::connect_async(client_request)
+    let (ws, _response) = crate::streaming_common::connect_websocket_with_proxy(client_request)
         .await
         .map_err(|error| SherpaError::StreamingConnectionFailed {
             provider: "Mistral",
-            error: error.to_string(),
+            error,
         })?;
 
     info!(

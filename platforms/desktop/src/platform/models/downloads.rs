@@ -33,7 +33,7 @@ impl Drop for DownloadRegistrationGuard {
 #[derive(Clone)]
 pub struct DownloadState {
     downloads: Arc<std::sync::Mutex<HashMap<String, Arc<Notify>>>>,
-    client: DownloadClient,
+    client: Arc<std::sync::RwLock<Option<(u64, DownloadClient)>>>,
 }
 
 impl Default for DownloadState {
@@ -46,12 +46,23 @@ impl DownloadState {
     pub fn new() -> Self {
         Self {
             downloads: Arc::new(std::sync::Mutex::new(HashMap::new())),
-            client: DownloadClient::new(),
+            client: Arc::new(std::sync::RwLock::new(None)),
         }
     }
 
-    pub(crate) fn client(&self) -> &DownloadClient {
-        &self.client
+    pub(crate) fn client(&self) -> Result<DownloadClient, String> {
+        let generation = sona_core::network::network_proxy_generation();
+        if let Ok(guard) = self.client.read()
+            && let Some((cached_gen, cached_client)) = guard.as_ref()
+            && *cached_gen == generation
+        {
+            return Ok(cached_client.clone());
+        }
+        let rebuilt = DownloadClient::try_new().map_err(|error| error.to_string())?;
+        if let Ok(mut guard) = self.client.write() {
+            *guard = Some((generation, rebuilt.clone()));
+        }
+        Ok(rebuilt)
     }
 
     pub(crate) fn register_download(
@@ -131,17 +142,23 @@ pub async fn download_file(
     });
 
     let result = state
-        .client()
+        .client()?
         .download_file(&url, &temp_path, notify, Some(progress_cb))
         .await;
 
     drop(_download_guard);
 
+    let proxy_cfg = sona_core::network::global_network_proxy_config();
     match result {
         Ok(()) => complete_download_file(&temp_path, &final_path, expected_sha256.as_deref())
             .await
-            .map_err(|error| error.to_string()),
-        Err(error) => Err(error.to_string()),
+            .map_err(|error| {
+                sona_core::network::sanitize_proxy_error_text(&error.to_string(), &proxy_cfg)
+            }),
+        Err(error) => Err(sona_core::network::sanitize_proxy_error_text(
+            &error.to_string(),
+            &proxy_cfg,
+        )),
     }
 }
 
@@ -153,10 +170,23 @@ pub async fn download_preset_model(
     download_id: String,
     mirror: Option<String>,
 ) -> Result<String, String> {
+    use sona_model_downloads::parse_download_mirror;
+    let prefs = parse_download_mirror(mirror.as_deref().unwrap_or("auto")).to_preferences();
+    download_preset_model_with_preferences(emitter, models_dir, state, model_id, download_id, prefs)
+        .await
+}
+
+pub async fn download_preset_model_with_preferences(
+    emitter: Arc<dyn crate::platform::event::EventEmitterPort>,
+    models_dir: &std::path::Path,
+    state: &DownloadState,
+    model_id: String,
+    download_id: String,
+    mirror_prefs: sona_core::network::MirrorPreferences,
+) -> Result<String, String> {
     use sona_core::models::downloads::resolve_model_download;
-    use sona_model_downloads::{
-        download_model_with_cancel_and_mirror, installed_model_is_valid, parse_download_mirror,
-    };
+    use sona_core::network::global_network_proxy_config;
+    use sona_model_downloads::{download_model_with_options, installed_model_is_valid};
 
     let notify = state
         .notify_for_download(&download_id)
@@ -174,10 +204,12 @@ pub async fn download_preset_model(
     }
     let emitter_clone = Arc::clone(&emitter);
     let event_download_id = download_id.clone();
-    let result = download_model_with_cancel_and_mirror(
+    let proxy_cfg = global_network_proxy_config();
+    let result = download_model_with_options(
         &resolved,
         notify,
-        parse_download_mirror(mirror.as_deref().unwrap_or("auto")),
+        &mirror_prefs,
+        &proxy_cfg,
         move |progress| {
             if progress.stage == sona_model_downloads::ModelDownloadStage::Downloading {
                 let _ = emitter_clone.emit(
@@ -196,7 +228,9 @@ pub async fn download_preset_model(
 
     result
         .map(|path| path.to_string_lossy().into_owned())
-        .map_err(|error| error.to_string())
+        .map_err(|error| {
+            sona_core::network::sanitize_proxy_error_text(&error.to_string(), &proxy_cfg)
+        })
 }
 
 pub async fn download_preset_model_for_app<R: tauri::Runtime>(
@@ -238,19 +272,28 @@ pub async fn get_cuda_addon_status(
     client: &DownloadClient,
     mirror: Option<String>,
 ) -> Result<sona_core::runtime::cuda_addon::CudaAddonInspection, String> {
-    use sona_core::runtime::cuda_addon::{CUDA_ADDON_SUBPATH, inspect_cuda_addon_directory};
     use sona_model_downloads::parse_download_mirror;
+    let prefs = parse_download_mirror(mirror.as_deref().unwrap_or("auto")).to_preferences();
+    get_cuda_addon_status_with_preferences(active_data_dir, client, &prefs).await
+}
+
+pub async fn get_cuda_addon_status_with_preferences(
+    active_data_dir: &std::path::Path,
+    client: &DownloadClient,
+    mirror_prefs: &sona_core::network::MirrorPreferences,
+) -> Result<sona_core::runtime::cuda_addon::CudaAddonInspection, String> {
+    use sona_core::runtime::cuda_addon::{CUDA_ADDON_SUBPATH, inspect_cuda_addon_directory};
 
     let cuda_dir = active_data_dir.join(CUDA_ADDON_SUBPATH);
     let mut inspection = inspect_cuda_addon_directory(&cuda_dir);
     if !matches!(std::env::consts::OS, "windows" | "linux") {
         return Ok(inspection);
     }
-    match sona_model_downloads::find_compatible_cuda_addon_release(
+    match sona_model_downloads::find_compatible_cuda_addon_release_with_preferences(
         client,
         std::env::consts::OS,
         std::env::consts::ARCH,
-        parse_download_mirror(mirror.as_deref().unwrap_or("auto")),
+        mirror_prefs,
     )
     .await
     {
@@ -262,7 +305,11 @@ pub async fn get_cuda_addon_status(
             inspection.update_available = inspection.version.as_deref() != Some(&release.version)
                 || !inspection.is_compatible;
         }
-        Err(error) => inspection.update_check_error = Some(error.to_string()),
+        Err(error) => {
+            inspection.update_check_error = Some(
+                sona_core::network::sanitize_global_proxy_error_text(&error.to_string()),
+            )
+        }
     }
     Ok(inspection)
 }
@@ -432,10 +479,42 @@ where
     P: FnMut() -> Fut + Send,
     Fut: std::future::Future<Output = Result<(), String>> + Send,
 {
+    use sona_model_downloads::parse_download_mirror;
+    let prefs = parse_download_mirror(mirror.as_deref().unwrap_or("auto")).to_preferences();
+    download_and_install_cuda_addon_with_prepare_and_preferences(
+        emitter,
+        active_data_dir,
+        state,
+        download_id,
+        prefs,
+        version,
+        custom_url,
+        expected_sha256,
+        prepare_before_install,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn download_and_install_cuda_addon_with_prepare_and_preferences<P, Fut>(
+    emitter: Arc<dyn crate::platform::event::EventEmitterPort>,
+    active_data_dir: &std::path::Path,
+    state: &DownloadState,
+    download_id: String,
+    mirror_prefs: sona_core::network::MirrorPreferences,
+    version: Option<String>,
+    custom_url: Option<String>,
+    expected_sha256: Option<String>,
+    prepare_before_install: P,
+) -> Result<sona_core::runtime::cuda_addon::CudaAddonInspection, String>
+where
+    P: FnMut() -> Fut + Send,
+    Fut: std::future::Future<Output = Result<(), String>> + Send,
+{
     use sona_core::runtime::cuda_addon::CUDA_ADDON_SUBPATH;
     use sona_model_downloads::{
         default_cuda_addon_download_url,
-        download_and_install_cuda_addon_with_prepare as download_addon, parse_download_mirror,
+        download_and_install_cuda_addon_with_prepare_and_preferences as download_addon,
     };
 
     let _lifecycle_guard = CUDA_ADDON_LIFECYCLE_LOCK.try_lock().map_err(|_| {
@@ -485,12 +564,13 @@ where
         }
     };
 
+    let client = state.client()?;
     let result = download_addon(
-        state.client(),
+        &client,
         &cuda_dir,
         &download_url,
         expected_sha256.as_deref(),
-        parse_download_mirror(mirror.as_deref().unwrap_or("auto")),
+        &mirror_prefs,
         notify,
         move |progress| {
             if progress.stage == sona_model_downloads::ModelDownloadStage::Downloading {
@@ -515,7 +595,9 @@ where
             if sona_core::runtime::cuda_addon::is_cuda_addon_active() {
                 let _ = hot_load_llama_cuda_backend().await;
             }
-            return Err(error.to_string());
+            return Err(sona_core::network::sanitize_global_proxy_error_text(
+                &error.to_string(),
+            ));
         }
     };
     hot_load_llama_cuda_backend().await?;
@@ -604,5 +686,21 @@ mod tests {
 
         drop(new);
         assert!(!state.has_active_downloads().await);
+    }
+
+    #[test]
+    fn download_state_returns_error_without_panicking_on_invalid_custom_proxy() {
+        let previous = sona_core::network::global_network_proxy_config();
+        sona_core::network::set_global_network_proxy_config(
+            sona_core::network::NetworkProxyConfig {
+                mode: sona_core::network::NetworkProxyMode::Custom,
+                url: String::new(),
+                ..Default::default()
+            },
+        );
+        let state = DownloadState::new();
+        let res = state.client();
+        sona_core::network::set_global_network_proxy_config(previous);
+        assert!(res.is_err());
     }
 }

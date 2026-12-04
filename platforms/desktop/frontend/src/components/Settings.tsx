@@ -16,6 +16,7 @@ import {
   loadSettingsLLMServiceTab,
   loadSettingsMicrophoneTab,
   loadSettingsModelsPane,
+  loadSettingsNetworkTab,
   loadSettingsShortcutsTab,
   loadSettingsStorageTab,
   loadSettingsSyncTab,
@@ -100,6 +101,7 @@ const SettingsModelsPane = lazy(loadSettingsModelsPane);
 const SettingsVocabularyTab = lazy(loadSettingsVocabularyTab);
 const SettingsStorageTab = lazy(loadSettingsStorageTab);
 const SettingsSyncTab = lazy(loadSettingsSyncTab);
+const SettingsNetworkTab = lazy(loadSettingsNetworkTab);
 const SettingsLLMServiceTab = lazy(loadSettingsLLMServiceTab);
 const SettingsShortcutsTab = lazy(loadSettingsShortcutsTab);
 const SettingsAboutTab = lazy(loadSettingsAboutTab);
@@ -179,6 +181,8 @@ function renderSettingsPane(
           navRequest={pendingSubTab?.tab === 'sync' ? pendingSubTab : undefined}
         />
       );
+    case 'network':
+      return <SettingsNetworkTab isActive={isActive} />;
     case 'api_server':
       return <SettingsMigratedBanner tool="api_server" onClose={onClose} />;
     case 'mcp':

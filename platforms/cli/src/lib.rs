@@ -12,6 +12,7 @@ pub mod live_audio;
 pub mod live_output;
 pub mod logger;
 mod models;
+mod network;
 mod online_asr;
 pub(crate) mod runtime;
 mod serve;
@@ -363,6 +364,15 @@ struct Cli {
     #[arg(short = 'v', long, action = clap::ArgAction::Count, global = true)]
     verbose: u8,
 
+    /// Network proxy: env (default), system, direct, or a proxy URL (http://, https://, socks5://, socks5h://).
+    #[arg(
+        long,
+        value_name = "PROXY",
+        global = true,
+        help = "Network proxy: env (default), system, direct, or a proxy URL (http://..., https://..., socks5://...)"
+    )]
+    proxy: Option<String>,
+
     #[command(subcommand)]
     command: Commands,
 }
@@ -481,12 +491,12 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
-    let (command, verbose) = match parse_cli_args(args)? {
-        ParsedCli::Command(cli) => (cli.command, cli.verbose),
+    let (command, verbose, proxy) = match parse_cli_args(args)? {
+        ParsedCli::Command(cli) => (cli.command, cli.verbose, cli.proxy),
         ParsedCli::EarlyExit(output) => return Ok(output),
     };
     let mut io = MemoryCliIo::default();
-    match dispatch(command, verbose, &mut io).await? {
+    match dispatch(command, verbose, proxy, &mut io).await? {
         Some(output) => Ok(output),
         None => Ok(io.into_output()),
     }
@@ -495,16 +505,18 @@ where
 fn run_command_with_memory_io(
     command: Commands,
     verbose: u8,
+    proxy: Option<String>,
     mut io: MemoryCliIo,
 ) -> CliResult<CliOutput> {
     init_command_logger(&command, verbose);
+    init_cli_proxy_baseline(proxy.as_deref())?;
     match try_dispatch_sync(command, &mut io) {
         DispatchTarget::Handled(res) => match res? {
             Some(output) => Ok(output),
             None => Ok(io.into_output()),
         },
         DispatchTarget::RequiresAsync(cmd) => runtime::block_on(async move {
-            match dispatch_async(*cmd, &mut io).await? {
+            match dispatch_async(*cmd, proxy, &mut io).await? {
                 Some(output) => Ok(output),
                 None => Ok(io.into_output()),
             }
@@ -517,11 +529,11 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
-    let (command, verbose) = match parse_cli_args(args)? {
-        ParsedCli::Command(cli) => (cli.command, cli.verbose),
+    let (command, verbose, proxy) = match parse_cli_args(args)? {
+        ParsedCli::Command(cli) => (cli.command, cli.verbose, cli.proxy),
         ParsedCli::EarlyExit(output) => return Ok(output),
     };
-    run_command_with_memory_io(command, verbose, MemoryCliIo::default())
+    run_command_with_memory_io(command, verbose, proxy, MemoryCliIo::default())
 }
 
 pub fn run_cli_from_args_with_stdin<I, T>(args: I, stdin_bytes: Vec<u8>) -> CliResult<CliOutput>
@@ -529,13 +541,14 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
-    let (command, verbose) = match parse_cli_args(args)? {
-        ParsedCli::Command(cli) => (cli.command, cli.verbose),
+    let (command, verbose, proxy) = match parse_cli_args(args)? {
+        ParsedCli::Command(cli) => (cli.command, cli.verbose, cli.proxy),
         ParsedCli::EarlyExit(output) => return Ok(output),
     };
     run_command_with_memory_io(
         command,
         verbose,
+        proxy,
         MemoryCliIo {
             stdin_bytes,
             ..Default::default()
@@ -548,13 +561,14 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
-    let (command, verbose) = match parse_cli_args(args)? {
-        ParsedCli::Command(cli) => (cli.command, cli.verbose),
+    let (command, verbose, proxy) = match parse_cli_args(args)? {
+        ParsedCli::Command(cli) => (cli.command, cli.verbose, cli.proxy),
         ParsedCli::EarlyExit(output) => return Ok(output),
     };
     run_command_with_memory_io(
         command,
         verbose,
+        proxy,
         MemoryCliIo {
             stdin_is_terminal: true,
             ..Default::default()
@@ -567,13 +581,14 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
-    let (command, verbose) = match parse_cli_args(args)? {
-        ParsedCli::Command(cli) => (cli.command, cli.verbose),
+    let (command, verbose, proxy) = match parse_cli_args(args)? {
+        ParsedCli::Command(cli) => (cli.command, cli.verbose, cli.proxy),
         ParsedCli::EarlyExit(output) => return Ok(output),
     };
     run_command_with_memory_io(
         command,
         verbose,
+        proxy,
         MemoryCliIo {
             stdout_is_terminal: true,
             ..Default::default()
@@ -589,11 +604,11 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
-    let (command, verbose) = match parse_cli_args(args)? {
-        ParsedCli::Command(cli) => (cli.command, cli.verbose),
+    let (command, verbose, proxy) = match parse_cli_args(args)? {
+        ParsedCli::Command(cli) => (cli.command, cli.verbose, cli.proxy),
         ParsedCli::EarlyExit(output) => return Ok(Some(output)),
     };
-    dispatch(command, verbose, io).await
+    dispatch(command, verbose, proxy, io).await
 }
 
 fn write_cli_output(io: &mut (dyn CliIo + Send), output: Option<CliOutput>) -> CliResult<()> {
@@ -616,8 +631,8 @@ where
     T: Into<OsString> + Clone,
 {
     let mut io = StdCliIo::default();
-    let (command, verbose) = match parse_cli_args(args)? {
-        ParsedCli::Command(cli) => (cli.command, cli.verbose),
+    let (command, verbose, proxy) = match parse_cli_args(args)? {
+        ParsedCli::Command(cli) => (cli.command, cli.verbose, cli.proxy),
         ParsedCli::EarlyExit(output) => {
             if !output.stdout.is_empty() {
                 write!(io.stdout(), "{}", output.stdout)
@@ -627,10 +642,11 @@ where
         }
     };
     init_command_logger(&command, verbose);
+    init_cli_proxy_baseline(proxy.as_deref())?;
     match try_dispatch_sync(command, &mut io) {
         DispatchTarget::Handled(res) => write_cli_output(&mut io, res?),
         DispatchTarget::RequiresAsync(cmd) => runtime::block_on(async move {
-            let res = dispatch_async(*cmd, &mut io).await?;
+            let res = dispatch_async(*cmd, proxy, &mut io).await?;
             write_cli_output(&mut io, res)
         })?,
     }
@@ -642,8 +658,8 @@ where
     T: Into<OsString> + Clone,
 {
     let mut io = StdCliIo::default();
-    let (command, verbose) = match parse_cli_args(args)? {
-        ParsedCli::Command(cli) => (cli.command, cli.verbose),
+    let (command, verbose, proxy) = match parse_cli_args(args)? {
+        ParsedCli::Command(cli) => (cli.command, cli.verbose, cli.proxy),
         ParsedCli::EarlyExit(output) => {
             if !output.stdout.is_empty() {
                 write!(io.stdout(), "{}", output.stdout)
@@ -653,9 +669,10 @@ where
         }
     };
     init_command_logger(&command, verbose);
+    init_cli_proxy_baseline(proxy.as_deref())?;
     let maybe_output = match try_dispatch_sync(command, &mut io) {
         DispatchTarget::Handled(res) => res?,
-        DispatchTarget::RequiresAsync(cmd) => dispatch_async(*cmd, &mut io).await?,
+        DispatchTarget::RequiresAsync(cmd) => dispatch_async(*cmd, proxy, &mut io).await?,
     };
     write_cli_output(&mut io, maybe_output)
 }
@@ -711,20 +728,34 @@ fn try_dispatch_sync(command: Commands, io: &mut (dyn CliIo + Send)) -> Dispatch
     }
 }
 
+fn init_cli_proxy_baseline(cli_proxy: Option<&str>) -> CliResult<()> {
+    let config = if let Some(raw) = cli_proxy.map(str::trim).filter(|s| !s.is_empty()) {
+        network::parse_proxy_setting(raw)?
+    } else {
+        sona_core::network::NetworkProxyConfig {
+            mode: sona_core::network::NetworkProxyMode::Env,
+            ..Default::default()
+        }
+    };
+    sona_core::network::set_global_network_proxy_config(config);
+    Ok(())
+}
+
 async fn dispatch_async(
     command: Commands,
+    proxy: Option<String>,
     io: &mut (dyn CliIo + Send),
 ) -> CliResult<Option<CliOutput>> {
     let output = match command {
-        Commands::Models(args) => models::run_models(args, io).await?,
-        Commands::Serve(args) => serve::run_serve(args, io).await?,
-        Commands::Transcribe(args) => transcribe::run_transcribe(args, io).await?,
+        Commands::Models(args) => models::run_models(args, proxy, io).await?,
+        Commands::Serve(args) => serve::run_serve(args, proxy, io).await?,
+        Commands::Transcribe(args) => transcribe::run_transcribe(args, proxy, io).await?,
         Commands::Live(args) => {
-            transcribe_live::run_transcribe_live(args, io).await?;
+            transcribe_live::run_transcribe_live(args, proxy, io).await?;
             return Ok(None);
         }
         Commands::Doctor(args) => doctor::run_doctor(args, io).await?,
-        Commands::Update(args) => update::run_update(args, io).await?,
+        Commands::Update(args) => update::run_update(args, proxy, io).await?,
         other => match try_dispatch_sync(other, io) {
             DispatchTarget::Handled(res) => return res,
             DispatchTarget::RequiresAsync(_) => unreachable!(),
@@ -736,12 +767,14 @@ async fn dispatch_async(
 async fn dispatch(
     command: Commands,
     verbose: u8,
+    proxy: Option<String>,
     io: &mut (dyn CliIo + Send),
 ) -> CliResult<Option<CliOutput>> {
     init_command_logger(&command, verbose);
+    init_cli_proxy_baseline(proxy.as_deref())?;
     match try_dispatch_sync(command, io) {
         DispatchTarget::Handled(res) => res,
-        DispatchTarget::RequiresAsync(cmd) => dispatch_async(*cmd, io).await,
+        DispatchTarget::RequiresAsync(cmd) => dispatch_async(*cmd, proxy, io).await,
     }
 }
 
@@ -947,5 +980,38 @@ mod tests {
     async fn test_execute_cli_from_args_async_early_exit_version() {
         let result = execute_cli_from_args_async(["sona-cli", "-V"]).await;
         assert!(result.is_ok());
+    }
+
+    #[test]
+    fn global_proxy_flag_parses_before_and_after_network_subcommands() {
+        for argv in [
+            ["sona-cli", "--proxy", "direct", "transcribe", "a.wav"].as_slice(),
+            ["sona-cli", "transcribe", "a.wav", "--proxy", "direct"].as_slice(),
+            ["sona-cli", "--proxy", "env", "live"].as_slice(),
+            ["sona-cli", "live", "--proxy", "system"].as_slice(),
+            ["sona-cli", "--proxy", "socks5://127.0.0.1:1080", "serve"].as_slice(),
+            ["sona-cli", "serve", "--proxy", "http://127.0.0.1:7890"].as_slice(),
+            [
+                "sona-cli",
+                "--proxy",
+                "direct",
+                "models",
+                "download",
+                "silero-vad",
+            ]
+            .as_slice(),
+            ["sona-cli", "update", "--check", "--proxy", "direct"].as_slice(),
+        ] {
+            let parsed = Cli::try_parse_from(argv).expect("global --proxy should parse");
+            assert!(parsed.proxy.is_some());
+        }
+    }
+
+    #[test]
+    fn invalid_global_proxy_fails_with_validation_error() {
+        let err = run_cli_from_args(["sona-cli", "--proxy", "ftp://127.0.0.1:21", "providers"])
+            .expect_err("unsupported proxy scheme should fail");
+        assert!(matches!(err, CliError::Validation(_)));
+        assert_eq!(err.exit_code(), 2);
     }
 }

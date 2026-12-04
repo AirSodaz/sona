@@ -144,6 +144,13 @@ pub fn generate_cli_markdown() -> String {
     doc.push_str("4. User standard configuration file: `sona-cli.toml` (if the file exists; Linux: `~/.config/sona/sona-cli.toml`, macOS: `~/Library/Application Support/sona/sona-cli.toml`, Windows: `%APPDATA%\\sona\\sona-cli.toml` or `%USERPROFILE%\\.config\\sona\\sona-cli.toml`);\n");
     doc.push_str("5. Built-in defaults: if none of the above files exist, the CLI runs with built-in defaults without error.\n\n");
 
+    doc.push_str("## Network Proxy Precedence\n\n");
+    doc.push_str("Outbound network requests across `models download`, `update`, `transcribe`, `live`, and `serve` resolve proxy settings in the following order:\n\n");
+    doc.push_str("1. Global CLI flag: `--proxy <PROXY>` (`env`, `system`, `direct`/`none`, or a proxy URL);\n");
+    doc.push_str("2. Environment variable: `SONA_PROXY` (if set and non-empty);\n");
+    doc.push_str("3. Configuration file `proxy` key in `sona-cli.toml` (command section overrides top-level `proxy`);\n");
+    doc.push_str("4. Default `env` mode: reads terminal proxy environment variables (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY`, and lowercase variants) without falling back to OS system proxy settings.\n\n");
+
     doc.push_str("## Exit Codes & Errors\n\n");
     doc.push_str("- `0`: Success;\n");
     doc.push_str(

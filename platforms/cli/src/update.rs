@@ -5,8 +5,8 @@ use tokio::sync::Notify;
 
 use sona_core::runtime::app_update::{DEFAULT_UPDATER_PUBKEY, UpdateChannel};
 use sona_model_downloads::{
-    DownloadClient, DownloadError, DownloadMirror, check_app_update_with_version,
-    download_update_package, install_update_package, parse_download_mirror,
+    DownloadClient, DownloadError, check_app_update_with_version_and_preferences,
+    download_update_package_with_preferences, install_update_package,
 };
 
 use crate::{CliError, CliIo, CliOutput, CliResult};
@@ -71,13 +71,47 @@ pub struct UpdateArgs {
         help = "Target output path for downloaded package"
     )]
     pub output: Option<PathBuf>,
-    /// Download mirror strategy: auto, direct, ghproxy, or ghnet.
+    /// Legacy download mirror strategy: auto, direct, ghproxy, ghnet, or hf-mirror.
     #[arg(
         long,
         value_name = "STRATEGY",
-        help = "Download mirror strategy: auto, direct, ghproxy, or ghnet"
+        value_parser = ["auto", "direct", "ghproxy", "ghnet", "hf-mirror"],
+        help = "Legacy download mirror strategy: auto, direct, ghproxy, ghnet, or hf-mirror"
     )]
     pub mirror: Option<String>,
+
+    /// GitHub mirror strategy: auto, direct, ghnet, ghproxy, or custom.
+    #[arg(
+        long,
+        value_name = "STRATEGY",
+        value_parser = ["auto", "direct", "ghnet", "ghproxy", "custom"],
+        help = "GitHub mirror strategy: auto, direct, ghnet, ghproxy, or custom"
+    )]
+    pub github_mirror: Option<String>,
+
+    /// Custom GitHub mirror prefix URL when --github-mirror=custom.
+    #[arg(
+        long,
+        value_name = "URL",
+        help = "Custom GitHub mirror prefix URL when --github-mirror=custom"
+    )]
+    pub github_custom_mirror_url: Option<String>,
+
+    /// Policy when active network is metered: allow, ask, or block.
+    #[arg(
+        long,
+        value_name = "POLICY",
+        value_parser = ["allow", "ask", "block"],
+        help = "Metered network download policy: allow, ask, or block"
+    )]
+    pub metered_policy: Option<String>,
+
+    /// Allows download to proceed without prompting when active network is metered.
+    #[arg(
+        long,
+        help = "Allow update download to proceed on a metered network when policy is 'ask'"
+    )]
+    pub allow_metered: bool,
 
     /// Skip confirmation prompt in interactive sessions.
     #[arg(short = 'y', long, help = "Skip confirmation prompt")]
@@ -104,9 +138,10 @@ pub struct UpdateArgs {
 }
 
 fn map_download_error(error: DownloadError) -> CliError {
-    let message = error.to_string();
+    let message = sona_core::network::sanitize_global_proxy_error_text(&error.to_string());
     match error {
         DownloadError::Cancelled => CliError::Cancelled(message),
+        DownloadError::MeteredNetworkBlocked => CliError::Validation(message),
         DownloadError::Network(_)
         | DownloadError::HttpStatus(_)
         | DownloadError::HttpClient { .. }
@@ -181,7 +216,11 @@ pub fn resolve_update_channel(
     UpdateChannel::Stable
 }
 
-pub async fn run_update(args: UpdateArgs, io: &mut (dyn CliIo + Send)) -> CliResult<CliOutput> {
+pub async fn run_update(
+    args: UpdateArgs,
+    proxy: Option<String>,
+    io: &mut (dyn CliIo + Send),
+) -> CliResult<CliOutput> {
     let build_channel = env!("SONA_BUILD_CHANNEL");
     if args.current_version_override.is_none() && (build_channel == "dev" || build_channel == "ci")
     {
@@ -189,12 +228,16 @@ pub async fn run_update(args: UpdateArgs, io: &mut (dyn CliIo + Send)) -> CliRes
             "Auto-update is disabled for {build_channel} builds.\nPlease download an official release or nightly build from https://github.com/AirSodaz/sona/releases"
         )));
     }
-    let client = DownloadClient::try_new().map_err(map_download_error)?;
-    let mirror = args
-        .mirror
-        .as_deref()
-        .map(parse_download_mirror)
-        .unwrap_or(DownloadMirror::Auto);
+    let mirror_prefs = crate::network::resolve_cli_mirror_preferences(
+        args.mirror.as_deref(),
+        args.github_mirror.as_deref(),
+        args.github_custom_mirror_url.as_deref(),
+        None,
+        None,
+    )?;
+    let config_proxy = crate::network::load_shared_proxy_from_default_config()?;
+    let proxy_config = crate::network::apply_cli_proxy(proxy.as_deref(), config_proxy.as_deref())?;
+    let client = DownloadClient::from_proxy_config(&proxy_config).map_err(map_download_error)?;
     let current_version = args
         .current_version_override
         .clone()
@@ -202,11 +245,11 @@ pub async fn run_update(args: UpdateArgs, io: &mut (dyn CliIo + Send)) -> CliRes
     let current_exe = std::env::current_exe().ok();
     let channel = resolve_update_channel(args.channel, &current_version, current_exe.as_deref());
 
-    let check_result = check_app_update_with_version(
+    let check_result = check_app_update_with_version_and_preferences(
         &client,
         args.endpoint.as_deref(),
         channel,
-        mirror,
+        &mirror_prefs,
         &current_version,
     )
     .await
@@ -314,6 +357,17 @@ pub async fn run_update(args: UpdateArgs, io: &mut (dyn CliIo + Send)) -> CliRes
         }
     }
 
+    if !crate::network::enforce_cli_metered_policy(
+        args.metered_policy.as_deref(),
+        args.allow_metered,
+        args.yes,
+        io,
+    )
+    .await?
+    {
+        return Ok(CliOutput::stderr("Update cancelled by user.\n".to_string()));
+    }
+
     // Setup cancellation and progress
     let cancel_notify = Arc::new(Notify::new());
     let signal_notify = cancel_notify.clone();
@@ -335,13 +389,13 @@ pub async fn run_update(args: UpdateArgs, io: &mut (dyn CliIo + Send)) -> CliRes
         }))
     };
 
-    let download_fut = download_update_package(
+    let download_fut = download_update_package_with_preferences(
         &client,
         &check_result.asset_url,
         &target_file,
         &check_result.signature,
         Some(args.pubkey.as_deref().unwrap_or(DEFAULT_UPDATER_PUBKEY)),
-        mirror,
+        &mirror_prefs,
         cancel_notify.clone(),
         on_progress,
     );

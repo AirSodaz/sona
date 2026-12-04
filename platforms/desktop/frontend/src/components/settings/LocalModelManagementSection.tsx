@@ -12,7 +12,6 @@ import { markSettingsPerf } from '../../utils/settingsPerf';
 import { Dropdown } from '../Dropdown';
 import { RestoreIcon } from '../Icons';
 import { SearchInput } from '../ui/SearchInput';
-import { MirrorDownloadPicker } from './MirrorDownloadPicker';
 import { ModelCard } from './ModelCard';
 import { SettingsAccordion, SettingsSection } from './SettingsLayout';
 
@@ -166,7 +165,6 @@ export function LocalModelManagementSection({
     <SettingsSection
       title={t('settings.batch_model_management', { defaultValue: 'Local Model Management' })}
       icon={<RestoreIcon />}
-      actions={<MirrorDownloadPicker />}
     >
       {isCatalogReady && (
         <div className="settings-model-toolbar">

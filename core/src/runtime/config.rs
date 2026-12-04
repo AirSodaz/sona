@@ -25,6 +25,7 @@ pub struct SharedConfig {
     pub online_config: Option<PathBuf>,
     pub ffmpeg_enabled: Option<bool>,
     pub ffmpeg_path: Option<String>,
+    pub proxy: Option<String>,
 
     pub model_id: Option<String>,
     pub language: Option<String>,
@@ -76,6 +77,7 @@ pub struct TranscribeConfigSection {
     pub save_wav: Option<PathBuf>,
     pub mode: Option<String>,
     pub continue_on_error: Option<bool>,
+    pub proxy: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -106,6 +108,7 @@ pub struct TranscribeLiveConfigSection {
     pub save_wav: Option<PathBuf>,
     pub sentence_only: Option<bool>,
     pub mode: Option<String>,
+    pub proxy: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -124,6 +127,7 @@ pub struct ServeConfigSection {
     pub vad_model_id: Option<String>,
     pub punctuation_model_id: Option<String>,
     pub ffmpeg_path: Option<String>,
+    pub proxy: Option<String>,
 }
 
 impl UnifiedConfigFile {
@@ -152,6 +156,7 @@ impl UnifiedConfigFile {
         config.save_wav = config.save_wav.or(self.shared.save_wav.clone());
         config.mode = config.mode.or(self.shared.mode.clone());
         config.continue_on_error = config.continue_on_error.or(self.shared.continue_on_error);
+        config.proxy = config.proxy.or(self.shared.proxy.clone());
         config
     }
 
@@ -173,6 +178,7 @@ impl UnifiedConfigFile {
             .punctuation_model_id
             .or(self.shared.punctuation_model_id);
         config.ffmpeg_path = config.ffmpeg_path.or(self.shared.ffmpeg_path);
+        config.proxy = config.proxy.or(self.shared.proxy);
         config
     }
 
@@ -197,6 +203,7 @@ impl UnifiedConfigFile {
         config.format = config.format.or(self.shared.format);
         config.save_wav = config.save_wav.or(self.shared.save_wav);
         config.mode = config.mode.or(self.shared.mode);
+        config.proxy = config.proxy.or(self.shared.proxy);
         config
     }
 }
@@ -245,6 +252,7 @@ pub const ROOT_CONFIG_KEYS: &[&str] = &[
     "online_config",
     "ffmpeg_enabled",
     "ffmpeg_path",
+    "proxy",
     "model_id",
     "language",
     "threads",
@@ -298,6 +306,7 @@ pub const TRANSCRIBE_CONFIG_KEYS: &[&str] = &[
     "save_wav",
     "mode",
     "continue_on_error",
+    "proxy",
 ];
 
 pub const LIVE_CONFIG_KEYS: &[&str] = &[
@@ -330,6 +339,7 @@ pub const LIVE_CONFIG_KEYS: &[&str] = &[
     "sentence_only",
     "mode",
     "continue_on_error",
+    "proxy",
 ];
 
 pub const SERVE_CONFIG_KEYS: &[&str] = &[
@@ -347,6 +357,7 @@ pub const SERVE_CONFIG_KEYS: &[&str] = &[
     "vad_model_id",
     "punctuation_model_id",
     "ffmpeg_path",
+    "proxy",
 ];
 
 #[cfg(test)]
@@ -426,6 +437,33 @@ sentence_only = true
         assert_eq!(live.sentence_only, Some(true));
         assert_eq!(live.save_wav, Some(PathBuf::from("./recordings/all.wav")));
         assert_eq!(live.mode.as_deref(), Some("bilingual"));
+    }
+
+    #[test]
+    fn parses_shared_and_section_proxy_fields() {
+        let toml = r#"
+proxy = "http://127.0.0.1:7890"
+
+[transcribe]
+proxy = "direct"
+
+[serve]
+port = 14200
+"#;
+        let unified = parse_unified_config_file(toml, "test").unwrap();
+        assert_eq!(
+            unified.shared.proxy.as_deref(),
+            Some("http://127.0.0.1:7890")
+        );
+
+        let transcribe = parse_transcribe_config_file(toml, "test").unwrap();
+        assert_eq!(transcribe.proxy.as_deref(), Some("direct"));
+
+        let live = parse_transcribe_live_config_file(toml, "test").unwrap();
+        assert_eq!(live.proxy.as_deref(), Some("http://127.0.0.1:7890"));
+
+        let serve = parse_serve_config_file(toml, "test").unwrap();
+        assert_eq!(serve.proxy.as_deref(), Some("http://127.0.0.1:7890"));
     }
 
     #[test]

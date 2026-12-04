@@ -19,6 +19,15 @@ Configuration options are resolved in the following priority order:
 4. User standard configuration file: `sona-cli.toml` (if the file exists; Linux: `~/.config/sona/sona-cli.toml`, macOS: `~/Library/Application Support/sona/sona-cli.toml`, Windows: `%APPDATA%\sona\sona-cli.toml` or `%USERPROFILE%\.config\sona\sona-cli.toml`);
 5. Built-in defaults: if none of the above files exist, the CLI runs with built-in defaults without error.
 
+## Network Proxy Precedence
+
+Outbound network requests across `models download`, `update`, `transcribe`, `live`, and `serve` resolve proxy settings in the following order:
+
+1. Global CLI flag: `--proxy <PROXY>` (`env`, `system`, `direct`/`none`, or a proxy URL);
+2. Environment variable: `SONA_PROXY` (if set and non-empty);
+3. Configuration file `proxy` key in `sona-cli.toml` (command section overrides top-level `proxy`);
+4. Default `env` mode: reads terminal proxy environment variables (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY`, and lowercase variants) without falling back to OS system proxy settings.
+
 ## Exit Codes & Errors
 
 - `0`: Success;
@@ -40,6 +49,7 @@ Standalone CLI backed by sona-core
 | Option / Argument | Short | Default | Description |
 | --- | --- | --- | --- |
 | `--verbose` | `-v` | - | Enable verbose logging (-v for info, -vv for debug) |
+| `--proxy` | - | - | Network proxy: env (default), system, direct, or a proxy URL (http://..., https://..., socks5://...) |
 
 **Usage & Examples:**
 
@@ -456,7 +466,13 @@ Downloads a preset model into the models directory
 | `<MODEL_IDS>` | - | - | Preset model id(s) or alias(es), for example whisper-turbo or sensevoice |
 | `--models-dir` | - | - | Override the target models directory |
 | `--quiet` | `-q` | - | Hide per-download progress output |
-| `--mirror` | - | - | Download mirror strategy: auto, direct, ghproxy, ghnet, or hf-mirror |
+| `--mirror` | - | - | Legacy download mirror strategy: auto, direct, ghproxy, ghnet, or hf-mirror |
+| `--github-mirror` | - | - | GitHub mirror strategy: auto, direct, ghnet, ghproxy, or custom |
+| `--github-custom-mirror-url` | - | - | Custom GitHub mirror prefix URL when --github-mirror=custom |
+| `--hf-mirror` | - | - | Hugging Face mirror strategy: auto, direct, hf-mirror, or custom |
+| `--hf-custom-mirror-url` | - | - | Custom Hugging Face mirror origin URL when --hf-mirror=custom |
+| `--metered-policy` | - | - | Metered network download policy: allow, ask, or block |
+| `--allow-metered` | - | - | Allow download to proceed on a metered network when policy is 'ask' |
 | `--yes` | `-y` | - | Overwrite invalid files without prompting for confirmation (alias: -F, --force) |
 
 **Usage & Examples:**
@@ -711,7 +727,11 @@ Check for updates and download Sona Desktop installation packages (CLI self-upda
 | `--gui` | - | - | Run installer with graphical interface instead of silent mode |
 | `--download-only` | - | - | Download and verify the update package without installing |
 | `--output` | `-o` | - | Target output path for downloaded package |
-| `--mirror` | - | - | Download mirror strategy: auto, direct, ghproxy, or ghnet |
+| `--mirror` | - | - | Legacy download mirror strategy: auto, direct, ghproxy, ghnet, or hf-mirror |
+| `--github-mirror` | - | - | GitHub mirror strategy: auto, direct, ghnet, ghproxy, or custom |
+| `--github-custom-mirror-url` | - | - | Custom GitHub mirror prefix URL when --github-mirror=custom |
+| `--metered-policy` | - | - | Metered network download policy: allow, ask, or block |
+| `--allow-metered` | - | - | Allow update download to proceed on a metered network when policy is 'ask' |
 | `--yes` | `-y` | - | Skip confirmation prompt |
 | `--quiet` | `-q` | - | Hide per-download progress output |
 | `--json` | `-j` | - | Print machine-readable JSON |

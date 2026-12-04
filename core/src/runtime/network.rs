@@ -10,6 +10,16 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 /// - Private / Link-local IPv6 addresses (RFC 4193 unique local `fc00::/7`, RFC 4291 link-local `fe80::/10`, IPv4-mapped)
 /// - Local and LAN domain names (`.local`, `.localdomain`, `.lan`, `.home.arpa`, `.internal`, or single-label hostnames)
 pub fn is_local_or_lan_host_str(host: &str) -> bool {
+    is_local_or_lan_host_inner(host, true)
+}
+
+/// Evaluates whether a host string points to a local or LAN address, excluding
+/// bare single-label hostnames (which proxy bypass rules control explicitly via `<local>`).
+pub fn is_local_or_lan_host_for_proxy_bypass(host: &str) -> bool {
+    is_local_or_lan_host_inner(host, false)
+}
+
+fn is_local_or_lan_host_inner(host: &str, include_single_label: bool) -> bool {
     let host = host.trim_matches(['[', ']']).trim();
     if host.is_empty() {
         return false;
@@ -21,7 +31,7 @@ pub fn is_local_or_lan_host_str(host: &str) -> bool {
         return is_local_or_lan_ip(ip);
     }
 
-    is_local_or_lan_hostname(host)
+    is_local_or_lan_hostname_inner(host, include_single_label)
 }
 
 pub fn is_local_or_lan_ip(ip: IpAddr) -> bool {
@@ -62,6 +72,10 @@ pub fn is_local_or_lan_ipv6(ip: Ipv6Addr) -> bool {
 }
 
 pub fn is_local_or_lan_hostname(host: &str) -> bool {
+    is_local_or_lan_hostname_inner(host, true)
+}
+
+fn is_local_or_lan_hostname_inner(host: &str, include_single_label: bool) -> bool {
     let host = host.strip_suffix('.').unwrap_or(host);
     let host_lower = host.to_ascii_lowercase();
 
@@ -77,7 +91,7 @@ pub fn is_local_or_lan_hostname(host: &str) -> bool {
         || host_lower.ends_with(".lan")
         || host_lower.ends_with(".home.arpa")
         || host_lower.ends_with(".internal")
-        || !host_lower.contains('.')
+        || (include_single_label && !host_lower.contains('.'))
     {
         return true;
     }

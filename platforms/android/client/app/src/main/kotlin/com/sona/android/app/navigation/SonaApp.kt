@@ -71,7 +71,9 @@ import com.sona.android.app.ui.theme.SonaTheme
 import com.sona.android.application.settings.AppLogLevel
 import com.sona.android.application.settings.ColorPalettePreset
 import com.sona.android.application.settings.ContrastLevel
-import com.sona.android.application.settings.DownloadMirror
+import com.sona.android.application.settings.GitHubMirrorStrategy
+import com.sona.android.application.settings.HuggingFaceMirrorStrategy
+import com.sona.android.application.settings.MeteredDownloadPolicy
 import com.sona.android.application.settings.PaletteStyle
 import com.sona.android.application.settings.ThemeMode
 import com.sona.android.application.data.TranscriptExportFormat
@@ -128,12 +130,16 @@ internal fun SonaApp(
     onDismissCellularUpdateDownload: () -> Unit = {},
     onOpenInstallPermissionSettings: () -> Unit = {},
     onDismissInstallPermissionDialog: () -> Unit = {},
-    onRetryUpdateWithMirror: (DownloadMirror) -> Unit = {},
+    onRetryUpdateWithMirror: (GitHubMirrorStrategy) -> Unit = {},
     onDismissStartupUpdateBanner: () -> Unit = {},
     onGeneralDiagnosticsShown: () -> Unit = {},
     onAutoCheckUpdatesChanged: (Boolean) -> Unit = {},
-    onWifiOnlyUpdatesChanged: (Boolean) -> Unit = {},
-    onDownloadMirrorChanged: (DownloadMirror) -> Unit = {},
+    onGitHubMirrorChanged: (GitHubMirrorStrategy) -> Unit = {},
+    onGitHubCustomMirrorUrlChanged: (String?) -> Unit = {},
+    onHuggingFaceMirrorChanged: (HuggingFaceMirrorStrategy) -> Unit = {},
+    onHuggingFaceCustomMirrorUrlChanged: (String?) -> Unit = {},
+    onMeteredDownloadPolicyChanged: (MeteredDownloadPolicy) -> Unit = {},
+    onRefreshNetworkStatus: () -> Unit = {},
     onLogLevelChanged: (AppLogLevel) -> Unit = {},
     onRefreshDiagnostics: () -> Unit = {},
     onClearTempCaches: () -> Unit = {},
@@ -210,6 +216,8 @@ internal fun SonaApp(
     onTestOnlineModelConnection: (String, String) -> Unit = { _, _ -> },
     onSelectModel: (AsrSelectionSlot, AsrModelSelection?) -> Unit,
     onDownloadLocalModel: (String) -> Unit,
+    onConfirmMeteredModelDownload: () -> Unit = {},
+    onDismissMeteredModelDialogs: () -> Unit = {},
     onValidateLocalModel: (String) -> Unit,
     onDeleteLocalModel: (String) -> Unit,
     onRefreshRecognitionCatalog: () -> Unit,
@@ -719,8 +727,14 @@ internal fun SonaApp(
                                 onRetryUpdateWithMirror = onRetryUpdateWithMirror,
                                 onGeneralDiagnosticsShown = onGeneralDiagnosticsShown,
                                 onAutoCheckUpdatesChanged = onAutoCheckUpdatesChanged,
-                                onWifiOnlyUpdatesChanged = onWifiOnlyUpdatesChanged,
-                                onDownloadMirrorChanged = onDownloadMirrorChanged,
+                                onGitHubMirrorChanged = onGitHubMirrorChanged,
+                                onGitHubCustomMirrorUrlChanged = onGitHubCustomMirrorUrlChanged,
+                                onHuggingFaceMirrorChanged = onHuggingFaceMirrorChanged,
+                                onHuggingFaceCustomMirrorUrlChanged = onHuggingFaceCustomMirrorUrlChanged,
+                                onMeteredDownloadPolicyChanged = onMeteredDownloadPolicyChanged,
+                                onRefreshNetworkStatus = onRefreshNetworkStatus,
+                                onConfirmMeteredModelDownload = onConfirmMeteredModelDownload,
+                                onDismissMeteredModelDialogs = onDismissMeteredModelDialogs,
                                 onLogLevelChanged = onLogLevelChanged,
                                 onRefreshDiagnostics = onRefreshDiagnostics,
                                 onClearTempCaches = onClearTempCaches,

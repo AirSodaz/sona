@@ -10,13 +10,18 @@ import com.sona.android.application.recording.LocalAsrModelStoragePort
 import com.sona.android.application.recording.LocalSherpaConfig
 import com.sona.android.application.recording.LocalSherpaModelFiles
 import com.sona.android.application.settings.DownloadMirror
+import com.sona.android.application.settings.GitHubMirrorStrategy
+import com.sona.android.application.settings.HuggingFaceMirrorStrategy
+import com.sona.android.application.settings.MirrorPreferences
+import uniffi.sona_uniffi_bind.FfiGitHubMirrorStrategy
+import uniffi.sona_uniffi_bind.FfiHuggingFaceMirrorStrategy
 import uniffi.sona_uniffi_bind.FfiInstalledLocalAsrModel
+import uniffi.sona_uniffi_bind.FfiMirrorPreferences
 import uniffi.sona_uniffi_bind.FfiModelDownloadObserver
 import uniffi.sona_uniffi_bind.FfiModelDownloadProgress
 import uniffi.sona_uniffi_bind.FfiModelDownloadStage
 import uniffi.sona_uniffi_bind.deleteLocalAsrModel
-import uniffi.sona_uniffi_bind.downloadLocalAsrModel
-import uniffi.sona_uniffi_bind.downloadLocalAsrModelWithMirror
+import uniffi.sona_uniffi_bind.downloadLocalAsrModelWithMirrors
 import uniffi.sona_uniffi_bind.listInstalledLocalAsrModels
 import uniffi.sona_uniffi_bind.validateLocalAsrModel
 
@@ -27,7 +32,7 @@ internal interface UniffiLocalAsrModelStorageBindings {
         modelId: String,
         modelsDir: String,
         numThreads: UInt,
-        mirror: String?,
+        mirrorPreferences: MirrorPreferences,
         observer: FfiModelDownloadObserver,
     ): FfiInstalledLocalAsrModel
 
@@ -44,13 +49,15 @@ internal object GeneratedUniffiLocalAsrModelStorageBindings : UniffiLocalAsrMode
         modelId: String,
         modelsDir: String,
         numThreads: UInt,
-        mirror: String?,
+        mirrorPreferences: MirrorPreferences,
         observer: FfiModelDownloadObserver,
-    ): FfiInstalledLocalAsrModel = if (mirror.isNullOrBlank()) {
-        downloadLocalAsrModel(modelId, modelsDir, numThreads, observer)
-    } else {
-        downloadLocalAsrModelWithMirror(modelId, modelsDir, numThreads, mirror, observer)
-    }
+    ): FfiInstalledLocalAsrModel = downloadLocalAsrModelWithMirrors(
+        modelId = modelId,
+        modelsDir = modelsDir,
+        numThreads = numThreads,
+        mirrorPreferences = mirrorPreferences.toFfi(),
+        observer = observer,
+    )
 
     override suspend fun validate(modelId: String, modelsDir: String): Boolean =
         validateLocalAsrModel(modelId, modelsDir)
@@ -68,7 +75,11 @@ class UniffiLocalAsrModelStorageAdapter internal constructor(
     constructor(
         modelsDir: String,
         modelSources: AndroidModelSourceRepository = AndroidModelSourceRepository(),
-    ) : this(modelsDir, GeneratedUniffiLocalAsrModelStorageBindings, modelSources)
+    ) : this(
+        modelsDir = modelsDir,
+        bindings = GeneratedUniffiLocalAsrModelStorageBindings,
+        modelSources = modelSources,
+    )
 
     private val sourceNamesById: Map<String, String> by lazy {
         modelSources.loadSources()
@@ -90,18 +101,30 @@ class UniffiLocalAsrModelStorageAdapter internal constructor(
         modelId: String,
         numThreads: Int,
         progress: LocalAsrDownloadProgressListener,
-    ): LocalAsrModel = downloadModel(modelId, numThreads, DownloadMirror.AUTO, progress)
+    ): LocalAsrModel = downloadModel(modelId, numThreads, MirrorPreferences(), progress)
 
     override suspend fun downloadModel(
         modelId: String,
         numThreads: Int,
         mirror: DownloadMirror,
         progress: LocalAsrDownloadProgressListener,
+    ): LocalAsrModel = downloadModel(
+        modelId = modelId,
+        numThreads = numThreads,
+        mirrorPreferences = mirror.toMirrorPreferences(),
+        progress = progress,
+    )
+
+    override suspend fun downloadModel(
+        modelId: String,
+        numThreads: Int,
+        mirrorPreferences: MirrorPreferences,
+        progress: LocalAsrDownloadProgressListener,
     ): LocalAsrModel = bindings.download(
         modelId = modelId,
         modelsDir = modelsDir,
         numThreads = numThreads.toBindingThreads(),
-        mirror = mirror.wireValue,
+        mirrorPreferences = mirrorPreferences,
         observer = object : FfiModelDownloadObserver {
             override fun onProgress(event: FfiModelDownloadProgress) {
                 progress.onProgress(event.toApplication())
@@ -182,3 +205,21 @@ private fun Int.toBindingThreads(): UInt {
 
 private fun ULong.toLongSaturated(): Long =
     coerceAtMost(Long.MAX_VALUE.toULong()).toLong()
+
+internal fun MirrorPreferences.toFfi(): FfiMirrorPreferences = FfiMirrorPreferences(
+    githubMirror = when (githubMirror) {
+        GitHubMirrorStrategy.AUTO -> FfiGitHubMirrorStrategy.AUTO
+        GitHubMirrorStrategy.DIRECT -> FfiGitHubMirrorStrategy.DIRECT
+        GitHubMirrorStrategy.GH_NET -> FfiGitHubMirrorStrategy.GHNET
+        GitHubMirrorStrategy.GH_PROXY -> FfiGitHubMirrorStrategy.GHPROXY
+        GitHubMirrorStrategy.CUSTOM -> FfiGitHubMirrorStrategy.CUSTOM
+    },
+    githubCustomMirrorUrl = githubCustomMirrorUrl,
+    huggingfaceMirror = when (huggingfaceMirror) {
+        HuggingFaceMirrorStrategy.AUTO -> FfiHuggingFaceMirrorStrategy.AUTO
+        HuggingFaceMirrorStrategy.DIRECT -> FfiHuggingFaceMirrorStrategy.DIRECT
+        HuggingFaceMirrorStrategy.HF_MIRROR -> FfiHuggingFaceMirrorStrategy.HF_MIRROR
+        HuggingFaceMirrorStrategy.CUSTOM -> FfiHuggingFaceMirrorStrategy.CUSTOM
+    },
+    huggingfaceCustomMirrorUrl = huggingfaceCustomMirrorUrl,
+)

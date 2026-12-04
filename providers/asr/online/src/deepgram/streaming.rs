@@ -32,10 +32,8 @@ use crate::streaming_common::{
 
 const DEFAULT_DEEPGRAM_STREAMING_ENDPOINT: &str = "wss://api.deepgram.com/v1/listen";
 
-type DeepgramWriter = futures_util::stream::SplitSink<
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
-    Message,
->;
+type DeepgramWriter =
+    futures_util::stream::SplitSink<crate::streaming_common::OnlineAsrWsStream, Message>;
 
 #[derive(Clone)]
 pub struct DeepgramStreamingSession {
@@ -286,11 +284,11 @@ async fn start_streaming_recognizer_impl(
         "Deepgram",
     )?;
 
-    let (ws, _response) = tokio_tungstenite::connect_async(client_request)
+    let (ws, _response) = crate::streaming_common::connect_websocket_with_proxy(client_request)
         .await
         .map_err(|error| SherpaError::StreamingConnectionFailed {
             provider: "Deepgram",
-            error: error.to_string(),
+            error,
         })?;
 
     info!(

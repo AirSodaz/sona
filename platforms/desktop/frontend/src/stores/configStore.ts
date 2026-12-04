@@ -17,6 +17,7 @@ import type {
   LlmAssistantConfig,
   McpConfig,
   ModelConfig,
+  NetworkConfig,
   ShortcutConfig,
   TranscriptionConfig,
   UIConfig,
@@ -28,7 +29,7 @@ import { DEFAULT_EMBY_TOOL_OVERRIDES } from '../types/emby';
 // ---------------------------------------------------------------------------
 // Default values
 // ---------------------------------------------------------------------------
-export const CURRENT_CONFIG_VERSION = 9;
+export const CURRENT_CONFIG_VERSION = 10;
 
 export const DEFAULT_CONFIG: AppConfig = {
   // Base
@@ -106,7 +107,16 @@ export const DEFAULT_CONFIG: AppConfig = {
   batchAlignmentModelPath: '',
   batchSpeakerDiarizationEnabled: false,
   speakerDiarizationSensitivity: 'balanced',
-  modelDownloadMirror: 'auto',
+  // Network
+  networkProxy: {
+    mode: 'system',
+    url: '',
+  },
+  githubMirror: 'auto',
+  githubCustomMirrorUrl: '',
+  huggingfaceMirror: 'auto',
+  huggingfaceCustomMirrorUrl: '',
+  meteredDownloadPolicy: 'ask',
   // Caption
   lockWindow: false,
   alwaysOnTop: true,
@@ -279,7 +289,15 @@ const MODEL_KEYS: (keyof ModelConfig)[] = [
   'batchAlignmentModelPath',
   'batchSpeakerDiarizationEnabled',
   'speakerDiarizationSensitivity',
-  'modelDownloadMirror',
+];
+
+const NETWORK_KEYS: (keyof NetworkConfig)[] = [
+  'networkProxy',
+  'githubMirror',
+  'githubCustomMirrorUrl',
+  'huggingfaceMirror',
+  'huggingfaceCustomMirrorUrl',
+  'meteredDownloadPolicy',
 ];
 
 const CAPTION_KEYS: (keyof CaptionConfig)[] = [
@@ -420,6 +438,34 @@ export function useAudioConfig(): AudioConfig {
 /** Model paths (streaming, batch, VAD, punctuation). */
 export function useModelConfig(): ModelConfig {
   return useConfigStore(useShallow((s) => pickConfig(s.config, MODEL_KEYS)));
+}
+
+/** Network proxy, download mirrors, and metered-network download settings. */
+export function useNetworkConfig(): NetworkConfig {
+  return useConfigStore(useShallow((s) => pickConfig(s.config, NETWORK_KEYS)));
+}
+
+/** Builds unified MirrorPreferences from AppConfig (with legacy fallback). */
+export function resolveMirrorPreferencesFromConfig(config: Partial<AppConfig>) {
+  const legacy = config.modelDownloadMirror?.trim().toLowerCase();
+  const githubMirror =
+    config.githubMirror ??
+    (legacy === 'direct'
+      ? 'direct'
+      : legacy === 'ghproxy'
+        ? 'ghproxy'
+        : legacy === 'ghnet'
+          ? 'ghnet'
+          : 'auto');
+  const huggingfaceMirror =
+    config.huggingfaceMirror ??
+    (legacy === 'direct' ? 'direct' : legacy === 'hf-mirror' ? 'hf-mirror' : 'auto');
+  return {
+    githubMirror,
+    githubCustomMirrorUrl: config.githubCustomMirrorUrl?.trim() || null,
+    huggingfaceMirror,
+    huggingfaceCustomMirrorUrl: config.huggingfaceCustomMirrorUrl?.trim() || null,
+  };
 }
 
 /** Caption overlay window settings. */

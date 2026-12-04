@@ -19,7 +19,7 @@ export const SETTINGS_TAB_GROUPS: ReadonlyArray<{
   },
   {
     labelKey: 'settings.group.infrastructure',
-    tabs: ['storage', 'sync'],
+    tabs: ['storage', 'sync', 'network'],
   },
 ] as const;
 
@@ -89,6 +89,10 @@ export const loadSettingsSyncTab = memoizeLoader(async () => {
   const module = await import('./SettingsSyncTab');
   return resolveModuleComponent(module, 'SettingsSyncTab');
 });
+export const loadSettingsNetworkTab = memoizeLoader(async () => {
+  const module = await import('./SettingsNetworkTab');
+  return resolveModuleComponent(module, 'SettingsNetworkTab');
+});
 
 export const loadSettingsLLMServiceTab = memoizeLoader(async () => {
   const module = await import('./SettingsLLMServiceTab');
@@ -119,6 +123,7 @@ const settingsPanePreloaders: Record<SettingsTab, () => Promise<void>> = {
   automation: () => Promise.resolve(),
   storage: () => loadSettingsStorageTab().then(() => undefined),
   sync: () => loadSettingsSyncTab().then(() => undefined),
+  network: () => loadSettingsNetworkTab().then(() => undefined),
   api_server: () => Promise.resolve(),
   mcp: () => Promise.resolve(),
   llm_service: () => loadSettingsLLMServiceTab().then(() => undefined),

@@ -87,6 +87,7 @@ rfd = { version = "0.18", default-features = false, features = ["gtk3"] }
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
 windows = { version = "0.62", features = [
+    "Networking_Connectivity",
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Dxgi",

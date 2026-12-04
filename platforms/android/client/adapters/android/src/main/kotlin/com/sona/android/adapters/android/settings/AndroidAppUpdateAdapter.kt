@@ -10,9 +10,9 @@ import com.sona.android.application.settings.AppUpdateDownloadStage
 import com.sona.android.application.settings.AppUpdateErrorCategory
 import com.sona.android.application.settings.AppUpdateException
 import com.sona.android.application.settings.AppUpdatePort
-import com.sona.android.application.settings.DownloadMirror
 import com.sona.android.application.settings.DownloadUrlResolver
 import com.sona.android.application.settings.MAXIMUM_ANDROID_VERSION_CODE
+import com.sona.android.application.settings.MirrorPreferences
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -46,7 +46,7 @@ class AndroidAppUpdateAdapter internal constructor(
 
     override suspend fun latestRelease(
         channel: AppUpdateChannel,
-        mirror: DownloadMirror,
+        mirror: MirrorPreferences,
     ): AppReleaseInfo = withContext(ioDispatcher) {
         val endpoint = endpointFor(channel)
         val candidates = DownloadUrlResolver.candidatesForGitHubUrl(endpoint.manifestUrl, mirror)
@@ -69,30 +69,29 @@ class AndroidAppUpdateAdapter internal constructor(
     }
 
     private fun fetchManifestUtf8(manifestUrl: String): String {
-        val connection = connectionFactory(URL(manifestUrl))
-        return try {
-            connection.requestMethod = "GET"
-            connection.instanceFollowRedirects = true
-            connection.connectTimeout = CONNECT_TIMEOUT_MILLIS
-            connection.readTimeout = READ_TIMEOUT_MILLIS
-            connection.useCaches = false
-            connection.setRequestProperty("Accept", "application/json")
-            connection.setRequestProperty("User-Agent", "Sona-Android-Update")
-
-            val responseCode = connection.responseCode
-            if (responseCode !in 200..299) {
-                throw IOException("Unexpected update response ($responseCode)")
-            }
-            connection.inputStream.use(::readLimitedUtf8)
-        } finally {
-            connection.disconnect()
-        }
+        return withConnectionFollowingRedirects(
+            initialUrl = URL(manifestUrl),
+            configure = { connection ->
+                connection.requestMethod = "GET"
+                connection.connectTimeout = CONNECT_TIMEOUT_MILLIS
+                connection.readTimeout = READ_TIMEOUT_MILLIS
+                connection.useCaches = false
+                connection.setRequestProperty("Accept", "application/json")
+                connection.setRequestProperty("User-Agent", "Sona-Android-Update")
+            },
+            consume = { connection, responseCode ->
+                if (responseCode !in 200..299) {
+                    throw IOException("Unexpected update response ($responseCode)")
+                }
+                connection.inputStream.use(::readLimitedUtf8)
+            },
+        )
     }
 
     override suspend fun downloadApk(
         asset: AppApkAsset,
         versionCode: Int,
-        mirror: DownloadMirror,
+        mirror: MirrorPreferences,
         onProgress: (AppUpdateDownloadProgress) -> Unit,
     ): String = withContext(ioDispatcher) {
         updatesDir.mkdirs()
@@ -114,8 +113,11 @@ class AndroidAppUpdateAdapter internal constructor(
         val partFile = File(updatesDir, "${finalFile.name}.part")
         val candidates = DownloadUrlResolver.candidatesForGitHubUrl(asset.url, mirror)
         var lastError: Throwable? = null
-        for (candidateUrl in candidates) {
+        candidates.forEachIndexed { candidateIndex, candidateUrl ->
             coroutineContext.ensureActive()
+            if (candidateIndex > 0 && partFile.exists()) {
+                partFile.delete()
+            }
             try {
                 downloadSingleCandidate(
                     candidateUrl = candidateUrl,
@@ -152,112 +154,169 @@ class AndroidAppUpdateAdapter internal constructor(
         finalFile: File,
         onProgress: (AppUpdateDownloadProgress) -> Unit,
     ) {
-        val existingBytes = if (partFile.isFile) partFile.length() else 0L
-        val shouldResume = existingBytes in 1L until asset.sizeBytes
-        val connection = connectionFactory(URL(candidateUrl))
-        try {
-            connection.requestMethod = "GET"
-            connection.instanceFollowRedirects = true
-            connection.connectTimeout = CONNECT_TIMEOUT_MILLIS
-            connection.readTimeout = DOWNLOAD_READ_TIMEOUT_MILLIS
-            connection.useCaches = false
-            connection.setRequestProperty("User-Agent", "Sona-Android-Update")
-            if (shouldResume) {
-                connection.setRequestProperty("Range", "bytes=$existingBytes-")
-            }
+        val activeContext = coroutineContext
+        var downloadedResult = 0L
+        var restartedAfter416 = false
+        while (true) {
+            val existingBytes = if (partFile.isFile) partFile.length() else 0L
+            val shouldResume = existingBytes in 1L until asset.sizeBytes
+            var retryFromStart = false
+            downloadedResult = withConnectionFollowingRedirects(
+                initialUrl = URL(candidateUrl),
+                configure = { connection ->
+                    connection.requestMethod = "GET"
+                    connection.connectTimeout = CONNECT_TIMEOUT_MILLIS
+                    connection.readTimeout = DOWNLOAD_READ_TIMEOUT_MILLIS
+                    connection.useCaches = false
+                    connection.setRequestProperty("User-Agent", "Sona-Android-Update")
+                    if (shouldResume) {
+                        connection.setRequestProperty("Range", "bytes=$existingBytes-")
+                    }
+                },
+                consume = { connection, responseCode ->
+                    if (responseCode == HTTP_RANGE_NOT_SATISFIABLE) {
+                        partFile.delete()
+                        if (shouldResume && !restartedAfter416) {
+                            retryFromStart = true
+                            return@withConnectionFollowingRedirects 0L
+                        }
+                        throw IOException("Range not satisfiable; restarting download")
+                    }
+                    if (responseCode !in 200..299) {
+                        throw IOException("Unexpected APK download status ($responseCode)")
+                    }
 
-            val responseCode = connection.responseCode
-            if (responseCode == HTTP_RANGE_NOT_SATISFIABLE) {
-                partFile.delete()
-                throw IOException("Range not satisfiable; restarting download")
-            }
-            if (responseCode !in 200..299) {
-                throw IOException("Unexpected APK download status ($responseCode)")
-            }
+                    val append = shouldResume && responseCode == HttpURLConnection.HTTP_PARTIAL
+                    val startingBytes = if (append) existingBytes else 0L
+                    val contentLength = connection.contentLengthLongCompat()
+                    val expectedTotal = when {
+                        append && contentLength > 0L -> startingBytes + contentLength
+                        !append && contentLength > 0L -> contentLength
+                        else -> asset.sizeBytes
+                    }
 
-            val append = shouldResume && responseCode == HttpURLConnection.HTTP_PARTIAL
-            val startingBytes = if (append) existingBytes else 0L
-            val contentLength = connection.contentLengthLongCompat()
-            val expectedTotal = when {
-                append && contentLength > 0L -> startingBytes + contentLength
-                !append && contentLength > 0L -> contentLength
-                else -> asset.sizeBytes
-            }
+                    var downloaded = startingBytes
+                    var lastReportedBytes = -1L
+                    var lastReportMs = 0L
 
-            var downloaded = startingBytes
-            var lastReportedBytes = -1L
-            var lastReportMs = 0L
+                    onProgress(
+                        AppUpdateDownloadProgress(
+                            downloadedBytes = downloaded,
+                            totalBytes = expectedTotal,
+                            stage = AppUpdateDownloadStage.DOWNLOADING,
+                        ),
+                    )
 
-            onProgress(
-                AppUpdateDownloadProgress(
-                    downloadedBytes = downloaded,
-                    totalBytes = expectedTotal,
-                    stage = AppUpdateDownloadStage.DOWNLOADING,
-                ),
-            )
-
-            connection.inputStream.use { input ->
-                FileOutputStream(partFile, append).use { output ->
-                    val buffer = ByteArray(DOWNLOAD_BUFFER_BYTES)
-                    while (true) {
-                        coroutineContext.ensureActive()
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        output.write(buffer, 0, read)
-                        downloaded += read
-                        val now = System.currentTimeMillis()
-                        if (downloaded - lastReportedBytes >= PROGRESS_BYTE_STEP ||
-                            now - lastReportMs >= PROGRESS_TIME_STEP_MS
-                        ) {
-                            lastReportedBytes = downloaded
-                            lastReportMs = now
-                            onProgress(
-                                AppUpdateDownloadProgress(
-                                    downloadedBytes = downloaded,
-                                    totalBytes = expectedTotal,
-                                    stage = AppUpdateDownloadStage.DOWNLOADING,
-                                ),
-                            )
+                    connection.inputStream.use { input ->
+                        FileOutputStream(partFile, append).use { output ->
+                            val buffer = ByteArray(DOWNLOAD_BUFFER_BYTES)
+                            while (true) {
+                                activeContext.ensureActive()
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                output.write(buffer, 0, read)
+                                downloaded += read
+                                val now = System.currentTimeMillis()
+                                if (downloaded - lastReportedBytes >= PROGRESS_BYTE_STEP ||
+                                    now - lastReportMs >= PROGRESS_TIME_STEP_MS
+                                ) {
+                                    lastReportedBytes = downloaded
+                                    lastReportMs = now
+                                    onProgress(
+                                        AppUpdateDownloadProgress(
+                                            downloadedBytes = downloaded,
+                                            totalBytes = expectedTotal,
+                                            stage = AppUpdateDownloadStage.DOWNLOADING,
+                                        ),
+                                    )
+                                }
+                            }
+                            output.flush()
                         }
                     }
-                    output.flush()
-                }
-            }
-
-            onProgress(
-                AppUpdateDownloadProgress(
-                    downloadedBytes = partFile.length(),
-                    totalBytes = expectedTotal,
-                    stage = AppUpdateDownloadStage.VERIFYING,
-                ),
+                    expectedTotal
+                },
             )
-
-            if (!verifyFileSha256(partFile, asset.sha256)) {
-                partFile.delete()
-                throw AppUpdateException(
-                    AppUpdateErrorCategory.VERIFICATION_FAILED,
-                    "Downloaded APK checksum verification failed",
-                )
+            if (retryFromStart) {
+                restartedAfter416 = true
+                continue
             }
-
-            if (finalFile.exists() && !finalFile.delete()) {
-                throw IOException("Unable to replace existing cached APK")
-            }
-            if (!partFile.renameTo(finalFile)) {
-                partFile.copyTo(finalFile, overwrite = true)
-                partFile.delete()
-            }
-
-            onProgress(
-                AppUpdateDownloadProgress(
-                    downloadedBytes = finalFile.length(),
-                    totalBytes = asset.sizeBytes,
-                    stage = AppUpdateDownloadStage.READY,
-                ),
-            )
-        } finally {
-            connection.disconnect()
+            break
         }
+
+        onProgress(
+            AppUpdateDownloadProgress(
+                downloadedBytes = partFile.length(),
+                totalBytes = downloadedResult,
+                stage = AppUpdateDownloadStage.VERIFYING,
+            ),
+        )
+
+        if (!verifyFileSha256(partFile, asset.sha256)) {
+            partFile.delete()
+            throw AppUpdateException(
+                AppUpdateErrorCategory.VERIFICATION_FAILED,
+                "Downloaded APK checksum verification failed",
+            )
+        }
+
+        if (finalFile.exists() && !finalFile.delete()) {
+            throw IOException("Unable to replace existing cached APK")
+        }
+        if (!partFile.renameTo(finalFile)) {
+            partFile.copyTo(finalFile, overwrite = true)
+            partFile.delete()
+        }
+
+        onProgress(
+            AppUpdateDownloadProgress(
+                downloadedBytes = finalFile.length(),
+                totalBytes = asset.sizeBytes,
+                stage = AppUpdateDownloadStage.READY,
+            ),
+        )
+    }
+
+    private fun <T> withConnectionFollowingRedirects(
+        initialUrl: URL,
+        configure: (HttpURLConnection) -> Unit,
+        consume: (HttpURLConnection, Int) -> T,
+    ): T {
+        var currentUrl = initialUrl
+        for (redirectCount in 0..MAX_REDIRECTS) {
+            val scheme = currentUrl.protocol.lowercase()
+            if (scheme != "http" && scheme != "https") {
+                throw IOException("Unsupported URL scheme for update request")
+            }
+            val connection = connectionFactory(currentUrl)
+            var nextUrl: URL? = null
+            try {
+                connection.instanceFollowRedirects = false
+                configure(connection)
+                val responseCode = connection.responseCode
+                if (responseCode in REDIRECT_STATUS_CODES) {
+                    val location = connection.getHeaderField("Location")
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                        ?: throw IOException("Redirect response missing Location header ($responseCode)")
+                    if (redirectCount == MAX_REDIRECTS) {
+                        throw IOException("Too many redirects while contacting update server")
+                    }
+                    nextUrl = URL(currentUrl, location)
+                    if (currentUrl.protocol.equals("https", ignoreCase = true) &&
+                        !nextUrl.protocol.equals("https", ignoreCase = true)
+                    ) {
+                        throw IOException("Update redirect cannot downgrade HTTPS")
+                    }
+                } else {
+                    return consume(connection, responseCode)
+                }
+            } finally {
+                connection.disconnect()
+            }
+            currentUrl = nextUrl
+        }
+        throw IOException("Too many redirects while contacting update server")
     }
 
     override fun findCachedApk(
@@ -350,6 +409,8 @@ class AndroidAppUpdateAdapter internal constructor(
         private const val PROGRESS_BYTE_STEP = 64 * 1024L
         private const val PROGRESS_TIME_STEP_MS = 150L
         private const val HTTP_RANGE_NOT_SATISFIABLE = 416
+        private const val MAX_REDIRECTS = 5
+        private val REDIRECT_STATUS_CODES = setOf(301, 302, 303, 307, 308)
         internal const val MAX_RESPONSE_BYTES = 64 * 1024
         private val VERSION_FILE_REGEX = Regex("""sona-update-(\d+)-[^.]+\.apk(?:\.part)?""")
     }

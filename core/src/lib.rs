@@ -15,6 +15,7 @@ pub mod history_store {
 }
 pub mod llm;
 pub mod models;
+pub mod network;
 pub mod ports;
 pub mod project;
 pub mod recovery;

@@ -12,7 +12,7 @@ use sona_core::runtime::app_update::{
 use crate::downloads::{
     DownloadClient, DownloadError, publish_download_file, temporary_download_path,
 };
-use crate::mirror::{DownloadMirror, download_candidates};
+use crate::mirror::{DownloadMirror, MirrorPreferences, download_candidates_for_preferences};
 
 pub fn decode_pubkey(key_str: &str) -> Result<minisign_verify::PublicKey, DownloadError> {
     let trimmed = key_str.trim();
@@ -68,14 +68,22 @@ pub async fn fetch_updater_manifest(
     endpoint_url: &str,
     mirror: DownloadMirror,
 ) -> Result<AppUpdateManifest, DownloadError> {
-    let candidates = download_candidates(endpoint_url, mirror, None);
+    fetch_updater_manifest_with_preferences(client, endpoint_url, &mirror.to_preferences()).await
+}
+
+pub async fn fetch_updater_manifest_with_preferences(
+    client: &DownloadClient,
+    endpoint_url: &str,
+    mirror_prefs: &MirrorPreferences,
+) -> Result<AppUpdateManifest, DownloadError> {
+    let candidates = download_candidates_for_preferences(endpoint_url, mirror_prefs, None);
     let mut last_err = None;
 
     for candidate in &candidates {
         let resp = match client.http_client().get(candidate).send().await {
             Ok(r) => r,
             Err(e) => {
-                last_err = Some(DownloadError::Network(e));
+                last_err = Some(DownloadError::from(e));
                 continue;
             }
         };
@@ -88,7 +96,7 @@ pub async fn fetch_updater_manifest(
         let body = match resp.text().await {
             Ok(t) => t,
             Err(e) => {
-                last_err = Some(DownloadError::Network(e));
+                last_err = Some(DownloadError::from(e));
                 continue;
             }
         };
@@ -96,8 +104,9 @@ pub async fn fetch_updater_manifest(
         let manifest: AppUpdateManifest = match serde_json::from_str(&body) {
             Ok(m) => m,
             Err(e) => {
+                let endpoint = sona_core::runtime::logging::redacted_endpoint(candidate);
                 last_err = Some(DownloadError::Validation(format!(
-                    "Failed to parse updater manifest from {candidate}: {e}"
+                    "Failed to parse updater manifest from {endpoint}: {e}"
                 )));
                 continue;
             }
@@ -107,8 +116,9 @@ pub async fn fetch_updater_manifest(
     }
 
     Err(last_err.unwrap_or_else(|| {
+        let endpoint = sona_core::runtime::logging::redacted_endpoint(endpoint_url);
         DownloadError::Validation(format!(
-            "Failed to fetch updater manifest from {endpoint_url} (no candidates succeeded)"
+            "Failed to fetch updater manifest from {endpoint} (no candidates succeeded)"
         ))
     }))
 }
@@ -136,8 +146,25 @@ pub async fn check_app_update_with_version(
     mirror: DownloadMirror,
     current_version: &str,
 ) -> Result<AppUpdateCheckResult, DownloadError> {
+    check_app_update_with_version_and_preferences(
+        client,
+        endpoint_override,
+        channel,
+        &mirror.to_preferences(),
+        current_version,
+    )
+    .await
+}
+
+pub async fn check_app_update_with_version_and_preferences(
+    client: &DownloadClient,
+    endpoint_override: Option<&str>,
+    channel: UpdateChannel,
+    mirror_prefs: &MirrorPreferences,
+    current_version: &str,
+) -> Result<AppUpdateCheckResult, DownloadError> {
     let endpoint = endpoint_override.unwrap_or_else(|| updater_endpoint_for_channel(channel));
-    let manifest = fetch_updater_manifest(client, endpoint, mirror).await?;
+    let manifest = fetch_updater_manifest_with_preferences(client, endpoint, mirror_prefs).await?;
     let platform = current_platform_key().map_err(|e| DownloadError::Validation(e.to_string()))?;
 
     let asset = manifest.platforms.get(platform).ok_or_else(|| {
@@ -175,6 +202,30 @@ pub async fn download_update_package(
     cancel_notify: Arc<Notify>,
     on_progress: Option<Box<dyn FnMut(u64, u64) + Send>>,
 ) -> Result<(), DownloadError> {
+    download_update_package_with_preferences(
+        client,
+        asset_url,
+        target_file,
+        expected_signature,
+        updater_pubkey,
+        &mirror.to_preferences(),
+        cancel_notify,
+        on_progress,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn download_update_package_with_preferences(
+    client: &DownloadClient,
+    asset_url: &str,
+    target_file: &Path,
+    expected_signature: &str,
+    updater_pubkey: Option<&str>,
+    mirror_prefs: &MirrorPreferences,
+    cancel_notify: Arc<Notify>,
+    on_progress: Option<Box<dyn FnMut(u64, u64) + Send>>,
+) -> Result<(), DownloadError> {
     let temp_path = temporary_download_path(target_file);
     if let Some(parent) = target_file.parent() {
         tokio::fs::create_dir_all(parent)
@@ -182,7 +233,7 @@ pub async fn download_update_package(
             .map_err(DownloadError::Io)?;
     }
 
-    let candidates = download_candidates(asset_url, mirror, None);
+    let candidates = download_candidates_for_preferences(asset_url, mirror_prefs, None);
     let mut last_err = None;
     let mut downloaded = false;
 
@@ -225,9 +276,8 @@ pub async fn download_update_package(
 
     if !downloaded {
         return Err(last_err.unwrap_or_else(|| {
-            DownloadError::Validation(format!(
-                "Failed to download update package from {asset_url}"
-            ))
+            let endpoint = sona_core::runtime::logging::redacted_endpoint(asset_url);
+            DownloadError::Validation(format!("Failed to download update package from {endpoint}"))
         }));
     }
 
@@ -573,7 +623,7 @@ pub fn install_update_package(
 
 #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 pub fn install_update_package(
-    package_path: &Path,
+    _package_path: &Path,
     _running_exe: &Path,
     _silent: bool,
 ) -> Result<PathBuf, DownloadError> {
@@ -638,7 +688,7 @@ mod tests {
             axum::serve(listener, app).await.unwrap();
         });
 
-        let client = DownloadClient::new();
+        let client = DownloadClient::try_new().unwrap();
         let endpoint = format!("http://{addr}/updater.json");
 
         let result = check_app_update_with_version(
@@ -660,7 +710,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_download_update_package_cancellation() {
-        let client = DownloadClient::new();
+        let client = DownloadClient::try_new().unwrap();
         let cancel_notify = Arc::new(Notify::new());
         cancel_notify.notify_one();
 

@@ -18,8 +18,10 @@ vi.mock('../../utils/channel', () => ({
   isUpdateSupported: (ch: string) => ch === 'stable' || ch === 'nightly',
 }));
 
-vi.mock('@tauri-apps/plugin-updater', () => ({
-  check: (...args: unknown[]) => checkMock(...args),
+vi.mock('../../services/tauri/network', () => ({
+  checkAppUpdateWithNetwork: (...args: unknown[]) => checkMock(...args),
+  downloadAndInstallAppUpdate: vi.fn().mockResolvedValue(undefined),
+  getNetworkStatus: vi.fn().mockResolvedValue({ isMetered: false, source: 'windows' }),
 }));
 
 vi.mock('@tauri-apps/plugin-process', () => ({
@@ -50,8 +52,10 @@ vi.mock('../errorDialogStore', () => ({
 
 function makeUpdate(version: string, overrides: Record<string, unknown> = {}) {
   return {
+    available: true,
     currentVersion: '0.6.0',
     version,
+    date: null,
     body: 'Release notes',
     downloadAndInstall: vi.fn().mockResolvedValue(undefined),
     ...overrides,
@@ -87,7 +91,13 @@ describe('appUpdaterStore', () => {
   });
 
   it('keeps status idle when automatic update check finds no new version', async () => {
-    checkMock.mockResolvedValueOnce(null);
+    checkMock.mockResolvedValueOnce({
+      available: false,
+      currentVersion: '0.6.0',
+      version: null,
+      date: null,
+      body: null,
+    });
 
     await useAppUpdaterStore.getState().checkUpdate(false);
 
@@ -97,7 +107,13 @@ describe('appUpdaterStore', () => {
 
   it('sets status to uptodate on manual update check finding no new version, and auto-resets to idle after delay', async () => {
     vi.useFakeTimers();
-    checkMock.mockResolvedValueOnce(null);
+    checkMock.mockResolvedValueOnce({
+      available: false,
+      currentVersion: '0.6.0',
+      version: null,
+      date: null,
+      body: null,
+    });
 
     await useAppUpdaterStore.getState().checkUpdate(true);
 
@@ -268,5 +284,92 @@ describe('appUpdaterStore', () => {
     getAppReleaseChannelMock.mockReturnValue('dev');
     await useAppUpdaterStore.getState().checkUpdate(true);
     expect(checkMock).not.toHaveBeenCalled();
+  });
+
+  it('resets downloaded byte counter when a fallback mirror restarts download', async () => {
+    const progressSnapshots: number[] = [];
+    const downloadAndInstall = vi.fn(async (cb: (event: any) => void) => {
+      cb({ event: 'Started', data: { contentLength: 100 } });
+      cb({ event: 'Progress', data: { chunkLength: 60 } });
+      progressSnapshots.push(useAppUpdaterStore.getState().progress);
+      // Simulate mirror fallback restarting with a new Started event
+      cb({ event: 'Started', data: { contentLength: 100 } });
+      progressSnapshots.push(useAppUpdaterStore.getState().progress);
+      cb({ event: 'Progress', data: { chunkLength: 50 } });
+      progressSnapshots.push(useAppUpdaterStore.getState().progress);
+      cb({ event: 'Progress', data: { chunkLength: 50 } });
+      progressSnapshots.push(useAppUpdaterStore.getState().progress);
+      cb({ event: 'Finished' });
+    });
+
+    useAppUpdaterStore.setState({
+      status: 'available',
+      updateInfo: makeUpdate('1.2.3', { downloadAndInstall }) as any,
+      notificationVisible: true,
+    });
+
+    await useAppUpdaterStore.getState().installUpdate();
+
+    expect(progressSnapshots).toEqual([60, 0, 50, 100]);
+  });
+
+  it('aborts installUpdate when metered network guard rejects download', async () => {
+    const { getNetworkStatus } = await import('../../services/tauri/network');
+    const { useConfigStore } = await import('../configStore');
+    const { useDialogStore } = await import('../dialogStore');
+
+    vi.mocked(getNetworkStatus).mockResolvedValueOnce({ isMetered: true, source: 'windows' });
+    useConfigStore.setState((state) => ({
+      config: { ...state.config, meteredDownloadPolicy: 'block' },
+    }));
+    const alertSpy = vi.spyOn(useDialogStore.getState(), 'alert').mockResolvedValueOnce(undefined);
+
+    const downloadAndInstall = vi.fn();
+    useAppUpdaterStore.setState({
+      status: 'available',
+      updateInfo: makeUpdate('1.2.3', { downloadAndInstall }) as any,
+      notificationVisible: true,
+    });
+
+    await useAppUpdaterStore.getState().installUpdate();
+
+    expect(alertSpy).toHaveBeenCalledTimes(1);
+    expect(downloadAndInstall).not.toHaveBeenCalled();
+    expect(useAppUpdaterStore.getState().status).toBe('available');
+  });
+
+  it('ignores concurrent installUpdate calls while metered confirmation is pending', async () => {
+    const { getNetworkStatus } = await import('../../services/tauri/network');
+    const { useConfigStore } = await import('../configStore');
+    const { useDialogStore } = await import('../dialogStore');
+
+    let resolveConfirm!: (value: boolean) => void;
+    vi.mocked(getNetworkStatus).mockResolvedValue({ isMetered: true, source: 'windows' });
+    useConfigStore.setState((state) => ({
+      config: { ...state.config, meteredDownloadPolicy: 'ask' },
+    }));
+    const confirmSpy = vi.spyOn(useDialogStore.getState(), 'confirm').mockImplementation(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveConfirm = resolve;
+        })
+    );
+
+    const downloadAndInstall = vi.fn().mockResolvedValue(undefined);
+    useAppUpdaterStore.setState({
+      status: 'available',
+      updateInfo: makeUpdate('1.2.3', { downloadAndInstall }) as any,
+      notificationVisible: true,
+    });
+
+    const first = useAppUpdaterStore.getState().installUpdate();
+    const second = useAppUpdaterStore.getState().installUpdate();
+    await vi.waitFor(() => expect(confirmSpy).toHaveBeenCalledTimes(1));
+
+    resolveConfirm(true);
+    await Promise.all([first, second]);
+
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    expect(downloadAndInstall).toHaveBeenCalledTimes(1);
   });
 });
