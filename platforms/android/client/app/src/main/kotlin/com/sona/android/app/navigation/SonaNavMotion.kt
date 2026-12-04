@@ -1002,3 +1002,43 @@ internal fun PeerTabLayerContainer(
         }
     }
 }
+
+internal enum class RootDestinationAction {
+    NO_OP,
+    GUARD_DIRTY_DETAIL,
+    SWITCH_ROOT_TAB,
+    POP_SETTINGS_SUBPAGE_TO_SETTINGS_ROOT,
+    POP_TO_ROOT_TAB_WITH_TRANSITION,
+}
+
+internal fun resolveRootDestinationAction(
+    destination: SonaDestination,
+    currentRoute: String?,
+    isAtRootShell: Boolean,
+    isLibraryDetail: Boolean,
+    isEditorDirty: Boolean,
+    useRailNavigation: Boolean,
+    settingsSinglePaneListActive: Boolean,
+): RootDestinationAction = when {
+    isLibraryDetail && isEditorDirty -> RootDestinationAction.GUARD_DIRTY_DETAIL
+    !isAtRootShell &&
+        destination == SonaDestination.SETTINGS &&
+        SonaDestination.SETTINGS.matches(currentRoute) -> {
+        if (!useRailNavigation && !settingsSinglePaneListActive) {
+            RootDestinationAction.POP_SETTINGS_SUBPAGE_TO_SETTINGS_ROOT
+        } else {
+            RootDestinationAction.NO_OP
+        }
+    }
+
+    isAtRootShell -> RootDestinationAction.SWITCH_ROOT_TAB
+    else -> RootDestinationAction.POP_TO_ROOT_TAB_WITH_TRANSITION
+}
+
+internal fun shouldEnableSettingsRootPredictiveBack(
+    isAtRootShell: Boolean,
+    activeRootTab: SonaDestination,
+    settingsSinglePaneDetailActive: Boolean,
+): Boolean = isAtRootShell &&
+    activeRootTab == SonaDestination.SETTINGS &&
+    !settingsSinglePaneDetailActive

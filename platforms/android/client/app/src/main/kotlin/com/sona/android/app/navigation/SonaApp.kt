@@ -108,7 +108,6 @@ import java.nio.charset.StandardCharsets
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.abs
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -338,7 +337,7 @@ internal fun SonaApp(
         val visibleEntries by navController.visibleEntries.collectAsState()
         val currentRoute = backStackEntry?.destination?.route ?: SonaDestination.LIBRARY.route
         val isAtRootShell = currentRoute == SonaDestination.LIBRARY.route
-        LaunchedEffect(activeRootTab) {
+        LaunchedEffect(activeRootTab, isPeerTabScrubbing) {
             if (activeRootTab == SonaDestination.SETTINGS) {
                 settingsTabVisited = true
             }
@@ -364,10 +363,13 @@ internal fun SonaApp(
         }
         LaunchedEffect(dockTabTransitionActive) {
             if (dockTabTransitionActive) {
-                withTimeoutOrNull(600L) {
-                    snapshotFlow { visibleEntries.size }
-                        .dropWhile { it <= 1 }
-                        .first { it <= 1 }
+                val transitionStarted = withTimeoutOrNull(150L) {
+                    snapshotFlow { visibleEntries.size }.first { it > 1 }
+                } != null
+                if (transitionStarted) {
+                    withTimeoutOrNull(2_000L) {
+                        snapshotFlow { visibleEntries.size }.first { it <= 1 }
+                    }
                 }
                 dockTabTransitionActive = false
             }
@@ -495,17 +497,45 @@ internal fun SonaApp(
             }
         }
         val onDestinationSelected: (SonaDestination) -> Unit = { destination ->
-            if (isLibraryDetail && libraryState.editor.dirty) {
-                pendingDetailDestination = destination.route
-                detailExitRequestToken += 1
-            } else {
-                if (destination == SonaDestination.SETTINGS) {
+            when (
+                resolveRootDestinationAction(
+                    destination = destination,
+                    currentRoute = currentRoute,
+                    isAtRootShell = isAtRootShell,
+                    isLibraryDetail = isLibraryDetail,
+                    isEditorDirty = libraryState.editor.dirty,
+                    useRailNavigation = useRailNavigation,
+                    settingsSinglePaneListActive = settingsSinglePaneListActive,
+                )
+            ) {
+                RootDestinationAction.NO_OP -> Unit
+                RootDestinationAction.GUARD_DIRTY_DETAIL -> {
+                    pendingDetailDestination = destination.route
+                    detailExitRequestToken += 1
+                }
+
+                RootDestinationAction.POP_SETTINGS_SUBPAGE_TO_SETTINGS_ROOT -> {
                     settingsTabVisited = true
                     requestedSettingsSection = null
+                    dockTabTransitionActive = false
+                    activeRootTab = SonaDestination.SETTINGS
+                    tabCoroutineScope.launch { peerTabProgress.snapTo(1f) }
+                    navController.popBackStack(SonaDestination.LIBRARY.route, inclusive = false)
                 }
-                if (isAtRootShell) {
+
+                RootDestinationAction.SWITCH_ROOT_TAB -> {
+                    if (destination == SonaDestination.SETTINGS) {
+                        settingsTabVisited = true
+                        requestedSettingsSection = null
+                    }
                     activeRootTab = destination
-                } else {
+                }
+
+                RootDestinationAction.POP_TO_ROOT_TAB_WITH_TRANSITION -> {
+                    if (destination == SonaDestination.SETTINGS) {
+                        settingsTabVisited = true
+                        requestedSettingsSection = null
+                    }
                     dockTabTransitionActive = true
                     activeRootTab = destination
                     val targetP = if (destination == SonaDestination.SETTINGS) 1f else 0f
@@ -514,16 +544,6 @@ internal fun SonaApp(
                 }
             }
         }
-        val onImportAudioClick: () -> Unit = { audioPicker.launch(arrayOf("audio/*")) }
-        val onCreateClick: () -> Unit = {
-            if (isRecordingActive) {
-                createMenuExpanded = false
-                onRecordCapsuleClick()
-            } else {
-                createMenuExpanded = !createMenuExpanded
-            }
-        }
-
         val showFloatingDock = !recordingSheetExpanded &&
                 chromeMode == SonaNavigationChromeMode.FLOATING_DOCK
         val showNavigationRail = chromeMode == SonaNavigationChromeMode.NAVIGATION_RAIL
@@ -532,6 +552,15 @@ internal fun SonaApp(
             isSelectionActive = libraryState.selectedIds.isNotEmpty(),
             isRecordingActive = isRecordingActive,
         )
+        val onImportAudioClick: () -> Unit = { audioPicker.launch(arrayOf("audio/*")) }
+        val onCreateClick: () -> Unit = {
+            if (isRecordingActive) {
+                createMenuExpanded = false
+                onRecordCapsuleClick()
+            } else if (showCreateAction) {
+                createMenuExpanded = !createMenuExpanded
+            }
+        }
         val createAnchorBoundsInRoot = when (chromeMode) {
             SonaNavigationChromeMode.FLOATING_DOCK -> dockAnchorBoundsInRoot
             SonaNavigationChromeMode.NAVIGATION_RAIL -> railAnchorBoundsInRoot
@@ -588,7 +617,6 @@ internal fun SonaApp(
                     createAnchorBoundsInRoot != null &&
                     !isRecordingActive &&
                     !recordingSheetExpanded &&
-                    showCreateAction &&
                     (showFloatingDock || showNavigationRail)
 
         val isRecordSheetOverlayActive = recordingSheetExpanded ||
@@ -814,10 +842,11 @@ internal fun SonaApp(
                         ) {
                             composable(SonaDestination.LIBRARY.route) {
                                 PredictiveBackHandler(
-                                    enabled = isAtRootShell &&
-                                        activeRootTab == SonaDestination.SETTINGS &&
-                                        !settingsSinglePaneDetailActive &&
-                                        libraryState.selectedIds.isEmpty(),
+                                    enabled = shouldEnableSettingsRootPredictiveBack(
+                                        isAtRootShell = isAtRootShell,
+                                        activeRootTab = activeRootTab,
+                                        settingsSinglePaneDetailActive = settingsSinglePaneDetailActive,
+                                    ),
                                 ) { progress ->
                                     isPeerTabScrubbing = true
                                     try {
@@ -825,11 +854,11 @@ internal fun SonaApp(
                                             val damped = SonaNavMotion.dampedRubberBandProgress(backEvent.progress)
                                             peerTabProgress.snapTo((1f - damped).coerceIn(0f, 1f))
                                         }
+                                        activeRootTab = SonaDestination.LIBRARY
                                         peerTabProgress.animateTo(
                                             targetValue = 0f,
                                             animationSpec = SonaNavMotion.fastSpatialSpringSpec(),
                                         )
-                                        activeRootTab = SonaDestination.LIBRARY
                                         isPeerTabScrubbing = false
                                     } catch (cancelled: CancellationException) {
                                         tabCoroutineScope.launch {
@@ -1018,6 +1047,7 @@ internal fun SonaApp(
                                         appLanguage = appLanguage,
                                         exitRequestToken = detailExitRequestToken,
                                         onExitRequestConsumed = { detailExitRequestToken = 0 },
+                                        onExitCancelled = { pendingDetailDestination = null },
                                         onNavigateBack = {
                                             val destination = pendingDetailDestination
                                             pendingDetailDestination = null

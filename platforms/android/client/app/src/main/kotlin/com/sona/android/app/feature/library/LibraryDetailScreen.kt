@@ -276,6 +276,7 @@ internal fun LibraryDetailScreen(
     appLanguage: AppLanguage = AppLanguage.SYSTEM,
     exitRequestToken: Int,
     onExitRequestConsumed: () -> Unit = {},
+    onExitCancelled: () -> Unit = {},
     onNavigateBack: () -> Unit,
     onTogglePlayback: () -> Unit,
     onSeekPlayback: (Long) -> Unit,
@@ -411,8 +412,12 @@ internal fun LibraryDetailScreen(
             TranscriptEditorError.STALE_TRANSCRIPT -> stringResource(R.string.transcript_edit_conflict)
             null -> null
         }
+        val cancelExit = {
+            exitPending = false
+            onExitCancelled()
+        }
         AlertDialog(
-            onDismissRequest = { exitPending = false },
+            onDismissRequest = cancelExit,
             title = { Text(stringResource(R.string.transcript_unsaved_title)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -441,7 +446,7 @@ internal fun LibraryDetailScreen(
                         exitPending = false
                         onNavigateBack()
                     }) { Text(stringResource(R.string.action_discard)) }
-                    TextButton(onClick = { exitPending = false }) {
+                    TextButton(onClick = cancelExit) {
                         Text(stringResource(R.string.action_cancel))
                     }
                 }

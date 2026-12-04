@@ -500,4 +500,100 @@ class SonaNavMotionTest {
         assertEquals(0f, predictiveScrubFromSettings.library.zIndex, 0.0001f)
         assertEquals(1f, predictiveScrubFromSettings.settings.zIndex, 0.0001f)
     }
+
+    @Test
+    fun `root destination action avoids peer-tab reversal when tapping settings from settings sub-route`() {
+        assertEquals(
+            RootDestinationAction.POP_SETTINGS_SUBPAGE_TO_SETTINGS_ROOT,
+            resolveRootDestinationAction(
+                destination = SonaDestination.SETTINGS,
+                currentRoute = "settings?section={section}",
+                isAtRootShell = false,
+                isLibraryDetail = false,
+                isEditorDirty = false,
+                useRailNavigation = false,
+                settingsSinglePaneListActive = false,
+            ),
+        )
+        assertEquals(
+            RootDestinationAction.NO_OP,
+            resolveRootDestinationAction(
+                destination = SonaDestination.SETTINGS,
+                currentRoute = "settings?section={section}",
+                isAtRootShell = false,
+                isLibraryDetail = false,
+                isEditorDirty = false,
+                useRailNavigation = true,
+                settingsSinglePaneListActive = false,
+            ),
+        )
+        assertEquals(
+            RootDestinationAction.NO_OP,
+            resolveRootDestinationAction(
+                destination = SonaDestination.SETTINGS,
+                currentRoute = "settings?section={section}",
+                isAtRootShell = false,
+                isLibraryDetail = false,
+                isEditorDirty = false,
+                useRailNavigation = false,
+                settingsSinglePaneListActive = true,
+            ),
+        )
+        assertEquals(
+            RootDestinationAction.POP_TO_ROOT_TAB_WITH_TRANSITION,
+            resolveRootDestinationAction(
+                destination = SonaDestination.LIBRARY,
+                currentRoute = "settings?section={section}",
+                isAtRootShell = false,
+                isLibraryDetail = false,
+                isEditorDirty = false,
+                useRailNavigation = false,
+                settingsSinglePaneListActive = false,
+            ),
+        )
+        assertEquals(
+            RootDestinationAction.GUARD_DIRTY_DETAIL,
+            resolveRootDestinationAction(
+                destination = SonaDestination.SETTINGS,
+                currentRoute = LIBRARY_DETAIL_ROUTE,
+                isAtRootShell = false,
+                isLibraryDetail = true,
+                isEditorDirty = true,
+                useRailNavigation = true,
+                settingsSinglePaneListActive = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `settings root predictive back stays enabled even when library has active selection`() {
+        assertTrue(
+            shouldEnableSettingsRootPredictiveBack(
+                isAtRootShell = true,
+                activeRootTab = SonaDestination.SETTINGS,
+                settingsSinglePaneDetailActive = false,
+            ),
+        )
+        assertFalse(
+            shouldEnableSettingsRootPredictiveBack(
+                isAtRootShell = true,
+                activeRootTab = SonaDestination.SETTINGS,
+                settingsSinglePaneDetailActive = true,
+            ),
+        )
+        assertFalse(
+            shouldEnableSettingsRootPredictiveBack(
+                isAtRootShell = true,
+                activeRootTab = SonaDestination.LIBRARY,
+                settingsSinglePaneDetailActive = false,
+            ),
+        )
+        assertFalse(
+            shouldEnableSettingsRootPredictiveBack(
+                isAtRootShell = false,
+                activeRootTab = SonaDestination.SETTINGS,
+                settingsSinglePaneDetailActive = false,
+            ),
+        )
+    }
 }

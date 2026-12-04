@@ -296,7 +296,9 @@ internal fun SettingsScreen(
         predictiveBackCommitting = false
         consumeCloudCredentialFocusSession()
         if (!isTwoPane && parsedDetailStack.size > 1) {
-            detailSectionStack = detailSectionStack.dropLast(1)
+            val updatedStack = detailSectionStack.dropLast(1)
+            detailSectionStack = updatedStack
+            updatedStack.lastOrNull()?.let { selectedSectionRoute = it }
             scope.launch {
                 navigator.navigateBack(BackNavigationBehavior.PopUntilContentChange)
             }
@@ -523,7 +525,7 @@ internal fun SettingsScreen(
         val currentConsumeCloudFocus by rememberUpdatedState(consumeCloudCredentialFocusSession)
         val currentParsedStack by rememberUpdatedState(parsedDetailStack)
 
-        LaunchedEffect(parsedDetailStack) {
+        LaunchedEffect(parsedDetailStack, isPredictiveScrubbing) {
             if (isPredictiveScrubbing) return@LaunchedEffect
             val targetDepth = parsedDetailStack.size
             val currentRendered = renderedDetailStack
@@ -587,6 +589,12 @@ internal fun SettingsScreen(
                 } else {
                     emptyList()
                 }
+                if (currentParsedStack.size > 1) {
+                    navigator.navigateBack(BackNavigationBehavior.PopUntilContentChange)
+                } else {
+                    navigator.navigateBack(BackNavigationBehavior.PopUntilScaffoldValueChange)
+                }
+                updatedStack.lastOrNull()?.let { selectedSectionRoute = it.route }
                 detailSectionStack = updatedStack.map(SettingsSection::route)
                 renderedDetailStack = updatedStack
                 isPopAnimation = false
