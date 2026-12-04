@@ -13,29 +13,81 @@ import org.junit.Test
 class SonaFloatingDockTest {
 
     @Test
-    fun `floating dock is shown on root tabs`() {
+    fun `floating dock stays visible across library, detail, and settings routes`() {
         assertTrue(SonaFloatingDockDefaults.shouldShow("library"))
+        assertTrue(SonaFloatingDockDefaults.shouldShow("library/rec-456"))
+        assertTrue(SonaFloatingDockDefaults.shouldShow("library/{historyId}"))
         assertTrue(SonaFloatingDockDefaults.shouldShow("settings"))
         assertTrue(SonaFloatingDockDefaults.shouldShow("settings?section={section}", sectionArg = null))
         assertTrue(SonaFloatingDockDefaults.shouldShow("settings?section={section}", sectionArg = ""))
-    }
-
-    @Test
-    fun `floating dock is hidden on sub-pages and detail workspaces`() {
+        assertTrue(SonaFloatingDockDefaults.shouldShow("settings?section=appearance"))
+        assertTrue(SonaFloatingDockDefaults.shouldShow("settings?section=sync"))
+        assertTrue(SonaFloatingDockDefaults.shouldShow("settings?section=recognition"))
+        assertTrue(SonaFloatingDockDefaults.shouldShow("settings?section=llm"))
+        assertTrue(SonaFloatingDockDefaults.shouldShow("settings?section=about"))
+        assertTrue(SonaFloatingDockDefaults.shouldShow("settings?section={section}", sectionArg = "appearance"))
         assertFalse(SonaFloatingDockDefaults.shouldShow("home"))
-        assertFalse(SonaFloatingDockDefaults.shouldShow("library/rec-456"))
-        assertFalse(SonaFloatingDockDefaults.shouldShow("library/{historyId}"))
-        assertFalse(SonaFloatingDockDefaults.shouldShow("settings?section=appearance"))
-        assertFalse(SonaFloatingDockDefaults.shouldShow("settings?section=sync"))
-        assertFalse(SonaFloatingDockDefaults.shouldShow("settings?section=recognition"))
-        assertFalse(SonaFloatingDockDefaults.shouldShow("settings?section=llm"))
-        assertFalse(SonaFloatingDockDefaults.shouldShow("settings?section=about"))
-        assertFalse(SonaFloatingDockDefaults.shouldShow("settings?section={section}", sectionArg = "appearance"))
         assertFalse(SonaFloatingDockDefaults.shouldShow(null))
     }
 
     @Test
-    fun `floating dock design specs conform to centered M3 Expressive split dock`() {
+    fun `create action shows only on non-selecting library root when idle and everywhere when recording`() {
+        assertTrue(
+            SonaAdaptiveNavigationPolicy.shouldShowCreateAction(
+                route = "library",
+                isSelectionActive = false,
+                isRecordingActive = false,
+            ),
+        )
+        assertFalse(
+            SonaAdaptiveNavigationPolicy.shouldShowCreateAction(
+                route = "library",
+                isSelectionActive = true,
+                isRecordingActive = false,
+            ),
+        )
+        assertFalse(
+            SonaAdaptiveNavigationPolicy.shouldShowCreateAction(
+                route = "library/rec-456",
+                isSelectionActive = false,
+                isRecordingActive = false,
+            ),
+        )
+        assertFalse(
+            SonaAdaptiveNavigationPolicy.shouldShowCreateAction(
+                route = "settings",
+                isSelectionActive = false,
+                isRecordingActive = false,
+            ),
+        )
+        assertFalse(
+            SonaAdaptiveNavigationPolicy.shouldShowCreateAction(
+                route = "settings?section=appearance",
+                isSelectionActive = false,
+                isRecordingActive = false,
+            ),
+        )
+
+        for (route in listOf("library", "library/rec-456", "settings", "settings?section=sync")) {
+            assertTrue(
+                SonaAdaptiveNavigationPolicy.shouldShowCreateAction(
+                    route = route,
+                    isSelectionActive = false,
+                    isRecordingActive = true,
+                ),
+            )
+            assertTrue(
+                SonaAdaptiveNavigationPolicy.shouldShowCreateAction(
+                    route = route,
+                    isSelectionActive = true,
+                    isRecordingActive = true,
+                ),
+            )
+        }
+    }
+
+    @Test
+    fun `floating dock and navigation rail design specs conform to shared M3 Expressive split tokens`() {
         assertEquals(RoundedCornerShape(32.dp), SonaFloatingDockDefaults.ContainerShape)
         assertEquals(RoundedCornerShape(28.dp), SonaFloatingDockDefaults.CaptureShape)
         assertEquals(6.dp, SonaFloatingDockDefaults.Elevation)
@@ -45,6 +97,16 @@ class SonaFloatingDockTest {
         assertEquals(62.dp, SonaFloatingDockDefaults.CreateButtonSize)
         assertEquals(10.dp, SonaFloatingDockDefaults.ItemSpacing)
         assertEquals(72.dp, SonaFloatingDockDefaults.TabMinWidth)
+
+        assertEquals(SonaFloatingDockDefaults.ContainerShape, SonaNavigationRailDefaults.ContainerShape)
+        assertEquals(SonaFloatingDockDefaults.PillShape, SonaNavigationRailDefaults.PillShape)
+        assertEquals(SonaFloatingDockDefaults.CaptureShape, SonaNavigationRailDefaults.CaptureShape)
+        assertEquals(SonaFloatingDockDefaults.Elevation, SonaNavigationRailDefaults.Elevation)
+        assertEquals(SonaFloatingDockDefaults.CreateButtonSize, SonaNavigationRailDefaults.CreateButtonSize)
+        assertEquals(SonaFloatingDockDefaults.ItemSpacing, SonaNavigationRailDefaults.ItemSpacing)
+        assertEquals(12.dp, SonaNavigationRailDefaults.OuterStartMargin)
+        assertEquals(12.dp, SonaNavigationRailDefaults.OuterEndMargin)
+        assertEquals(12.dp, SonaNavigationRailDefaults.OuterVerticalMargin)
     }
 
     @Test

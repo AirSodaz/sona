@@ -1,7 +1,9 @@
 package com.sona.android.app.navigation
 
 import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.RepeatMode
@@ -11,6 +13,9 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -19,9 +24,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -32,6 +39,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -49,6 +57,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -68,7 +77,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -79,9 +90,11 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
 import androidx.window.core.layout.WindowSizeClass
 import com.sona.android.app.R
+import com.sona.android.app.feature.recording.formatRecordingTimer
 import com.sona.android.app.ui.theme.LocalSonaSemanticColors
 import com.sona.android.application.recording.LiveRecordingState
 import kotlin.coroutines.cancellation.CancellationException
@@ -96,6 +109,20 @@ enum class SonaNavigationChromeMode {
 enum class SonaCreateMenuPlacement {
     ABOVE_END,
     END_TOP,
+}
+
+internal object SonaNavChromeTokens {
+    val ContainerShape = RoundedCornerShape(32.dp)
+    val PillShape = RoundedCornerShape(22.dp)
+    val CaptureShape = RoundedCornerShape(28.dp)
+    val IdleCreateCornerRadius = 28.dp
+    val ExpandedCreateCornerRadius = 20.dp
+    val Elevation = 6.dp
+    val CreateButtonSize = 62.dp
+    val ItemSpacing = 10.dp
+    val PillContainerPadding = 6.dp
+    val PillItemSpacing = 4.dp
+    val TimerHorizontalPadding = 18.dp
 }
 
 internal object SonaAdaptiveNavigationPolicy {
@@ -120,6 +147,13 @@ internal object SonaAdaptiveNavigationPolicy {
             SonaNavigationChromeMode.FLOATING_DOCK -> SonaCreateMenuPlacement.ABOVE_END
             SonaNavigationChromeMode.NAVIGATION_RAIL -> SonaCreateMenuPlacement.END_TOP
         }
+
+    fun shouldShowCreateAction(
+        route: String?,
+        isSelectionActive: Boolean,
+        isRecordingActive: Boolean,
+    ): Boolean = isRecordingActive ||
+        (route?.substringBefore('?') == SonaDestination.LIBRARY.route && !isSelectionActive)
 }
 
 internal fun LiveRecordingState.isCaptureActive(): Boolean =
@@ -232,6 +266,186 @@ internal fun RecordingPulseDot(
             .graphicsLayer { alpha = pulseAlphaState?.value ?: 0.6f }
             .background(color, CircleShape),
     )
+}
+
+@Composable
+internal fun SonaNavigationPillItem(
+    destination: SonaDestination,
+    isSelected: Boolean,
+    minWidth: Dp,
+    horizontalPadding: Dp,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    verticalPadding: Dp = 4.dp,
+    minHeight: Dp = Dp.Unspecified,
+    showLabel: Boolean = true,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val label = stringResource(destination.labelRes)
+    val appearance = rememberNavItemAppearance(isSelected)
+
+    Box(
+        modifier = modifier
+            .defaultMinSize(minWidth = minWidth, minHeight = minHeight)
+            .clip(SonaNavChromeTokens.PillShape)
+            .background(
+                color = appearance.containerColor,
+                shape = SonaNavChromeTokens.PillShape,
+            )
+            .clickable(
+                interactionSource = interactionSource,
+                indication = ripple(bounded = true),
+                role = Role.Tab,
+                onClick = onClick,
+            )
+            .semantics {
+                selected = isSelected
+                if (!showLabel) {
+                    contentDescription = label
+                }
+            }
+            .padding(horizontal = horizontalPadding, vertical = verticalPadding),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+            modifier = Modifier
+                .graphicsLayer {
+                    scaleX = appearance.scale
+                    scaleY = appearance.scale
+                }
+                .alpha(if (isSelected) 1f else 0.86f),
+        ) {
+            Icon(
+                imageVector = destination.icon,
+                contentDescription = null,
+                tint = appearance.contentColor,
+                modifier = Modifier.size(if (showLabel) 20.dp else 22.dp),
+            )
+            if (showLabel) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = label,
+                    color = appearance.contentColor,
+                    fontSize = 11.sp,
+                    lineHeight = 13.sp,
+                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun SonaCreateActionButton(
+    recordingState: LiveRecordingState,
+    hideButton: Boolean,
+    onClick: () -> Unit,
+    onBoundsChanged: (Rect) -> Unit,
+    modifier: Modifier = Modifier,
+    timerHorizontalPadding: Dp = SonaNavChromeTokens.TimerHorizontalPadding,
+    shadowElevation: Dp = SonaNavChromeTokens.Elevation,
+) {
+    val isActive = recordingState.isCaptureActive()
+    val isBusy = recordingState is LiveRecordingState.Preparing ||
+        recordingState is LiveRecordingState.Stopping
+    val isPaused = (recordingState as? LiveRecordingState.Recording)?.isPaused == true
+    val elapsedMillis = (recordingState as? LiveRecordingState.Recording)?.elapsedMillis ?: 0L
+    val motionScheme = MaterialTheme.motionScheme
+    val colors = rememberCaptureCapsuleColors(
+        isActive = isActive,
+        isPaused = isPaused,
+    )
+
+    val buttonDescription = if (isActive) {
+        stringResource(R.string.recording_active)
+    } else {
+        stringResource(R.string.create_action_description)
+    }
+
+    Surface(
+        onClick = onClick,
+        enabled = !hideButton,
+        modifier = modifier
+            .defaultMinSize(
+                minWidth = SonaNavChromeTokens.CreateButtonSize,
+                minHeight = SonaNavChromeTokens.CreateButtonSize,
+            )
+            .onGloballyPositioned { coordinates ->
+                onBoundsChanged(coordinates.boundsInRoot())
+            }
+            .graphicsLayer { alpha = if (hideButton) 0f else 1f }
+            .animateContentSize(animationSpec = motionScheme.fastSpatialSpec())
+            .then(
+                if (hideButton) {
+                    Modifier.clearAndSetSemantics {}
+                } else {
+                    Modifier.semantics { contentDescription = buttonDescription }
+                },
+            ),
+        shape = SonaNavChromeTokens.CaptureShape,
+        color = colors.containerColor,
+        contentColor = colors.contentColor,
+        shadowElevation = shadowElevation,
+    ) {
+        AnimatedContent(
+            targetState = isActive,
+            transitionSpec = {
+                fadeIn(animationSpec = motionScheme.fastEffectsSpec()) togetherWith
+                    fadeOut(animationSpec = motionScheme.fastEffectsSpec())
+            },
+            contentAlignment = Alignment.Center,
+            label = "createActionButtonContent",
+        ) { active ->
+            if (active) {
+                Row(
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = SonaNavChromeTokens.CreateButtonSize)
+                        .padding(horizontal = timerHorizontalPadding, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                ) {
+                    if (isBusy) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            color = colors.contentColor,
+                            strokeWidth = 2.dp,
+                        )
+                    } else {
+                        RecordingPulseDot(
+                            isPaused = isPaused,
+                            color = colors.contentColor,
+                        )
+                    }
+                    Text(
+                        text = formatRecordingTimer(elapsedMillis),
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontFeatureSettings = "tnum",
+                        ),
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            } else {
+                Box(
+                    modifier = Modifier.size(SonaNavChromeTokens.CreateButtonSize),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+            }
+        }
+    }
 }
 
 internal object SonaCreateMenuGeometry {
@@ -454,19 +668,9 @@ internal fun SonaCreateMenuOverlay(
             val screenEdgePaddingPx = with(density) { 16.dp.roundToPx() }
             val shadowBufferDp = 20.dp
             val shadowBufferPx = with(density) { shadowBufferDp.roundToPx() }
-            val idleCornerRadius = when (placement) {
-                SonaCreateMenuPlacement.ABOVE_END -> SonaFloatingDockDefaults.IdleCreateCornerRadius
-                SonaCreateMenuPlacement.END_TOP -> SonaNavigationRailDefaults.FabCornerRadius
-            }
-            val expandedCornerRadius = when (placement) {
-                SonaCreateMenuPlacement.ABOVE_END -> SonaFloatingDockDefaults.ExpandedCreateCornerRadius
-                SonaCreateMenuPlacement.END_TOP -> SonaNavigationRailDefaults.FabCornerRadius
-            }
-            val anchorElevation = if (placement == SonaCreateMenuPlacement.ABOVE_END) {
-                SonaFloatingDockDefaults.Elevation
-            } else {
-                4.dp
-            }
+            val idleCornerRadius = SonaNavChromeTokens.IdleCreateCornerRadius
+            val expandedCornerRadius = SonaNavChromeTokens.ExpandedCreateCornerRadius
+            val anchorElevation = SonaNavChromeTokens.Elevation
             val primaryColor = MaterialTheme.colorScheme.primary
             val onPrimaryColor = MaterialTheme.colorScheme.onPrimary
             val expandedToggleContainerColor = MaterialTheme.colorScheme.primaryContainer

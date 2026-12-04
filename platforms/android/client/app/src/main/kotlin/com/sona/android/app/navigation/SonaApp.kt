@@ -57,7 +57,6 @@ import com.sona.android.app.feature.bootstrap.SonaBootstrapUiState
 import com.sona.android.app.feature.library.LibraryDetailScreen
 import com.sona.android.app.feature.library.LibraryScreen
 import com.sona.android.app.feature.library.LibraryUiState
-import com.sona.android.app.feature.recording.RecordMiniBar
 import com.sona.android.app.feature.recording.RecordScreen
 import com.sona.android.app.feature.recording.RecordingCompletedToast
 import com.sona.android.app.feature.settings.AboutSettingsUiState
@@ -271,7 +270,8 @@ internal fun SonaApp(
     var recordingSheetExpanded by rememberSaveable { mutableStateOf(false) }
     var createMenuExpanded by rememberSaveable { mutableStateOf(false) }
     val createMenuMorphProgress = remember { Animatable(0f) }
-    var createAnchorBoundsInRoot by remember { mutableStateOf<Rect?>(null) }
+    var dockAnchorBoundsInRoot by remember { mutableStateOf<Rect?>(null) }
+    var railAnchorBoundsInRoot by remember { mutableStateOf<Rect?>(null) }
     var autoStartRequestToken by remember { mutableIntStateOf(0) }
     var hasRequestedMicPermission by rememberSaveable { mutableStateOf(false) }
     var hasRequestedNotificationPermission by rememberSaveable { mutableStateOf(false) }
@@ -279,9 +279,7 @@ internal fun SonaApp(
     var dismissedCompletedId by rememberSaveable { mutableStateOf<String?>(null) }
     var visibleCompletedToast by remember { mutableStateOf<LiveRecordingState.Completed?>(null) }
     var dockHeightPx by remember { mutableIntStateOf(0) }
-    var miniBarHeightPx by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
-    val miniBarOverlayPadding = with(density) { miniBarHeightPx.toDp() }
 
     LaunchedEffect(recordingState) {
         when (recordingState) {
@@ -407,7 +405,6 @@ internal fun SonaApp(
         }
 
         val isRecordingActive = recordingState.isCaptureActive()
-        val miniBarVisible = isRecordingActive && !recordingSheetExpanded
         val windowSizeClass = currentWindowAdaptiveInfoV2().windowSizeClass
         val chromeMode = SonaAdaptiveNavigationPolicy.resolveChromeMode(windowSizeClass)
         val useRailNavigation = chromeMode == SonaNavigationChromeMode.NAVIGATION_RAIL
@@ -465,39 +462,50 @@ internal fun SonaApp(
             }
         }
 
-        val inSettings = SonaDestination.SETTINGS.matches(currentRoute)
-        val showDockForDestination = if (inSettings) {
-            !settingsSinglePaneDetailActive
-        } else {
-            SonaFloatingDockDefaults.shouldShow(currentRoute, currentSectionArg)
-        }
-        val showFloatingDock = showDockForDestination &&
-            !recordingSheetExpanded &&
-            libraryState.selectedIds.isEmpty() &&
+        val showFloatingDock = !recordingSheetExpanded &&
             chromeMode == SonaNavigationChromeMode.FLOATING_DOCK
         val showNavigationRail = chromeMode == SonaNavigationChromeMode.NAVIGATION_RAIL
+        val showCreateAction = SonaAdaptiveNavigationPolicy.shouldShowCreateAction(
+            route = currentRoute,
+            isSelectionActive = libraryState.selectedIds.isNotEmpty(),
+            isRecordingActive = isRecordingActive,
+        )
+        val createAnchorBoundsInRoot = when (chromeMode) {
+            SonaNavigationChromeMode.FLOATING_DOCK -> dockAnchorBoundsInRoot
+            SonaNavigationChromeMode.NAVIGATION_RAIL -> railAnchorBoundsInRoot
+        }
 
         LaunchedEffect(chromeMode) {
             createMenuExpanded = false
-            createAnchorBoundsInRoot = null
             createMenuMorphProgress.snapTo(0f)
         }
         LaunchedEffect(currentRoute) {
             createMenuExpanded = false
         }
-        LaunchedEffect(isRecordingActive, recordingSheetExpanded, showFloatingDock, showNavigationRail) {
-            if (isRecordingActive || recordingSheetExpanded || (!showFloatingDock && !showNavigationRail)) {
+        LaunchedEffect(
+            isRecordingActive,
+            recordingSheetExpanded,
+            showFloatingDock,
+            showNavigationRail,
+            showCreateAction,
+        ) {
+            if (isRecordingActive ||
+                recordingSheetExpanded ||
+                !showCreateAction ||
+                (!showFloatingDock && !showNavigationRail)
+            ) {
                 createMenuExpanded = false
                 createMenuMorphProgress.snapTo(0f)
             }
         }
 
         val bottomOverlayPadding = with(density) {
-            ((if (showFloatingDock) dockHeightPx else 0) + (if (miniBarVisible) miniBarHeightPx else 0)).toDp()
+            (if (showFloatingDock) dockHeightPx else 0).toDp()
         }
         val createMenuVisible = createMenuExpanded &&
             !isRecordingActive &&
             !recordingSheetExpanded &&
+            showCreateAction &&
             (showFloatingDock || showNavigationRail)
         val isCreateOverlayActive = createMenuVisible ||
             createMenuMorphProgress.isRunning ||
@@ -507,6 +515,7 @@ internal fun SonaApp(
                 createAnchorBoundsInRoot != null &&
                 !isRecordingActive &&
                 !recordingSheetExpanded &&
+                showCreateAction &&
                 (showFloatingDock || showNavigationRail)
 
         Box(modifier = Modifier.fillMaxSize()) {
@@ -528,10 +537,11 @@ internal fun SonaApp(
                         onDestinationSelected = onDestinationSelected,
                         onCreateClick = onCreateClick,
                         recordingState = recordingState,
+                        showCreateAction = showCreateAction,
                         hideCreateButton = hideAnchorCreateButton && showNavigationRail,
                         onCreateAnchorBoundsChanged = { bounds ->
                             if (showNavigationRail) {
-                                createAnchorBoundsInRoot = bounds
+                                railAnchorBoundsInRoot = bounds
                             }
                         },
                         visible = showNavigationRail,
@@ -732,7 +742,7 @@ internal fun SonaApp(
                                 onSaveEdit = onSaveTranscriptEdit,
                                 onDiscardEdit = onDiscardTranscriptEdit,
                                 onFlushEdit = onFlushTranscriptEdit,
-                                extraBottomPadding = if (miniBarVisible) miniBarOverlayPadding else 0.dp,
+                                extraBottomPadding = bottomOverlayPadding,
                             )
                         }
                     }
@@ -867,7 +877,7 @@ internal fun SonaApp(
                     }
                 }
 
-                        // Bottom Dock Area (Mini-Bar when recording minimized + Floating Capture/Nav Dock)
+                        // Bottom Dock Area (Completed Toast + Floating Capture/Nav Dock)
                         Column(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
@@ -906,49 +916,15 @@ internal fun SonaApp(
                                 }
                             }
 
-                            AnimatedVisibility(
-                                visible = isRecordingActive && !recordingSheetExpanded,
-                                enter = slideInVertically(
-                                    initialOffsetY = { it },
-                                    animationSpec = motionScheme.defaultSpatialSpec(),
-                                ) + fadeIn(
-                                    animationSpec = motionScheme.defaultEffectsSpec(),
-                                ),
-                                exit = slideOutVertically(
-                                    targetOffsetY = { it },
-                                    animationSpec = motionScheme.fastSpatialSpec(),
-                                ) + fadeOut(
-                                    animationSpec = motionScheme.fastEffectsSpec(),
-                                ),
-                            ) {
-                                RecordMiniBar(
-                                    recordingState = recordingState,
-                                    onExpand = { recordingSheetExpanded = true },
-                                    onPause = onPauseRecording,
-                                    onResume = onResumeRecording,
-                                    onStop = onStopRecording,
-                                    modifier = Modifier
-                                        .onSizeChanged { size -> miniBarHeightPx = size.height }
-                                        .then(
-                                            if (showFloatingDock) {
-                                                Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
-                                            } else {
-                                                Modifier
-                                                    .windowInsetsPadding(WindowInsets.navigationBars)
-                                                    .padding(horizontal = 16.dp, vertical = 12.dp)
-                                            },
-                                        ),
-                                )
-                            }
-
                             SonaFloatingDock(
                                 currentRoute = currentRoute,
                                 currentSectionArg = currentSectionArg,
                                 recordingState = recordingState,
+                                showCreateAction = showCreateAction,
                                 hideCreateButton = hideAnchorCreateButton && showFloatingDock,
                                 onCreateAnchorBoundsChanged = { bounds ->
                                     if (showFloatingDock) {
-                                        createAnchorBoundsInRoot = bounds
+                                        dockAnchorBoundsInRoot = bounds
                                     }
                                 },
                                 visible = showFloatingDock,
@@ -965,7 +941,11 @@ internal fun SonaApp(
                 }
             }
 
-            if (!isRecordingActive && !recordingSheetExpanded && (showFloatingDock || showNavigationRail)) {
+            if (!isRecordingActive &&
+                !recordingSheetExpanded &&
+                (showCreateAction || isCreateOverlayActive) &&
+                (showFloatingDock || showNavigationRail)
+            ) {
                 SonaCreateMenuOverlay(
                     expanded = createMenuVisible,
                     morphProgress = createMenuMorphProgress,

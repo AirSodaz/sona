@@ -31,7 +31,6 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -136,11 +135,9 @@ import com.sona.android.app.feature.settings.onlineProviderDisplayName
 import com.sona.android.app.navigation.SonaNavMotion
 import com.sona.android.app.navigation.rememberDynamicRoundedCornerShape
 import com.sona.android.app.notification.SonaNotificationChannels
-import com.sona.android.app.ui.component.SonaMiniWaveform
 import com.sona.android.app.ui.component.SonaWaveform
 import com.sona.android.app.ui.component.toWaveformVisualMode
 import com.sona.android.app.ui.theme.LocalSonaRecordingColor
-import com.sona.android.app.ui.theme.LocalSonaRecordingContainerColor
 import com.sona.android.app.ui.theme.LocalSonaSemanticColors
 import com.sona.android.application.recording.AsrMode
 import com.sona.android.application.recording.AsrModelSelection
@@ -152,133 +149,6 @@ import com.sona.android.application.recording.StreamingStatus
 import com.sona.android.application.recording.TranscriptSegment
 import kotlinx.coroutines.launch
 import kotlin.coroutines.cancellation.CancellationException
-
-/**
- * Persistent floating mini-bar displayed above the dock when a live recording
- * is running in the background while the user browses the library or settings.
- */
-@Composable
-internal fun RecordMiniBar(
-    recordingState: LiveRecordingState,
-    onExpand: () -> Unit,
-    onPause: () -> Unit,
-    onResume: () -> Unit,
-    onStop: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val recordingColor = LocalSonaRecordingColor.current
-    val isRecording = recordingState is LiveRecordingState.Recording
-    val isPaused = (recordingState as? LiveRecordingState.Recording)?.isPaused == true
-    val isBusy = recordingState is LiveRecordingState.Preparing ||
-        recordingState is LiveRecordingState.Stopping
-    val elapsedMillis = (recordingState as? LiveRecordingState.Recording)?.elapsedMillis ?: 0L
-    val audioBands = (recordingState as? LiveRecordingState.Recording)?.audioBands ?: AudioEnergyBands()
-    val latestText = (recordingState as? LiveRecordingState.Recording)?.segments
-        ?.lastOrNull()?.text?.takeIf { it.isNotBlank() }
-
-    Surface(
-        modifier = modifier
-            .widthIn(max = 480.dp)
-            .fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-        tonalElevation = 4.dp,
-        shadowElevation = 6.dp,
-        border = BorderStroke(
-            width = 0.8.dp,
-            color = recordingColor.copy(alpha = 0.3f),
-        ),
-        onClick = onExpand,
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            if (isBusy) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(18.dp),
-                    strokeWidth = 2.dp,
-                )
-            } else {
-                SonaMiniWaveform(
-                    audioBands = audioBands,
-                    mode = recordingState.toWaveformVisualMode(),
-                    width = 36.dp,
-                    height = 24.dp,
-                )
-            }
-
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = formatRecordingTimer(elapsedMillis),
-                        style = MaterialTheme.typography.titleSmall.copy(
-                            fontFeatureSettings = "tnum",
-                        ),
-                        fontWeight = FontWeight.Bold,
-                        color = if (isRecording && !isPaused) recordingColor else MaterialTheme.colorScheme.onSurface,
-                    )
-                    Text(
-                        text = stringResource(
-                            when {
-                                recordingState is LiveRecordingState.Preparing -> R.string.recording_preparing
-                                recordingState is LiveRecordingState.Stopping -> R.string.recording_stopping
-                                isPaused -> R.string.recording_paused
-                                else -> R.string.recording_active
-                            },
-                        ),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                if (latestText != null) {
-                    Text(
-                        text = latestText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-
-            if (isRecording) {
-                FilledTonalIconButton(
-                    onClick = { if (isPaused) onResume() else onPause() },
-                    modifier = Modifier.size(36.dp),
-                ) {
-                    Icon(
-                        imageVector = if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                        contentDescription = stringResource(
-                            if (isPaused) R.string.record_resume_description else R.string.record_pause_description,
-                        ),
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-                FilledTonalIconButton(
-                    onClick = onStop,
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = LocalSonaRecordingContainerColor.current,
-                        contentColor = LocalSonaSemanticColors.current.onRecordingContainer,
-                    ),
-                    modifier = Modifier.size(36.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Stop,
-                        contentDescription = stringResource(R.string.record_stop_description),
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
-        }
-    }
-}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
