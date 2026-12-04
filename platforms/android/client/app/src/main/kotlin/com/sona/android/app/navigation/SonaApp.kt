@@ -3,6 +3,7 @@ package com.sona.android.app.navigation
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -39,6 +40,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
@@ -265,6 +267,8 @@ internal fun SonaApp(
     var detailExitRequestToken by remember { mutableIntStateOf(0) }
     var pendingDetailDestination by remember { mutableStateOf<String?>(null) }
     var recordingSheetExpanded by rememberSaveable { mutableStateOf(false) }
+    var createMenuExpanded by rememberSaveable { mutableStateOf(false) }
+    var createAnchorBoundsInRoot by remember { mutableStateOf<Rect?>(null) }
     var autoStartRequestToken by remember { mutableIntStateOf(0) }
     var hasRequestedMicPermission by rememberSaveable { mutableStateOf(false) }
     var hasRequestedNotificationPermission by rememberSaveable { mutableStateOf(false) }
@@ -444,6 +448,14 @@ internal fun SonaApp(
             }
         }
         val onImportAudioClick: () -> Unit = { audioPicker.launch(arrayOf("audio/*")) }
+        val onCreateClick: () -> Unit = {
+            if (isRecordingActive) {
+                createMenuExpanded = false
+                onRecordCapsuleClick()
+            } else {
+                createMenuExpanded = !createMenuExpanded
+            }
+        }
 
         val inSettings = SonaDestination.SETTINGS.matches(currentRoute)
         val showDockForDestination = if (inSettings) {
@@ -456,9 +468,33 @@ internal fun SonaApp(
             libraryState.selectedIds.isEmpty() &&
             chromeMode == SonaNavigationChromeMode.FLOATING_DOCK
         val showNavigationRail = chromeMode == SonaNavigationChromeMode.NAVIGATION_RAIL
+
+        LaunchedEffect(chromeMode, isRecordingActive, recordingSheetExpanded, showFloatingDock, showNavigationRail, currentRoute) {
+            if (isRecordingActive || recordingSheetExpanded || (!showFloatingDock && !showNavigationRail)) {
+                createMenuExpanded = false
+            }
+        }
+        LaunchedEffect(chromeMode, currentRoute) {
+            createMenuExpanded = false
+        }
+
         val bottomOverlayPadding = with(density) {
             ((if (showFloatingDock) dockHeightPx else 0) + (if (miniBarVisible) miniBarHeightPx else 0)).toDp()
         }
+        val createMenuVisible = createMenuExpanded &&
+            !isRecordingActive &&
+            !recordingSheetExpanded &&
+            (showFloatingDock || showNavigationRail)
+        val createMenuTransition = updateTransition(
+            targetState = createMenuVisible,
+            label = "createMenuTransition",
+        )
+        val hideAnchorCreateButton =
+            (createMenuTransition.currentState || createMenuTransition.targetState) &&
+                createAnchorBoundsInRoot != null &&
+                !isRecordingActive &&
+                !recordingSheetExpanded &&
+                (showFloatingDock || showNavigationRail)
 
         Box(modifier = Modifier.fillMaxSize()) {
             Surface(
@@ -469,9 +505,14 @@ internal fun SonaApp(
                     SonaNavigationRail(
                         currentRoute = currentRoute,
                         onDestinationSelected = onDestinationSelected,
-                        onRecordClick = onRecordCapsuleClick,
-                        onImportAudioClick = onImportAudioClick,
+                        onCreateClick = onCreateClick,
                         recordingState = recordingState,
+                        hideCreateButton = hideAnchorCreateButton && showNavigationRail,
+                        onCreateAnchorBoundsChanged = { bounds ->
+                            if (showNavigationRail) {
+                                createAnchorBoundsInRoot = bounds
+                            }
+                        },
                         visible = showNavigationRail,
                     )
 
@@ -883,10 +924,15 @@ internal fun SonaApp(
                                 currentRoute = currentRoute,
                                 currentSectionArg = currentSectionArg,
                                 recordingState = recordingState,
+                                hideCreateButton = hideAnchorCreateButton && showFloatingDock,
+                                onCreateAnchorBoundsChanged = { bounds ->
+                                    if (showFloatingDock) {
+                                        createAnchorBoundsInRoot = bounds
+                                    }
+                                },
                                 visible = showFloatingDock,
                                 onDestinationSelected = onDestinationSelected,
-                                onRecordClick = onRecordCapsuleClick,
-                                onImportAudioClick = onImportAudioClick,
+                                onCreateClick = onCreateClick,
                                 modifier = Modifier.onSizeChanged { size ->
                                     if (size.height > 0) {
                                         dockHeightPx = size.height
@@ -896,6 +942,23 @@ internal fun SonaApp(
                         }
                     }
                 }
+            }
+
+            if (!isRecordingActive && !recordingSheetExpanded && (showFloatingDock || showNavigationRail)) {
+                SonaCreateMenuOverlay(
+                    transition = createMenuTransition,
+                    anchorBoundsInRoot = createAnchorBoundsInRoot,
+                    placement = SonaAdaptiveNavigationPolicy.resolveCreateMenuPlacement(chromeMode),
+                    onDismiss = { createMenuExpanded = false },
+                    onStartLiveRecording = {
+                        createMenuExpanded = false
+                        onRecordCapsuleClick()
+                    },
+                    onStartBatchTranscription = {
+                        createMenuExpanded = false
+                        onImportAudioClick()
+                    },
+                )
             }
 
             // Full-Screen Live Recording Sheet Overlay

@@ -270,7 +270,6 @@
     <string name="action_configure">設定を開く</string>
     <string name="recognition_live_model">ライブ録音モデル</string>
     <string name="home_status_processing">処理中</string>
-    <string name="file_select_audio">音声ファイルを選択</string>
     <string name="file_view_result">結果を表示</string>
     <string name="settings_sync_heading">クラウド同期</string>
     <string name="sync_create">ボールトを作成</string>
@@ -436,7 +435,6 @@
     <plurals name="history_delete_confirm_body">
         <item quantity="other">%1$d 件の履歴と文字起こしデータが完全に削除されます。</item>
     </plurals>
-    <string name="action_record">録音</string>
     <string name="action_reset">リセット</string>
     <string name="ai_workspace_empty_title">AI ツール準備完了</string>
     <string name="ai_workspace_empty_hint">要約の生成、他言語への翻訳、文字起こしの推敲を行えます。</string>
@@ -614,4 +612,8 @@
     <string name="network_metered_confirm_model_message">現在従量制ネットワークに接続しています。%1$s をダウンロードすると通信料が発生する場合があります。続行しますか？</string>
     <string name="network_metered_blocked_title">従量制ネットワークでのダウンロードがブロックされました</string>
     <string name="network_metered_blocked_message">ネットワーク設定により、Wi-Fi または非従量制ネットワークでのみダウンロードが許可されています。</string>
+    <string name="create_action_description">新規作成</string>
+    <string name="create_menu_close_description">作成メニューを閉じる</string>
+    <string name="create_option_live_recording">リアルタイム録音</string>
+    <string name="create_option_batch_transcription">一括文字起こし</string>
 </resources>

@@ -286,7 +286,6 @@
     <string name="action_configure">Open settings</string>
     <string name="recognition_live_model">Live recording model</string>
     <string name="home_status_processing">Processing</string>
-    <string name="file_select_audio">Choose audio file</string>
     <string name="file_view_result">View result</string>
     <string name="settings_sync_heading">Cloud Sync</string>
     <string name="sync_create">Create vault</string>
@@ -446,7 +445,6 @@
     <string name="audio_import_error_transcoding">Failed to convert audio into the required format.</string>
     <string name="audio_import_error_transcription">Speech recognition failed during file transcription.</string>
     <string name="audio_import_error_persistence">Failed to save the imported recording and transcript.</string>
-    <string name="action_record">Record</string>
     <string name="action_reset">Reset</string>
     <string name="ai_workspace_empty_title">AI tools ready</string>
     <string name="ai_workspace_empty_hint">Generate a summary, translate into another language, or polish this transcript.</string>
@@ -625,4 +623,8 @@
     <string name="network_metered_confirm_model_message">You are currently on a metered network. Downloading %1$s may incur data charges. Continue?</string>
     <string name="network_metered_blocked_title">Metered network download blocked</string>
     <string name="network_metered_blocked_message">Downloads are restricted to Wi-Fi or unmetered networks in Network settings.</string>
+    <string name="create_action_description">Create</string>
+    <string name="create_menu_close_description">Close create menu</string>
+    <string name="create_option_live_recording">Live recording</string>
+    <string name="create_option_batch_transcription">Batch transcription</string>
 </resources>
