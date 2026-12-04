@@ -71,15 +71,19 @@ static RELEASE_CACHE: LazyLock<Mutex<Option<CachedReleaseLookup>>> =
 static RELEASE_LOOKUP_LOCK: LazyLock<tokio::sync::Mutex<()>> =
     LazyLock::new(|| tokio::sync::Mutex::new(()));
 
-fn mirror_cache_key(prefs: &MirrorPreferences) -> String {
+fn mirror_cache_key_with_generation(prefs: &MirrorPreferences, proxy_generation: u64) -> String {
     format!(
-        "{}:{}",
+        "{}:{}:{proxy_generation}",
         prefs.github_mirror.as_str(),
         prefs
             .github_custom_mirror_url
             .as_deref()
             .unwrap_or_default()
     )
+}
+
+fn mirror_cache_key(prefs: &MirrorPreferences) -> String {
+    mirror_cache_key_with_generation(prefs, sona_core::network::network_proxy_generation())
 }
 
 fn cached_release_lookup(
@@ -111,19 +115,39 @@ fn store_release_lookup(
     }
 }
 
+enum FetchReleaseError {
+    Transport(String),
+    InvalidJson(String),
+    TimedOut,
+}
+
+impl FetchReleaseError {
+    fn into_message(self) -> String {
+        match self {
+            Self::Transport(msg) | Self::InvalidJson(msg) => msg,
+            Self::TimedOut => format!(
+                "timed out inspecting CUDA addon release metadata after {} seconds",
+                RELEASE_SCAN_TIMEOUT.as_secs()
+            ),
+        }
+    }
+}
+
 async fn fetch_release_json<T: serde::de::DeserializeOwned>(
     client: &DownloadClient,
     url: &str,
     prefs: &MirrorPreferences,
     accept: Option<&str>,
-) -> Result<T, String> {
-    let mut last_error = None;
+    deadline: Instant,
+) -> Result<T, FetchReleaseError> {
+    let mut last_error: Option<FetchReleaseError> = None;
     for candidate in download_candidates_for_preferences(url, prefs, None) {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            return Err(FetchReleaseError::TimedOut);
+        };
+        let timeout = remaining.min(RELEASE_REQUEST_TIMEOUT);
         let endpoint = sona_core::runtime::logging::redacted_endpoint(&candidate);
-        let mut request = client
-            .http_client()
-            .get(&candidate)
-            .timeout(RELEASE_REQUEST_TIMEOUT);
+        let mut request = client.http_client().get(&candidate).timeout(timeout);
         if let Some(accept) = accept {
             request = request.header(reqwest::header::ACCEPT, accept);
         }
@@ -133,21 +157,44 @@ async fn fetch_release_json<T: serde::de::DeserializeOwned>(
                     Ok(body) => match serde_json::from_str::<T>(&body) {
                         Ok(parsed) => return Ok(parsed),
                         Err(error) => {
-                            last_error = Some(format!("Invalid JSON from {endpoint}: {error}"))
+                            last_error = Some(FetchReleaseError::InvalidJson(format!(
+                                "Invalid JSON from {endpoint}: {error}"
+                            )));
                         }
                     },
-                    Err(error) => last_error = Some(format!("Failed to read {endpoint}: {error}")),
+                    Err(error) => {
+                        let msg = sona_core::network::sanitize_global_proxy_error_text(
+                            &error.without_url().to_string(),
+                        );
+                        last_error = Some(FetchReleaseError::Transport(format!(
+                            "Failed to read {endpoint}: {msg}"
+                        )));
+                    }
                 },
-                Err(error) => last_error = Some(format!("Request to {endpoint} failed: {error}")),
+                Err(error) => {
+                    let msg = sona_core::network::sanitize_global_proxy_error_text(
+                        &error.without_url().to_string(),
+                    );
+                    last_error = Some(FetchReleaseError::Transport(format!(
+                        "Request to {endpoint} failed: {msg}"
+                    )));
+                }
             },
-            Err(error) => last_error = Some(format!("Request to {endpoint} failed: {error}")),
+            Err(error) => {
+                let msg = sona_core::network::sanitize_global_proxy_error_text(
+                    &error.without_url().to_string(),
+                );
+                last_error = Some(FetchReleaseError::Transport(format!(
+                    "Request to {endpoint} failed: {msg}"
+                )));
+            }
         }
     }
     Err(last_error.unwrap_or_else(|| {
-        format!(
+        FetchReleaseError::Transport(format!(
             "Request to {} failed",
             sona_core::runtime::logging::redacted_endpoint(url)
-        )
+        ))
     }))
 }
 
@@ -250,9 +297,15 @@ async fn scan_compatible_cuda_addon_release(
         api_url,
         mirror_prefs,
         Some("application/vnd.github+json"),
+        deadline,
     )
     .await
-    .map_err(CudaAddonReleaseError::QueryFailed)?;
+    .map_err(|err| match err {
+        FetchReleaseError::TimedOut => {
+            CudaAddonReleaseError::TimedOut(RELEASE_SCAN_TIMEOUT.as_secs())
+        }
+        other => CudaAddonReleaseError::QueryFailed(other.into_message()),
+    })?;
 
     let platform_key = format!("{target_os}-{target_arch}");
 
@@ -271,19 +324,37 @@ async fn scan_compatible_cuda_addon_release(
                 RELEASE_SCAN_TIMEOUT.as_secs(),
             ));
         }
-        // A release-metadata fetch that fails means ordering information is no
-        // longer trustworthy: report it instead of walking older releases, which
-        // would burn the scan budget and could surface a stale release as an update.
-        let manifest: CudaAddonManifest =
-            match fetch_release_json(client, asset_url, mirror_prefs, None).await {
-                Ok(manifest) => manifest,
-                Err(last_error) => {
-                    return Err(CudaAddonReleaseError::ManifestInspectionFailed {
-                        count: 1,
-                        last_error,
-                    });
-                }
-            };
+        // Network/HTTP failures mean release metadata is no longer trustworthy:
+        // fail fast instead of burning the scan budget. Incompatible JSON schemas
+        // on individual releases are skipped so older compatible releases remain reachable.
+        let manifest: CudaAddonManifest = match fetch_release_json(
+            client,
+            asset_url,
+            mirror_prefs,
+            None,
+            deadline,
+        )
+        .await
+        {
+            Ok(manifest) => manifest,
+            Err(FetchReleaseError::TimedOut) => {
+                return Err(CudaAddonReleaseError::TimedOut(
+                    RELEASE_SCAN_TIMEOUT.as_secs(),
+                ));
+            }
+            Err(FetchReleaseError::InvalidJson(reason)) => {
+                log::warn!(
+                    "[CudaAddon] Skipping release {tag_name} with incompatible manifest: {reason}"
+                );
+                continue;
+            }
+            Err(FetchReleaseError::Transport(last_error)) => {
+                return Err(CudaAddonReleaseError::ManifestInspectionFailed {
+                    count: 1,
+                    last_error,
+                });
+            }
+        };
         let expected_tag = format!("cuda-addon-v{}", manifest.addon_version);
         if manifest.schema_version != 1
             || tag_name != expected_tag.as_str()
@@ -452,6 +523,56 @@ mod tests {
         }
 
         assert_eq!(server.releases_hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn incompatible_manifest_json_is_skipped_and_cache_tracks_proxy_generation() {
+        async fn mixed_manifest(AxumPath(kind): AxumPath<String>) -> (StatusCode, Json<Value>) {
+            if kind == "mismatch" {
+                return (StatusCode::OK, Json(json!({ "unexpected": "schema" })));
+            }
+            (StatusCode::OK, manifest(AxumPath(kind)).await)
+        }
+
+        let server = start_server(get(mixed_manifest)).await;
+        let release = find_compatible_cuda_addon_release_from_api(
+            &DownloadClient::try_new().unwrap(),
+            &server.releases_url(),
+            "windows",
+            "x86_64",
+            &DownloadMirror::Direct.to_preferences(),
+        )
+        .await
+        .expect("incompatible JSON manifest should be skipped in favor of older release");
+        assert_eq!(release.version, "0.3.0");
+        assert_eq!(server.releases_hits.load(Ordering::SeqCst), 1);
+
+        let prefs = DownloadMirror::Direct.to_preferences();
+        let key_gen1 = mirror_cache_key_with_generation(&prefs, 1);
+        let key_gen2 = mirror_cache_key_with_generation(&prefs, 2);
+        assert_ne!(key_gen1, key_gen2);
+        assert_eq!(
+            cached_release_lookup(&format!(
+                "https://unit.test/releases|windows-x86_64|{key_gen1}"
+            )),
+            None
+        );
+        store_release_lookup(
+            &format!("https://unit.test/releases|windows-x86_64|{key_gen1}"),
+            &Ok(release.clone()),
+        );
+        assert!(
+            cached_release_lookup(&format!(
+                "https://unit.test/releases|windows-x86_64|{key_gen1}"
+            ))
+            .is_some()
+        );
+        assert_eq!(
+            cached_release_lookup(&format!(
+                "https://unit.test/releases|windows-x86_64|{key_gen2}"
+            )),
+            None
+        );
     }
 
     #[tokio::test]

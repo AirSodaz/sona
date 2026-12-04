@@ -76,18 +76,27 @@ fn format_host_port(host: &str, port: u16) -> String {
     }
 }
 
+fn shared_tls_client_config() -> Result<Arc<rustls::ClientConfig>, io::Error> {
+    static TLS_CONFIG: std::sync::OnceLock<Result<Arc<rustls::ClientConfig>, String>> =
+        std::sync::OnceLock::new();
+    let res = TLS_CONFIG.get_or_init(|| {
+        use rustls_platform_verifier::BuilderVerifierExt as _;
+        let provider = rustls::crypto::CryptoProvider::get_default()
+            .cloned()
+            .unwrap_or_else(|| Arc::new(rustls::crypto::ring::default_provider()));
+        let config = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|e| format!("Failed to configure TLS protocol versions: {e}"))?
+            .with_platform_verifier()
+            .map_err(|e| format!("Failed to configure platform TLS verifier: {e}"))?
+            .with_no_client_auth();
+        Ok(Arc::new(config))
+    });
+    res.clone().map_err(io::Error::other)
+}
+
 fn build_proxy_tls_connector() -> Result<tokio_rustls::TlsConnector, io::Error> {
-    let mut root_store = rustls::RootCertStore::empty();
-    root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let provider = rustls::crypto::CryptoProvider::get_default()
-        .cloned()
-        .unwrap_or_else(|| Arc::new(rustls::crypto::ring::default_provider()));
-    let config = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|e| io::Error::other(format!("Failed to configure proxy TLS: {e}")))?
-        .with_root_certificates(root_store)
-        .with_no_client_auth();
-    Ok(tokio_rustls::TlsConnector::from(Arc::new(config)))
+    Ok(tokio_rustls::TlsConnector::from(shared_tls_client_config()?))
 }
 
 async fn establish_http_connect<S: AsyncRead + AsyncWrite + Unpin>(
@@ -99,8 +108,10 @@ async fn establish_http_connect<S: AsyncRead + AsyncWrite + Unpin>(
 ) -> io::Result<()> {
     let authority = format_host_port(target_host, target_port);
     let mut req = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n");
-    if let Some(user) = username.filter(|u| !u.is_empty()) {
-        let creds = format!("{user}:{}", password.unwrap_or_default());
+    let user = username.filter(|u| !u.is_empty());
+    let pass = password.filter(|p| !p.is_empty());
+    if user.is_some() || pass.is_some() {
+        let creds = format!("{}:{}", user.unwrap_or_default(), pass.unwrap_or_default());
         let encoded = base64::engine::general_purpose::STANDARD.encode(creds.as_bytes());
         req.push_str(&format!("Proxy-Authorization: Basic {encoded}\r\n"));
     }
@@ -149,7 +160,8 @@ async fn establish_socks5_tunnel<S: AsyncRead + AsyncWrite + Unpin>(
     password: Option<&str>,
     remote_dns: bool,
 ) -> io::Result<()> {
-    let has_auth = username.is_some_and(|u| !u.is_empty());
+    let has_auth =
+        username.is_some_and(|u| !u.is_empty()) || password.is_some_and(|p| !p.is_empty());
     if has_auth {
         stream.write_all(&[0x05, 0x02, 0x00, 0x02]).await?;
     } else {
@@ -357,8 +369,12 @@ async fn open_proxied_tcp_stream(
     target_port: u16,
 ) -> Result<ProxyTcpStream, String> {
     let parsed = validate_proxy_url_allowing_default_port(proxy_url).map_err(|e| e.to_string())?;
-    let resolved_user = username.or(parsed.username.as_deref());
-    let resolved_pass = password.or(parsed.password.as_deref());
+    let resolved_user = username
+        .filter(|u| !u.is_empty())
+        .or(parsed.username.as_deref());
+    let resolved_pass = password
+        .filter(|p| !p.is_empty())
+        .or(parsed.password.as_deref());
     let tcp = connect_tcp_with_timeout(parsed.host.as_str(), parsed.port)
         .await
         .map_err(|e| format!("Failed to connect to proxy {}: {e}", parsed.normalized_url))?;
@@ -433,7 +449,10 @@ async fn open_proxied_tcp_stream(
 async fn resolve_os_system_proxy_url_for_target(target_url: &str) -> Option<String> {
     #[cfg(target_os = "windows")]
     {
-        if let Some(proxy) = resolve_windows_registry_proxy(target_url) {
+        let target_owned = target_url.to_string();
+        if let Ok(Some(proxy)) =
+            tokio::task::spawn_blocking(move || resolve_windows_registry_proxy(&target_owned)).await
+        {
             return Some(proxy);
         }
     }
@@ -470,15 +489,12 @@ fn resolve_windows_registry_proxy(target_url: &str) -> Option<String> {
 
 #[cfg(target_os = "macos")]
 async fn resolve_macos_system_proxy(target_url: &str) -> Option<String> {
-    let output = tokio::time::timeout(
-        std::time::Duration::from_secs(2),
-        tokio::process::Command::new("scutil")
-            .arg("--proxy")
-            .output(),
-    )
-    .await
-    .ok()?
-    .ok()?;
+    let mut cmd = tokio::process::Command::new("scutil");
+    cmd.arg("--proxy").kill_on_drop(true);
+    let output = tokio::time::timeout(std::time::Duration::from_secs(2), cmd.output())
+        .await
+        .ok()?
+        .ok()?;
     if !output.status.success() {
         return None;
     }
@@ -486,13 +502,29 @@ async fn resolve_macos_system_proxy(target_url: &str) -> Option<String> {
     sona_core::network::parse_macos_scutil_proxy_for_target(target_url, &text)
 }
 
-pub async fn connect_websocket_with_proxy<R>(
+pub(crate) async fn connect_websocket_with_proxy<R>(
     request: R,
 ) -> Result<(OnlineAsrWsStream, Response), String>
 where
     R: IntoClientRequest + Unpin,
 {
-    let req: Request = request.into_client_request().map_err(|e| e.to_string())?;
+    let connector = tokio_tungstenite::Connector::Rustls(
+        shared_tls_client_config().map_err(|e| e.to_string())?,
+    );
+    connect_websocket_with_proxy_and_connector(request, connector).await
+}
+
+pub(crate) async fn connect_websocket_with_proxy_and_connector<R>(
+    request: R,
+    connector: tokio_tungstenite::Connector,
+) -> Result<(OnlineAsrWsStream, Response), String>
+where
+    R: IntoClientRequest + Unpin,
+{
+    let proxy_cfg = global_network_proxy_config();
+    let req: Request = request
+        .into_client_request()
+        .map_err(|e| sona_core::network::sanitize_proxy_error_text(&e.to_string(), &proxy_cfg))?;
     let uri = req.uri().clone();
     let scheme = uri.scheme_str().unwrap_or("ws").to_ascii_lowercase();
     let target_host = uri
@@ -503,22 +535,29 @@ where
     let target_port = uri.port_u16().unwrap_or(default_port);
     let uri_string = uri.to_string();
 
-    let proxy_cfg = global_network_proxy_config();
     let plan = proxy_cfg
         .resolve_plan()
         .map_err(|e| sona_core::network::sanitize_proxy_error_text(&e.to_string(), &proxy_cfg))?;
 
     let stream = match plan {
-        ResolvedProxyPlan::Direct => {
-            ProxyTcpStream::Plain(connect_tcp_with_timeout(&target_host, target_port).await?)
-        }
+        ResolvedProxyPlan::Direct => ProxyTcpStream::Plain(
+            connect_tcp_with_timeout(&target_host, target_port)
+                .await
+                .map_err(|e| sona_core::network::sanitize_proxy_error_text(&e, &proxy_cfg))?,
+        ),
         ResolvedProxyPlan::Env => {
             if let Some(env_proxy) = env_system_proxy_url_for_target(&uri_string) {
                 open_proxied_tcp_stream(&env_proxy, None, None, &target_host, target_port)
                     .await
                     .map_err(|e| sona_core::network::sanitize_proxy_error_text(&e, &proxy_cfg))?
             } else {
-                ProxyTcpStream::Plain(connect_tcp_with_timeout(&target_host, target_port).await?)
+                ProxyTcpStream::Plain(
+                    connect_tcp_with_timeout(&target_host, target_port)
+                        .await
+                        .map_err(|e| {
+                            sona_core::network::sanitize_proxy_error_text(&e, &proxy_cfg)
+                        })?,
+                )
             }
         }
         ResolvedProxyPlan::System => {
@@ -527,7 +566,13 @@ where
                     .await
                     .map_err(|e| sona_core::network::sanitize_proxy_error_text(&e, &proxy_cfg))?
             } else {
-                ProxyTcpStream::Plain(connect_tcp_with_timeout(&target_host, target_port).await?)
+                ProxyTcpStream::Plain(
+                    connect_tcp_with_timeout(&target_host, target_port)
+                        .await
+                        .map_err(|e| {
+                            sona_core::network::sanitize_proxy_error_text(&e, &proxy_cfg)
+                        })?,
+                )
             }
         }
         ResolvedProxyPlan::Custom {
@@ -537,7 +582,13 @@ where
             ..
         } => {
             if should_bypass_host(&target_host) {
-                ProxyTcpStream::Plain(connect_tcp_with_timeout(&target_host, target_port).await?)
+                ProxyTcpStream::Plain(
+                    connect_tcp_with_timeout(&target_host, target_port)
+                        .await
+                        .map_err(|e| {
+                            sona_core::network::sanitize_proxy_error_text(&e, &proxy_cfg)
+                        })?,
+                )
             } else {
                 open_proxied_tcp_stream(
                     &proxy_url,
@@ -554,7 +605,7 @@ where
 
     tokio::time::timeout(
         WS_CONNECT_TIMEOUT,
-        tokio_tungstenite::client_async_tls_with_config(req, stream, None, None),
+        tokio_tungstenite::client_async_tls_with_config(req, stream, None, Some(connector)),
     )
     .await
     .map_err(|_| "WebSocket handshake timed out".to_string())?
@@ -743,5 +794,73 @@ mod tests {
         .unwrap();
         stream.write_all(b"ok").await.unwrap();
         server.await.unwrap();
+    }
+
+    #[test]
+    fn shared_tls_client_config_initializes_without_default_crypto_provider_panic() {
+        let cfg = shared_tls_client_config().expect("TLS config should initialize cleanly");
+        assert!(!cfg.alpn_protocols.iter().any(|p| p == b"h2"));
+    }
+
+    #[tokio::test]
+    async fn http_connect_supports_password_only_auth_and_redacts_errors() {
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = proxy_listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = proxy_listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 1024];
+            let n = socket.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let expected_auth = base64::engine::general_purpose::STANDARD.encode(b":tok_only");
+            assert!(req.contains(&format!("Proxy-Authorization: Basic {expected_auth}\r\n")));
+            socket
+                .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                .await
+                .unwrap();
+        });
+
+        let _stream = open_proxied_tcp_stream(
+            &format!("http://{proxy_addr}"),
+            None,
+            Some("tok_only"),
+            "asr.example.com",
+            443,
+        )
+        .await
+        .unwrap();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn connect_websocket_with_proxy_completes_handshake_via_direct_ws() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            if let Some(Ok(msg)) = ws.next().await {
+                ws.send(msg).await.unwrap();
+            }
+        });
+
+        let before = global_network_proxy_config();
+        sona_core::network::set_global_network_proxy_config(
+            sona_core::network::NetworkProxyConfig {
+                mode: sona_core::network::NetworkProxyMode::Direct,
+                ..Default::default()
+            },
+        );
+        let url = format!("ws://{addr}/listen");
+        let (mut client_ws, _) = connect_websocket_with_proxy(url).await.unwrap();
+        client_ws.send(Message::Text("hello".into())).await.unwrap();
+        let echoed = client_ws.next().await.unwrap().unwrap();
+        assert_eq!(echoed, Message::Text("hello".into()));
+        let _ = client_ws.close(None).await;
+        server.await.unwrap();
+        sona_core::network::set_global_network_proxy_config(before);
     }
 }

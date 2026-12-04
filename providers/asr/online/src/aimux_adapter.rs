@@ -696,11 +696,7 @@ pub async fn execute_aimux_batch(
         MAX_ONLINE_STREAM_DOWNLOAD_BYTES
     };
     let (bytes, media_type) = if is_network_stream {
-        let client = crate::build_online_asr_http_client(
-            reqwest::Client::builder()
-                .connect_timeout(std::time::Duration::from_secs(15))
-                .timeout(std::time::Duration::from_secs(300)),
-        )?;
+        let client = crate::cached_online_asr_http_client(15, 300)?;
 
         let response = client.get(trimmed_url).send().await.map_err(|e| {
             let kind = if e.is_timeout() {
@@ -708,7 +704,9 @@ pub async fn execute_aimux_batch(
             } else {
                 AsrPortErrorKind::Network
             };
-            AsrPortError::new(kind, format!("Failed to fetch stream URL: {e}"))
+            let msg =
+                sona_core::network::sanitize_global_proxy_error_text(&e.without_url().to_string());
+            AsrPortError::new(kind, format!("Failed to fetch stream URL: {msg}"))
         })?;
 
         let status = response.status();
@@ -768,7 +766,9 @@ pub async fn execute_aimux_batch(
             } else {
                 AsrPortErrorKind::Network
             };
-            AsrPortError::new(kind, format!("Failed reading stream chunk: {e}"))
+            let msg =
+                sona_core::network::sanitize_global_proxy_error_text(&e.without_url().to_string());
+            AsrPortError::new(kind, format!("Failed reading stream chunk: {msg}"))
         })? {
             if stream_bytes.len() + chunk.len() > max_stream_bytes {
                 return Err(AsrPortError::new(

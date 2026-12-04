@@ -107,7 +107,11 @@ impl JellyfinClient {
             .json(&body)
             .send()
             .await
-            .map_err(|e| MediaServerError::Network(e.to_string()))?;
+            .map_err(|e| {
+                MediaServerError::Network(sona_core::network::sanitize_global_proxy_error_text(
+                    &e.without_url().to_string(),
+                ))
+            })?;
 
         let status = resp.status();
         if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
@@ -195,10 +199,11 @@ impl MediaServerClient for JellyfinClient {
                 .query(&[("api_key", &self.profile.api_key)]),
         );
 
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| MediaServerError::Network(e.to_string()))?;
+        let resp = req.send().await.map_err(|e| {
+            MediaServerError::Network(sona_core::network::sanitize_global_proxy_error_text(
+                &e.without_url().to_string(),
+            ))
+        })?;
 
         if resp.status() == reqwest::StatusCode::UNAUTHORIZED
             || resp.status() == reqwest::StatusCode::FORBIDDEN
@@ -256,10 +261,11 @@ impl MediaServerClient for JellyfinClient {
                 .query(&[("api_key", &self.profile.api_key)]),
         );
 
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| MediaServerError::Network(e.to_string()))?;
+        let resp = req.send().await.map_err(|e| {
+            MediaServerError::Network(sona_core::network::sanitize_global_proxy_error_text(
+                &e.without_url().to_string(),
+            ))
+        })?;
 
         if resp.status() == reqwest::StatusCode::UNAUTHORIZED
             || resp.status() == reqwest::StatusCode::FORBIDDEN
@@ -336,10 +342,11 @@ impl MediaServerClient for JellyfinClient {
 
         let client = self.http_client()?;
         let req = self.apply_auth(client.get(&url).query(&query));
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| MediaServerError::Network(e.to_string()))?;
+        let resp = req.send().await.map_err(|e| {
+            MediaServerError::Network(sona_core::network::sanitize_global_proxy_error_text(
+                &e.without_url().to_string(),
+            ))
+        })?;
 
         if resp.status() == reqwest::StatusCode::UNAUTHORIZED
             || resp.status() == reqwest::StatusCode::FORBIDDEN
@@ -387,10 +394,11 @@ impl MediaServerClient for JellyfinClient {
             ("Fields", "MediaStreams"),
             ("api_key", &self.profile.api_key),
         ]));
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| MediaServerError::Network(e.to_string()))?;
+        let resp = req.send().await.map_err(|e| {
+            MediaServerError::Network(sona_core::network::sanitize_global_proxy_error_text(
+                &e.without_url().to_string(),
+            ))
+        })?;
 
         if resp.status() == reqwest::StatusCode::UNAUTHORIZED
             || resp.status() == reqwest::StatusCode::FORBIDDEN
@@ -466,10 +474,11 @@ impl MediaServerClient for JellyfinClient {
                 .json(&body),
         );
 
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| MediaServerError::Network(e.to_string()))?;
+        let resp = req.send().await.map_err(|e| {
+            MediaServerError::Network(sona_core::network::sanitize_global_proxy_error_text(
+                &e.without_url().to_string(),
+            ))
+        })?;
 
         let status = resp.status();
         if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
@@ -519,10 +528,11 @@ impl MediaServerClient for JellyfinClient {
                 .query(&[("api_key", &self.profile.api_key)]),
         );
 
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| MediaServerError::Network(e.to_string()))?;
+        let resp = req.send().await.map_err(|e| {
+            MediaServerError::Network(sona_core::network::sanitize_global_proxy_error_text(
+                &e.without_url().to_string(),
+            ))
+        })?;
 
         let status = resp.status();
         if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
@@ -556,10 +566,11 @@ impl MediaServerClient for JellyfinClient {
                 .query(&[("api_key", &self.profile.api_key)]),
         );
 
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| MediaServerError::Network(e.to_string()))?;
+        let resp = req.send().await.map_err(|e| {
+            MediaServerError::Network(sona_core::network::sanitize_global_proxy_error_text(
+                &e.without_url().to_string(),
+            ))
+        })?;
 
         if resp.status() == reqwest::StatusCode::UNAUTHORIZED
             || resp.status() == reqwest::StatusCode::FORBIDDEN

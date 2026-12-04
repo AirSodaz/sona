@@ -6666,6 +6666,7 @@ dependencies = [
  "reqwest 0.13.5",
  "rustls",
  "rustls-pki-types",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "sona-core",
@@ -6674,7 +6675,6 @@ dependencies = [
  "tokio-rustls",
  "tokio-tungstenite 0.30.0",
  "uuid",
- "webpki-roots 0.26.11",
  "winreg",
 ]
 

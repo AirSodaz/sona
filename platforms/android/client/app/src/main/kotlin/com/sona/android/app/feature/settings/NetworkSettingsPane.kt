@@ -177,11 +177,13 @@ internal fun NetworkSettingsPane(
             },
             selectedValue = state.settings.githubMirror,
             onSelect = { strategy ->
-                onGitHubMirrorChanged(strategy)
                 if (strategy == GitHubMirrorStrategy.CUSTOM &&
                     state.settings.githubCustomMirrorUrl.isNullOrBlank()
                 ) {
+                    githubMirrorDialogVisible = false
                     githubCustomUrlDialogVisible = true
+                } else {
+                    onGitHubMirrorChanged(strategy)
                 }
             },
             onDismiss = { githubMirrorDialogVisible = false },
@@ -202,6 +204,7 @@ internal fun NetworkSettingsPane(
             confirmEnabled = valid,
             onConfirm = {
                 onGitHubCustomMirrorUrlChanged(draft.trim())
+                onGitHubMirrorChanged(GitHubMirrorStrategy.CUSTOM)
                 githubCustomUrlDialogVisible = false
             },
             onDismiss = { githubCustomUrlDialogVisible = false },
@@ -231,11 +234,13 @@ internal fun NetworkSettingsPane(
             },
             selectedValue = state.settings.huggingfaceMirror,
             onSelect = { strategy ->
-                onHuggingFaceMirrorChanged(strategy)
                 if (strategy == HuggingFaceMirrorStrategy.CUSTOM &&
                     state.settings.huggingfaceCustomMirrorUrl.isNullOrBlank()
                 ) {
+                    huggingfaceMirrorDialogVisible = false
                     huggingfaceCustomUrlDialogVisible = true
+                } else {
+                    onHuggingFaceMirrorChanged(strategy)
                 }
             },
             onDismiss = { huggingfaceMirrorDialogVisible = false },
@@ -256,6 +261,7 @@ internal fun NetworkSettingsPane(
             confirmEnabled = valid,
             onConfirm = {
                 onHuggingFaceCustomMirrorUrlChanged(draft.trim())
+                onHuggingFaceMirrorChanged(HuggingFaceMirrorStrategy.CUSTOM)
                 huggingfaceCustomUrlDialogVisible = false
             },
             onDismiss = { huggingfaceCustomUrlDialogVisible = false },

@@ -81,8 +81,6 @@ data class AboutSettingsUiState(
             githubCustomMirrorUrl = githubCustomMirrorUrl,
         )
 
-    val wifiOnlyUpdates: Boolean
-        get() = meteredDownloadPolicy == MeteredDownloadPolicy.BLOCK
     val hasActionableUpdateBadge: Boolean
         get() = when (updateStatus) {
             is AboutUpdateStatus.UpdateAvailable -> !updateStatus.isIgnored
@@ -323,6 +321,38 @@ class AboutSettingsViewModel(
         downloadJob = viewModelScope.launch {
             try {
                 val loaded = runCatching { generalSettings?.load() }.getOrNull()
+                val freshPolicy = loaded?.meteredDownloadPolicy ?: mutableState.value.meteredDownloadPolicy
+                if (metered) {
+                    when (freshPolicy) {
+                        MeteredDownloadPolicy.BLOCK -> {
+                            mutableState.update {
+                                it.copy(
+                                    meteredDownloadPolicy = freshPolicy,
+                                    updateStatus = AboutUpdateStatus.Error(
+                                        category = AppUpdateErrorCategory.WIFI_REQUIRED,
+                                        release = release,
+                                    ),
+                                )
+                            }
+                            return@launch
+                        }
+                        MeteredDownloadPolicy.ASK -> if (!allowMetered) {
+                            mutableState.update {
+                                it.copy(
+                                    meteredDownloadPolicy = freshPolicy,
+                                    showCellularConfirmDialog = true,
+                                    updateStatus = AboutUpdateStatus.UpdateAvailable(
+                                        release = release,
+                                        matchingAsset = asset,
+                                        isIgnored = it.ignoredVersionCode == release.versionCode,
+                                    ),
+                                )
+                            }
+                            return@launch
+                        }
+                        MeteredDownloadPolicy.ALLOW -> Unit
+                    }
+                }
                 val mirrorPrefs = loaded?.mirrorPreferences ?: mutableState.value.mirrorPreferences
                 val apkPath = downloader.downloadApk(
                     asset = asset,
@@ -411,7 +441,7 @@ class AboutSettingsViewModel(
         viewModelScope.launch {
             generalSettings?.setGitHubMirror(mirror)
             mutableState.update { it.copy(githubMirror = mirror) }
-            startDownload(allowMetered = true)
+            startDownload(allowMetered = false)
         }
     }
 

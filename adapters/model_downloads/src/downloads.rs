@@ -55,7 +55,7 @@ impl std::fmt::Display for DownloadFileOperation {
 #[derive(Error, Debug)]
 pub enum DownloadError {
     #[error("Network error: {0}")]
-    Network(#[from] reqwest::Error),
+    Network(String),
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
     #[error("Download cancelled")]
@@ -80,6 +80,23 @@ pub enum DownloadError {
     Validation(String),
     #[error(transparent)]
     FileSystem(DownloadFileSystemError),
+}
+
+impl From<reqwest::Error> for DownloadError {
+    fn from(error: reqwest::Error) -> Self {
+        Self::Network(sona_core::network::sanitize_global_proxy_error_text(
+            &error.without_url().to_string(),
+        ))
+    }
+}
+
+impl DownloadError {
+    pub fn from_reqwest_with_proxy(error: reqwest::Error, proxy: &NetworkProxyConfig) -> Self {
+        Self::Network(sanitize_proxy_error_text(
+            &error.without_url().to_string(),
+            proxy,
+        ))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,6 +163,7 @@ pub fn temporary_download_path(path: &Path) -> PathBuf {
 #[derive(Clone)]
 pub struct DownloadClient {
     client: reqwest::Client,
+    proxy: NetworkProxyConfig,
 }
 
 impl DownloadClient {
@@ -153,12 +171,28 @@ impl DownloadClient {
         Self::from_proxy_config(&global_network_proxy_config())
     }
 
-    pub fn from_proxy_config(proxy: &NetworkProxyConfig) -> Result<Self, DownloadError> {
+    fn build_with_redirect_policy(
+        proxy: &NetworkProxyConfig,
+        redirect_policy: reqwest::redirect::Policy,
+    ) -> Result<Self, DownloadError> {
         let builder = reqwest::Client::builder()
             .user_agent("Sona/1.0")
             .connect_timeout(CONNECT_TIMEOUT)
             .read_timeout(READ_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            .redirect(redirect_policy);
+        let builder = apply_proxy_to_reqwest_builder(builder, proxy)?;
+        Ok(Self {
+            client: builder.build().map_err(|error| DownloadError::HttpClient {
+                reason: sanitize_proxy_error_text(&error.to_string(), proxy),
+            })?,
+            proxy: proxy.clone(),
+        })
+    }
+
+    pub fn from_proxy_config(proxy: &NetworkProxyConfig) -> Result<Self, DownloadError> {
+        Self::build_with_redirect_policy(
+            proxy,
+            reqwest::redirect::Policy::custom(|attempt| {
                 if attempt.previous().len() > MAX_REDIRECTS {
                     return attempt.error("too many model download redirects");
                 }
@@ -170,13 +204,14 @@ impl DownloadClient {
                     return attempt.error("model download redirect cannot downgrade HTTPS");
                 }
                 attempt.follow()
-            }));
-        let builder = apply_proxy_to_reqwest_builder(builder, proxy)?;
-        Ok(Self {
-            client: builder.build().map_err(|error| DownloadError::HttpClient {
-                reason: sanitize_proxy_error_text(&error.to_string(), proxy),
-            })?,
-        })
+            }),
+        )
+    }
+
+    pub fn from_proxy_config_without_redirects(
+        proxy: &NetworkProxyConfig,
+    ) -> Result<Self, DownloadError> {
+        Self::build_with_redirect_policy(proxy, reqwest::redirect::Policy::none())
     }
 
     pub async fn download_file(
@@ -186,7 +221,14 @@ impl DownloadClient {
         notify: Arc<Notify>,
         on_progress: Option<Box<dyn FnMut(u64, u64) + Send>>,
     ) -> Result<(), DownloadError> {
-        download_file(&self.client, url, temp_path, notify, on_progress).await
+        download_file(&self.client, url, temp_path, notify, on_progress)
+            .await
+            .map_err(|err| match err {
+                DownloadError::Network(msg) => {
+                    DownloadError::Network(sanitize_proxy_error_text(&msg, &self.proxy))
+                }
+                other => other,
+            })
     }
     pub fn http_client(&self) -> &reqwest::Client {
         &self.client
@@ -207,6 +249,9 @@ pub fn apply_proxy_to_reqwest_builder(
 
 pub async fn remove_download_file(temp_path: &Path) {
     let _ = tokio::fs::remove_file(temp_path).await;
+    let mut sidecar = temp_path.as_os_str().to_os_string();
+    sidecar.push(".source");
+    let _ = tokio::fs::remove_file(PathBuf::from(sidecar)).await;
 }
 
 pub async fn complete_download_file(
@@ -370,7 +415,7 @@ pub async fn download_file(
                         "[ModelDownload] Download network error (attempt {}/{}): {}",
                         attempt,
                         max_retries,
-                        sanitize_log_text(&e.to_string())
+                        sanitize_log_text(&e.without_url().to_string())
                     );
                     tokio::select! {
                         biased;
@@ -381,7 +426,7 @@ pub async fn download_file(
                     }
                     continue;
                 }
-                return Err(DownloadError::Network(e));
+                return Err(DownloadError::from(e));
             }
         };
 
@@ -444,7 +489,7 @@ pub async fn download_file(
                             }
                         }
                         Err(e) => {
-                            return Err(DownloadError::Network(e));
+                            return Err(DownloadError::from(e));
                         }
                     }
                 }
@@ -529,7 +574,12 @@ pub struct NetworkStatusSnapshot {
 pub async fn detect_metered_network() -> NetworkStatusSnapshot {
     #[cfg(target_os = "windows")]
     {
-        detect_windows_metered_network()
+        tokio::task::spawn_blocking(detect_windows_metered_network)
+            .await
+            .unwrap_or_else(|_| NetworkStatusSnapshot {
+                is_metered: false,
+                source: "unknown".to_string(),
+            })
     }
     #[cfg(target_os = "linux")]
     {
@@ -548,7 +598,7 @@ pub async fn detect_metered_network() -> NetworkStatusSnapshot {
 fn detect_windows_metered_network() -> NetworkStatusSnapshot {
     use windows::Networking::Connectivity::{NetworkCostType, NetworkInformation};
 
-    let metered =
+    let result =
         (|| -> windows::core::Result<bool> {
             let profile = NetworkInformation::GetInternetConnectionProfile()?;
             let cost = profile.GetConnectionCost()?;
@@ -557,26 +607,32 @@ fn detect_windows_metered_network() -> NetworkStatusSnapshot {
             Ok(roaming
                 || cost_type == NetworkCostType::Fixed
                 || cost_type == NetworkCostType::Variable)
-        })()
-        .unwrap_or(false);
+        })();
 
-    NetworkStatusSnapshot {
-        is_metered: metered,
-        source: "windows".to_string(),
+    match result {
+        Ok(metered) => NetworkStatusSnapshot {
+            is_metered: metered,
+            source: "windows".to_string(),
+        },
+        Err(_) => NetworkStatusSnapshot {
+            is_metered: false,
+            source: "unknown".to_string(),
+        },
     }
 }
 
 #[cfg(target_os = "linux")]
 async fn detect_linux_metered_network() -> NetworkStatusSnapshot {
-    let command = tokio::process::Command::new("busctl")
-        .args([
-            "get-property",
-            "org.freedesktop.NetworkManager",
-            "/org/freedesktop/NetworkManager",
-            "org.freedesktop.NetworkManager",
-            "Metered",
-        ])
-        .output();
+    let mut cmd = tokio::process::Command::new("busctl");
+    cmd.args([
+        "get-property",
+        "org.freedesktop.NetworkManager",
+        "/org/freedesktop/NetworkManager",
+        "org.freedesktop.NetworkManager",
+        "Metered",
+    ])
+    .kill_on_drop(true);
+    let command = cmd.output();
 
     if let Ok(Ok(out)) = tokio::time::timeout(std::time::Duration::from_secs(2), command).await
         && out.status.success()
@@ -683,7 +739,7 @@ pub async fn probe_proxy_connection_with_options(
         }
     };
 
-    let client = match DownloadClient::from_proxy_config(proxy) {
+    let client = match DownloadClient::from_proxy_config_without_redirects(proxy) {
         Ok(client) => client,
         Err(err) => {
             return ProxyProbeResult {
@@ -904,5 +960,103 @@ mod tests {
             .unwrap();
 
         assert_eq!(seen_user_agent.lock().unwrap().as_deref(), Some("Sona/1.0"));
+    }
+
+    #[tokio::test]
+    async fn probe_proxy_connection_rejects_local_targets_and_does_not_follow_redirects() {
+        use axum::http::{HeaderValue, StatusCode, header::LOCATION};
+        use axum::{Router, routing::any};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::net::TcpListener;
+
+        let direct_proxy = NetworkProxyConfig {
+            mode: sona_core::network::NetworkProxyMode::Direct,
+            ..Default::default()
+        };
+
+        let rejected_local = probe_proxy_connection_with_options(
+            &direct_proxy,
+            Some("http://127.0.0.1:8080/health"),
+            true,
+        )
+        .await;
+        assert!(!rejected_local.ok);
+        assert!(rejected_local.error.unwrap_or_default().contains("local"));
+
+        let rejected_metadata = probe_proxy_connection_with_options(
+            &direct_proxy,
+            Some("http://169.254.169.254/latest/meta-data"),
+            true,
+        )
+        .await;
+        assert!(!rejected_metadata.ok);
+
+        let trap_hits = Arc::new(AtomicUsize::new(0));
+        let trap_hits_route = trap_hits.clone();
+        let trap_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let trap_addr = trap_listener.local_addr().unwrap();
+        let trap_app = Router::new().route(
+            "/secret",
+            any(move || {
+                let trap_hits_route = trap_hits_route.clone();
+                async move {
+                    trap_hits_route.fetch_add(1, Ordering::SeqCst);
+                    "secret"
+                }
+            }),
+        );
+        tokio::spawn(async move {
+            let _ = axum::serve(trap_listener, trap_app).await;
+        });
+
+        let redirect_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let redirect_addr = redirect_listener.local_addr().unwrap();
+        let trap_location = format!("http://{trap_addr}/secret");
+        let redirect_app = Router::new().route(
+            "/redirect",
+            any(move || {
+                let loc = trap_location.clone();
+                async move {
+                    (
+                        StatusCode::FOUND,
+                        [(LOCATION, HeaderValue::from_str(&loc).unwrap())],
+                        "",
+                    )
+                }
+            }),
+        );
+        tokio::spawn(async move {
+            let _ = axum::serve(redirect_listener, redirect_app).await;
+        });
+
+        let probe_url = format!("http://{redirect_addr}/redirect");
+        let result =
+            probe_proxy_connection_with_options(&direct_proxy, Some(&probe_url), false).await;
+        assert!(result.ok, "{result:?}");
+        assert_eq!(trap_hits.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn download_client_redacts_proxy_password_on_error() {
+        let proxy = NetworkProxyConfig {
+            mode: sona_core::network::NetworkProxyMode::Custom,
+            url: "http://127.0.0.1:1".to_string(),
+            username: Some("alice".to_string()),
+            password: Some("super_s3cr3t_pw".to_string()),
+        };
+        let client = DownloadClient::from_proxy_config(&proxy).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let temp_path = dir.path().join("model.onnx.download");
+        let err = client
+            .download_file(
+                "https://example.invalid/model.onnx",
+                &temp_path,
+                Arc::new(Notify::new()),
+                None,
+            )
+            .await
+            .unwrap_err();
+        let msg = err.to_string();
+        assert!(!msg.contains("super_s3cr3t_pw"), "leaked password: {msg}");
     }
 }

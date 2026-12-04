@@ -1,6 +1,6 @@
 import { ArrowRight, Mic, PlaySquare, Settings2, UserCheck, Users } from 'lucide-react';
 import type React from 'react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { CudaAddonInspection, RuntimeGpuCapabilities } from '../../bindings';
 import { useModelManagerContext } from '../../hooks/useModelManager';
@@ -155,6 +155,7 @@ export function SettingsModelsTab({
   const [cudaStatusLoading, setCudaStatusLoading] = useState(true);
   const [cudaDownloading, setCudaDownloading] = useState(false);
   const [cudaProgress, setCudaProgress] = useState(0);
+  const cudaInstallInFlightRef = useRef(false);
   const [runtimeGpuCaps, setRuntimeGpuCaps] = useState<RuntimeGpuCapabilities | null>(null);
   const cudaMirrorPrefs = useMemo(
     () =>
@@ -219,65 +220,77 @@ export function SettingsModelsTab({
       if (!status.downloadUrl || !status.expectedSha256 || !status.requiredVersion) {
         throw new Error(status.updateCheckError || t('settings.cuda_addon_update_unavailable'));
       }
-      const updating = status.isInstalled;
-      const confirmed = await useDialogStore.getState().confirm(
-        t(
-          updating ? 'settings.cuda_addon_update_confirm' : 'settings.cuda_addon_download_confirm',
-          {
-            currentVersion: status.version ?? t('settings.cuda_addon_status_not_installed'),
-            requiredVersion: status.requiredVersion,
-          }
-        ),
-        {
-          title: t(
-            updating ? 'settings.cuda_addon_update_title' : 'settings.cuda_addon_download_title'
-          ),
-          confirmLabel: t(updating ? 'settings.cuda_addon_update_action' : 'common.download', {
-            defaultValue: updating ? 'Update' : 'Download',
-          }),
-        }
-      );
-      if (!confirmed) return false;
-
-      const meteredAllowed = await confirmDownloadOnMeteredNetwork({
-        itemLabel: 'CUDA Runtime Addon',
-      });
-      if (!meteredAllowed) return false;
-
-      setCudaDownloading(true);
-      setCudaProgress(0);
+      if (cudaInstallInFlightRef.current) {
+        return false;
+      }
+      cudaInstallInFlightRef.current = true;
       try {
-        await cudaAddonService.downloadAndInstall({
-          mirrorPrefs: cudaMirrorPrefs,
-          version: status.requiredVersion,
-          customUrl: status.downloadUrl,
-          expectedSha256: status.expectedSha256,
-          onProgress: (progress) => setCudaProgress(progress.progressPercent),
-        });
-        const refreshed = await refreshCudaStatus();
-        if (
-          !refreshed.isInstalled ||
-          !refreshed.isCompatible ||
-          refreshed.version !== status.requiredVersion
-        ) {
-          throw new Error(refreshed.validationError || t('settings.cuda_addon_validation_failed'));
-        }
-        if (activate) {
-          if (!refreshed.isActive) {
-            const activated = await cudaAddonService.activate();
-            setCudaStatus(activated);
-          }
-          updateConfig({ gpuAcceleration: 'cuda' });
-        }
-        useDialogStore.getState().alert(t('settings.cuda_addon_install_success'), {
-          title: t(
-            updating ? 'settings.cuda_addon_update_title' : 'settings.cuda_addon_download_title'
+        const updating = status.isInstalled;
+        const confirmed = await useDialogStore.getState().confirm(
+          t(
+            updating
+              ? 'settings.cuda_addon_update_confirm'
+              : 'settings.cuda_addon_download_confirm',
+            {
+              currentVersion: status.version ?? t('settings.cuda_addon_status_not_installed'),
+              requiredVersion: status.requiredVersion,
+            }
           ),
-          variant: 'success',
+          {
+            title: t(
+              updating ? 'settings.cuda_addon_update_title' : 'settings.cuda_addon_download_title'
+            ),
+            confirmLabel: t(updating ? 'settings.cuda_addon_update_action' : 'common.download', {
+              defaultValue: updating ? 'Update' : 'Download',
+            }),
+          }
+        );
+        if (!confirmed) return false;
+
+        const meteredAllowed = await confirmDownloadOnMeteredNetwork({
+          itemLabel: 'CUDA Runtime Addon',
         });
-        return true;
+        if (!meteredAllowed) return false;
+
+        setCudaDownloading(true);
+        setCudaProgress(0);
+        try {
+          await cudaAddonService.downloadAndInstall({
+            mirrorPrefs: cudaMirrorPrefs,
+            version: status.requiredVersion,
+            customUrl: status.downloadUrl,
+            expectedSha256: status.expectedSha256,
+            onProgress: (progress) => setCudaProgress(progress.progressPercent),
+          });
+          const refreshed = await refreshCudaStatus();
+          if (
+            !refreshed.isInstalled ||
+            !refreshed.isCompatible ||
+            refreshed.version !== status.requiredVersion
+          ) {
+            throw new Error(
+              refreshed.validationError || t('settings.cuda_addon_validation_failed')
+            );
+          }
+          if (activate) {
+            if (!refreshed.isActive) {
+              const activated = await cudaAddonService.activate();
+              setCudaStatus(activated);
+            }
+            updateConfig({ gpuAcceleration: 'cuda' });
+          }
+          useDialogStore.getState().alert(t('settings.cuda_addon_install_success'), {
+            title: t(
+              updating ? 'settings.cuda_addon_update_title' : 'settings.cuda_addon_download_title'
+            ),
+            variant: 'success',
+          });
+          return true;
+        } finally {
+          setCudaDownloading(false);
+        }
       } finally {
-        setCudaDownloading(false);
+        cudaInstallInFlightRef.current = false;
       }
     },
     [cudaMirrorPrefs, refreshCudaStatus, t, updateConfig]
@@ -1512,6 +1525,7 @@ export function SettingsModelsTab({
                     tier="secondary"
                     style={{ marginTop: '6px' }}
                     loading={cudaDownloading}
+                    disabled={cudaDownloading}
                     onClick={async () => {
                       try {
                         await installCudaAddon(cudaStatus, gpuAcceleration === 'cuda');

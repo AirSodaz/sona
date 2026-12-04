@@ -19,7 +19,7 @@ impl VolcengineTranscriptionModel {
     pub fn try_new(
         config: VolcengineDoubaoConfigFields,
     ) -> Result<Self, sona_core::ports::asr::AsrPortError> {
-        let client = crate::build_online_asr_http_client(reqwest::Client::builder())?;
+        let client = crate::cached_online_asr_http_client(10, 120)?;
         Ok(Self { config, client })
     }
 

@@ -166,7 +166,8 @@ pub fn extract_network_settings_from_config(
 /// Synchronizes the process-wide Rust HTTP proxy state from an app config JSON value.
 pub fn sync_global_network_proxy_from_config(config: Option<&Value>) {
     let (proxy, _, _) = extract_network_settings_from_config(config);
-    set_global_network_proxy_config(proxy);
+    let effective = proxy.normalized_for_storage().unwrap_or(proxy);
+    set_global_network_proxy_config(effective);
 }
 
 /// Updates only the proxy setting when a single `set_app_setting("networkProxy", ...)` fires.

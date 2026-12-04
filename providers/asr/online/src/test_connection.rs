@@ -1,6 +1,11 @@
 use sona_core::ports::asr::{AsrPortError, AsrPortErrorKind};
 use std::time::Instant;
 
+fn format_network_failure(err: reqwest::Error) -> AsrPortError {
+    let safe = sona_core::network::sanitize_global_proxy_error_text(&err.without_url().to_string());
+    AsrPortError::runtime(format!("网络连接失败: {safe}"))
+}
+
 /// Tests the connectivity and authentication of an online ASR provider.
 /// Returns elapsed roundtrip latency in milliseconds on success, or a structured port error.
 pub async fn test_online_asr_provider(
@@ -8,9 +13,7 @@ pub async fn test_online_asr_provider(
     config: &serde_json::Value,
 ) -> Result<u64, AsrPortError> {
     let start = Instant::now();
-    let client = crate::build_online_asr_http_client(
-        reqwest::Client::builder().timeout(std::time::Duration::from_secs(10)),
-    )?;
+    let client = crate::cached_online_asr_http_client(10, 10)?;
     let api_key = config
         .get("apiKey")
         .and_then(|v| v.as_str())
@@ -36,7 +39,7 @@ pub async fn test_online_asr_provider(
                 .bearer_auth(api_key)
                 .send()
                 .await
-                .map_err(|e| AsrPortError::runtime(format!("网络连接失败: {e}")))?;
+                .map_err(format_network_failure)?;
 
             let status = res.status();
             if !status.is_success() {
@@ -67,7 +70,7 @@ pub async fn test_online_asr_provider(
                 .bearer_auth(api_key)
                 .send()
                 .await
-                .map_err(|e| AsrPortError::runtime(format!("网络连接失败: {e}")))?;
+                .map_err(format_network_failure)?;
 
             let status = res.status();
             if !status.is_success() {
@@ -97,7 +100,7 @@ pub async fn test_online_asr_provider(
                 .bearer_auth(api_key)
                 .send()
                 .await
-                .map_err(|e| AsrPortError::runtime(format!("网络连接失败: {e}")))?;
+                .map_err(format_network_failure)?;
 
             let status = res.status();
             if !status.is_success() {
@@ -117,7 +120,7 @@ pub async fn test_online_asr_provider(
                 .header("Authorization", format!("Token {api_key}"))
                 .send()
                 .await
-                .map_err(|e| AsrPortError::runtime(format!("网络连接失败: {e}")))?;
+                .map_err(format_network_failure)?;
 
             let status = res.status();
             if !status.is_success() {
@@ -137,7 +140,7 @@ pub async fn test_online_asr_provider(
                 .header("Authorization", api_key)
                 .send()
                 .await
-                .map_err(|e| AsrPortError::runtime(format!("网络连接失败: {e}")))?;
+                .map_err(format_network_failure)?;
 
             let status = res.status();
             if !status.is_success() {
@@ -157,7 +160,7 @@ pub async fn test_online_asr_provider(
                 .header("xi-api-key", api_key)
                 .send()
                 .await
-                .map_err(|e| AsrPortError::runtime(format!("网络连接失败: {e}")))?;
+                .map_err(format_network_failure)?;
 
             let status = res.status();
             if !status.is_success() {
@@ -200,7 +203,7 @@ pub async fn test_online_asr_provider(
                 .json(&body)
                 .send()
                 .await
-                .map_err(|e| AsrPortError::runtime(format!("网络连接失败: {e}")))?;
+                .map_err(format_network_failure)?;
 
             let headers = res.headers();
             let status = res.status();

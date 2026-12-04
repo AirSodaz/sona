@@ -481,7 +481,7 @@ fn map_download_error(error: DownloadError) -> SonaCoreBindingError {
     };
     SonaCoreBindingError::ModelDownload {
         code: code.to_string(),
-        reason: error.to_string(),
+        reason: sona_core::network::sanitize_global_proxy_error_text(&error.to_string()),
     }
 }
 

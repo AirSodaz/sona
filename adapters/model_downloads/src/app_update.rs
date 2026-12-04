@@ -83,7 +83,7 @@ pub async fn fetch_updater_manifest_with_preferences(
         let resp = match client.http_client().get(candidate).send().await {
             Ok(r) => r,
             Err(e) => {
-                last_err = Some(DownloadError::Network(e));
+                last_err = Some(DownloadError::from(e));
                 continue;
             }
         };
@@ -96,7 +96,7 @@ pub async fn fetch_updater_manifest_with_preferences(
         let body = match resp.text().await {
             Ok(t) => t,
             Err(e) => {
-                last_err = Some(DownloadError::Network(e));
+                last_err = Some(DownloadError::from(e));
                 continue;
             }
         };

@@ -242,72 +242,98 @@ pub async fn download_and_install_app_update(
 
     let mut last_error: Option<String> = None;
     let mut verified_bytes: Option<Vec<u8>> = None;
+    const MAX_ATTEMPTS_PER_CANDIDATE: usize = 3;
 
-    for candidate in &candidates {
+    'candidates: for candidate in &candidates {
         let safe_candidate = redacted_endpoint(candidate);
-        let response = match client.http_client().get(candidate).send().await {
-            Ok(resp) => resp,
-            Err(err) => {
-                last_error = Some(sanitize_proxy_error_text(&err.to_string(), &proxy_cfg));
-                continue;
+        for attempt in 1..=MAX_ATTEMPTS_PER_CANDIDATE {
+            let response = match client.http_client().get(candidate).send().await {
+                Ok(resp) => resp,
+                Err(err) => {
+                    last_error = Some(sanitize_proxy_error_text(
+                        &err.without_url().to_string(),
+                        &proxy_cfg,
+                    ));
+                    if attempt < MAX_ATTEMPTS_PER_CANDIDATE {
+                        tokio::time::sleep(std::time::Duration::from_millis(500 * attempt as u64))
+                            .await;
+                    }
+                    continue;
+                }
+            };
+
+            if !response.status().is_success() {
+                last_error = Some(format!("HTTP {} from {safe_candidate}", response.status()));
+                if (response.status().is_server_error()
+                    || response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS)
+                    && attempt < MAX_ATTEMPTS_PER_CANDIDATE
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(500 * attempt as u64))
+                        .await;
+                    continue;
+                }
+                continue 'candidates;
             }
-        };
 
-        if !response.status().is_success() {
-            last_error = Some(format!("HTTP {} from {safe_candidate}", response.status()));
-            continue;
-        }
+            let content_length = response.content_length();
+            if let Some(len) = content_length
+                && len > MAX_UPDATE_PACKAGE_BYTES as u64
+            {
+                last_error = Some(format!(
+                    "Update package from {safe_candidate} exceeds maximum size ({len} bytes)"
+                ));
+                continue 'candidates;
+            }
+            let _ = on_event.send(AppUpdateDownloadEvent::Started { content_length });
 
-        let content_length = response.content_length();
-        if let Some(len) = content_length
-            && len > MAX_UPDATE_PACKAGE_BYTES as u64
-        {
-            last_error = Some(format!(
-                "Update package from {safe_candidate} exceeds maximum size ({len} bytes)"
-            ));
-            continue;
-        }
-        let _ = on_event.send(AppUpdateDownloadEvent::Started { content_length });
-
-        let prealloc = content_length
-            .and_then(|len| usize::try_from(len).ok())
-            .map_or(0, |len| len.min(MAX_UPDATE_PREALLOC_BYTES));
-        let mut buffer = Vec::with_capacity(prealloc);
-        let mut stream = response.bytes_stream();
-        let mut stream_err = None;
-        while let Some(chunk) = stream.next().await {
-            match chunk {
-                Ok(bytes) => {
-                    let len = bytes.len();
-                    if buffer.len().saturating_add(len) > MAX_UPDATE_PACKAGE_BYTES {
-                        stream_err = Some(format!(
-                            "Update package from {safe_candidate} exceeded maximum allowed size"
+            let prealloc = content_length
+                .and_then(|len| usize::try_from(len).ok())
+                .map_or(0, |len| len.min(MAX_UPDATE_PREALLOC_BYTES));
+            let mut buffer = Vec::with_capacity(prealloc);
+            let mut stream = response.bytes_stream();
+            let mut stream_err = None;
+            while let Some(chunk) = stream.next().await {
+                match chunk {
+                    Ok(bytes) => {
+                        let len = bytes.len();
+                        if buffer.len().saturating_add(len) > MAX_UPDATE_PACKAGE_BYTES {
+                            stream_err = Some(format!(
+                                "Update package from {safe_candidate} exceeded maximum allowed size"
+                            ));
+                            break;
+                        }
+                        buffer.extend_from_slice(&bytes);
+                        let _ =
+                            on_event.send(AppUpdateDownloadEvent::Progress { chunk_length: len });
+                    }
+                    Err(err) => {
+                        stream_err = Some(sanitize_proxy_error_text(
+                            &err.without_url().to_string(),
+                            &proxy_cfg,
                         ));
                         break;
                     }
-                    buffer.extend_from_slice(&bytes);
-                    let _ = on_event.send(AppUpdateDownloadEvent::Progress { chunk_length: len });
-                }
-                Err(err) => {
-                    stream_err = Some(sanitize_proxy_error_text(&err.to_string(), &proxy_cfg));
-                    break;
                 }
             }
-        }
-        if let Some(err) = stream_err {
-            last_error = Some(err);
-            continue;
-        }
+            if let Some(err) = stream_err {
+                last_error = Some(err);
+                if attempt < MAX_ATTEMPTS_PER_CANDIDATE {
+                    tokio::time::sleep(std::time::Duration::from_millis(500 * attempt as u64))
+                        .await;
+                }
+                continue;
+            }
 
-        if let Err(err) =
-            verify_update_signature(&buffer, &update.signature, DEFAULT_UPDATER_PUBKEY)
-        {
-            last_error = Some(sanitize_proxy_error_text(&err.to_string(), &proxy_cfg));
-            continue;
-        }
+            if let Err(err) =
+                verify_update_signature(&buffer, &update.signature, DEFAULT_UPDATER_PUBKEY)
+            {
+                last_error = Some(sanitize_proxy_error_text(&err.to_string(), &proxy_cfg));
+                continue 'candidates;
+            }
 
-        verified_bytes = Some(buffer);
-        break;
+            verified_bytes = Some(buffer);
+            break 'candidates;
+        }
     }
 
     let bytes = verified_bytes.ok_or_else(|| {

@@ -65,6 +65,7 @@ class RecognitionSettingsViewModel(
 ) : ViewModel() {
     private val mutableUiState = MutableStateFlow(RecognitionSettingsUiState())
     val uiState: StateFlow<RecognitionSettingsUiState> = mutableUiState.asStateFlow()
+    private var meteredPolicyCheckInFlight = false
 
     init {
         viewModelScope.launch {
@@ -89,18 +90,23 @@ class RecognitionSettingsViewModel(
     fun downloadLocalModel(modelId: String, allowMetered: Boolean = false) {
         val model = mutableUiState.value.catalogModels.firstOrNull { it.id == modelId } ?: return
         if (!allowMetered && networkStatus?.isActiveNetworkMetered() == true) {
-            if (mutableUiState.value.operationModelId != null) return
+            if (mutableUiState.value.operationModelId != null || meteredPolicyCheckInFlight) return
+            meteredPolicyCheckInFlight = true
             viewModelScope.launch {
-                val policy = runCatching { generalSettings?.load()?.meteredDownloadPolicy }
-                    .getOrNull() ?: MeteredDownloadPolicy.ASK
-                when (policy) {
-                    MeteredDownloadPolicy.BLOCK -> {
-                        mutableUiState.update { it.copy(meteredDownloadBlocked = true) }
+                try {
+                    val policy = runCatching { generalSettings?.load()?.meteredDownloadPolicy }
+                        .getOrNull() ?: MeteredDownloadPolicy.ASK
+                    when (policy) {
+                        MeteredDownloadPolicy.BLOCK -> {
+                            mutableUiState.update { it.copy(meteredDownloadBlocked = true) }
+                        }
+                        MeteredDownloadPolicy.ASK -> {
+                            mutableUiState.update { it.copy(pendingMeteredDownloadModelId = modelId) }
+                        }
+                        MeteredDownloadPolicy.ALLOW -> startModelDownload(model)
                     }
-                    MeteredDownloadPolicy.ASK -> {
-                        mutableUiState.update { it.copy(pendingMeteredDownloadModelId = modelId) }
-                    }
-                    MeteredDownloadPolicy.ALLOW -> startModelDownload(model)
+                } finally {
+                    meteredPolicyCheckInFlight = false
                 }
             }
             return

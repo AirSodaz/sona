@@ -727,7 +727,7 @@ Check for updates and download Sona Desktop installation packages (CLI self-upda
 | `--gui` | - | - | Run installer with graphical interface instead of silent mode |
 | `--download-only` | - | - | Download and verify the update package without installing |
 | `--output` | `-o` | - | Target output path for downloaded package |
-| `--mirror` | - | - | Legacy download mirror strategy: auto, direct, ghproxy, or ghnet |
+| `--mirror` | - | - | Legacy download mirror strategy: auto, direct, ghproxy, ghnet, or hf-mirror |
 | `--github-mirror` | - | - | GitHub mirror strategy: auto, direct, ghnet, ghproxy, or custom |
 | `--github-custom-mirror-url` | - | - | Custom GitHub mirror prefix URL when --github-mirror=custom |
 | `--metered-policy` | - | - | Metered network download policy: allow, ask, or block |

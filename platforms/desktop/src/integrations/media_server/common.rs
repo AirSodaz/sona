@@ -642,7 +642,10 @@ pub async fn download_audio_stream_common(
                             );
                             drop(file_opt.take());
                             last_err = Some(MediaServerError::Network(format!(
-                                "Stream interrupted on attempt {attempt}: {e}"
+                                "Stream interrupted on attempt {attempt}: {}",
+                                sona_core::network::sanitize_global_proxy_error_text(
+                                    &e.without_url().to_string()
+                                )
                             )));
                             break;
                         }
@@ -680,7 +683,10 @@ pub async fn download_audio_stream_common(
                     e.is_connect()
                 );
                 last_err = Some(MediaServerError::Network(format!(
-                    "Download request failed on attempt {attempt}: {e}"
+                    "Download request failed on attempt {attempt}: {}",
+                    sona_core::network::sanitize_global_proxy_error_text(
+                        &e.without_url().to_string()
+                    )
                 )));
             }
         }

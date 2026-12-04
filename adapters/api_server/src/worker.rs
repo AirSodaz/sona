@@ -98,7 +98,9 @@ pub(crate) async fn send_webhook(job: &TranscriptionJob, status: &JobStatus) {
             let proxy_cfg = sona_core::network::global_network_proxy_config();
             match build_webhook_client(&proxy_cfg) {
                 Ok(rebuilt) => {
-                    if let Ok(mut guard) = WEBHOOK_CLIENT.write() {
+                    if sona_core::network::network_proxy_generation() == generation
+                        && let Ok(mut guard) = WEBHOOK_CLIENT.write()
+                    {
                         *guard = Some((generation, rebuilt.clone()));
                     }
                     rebuilt

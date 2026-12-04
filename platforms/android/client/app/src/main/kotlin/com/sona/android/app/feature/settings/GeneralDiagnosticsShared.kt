@@ -18,7 +18,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
 import com.sona.android.application.settings.AppLogLevel
-import com.sona.android.application.settings.DownloadMirror
 import java.util.Locale
 
 @Composable

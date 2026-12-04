@@ -15,8 +15,9 @@ pub use proxy::{
     env_proxy_url_for_reqwest_with, env_system_proxy_url_for_target,
     env_system_proxy_url_for_target_with, global_network_proxy_config, network_proxy_generation,
     parse_macos_scutil_proxy_for_target, parse_windows_proxy_server_for_target,
-    sanitize_proxy_error_text, set_global_network_proxy_config, should_bypass_host,
-    should_bypass_url, validate_proxy_url, validate_proxy_url_allowing_default_port,
+    sanitize_global_proxy_error_text, sanitize_proxy_error_text, set_global_network_proxy_config,
+    should_bypass_host, should_bypass_url, validate_proxy_url,
+    validate_proxy_url_allowing_default_port,
 };
 
 #[cfg(test)]
@@ -329,6 +330,78 @@ mod tests {
         assert_eq!(
             parse_macos_scutil_proxy_for_target("ws://nas.local/ws", scutil),
             None
+        );
+
+        let scutil_socks_only = r#"
+<dictionary> {
+  ExceptionsList : <array> {
+    0 : 10.1/16
+  }
+  SOCKSEnable : 1
+  SOCKSPort : 1080
+  SOCKSProxy : 127.0.0.1
+}
+"#;
+        assert_eq!(
+            parse_macos_scutil_proxy_for_target(
+                "wss://api.deepgram.com/v1/listen",
+                scutil_socks_only
+            )
+            .as_deref(),
+            Some("socks5h://127.0.0.1:1080")
+        );
+        assert_eq!(
+            parse_macos_scutil_proxy_for_target("ws://10.1.5.4/ws", scutil_socks_only),
+            None
+        );
+    }
+
+    #[test]
+    fn handles_extended_lan_bypass_percent_decoding_and_empty_no_proxy() {
+        assert!(should_bypass_host("100.64.0.1"));
+        assert!(should_bypass_host("fd12:3456::1"));
+        assert!(should_bypass_host("fe80::1%eth0"));
+        assert!(should_bypass_host("::ffff:192.168.1.5"));
+        assert!(should_bypass_host("server.lan"));
+        assert!(!should_bypass_host("intranet"));
+
+        let parsed = validate_proxy_url("http://alice:p%40ss%25word@127.0.0.1:7890").unwrap();
+        assert_eq!(parsed.username.as_deref(), Some("alice"));
+        assert_eq!(parsed.password.as_deref(), Some("p@ss%word"));
+
+        let pass_only = NetworkProxyConfig {
+            mode: NetworkProxyMode::Custom,
+            url: "http://127.0.0.1:7890".to_string(),
+            username: None,
+            password: Some("tok3n".to_string()),
+        };
+        assert_eq!(
+            pass_only.resolve_plan().unwrap(),
+            ResolvedProxyPlan::Custom {
+                proxy_url: "http://127.0.0.1:7890".to_string(),
+                username: None,
+                password: Some("tok3n".to_string()),
+                no_proxy: INTERNAL_LOOPBACK_AND_LAN_BYPASS,
+            }
+        );
+
+        let bypassed =
+            env_proxy_url_for_reqwest_with("https://internal.example.com/a", |key| match key {
+                "HTTPS_PROXY" => Some("http://127.0.0.1:7890".to_string()),
+                "NO_PROXY" => Some("   ".to_string()),
+                "no_proxy" => Some(".example.com".to_string()),
+                _ => None,
+            });
+        assert_eq!(bypassed, None);
+
+        assert_eq!(
+            parse_windows_proxy_server_for_target(
+                "wss://api.deepgram.com/v1/listen",
+                "socks=127.0.0.1:1080",
+                None,
+            )
+            .as_deref(),
+            Some("socks5h://127.0.0.1:1080")
         );
     }
 }

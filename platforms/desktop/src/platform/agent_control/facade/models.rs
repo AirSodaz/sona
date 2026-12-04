@@ -24,11 +24,32 @@ pub async fn download_preset_model(
     let downloads_service = services.downloads.clone();
     let dl_id_clone = download_id.clone();
     let model_id = req.model_id;
-    let mirror = req.mirror;
+
+    let loaded_config = services.config.load().ok().flatten();
+    let (_, config_mirror_prefs, metered_policy) =
+        crate::platform::network::extract_network_settings_from_config(loaded_config.as_ref());
+    let mirror_prefs = match req
+        .mirror
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+    {
+        Some(explicit) => sona_model_downloads::parse_download_mirror(explicit).to_preferences(),
+        None => config_mirror_prefs,
+    };
 
     let models_dir = services.active_models_dir();
-    sona_core::models::downloads::resolve_model_download(&model_id, &models_dir)
+    let resolved = sona_core::models::downloads::resolve_model_download(&model_id, &models_dir)
         .map_err(|e| e.to_string())?;
+    let already_valid = sona_model_downloads::installed_model_is_valid(&resolved)
+        .await
+        .map_err(|e| e.to_string())?;
+    if !already_valid {
+        sona_model_downloads::enforce_metered_download_policy(metered_policy, false)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+
     let notify = std::sync::Arc::new(tokio::sync::Notify::new());
     let _download_guard = services
         .downloads
@@ -37,13 +58,13 @@ pub async fn download_preset_model(
     let models_dir_clone = models_dir.clone();
     tokio::spawn(async move {
         let _guard = _download_guard;
-        if let Err(e) = crate::platform::model_downloads::download_preset_model(
+        if let Err(e) = crate::platform::model_downloads::download_preset_model_with_preferences(
             emitter,
             &models_dir_clone,
             &downloads_service,
             model_id,
             dl_id_clone,
-            mirror,
+            mirror_prefs,
         )
         .await
         {

@@ -223,6 +223,21 @@ class AboutSettingsViewModelTest {
         mainDispatcherRule.dispatcher.scheduler.runCurrent()
         assertFalse(allowVm.state.value.showCellularConfirmDialog)
         assertEquals("/cache/sona-update-12.apk", allowInstaller.installedPath)
+
+        settings.setMeteredDownloadPolicy(MeteredDownloadPolicy.ASK)
+        val retryVm = viewModel(
+            updates = updates,
+            downloader = FakeDownloader(),
+            installer = FakeApkInstaller(canInstall = true),
+            settings = settings,
+            networkStatus = NetworkStatusPort { true },
+        )
+        retryVm.checkForUpdates()
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+        retryVm.retryDownloadWithMirror(GitHubMirrorStrategy.GHPROXY)
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+        assertTrue(retryVm.state.value.showCellularConfirmDialog)
+        assertEquals(GitHubMirrorStrategy.GHPROXY, retryVm.state.value.githubMirror)
     }
 
     @Test

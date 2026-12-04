@@ -1,4 +1,4 @@
-use std::net::{IpAddr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{OnceLock, RwLock};
 
@@ -6,8 +6,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "specta")]
 use specta::Type;
 
-pub const INTERNAL_LOOPBACK_AND_LAN_BYPASS: &str =
-    "localhost,127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,.local";
+pub const INTERNAL_LOOPBACK_AND_LAN_BYPASS: &str = "localhost,127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,100.64.0.0/10,fc00::/7,fe80::/10,.local,.localdomain,.lan,.home.arpa,.internal";
 
 /// Mode controlling how outbound HTTP/WebSocket traffic uses proxies.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,17 +93,38 @@ pub struct ParsedProxyUrl {
     pub normalized_url: String,
 }
 
+fn percent_decode_component(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            )
+        {
+            out.push(((hi << 4) | lo) as u8);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| raw.to_string())
+}
+
 fn parse_proxy_userinfo(raw: &str) -> (Option<String>, Option<String>) {
     if let Some((user, pass)) = raw.split_once(':') {
-        let username = Some(user.trim())
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string);
-        let password = (!pass.is_empty()).then(|| pass.to_string());
+        let decoded_user = percent_decode_component(user.trim());
+        let username = (!decoded_user.is_empty()).then_some(decoded_user);
+        let decoded_pass = percent_decode_component(pass);
+        let password = (!decoded_pass.is_empty()).then_some(decoded_pass);
         (username, password)
     } else {
-        let username = Some(raw.trim())
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string);
+        let decoded_user = percent_decode_component(raw.trim());
+        let username = (!decoded_user.is_empty()).then_some(decoded_user);
         (username, None)
     }
 }
@@ -267,9 +287,13 @@ fn host_matches_bypass_rules(host: &str, rules: &str) -> bool {
             continue;
         }
         if let Some((net_str, prefix_len_str)) = pattern.split_once('/')
-            && let (Ok(ip), Ok(net_ip), Ok(prefix_len)) = (
-                normalized.parse::<IpAddr>(),
-                net_str.parse::<IpAddr>(),
+            && let (Ok(ip), Some(net_ip), Ok(prefix_len)) = (
+                normalized
+                    .split('%')
+                    .next()
+                    .unwrap_or(&normalized)
+                    .parse::<IpAddr>(),
+                parse_cidr_net_ip(net_str),
                 prefix_len_str.parse::<u8>(),
             )
             && ip_in_cidr(ip, net_ip, prefix_len)
@@ -288,11 +312,31 @@ fn host_matches_bypass_rules(host: &str, rules: &str) -> bool {
     false
 }
 
-/// Returns `true` if `host` is a built-in loopback, private LAN, or `.local` target
-/// that should bypass custom proxies silently.
+fn parse_cidr_net_ip(net_str: &str) -> Option<IpAddr> {
+    if let Ok(ip) = net_str.parse::<IpAddr>() {
+        return Some(ip);
+    }
+    if net_str.contains(':') || net_str.is_empty() {
+        return None;
+    }
+    // Support shortened IPv4 CIDR notation from macOS scutil (e.g. `169.254/16`, `10/8`).
+    let parts: Vec<&str> = net_str.split('.').collect();
+    if parts.is_empty() || parts.len() > 4 {
+        return None;
+    }
+    let mut octets = [0u8; 4];
+    for (idx, part) in parts.iter().enumerate() {
+        octets[idx] = part.parse::<u8>().ok()?;
+    }
+    Some(IpAddr::V4(Ipv4Addr::from(octets)))
+}
+
+/// Returns `true` if `host` is a built-in loopback, private LAN, or local domain target
+/// that should bypass custom/system proxies silently.
 #[must_use]
 pub fn should_bypass_host(host: &str) -> bool {
-    host_matches_bypass_rules(host, INTERNAL_LOOPBACK_AND_LAN_BYPASS)
+    crate::runtime::network::is_local_or_lan_host_for_proxy_bypass(host)
+        || host_matches_bypass_rules(host, INTERNAL_LOOPBACK_AND_LAN_BYPASS)
 }
 
 fn ip_in_cidr(ip: IpAddr, net: IpAddr, prefix_len: u8) -> bool {
@@ -431,17 +475,32 @@ impl NetworkProxyConfig {
     }
 }
 
-fn extract_embedded_proxy_password(raw_url: &str) -> Option<String> {
-    if let Ok(parsed) = validate_proxy_url(raw_url) {
-        return parsed.password;
+fn extract_embedded_proxy_passwords(raw_url: &str) -> Vec<String> {
+    let mut passwords = Vec::new();
+    if let Ok(parsed) = validate_proxy_url(raw_url)
+        && let Some(pw) = parsed.password
+    {
+        passwords.push(pw);
     }
     let trimmed = raw_url.trim();
     let rest = trimmed
         .split_once("://")
         .map_or(trimmed, |(_, after)| after);
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let (userinfo, _) = authority.rsplit_once('@')?;
-    parse_proxy_userinfo(userinfo).1
+    if let Some((userinfo, _)) = authority.rsplit_once('@') {
+        if let Some((_, raw_pw)) = userinfo.split_once(':')
+            && !raw_pw.is_empty()
+            && !passwords.iter().any(|existing| existing == raw_pw)
+        {
+            passwords.push(raw_pw.to_string());
+        }
+        if let (_, Some(decoded_pw)) = parse_proxy_userinfo(userinfo)
+            && !passwords.iter().any(|existing| existing == &decoded_pw)
+        {
+            passwords.push(decoded_pw);
+        }
+    }
+    passwords
 }
 
 /// Redacts embedded URL credentials, explicit proxy password, and bearer/key tokens
@@ -450,11 +509,19 @@ fn extract_embedded_proxy_password(raw_url: &str) -> Option<String> {
 pub fn sanitize_proxy_error_text(input: &str, proxy: &NetworkProxyConfig) -> String {
     let mut sanitized =
         crate::runtime::logging::sanitize_credentials_text(input, proxy.password.as_deref());
-    if let Some(embedded_pw) = extract_embedded_proxy_password(&proxy.url) {
+    for embedded_pw in extract_embedded_proxy_passwords(&proxy.url) {
         sanitized =
             crate::runtime::logging::sanitize_credentials_text(&sanitized, Some(&embedded_pw));
     }
     sanitized
+}
+
+/// Redacts embedded URL credentials, the active global proxy password, and bearer/key
+/// tokens from error or diagnostic strings.
+#[must_use]
+pub fn sanitize_global_proxy_error_text(input: &str) -> String {
+    let proxy = global_network_proxy_config();
+    sanitize_proxy_error_text(input, &proxy)
 }
 
 /// Resolves an environment-configured proxy URL for `target_url`, respecting
@@ -475,9 +542,10 @@ where
         return None;
     }
     let env_no_proxy = read_env("NO_PROXY")
-        .or_else(|| read_env("no_proxy"))
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| read_env("no_proxy").filter(|s| !s.trim().is_empty()))
         .unwrap_or_default();
-    if !env_no_proxy.trim().is_empty() && host_matches_bypass_rules(host, &env_no_proxy) {
+    if !env_no_proxy.is_empty() && host_matches_bypass_rules(host, &env_no_proxy) {
         return None;
     }
 
@@ -611,7 +679,7 @@ pub fn parse_windows_proxy_server_for_target(
                 https_proxy = normalize_os_proxy_entry(value, "http");
             }
             "socks" | "socks5" if socks_proxy.is_none() => {
-                socks_proxy = normalize_os_proxy_entry(value, "socks5");
+                socks_proxy = normalize_os_proxy_entry(value, "socks5h");
             }
             _ => {}
         }
@@ -711,7 +779,7 @@ pub fn parse_macos_scutil_proxy_for_target(
         .then(|| https_host.and_then(|h| format_host_port(h, https_port, 443, "http")))
         .flatten();
     let socks_proxy = socks_enabled
-        .then(|| socks_host.and_then(|h| format_host_port(h, socks_port, 1080, "socks5")))
+        .then(|| socks_host.and_then(|h| format_host_port(h, socks_port, 1080, "socks5h")))
         .flatten();
 
     if target_prefers_secure_proxy(target_url) {
@@ -778,9 +846,11 @@ macro_rules! apply_network_proxy_to_reqwest_builder {
                 no_proxy,
             }) => match reqwest::Proxy::all(&proxy_url) {
                 Ok(mut req_proxy) => {
-                    if let Some(user) = username.as_deref() {
-                        req_proxy =
-                            req_proxy.basic_auth(user, password.as_deref().unwrap_or_default());
+                    if username.is_some() || password.is_some() {
+                        req_proxy = req_proxy.basic_auth(
+                            username.as_deref().unwrap_or_default(),
+                            password.as_deref().unwrap_or_default(),
+                        );
                     }
                     req_proxy = req_proxy.no_proxy(reqwest::NoProxy::from_string(no_proxy));
                     Ok(builder.proxy(req_proxy))
@@ -800,7 +870,7 @@ macro_rules! define_aimux_proxy_fetch {
     ($vis:vis $name:ident) => {
         #[derive(Debug, Default)]
         $vis struct $name {
-            cached: std::sync::RwLock<Option<(u64, reqwest::Client)>>,
+            cached: std::sync::RwLock<Option<(u64, reqwest::Client, $crate::network::NetworkProxyConfig)>>,
         }
 
         impl $name {
@@ -812,13 +882,18 @@ macro_rules! define_aimux_proxy_fetch {
                 std::sync::Arc::clone(client) as aimux_provider_utils::fetch::FetchFunction
             }
 
-            fn client(&self) -> Result<reqwest::Client, aimux_provider_utils::fetch::FetchError> {
+            fn client(
+                &self,
+            ) -> Result<
+                (reqwest::Client, $crate::network::NetworkProxyConfig),
+                aimux_provider_utils::fetch::FetchError,
+            > {
                 let generation = $crate::network::network_proxy_generation();
                 if let Ok(guard) = self.cached.read()
-                    && let Some((cached_gen, client)) = guard.as_ref()
+                    && let Some((cached_gen, client, proxy_cfg)) = guard.as_ref()
                     && *cached_gen == generation
                 {
-                    return Ok(client.clone());
+                    return Ok((client.clone(), proxy_cfg.clone()));
                 }
                 let proxy_cfg = $crate::network::global_network_proxy_config();
                 let builder = reqwest::Client::builder()
@@ -842,10 +917,12 @@ macro_rules! define_aimux_proxy_fetch {
                         ),
                     )
                 })?;
-                if let Ok(mut guard) = self.cached.write() {
-                    *guard = Some((generation, client.clone()));
+                if $crate::network::network_proxy_generation() == generation
+                    && let Ok(mut guard) = self.cached.write()
+                {
+                    *guard = Some((generation, client.clone(), proxy_cfg.clone()));
                 }
-                Ok(client)
+                Ok((client, proxy_cfg))
             }
         }
 
@@ -867,7 +944,7 @@ macro_rules! define_aimux_proxy_fetch {
                 {
                     return Err(aimux_provider_utils::fetch::FetchError::Aborted);
                 }
-                let client = self.client()?;
+                let (client, proxy_cfg) = self.client()?;
                 let mut builder = client
                     .request(request.method, request.url)
                     .headers(request.headers);
@@ -890,20 +967,26 @@ macro_rules! define_aimux_proxy_fetch {
                     send_fut.await
                 };
                 let response = response.map_err(|err| {
-                    let err = err.without_url();
-                    if err.is_builder() {
+                    let is_builder = err.is_builder();
+                    let is_connect = err.is_connect();
+                    let is_timeout = err.is_timeout();
+                    let sanitized = $crate::network::sanitize_proxy_error_text(
+                        &err.without_url().to_string(),
+                        &proxy_cfg,
+                    );
+                    if is_builder {
                         aimux_provider_utils::fetch::FetchError::Other(
-                            aimux_core::SourceError::new(&err),
+                            aimux_core::SourceError::from(sanitized),
                         )
-                    } else if err.is_connect() {
+                    } else if is_connect {
                         aimux_provider_utils::fetch::FetchError::Connect(
-                            aimux_core::SourceError::new(&err),
+                            aimux_core::SourceError::from(sanitized),
                         )
-                    } else if err.is_timeout() {
+                    } else if is_timeout {
                         aimux_provider_utils::fetch::FetchError::Timeout
                     } else {
                         aimux_provider_utils::fetch::FetchError::Io(
-                            aimux_core::SourceError::new(&err),
+                            aimux_core::SourceError::from(sanitized),
                         )
                     }
                 })?;
@@ -912,14 +995,17 @@ macro_rules! define_aimux_proxy_fetch {
                 let url = response.url().clone();
                 let body = response
                     .bytes_stream()
-                    .map(|chunk| {
+                    .map(move |chunk| {
                         chunk.map_err(|err| {
-                            let err = err.without_url();
                             if err.is_timeout() {
                                 aimux_provider_utils::fetch::FetchError::Timeout
                             } else {
+                                let sanitized = $crate::network::sanitize_proxy_error_text(
+                                    &err.without_url().to_string(),
+                                    &proxy_cfg,
+                                );
                                 aimux_provider_utils::fetch::FetchError::Io(
-                                    aimux_core::SourceError::new(&err),
+                                    aimux_core::SourceError::from(sanitized),
                                 )
                             }
                         })

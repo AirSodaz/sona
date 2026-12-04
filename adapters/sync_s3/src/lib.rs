@@ -2,7 +2,7 @@ pub mod sigv4;
 pub mod xml;
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use async_trait::async_trait;
 use chrono::Utc;
@@ -184,16 +184,13 @@ fn provider_configuration_error(error: impl std::fmt::Display) -> SyncError {
 
 pub struct S3ObjectStore {
     config: S3ObjectStoreConfig,
-    client: Client,
+    client_cache: Arc<RwLock<Option<(u64, Client)>>>,
     endpoint_url: Url,
     signer: SigV4Signer,
 }
 
 impl S3ObjectStore {
-    pub fn new(config: S3ObjectStoreConfig) -> Result<Self, SyncError> {
-        config.validate()?;
-        let endpoint_url = Url::parse(&config.endpoint)
-            .map_err(|e| store_error(format!("Invalid endpoint URL: {e}")))?;
+    fn build_client(endpoint_url: &Url) -> Result<Client, SyncError> {
         let timeout = std::time::Duration::from_secs(30);
         let builder = Client::builder()
             .user_agent("Sona/1.0")
@@ -202,10 +199,43 @@ impl S3ObjectStore {
             .redirect(reqwest::redirect::Policy::none());
         let proxy_cfg = sona_core::network::global_network_proxy_config();
         let builder = sona_core::apply_network_proxy_to_reqwest_builder!(builder, &proxy_cfg)
-            .map_err(|e| store_error(format!("Failed to configure S3 proxy: {e}")))?;
-        let client = builder
-            .build()
-            .map_err(|e| store_error(format!("Failed to build HTTP client: {e}")))?;
+            .map_err(|e| {
+                store_error(format!(
+                    "Failed to configure S3 proxy: {}",
+                    sona_core::network::sanitize_proxy_error_text(&e, &proxy_cfg)
+                ))
+            })?;
+        builder.build().map_err(|e| {
+            store_error(format!(
+                "Failed to build HTTP client: {}",
+                sona_core::network::sanitize_proxy_error_text(&e.to_string(), &proxy_cfg)
+            ))
+        })
+    }
+
+    fn client(&self) -> Result<Client, SyncError> {
+        let generation = sona_core::network::network_proxy_generation();
+        if let Ok(guard) = self.client_cache.read()
+            && let Some((cached_gen, client)) = guard.as_ref()
+            && *cached_gen == generation
+        {
+            return Ok(client.clone());
+        }
+        let rebuilt = Self::build_client(&self.endpoint_url)?;
+        if sona_core::network::network_proxy_generation() == generation
+            && let Ok(mut guard) = self.client_cache.write()
+        {
+            *guard = Some((generation, rebuilt.clone()));
+        }
+        Ok(rebuilt)
+    }
+
+    pub fn new(config: S3ObjectStoreConfig) -> Result<Self, SyncError> {
+        config.validate()?;
+        let endpoint_url = Url::parse(&config.endpoint)
+            .map_err(|e| store_error(format!("Invalid endpoint URL: {e}")))?;
+        let generation = sona_core::network::network_proxy_generation();
+        let client = Self::build_client(&endpoint_url)?;
 
         let signer = SigV4Signer::new(
             "s3",
@@ -219,7 +249,7 @@ impl S3ObjectStore {
 
         Ok(Self {
             config,
-            client,
+            client_cache: Arc::new(RwLock::new(Some((generation, client)))),
             endpoint_url,
             signer,
         })
@@ -336,21 +366,21 @@ impl S3ObjectStore {
             req_headers.insert(header_name, header_val);
         }
 
-        let mut builder = self
-            .client
-            .request(method, url.clone())
-            .headers(req_headers);
+        let client = self.client()?;
+        let mut builder = client.request(method, url.clone()).headers(req_headers);
         if let Some(bytes) = body {
             builder = builder.body(bytes);
         }
 
         let resp = builder.send().await.map_err(|e| {
+            let sanitized =
+                sona_core::network::sanitize_global_proxy_error_text(&e.without_url().to_string());
             log::warn!(
                 "[SyncS3] Request failed at {}: {}",
                 sona_core::runtime::logging::redacted_endpoint(url.as_str()),
-                e
+                sanitized
             );
-            store_error(format!("S3 HTTP request failed: {e}"))
+            store_error(format!("S3 HTTP request failed: {sanitized}"))
         })?;
 
         if resp.status() == reqwest::StatusCode::UNAUTHORIZED

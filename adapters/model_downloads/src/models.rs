@@ -325,42 +325,24 @@ where
     let candidates = download_candidates_for_preferences(&primary_url, mirror_prefs, alternate_url);
 
     let client = DownloadClient::from_proxy_config(proxy)?;
-    let mut download_error = None;
-    for (candidate_index, candidate_url) in candidates.iter().enumerate() {
-        if candidate_index > 0 {
-            // Never resume a partial file across different sources.
-            let _ = tokio::fs::remove_file(&temp_download_path).await;
-        }
-        let download_progress = progress.clone();
-        let result = client
-            .download_file(
-                candidate_url,
-                &temp_download_path,
-                cancel.clone(),
-                Some(Box::new(move |downloaded_bytes, total_bytes| {
-                    report_progress(
-                        &download_progress,
-                        ModelDownloadProgress {
-                            stage: ModelDownloadStage::Downloading,
-                            downloaded_bytes,
-                            total_bytes,
-                        },
-                    );
-                })),
-            )
-            .await;
-        match result {
-            Ok(()) => {
-                download_error = None;
-                break;
-            }
-            Err(DownloadError::Cancelled) => return Err(DownloadError::Cancelled),
-            Err(error) => download_error = Some(error),
-        }
-    }
-    if let Some(error) = download_error {
-        return Err(error);
-    }
+    let download_progress = progress.clone();
+    download_from_candidates_with_guard(
+        &client,
+        &candidates,
+        &temp_download_path,
+        cancel,
+        move |downloaded_bytes, total_bytes| {
+            report_progress(
+                &download_progress,
+                ModelDownloadProgress {
+                    stage: ModelDownloadStage::Downloading,
+                    downloaded_bytes,
+                    total_bytes,
+                },
+            );
+        },
+    )
+    .await?;
 
     report_progress(
         &progress,
@@ -414,6 +396,68 @@ where
     }
 
     Ok(resolved.install_path.clone())
+}
+
+fn download_source_sidecar_path(temp_path: &Path) -> PathBuf {
+    let mut s = temp_path.as_os_str().to_os_string();
+    s.push(".source");
+    PathBuf::from(s)
+}
+
+async fn prepare_temp_download_for_candidate(temp_path: &Path, candidate_url: &str) {
+    let sidecar = download_source_sidecar_path(temp_path);
+    let previous = tokio::fs::read_to_string(&sidecar).await.ok();
+    let matches_previous = previous
+        .as_deref()
+        .is_some_and(|stored| stored.trim() == candidate_url);
+    if !matches_previous && tokio::fs::try_exists(temp_path).await.unwrap_or(false) {
+        // Never resume a partial file across different mirror/origin sources.
+        let _ = tokio::fs::remove_file(temp_path).await;
+    }
+    if let Some(parent) = sidecar.parent() {
+        let _ = tokio::fs::create_dir_all(parent).await;
+    }
+    let _ = tokio::fs::write(&sidecar, candidate_url).await;
+}
+
+async fn download_from_candidates_with_guard(
+    client: &DownloadClient,
+    candidates: &[String],
+    temp_path: &Path,
+    cancel: Arc<tokio::sync::Notify>,
+    on_bytes: impl FnMut(u64, u64) + Send + 'static,
+) -> Result<(), DownloadError> {
+    let mut download_error = None;
+    let progress_cb = Arc::new(Mutex::new(on_bytes));
+    for candidate_url in candidates {
+        prepare_temp_download_for_candidate(temp_path, candidate_url).await;
+        let cb_clone = Arc::clone(&progress_cb);
+        let result = client
+            .download_file(
+                candidate_url,
+                temp_path,
+                cancel.clone(),
+                Some(Box::new(move |downloaded_bytes, total_bytes| {
+                    if let Ok(mut guard) = cb_clone.lock() {
+                        guard(downloaded_bytes, total_bytes);
+                    }
+                })),
+            )
+            .await;
+        match result {
+            Ok(()) => {
+                download_error = None;
+                break;
+            }
+            Err(DownloadError::Cancelled) => return Err(DownloadError::Cancelled),
+            Err(error) => download_error = Some(error),
+        }
+    }
+    if let Some(error) = download_error {
+        return Err(error);
+    }
+    let _ = tokio::fs::remove_file(download_source_sidecar_path(temp_path)).await;
+    Ok(())
 }
 
 async fn download_multi_file_model<F>(
@@ -472,43 +516,25 @@ where
         let alternate_url = modelscope_mirror_url(&resolved.model.id, &artifact.filename);
         let candidates =
             download_candidates_for_preferences(&artifact.url, mirror_prefs, alternate_url);
-        let mut download_error = None;
-        for (candidate_index, candidate_url) in candidates.iter().enumerate() {
-            if candidate_index > 0 {
-                // Never resume a partial file across different sources.
-                let _ = tokio::fs::remove_file(&temp_path).await;
-            }
-            let artifact_progress = progress.clone();
-            let result = client
-                .download_file(
-                    candidate_url,
-                    &temp_path,
-                    cancel.clone(),
-                    Some(Box::new(move |downloaded_bytes, _| {
-                        report_progress(
-                            &artifact_progress,
-                            ModelDownloadProgress {
-                                stage: ModelDownloadStage::Downloading,
-                                downloaded_bytes: completed_before_artifact
-                                    .saturating_add(downloaded_bytes.min(artifact_size)),
-                                total_bytes: expected_total,
-                            },
-                        );
-                    })),
-                )
-                .await;
-            match result {
-                Ok(()) => {
-                    download_error = None;
-                    break;
-                }
-                Err(DownloadError::Cancelled) => return Err(DownloadError::Cancelled),
-                Err(error) => download_error = Some(error),
-            }
-        }
-        if let Some(error) = download_error {
-            return Err(error);
-        }
+        let artifact_progress = progress.clone();
+        download_from_candidates_with_guard(
+            &client,
+            &candidates,
+            &temp_path,
+            cancel.clone(),
+            move |downloaded_bytes, _| {
+                report_progress(
+                    &artifact_progress,
+                    ModelDownloadProgress {
+                        stage: ModelDownloadStage::Downloading,
+                        downloaded_bytes: completed_before_artifact
+                            .saturating_add(downloaded_bytes.min(artifact_size)),
+                        total_bytes: expected_total,
+                    },
+                );
+            },
+        )
+        .await?;
 
         report_progress(
             &progress,

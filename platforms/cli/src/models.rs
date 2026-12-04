@@ -610,13 +610,6 @@ async fn run_model_download(
     )?;
     let config_proxy = crate::network::load_shared_proxy_from_default_config()?;
     let proxy_config = crate::network::apply_cli_proxy(proxy.as_deref(), config_proxy.as_deref())?;
-    crate::network::enforce_cli_metered_policy(
-        args.metered_policy.as_deref(),
-        args.allow_metered,
-        yes,
-        io,
-    )
-    .await?;
     let models_dir = resolve_models_dir(args.models_dir)?;
     let mut stderr_lines = Vec::new();
 
@@ -641,6 +634,30 @@ async fn run_model_download(
                 }
             }
         }
+    }
+
+    let mut needs_network_download = false;
+    for model in &download_queue {
+        if !installed_model_is_valid(model)
+            .await
+            .map_err(map_download_error)?
+        {
+            needs_network_download = true;
+            break;
+        }
+    }
+    if needs_network_download
+        && !crate::network::enforce_cli_metered_policy(
+            args.metered_policy.as_deref(),
+            args.allow_metered,
+            yes,
+            io,
+        )
+        .await?
+    {
+        return Ok(CliOutput::stderr(
+            "Download cancelled by user.\n".to_string(),
+        ));
     }
 
     for model in &download_queue {
@@ -1399,7 +1416,7 @@ fn resolve_models_dir(configured: Option<PathBuf>) -> CliResult<PathBuf> {
 }
 
 fn map_download_error(error: sona_model_downloads::DownloadError) -> CliError {
-    let message = error.to_string();
+    let message = sona_core::network::sanitize_global_proxy_error_text(&error.to_string());
     match error {
         sona_model_downloads::DownloadError::Cancelled => CliError::Cancelled(message),
         sona_model_downloads::DownloadError::MeteredNetworkBlocked => CliError::Validation(message),

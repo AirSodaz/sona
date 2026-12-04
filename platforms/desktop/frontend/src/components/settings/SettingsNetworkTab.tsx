@@ -86,7 +86,13 @@ export function isValidCustomProxyUrl(raw: string): boolean {
   }
 }
 
-export function SettingsNetworkTab(): React.JSX.Element {
+export interface SettingsNetworkTabProps {
+  isActive?: boolean;
+}
+
+export function SettingsNetworkTab({
+  isActive = true,
+}: SettingsNetworkTabProps = {}): React.JSX.Element {
   const { t } = useTranslation();
   const networkConfig = useNetworkConfig();
   const updateConfig = useSetConfig();
@@ -174,9 +180,30 @@ export function SettingsNetworkTab(): React.JSX.Element {
     }
   }, []);
 
+  const wasActiveRef = useRef(false);
+
   useEffect(() => {
-    void refreshNetworkStatus();
-  }, [refreshNetworkStatus]);
+    if (isActive && !wasActiveRef.current) {
+      void refreshNetworkStatus();
+    }
+    if (!isActive && wasActiveRef.current) {
+      // Discard unpersisted invalid drafts when leaving/closing Settings.
+      setProxyDraft(persistedProxy);
+      setGithubMirrorDraft(persistedGithubMirror);
+      setGithubCustomUrlDraft(persistedGithubCustomMirrorUrl);
+      setHfMirrorDraft(persistedHuggingfaceMirror);
+      setHfCustomUrlDraft(persistedHuggingfaceCustomMirrorUrl);
+    }
+    wasActiveRef.current = isActive;
+  }, [
+    isActive,
+    refreshNetworkStatus,
+    persistedProxy,
+    persistedGithubMirror,
+    persistedGithubCustomMirrorUrl,
+    persistedHuggingfaceMirror,
+    persistedHuggingfaceCustomMirrorUrl,
+  ]);
 
   const updateProxy = useCallback(
     (patch: Partial<NetworkProxyConfig>) => {
@@ -232,7 +259,9 @@ export function SettingsNetworkTab(): React.JSX.Element {
     setProxyTesting(true);
     setProxyTestResult(null);
     try {
-      const result = await testNetworkProxy(toPersistedProxy(proxy));
+      const payload: NetworkProxyConfig =
+        proxy.mode === 'custom' ? toPersistedProxy(proxy) : { mode: proxy.mode, url: '' };
+      const result = await testNetworkProxy(payload);
       if (proxyTestRequestIdRef.current === requestId) {
         setProxyTestResult(result);
       }
@@ -252,8 +281,8 @@ export function SettingsNetworkTab(): React.JSX.Element {
     }
   }, [proxy]);
 
-  const proxyModeOptions: DropdownOption[] = useMemo(
-    () => [
+  const proxyModeOptions: DropdownOption[] = useMemo(() => {
+    const options: DropdownOption[] = [
       {
         value: 'system',
         label: t('settings.network.proxy_mode_system', { defaultValue: 'Follow System Proxy' }),
@@ -266,9 +295,17 @@ export function SettingsNetworkTab(): React.JSX.Element {
         value: 'custom',
         label: t('settings.network.proxy_mode_custom', { defaultValue: 'Custom Proxy' }),
       },
-    ],
-    [t]
-  );
+    ];
+    if (proxy.mode === 'env') {
+      options.unshift({
+        value: 'env',
+        label: t('settings.network.proxy_mode_env', {
+          defaultValue: 'Environment Variables (External Config)',
+        }),
+      });
+    }
+    return options;
+  }, [proxy.mode, t]);
 
   const githubMirrorOptions: DropdownOption[] = useMemo(
     () => [
@@ -426,7 +463,8 @@ export function SettingsNetworkTab(): React.JSX.Element {
                             'Enter a valid proxy URL above to activate Custom Proxy mode.',
                         })
                       : t('settings.network.proxy_url_hint', {
-                          defaultValue: 'Supports http://, https://, socks5://, and socks5h://.',
+                          defaultValue:
+                            'Supports http://, https://, socks5://, socks5h://, socks4://, and socks4a://.',
                         })}
                 </span>
               }

@@ -59,7 +59,9 @@ pub(crate) fn reqwest_port_error(error: reqwest::Error) -> LlmPortError {
     } else {
         LlmPortErrorKind::Protocol
     };
-    LlmPortError::new(kind, error.to_string())
+    let sanitized =
+        sona_core::network::sanitize_global_proxy_error_text(&error.without_url().to_string());
+    LlmPortError::new(kind, sanitized)
 }
 
 pub(crate) fn http_status_port_error(
@@ -216,11 +218,18 @@ impl LlmApiUrl {
                     sona_core::network::sanitize_proxy_error_text(&msg, &proxy_cfg),
                 )
             })?;
-        let client = builder.build().map_err(reqwest_port_error)?;
+        let client = builder.build().map_err(|err| {
+            LlmPortError::new(
+                LlmPortErrorKind::Network,
+                sona_core::network::sanitize_proxy_error_text(&err.to_string(), &proxy_cfg),
+            )
+        })?;
 
-        let mut lock = map.lock().unwrap_or_else(|p| p.into_inner());
-        lock.retain(|(_, _, cached_gen), _| *cached_gen == proxy_generation);
-        lock.insert(key, client.clone());
+        if sona_core::network::network_proxy_generation() == proxy_generation {
+            let mut lock = map.lock().unwrap_or_else(|p| p.into_inner());
+            lock.retain(|(_, _, cached_gen), _| *cached_gen == proxy_generation);
+            lock.insert(key, client.clone());
+        }
         Ok(client)
     }
 }

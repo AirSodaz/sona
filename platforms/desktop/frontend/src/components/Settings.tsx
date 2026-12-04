@@ -182,7 +182,7 @@ function renderSettingsPane(
         />
       );
     case 'network':
-      return <SettingsNetworkTab />;
+      return <SettingsNetworkTab isActive={isActive} />;
     case 'api_server':
       return <SettingsMigratedBanner tool="api_server" onClose={onClose} />;
     case 'mcp':

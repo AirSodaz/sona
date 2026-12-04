@@ -156,12 +156,13 @@ pub(crate) fn resolve_cli_mirror_preferences(
 }
 
 /// Evaluates CLI metered download policy and prompts interactively when required.
+/// Returns `Ok(true)` to proceed, or `Ok(false)` when the user interactively declines.
 pub(crate) async fn enforce_cli_metered_policy(
     policy: Option<&str>,
     allow_metered: bool,
     yes: bool,
     io: &mut (dyn CliIo + Send),
-) -> CliResult<()> {
+) -> CliResult<bool> {
     let parsed_policy = policy
         .map(MeteredDownloadPolicy::parse)
         .unwrap_or(MeteredDownloadPolicy::Ask);
@@ -170,7 +171,21 @@ pub(crate) async fn enforce_cli_metered_policy(
             .await
             .map_err(|err| CliError::Validation(err.to_string()))?;
 
+    confirm_cli_metered_decision(decision, io)
+}
+
+pub(crate) fn confirm_cli_metered_decision(
+    decision: MeteredDownloadDecision,
+    io: &mut (dyn CliIo + Send),
+) -> CliResult<bool> {
     if decision == MeteredDownloadDecision::Confirm {
+        if !io.stdin_is_terminal() {
+            return Err(CliError::Validation(
+                "Active network is metered. Re-run with --allow-metered or -y to proceed."
+                    .to_string(),
+            ));
+        }
+
         write!(
             io.stderr(),
             "Active network connection is metered. Continue download? [y/N]: "
@@ -189,13 +204,11 @@ pub(crate) async fn enforce_cli_metered_policy(
             ));
         }
         if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
-            return Err(CliError::Cancelled(
-                "Download cancelled on metered network".to_string(),
-            ));
+            return Ok(false);
         }
     }
 
-    Ok(())
+    Ok(true)
 }
 
 fn normalize_optional_url(raw: Option<&str>) -> Option<String> {
@@ -297,5 +310,73 @@ mod tests {
         let invalid_custom =
             resolve_cli_mirror_preferences(None, Some("custom"), Some("not-a-url"), None, None);
         assert!(invalid_custom.is_err());
+    }
+
+    struct MockMeteredIo {
+        stdout: Vec<u8>,
+        stderr: Vec<u8>,
+        stdin_is_tty: bool,
+        stdin_line: String,
+    }
+
+    impl CliIo for MockMeteredIo {
+        fn stdout(&mut self) -> &mut (dyn std::io::Write + Send) {
+            &mut self.stdout
+        }
+        fn stderr(&mut self) -> &mut (dyn std::io::Write + Send) {
+            &mut self.stderr
+        }
+        fn stdout_is_terminal(&self) -> bool {
+            false
+        }
+        fn stdin_is_terminal(&self) -> bool {
+            self.stdin_is_tty
+        }
+        fn read_line_stdin(&mut self, buf: &mut String) -> std::io::Result<usize> {
+            buf.push_str(&self.stdin_line);
+            Ok(self.stdin_line.len())
+        }
+        fn copy_bounded_stdin_to_writer(
+            &mut self,
+            _writer: &mut (dyn std::io::Write + Send),
+            _limit: usize,
+        ) -> std::io::Result<u64> {
+            Ok(0)
+        }
+    }
+
+    #[test]
+    fn confirm_cli_metered_decision_checks_tty_and_returns_false_on_decline() {
+        let mut non_tty = MockMeteredIo {
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+            stdin_is_tty: false,
+            stdin_line: "y\n".to_string(),
+        };
+        let err = confirm_cli_metered_decision(MeteredDownloadDecision::Confirm, &mut non_tty)
+            .unwrap_err();
+        assert!(matches!(err, CliError::Validation(_)));
+
+        let mut decline_tty = MockMeteredIo {
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+            stdin_is_tty: true,
+            stdin_line: "n\n".to_string(),
+        };
+        assert!(
+            !confirm_cli_metered_decision(MeteredDownloadDecision::Confirm, &mut decline_tty)
+                .unwrap()
+        );
+
+        let mut accept_tty = MockMeteredIo {
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+            stdin_is_tty: true,
+            stdin_line: "y\n".to_string(),
+        };
+        assert!(
+            confirm_cli_metered_decision(MeteredDownloadDecision::Confirm, &mut accept_tty)
+                .unwrap()
+        );
     }
 }

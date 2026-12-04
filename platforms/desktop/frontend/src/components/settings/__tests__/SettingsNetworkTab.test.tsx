@@ -230,4 +230,47 @@ describe('SettingsNetworkTab', () => {
     });
     expect(urlInput.value).toBe('http://partial-draft');
   });
+
+  it('displays external env proxy mode cleanly and refreshes status / resets invalid draft when reactivated', async () => {
+    setTestConfig({
+      networkProxy: {
+        mode: 'env',
+        url: '',
+      },
+      githubMirror: 'auto',
+      githubCustomMirrorUrl: undefined,
+      huggingfaceMirror: 'auto',
+      huggingfaceCustomMirrorUrl: undefined,
+      meteredDownloadPolicy: 'ask',
+    });
+
+    const { rerender } = render(<SettingsNetworkTab isActive={false} />);
+    expect(getNetworkStatus).not.toHaveBeenCalled();
+
+    rerender(<SettingsNetworkTab isActive />);
+    await waitFor(() => {
+      expect(getNetworkStatus).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.getByText('Environment Variables (External Config)')).not.toBeNull();
+
+    const proxyModeTrigger = screen.getByRole('button', { name: 'Proxy Mode' });
+    fireEvent.click(proxyModeTrigger);
+    fireEvent.click(screen.getByRole('option', { name: 'Custom Proxy' }));
+
+    const urlInput = document.getElementById(
+      'settings-network-proxy-url-input'
+    ) as HTMLInputElement;
+    fireEvent.change(urlInput, { target: { value: 'http://bad-unsaved-draft' } });
+    expect(urlInput.value).toBe('http://bad-unsaved-draft');
+
+    // Closing Settings resets unpersisted invalid draft; reopening refreshes network status
+    rerender(<SettingsNetworkTab isActive={false} />);
+    rerender(<SettingsNetworkTab isActive />);
+
+    await waitFor(() => {
+      expect(getNetworkStatus).toHaveBeenCalledTimes(2);
+    });
+    expect(document.getElementById('settings-network-proxy-url-input')).toBeNull();
+    expect(screen.getByText('Environment Variables (External Config)')).not.toBeNull();
+  });
 });

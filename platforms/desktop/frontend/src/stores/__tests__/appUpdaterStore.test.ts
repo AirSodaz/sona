@@ -337,4 +337,39 @@ describe('appUpdaterStore', () => {
     expect(downloadAndInstall).not.toHaveBeenCalled();
     expect(useAppUpdaterStore.getState().status).toBe('available');
   });
+
+  it('ignores concurrent installUpdate calls while metered confirmation is pending', async () => {
+    const { getNetworkStatus } = await import('../../services/tauri/network');
+    const { useConfigStore } = await import('../configStore');
+    const { useDialogStore } = await import('../dialogStore');
+
+    let resolveConfirm!: (value: boolean) => void;
+    vi.mocked(getNetworkStatus).mockResolvedValue({ isMetered: true, source: 'windows' });
+    useConfigStore.setState((state) => ({
+      config: { ...state.config, meteredDownloadPolicy: 'ask' },
+    }));
+    const confirmSpy = vi.spyOn(useDialogStore.getState(), 'confirm').mockImplementation(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveConfirm = resolve;
+        })
+    );
+
+    const downloadAndInstall = vi.fn().mockResolvedValue(undefined);
+    useAppUpdaterStore.setState({
+      status: 'available',
+      updateInfo: makeUpdate('1.2.3', { downloadAndInstall }) as any,
+      notificationVisible: true,
+    });
+
+    const first = useAppUpdaterStore.getState().installUpdate();
+    const second = useAppUpdaterStore.getState().installUpdate();
+    await vi.waitFor(() => expect(confirmSpy).toHaveBeenCalledTimes(1));
+
+    resolveConfirm(true);
+    await Promise.all([first, second]);
+
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    expect(downloadAndInstall).toHaveBeenCalledTimes(1);
+  });
 });

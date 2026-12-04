@@ -148,11 +148,17 @@ pub async fn download_file(
 
     drop(_download_guard);
 
+    let proxy_cfg = sona_core::network::global_network_proxy_config();
     match result {
         Ok(()) => complete_download_file(&temp_path, &final_path, expected_sha256.as_deref())
             .await
-            .map_err(|error| error.to_string()),
-        Err(error) => Err(error.to_string()),
+            .map_err(|error| {
+                sona_core::network::sanitize_proxy_error_text(&error.to_string(), &proxy_cfg)
+            }),
+        Err(error) => Err(sona_core::network::sanitize_proxy_error_text(
+            &error.to_string(),
+            &proxy_cfg,
+        )),
     }
 }
 
@@ -222,7 +228,9 @@ pub async fn download_preset_model_with_preferences(
 
     result
         .map(|path| path.to_string_lossy().into_owned())
-        .map_err(|error| error.to_string())
+        .map_err(|error| {
+            sona_core::network::sanitize_proxy_error_text(&error.to_string(), &proxy_cfg)
+        })
 }
 
 pub async fn download_preset_model_for_app<R: tauri::Runtime>(
@@ -297,7 +305,11 @@ pub async fn get_cuda_addon_status_with_preferences(
             inspection.update_available = inspection.version.as_deref() != Some(&release.version)
                 || !inspection.is_compatible;
         }
-        Err(error) => inspection.update_check_error = Some(error.to_string()),
+        Err(error) => {
+            inspection.update_check_error = Some(
+                sona_core::network::sanitize_global_proxy_error_text(&error.to_string()),
+            )
+        }
     }
     Ok(inspection)
 }
@@ -583,7 +595,9 @@ where
             if sona_core::runtime::cuda_addon::is_cuda_addon_active() {
                 let _ = hot_load_llama_cuda_backend().await;
             }
-            return Err(error.to_string());
+            return Err(sona_core::network::sanitize_global_proxy_error_text(
+                &error.to_string(),
+            ));
         }
     };
     hot_load_llama_cuda_backend().await?;

@@ -57,7 +57,12 @@ impl ModelsDevCatalog {
                     sona_core::network::sanitize_proxy_error_text(&msg, &proxy_cfg),
                 )
             })?;
-        builder.build().map_err(reqwest_port_error)
+        builder.build().map_err(|err| {
+            LlmPortError::new(
+                LlmPortErrorKind::Network,
+                sona_core::network::sanitize_proxy_error_text(&err.to_string(), &proxy_cfg),
+            )
+        })
     }
 
     pub fn with_endpoint_and_cache_dir(
@@ -84,7 +89,9 @@ impl ModelsDevCatalog {
             return Ok(client.clone());
         }
         let rebuilt = Self::build_http_client(self.timeout)?;
-        if let Ok(mut guard) = self.client.write() {
+        if sona_core::network::network_proxy_generation() == generation
+            && let Ok(mut guard) = self.client.write()
+        {
             *guard = Some((generation, rebuilt.clone()));
         }
         Ok(rebuilt)

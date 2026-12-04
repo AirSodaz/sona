@@ -36,6 +36,7 @@ export type UpdateStatus =
 export const UPTODATE_RESET_DELAY_MS = 6000;
 
 let uptodateResetTimer: NodeJS.Timeout | number | null = null;
+let installInFlight = false;
 
 export function clearUptodateResetTimer(): void {
   if (uptodateResetTimer !== null) {
@@ -205,24 +206,25 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
   installUpdate: async () => {
     const { updateInfo, status } = get();
 
-    if (!updateInfo || status === 'downloading' || status === 'installing') {
+    if (!updateInfo || installInFlight || status === 'downloading' || status === 'installing') {
       return;
     }
 
-    const allowed = await confirmDownloadOnMeteredNetwork({
-      itemLabel: `Sona v${updateInfo.version}`,
-    });
-    if (!allowed) {
-      return;
-    }
-
-    set({
-      status: 'downloading',
-      error: null,
-      progress: 0,
-    });
-
+    installInFlight = true;
     try {
+      const allowed = await confirmDownloadOnMeteredNetwork({
+        itemLabel: `Sona v${updateInfo.version}`,
+      });
+      if (!allowed) {
+        return;
+      }
+
+      set({
+        status: 'downloading',
+        error: null,
+        progress: 0,
+      });
+
       let downloaded = 0;
       let contentLength = 0;
 
@@ -274,6 +276,8 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
         progress: 0,
       }));
       await showUpdateError(error);
+    } finally {
+      installInFlight = false;
     }
   },
 

@@ -128,7 +128,8 @@ impl TestServer {
             .unwrap();
         WebDavObjectStore {
             config,
-            client,
+            client_cache: std::sync::Arc::new(parking_lot::RwLock::new(None)),
+            fixed_client: Some(client),
             server_url,
             root_url,
             known_collections: std::sync::Arc::new(parking_lot::RwLock::new(

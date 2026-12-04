@@ -71,12 +71,12 @@ pub struct UpdateArgs {
         help = "Target output path for downloaded package"
     )]
     pub output: Option<PathBuf>,
-    /// Legacy download mirror strategy: auto, direct, ghproxy, or ghnet.
+    /// Legacy download mirror strategy: auto, direct, ghproxy, ghnet, or hf-mirror.
     #[arg(
         long,
         value_name = "STRATEGY",
         value_parser = ["auto", "direct", "ghproxy", "ghnet", "hf-mirror"],
-        help = "Legacy download mirror strategy: auto, direct, ghproxy, or ghnet"
+        help = "Legacy download mirror strategy: auto, direct, ghproxy, ghnet, or hf-mirror"
     )]
     pub mirror: Option<String>,
 
@@ -138,7 +138,7 @@ pub struct UpdateArgs {
 }
 
 fn map_download_error(error: DownloadError) -> CliError {
-    let message = error.to_string();
+    let message = sona_core::network::sanitize_global_proxy_error_text(&error.to_string());
     match error {
         DownloadError::Cancelled => CliError::Cancelled(message),
         DownloadError::MeteredNetworkBlocked => CliError::Validation(message),
@@ -357,13 +357,16 @@ pub async fn run_update(
         }
     }
 
-    crate::network::enforce_cli_metered_policy(
+    if !crate::network::enforce_cli_metered_policy(
         args.metered_policy.as_deref(),
         args.allow_metered,
         args.yes,
         io,
     )
-    .await?;
+    .await?
+    {
+        return Ok(CliOutput::stderr("Update cancelled by user.\n".to_string()));
+    }
 
     // Setup cancellation and progress
     let cancel_notify = Arc::new(Notify::new());

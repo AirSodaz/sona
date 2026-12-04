@@ -122,7 +122,11 @@ impl EmbyClient {
             .json(&body)
             .send()
             .await
-            .map_err(|e| EmbyError::Network(e.to_string()))?;
+            .map_err(|e| {
+                EmbyError::Network(sona_core::network::sanitize_global_proxy_error_text(
+                    &e.without_url().to_string(),
+                ))
+            })?;
 
         let status = resp.status();
         if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
@@ -199,10 +203,11 @@ impl EmbyClient {
                 .query(&[("api_key", &self.config.api_key)]),
         );
 
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| EmbyError::Network(e.to_string()))?;
+        let resp = req.send().await.map_err(|e| {
+            EmbyError::Network(sona_core::network::sanitize_global_proxy_error_text(
+                &e.without_url().to_string(),
+            ))
+        })?;
 
         if resp.status() == reqwest::StatusCode::UNAUTHORIZED
             || resp.status() == reqwest::StatusCode::FORBIDDEN
@@ -299,10 +304,11 @@ impl EmbyClient {
         let url = self.url("/Library/MediaFolders");
         let req = self.apply_auth(client.get(&url).query(&[("api_key", &self.config.api_key)]));
 
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| EmbyError::Network(e.to_string()))?;
+        let resp = req.send().await.map_err(|e| {
+            EmbyError::Network(sona_core::network::sanitize_global_proxy_error_text(
+                &e.without_url().to_string(),
+            ))
+        })?;
 
         if resp.status() == reqwest::StatusCode::UNAUTHORIZED
             || resp.status() == reqwest::StatusCode::FORBIDDEN
@@ -380,10 +386,11 @@ impl EmbyClient {
 
         let client = self.http_client()?;
         let req = self.apply_auth(client.get(&url).query(&query));
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| EmbyError::Network(e.to_string()))?;
+        let resp = req.send().await.map_err(|e| {
+            EmbyError::Network(sona_core::network::sanitize_global_proxy_error_text(
+                &e.without_url().to_string(),
+            ))
+        })?;
 
         if resp.status() == reqwest::StatusCode::UNAUTHORIZED
             || resp.status() == reqwest::StatusCode::FORBIDDEN
@@ -555,10 +562,11 @@ impl EmbyClient {
             ("Fields", "MediaStreams"),
             ("api_key", &self.config.api_key),
         ]));
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| EmbyError::Network(e.to_string()))?;
+        let resp = req.send().await.map_err(|e| {
+            EmbyError::Network(sona_core::network::sanitize_global_proxy_error_text(
+                &e.without_url().to_string(),
+            ))
+        })?;
 
         if resp.status() == reqwest::StatusCode::UNAUTHORIZED
             || resp.status() == reqwest::StatusCode::FORBIDDEN
@@ -781,10 +789,11 @@ impl EmbyClient {
         let req = self
             .apply_auth(client.post(&url).query(&query))
             .header("X-Emby-Authorization", auth_header);
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| EmbyError::Network(e.to_string()))?;
+        let resp = req.send().await.map_err(|e| {
+            EmbyError::Network(sona_core::network::sanitize_global_proxy_error_text(
+                &e.without_url().to_string(),
+            ))
+        })?;
 
         let status = resp.status();
         if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
@@ -795,10 +804,11 @@ impl EmbyClient {
             return Err(EmbyError::PluginMissing);
         }
 
-        let body_text = resp
-            .text()
-            .await
-            .map_err(|e| EmbyError::Network(e.to_string()))?;
+        let body_text = resp.text().await.map_err(|e| {
+            EmbyError::Network(sona_core::network::sanitize_global_proxy_error_text(
+                &e.without_url().to_string(),
+            ))
+        })?;
 
         if !status.is_success() {
             check_plugin_response_body(&body_text)?;
@@ -847,10 +857,11 @@ impl EmbyClient {
                     .body(req.content.clone().into_bytes()),
             )
             .header("X-Emby-Authorization", auth_header);
-        let resp = request
-            .send()
-            .await
-            .map_err(|e| EmbyError::Network(e.to_string()))?;
+        let resp = request.send().await.map_err(|e| {
+            EmbyError::Network(sona_core::network::sanitize_global_proxy_error_text(
+                &e.without_url().to_string(),
+            ))
+        })?;
 
         let status = resp.status();
         if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
@@ -865,10 +876,11 @@ impl EmbyClient {
             return Err(EmbyError::DuplicateSubtitle);
         }
 
-        let body_text = resp
-            .text()
-            .await
-            .map_err(|e| EmbyError::Network(e.to_string()))?;
+        let body_text = resp.text().await.map_err(|e| {
+            EmbyError::Network(sona_core::network::sanitize_global_proxy_error_text(
+                &e.without_url().to_string(),
+            ))
+        })?;
 
         if !status.is_success() {
             check_plugin_response_body(&body_text)?;
@@ -899,10 +911,11 @@ impl EmbyClient {
                 .query(&[("api_key", &self.config.api_key)]),
         );
 
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| EmbyError::Network(e.to_string()))?;
+        let resp = req.send().await.map_err(|e| {
+            EmbyError::Network(sona_core::network::sanitize_global_proxy_error_text(
+                &e.without_url().to_string(),
+            ))
+        })?;
 
         if resp.status() == reqwest::StatusCode::UNAUTHORIZED
             || resp.status() == reqwest::StatusCode::FORBIDDEN
