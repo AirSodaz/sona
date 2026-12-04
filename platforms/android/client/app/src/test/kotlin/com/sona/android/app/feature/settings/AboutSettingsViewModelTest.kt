@@ -234,10 +234,10 @@ class AboutSettingsViewModelTest {
         )
         retryVm.checkForUpdates()
         mainDispatcherRule.dispatcher.scheduler.runCurrent()
-        retryVm.retryDownloadWithMirror(GitHubMirrorStrategy.GHPROXY)
+        retryVm.retryDownloadWithMirror(GitHubMirrorStrategy.GH_PROXY)
         mainDispatcherRule.dispatcher.scheduler.runCurrent()
         assertTrue(retryVm.state.value.showCellularConfirmDialog)
-        assertEquals(GitHubMirrorStrategy.GHPROXY, retryVm.state.value.githubMirror)
+        assertEquals(GitHubMirrorStrategy.GH_PROXY, retryVm.state.value.githubMirror)
     }
 
     @Test

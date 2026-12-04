@@ -42,13 +42,11 @@ impl ProxyAwareHttpClient {
         connect_timeout: std::time::Duration,
         timeout: std::time::Duration,
     ) -> Result<reqwest::Client, String> {
-        let mut builder = reqwest::Client::builder()
+        let builder = reqwest::Client::builder()
             .connect_timeout(connect_timeout)
             .timeout(timeout)
-            .user_agent(user_agent);
-        if allow_invalid_certs {
-            builder = builder.danger_accept_invalid_certs(true);
-        }
+            .user_agent(user_agent)
+            .danger_accept_invalid_certs(allow_invalid_certs);
         let proxy_cfg = sona_core::network::global_network_proxy_config();
         let builder = sona_core::apply_network_proxy_to_reqwest_builder!(builder, &proxy_cfg)
             .map_err(|err| sona_core::network::sanitize_proxy_error_text(&err, &proxy_cfg))?;
