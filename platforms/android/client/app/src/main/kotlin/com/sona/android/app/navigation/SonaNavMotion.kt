@@ -22,6 +22,8 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.CornerSize
@@ -38,6 +40,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
@@ -186,7 +190,7 @@ internal object SonaNavMotion {
         if (route == null) return false
         if (isSettingsSubSection(route, sectionArg)) return true
         return route == LIBRARY_DETAIL_ROUTE ||
-            route.startsWith("library/")
+                route.startsWith("library/")
     }
 
     fun isRootTab(route: String?, sectionArg: String? = null): Boolean {
@@ -206,7 +210,7 @@ internal object SonaNavMotion {
             return false
         }
         return isRootTab(initialRoute, initialSectionArg) &&
-            isRootTab(targetRoute, targetSectionArg)
+                isRootTab(targetRoute, targetSectionArg)
     }
 
     fun rootTabIndex(route: String?, sectionArg: String? = null): Int {
@@ -290,6 +294,7 @@ internal object SonaNavMotion {
                     NavMotionDirection.FORWARD
                 }
             }
+
             initialIsSub && targetIsRoot -> NavMotionDirection.BACKWARD
             else -> NavMotionDirection.FORWARD
         }
@@ -399,14 +404,14 @@ internal fun sonaSubPageExitToRight(
  */
 internal fun sonaTwoPaneSectionTransition(): ContentTransform =
     (
-        fadeIn(animationSpec = SonaNavMotion.effectsSpringSpec()) +
-            slideInVertically(
-                initialOffsetY = { fullHeight ->
-                    (fullHeight * SonaNavMotion.PEER_TAB_VERTICAL_ENTER_FRACTION).toInt()
-                },
-                animationSpec = SonaNavMotion.spatialSpringSpec(),
-            )
-    ) togetherWith fadeOut(animationSpec = SonaNavMotion.fastEffectsSpringSpec())
+            fadeIn(animationSpec = SonaNavMotion.effectsSpringSpec()) +
+                    slideInVertically(
+                        initialOffsetY = { fullHeight ->
+                            (fullHeight * SonaNavMotion.PEER_TAB_VERTICAL_ENTER_FRACTION).toInt()
+                        },
+                        animationSpec = SonaNavMotion.spatialSpringSpec(),
+                    )
+            ) togetherWith fadeOut(animationSpec = SonaNavMotion.fastEffectsSpringSpec())
 
 /**
  * Directional Shared Axis X for intra-screen workspace tabs (e.g. Transcript <-> AI Summary).
@@ -414,27 +419,29 @@ internal fun sonaTwoPaneSectionTransition(): ContentTransform =
 internal fun sonaDirectionalPaneTransition(direction: NavMotionDirection): ContentTransform =
     when (direction) {
         NavMotionDirection.FORWARD -> (
-            slideInHorizontally(
-                initialOffsetX = { fullWidth -> (fullWidth * SonaNavMotion.DETAIL_TAB_OFFSET_FRACTION).toInt() },
-                animationSpec = SonaNavMotion.fastSpatialSpringSpec(),
-            ) + fadeIn(animationSpec = SonaNavMotion.effectsSpringSpec())
-            ) togetherWith (
-            slideOutHorizontally(
-                targetOffsetX = { fullWidth -> -(fullWidth * SonaNavMotion.DETAIL_TAB_OFFSET_FRACTION).toInt() },
-                animationSpec = SonaNavMotion.fastSpatialSpringSpec(),
-            ) + fadeOut(animationSpec = SonaNavMotion.fastEffectsSpringSpec())
-            )
+                slideInHorizontally(
+                    initialOffsetX = { fullWidth -> (fullWidth * SonaNavMotion.DETAIL_TAB_OFFSET_FRACTION).toInt() },
+                    animationSpec = SonaNavMotion.fastSpatialSpringSpec(),
+                ) + fadeIn(animationSpec = SonaNavMotion.effectsSpringSpec())
+                ) togetherWith (
+                slideOutHorizontally(
+                    targetOffsetX = { fullWidth -> -(fullWidth * SonaNavMotion.DETAIL_TAB_OFFSET_FRACTION).toInt() },
+                    animationSpec = SonaNavMotion.fastSpatialSpringSpec(),
+                ) + fadeOut(animationSpec = SonaNavMotion.fastEffectsSpringSpec())
+                )
+
         NavMotionDirection.BACKWARD -> (
-            slideInHorizontally(
-                initialOffsetX = { fullWidth -> -(fullWidth * SonaNavMotion.DETAIL_TAB_OFFSET_FRACTION).toInt() },
-                animationSpec = SonaNavMotion.fastSpatialSpringSpec(),
-            ) + fadeIn(animationSpec = SonaNavMotion.effectsSpringSpec())
-            ) togetherWith (
-            slideOutHorizontally(
-                targetOffsetX = { fullWidth -> (fullWidth * SonaNavMotion.DETAIL_TAB_OFFSET_FRACTION).toInt() },
-                animationSpec = SonaNavMotion.fastSpatialSpringSpec(),
-            ) + fadeOut(animationSpec = SonaNavMotion.fastEffectsSpringSpec())
-            )
+                slideInHorizontally(
+                    initialOffsetX = { fullWidth -> -(fullWidth * SonaNavMotion.DETAIL_TAB_OFFSET_FRACTION).toInt() },
+                    animationSpec = SonaNavMotion.fastSpatialSpringSpec(),
+                ) + fadeIn(animationSpec = SonaNavMotion.effectsSpringSpec())
+                ) togetherWith (
+                slideOutHorizontally(
+                    targetOffsetX = { fullWidth -> (fullWidth * SonaNavMotion.DETAIL_TAB_OFFSET_FRACTION).toInt() },
+                    animationSpec = SonaNavMotion.fastSpatialSpringSpec(),
+                ) + fadeOut(animationSpec = SonaNavMotion.fastEffectsSpringSpec())
+                )
+
         NavMotionDirection.NONE -> EnterTransition.None togetherWith ExitTransition.None
     }
 
@@ -443,12 +450,12 @@ internal fun sonaDirectionalPaneTransition(direction: NavMotionDirection): Conte
  */
 internal fun sonaFadeThroughTransition(): ContentTransform =
     (
-        fadeIn(animationSpec = SonaNavMotion.effectsSpringSpec()) +
-            scaleIn(
-                initialScale = 0.96f,
-                animationSpec = SonaNavMotion.fastSpatialSpringSpec(),
-            )
-        ) togetherWith fadeOut(animationSpec = SonaNavMotion.fastEffectsSpringSpec())
+            fadeIn(animationSpec = SonaNavMotion.effectsSpringSpec()) +
+                    scaleIn(
+                        initialScale = 0.96f,
+                        animationSpec = SonaNavMotion.fastSpatialSpringSpec(),
+                    )
+            ) togetherWith fadeOut(animationSpec = SonaNavMotion.fastEffectsSpringSpec())
 
 internal fun resolvePeerTabTransitionStyle(
     direction: NavMotionDirection,
@@ -457,7 +464,7 @@ internal fun resolvePeerTabTransitionStyle(
     NavMotionDirection.NONE -> PeerTabTransitionStyle.NONE
     NavMotionDirection.FORWARD,
     NavMotionDirection.BACKWARD,
-    -> if (useRailNavigation) {
+        -> if (useRailNavigation) {
         PeerTabTransitionStyle.VERTICAL_FADE_THROUGH
     } else {
         PeerTabTransitionStyle.HORIZONTAL_SLIDE
@@ -477,6 +484,7 @@ internal fun peerTabEnterTransition(
         },
         animationSpec = SonaNavMotion.spatialSpringSpec(),
     )
+
     PeerTabTransitionStyle.HORIZONTAL_SLIDE -> {
         val sign = if (direction == NavMotionDirection.FORWARD) 1 else -1
         slideInHorizontally(
@@ -503,6 +511,7 @@ internal fun peerTabExitTransition(
         },
         animationSpec = SonaNavMotion.spatialSpringSpec(),
     )
+
     PeerTabTransitionStyle.HORIZONTAL_SLIDE -> {
         val sign = if (direction == NavMotionDirection.FORWARD) -1 else 1
         slideOutHorizontally(
@@ -563,7 +572,8 @@ internal fun AnimatedContentTransitionScope<NavBackStackEntry>.sonaPopEnterTrans
     return when (direction) {
         NavMotionDirection.BACKWARD,
         NavMotionDirection.FORWARD,
-        -> sonaSubPageEnterFromLeft()
+            -> sonaSubPageEnterFromLeft()
+
         NavMotionDirection.NONE -> EnterTransition.None
     }
 }
@@ -581,7 +591,8 @@ internal fun AnimatedContentTransitionScope<NavBackStackEntry>.sonaPopExitTransi
     return when (direction) {
         NavMotionDirection.BACKWARD,
         NavMotionDirection.FORWARD,
-        -> sonaSubPageExitToRight()
+            -> sonaSubPageExitToRight()
+
         NavMotionDirection.NONE -> ExitTransition.None
     }
 }
@@ -601,9 +612,10 @@ internal fun AnimatedContentTransitionScope<NavBackStackEntry>.sonaPredictivePop
     return when (direction) {
         NavMotionDirection.BACKWARD,
         NavMotionDirection.FORWARD,
-        -> sonaSubPageEnterFromLeft(
+            -> sonaSubPageEnterFromLeft(
             offsetFraction = -SonaNavMotion.EXIT_OFFSET_FRACTION * sign,
         )
+
         NavMotionDirection.NONE -> EnterTransition.None
     }
 }
@@ -624,11 +636,12 @@ internal fun AnimatedContentTransitionScope<NavBackStackEntry>.sonaPredictivePop
     return when (direction) {
         NavMotionDirection.BACKWARD,
         NavMotionDirection.FORWARD,
-        -> sonaSubPageExitToRight(
+            -> sonaSubPageExitToRight(
             directionSign = sign,
             transformOrigin = origin,
             fadeSpec = SonaNavMotion.predictivePopFadeOutSpec(),
         )
+
         NavMotionDirection.NONE -> ExitTransition.None
     }
 }
@@ -842,5 +855,32 @@ internal fun SonaParentPageTransitionContainer(
             },
     ) {
         content()
+    }
+}
+
+/**
+ * Consumes pointer events in the initial pass while [blockedProvider] returns `true` so
+ * dismissing overlays and sub-pages cannot accidentally trigger child click targets mid-exit.
+ */
+@Composable
+internal fun Modifier.blockPointerEventsWhen(
+    blockedProvider: () -> Boolean,
+): Modifier {
+    val currentBlockedProvider by rememberUpdatedState(blockedProvider)
+    return pointerInput(Unit) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            if (!currentBlockedProvider()) {
+                return@awaitEachGesture
+            }
+            down.consume()
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                event.changes.forEach { it.consume() }
+                if (event.changes.none { it.pressed }) {
+                    break
+                }
+            }
+        }
     }
 }

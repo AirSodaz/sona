@@ -18,14 +18,29 @@ class SonaFloatingDockTest {
         assertTrue(SonaFloatingDockDefaults.shouldShow("library/rec-456"))
         assertTrue(SonaFloatingDockDefaults.shouldShow("library/{historyId}"))
         assertTrue(SonaFloatingDockDefaults.shouldShow("settings"))
-        assertTrue(SonaFloatingDockDefaults.shouldShow("settings?section={section}", sectionArg = null))
-        assertTrue(SonaFloatingDockDefaults.shouldShow("settings?section={section}", sectionArg = ""))
+        assertTrue(
+            SonaFloatingDockDefaults.shouldShow(
+                "settings?section={section}",
+                sectionArg = null
+            )
+        )
+        assertTrue(
+            SonaFloatingDockDefaults.shouldShow(
+                "settings?section={section}",
+                sectionArg = ""
+            )
+        )
         assertTrue(SonaFloatingDockDefaults.shouldShow("settings?section=appearance"))
         assertTrue(SonaFloatingDockDefaults.shouldShow("settings?section=sync"))
         assertTrue(SonaFloatingDockDefaults.shouldShow("settings?section=recognition"))
         assertTrue(SonaFloatingDockDefaults.shouldShow("settings?section=llm"))
         assertTrue(SonaFloatingDockDefaults.shouldShow("settings?section=about"))
-        assertTrue(SonaFloatingDockDefaults.shouldShow("settings?section={section}", sectionArg = "appearance"))
+        assertTrue(
+            SonaFloatingDockDefaults.shouldShow(
+                "settings?section={section}",
+                sectionArg = "appearance"
+            )
+        )
         assertFalse(SonaFloatingDockDefaults.shouldShow("home"))
         assertFalse(SonaFloatingDockDefaults.shouldShow(null))
     }
@@ -98,11 +113,17 @@ class SonaFloatingDockTest {
         assertEquals(10.dp, SonaFloatingDockDefaults.ItemSpacing)
         assertEquals(72.dp, SonaFloatingDockDefaults.TabMinWidth)
 
-        assertEquals(SonaFloatingDockDefaults.ContainerShape, SonaNavigationRailDefaults.ContainerShape)
+        assertEquals(
+            SonaFloatingDockDefaults.ContainerShape,
+            SonaNavigationRailDefaults.ContainerShape
+        )
         assertEquals(SonaFloatingDockDefaults.PillShape, SonaNavigationRailDefaults.PillShape)
         assertEquals(SonaFloatingDockDefaults.CaptureShape, SonaNavigationRailDefaults.CaptureShape)
         assertEquals(SonaFloatingDockDefaults.Elevation, SonaNavigationRailDefaults.Elevation)
-        assertEquals(SonaFloatingDockDefaults.CreateButtonSize, SonaNavigationRailDefaults.CreateButtonSize)
+        assertEquals(
+            SonaFloatingDockDefaults.CreateButtonSize,
+            SonaNavigationRailDefaults.CreateButtonSize
+        )
         assertEquals(SonaFloatingDockDefaults.ItemSpacing, SonaNavigationRailDefaults.ItemSpacing)
         assertEquals(12.dp, SonaNavigationRailDefaults.OuterStartMargin)
         assertEquals(12.dp, SonaNavigationRailDefaults.OuterEndMargin)
@@ -190,7 +211,10 @@ class SonaFloatingDockTest {
             fontScale = 1.5f,
             isActiveRecording = true,
         )
-        assertEquals(SonaFloatingDockDefaults.IconOnlyTabMinWidth, activeRecordingLargeFont.tabMinWidth)
+        assertEquals(
+            SonaFloatingDockDefaults.IconOnlyTabMinWidth,
+            activeRecordingLargeFont.tabMinWidth
+        )
         assertFalse(activeRecordingLargeFont.showTabLabels)
     }
 

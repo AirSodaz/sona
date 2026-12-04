@@ -30,7 +30,6 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -89,7 +88,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
@@ -156,13 +154,13 @@ internal object SonaAdaptiveNavigationPolicy {
         isSelectionActive: Boolean,
         isRecordingActive: Boolean,
     ): Boolean = isRecordingActive ||
-        (route?.substringBefore('?') == SonaDestination.LIBRARY.route && !isSelectionActive)
+            (route?.substringBefore('?') == SonaDestination.LIBRARY.route && !isSelectionActive)
 }
 
 internal fun LiveRecordingState.isCaptureActive(): Boolean =
     this is LiveRecordingState.Preparing ||
-        this is LiveRecordingState.Recording ||
-        this is LiveRecordingState.Stopping
+            this is LiveRecordingState.Recording ||
+            this is LiveRecordingState.Stopping
 
 @Immutable
 internal data class NavItemAppearance(
@@ -612,7 +610,7 @@ internal fun SonaCreateActionButton(
 ) {
     val isActive = recordingState.isCaptureActive()
     val isBusy = recordingState is LiveRecordingState.Preparing ||
-        recordingState is LiveRecordingState.Stopping
+            recordingState is LiveRecordingState.Stopping
     val isPaused = (recordingState as? LiveRecordingState.Recording)?.isPaused == true
     val elapsedMillis = (recordingState as? LiveRecordingState.Recording)?.elapsedMillis ?: 0L
     val motionScheme = MaterialTheme.motionScheme
@@ -656,12 +654,18 @@ internal fun SonaCreateActionButton(
             targetState = isActive,
             transitionSpec = {
                 (
-                    fadeIn(animationSpec = motionScheme.fastEffectsSpec()) +
-                        scaleIn(initialScale = 0.86f, animationSpec = motionScheme.fastSpatialSpec())
-                    ) togetherWith (
-                    fadeOut(animationSpec = motionScheme.fastEffectsSpec()) +
-                        scaleOut(targetScale = 0.86f, animationSpec = motionScheme.fastSpatialSpec())
-                    ) using SizeTransform(clip = false)
+                        fadeIn(animationSpec = motionScheme.fastEffectsSpec()) +
+                                scaleIn(
+                                    initialScale = 0.86f,
+                                    animationSpec = motionScheme.fastSpatialSpec()
+                                )
+                        ) togetherWith (
+                        fadeOut(animationSpec = motionScheme.fastEffectsSpec()) +
+                                scaleOut(
+                                    targetScale = 0.86f,
+                                    animationSpec = motionScheme.fastSpatialSpec()
+                                )
+                        ) using SizeTransform(clip = false)
             },
             contentAlignment = Alignment.Center,
             label = "createActionButtonContent",
@@ -705,7 +709,10 @@ internal fun SonaCreateActionButton(
                             )
                             .padding(horizontal = 6.dp, vertical = 8.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
+                        verticalArrangement = Arrangement.spacedBy(
+                            3.dp,
+                            Alignment.CenterVertically
+                        ),
                     ) {
                         statusIndicator()
                         timerText()
@@ -716,7 +723,10 @@ internal fun SonaCreateActionButton(
                             .defaultMinSize(minHeight = SonaNavChromeTokens.CreateButtonSize)
                             .padding(horizontal = timerHorizontalPadding, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        horizontalArrangement = Arrangement.spacedBy(
+                            8.dp,
+                            Alignment.CenterHorizontally
+                        ),
                     ) {
                         statusIndicator()
                         timerText()
@@ -760,6 +770,7 @@ internal object SonaCreateMenuGeometry {
             } else {
                 anchorRect.right - cardWidthPx
             }
+
             SonaCreateMenuPlacement.END_TOP -> if (layoutDirection == LayoutDirection.Rtl) {
                 anchorRect.left - menuGapPx - cardWidthPx
             } else {
@@ -813,6 +824,7 @@ internal object SonaCreateMenuGeometry {
                     bottom = bottom,
                 )
             }
+
             SonaCreateMenuPlacement.END_TOP -> {
                 val top = lerp(anchorRect.top, targetRect.top, progress)
                 val (left, right) = if (layoutDirection == LayoutDirection.Rtl) {
@@ -1020,7 +1032,8 @@ internal fun SonaCreateMenuOverlay(
                     }
 
                     val targetWidthPx = contentPlaceables.maxOfOrNull { it.width }?.toFloat() ?: 0f
-                    val targetHeightPx = contentPlaceables.maxOfOrNull { it.height }?.toFloat() ?: 0f
+                    val targetHeightPx =
+                        contentPlaceables.maxOfOrNull { it.height }?.toFloat() ?: 0f
                     val targetRect = SonaCreateMenuGeometry.resolveTargetRect(
                         anchorRect = relativeAnchor,
                         cardWidthPx = targetWidthPx,
@@ -1128,36 +1141,46 @@ internal fun SonaCreateMenuOverlay(
             )
             val toggleCanClick = expanded || !actionDispatched
 
-            Surface(
-                onClick = {
-                    if (expanded) {
-                        onDismiss()
-                    } else if (!actionDispatched) {
-                        onReopen()
+            Layout(
+                modifier = Modifier.fillMaxSize(),
+                content = {
+                    Surface(
+                        onClick = {
+                            if (expanded) {
+                                onDismiss()
+                            } else if (!actionDispatched) {
+                                onReopen()
+                            }
+                        },
+                        enabled = toggleCanClick,
+                        modifier = Modifier
+                            .size(width = anchorWidthDp, height = anchorHeightDp)
+                            .semantics { contentDescription = toggleDesc },
+                        shape = toggleShape,
+                        color = buttonContainerColor,
+                        contentColor = buttonContentColor,
+                        shadowElevation = anchorElevation,
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = null,
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .graphicsLayer { rotationZ = buttonRotation },
+                            )
+                        }
                     }
                 },
-                enabled = toggleCanClick,
-                modifier = Modifier
-                    .offset {
-                        IntOffset(
-                            x = relativeAnchor.left.roundToInt(),
-                            y = relativeAnchor.top.roundToInt(),
-                        )
-                    }
-                    .size(width = anchorWidthDp, height = anchorHeightDp)
-                    .semantics { contentDescription = toggleDesc },
-                shape = toggleShape,
-                color = buttonContainerColor,
-                contentColor = buttonContentColor,
-                shadowElevation = anchorElevation,
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = null,
-                        modifier = Modifier
-                            .size(24.dp)
-                            .graphicsLayer { rotationZ = buttonRotation },
+            ) { measurables, constraints ->
+                val togglePlaceable = measurables.first().measure(
+                    constraints.copy(minWidth = 0, minHeight = 0),
+                )
+                layout(constraints.maxWidth, constraints.maxHeight) {
+                    // Place in physical root-relative coordinates so RTL mirroring does not flip X.
+                    togglePlaceable.place(
+                        x = relativeAnchor.left.roundToInt(),
+                        y = relativeAnchor.top.roundToInt(),
                     )
                 }
             }

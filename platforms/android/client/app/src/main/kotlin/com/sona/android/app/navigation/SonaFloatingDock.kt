@@ -77,7 +77,10 @@ object SonaFloatingDockDefaults {
     val IconOnlyActiveThreshold = 300.dp
     val IconOnlyIdleThreshold = 260.dp
 
-    fun shouldShow(route: String?, @Suppress("UNUSED_PARAMETER") sectionArg: String? = null): Boolean =
+    fun shouldShow(
+        route: String?,
+        @Suppress("UNUSED_PARAMETER") sectionArg: String? = null
+    ): Boolean =
         SonaDestination.entries.any { it.matches(route) }
 
     internal fun resolveLayoutSpec(
@@ -89,7 +92,7 @@ object SonaFloatingDockDefaults {
         val effectiveWidthDp = (availableWidthDp.value / safeFontScale).dp
         val isExtraNarrow = effectiveWidthDp < ExtraNarrowThreshold
         val iconOnly = (isActiveRecording && effectiveWidthDp < IconOnlyActiveThreshold) ||
-            effectiveWidthDp < IconOnlyIdleThreshold
+                effectiveWidthDp < IconOnlyIdleThreshold
         return when {
             iconOnly -> SonaFloatingDockLayoutSpec(
                 tabMinWidth = IconOnlyTabMinWidth,
@@ -99,6 +102,7 @@ object SonaFloatingDockDefaults {
                 timerHorizontalPadding = CompactTimerHorizontalPadding,
                 showTabLabels = false,
             )
+
             isExtraNarrow -> SonaFloatingDockLayoutSpec(
                 tabMinWidth = CompactTabMinWidth,
                 tabHorizontalPadding = 10.dp,
@@ -107,6 +111,7 @@ object SonaFloatingDockDefaults {
                 timerHorizontalPadding = CompactTimerHorizontalPadding,
                 showTabLabels = true,
             )
+
             else -> SonaFloatingDockLayoutSpec(
                 tabMinWidth = TabMinWidth,
                 tabHorizontalPadding = 14.dp,

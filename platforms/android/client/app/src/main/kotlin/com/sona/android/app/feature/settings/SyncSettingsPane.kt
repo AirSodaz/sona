@@ -116,13 +116,14 @@ internal fun SyncSettingsPane(
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
 
-    val createVaultHelper: (SyncProviderConfig, String?, SyncPreset, String, Boolean) -> Unit = { provider, targetVaultId, presetScope, master, createRecovery ->
-        if (onCreateWithVaultId != null) {
-            onCreateWithVaultId(provider, presetScope, master, targetVaultId, createRecovery)
-        } else {
-            onCreate(provider, presetScope, master)
+    val createVaultHelper: (SyncProviderConfig, String?, SyncPreset, String, Boolean) -> Unit =
+        { provider, targetVaultId, presetScope, master, createRecovery ->
+            if (onCreateWithVaultId != null) {
+                onCreateWithVaultId(provider, presetScope, master, targetVaultId, createRecovery)
+            } else {
+                onCreate(provider, presetScope, master)
+            }
         }
-    }
 
     Box(modifier = modifier.fillMaxSize()) {
         Column(
@@ -152,7 +153,10 @@ internal fun SyncSettingsPane(
                     colors = CardDefaults.outlinedCardColors(
                         containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f),
                     ),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                    border = BorderStroke(
+                        1.dp,
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+                    ),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
@@ -200,8 +204,16 @@ internal fun SyncSettingsPane(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Icon(Icons.Rounded.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error)
-                        Text(text = err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                        Icon(
+                            Icons.Rounded.Warning,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                        Text(
+                            text = err,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
                     }
                 }
             }
@@ -244,7 +256,8 @@ internal fun SyncSettingsPane(
                                     when {
                                         vaults.isEmpty() -> {
                                             if (isRecoveryMode) {
-                                                externalSetupErrorRes = R.string.sync_recovery_no_vault_found
+                                                externalSetupErrorRes =
+                                                    R.string.sync_recovery_no_vault_found
                                             } else {
                                                 createVaultHelper(
                                                     providerConfig,
@@ -255,11 +268,13 @@ internal fun SyncSettingsPane(
                                                 )
                                             }
                                         }
+
                                         vaults.size == 1 -> onJoin(
                                             providerConfig,
                                             vaults.first().vaultId,
                                             setupForm.masterPassword,
                                         )
+
                                         else -> {
                                             pendingConnectProvider = providerConfig
                                             discoveredVaultsToResolve = vaults
@@ -327,6 +342,7 @@ internal fun SyncSettingsPane(
                         s3ForcePathStyle = payload.forcePathStyle,
                         vaultId = payload.vaultId,
                     )
+
                     is SyncPairingPayload.WebDav -> setupForm.copy(
                         protocolType = SyncProtocolType.WEBDAV,
                         selectedWebDavPreset = detectProviderPresetId(payload.serverUrl),

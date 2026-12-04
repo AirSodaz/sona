@@ -77,6 +77,7 @@ import com.sona.android.app.navigation.NavMotionDirection
 import com.sona.android.app.navigation.SonaNavMotion
 import com.sona.android.app.navigation.SonaParentPageTransitionContainer
 import com.sona.android.app.navigation.SonaSubPageTransitionContainer
+import com.sona.android.app.navigation.blockPointerEventsWhen
 import com.sona.android.app.navigation.sonaParentInteractiveDepthLayer
 import com.sona.android.app.navigation.sonaSubPageEnterFromLeft
 import com.sona.android.app.navigation.sonaSubPageEnterFromRight
@@ -248,6 +249,7 @@ internal fun SettingsScreen(
     }
     var predictiveCancelJob by remember { mutableStateOf<Job?>(null) }
     var predictiveBackActive by remember { mutableStateOf(false) }
+    var predictiveBackCommitting by remember { mutableStateOf(false) }
     val predictiveBackProgress = remember { Animatable(0f) }
     var predictiveBackEdge by remember { mutableIntStateOf(0) }
     var suppressNextAnimatedContent by remember { mutableStateOf(false) }
@@ -284,7 +286,8 @@ internal fun SettingsScreen(
     val showingSinglePaneList = !isTwoPane && parsedDetailStack.isEmpty()
     val showingSinglePaneDetail = !isTwoPane && parsedDetailStack.isNotEmpty()
     val canNavigateBack = !isTwoPane && parsedDetailStack.isNotEmpty()
-    val showDetailBack = canNavigateBack || (isTwoPane && initialSection != null && onCloseToLibrary != null)
+    val showDetailBack =
+        canNavigateBack || (isTwoPane && initialSection != null && onCloseToLibrary != null)
     val consumeCloudCredentialFocusSession = {
         if (cloudCredentialFocusSessionActive) {
             cloudCredentialFocusSessionActive = false
@@ -295,6 +298,7 @@ internal fun SettingsScreen(
         predictiveCancelJob?.cancel()
         predictiveCancelJob = null
         predictiveBackActive = false
+        predictiveBackCommitting = false
         suppressNextAnimatedContent = false
         scope.launch { predictiveBackProgress.snapTo(0f) }
         selectedSectionRoute = section.route
@@ -320,6 +324,7 @@ internal fun SettingsScreen(
         predictiveCancelJob?.cancel()
         predictiveCancelJob = null
         predictiveBackActive = false
+        predictiveBackCommitting = false
         suppressNextAnimatedContent = false
         scope.launch { predictiveBackProgress.snapTo(0f) }
         consumeCloudCredentialFocusSession()
@@ -383,122 +388,123 @@ internal fun SettingsScreen(
         }
     }
 
-    val renderDetailScaffold: @Composable (SettingsSection, Boolean) -> Unit = { sectionToRender, detailShowBack ->
-        val pageScrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
-        LaunchedEffect(sectionToRender, isTwoPane) {
-            if (isTwoPane) {
-                pageScrollBehavior.state.contentOffset = 0f
+    val renderDetailScaffold: @Composable (SettingsSection, Boolean) -> Unit =
+        { sectionToRender, detailShowBack ->
+            val pageScrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
+            LaunchedEffect(sectionToRender, isTwoPane) {
+                if (isTwoPane) {
+                    pageScrollBehavior.state.contentOffset = 0f
+                }
+            }
+            SettingsDetailScaffold(
+                section = sectionToRender,
+                showBack = detailShowBack,
+                onBack = navigateBack,
+                scrollBehavior = pageScrollBehavior,
+            ) {
+                SettingsDetailPane(
+                    section = sectionToRender,
+                    isTwoPane = isTwoPane,
+                    bootstrapState = bootstrapState,
+                    appearanceState = appearanceState,
+                    onlineModelsState = onlineModelsState,
+                    recognitionSettingsState = recognitionSettingsState,
+                    syncState = syncState,
+                    generalDiagnosticsState = generalDiagnosticsState,
+                    aboutState = aboutState,
+                    llmState = llmState,
+                    requestCloudCredentialFocus = cloudCredentialFocusSessionActive,
+                    onCloudCredentialFocusConsumed = consumeCloudCredentialFocusSession,
+                    onThemeModeChanged = onThemeModeChanged,
+                    onPureBlackDarkChanged = onPureBlackDarkChanged,
+                    onSelectSystemDynamicColor = onSelectSystemDynamicColor,
+                    onSelectPalettePreset = onSelectPalettePreset,
+                    onCustomSeedColorChanged = onCustomSeedColorChanged,
+                    onPaletteStyleChanged = onPaletteStyleChanged,
+                    onContrastLevelChanged = onContrastLevelChanged,
+                    onAboutDisposed = onAboutDisposed,
+                    onCheckForUpdates = onCheckForUpdates,
+                    onDownloadUpdate = onDownloadUpdate,
+                    onCancelUpdateDownload = onCancelUpdateDownload,
+                    onInstallUpdate = onInstallUpdate,
+                    onIgnoreUpdate = onIgnoreUpdate,
+                    onClearIgnoredUpdate = onClearIgnoredUpdate,
+                    onConfirmCellularUpdateDownload = onConfirmCellularUpdateDownload,
+                    onDismissCellularUpdateDownload = onDismissCellularUpdateDownload,
+                    onOpenInstallPermissionSettings = onOpenInstallPermissionSettings,
+                    onDismissInstallPermissionDialog = onDismissInstallPermissionDialog,
+                    onRetryUpdateWithMirror = onRetryUpdateWithMirror,
+                    onGeneralDiagnosticsShown = onGeneralDiagnosticsShown,
+                    onAutoCheckUpdatesChanged = onAutoCheckUpdatesChanged,
+                    onGitHubMirrorChanged = onGitHubMirrorChanged,
+                    onGitHubCustomMirrorUrlChanged = onGitHubCustomMirrorUrlChanged,
+                    onHuggingFaceMirrorChanged = onHuggingFaceMirrorChanged,
+                    onHuggingFaceCustomMirrorUrlChanged = onHuggingFaceCustomMirrorUrlChanged,
+                    onMeteredDownloadPolicyChanged = onMeteredDownloadPolicyChanged,
+                    onRefreshNetworkStatus = onRefreshNetworkStatus,
+                    onConfirmMeteredModelDownload = onConfirmMeteredModelDownload,
+                    onDismissMeteredModelDialogs = onDismissMeteredModelDialogs,
+                    onLogLevelChanged = onLogLevelChanged,
+                    onRefreshDiagnostics = onRefreshDiagnostics,
+                    onClearTempCaches = onClearTempCaches,
+                    onExportLogs = onExportLogs,
+                    onClearLogs = onClearLogs,
+                    onBuildDiagnosticReport = onBuildDiagnosticReport,
+                    onDismissGeneralNotice = onDismissGeneralNotice,
+                    onOpenModelsSettings = { target ->
+                        pushDetailSection(target, false)
+                    },
+                    onOpenOnlineProvider = onOpenOnlineProvider,
+                    onCloudApiKeyInputChanged = onCloudApiKeyInputChanged,
+                    onSaveCloudApiKey = onSaveCloudApiKey,
+                    onClearCloudApiKey = onClearCloudApiKey,
+                    onUpdateOnlineProviderField = onUpdateOnlineProviderField,
+                    onSetOnlineModelAdded = onSetOnlineModelAdded,
+                    onTestOnlineModelConnection = onTestOnlineModelConnection,
+                    onSelectModel = onSelectModel,
+                    onDownloadLocalModel = onDownloadLocalModel,
+                    onValidateLocalModel = onValidateLocalModel,
+                    onDeleteLocalModel = onDeleteLocalModel,
+                    onRefreshRecognitionCatalog = onRefreshRecognitionCatalog,
+                    onRefreshSync = onRefreshSync,
+                    onTestSyncProvider = onTestSyncProvider,
+                    onCreateSync = onCreateSync,
+                    onJoinSync = onJoinSync,
+                    onUnlockSync = onUnlockSync,
+                    onUnlockSyncWithRecovery = onUnlockSyncWithRecovery,
+                    onRunSync = onRunSync,
+                    onPauseSync = onPauseSync,
+                    onLockSync = onLockSync,
+                    onDisconnectSync = onDisconnectSync,
+                    onGenerateSyncRecoveryKey = onGenerateSyncRecoveryKey,
+                    onExportSyncRecoveryKey = onExportSyncRecoveryKey,
+                    onConsumeSyncRecoveryKey = onConsumeSyncRecoveryKey,
+                    onResolveSyncConflict = onResolveSyncConflict,
+                    onLoadSyncConflict = onLoadSyncConflict,
+                    onChangeSyncPreset = onChangeSyncPreset,
+                    onChangeSyncPassword = onChangeSyncPassword,
+                    onDiscoverSyncVaults = onDiscoverSyncVaults,
+                    onCreateSyncWithVaultId = onCreateSyncWithVaultId,
+                    onApplySyncPairingToken = onApplySyncPairingToken,
+                    onClearSyncPairingNotice = onClearSyncPairingNotice,
+                    onGetSyncPairingToken = onGetSyncPairingToken,
+                    onClearSyncTestStatus = onClearSyncTestStatus,
+                    onClearSyncPasswordChangedSuccess = onClearSyncPasswordChangedSuccess,
+                    onLlmProvider = onLlmProvider,
+                    onLlmModel = onLlmModel,
+                    onLlmBaseUrl = onLlmBaseUrl,
+                    onLlmPath = onLlmPath,
+                    onLlmVersion = onLlmVersion,
+                    onLlmApiKey = onLlmApiKey,
+                    onLlmSave = onLlmSave,
+                    onLlmClear = onLlmClear,
+                    extraBottomPadding = bottomOverlayPadding,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                )
             }
         }
-        SettingsDetailScaffold(
-            section = sectionToRender,
-            showBack = detailShowBack,
-            onBack = navigateBack,
-            scrollBehavior = pageScrollBehavior,
-        ) {
-            SettingsDetailPane(
-                section = sectionToRender,
-                isTwoPane = isTwoPane,
-                bootstrapState = bootstrapState,
-                appearanceState = appearanceState,
-                onlineModelsState = onlineModelsState,
-                recognitionSettingsState = recognitionSettingsState,
-                syncState = syncState,
-                generalDiagnosticsState = generalDiagnosticsState,
-                aboutState = aboutState,
-                llmState = llmState,
-                requestCloudCredentialFocus = cloudCredentialFocusSessionActive,
-                onCloudCredentialFocusConsumed = consumeCloudCredentialFocusSession,
-                onThemeModeChanged = onThemeModeChanged,
-                onPureBlackDarkChanged = onPureBlackDarkChanged,
-                onSelectSystemDynamicColor = onSelectSystemDynamicColor,
-                onSelectPalettePreset = onSelectPalettePreset,
-                onCustomSeedColorChanged = onCustomSeedColorChanged,
-                onPaletteStyleChanged = onPaletteStyleChanged,
-                onContrastLevelChanged = onContrastLevelChanged,
-                onAboutDisposed = onAboutDisposed,
-                onCheckForUpdates = onCheckForUpdates,
-                onDownloadUpdate = onDownloadUpdate,
-                onCancelUpdateDownload = onCancelUpdateDownload,
-                onInstallUpdate = onInstallUpdate,
-                onIgnoreUpdate = onIgnoreUpdate,
-                onClearIgnoredUpdate = onClearIgnoredUpdate,
-                onConfirmCellularUpdateDownload = onConfirmCellularUpdateDownload,
-                onDismissCellularUpdateDownload = onDismissCellularUpdateDownload,
-                onOpenInstallPermissionSettings = onOpenInstallPermissionSettings,
-                onDismissInstallPermissionDialog = onDismissInstallPermissionDialog,
-                onRetryUpdateWithMirror = onRetryUpdateWithMirror,
-                onGeneralDiagnosticsShown = onGeneralDiagnosticsShown,
-                onAutoCheckUpdatesChanged = onAutoCheckUpdatesChanged,
-                onGitHubMirrorChanged = onGitHubMirrorChanged,
-                onGitHubCustomMirrorUrlChanged = onGitHubCustomMirrorUrlChanged,
-                onHuggingFaceMirrorChanged = onHuggingFaceMirrorChanged,
-                onHuggingFaceCustomMirrorUrlChanged = onHuggingFaceCustomMirrorUrlChanged,
-                onMeteredDownloadPolicyChanged = onMeteredDownloadPolicyChanged,
-                onRefreshNetworkStatus = onRefreshNetworkStatus,
-                onConfirmMeteredModelDownload = onConfirmMeteredModelDownload,
-                onDismissMeteredModelDialogs = onDismissMeteredModelDialogs,
-                onLogLevelChanged = onLogLevelChanged,
-                onRefreshDiagnostics = onRefreshDiagnostics,
-                onClearTempCaches = onClearTempCaches,
-                onExportLogs = onExportLogs,
-                onClearLogs = onClearLogs,
-                onBuildDiagnosticReport = onBuildDiagnosticReport,
-                onDismissGeneralNotice = onDismissGeneralNotice,
-                onOpenModelsSettings = { target ->
-                    pushDetailSection(target, false)
-                },
-                onOpenOnlineProvider = onOpenOnlineProvider,
-                onCloudApiKeyInputChanged = onCloudApiKeyInputChanged,
-                onSaveCloudApiKey = onSaveCloudApiKey,
-                onClearCloudApiKey = onClearCloudApiKey,
-                onUpdateOnlineProviderField = onUpdateOnlineProviderField,
-                onSetOnlineModelAdded = onSetOnlineModelAdded,
-                onTestOnlineModelConnection = onTestOnlineModelConnection,
-                onSelectModel = onSelectModel,
-                onDownloadLocalModel = onDownloadLocalModel,
-                onValidateLocalModel = onValidateLocalModel,
-                onDeleteLocalModel = onDeleteLocalModel,
-                onRefreshRecognitionCatalog = onRefreshRecognitionCatalog,
-                onRefreshSync = onRefreshSync,
-                onTestSyncProvider = onTestSyncProvider,
-                onCreateSync = onCreateSync,
-                onJoinSync = onJoinSync,
-                onUnlockSync = onUnlockSync,
-                onUnlockSyncWithRecovery = onUnlockSyncWithRecovery,
-                onRunSync = onRunSync,
-                onPauseSync = onPauseSync,
-                onLockSync = onLockSync,
-                onDisconnectSync = onDisconnectSync,
-                onGenerateSyncRecoveryKey = onGenerateSyncRecoveryKey,
-                onExportSyncRecoveryKey = onExportSyncRecoveryKey,
-                onConsumeSyncRecoveryKey = onConsumeSyncRecoveryKey,
-                onResolveSyncConflict = onResolveSyncConflict,
-                onLoadSyncConflict = onLoadSyncConflict,
-                onChangeSyncPreset = onChangeSyncPreset,
-                onChangeSyncPassword = onChangeSyncPassword,
-                onDiscoverSyncVaults = onDiscoverSyncVaults,
-                onCreateSyncWithVaultId = onCreateSyncWithVaultId,
-                onApplySyncPairingToken = onApplySyncPairingToken,
-                onClearSyncPairingNotice = onClearSyncPairingNotice,
-                onGetSyncPairingToken = onGetSyncPairingToken,
-                onClearSyncTestStatus = onClearSyncTestStatus,
-                onClearSyncPasswordChangedSuccess = onClearSyncPasswordChangedSuccess,
-                onLlmProvider = onLlmProvider,
-                onLlmModel = onLlmModel,
-                onLlmBaseUrl = onLlmBaseUrl,
-                onLlmPath = onLlmPath,
-                onLlmVersion = onLlmVersion,
-                onLlmApiKey = onLlmApiKey,
-                onLlmSave = onLlmSave,
-                onLlmClear = onLlmClear,
-                extraBottomPadding = bottomOverlayPadding,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-            )
-        }
-    }
 
     if (isTwoPane) {
         NavigableListDetailPaneScaffold(
@@ -552,6 +558,7 @@ internal fun SettingsScreen(
                 depth = parsedDetailStack.size - 1,
                 section = parsedDetailStack[parsedDetailStack.lastIndex - 1],
             )
+
             parsedDetailStack.size == 1 -> SettingsSinglePaneNode.List
             else -> null
         }
@@ -560,7 +567,7 @@ internal fun SettingsScreen(
         val currentConsumeCloudFocus by rememberUpdatedState(consumeCloudCredentialFocusSession)
         val currentParsedStack by rememberUpdatedState(parsedDetailStack)
 
-        PredictiveBackHandler(enabled = canNavigateBack) { progress ->
+        PredictiveBackHandler(enabled = canNavigateBack && !predictiveBackCommitting) { progress ->
             predictiveCancelJob?.cancel()
             predictiveCancelJob = null
             val canScrub = !singlePaneTransition.isRunning
@@ -577,6 +584,7 @@ internal fun SettingsScreen(
                 }
                 currentConsumeCloudFocus()
                 if (canScrub) {
+                    predictiveBackCommitting = true
                     predictiveBackProgress.animateTo(
                         targetValue = 1f,
                         animationSpec = SonaNavMotion.fastEffectsSpringSpec(),
@@ -593,10 +601,12 @@ internal fun SettingsScreen(
                     navigator.navigateBack(BackNavigationBehavior.PopUntilScaffoldValueChange)
                 }
                 if (canScrub) {
+                    predictiveBackCommitting = false
                     predictiveBackActive = false
                     predictiveBackProgress.snapTo(0f)
                 }
             } catch (_: CancellationException) {
+                predictiveBackCommitting = false
                 if (canScrub) {
                     predictiveCancelJob = scope.launch {
                         try {
@@ -637,6 +647,7 @@ internal fun SettingsScreen(
                             pushDetailSection(section, true)
                         },
                     )
+
                     is SettingsSinglePaneNode.Detail -> renderDetailScaffold(node.section, true)
                 }
             }
@@ -662,6 +673,7 @@ internal fun SettingsScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .blockPointerEventsWhen { predictiveBackCommitting }
                     .then(
                         if (predictiveBackActive && parentNode != null) {
                             Modifier.sonaSubPageInteractiveExitLayer(
@@ -678,18 +690,21 @@ internal fun SettingsScreen(
                         when {
                             suppressNextAnimatedContent ->
                                 EnterTransition.None togetherWith ExitTransition.None
+
                             targetState.depth > initialState.depth ->
                                 resolveSettingsDetailSectionTransition(
                                     isTwoPane = false,
                                     allowSinglePaneSectionTransition = true,
                                     direction = NavMotionDirection.FORWARD,
                                 )
+
                             targetState.depth < initialState.depth ->
                                 resolveSettingsDetailSectionTransition(
                                     isTwoPane = false,
                                     allowSinglePaneSectionTransition = true,
                                     direction = NavMotionDirection.BACKWARD,
                                 )
+
                             else -> resolveSettingsDetailSectionTransition(
                                 isTwoPane = false,
                                 allowSinglePaneSectionTransition = true,
@@ -700,17 +715,18 @@ internal fun SettingsScreen(
                     modifier = Modifier.fillMaxSize(),
                 ) { node ->
                     val isTargetNode = node == currentNode
-                    val isForward = singlePaneSectionTransitionDirection != NavMotionDirection.BACKWARD
+                    val isForward =
+                        singlePaneSectionTransitionDirection != NavMotionDirection.BACKWARD
                     SonaSubPageTransitionContainer(
                         scope = this,
                         enabled = !suppressNextAnimatedContent &&
-                            (if (isForward) isTargetNode && node.depth > 0 else !isTargetNode && node.depth > 0),
+                                (if (isForward) isTargetNode && node.depth > 0 else !isTargetNode && node.depth > 0),
                         enableOnEnter = isForward,
                     ) {
                         SonaParentPageTransitionContainer(
                             scope = this,
                             enableScrim = !suppressNextAnimatedContent &&
-                                (if (isForward) !isTargetNode else isTargetNode),
+                                    (if (isForward) !isTargetNode else isTargetNode),
                         ) {
                             renderSinglePaneNode(node)
                         }
@@ -809,7 +825,9 @@ private fun SettingsSectionList(
                             val selected = showSelection && section == selectedSection
                             val trailingValue = when (section) {
                                 SettingsSection.STORAGE -> storageBytes?.let(::formatByteSize)
-                                SettingsSection.ABOUT -> versionName.takeIf { it.isNotBlank() }?.let { "v$it" }
+                                SettingsSection.ABOUT -> versionName.takeIf { it.isNotBlank() }
+                                    ?.let { "v$it" }
+
                                 else -> null
                             }
                             SettingsListEntryRow(
@@ -822,7 +840,7 @@ private fun SettingsSectionList(
                                 onClick = { onSectionSelected(section) },
                             )
                             val hasNextRow = index < sections.lastIndex ||
-                                category == SettingsCategory.APPEARANCE_AND_LANGUAGE
+                                    category == SettingsCategory.APPEARANCE_AND_LANGUAGE
                             if (hasNextRow) {
                                 TwoLineItemDivider(startIndent = 72.dp)
                             }
@@ -1008,144 +1026,153 @@ private fun SettingsDetailPane(
     onLlmClear: () -> Unit,
     extraBottomPadding: Dp = 0.dp,
 ) {
-    val renderSectionContent: @Composable (SettingsSection, Modifier) -> Unit = { activeSection, contentModifier ->
-        when (activeSection) {
-            SettingsSection.APPEARANCE -> AppearanceSettingsPane(
-                state = appearanceState,
-                onThemeModeChanged = onThemeModeChanged,
-                onPureBlackDarkChanged = onPureBlackDarkChanged,
-                onSelectSystemDynamicColor = onSelectSystemDynamicColor,
-                onSelectPalettePreset = onSelectPalettePreset,
-                onCustomSeedColorChanged = onCustomSeedColorChanged,
-                onPaletteStyleChanged = onPaletteStyleChanged,
-                onContrastLevelChanged = onContrastLevelChanged,
-                extraBottomPadding = extraBottomPadding,
-                modifier = contentModifier,
-            )
-            SettingsSection.LOCAL_MODELS -> LocalModelsSettingsPane(
-                bootstrapState = bootstrapState,
-                state = recognitionSettingsState,
-                onSelectModel = onSelectModel,
-                onDownloadModel = onDownloadLocalModel,
-                onConfirmMeteredDownload = onConfirmMeteredModelDownload,
-                onDismissMeteredDownloadDialogs = onDismissMeteredModelDialogs,
-                onValidateModel = onValidateLocalModel,
-                onDeleteModel = onDeleteLocalModel,
-                onRefreshCatalog = onRefreshRecognitionCatalog,
-                extraBottomPadding = extraBottomPadding,
-                modifier = contentModifier,
-            )
-            SettingsSection.ONLINE_MODELS -> OnlineModelsSettingsPane(
-                state = onlineModelsState,
-                recognitionState = recognitionSettingsState,
-                requestCloudCredentialFocus = requestCloudCredentialFocus,
-                onCloudCredentialFocusConsumed = onCloudCredentialFocusConsumed,
-                onOpenProvider = onOpenOnlineProvider,
-                onApiKeyInputChanged = onCloudApiKeyInputChanged,
-                onSaveApiKey = onSaveCloudApiKey,
-                onClearApiKey = onClearCloudApiKey,
-                onUpdateProviderField = onUpdateOnlineProviderField,
-                onSetModelAdded = onSetOnlineModelAdded,
-                onTestModelConnection = onTestOnlineModelConnection,
-                onSelectModel = onSelectModel,
-                extraBottomPadding = extraBottomPadding,
-                modifier = contentModifier,
-            )
-            SettingsSection.LLM -> LlmSettingsPane(
-                state = llmState,
-                onProvider = onLlmProvider,
-                onModel = onLlmModel,
-                onBaseUrl = onLlmBaseUrl,
-                onPath = onLlmPath,
-                onVersion = onLlmVersion,
-                onApiKey = onLlmApiKey,
-                onSave = onLlmSave,
-                onClear = onLlmClear,
-                extraBottomPadding = extraBottomPadding,
-                modifier = contentModifier,
-            )
-            SettingsSection.SYNC -> SyncSettingsPane(
-                state = syncState,
-                onRefresh = onRefreshSync,
-                onTestProvider = onTestSyncProvider,
-                onCreate = onCreateSync,
-                onJoin = onJoinSync,
-                onUnlock = onUnlockSync,
-                onUnlockWithRecovery = onUnlockSyncWithRecovery,
-                onRunNow = onRunSync,
-                onSetPaused = onPauseSync,
-                onLock = onLockSync,
-                onDisconnect = onDisconnectSync,
-                onGenerateRecoveryKey = onGenerateSyncRecoveryKey,
-                onExportRecoveryKey = onExportSyncRecoveryKey,
-                onConsumeRecoveryKey = onConsumeSyncRecoveryKey,
-                onResolveConflict = onResolveSyncConflict,
-                onLoadConflict = onLoadSyncConflict,
-                onChangePreset = onChangeSyncPreset,
-                onChangePassword = onChangeSyncPassword,
-                onDiscoverVaults = onDiscoverSyncVaults,
-                onCreateWithVaultId = onCreateSyncWithVaultId,
-                onApplyPairingToken = onApplySyncPairingToken,
-                onClearPairingNotice = onClearSyncPairingNotice,
-                onGetPairingToken = onGetSyncPairingToken,
-                onClearTestStatus = onClearSyncTestStatus,
-                onClearPasswordChangedSuccess = onClearSyncPasswordChangedSuccess,
-                extraBottomPadding = extraBottomPadding,
-                modifier = contentModifier,
-            )
-            SettingsSection.STORAGE -> StorageSettingsPane(
-                state = generalDiagnosticsState,
-                onShown = onGeneralDiagnosticsShown,
-                onClearTempCaches = onClearTempCaches,
-                onDismissNotice = onDismissGeneralNotice,
-                extraBottomPadding = extraBottomPadding,
-                modifier = contentModifier,
-            )
-            SettingsSection.NETWORK -> NetworkSettingsPane(
-                state = generalDiagnosticsState,
-                onAutoCheckUpdatesChanged = onAutoCheckUpdatesChanged,
-                onGitHubMirrorChanged = onGitHubMirrorChanged,
-                onGitHubCustomMirrorUrlChanged = onGitHubCustomMirrorUrlChanged,
-                onHuggingFaceMirrorChanged = onHuggingFaceMirrorChanged,
-                onHuggingFaceCustomMirrorUrlChanged = onHuggingFaceCustomMirrorUrlChanged,
-                onMeteredDownloadPolicyChanged = onMeteredDownloadPolicyChanged,
-                onRefreshNetworkStatus = onRefreshNetworkStatus,
-                onClearIgnoredUpdate = onClearIgnoredUpdate,
-                extraBottomPadding = extraBottomPadding,
-                modifier = contentModifier,
-            )
-            SettingsSection.DIAGNOSTICS_LOGS -> DiagnosticsLogsSettingsPane(
-                state = generalDiagnosticsState,
-                onShown = onGeneralDiagnosticsShown,
-                onLogLevelChanged = onLogLevelChanged,
-                onRefreshDiagnostics = onRefreshDiagnostics,
-                onExportLogs = onExportLogs,
-                onClearLogs = onClearLogs,
-                onOpenModelsSettings = onOpenModelsSettings,
-                onBuildDiagnosticReport = onBuildDiagnosticReport,
-                onDismissNotice = onDismissGeneralNotice,
-                extraBottomPadding = extraBottomPadding,
-                modifier = contentModifier,
-            )
-            SettingsSection.ABOUT -> AboutSettingsPane(
-                state = aboutState,
-                onDisposed = onAboutDisposed,
-                onCheckForUpdates = onCheckForUpdates,
-                onDownloadUpdate = onDownloadUpdate,
-                onCancelDownload = onCancelUpdateDownload,
-                onInstallUpdate = onInstallUpdate,
-                onIgnoreUpdate = onIgnoreUpdate,
-                onClearIgnoredUpdate = onClearIgnoredUpdate,
-                onConfirmCellularDownload = onConfirmCellularUpdateDownload,
-                onDismissCellularDownload = onDismissCellularUpdateDownload,
-                onOpenInstallPermissionSettings = onOpenInstallPermissionSettings,
-                onDismissInstallPermissionDialog = onDismissInstallPermissionDialog,
-                onRetryWithMirror = onRetryUpdateWithMirror,
-                extraBottomPadding = extraBottomPadding,
-                modifier = contentModifier,
-            )
+    val renderSectionContent: @Composable (SettingsSection, Modifier) -> Unit =
+        { activeSection, contentModifier ->
+            when (activeSection) {
+                SettingsSection.APPEARANCE -> AppearanceSettingsPane(
+                    state = appearanceState,
+                    onThemeModeChanged = onThemeModeChanged,
+                    onPureBlackDarkChanged = onPureBlackDarkChanged,
+                    onSelectSystemDynamicColor = onSelectSystemDynamicColor,
+                    onSelectPalettePreset = onSelectPalettePreset,
+                    onCustomSeedColorChanged = onCustomSeedColorChanged,
+                    onPaletteStyleChanged = onPaletteStyleChanged,
+                    onContrastLevelChanged = onContrastLevelChanged,
+                    extraBottomPadding = extraBottomPadding,
+                    modifier = contentModifier,
+                )
+
+                SettingsSection.LOCAL_MODELS -> LocalModelsSettingsPane(
+                    bootstrapState = bootstrapState,
+                    state = recognitionSettingsState,
+                    onSelectModel = onSelectModel,
+                    onDownloadModel = onDownloadLocalModel,
+                    onConfirmMeteredDownload = onConfirmMeteredModelDownload,
+                    onDismissMeteredDownloadDialogs = onDismissMeteredModelDialogs,
+                    onValidateModel = onValidateLocalModel,
+                    onDeleteModel = onDeleteLocalModel,
+                    onRefreshCatalog = onRefreshRecognitionCatalog,
+                    extraBottomPadding = extraBottomPadding,
+                    modifier = contentModifier,
+                )
+
+                SettingsSection.ONLINE_MODELS -> OnlineModelsSettingsPane(
+                    state = onlineModelsState,
+                    recognitionState = recognitionSettingsState,
+                    requestCloudCredentialFocus = requestCloudCredentialFocus,
+                    onCloudCredentialFocusConsumed = onCloudCredentialFocusConsumed,
+                    onOpenProvider = onOpenOnlineProvider,
+                    onApiKeyInputChanged = onCloudApiKeyInputChanged,
+                    onSaveApiKey = onSaveCloudApiKey,
+                    onClearApiKey = onClearCloudApiKey,
+                    onUpdateProviderField = onUpdateOnlineProviderField,
+                    onSetModelAdded = onSetOnlineModelAdded,
+                    onTestModelConnection = onTestOnlineModelConnection,
+                    onSelectModel = onSelectModel,
+                    extraBottomPadding = extraBottomPadding,
+                    modifier = contentModifier,
+                )
+
+                SettingsSection.LLM -> LlmSettingsPane(
+                    state = llmState,
+                    onProvider = onLlmProvider,
+                    onModel = onLlmModel,
+                    onBaseUrl = onLlmBaseUrl,
+                    onPath = onLlmPath,
+                    onVersion = onLlmVersion,
+                    onApiKey = onLlmApiKey,
+                    onSave = onLlmSave,
+                    onClear = onLlmClear,
+                    extraBottomPadding = extraBottomPadding,
+                    modifier = contentModifier,
+                )
+
+                SettingsSection.SYNC -> SyncSettingsPane(
+                    state = syncState,
+                    onRefresh = onRefreshSync,
+                    onTestProvider = onTestSyncProvider,
+                    onCreate = onCreateSync,
+                    onJoin = onJoinSync,
+                    onUnlock = onUnlockSync,
+                    onUnlockWithRecovery = onUnlockSyncWithRecovery,
+                    onRunNow = onRunSync,
+                    onSetPaused = onPauseSync,
+                    onLock = onLockSync,
+                    onDisconnect = onDisconnectSync,
+                    onGenerateRecoveryKey = onGenerateSyncRecoveryKey,
+                    onExportRecoveryKey = onExportSyncRecoveryKey,
+                    onConsumeRecoveryKey = onConsumeSyncRecoveryKey,
+                    onResolveConflict = onResolveSyncConflict,
+                    onLoadConflict = onLoadSyncConflict,
+                    onChangePreset = onChangeSyncPreset,
+                    onChangePassword = onChangeSyncPassword,
+                    onDiscoverVaults = onDiscoverSyncVaults,
+                    onCreateWithVaultId = onCreateSyncWithVaultId,
+                    onApplyPairingToken = onApplySyncPairingToken,
+                    onClearPairingNotice = onClearSyncPairingNotice,
+                    onGetPairingToken = onGetSyncPairingToken,
+                    onClearTestStatus = onClearSyncTestStatus,
+                    onClearPasswordChangedSuccess = onClearSyncPasswordChangedSuccess,
+                    extraBottomPadding = extraBottomPadding,
+                    modifier = contentModifier,
+                )
+
+                SettingsSection.STORAGE -> StorageSettingsPane(
+                    state = generalDiagnosticsState,
+                    onShown = onGeneralDiagnosticsShown,
+                    onClearTempCaches = onClearTempCaches,
+                    onDismissNotice = onDismissGeneralNotice,
+                    extraBottomPadding = extraBottomPadding,
+                    modifier = contentModifier,
+                )
+
+                SettingsSection.NETWORK -> NetworkSettingsPane(
+                    state = generalDiagnosticsState,
+                    onAutoCheckUpdatesChanged = onAutoCheckUpdatesChanged,
+                    onGitHubMirrorChanged = onGitHubMirrorChanged,
+                    onGitHubCustomMirrorUrlChanged = onGitHubCustomMirrorUrlChanged,
+                    onHuggingFaceMirrorChanged = onHuggingFaceMirrorChanged,
+                    onHuggingFaceCustomMirrorUrlChanged = onHuggingFaceCustomMirrorUrlChanged,
+                    onMeteredDownloadPolicyChanged = onMeteredDownloadPolicyChanged,
+                    onRefreshNetworkStatus = onRefreshNetworkStatus,
+                    onClearIgnoredUpdate = onClearIgnoredUpdate,
+                    extraBottomPadding = extraBottomPadding,
+                    modifier = contentModifier,
+                )
+
+                SettingsSection.DIAGNOSTICS_LOGS -> DiagnosticsLogsSettingsPane(
+                    state = generalDiagnosticsState,
+                    onShown = onGeneralDiagnosticsShown,
+                    onLogLevelChanged = onLogLevelChanged,
+                    onRefreshDiagnostics = onRefreshDiagnostics,
+                    onExportLogs = onExportLogs,
+                    onClearLogs = onClearLogs,
+                    onOpenModelsSettings = onOpenModelsSettings,
+                    onBuildDiagnosticReport = onBuildDiagnosticReport,
+                    onDismissNotice = onDismissGeneralNotice,
+                    extraBottomPadding = extraBottomPadding,
+                    modifier = contentModifier,
+                )
+
+                SettingsSection.ABOUT -> AboutSettingsPane(
+                    state = aboutState,
+                    onDisposed = onAboutDisposed,
+                    onCheckForUpdates = onCheckForUpdates,
+                    onDownloadUpdate = onDownloadUpdate,
+                    onCancelDownload = onCancelUpdateDownload,
+                    onInstallUpdate = onInstallUpdate,
+                    onIgnoreUpdate = onIgnoreUpdate,
+                    onClearIgnoredUpdate = onClearIgnoredUpdate,
+                    onConfirmCellularDownload = onConfirmCellularUpdateDownload,
+                    onDismissCellularDownload = onDismissCellularUpdateDownload,
+                    onOpenInstallPermissionSettings = onOpenInstallPermissionSettings,
+                    onDismissInstallPermissionDialog = onDismissInstallPermissionDialog,
+                    onRetryWithMirror = onRetryUpdateWithMirror,
+                    extraBottomPadding = extraBottomPadding,
+                    modifier = contentModifier,
+                )
+            }
         }
-    }
     if (isTwoPane) {
         AnimatedContent(
             targetState = section,
@@ -1206,9 +1233,11 @@ internal fun resolveSettingsDetailSectionTransition(
         )).apply {
             targetContentZIndex = -1f
         }
+
     allowSinglePaneSectionTransition ->
         (sonaSubPageEnterFromRight() togetherWith sonaSubPageExitToLeft()).apply {
             targetContentZIndex = 1f
         }
+
     else -> EnterTransition.None togetherWith ExitTransition.None
 }

@@ -20,7 +20,12 @@ class SonaNavMotionTest {
         assertFalse(SonaNavMotion.isRootTab("home"))
         assertFalse(SonaNavMotion.isRootTab("settings?section=recognition"))
         assertFalse(SonaNavMotion.isRootTab("settings?section=data_recovery"))
-        assertFalse(SonaNavMotion.isRootTab("settings?section={section}", sectionArg = "recognition"))
+        assertFalse(
+            SonaNavMotion.isRootTab(
+                "settings?section={section}",
+                sectionArg = "recognition"
+            )
+        )
         assertFalse(SonaNavMotion.isRootTab("library/item-1"))
         assertFalse(SonaNavMotion.isRootTab(LIBRARY_DETAIL_ROUTE))
         assertFalse(SonaNavMotion.isRootTab(null))
@@ -34,7 +39,10 @@ class SonaNavMotionTest {
 
         assertEquals(-1, SonaNavMotion.rootTabIndex("home"))
         assertEquals(-1, SonaNavMotion.rootTabIndex("settings?section=recognition"))
-        assertEquals(-1, SonaNavMotion.rootTabIndex("settings?section={section}", sectionArg = "recognition"))
+        assertEquals(
+            -1,
+            SonaNavMotion.rootTabIndex("settings?section={section}", sectionArg = "recognition")
+        )
         assertEquals(-1, SonaNavMotion.rootTabIndex("other"))
         assertEquals(-1, SonaNavMotion.rootTabIndex(null))
     }
@@ -45,7 +53,12 @@ class SonaNavMotionTest {
         assertTrue(SonaNavMotion.isSubPage("library/history-abc"))
         assertTrue(SonaNavMotion.isSubPage("settings?section=recognition"))
         assertTrue(SonaNavMotion.isSubPage("settings?section=data_recovery"))
-        assertTrue(SonaNavMotion.isSubPage("settings?section={section}", sectionArg = "recognition"))
+        assertTrue(
+            SonaNavMotion.isSubPage(
+                "settings?section={section}",
+                sectionArg = "recognition"
+            )
+        )
 
         assertFalse(SonaNavMotion.isSubPage("library"))
         assertFalse(SonaNavMotion.isSubPage("settings"))
@@ -86,7 +99,11 @@ class SonaNavMotionTest {
         )
         assertEquals(
             NavMotionDirection.FORWARD,
-            SonaNavMotion.resolveMotionDirection("library", "settings?section=recognition", isPop = false),
+            SonaNavMotion.resolveMotionDirection(
+                "library",
+                "settings?section=recognition",
+                isPop = false
+            ),
         )
         assertEquals(
             NavMotionDirection.FORWARD,
@@ -111,7 +128,11 @@ class SonaNavMotionTest {
         )
         assertEquals(
             NavMotionDirection.BACKWARD,
-            SonaNavMotion.resolveMotionDirection("settings?section=recognition", "library", isPop = true),
+            SonaNavMotion.resolveMotionDirection(
+                "settings?section=recognition",
+                "library",
+                isPop = true
+            ),
         )
         assertEquals(
             NavMotionDirection.BACKWARD,
@@ -215,7 +236,11 @@ class SonaNavMotionTest {
     @Test
     fun `predictive back edge helpers align exit direction and transform origin`() {
         assertEquals(1f, SonaNavMotion.resolvePredictiveBackSign(0), 0.0001f)
-        assertEquals(-1f, SonaNavMotion.resolvePredictiveBackSign(SonaNavMotion.SWIPE_EDGE_RIGHT), 0.0001f)
+        assertEquals(
+            -1f,
+            SonaNavMotion.resolvePredictiveBackSign(SonaNavMotion.SWIPE_EDGE_RIGHT),
+            0.0001f
+        )
         assertEquals(1f, SonaNavMotion.resolvePredictiveBackSign(2), 0.0001f)
         assertEquals(
             TransformOrigin(0.75f, 0.5f),
@@ -296,19 +321,19 @@ class SonaNavMotionTest {
         )
         assertTrue(
             peerTabEnterTransition(NavMotionDirection.FORWARD, useRailNavigation = true) !=
-                EnterTransition.None,
+                    EnterTransition.None,
         )
         assertTrue(
             peerTabExitTransition(NavMotionDirection.BACKWARD, useRailNavigation = true) !=
-                ExitTransition.None,
+                    ExitTransition.None,
         )
         assertTrue(
             peerTabEnterTransition(NavMotionDirection.FORWARD, useRailNavigation = false) !=
-                EnterTransition.None,
+                    EnterTransition.None,
         )
         assertTrue(
             peerTabExitTransition(NavMotionDirection.BACKWARD, useRailNavigation = false) !=
-                ExitTransition.None,
+                    ExitTransition.None,
         )
     }
 

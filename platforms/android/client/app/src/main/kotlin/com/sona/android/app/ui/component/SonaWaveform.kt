@@ -46,11 +46,11 @@ fun LiveRecordingState.toWaveformVisualMode(): WaveformVisualMode = when (this) 
     LiveRecordingState.NeedsConfiguration,
     is LiveRecordingState.Completed,
     is LiveRecordingState.Failed,
-    -> WaveformVisualMode.IDLE
+        -> WaveformVisualMode.IDLE
 
     is LiveRecordingState.Preparing,
     is LiveRecordingState.Stopping,
-    -> WaveformVisualMode.PREPARING
+        -> WaveformVisualMode.PREPARING
 
     is LiveRecordingState.Recording -> if (isPaused) {
         WaveformVisualMode.PAUSED
@@ -132,6 +132,7 @@ private class WaveformPhysicsState {
                 targetHigh = targetBands.high.coerceIn(0f, 1f)
                 baseAngularSpeed = 2.4f
             }
+
             WaveformVisualMode.PREPARING -> {
                 val pulse = 0.22f + 0.10f * sin(phaseRad * 1.4f)
                 targetLow = pulse
@@ -139,12 +140,14 @@ private class WaveformPhysicsState {
                 targetHigh = pulse * 0.65f
                 baseAngularSpeed = 2.1f
             }
+
             WaveformVisualMode.PAUSED -> {
                 targetLow = 0f
                 targetMid = 0f
                 targetHigh = 0f
                 baseAngularSpeed = 0.55f
             }
+
             WaveformVisualMode.IDLE -> {
                 targetLow = 0f
                 targetMid = 0f
@@ -158,7 +161,8 @@ private class WaveformPhysicsState {
         high = smoothEnvelopeStep(high, targetHigh, dtSeconds)
 
         val energyBoost = ((low + mid * 1.2f + high * 0.8f) / 3f) * 3.8f
-        phaseRad = (phaseRad + (baseAngularSpeed + energyBoost) * dtSeconds) % WAVEFORM_PHASE_WRAP_RADIANS
+        phaseRad =
+            (phaseRad + (baseAngularSpeed + energyBoost) * dtSeconds) % WAVEFORM_PHASE_WRAP_RADIANS
     }
 }
 
@@ -321,7 +325,7 @@ private fun DrawScope.drawRibbonLayers(
         val spec = layers[layerIndex]
         val energy = layerEnergies[layerIndex]
         val amplitudePx = (baseFloorPx * spec.idleFloorScale +
-            energy * (maxHalfHeight - baseFloorPx) * spec.amplitudeScale)
+                energy * (maxHalfHeight - baseFloorPx) * spec.amplitudeScale)
             .coerceIn(1f, maxHalfHeight)
 
         val layerPhase = phaseRad * spec.phaseMultiplier + spec.phaseOffsetRad
@@ -411,7 +415,8 @@ private fun resolveLayerColors(
         }
         // Layer 2 (High / Shimmer): tertiary & recording highlight
         else -> {
-            val shimmer = lerp(inactiveBase, lerp(tertiaryColor, recordingColor, 0.42f), activeWeight)
+            val shimmer =
+                lerp(inactiveBase, lerp(tertiaryColor, recordingColor, 0.42f), activeWeight)
             Triple(
                 shimmer.copy(alpha = 0.15f + 0.22f * activeWeight),
                 shimmer.copy(alpha = 0.05f + 0.08f * activeWeight),

@@ -140,18 +140,19 @@ internal fun AiWorkspacePane(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        AppLanguage.entries.filter { it != AppLanguage.SYSTEM }.forEach { language ->
-                            val languageName = stringResource(language.labelRes)
-                            FilterChip(
-                                selected = targetLanguage == language,
-                                onClick = {
-                                    targetLanguage = language
-                                    translatePickerExpanded = false
-                                    onTranslate(language.languageTag, languageName)
-                                },
-                                label = { Text(languageName) },
-                            )
-                        }
+                        AppLanguage.entries.filter { it != AppLanguage.SYSTEM }
+                            .forEach { language ->
+                                val languageName = stringResource(language.labelRes)
+                                FilterChip(
+                                    selected = targetLanguage == language,
+                                    onClick = {
+                                        targetLanguage = language
+                                        translatePickerExpanded = false
+                                        onTranslate(language.languageTag, languageName)
+                                    },
+                                    label = { Text(languageName) },
+                                )
+                            }
                     }
                 }
             }
@@ -181,6 +182,7 @@ internal fun AiWorkspacePane(
                     }
                 }
             }
+
             is LlmTaskState.Failed -> {
                 Surface(
                     shape = RoundedCornerShape(20.dp),
@@ -204,6 +206,7 @@ internal fun AiWorkspacePane(
                     }
                 }
             }
+
             else -> Unit
         }
 

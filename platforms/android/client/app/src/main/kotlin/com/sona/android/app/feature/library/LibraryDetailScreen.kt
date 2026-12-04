@@ -305,13 +305,20 @@ internal fun LibraryDetailScreen(
     var projectDialogVisible by remember { mutableStateOf(false) }
     var snapshotsDialogVisible by remember { mutableStateOf(false) }
     var titleEditorVisible by remember { mutableStateOf(false) }
-    var titleInput by remember(item?.historyId, item?.title) { mutableStateOf(item?.title.orEmpty()) }
+    var titleInput by remember(
+        item?.historyId,
+        item?.title
+    ) { mutableStateOf(item?.title.orEmpty()) }
     var projectCreatorVisible by remember { mutableStateOf(false) }
     var projectNameInput by remember { mutableStateOf("") }
     var exportDialogVisible by remember { mutableStateOf(false) }
     var exportFormat by remember { mutableStateOf(TranscriptExportFormat.TXT) }
     var exportMode by remember { mutableStateOf(TranscriptExportMode.ORIGINAL) }
-    var pendingExport by remember { mutableStateOf<Pair<TranscriptExportFormat, TranscriptExportMode>?>(null) }
+    var pendingExport by remember {
+        mutableStateOf<Pair<TranscriptExportFormat, TranscriptExportMode>?>(
+            null
+        )
+    }
     var exitPending by remember { mutableStateOf(false) }
 
     val isEditingThis = editor.active && editor.historyId == historyId
@@ -645,347 +652,362 @@ internal fun LibraryDetailScreen(
                 .background(MaterialTheme.colorScheme.background),
             contentAlignment = Alignment.TopCenter,
         ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .widthIn(max = 840.dp),
-        ) {
-            // 1. Top App Bar
-            SonaTopAppBar(
-                navigationIcon = {
-                    SonaBackButton(onClick = requestExit)
-                },
-                title = {
-                    Column(
-                        modifier = Modifier
-                            .clickable(enabled = item != null && !operationInProgress) {
-                                titleEditorVisible = true
-                            }
-                            .padding(horizontal = 4.dp),
-                    ) {
-                        Text(
-                            text = item?.title?.ifBlank { fallbackTitle } ?: fallbackTitle,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        item?.let {
-                            Text(
-                                text = "${formatLibraryTimestamp(it.timestampEpochMillis)} · ${formatMediaTime(it.durationMillis)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                },
-                actions = {
-                    if (resolvedDetail is LibraryDetailUiState.Ready && item != null &&
-                        item.status == HistoryItemStatus.COMPLETE && item.deletedAtEpochMillis == null
-                    ) {
-                        IconButton(
-                            enabled = !isEditingThis || !editor.saving,
-                            onClick = {
-                                if (!isEditingThis) {
-                                    selectedTab = DetailWorkspaceTab.TRANSCRIPT
-                                    onStartEditing(null)
-                                } else if (!editor.dirty) {
-                                    onDiscardEdit()
-                                } else {
-                                    onSaveEdit()
-                                }
-                            },
-                        ) {
-                            Icon(
-                                imageVector = if (isEditingThis) Icons.Rounded.Check else Icons.Rounded.Edit,
-                                contentDescription = stringResource(R.string.transcript_edit),
-                                tint = if (isEditingThis) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                            )
-                        }
-                    }
-
-                    Box {
-                        IconButton(onClick = { moreMenuExpanded = true }) {
-                            Icon(
-                                imageVector = Icons.Rounded.MoreVert,
-                                contentDescription = stringResource(R.string.action_more_options),
-                            )
-                        }
-                        DropdownMenu(
-                            expanded = moreMenuExpanded,
-                            onDismissRequest = { moreMenuExpanded = false },
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.history_edit_title)) },
-                                onClick = {
-                                    moreMenuExpanded = false
-                                    titleEditorVisible = true
-                                },
-                                leadingIcon = { Icon(Icons.Rounded.Edit, null) },
-                                enabled = item != null && !operationInProgress,
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.history_export_transcript)) },
-                                onClick = {
-                                    moreMenuExpanded = false
-                                    exportDialogVisible = true
-                                },
-                                leadingIcon = { Icon(Icons.Rounded.FileDownload, null) },
-                                enabled = resolvedDetail is LibraryDetailUiState.Ready && !operationInProgress,
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.history_projects)) },
-                                onClick = {
-                                    moreMenuExpanded = false
-                                    projectDialogVisible = true
-                                },
-                                leadingIcon = { Icon(Icons.Rounded.FolderOpen, null) },
-                                enabled = item != null && !operationInProgress,
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.history_snapshots)) },
-                                onClick = {
-                                    moreMenuExpanded = false
-                                    snapshotsDialogVisible = true
-                                },
-                                leadingIcon = { Icon(Icons.Rounded.History, null) },
-                            )
-                            if (item != null) {
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.action_transcribe_current_engine)) },
-                                    onClick = {
-                                        moreMenuExpanded = false
-                                        onTranscribeWithCurrentEngine(item)
-                                    },
-                                    leadingIcon = { Icon(Icons.Rounded.Replay, null) },
-                                    enabled = item.audioAvailable && !editor.dirty,
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.action_cloud_transcribe)) },
-                                    onClick = {
-                                        moreMenuExpanded = false
-                                        onTranscribeWithCloud(item)
-                                    },
-                                    leadingIcon = { Icon(Icons.Rounded.CloudSync, null) },
-                                    enabled = item.audioAvailable && !editor.dirty && cloudTranscription !is CloudTranscriptionUiState.Running,
-                                )
-                            }
-                        }
-                    }
-                },
-            )
-
-            // 2. Segmented Workspace Switcher (Transcript | AI Summary) + Metadata Chips
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .fillMaxSize()
+                    .widthIn(max = 840.dp),
             ) {
-                if (!isEditingThis) {
-                    SingleChoiceSegmentedButtonRow(
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        DetailWorkspaceTab.entries.forEachIndexed { index, tab ->
-                            SegmentedButton(
-                                selected = selectedTab == tab,
-                                onClick = { selectedTab = tab },
-                                shape = SegmentedButtonDefaults.itemShape(
-                                    index = index,
-                                    count = DetailWorkspaceTab.entries.size,
-                                ),
+                // 1. Top App Bar
+                SonaTopAppBar(
+                    navigationIcon = {
+                        SonaBackButton(onClick = requestExit)
+                    },
+                    title = {
+                        Column(
+                            modifier = Modifier
+                                .clickable(enabled = item != null && !operationInProgress) {
+                                    titleEditorVisible = true
+                                }
+                                .padding(horizontal = 4.dp),
+                        ) {
+                            Text(
+                                text = item?.title?.ifBlank { fallbackTitle } ?: fallbackTitle,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            item?.let {
+                                Text(
+                                    text = "${formatLibraryTimestamp(it.timestampEpochMillis)} · ${
+                                        formatMediaTime(
+                                            it.durationMillis
+                                        )
+                                    }",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    },
+                    actions = {
+                        if (resolvedDetail is LibraryDetailUiState.Ready && item != null &&
+                            item.status == HistoryItemStatus.COMPLETE && item.deletedAtEpochMillis == null
+                        ) {
+                            IconButton(
+                                enabled = !isEditingThis || !editor.saving,
+                                onClick = {
+                                    if (!isEditingThis) {
+                                        selectedTab = DetailWorkspaceTab.TRANSCRIPT
+                                        onStartEditing(null)
+                                    } else if (!editor.dirty) {
+                                        onDiscardEdit()
+                                    } else {
+                                        onSaveEdit()
+                                    }
+                                },
+                            ) {
+                                Icon(
+                                    imageVector = if (isEditingThis) Icons.Rounded.Check else Icons.Rounded.Edit,
+                                    contentDescription = stringResource(R.string.transcript_edit),
+                                    tint = if (isEditingThis) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                )
+                            }
+                        }
+
+                        Box {
+                            IconButton(onClick = { moreMenuExpanded = true }) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MoreVert,
+                                    contentDescription = stringResource(R.string.action_more_options),
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = moreMenuExpanded,
+                                onDismissRequest = { moreMenuExpanded = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.history_edit_title)) },
+                                    onClick = {
+                                        moreMenuExpanded = false
+                                        titleEditorVisible = true
+                                    },
+                                    leadingIcon = { Icon(Icons.Rounded.Edit, null) },
+                                    enabled = item != null && !operationInProgress,
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.history_export_transcript)) },
+                                    onClick = {
+                                        moreMenuExpanded = false
+                                        exportDialogVisible = true
+                                    },
+                                    leadingIcon = { Icon(Icons.Rounded.FileDownload, null) },
+                                    enabled = resolvedDetail is LibraryDetailUiState.Ready && !operationInProgress,
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.history_projects)) },
+                                    onClick = {
+                                        moreMenuExpanded = false
+                                        projectDialogVisible = true
+                                    },
+                                    leadingIcon = { Icon(Icons.Rounded.FolderOpen, null) },
+                                    enabled = item != null && !operationInProgress,
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.history_snapshots)) },
+                                    onClick = {
+                                        moreMenuExpanded = false
+                                        snapshotsDialogVisible = true
+                                    },
+                                    leadingIcon = { Icon(Icons.Rounded.History, null) },
+                                )
+                                if (item != null) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.action_transcribe_current_engine)) },
+                                        onClick = {
+                                            moreMenuExpanded = false
+                                            onTranscribeWithCurrentEngine(item)
+                                        },
+                                        leadingIcon = { Icon(Icons.Rounded.Replay, null) },
+                                        enabled = item.audioAvailable && !editor.dirty,
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.action_cloud_transcribe)) },
+                                        onClick = {
+                                            moreMenuExpanded = false
+                                            onTranscribeWithCloud(item)
+                                        },
+                                        leadingIcon = { Icon(Icons.Rounded.CloudSync, null) },
+                                        enabled = item.audioAvailable && !editor.dirty && cloudTranscription !is CloudTranscriptionUiState.Running,
+                                    )
+                                }
+                            }
+                        }
+                    },
+                )
+
+                // 2. Segmented Workspace Switcher (Transcript | AI Summary) + Metadata Chips
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (!isEditingThis) {
+                        SingleChoiceSegmentedButtonRow(
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            DetailWorkspaceTab.entries.forEachIndexed { index, tab ->
+                                SegmentedButton(
+                                    selected = selectedTab == tab,
+                                    onClick = { selectedTab = tab },
+                                    shape = SegmentedButtonDefaults.itemShape(
+                                        index = index,
+                                        count = DetailWorkspaceTab.entries.size,
+                                    ),
+                                    label = {
+                                        Text(
+                                            text = stringResource(
+                                                when (tab) {
+                                                    DetailWorkspaceTab.TRANSCRIPT -> R.string.detail_tab_transcript
+                                                    DetailWorkspaceTab.AI_SUMMARY -> R.string.detail_tab_ai
+                                                },
+                                            ),
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    if (item != null && item.projectId != null) {
+                        val assignedProject = projects.firstOrNull { it.id == item.projectId }
+                        if (assignedProject != null) {
+                            FilterChip(
+                                selected = true,
+                                onClick = { projectDialogVisible = true },
                                 label = {
                                     Text(
-                                        text = stringResource(
-                                            when (tab) {
-                                                DetailWorkspaceTab.TRANSCRIPT -> R.string.detail_tab_transcript
-                                                DetailWorkspaceTab.AI_SUMMARY -> R.string.detail_tab_ai
-                                            },
-                                        ),
+                                        assignedProject.name,
+                                        style = MaterialTheme.typography.labelSmall
                                     )
                                 },
                             )
                         }
                     }
-                }
 
-                if (item != null && item.projectId != null) {
-                    val assignedProject = projects.firstOrNull { it.id == item.projectId }
-                    if (assignedProject != null) {
-                        FilterChip(
-                            selected = true,
-                            onClick = { projectDialogVisible = true },
-                            label = { Text(assignedProject.name, style = MaterialTheme.typography.labelSmall) },
-                        )
-                    }
-                }
-
-                if (item?.status == HistoryItemStatus.DRAFT) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.tertiaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.library_draft_notice),
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                        )
-                    }
-                }
-
-                CloudTranscriptionStatus(historyId = historyId, state = cloudTranscription)
-
-                if (operationError) {
-                    Text(
-                        text = stringResource(R.string.history_operation_failed),
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-            }
-
-            // 3. Main Content Area
-            val hasAudioPlayer = playback.historyId == historyId && item?.audioAvailable == true
-            val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-            val contentBottomPadding = when {
-                isEditingThis || hasAudioPlayer -> 0.dp
-                extraBottomPadding > 0.dp -> extraBottomPadding
-                else -> navBarBottom
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .padding(horizontal = 12.dp),
-            ) {
-                val activeWorkspaceTab = if (selectedTab == DetailWorkspaceTab.AI_SUMMARY && !isEditingThis) {
-                    DetailWorkspaceTab.AI_SUMMARY
-                } else {
-                    DetailWorkspaceTab.TRANSCRIPT
-                }
-                AnimatedContent(
-                    targetState = activeWorkspaceTab,
-                    transitionSpec = {
-                        val direction = when {
-                            targetState.ordinal > initialState.ordinal -> NavMotionDirection.FORWARD
-                            targetState.ordinal < initialState.ordinal -> NavMotionDirection.BACKWARD
-                            else -> NavMotionDirection.NONE
-                        }
-                        sonaDirectionalPaneTransition(direction)
-                    },
-                    label = "detailWorkspaceTab",
-                    modifier = Modifier.fillMaxSize(),
-                ) { tab ->
-                    if (tab == DetailWorkspaceTab.AI_SUMMARY) {
-                        AiWorkspacePane(
-                            llm = llm,
-                            editorDirty = editor.dirty,
-                            appLanguage = appLanguage,
-                            onSummarize = onSummarize,
-                            onTranslate = onTranslate,
-                            onPolish = onPolish,
-                            onRetryLlm = onRetryLlm,
-                            modifier = Modifier.padding(horizontal = 4.dp),
-                            extraBottomPadding = contentBottomPadding,
-                        )
-                    } else {
-                        when (resolvedDetail) {
-                            is LibraryDetailUiState.Loading -> LibraryLoading(modifier = Modifier.fillMaxSize())
-                            is LibraryDetailUiState.Failed -> LibraryTranscriptError(
-                                onRetry = onRetry,
-                                modifier = Modifier.fillMaxSize(),
+                    if (item?.status == HistoryItemStatus.DRAFT) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.tertiaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.library_draft_notice),
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                             )
-                            is LibraryDetailUiState.Ready -> TranscriptStream(
-                                segments = if (editor.historyId == historyId) editor.draftSegments else resolvedDetail.segments,
-                                editor = editor.takeIf { it.historyId == historyId },
-                                playbackPositionMillis = playback.takeIf { it.historyId == historyId }?.positionMillis,
-                                onSeek = onSeekPlayback,
-                                onEditSegment = onEditSegment,
-                                modifier = Modifier.fillMaxSize(),
+                        }
+                    }
+
+                    CloudTranscriptionStatus(historyId = historyId, state = cloudTranscription)
+
+                    if (operationError) {
+                        Text(
+                            text = stringResource(R.string.history_operation_failed),
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+
+                // 3. Main Content Area
+                val hasAudioPlayer = playback.historyId == historyId && item?.audioAvailable == true
+                val navBarBottom =
+                    WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                val contentBottomPadding = when {
+                    isEditingThis || hasAudioPlayer -> 0.dp
+                    extraBottomPadding > 0.dp -> extraBottomPadding
+                    else -> navBarBottom
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .padding(horizontal = 12.dp),
+                ) {
+                    val activeWorkspaceTab =
+                        if (selectedTab == DetailWorkspaceTab.AI_SUMMARY && !isEditingThis) {
+                            DetailWorkspaceTab.AI_SUMMARY
+                        } else {
+                            DetailWorkspaceTab.TRANSCRIPT
+                        }
+                    AnimatedContent(
+                        targetState = activeWorkspaceTab,
+                        transitionSpec = {
+                            val direction = when {
+                                targetState.ordinal > initialState.ordinal -> NavMotionDirection.FORWARD
+                                targetState.ordinal < initialState.ordinal -> NavMotionDirection.BACKWARD
+                                else -> NavMotionDirection.NONE
+                            }
+                            sonaDirectionalPaneTransition(direction)
+                        },
+                        label = "detailWorkspaceTab",
+                        modifier = Modifier.fillMaxSize(),
+                    ) { tab ->
+                        if (tab == DetailWorkspaceTab.AI_SUMMARY) {
+                            AiWorkspacePane(
+                                llm = llm,
+                                editorDirty = editor.dirty,
+                                appLanguage = appLanguage,
+                                onSummarize = onSummarize,
+                                onTranslate = onTranslate,
+                                onPolish = onPolish,
+                                onRetryLlm = onRetryLlm,
+                                modifier = Modifier.padding(horizontal = 4.dp),
                                 extraBottomPadding = contentBottomPadding,
                             )
-                            LibraryDetailUiState.None -> Unit
+                        } else {
+                            when (resolvedDetail) {
+                                is LibraryDetailUiState.Loading -> LibraryLoading(modifier = Modifier.fillMaxSize())
+                                is LibraryDetailUiState.Failed -> LibraryTranscriptError(
+                                    onRetry = onRetry,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+
+                                is LibraryDetailUiState.Ready -> TranscriptStream(
+                                    segments = if (editor.historyId == historyId) editor.draftSegments else resolvedDetail.segments,
+                                    editor = editor.takeIf { it.historyId == historyId },
+                                    playbackPositionMillis = playback.takeIf { it.historyId == historyId }?.positionMillis,
+                                    onSeek = onSeekPlayback,
+                                    onEditSegment = onEditSegment,
+                                    modifier = Modifier.fillMaxSize(),
+                                    extraBottomPadding = contentBottomPadding,
+                                )
+
+                                LibraryDetailUiState.None -> Unit
+                            }
                         }
                     }
                 }
-            }
 
-            // 4. Bottom Docked Workspace Bar (Simultaneous Proofread Audio Mini-Bar + Edit Bar OR Full Audio Player)
-            val bottomDockInsetsModifier = if (extraBottomPadding > 0.dp) {
-                Modifier.padding(bottom = extraBottomPadding)
-            } else {
-                Modifier.navigationBarsPadding()
-            }
-            val bottomDockMode = when {
-                isEditingThis -> 2
-                hasAudioPlayer -> 1
-                else -> 0
-            }
-            val dockMotionScheme = MaterialTheme.motionScheme
-            AnimatedContent(
-                targetState = bottomDockMode,
-                transitionSpec = {
-                    (
-                        fadeIn(animationSpec = dockMotionScheme.fastEffectsSpec()) +
-                            slideInVertically(
-                                initialOffsetY = { it / 4 },
-                                animationSpec = dockMotionScheme.fastSpatialSpec(),
-                            )
-                        ) togetherWith (
-                        fadeOut(animationSpec = dockMotionScheme.fastEffectsSpec()) +
-                            slideOutVertically(
-                                targetOffsetY = { it / 4 },
-                                animationSpec = dockMotionScheme.fastSpatialSpec(),
-                            )
-                        ) using SizeTransform(clip = false) { _, _ ->
+                // 4. Bottom Docked Workspace Bar (Simultaneous Proofread Audio Mini-Bar + Edit Bar OR Full Audio Player)
+                val bottomDockInsetsModifier = if (extraBottomPadding > 0.dp) {
+                    Modifier.padding(bottom = extraBottomPadding)
+                } else {
+                    Modifier.navigationBarsPadding()
+                }
+                val bottomDockMode = when {
+                    isEditingThis -> 2
+                    hasAudioPlayer -> 1
+                    else -> 0
+                }
+                val dockMotionScheme = MaterialTheme.motionScheme
+                AnimatedContent(
+                    targetState = bottomDockMode,
+                    transitionSpec = {
+                        (
+                                fadeIn(animationSpec = dockMotionScheme.fastEffectsSpec()) +
+                                        slideInVertically(
+                                            initialOffsetY = { it / 4 },
+                                            animationSpec = dockMotionScheme.fastSpatialSpec(),
+                                        )
+                                ) togetherWith (
+                                fadeOut(animationSpec = dockMotionScheme.fastEffectsSpec()) +
+                                        slideOutVertically(
+                                            targetOffsetY = { it / 4 },
+                                            animationSpec = dockMotionScheme.fastSpatialSpec(),
+                                        )
+                                ) using SizeTransform(clip = false) { _, _ ->
                             dockMotionScheme.fastSpatialSpec()
                         }
-                },
-                label = "detailBottomWorkspaceBar",
-                modifier = Modifier.fillMaxWidth(),
-            ) { mode ->
-                when (mode) {
-                    2 -> Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .then(bottomDockInsetsModifier),
-                    ) {
-                        if (hasAudioPlayer) {
-                            CompactProofreadAudioBar(
-                                state = playback,
-                                onToggle = onTogglePlayback,
-                                onSkip = onSkipPlayback,
+                    },
+                    label = "detailBottomWorkspaceBar",
+                    modifier = Modifier.fillMaxWidth(),
+                ) { mode ->
+                    when (mode) {
+                        2 -> Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(bottomDockInsetsModifier),
+                        ) {
+                            if (hasAudioPlayer) {
+                                CompactProofreadAudioBar(
+                                    state = playback,
+                                    onToggle = onTogglePlayback,
+                                    onSkip = onSkipPlayback,
+                                )
+                            }
+                            DockedEditToolbar(
+                                editor = editor,
+                                onUndo = onUndoEdit,
+                                onRedo = onRedoEdit,
+                                onSave = onSaveEdit,
+                                onDiscard = onDiscardEdit,
                             )
                         }
-                        DockedEditToolbar(
-                            editor = editor,
-                            onUndo = onUndoEdit,
-                            onRedo = onRedoEdit,
-                            onSave = onSaveEdit,
-                            onDiscard = onDiscardEdit,
+
+                        1 -> DockedAudioPlayer(
+                            state = playback,
+                            onToggle = onTogglePlayback,
+                            onSeek = onSeekPlayback,
+                            onSkip = onSkipPlayback,
+                            onSetSpeed = onSetPlaybackSpeed,
+                            modifier = bottomDockInsetsModifier,
+                        )
+
+                        else -> Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(0.dp),
                         )
                     }
-                    1 -> DockedAudioPlayer(
-                        state = playback,
-                        onToggle = onTogglePlayback,
-                        onSeek = onSeekPlayback,
-                        onSkip = onSkipPlayback,
-                        onSetSpeed = onSetPlaybackSpeed,
-                        modifier = bottomDockInsetsModifier,
-                    )
-                    else -> Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(0.dp),
-                    )
                 }
-            }
             }
         }
     }
@@ -1031,10 +1053,18 @@ private fun CompactProofreadAudioBar(
                 )
             }
             IconButton(onClick = { onSkip(-5_000) }, modifier = Modifier.size(34.dp)) {
-                Icon(Icons.Rounded.Replay5, stringResource(R.string.playback_back_five), modifier = Modifier.size(18.dp))
+                Icon(
+                    Icons.Rounded.Replay5,
+                    stringResource(R.string.playback_back_five),
+                    modifier = Modifier.size(18.dp)
+                )
             }
             IconButton(onClick = { onSkip(5_000) }, modifier = Modifier.size(34.dp)) {
-                Icon(Icons.Rounded.Forward5, stringResource(R.string.playback_forward_five), modifier = Modifier.size(18.dp))
+                Icon(
+                    Icons.Rounded.Forward5,
+                    stringResource(R.string.playback_forward_five),
+                    modifier = Modifier.size(18.dp)
+                )
             }
             Spacer(Modifier.weight(1f))
             Text(
@@ -1262,6 +1292,7 @@ private fun DockedEditToolbar(
                     TranscriptEditorError.SAVE_FAILED -> stringResource(R.string.transcript_edit_save_failed)
                     TranscriptEditorError.STALE_TRANSCRIPT -> stringResource(R.string.transcript_edit_conflict)
                 }
+
                 editor.saving -> stringResource(R.string.transcript_auto_save_saving)
                 editor.dirty -> stringResource(R.string.transcript_auto_save_unsaved)
                 else -> stringResource(R.string.transcript_auto_save_saved)
@@ -1313,7 +1344,10 @@ private fun TranscriptExportDialog(
         title = { Text(stringResource(R.string.history_export_transcript)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(stringResource(R.string.history_export_format), fontWeight = FontWeight.SemiBold)
+                Text(
+                    stringResource(R.string.history_export_format),
+                    fontWeight = FontWeight.SemiBold
+                )
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -1326,7 +1360,10 @@ private fun TranscriptExportDialog(
                         )
                     }
                 }
-                Text(stringResource(R.string.history_export_content), fontWeight = FontWeight.SemiBold)
+                Text(
+                    stringResource(R.string.history_export_content),
+                    fontWeight = FontWeight.SemiBold
+                )
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -1386,10 +1423,12 @@ private fun CloudTranscriptionStatus(
             state.takeIf { it.historyId == historyId }?.let {
                 CloudTranscriptionMessage(R.string.cloud_transcription_running, isError = false)
             }
+
         is CloudTranscriptionUiState.Completed ->
             state.takeIf { it.historyId == historyId }?.let {
                 CloudTranscriptionMessage(R.string.cloud_transcription_completed, isError = false)
             }
+
         is CloudTranscriptionUiState.Failed ->
             state.takeIf { it.historyId == historyId }?.let {
                 CloudTranscriptionMessage(it.reason.messageRes, isError = true)
@@ -1428,6 +1467,7 @@ private val CloudTranscriptionFailure.messageRes: Int
     get() = when (this) {
         CloudTranscriptionFailure.MISSING_CREDENTIAL ->
             R.string.cloud_transcription_missing_credential
+
         CloudTranscriptionFailure.MISSING_AUDIO -> R.string.cloud_transcription_missing_audio
         CloudTranscriptionFailure.TRANSCRIPTION_FAILED -> R.string.cloud_transcription_failed
         CloudTranscriptionFailure.EMPTY_TRANSCRIPT -> R.string.cloud_transcription_empty
@@ -1435,24 +1475,28 @@ private val CloudTranscriptionFailure.messageRes: Int
             R.string.cloud_transcription_persist_failed
     }
 
-internal fun LibraryDetailUiState.forHistory(historyId: String): LibraryDetailUiState = when (this) {
-    is LibraryDetailUiState.Ready -> if (this.historyId == historyId) {
-        this
-    } else {
-        LibraryDetailUiState.Loading(historyId)
+internal fun LibraryDetailUiState.forHistory(historyId: String): LibraryDetailUiState =
+    when (this) {
+        is LibraryDetailUiState.Ready -> if (this.historyId == historyId) {
+            this
+        } else {
+            LibraryDetailUiState.Loading(historyId)
+        }
+
+        is LibraryDetailUiState.Failed -> if (this.historyId == historyId) {
+            this
+        } else {
+            LibraryDetailUiState.Loading(historyId)
+        }
+
+        is LibraryDetailUiState.Loading -> if (this.historyId == historyId) {
+            this
+        } else {
+            LibraryDetailUiState.Loading(historyId)
+        }
+
+        LibraryDetailUiState.None -> LibraryDetailUiState.Loading(historyId)
     }
-    is LibraryDetailUiState.Failed -> if (this.historyId == historyId) {
-        this
-    } else {
-        LibraryDetailUiState.Loading(historyId)
-    }
-    is LibraryDetailUiState.Loading -> if (this.historyId == historyId) {
-        this
-    } else {
-        LibraryDetailUiState.Loading(historyId)
-    }
-    LibraryDetailUiState.None -> LibraryDetailUiState.Loading(historyId)
-}
 
 @Composable
 private fun LibraryTranscriptError(
