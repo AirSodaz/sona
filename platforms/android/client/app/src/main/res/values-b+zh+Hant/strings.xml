@@ -270,7 +270,6 @@
     <string name="action_configure">前往設定</string>
     <string name="recognition_live_model">即時錄音模型</string>
     <string name="home_status_processing">正在處理</string>
-    <string name="file_select_audio">選擇音訊檔案</string>
     <string name="file_view_result">查看結果</string>
     <string name="settings_sync_heading">雲端同步</string>
     <string name="sync_create">建立保險庫</string>
@@ -436,7 +435,6 @@
     <plurals name="history_delete_confirm_body">
         <item quantity="other">%1$d 條記錄及其轉寫資料將被永久刪除。</item>
     </plurals>
-    <string name="action_record">錄音</string>
     <string name="action_reset">重設</string>
     <string name="ai_workspace_empty_title">AI 助手已就緒</string>
     <string name="ai_workspace_empty_hint">一鍵產生摘要、翻譯為其他語言或潤飾轉寫文字。</string>
@@ -614,4 +612,8 @@
     <string name="network_metered_confirm_model_message">目前處於計費網路，下載 %1$s 可能產生流量費用。是否繼續？</string>
     <string name="network_metered_blocked_title">已封鎖計費網路下載</string>
     <string name="network_metered_blocked_message">網路設定已限制僅在 Wi-Fi 或非計費網路下載。</string>
+    <string name="create_action_description">新增</string>
+    <string name="create_menu_close_description">關閉新增選單</string>
+    <string name="create_option_live_recording">即時錄音</string>
+    <string name="create_option_batch_transcription">批次轉錄</string>
 </resources>

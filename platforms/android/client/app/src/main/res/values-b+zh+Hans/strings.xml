@@ -270,7 +270,6 @@
     <string name="action_configure">前往设置</string>
     <string name="recognition_live_model">实时录音模型</string>
     <string name="home_status_processing">正在处理</string>
-    <string name="file_select_audio">选择音频文件</string>
     <string name="file_view_result">查看结果</string>
     <string name="settings_sync_heading">云同步</string>
     <string name="sync_create">创建保险库</string>
@@ -436,7 +435,6 @@
     <plurals name="history_delete_confirm_body">
         <item quantity="other">%1$d 条记录及其转写数据将被永久删除。</item>
     </plurals>
-    <string name="action_record">录音</string>
     <string name="action_reset">重置</string>
     <string name="ai_workspace_empty_title">AI 助手已就绪</string>
     <string name="ai_workspace_empty_hint">一键生成摘要、翻译为其他语言或润色转写文本。</string>
@@ -614,4 +612,8 @@
     <string name="network_metered_confirm_model_message">当前处于计费网络，下载 %1$s 可能产生流量费用。是否继续？</string>
     <string name="network_metered_blocked_title">计费网络下已禁止下载</string>
     <string name="network_metered_blocked_message">网络设置已限制仅在 Wi-Fi 或非计费网络下下载。</string>
+    <string name="create_action_description">新建</string>
+    <string name="create_menu_close_description">关闭新建菜单</string>
+    <string name="create_option_live_recording">实时录音</string>
+    <string name="create_option_batch_transcription">批量转录</string>
 </resources>
