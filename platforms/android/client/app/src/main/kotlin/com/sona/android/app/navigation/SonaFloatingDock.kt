@@ -39,7 +39,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,6 +53,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -65,6 +66,16 @@ import com.sona.android.app.R
 import com.sona.android.app.feature.recording.formatRecordingTimer
 import com.sona.android.application.recording.LiveRecordingState
 
+@Immutable
+internal data class SonaFloatingDockLayoutSpec(
+    val tabMinWidth: Dp,
+    val tabHorizontalPadding: Dp,
+    val itemSpacing: Dp,
+    val horizontalMargin: Dp,
+    val timerHorizontalPadding: Dp,
+    val showTabLabels: Boolean,
+)
+
 /**
  * Layout and styling defaults for the Material 3 Expressive centered floating dock.
  */
@@ -76,16 +87,61 @@ object SonaFloatingDockDefaults {
     val IdleCreateCornerRadius = 28.dp
     val Elevation = 6.dp
     val HorizontalMargin = 16.dp
+    val CompactHorizontalMargin = 12.dp
     val BottomMargin = 12.dp
     val DockHeight = 62.dp
     val CreateButtonSize = 62.dp
     val ItemSpacing = 10.dp
+    val CompactItemSpacing = 8.dp
     val TabMinWidth = 72.dp
     val CompactTabMinWidth = 64.dp
+    val IconOnlyTabMinWidth = 52.dp
+    val StandardTimerHorizontalPadding = 18.dp
+    val CompactTimerHorizontalPadding = 14.dp
     val ExtraNarrowThreshold = 340.dp
+    val IconOnlyActiveThreshold = 300.dp
+    val IconOnlyIdleThreshold = 260.dp
 
     fun shouldShow(route: String?, sectionArg: String? = null): Boolean =
         SonaNavMotion.isRootTab(route, sectionArg)
+
+    internal fun resolveLayoutSpec(
+        availableWidthDp: Dp,
+        fontScale: Float = 1f,
+        isActiveRecording: Boolean = false,
+    ): SonaFloatingDockLayoutSpec {
+        val safeFontScale = fontScale.coerceAtLeast(1f)
+        val effectiveWidthDp = (availableWidthDp.value / safeFontScale).dp
+        val isExtraNarrow = effectiveWidthDp < ExtraNarrowThreshold
+        val iconOnly = (isActiveRecording && effectiveWidthDp < IconOnlyActiveThreshold) ||
+            effectiveWidthDp < IconOnlyIdleThreshold
+        return when {
+            iconOnly -> SonaFloatingDockLayoutSpec(
+                tabMinWidth = IconOnlyTabMinWidth,
+                tabHorizontalPadding = 8.dp,
+                itemSpacing = CompactItemSpacing,
+                horizontalMargin = CompactHorizontalMargin,
+                timerHorizontalPadding = CompactTimerHorizontalPadding,
+                showTabLabels = false,
+            )
+            isExtraNarrow -> SonaFloatingDockLayoutSpec(
+                tabMinWidth = CompactTabMinWidth,
+                tabHorizontalPadding = 10.dp,
+                itemSpacing = CompactItemSpacing,
+                horizontalMargin = CompactHorizontalMargin,
+                timerHorizontalPadding = CompactTimerHorizontalPadding,
+                showTabLabels = true,
+            )
+            else -> SonaFloatingDockLayoutSpec(
+                tabMinWidth = TabMinWidth,
+                tabHorizontalPadding = 14.dp,
+                itemSpacing = ItemSpacing,
+                horizontalMargin = HorizontalMargin,
+                timerHorizontalPadding = StandardTimerHorizontalPadding,
+                showTabLabels = true,
+            )
+        }
+    }
 }
 
 /**
@@ -132,31 +188,29 @@ fun SonaFloatingDock(
                 .windowInsetsPadding(WindowInsets.navigationBars),
             contentAlignment = Alignment.BottomCenter,
         ) {
-            val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
-            val effectiveWidthDp = (maxWidth.value / fontScale).dp
-            val isExtraNarrow = effectiveWidthDp < SonaFloatingDockDefaults.ExtraNarrowThreshold
-            val tabMinWidth = if (isExtraNarrow) {
-                SonaFloatingDockDefaults.CompactTabMinWidth
-            } else {
-                SonaFloatingDockDefaults.TabMinWidth
-            }
-            val tabHorizontalPadding = if (isExtraNarrow) 10.dp else 14.dp
+            val isRecordingActive = recordingState.isCaptureActive()
+            val layoutSpec = SonaFloatingDockDefaults.resolveLayoutSpec(
+                availableWidthDp = maxWidth,
+                fontScale = LocalDensity.current.fontScale,
+                isActiveRecording = isRecordingActive,
+            )
 
             Row(
                 modifier = Modifier
                     .padding(
-                        horizontal = SonaFloatingDockDefaults.HorizontalMargin,
+                        horizontal = layoutSpec.horizontalMargin,
                         vertical = SonaFloatingDockDefaults.BottomMargin,
                     )
                     .wrapContentWidth()
                     .height(IntrinsicSize.Min)
                     .defaultMinSize(minHeight = SonaFloatingDockDefaults.DockHeight),
-                horizontalArrangement = Arrangement.spacedBy(SonaFloatingDockDefaults.ItemSpacing),
+                horizontalArrangement = Arrangement.spacedBy(layoutSpec.itemSpacing),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 // Content-hugging Navigation Pill (Library + Settings)
                 Surface(
                     modifier = Modifier
+                        .weight(1f, fill = false)
                         .fillMaxHeight()
                         .defaultMinSize(minHeight = SonaFloatingDockDefaults.DockHeight)
                         .shadow(
@@ -185,8 +239,9 @@ fun SonaFloatingDock(
                             SonaFloatingDockItem(
                                 destination = destination,
                                 isSelected = isSelected,
-                                minWidth = tabMinWidth,
-                                horizontalPadding = tabHorizontalPadding,
+                                minWidth = layoutSpec.tabMinWidth,
+                                horizontalPadding = layoutSpec.tabHorizontalPadding,
+                                showLabel = layoutSpec.showTabLabels,
                                 onClick = { onDestinationSelected(destination) },
                                 modifier = Modifier.fillMaxHeight(),
                             )
@@ -198,6 +253,7 @@ fun SonaFloatingDock(
                 FloatingCreateActionButton(
                     recordingState = recordingState,
                     hideButton = hideCreateButton,
+                    timerHorizontalPadding = layoutSpec.timerHorizontalPadding,
                     onClick = onCreateClick,
                     onBoundsChanged = onCreateAnchorBoundsChanged,
                     modifier = Modifier.fillMaxHeight(),
@@ -213,6 +269,7 @@ private fun SonaFloatingDockItem(
     isSelected: Boolean,
     minWidth: Dp,
     horizontalPadding: Dp,
+    showLabel: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -234,7 +291,12 @@ private fun SonaFloatingDockItem(
                 role = Role.Tab,
                 onClick = onClick,
             )
-            .semantics { selected = isSelected }
+            .semantics {
+                selected = isSelected
+                if (!showLabel) {
+                    contentDescription = label
+                }
+            }
             .padding(horizontal = horizontalPadding, vertical = 4.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -252,19 +314,21 @@ private fun SonaFloatingDockItem(
                 imageVector = destination.icon,
                 contentDescription = null,
                 tint = appearance.contentColor,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(if (showLabel) 20.dp else 22.dp),
             )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = label,
-                color = appearance.contentColor,
-                fontSize = 11.sp,
-                lineHeight = 13.sp,
-                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
-            )
+            if (showLabel) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = label,
+                    color = appearance.contentColor,
+                    fontSize = 11.sp,
+                    lineHeight = 13.sp,
+                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
@@ -274,6 +338,7 @@ private fun SonaFloatingDockItem(
 private fun FloatingCreateActionButton(
     recordingState: LiveRecordingState,
     hideButton: Boolean,
+    timerHorizontalPadding: Dp,
     onClick: () -> Unit,
     onBoundsChanged: (Rect) -> Unit,
     modifier: Modifier = Modifier,
@@ -285,7 +350,6 @@ private fun FloatingCreateActionButton(
     val colors = rememberCaptureCapsuleColors(
         isActive = isActive,
         isPaused = isPaused,
-        isMenuExpanded = false,
     )
     val shape = SonaFloatingDockDefaults.CaptureShape
 
@@ -297,6 +361,7 @@ private fun FloatingCreateActionButton(
 
     Surface(
         onClick = onClick,
+        enabled = !hideButton,
         modifier = modifier
             .defaultMinSize(
                 minWidth = SonaFloatingDockDefaults.CreateButtonSize,
@@ -307,11 +372,17 @@ private fun FloatingCreateActionButton(
             }
             .graphicsLayer { alpha = if (hideButton) 0f else 1f }
             .animateContentSize(animationSpec = motionScheme.fastSpatialSpec())
-            .semantics { contentDescription = buttonDescription },
+            .then(
+                if (hideButton) {
+                    Modifier.clearAndSetSemantics {}
+                } else {
+                    Modifier.semantics { contentDescription = buttonDescription }
+                },
+            ),
         shape = shape,
         color = colors.containerColor,
         contentColor = colors.contentColor,
-        shadowElevation = if (hideButton) 0.dp else SonaFloatingDockDefaults.Elevation,
+        shadowElevation = SonaFloatingDockDefaults.Elevation,
     ) {
         AnimatedContent(
             targetState = isActive,
@@ -325,7 +396,7 @@ private fun FloatingCreateActionButton(
                 Row(
                     modifier = Modifier
                         .defaultMinSize(minHeight = SonaFloatingDockDefaults.DockHeight)
-                        .padding(horizontal = 18.dp, vertical = 10.dp),
+                        .padding(horizontal = timerHorizontalPadding, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                 ) {

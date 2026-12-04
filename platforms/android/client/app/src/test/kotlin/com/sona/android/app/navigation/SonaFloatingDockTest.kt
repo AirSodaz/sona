@@ -1,6 +1,8 @@
 package com.sona.android.app.navigation
 
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.window.core.layout.WindowSizeClass
 import org.junit.Assert.assertEquals
@@ -99,5 +101,114 @@ class SonaFloatingDockTest {
             SonaCreateMenuPlacement.END_TOP,
             SonaAdaptiveNavigationPolicy.resolveCreateMenuPlacement(SonaNavigationChromeMode.NAVIGATION_RAIL),
         )
+    }
+
+    @Test
+    fun `dock layout spec progressively compacts and falls back to icon-only on extreme squeeze`() {
+        val standard = SonaFloatingDockDefaults.resolveLayoutSpec(
+            availableWidthDp = 412.dp,
+            fontScale = 1.0f,
+            isActiveRecording = false,
+        )
+        assertEquals(SonaFloatingDockDefaults.TabMinWidth, standard.tabMinWidth)
+        assertEquals(SonaFloatingDockDefaults.ItemSpacing, standard.itemSpacing)
+        assertTrue(standard.showTabLabels)
+
+        val compact = SonaFloatingDockDefaults.resolveLayoutSpec(
+            availableWidthDp = 320.dp,
+            fontScale = 1.0f,
+            isActiveRecording = false,
+        )
+        assertEquals(SonaFloatingDockDefaults.CompactTabMinWidth, compact.tabMinWidth)
+        assertEquals(SonaFloatingDockDefaults.CompactItemSpacing, compact.itemSpacing)
+        assertTrue(compact.showTabLabels)
+
+        val activeRecordingLargeFont = SonaFloatingDockDefaults.resolveLayoutSpec(
+            availableWidthDp = 360.dp,
+            fontScale = 1.5f,
+            isActiveRecording = true,
+        )
+        assertEquals(SonaFloatingDockDefaults.IconOnlyTabMinWidth, activeRecordingLargeFont.tabMinWidth)
+        assertFalse(activeRecordingLargeFont.showTabLabels)
+    }
+
+    @Test
+    fun `create menu geometry resolves LTR and RTL target rects and interpolates from anchor`() {
+        val dockAnchorLtr = Rect(left = 260f, top = 700f, right = 322f, bottom = 762f)
+        val ltrAbove = SonaCreateMenuGeometry.resolveTargetRect(
+            anchorRect = dockAnchorLtr,
+            cardWidthPx = 220f,
+            cardHeightPx = 120f,
+            placement = SonaCreateMenuPlacement.ABOVE_END,
+            layoutDirection = LayoutDirection.Ltr,
+            viewportWidthPx = 400f,
+            viewportHeightPx = 800f,
+            menuGapPx = 12f,
+            screenEdgePaddingPx = 16f,
+        )
+        assertEquals(102f, ltrAbove.left, 0.01f)
+        assertEquals(322f, ltrAbove.right, 0.01f)
+        assertEquals(568f, ltrAbove.top, 0.01f)
+        assertEquals(688f, ltrAbove.bottom, 0.01f)
+
+        val dockAnchorRtl = Rect(left = 40f, top = 700f, right = 102f, bottom = 762f)
+        val rtlAbove = SonaCreateMenuGeometry.resolveTargetRect(
+            anchorRect = dockAnchorRtl,
+            cardWidthPx = 220f,
+            cardHeightPx = 120f,
+            placement = SonaCreateMenuPlacement.ABOVE_END,
+            layoutDirection = LayoutDirection.Rtl,
+            viewportWidthPx = 400f,
+            viewportHeightPx = 800f,
+            menuGapPx = 12f,
+            screenEdgePaddingPx = 16f,
+        )
+        assertEquals(40f, rtlAbove.left, 0.01f)
+        assertEquals(260f, rtlAbove.right, 0.01f)
+
+        val railAnchorRtl = Rect(left = 920f, top = 32f, right = 984f, bottom = 88f)
+        val rtlRail = SonaCreateMenuGeometry.resolveTargetRect(
+            anchorRect = railAnchorRtl,
+            cardWidthPx = 220f,
+            cardHeightPx = 120f,
+            placement = SonaCreateMenuPlacement.END_TOP,
+            layoutDirection = LayoutDirection.Rtl,
+            viewportWidthPx = 1000f,
+            viewportHeightPx = 800f,
+            menuGapPx = 12f,
+            screenEdgePaddingPx = 16f,
+        )
+        assertEquals(688f, rtlRail.left, 0.01f)
+        assertEquals(908f, rtlRail.right, 0.01f)
+        assertEquals(32f, rtlRail.top, 0.01f)
+
+        val startMorph = SonaCreateMenuGeometry.interpolateMorphRect(
+            anchorRect = dockAnchorLtr,
+            targetRect = ltrAbove,
+            progress = 0f,
+            placement = SonaCreateMenuPlacement.ABOVE_END,
+            layoutDirection = LayoutDirection.Ltr,
+        )
+        assertEquals(dockAnchorLtr, startMorph)
+
+        val midMorph = SonaCreateMenuGeometry.interpolateMorphRect(
+            anchorRect = dockAnchorLtr,
+            targetRect = ltrAbove,
+            progress = 0.25f,
+            placement = SonaCreateMenuPlacement.ABOVE_END,
+            layoutDirection = LayoutDirection.Ltr,
+        )
+        assertTrue(midMorph.top < dockAnchorLtr.top)
+        assertTrue(midMorph.bottom > ltrAbove.bottom)
+        assertEquals(dockAnchorLtr.right, midMorph.right, 0.01f)
+
+        val endMorph = SonaCreateMenuGeometry.interpolateMorphRect(
+            anchorRect = dockAnchorLtr,
+            targetRect = ltrAbove,
+            progress = 1f,
+            placement = SonaCreateMenuPlacement.ABOVE_END,
+            layoutDirection = LayoutDirection.Ltr,
+        )
+        assertEquals(ltrAbove, endMorph)
     }
 }

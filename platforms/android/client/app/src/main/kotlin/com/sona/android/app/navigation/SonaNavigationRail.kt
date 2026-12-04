@@ -46,7 +46,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,6 +58,7 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -78,7 +78,8 @@ object SonaNavigationRailDefaults {
     val ContainerShape = RoundedCornerShape(28.dp)
     val ItemHighlightShape = RoundedCornerShape(17.dp)
     val ItemTouchShape = RoundedCornerShape(18.dp)
-    val FabShape = RoundedCornerShape(18.dp)
+    val FabCornerRadius = 18.dp
+    val FabShape = RoundedCornerShape(FabCornerRadius)
     val Elevation = 6.dp
     val OuterStartMargin = 12.dp
     val OuterVerticalMargin = 12.dp
@@ -213,7 +214,6 @@ private fun RailCreateActionFab(
     val colors = rememberCaptureCapsuleColors(
         isActive = isActive,
         isPaused = isPaused,
-        isMenuExpanded = false,
     )
 
     val description = if (isActive) {
@@ -224,6 +224,7 @@ private fun RailCreateActionFab(
 
     Surface(
         onClick = onClick,
+        enabled = !hideButton,
         modifier = modifier
             .widthIn(min = SonaNavigationRailDefaults.FabWidth)
             .defaultMinSize(minHeight = SonaNavigationRailDefaults.FabMinHeight)
@@ -232,11 +233,17 @@ private fun RailCreateActionFab(
             }
             .graphicsLayer { alpha = if (hideButton) 0f else 1f }
             .animateContentSize(animationSpec = motionScheme.fastSpatialSpec())
-            .semantics { contentDescription = description },
+            .then(
+                if (hideButton) {
+                    Modifier.clearAndSetSemantics {}
+                } else {
+                    Modifier.semantics { contentDescription = description }
+                },
+            ),
         shape = SonaNavigationRailDefaults.FabShape,
         color = colors.containerColor,
         contentColor = colors.contentColor,
-        shadowElevation = if (hideButton) 0.dp else 4.dp,
+        shadowElevation = 4.dp,
     ) {
         AnimatedContent(
             targetState = isActive,

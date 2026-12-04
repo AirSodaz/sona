@@ -3,7 +3,7 @@ package com.sona.android.app.navigation
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.updateTransition
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -43,6 +43,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavType
@@ -268,6 +270,7 @@ internal fun SonaApp(
     var pendingDetailDestination by remember { mutableStateOf<String?>(null) }
     var recordingSheetExpanded by rememberSaveable { mutableStateOf(false) }
     var createMenuExpanded by rememberSaveable { mutableStateOf(false) }
+    val createMenuMorphProgress = remember { Animatable(0f) }
     var createAnchorBoundsInRoot by remember { mutableStateOf<Rect?>(null) }
     var autoStartRequestToken by remember { mutableIntStateOf(0) }
     var hasRequestedMicPermission by rememberSaveable { mutableStateOf(false) }
@@ -469,13 +472,19 @@ internal fun SonaApp(
             chromeMode == SonaNavigationChromeMode.FLOATING_DOCK
         val showNavigationRail = chromeMode == SonaNavigationChromeMode.NAVIGATION_RAIL
 
-        LaunchedEffect(chromeMode, isRecordingActive, recordingSheetExpanded, showFloatingDock, showNavigationRail, currentRoute) {
+        LaunchedEffect(chromeMode) {
+            createMenuExpanded = false
+            createAnchorBoundsInRoot = null
+            createMenuMorphProgress.snapTo(0f)
+        }
+        LaunchedEffect(currentRoute) {
+            createMenuExpanded = false
+        }
+        LaunchedEffect(isRecordingActive, recordingSheetExpanded, showFloatingDock, showNavigationRail) {
             if (isRecordingActive || recordingSheetExpanded || (!showFloatingDock && !showNavigationRail)) {
                 createMenuExpanded = false
+                createMenuMorphProgress.snapTo(0f)
             }
-        }
-        LaunchedEffect(chromeMode, currentRoute) {
-            createMenuExpanded = false
         }
 
         val bottomOverlayPadding = with(density) {
@@ -485,12 +494,11 @@ internal fun SonaApp(
             !isRecordingActive &&
             !recordingSheetExpanded &&
             (showFloatingDock || showNavigationRail)
-        val createMenuTransition = updateTransition(
-            targetState = createMenuVisible,
-            label = "createMenuTransition",
-        )
+        val isCreateOverlayActive = createMenuVisible ||
+            createMenuMorphProgress.isRunning ||
+            createMenuMorphProgress.value > 0.002f
         val hideAnchorCreateButton =
-            (createMenuTransition.currentState || createMenuTransition.targetState) &&
+            isCreateOverlayActive &&
                 createAnchorBoundsInRoot != null &&
                 !isRecordingActive &&
                 !recordingSheetExpanded &&
@@ -498,7 +506,15 @@ internal fun SonaApp(
 
         Box(modifier = Modifier.fillMaxSize()) {
             Surface(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(
+                        if (createMenuVisible) {
+                            Modifier.semantics { hideFromAccessibility() }
+                        } else {
+                            Modifier
+                        },
+                    ),
                 color = MaterialTheme.colorScheme.background,
             ) {
                 Row(modifier = Modifier.fillMaxSize()) {
@@ -946,10 +962,12 @@ internal fun SonaApp(
 
             if (!isRecordingActive && !recordingSheetExpanded && (showFloatingDock || showNavigationRail)) {
                 SonaCreateMenuOverlay(
-                    transition = createMenuTransition,
+                    expanded = createMenuVisible,
+                    morphProgress = createMenuMorphProgress,
                     anchorBoundsInRoot = createAnchorBoundsInRoot,
                     placement = SonaAdaptiveNavigationPolicy.resolveCreateMenuPlacement(chromeMode),
                     onDismiss = { createMenuExpanded = false },
+                    onReopen = { createMenuExpanded = true },
                     onStartLiveRecording = {
                         createMenuExpanded = false
                         onRecordCapsuleClick()

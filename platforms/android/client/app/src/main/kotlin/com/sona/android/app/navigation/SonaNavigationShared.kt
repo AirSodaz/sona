@@ -1,11 +1,10 @@
 package com.sona.android.app.navigation
 
-import androidx.activity.compose.BackHandler
-import androidx.compose.animation.animateColor
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Transition
-import androidx.compose.animation.core.animateDp
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -41,37 +40,52 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.boundsInRoot
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.lerp
+import androidx.compose.ui.util.lerp
 import androidx.window.core.layout.WindowSizeClass
 import com.sona.android.app.R
 import com.sona.android.app.ui.theme.LocalSonaSemanticColors
 import com.sona.android.application.recording.LiveRecordingState
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 
 enum class SonaNavigationChromeMode {
     FLOATING_DOCK,
@@ -164,7 +178,6 @@ internal data class CaptureCapsuleColors(
 internal fun rememberCaptureCapsuleColors(
     isActive: Boolean,
     isPaused: Boolean,
-    isMenuExpanded: Boolean = false,
 ): CaptureCapsuleColors {
     val semanticColors = LocalSonaSemanticColors.current
     val motionScheme = MaterialTheme.motionScheme
@@ -172,7 +185,6 @@ internal fun rememberCaptureCapsuleColors(
         targetValue = when {
             isActive && !isPaused -> semanticColors.recording
             isActive && isPaused -> MaterialTheme.colorScheme.tertiaryContainer
-            isMenuExpanded -> MaterialTheme.colorScheme.secondaryContainer
             else -> MaterialTheme.colorScheme.primary
         },
         animationSpec = motionScheme.fastEffectsSpec(),
@@ -182,7 +194,6 @@ internal fun rememberCaptureCapsuleColors(
         targetValue = when {
             isActive && !isPaused -> semanticColors.onRecording
             isActive && isPaused -> MaterialTheme.colorScheme.onTertiaryContainer
-            isMenuExpanded -> MaterialTheme.colorScheme.onSecondaryContainer
             else -> MaterialTheme.colorScheme.onPrimary
         },
         animationSpec = motionScheme.fastEffectsSpec(),
@@ -222,125 +233,180 @@ internal fun RecordingPulseDot(
     )
 }
 
+internal object SonaCreateMenuGeometry {
+    fun resolveTargetRect(
+        anchorRect: Rect,
+        cardWidthPx: Float,
+        cardHeightPx: Float,
+        placement: SonaCreateMenuPlacement,
+        layoutDirection: LayoutDirection,
+        viewportWidthPx: Float,
+        viewportHeightPx: Float,
+        menuGapPx: Float,
+        screenEdgePaddingPx: Float,
+    ): Rect {
+        val maxX = (viewportWidthPx - cardWidthPx - screenEdgePaddingPx)
+            .coerceAtLeast(screenEdgePaddingPx)
+        val maxY = (viewportHeightPx - cardHeightPx - screenEdgePaddingPx)
+            .coerceAtLeast(screenEdgePaddingPx)
+        val rawLeft = when (placement) {
+            SonaCreateMenuPlacement.ABOVE_END -> if (layoutDirection == LayoutDirection.Rtl) {
+                anchorRect.left
+            } else {
+                anchorRect.right - cardWidthPx
+            }
+            SonaCreateMenuPlacement.END_TOP -> if (layoutDirection == LayoutDirection.Rtl) {
+                anchorRect.left - menuGapPx - cardWidthPx
+            } else {
+                anchorRect.right + menuGapPx
+            }
+        }
+        val rawTop = when (placement) {
+            SonaCreateMenuPlacement.ABOVE_END -> anchorRect.top - menuGapPx - cardHeightPx
+            SonaCreateMenuPlacement.END_TOP -> anchorRect.top
+        }
+        val left = rawLeft.coerceIn(screenEdgePaddingPx, maxX)
+        val top = rawTop.coerceIn(screenEdgePaddingPx, maxY)
+        return Rect(
+            left = left,
+            top = top,
+            right = left + cardWidthPx,
+            bottom = top + cardHeightPx,
+        )
+    }
+
+    fun interpolateMorphRect(
+        anchorRect: Rect,
+        targetRect: Rect,
+        progress: Float,
+        placement: SonaCreateMenuPlacement = SonaCreateMenuPlacement.ABOVE_END,
+        layoutDirection: LayoutDirection = LayoutDirection.Ltr,
+    ): Rect {
+        val detachProgress = when {
+            progress <= 0f -> 0f
+            progress >= 1f -> progress
+            else -> ((progress - 0.12f) / 0.88f).coerceIn(0f, 1f)
+        }
+        val width = lerp(anchorRect.width, targetRect.width, progress).coerceAtLeast(0f)
+        val height = lerp(anchorRect.height, targetRect.height, progress).coerceAtLeast(0f)
+        return when (placement) {
+            SonaCreateMenuPlacement.ABOVE_END -> {
+                val top = lerp(anchorRect.top, targetRect.top, progress)
+                val bottom = lerp(anchorRect.bottom, targetRect.bottom, detachProgress)
+                    .coerceAtLeast(top)
+                val (left, right) = if (layoutDirection == LayoutDirection.Rtl) {
+                    val l = lerp(anchorRect.left, targetRect.left, progress)
+                    l to (l + width)
+                } else {
+                    val r = lerp(anchorRect.right, targetRect.right, progress)
+                    (r - width) to r
+                }
+                Rect(
+                    left = left,
+                    top = top,
+                    right = right,
+                    bottom = bottom,
+                )
+            }
+            SonaCreateMenuPlacement.END_TOP -> {
+                val top = lerp(anchorRect.top, targetRect.top, progress)
+                val (left, right) = if (layoutDirection == LayoutDirection.Rtl) {
+                    val l = lerp(anchorRect.left, targetRect.left, progress)
+                    val r = lerp(anchorRect.right, targetRect.right, detachProgress)
+                        .coerceAtLeast(l)
+                    l to r
+                } else {
+                    val l = lerp(anchorRect.left, targetRect.left, detachProgress)
+                    val r = lerp(anchorRect.right, targetRect.right, progress)
+                        .coerceAtLeast(l)
+                    l to r
+                }
+                Rect(
+                    left = left,
+                    top = top,
+                    right = right,
+                    bottom = top + height,
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun SonaCreateMenuOverlay(
-    transition: Transition<Boolean>,
+    expanded: Boolean,
+    morphProgress: Animatable<Float, AnimationVector1D>,
     anchorBoundsInRoot: Rect?,
     placement: SonaCreateMenuPlacement,
     onDismiss: () -> Unit,
+    onReopen: () -> Unit,
     onStartLiveRecording: () -> Unit,
     onStartBatchTranscription: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val expanded = transition.targetState
-    val isOverlayActive = transition.currentState || transition.targetState
-    BackHandler(enabled = expanded, onBack = onDismiss)
+    var actionDispatched by remember { mutableStateOf(false) }
+    var isPredictiveScrubbing by remember { mutableStateOf(false) }
+    val coroutineScope = rememberCoroutineScope()
 
-    val motionScheme = MaterialTheme.motionScheme
+    LaunchedEffect(expanded) {
+        if (expanded) {
+            actionDispatched = false
+        }
+        if (!isPredictiveScrubbing) {
+            morphProgress.animateTo(
+                targetValue = if (expanded) 1f else 0f,
+                animationSpec = if (expanded) {
+                    spring(
+                        dampingRatio = 0.84f,
+                        stiffness = 420f,
+                        visibilityThreshold = 0.001f,
+                    )
+                } else {
+                    spring(
+                        dampingRatio = 0.92f,
+                        stiffness = 580f,
+                        visibilityThreshold = 0.001f,
+                    )
+                },
+            )
+        }
+    }
+
+    LaunchedEffect(placement) {
+        if (!expanded) {
+            isPredictiveScrubbing = false
+            morphProgress.snapTo(0f)
+        }
+    }
+
+    PredictiveBackHandler(enabled = expanded) { backProgress ->
+        isPredictiveScrubbing = true
+        try {
+            backProgress.collect { backEvent ->
+                val scrubbed = (1f - backEvent.progress * 0.65f).coerceIn(0.3f, 1f)
+                morphProgress.snapTo(scrubbed)
+            }
+            isPredictiveScrubbing = false
+            onDismiss()
+        } catch (_: CancellationException) {
+            isPredictiveScrubbing = false
+            coroutineScope.launch {
+                morphProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = SonaNavMotion.predictiveBackCancelSpringSpec(),
+                )
+            }
+        }
+    }
+
+    val progress = morphProgress.value
+    val isOverlayActive = expanded || morphProgress.isRunning || progress > 0.002f
+
     val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
     var overlayOriginInRoot by remember { mutableStateOf(Offset.Zero) }
     val scrimInteractionSource = remember { MutableInteractionSource() }
-
-    val scrimAlpha by transition.animateFloat(
-        transitionSpec = { motionScheme.fastEffectsSpec() },
-        label = "createMenuScrimAlpha",
-    ) { isExpanded ->
-        if (isExpanded) 0.28f else 0f
-    }
-    val menuScale by transition.animateFloat(
-        transitionSpec = {
-            if (targetState) {
-                spring(
-                    dampingRatio = 0.82f,
-                    stiffness = 750f,
-                    visibilityThreshold = 0.005f,
-                )
-            } else {
-                spring(
-                    dampingRatio = 0.95f,
-                    stiffness = 1400f,
-                    visibilityThreshold = 0.01f,
-                )
-            }
-        },
-        label = "createMenuScale",
-    ) { isExpanded ->
-        if (isExpanded) 1f else 0.5f
-    }
-    val menuAlpha by transition.animateFloat(
-        transitionSpec = { motionScheme.fastEffectsSpec() },
-        label = "createMenuAlpha",
-    ) { isExpanded ->
-        if (isExpanded) 1f else 0f
-    }
-    val menuOffsetDp by transition.animateDp(
-        transitionSpec = {
-            if (targetState) {
-                spring(
-                    dampingRatio = 0.82f,
-                    stiffness = 750f,
-                    visibilityThreshold = 0.5.dp,
-                )
-            } else {
-                spring(
-                    dampingRatio = 0.95f,
-                    stiffness = 1400f,
-                    visibilityThreshold = 0.5.dp,
-                )
-            }
-        },
-        label = "createMenuSlideOffset",
-    ) { isExpanded ->
-        if (isExpanded) 0.dp else 20.dp
-    }
-    val buttonRotation by transition.animateFloat(
-        transitionSpec = {
-            spring(
-                dampingRatio = 0.82f,
-                stiffness = 1000f,
-                visibilityThreshold = 0.5f,
-            )
-        },
-        label = "createToggleRotation",
-    ) { isExpanded ->
-        if (isExpanded) 45f else 0f
-    }
-    val buttonCornerRadius by transition.animateDp(
-        transitionSpec = {
-            spring(
-                dampingRatio = 0.85f,
-                stiffness = 1000f,
-                visibilityThreshold = 0.5.dp,
-            )
-        },
-        label = "createToggleCorner",
-    ) { isExpanded ->
-        when (placement) {
-            SonaCreateMenuPlacement.ABOVE_END -> if (isExpanded) 20.dp else 28.dp
-            SonaCreateMenuPlacement.END_TOP -> 18.dp
-        }
-    }
-    val buttonContainerColor by transition.animateColor(
-        transitionSpec = { motionScheme.fastEffectsSpec() },
-        label = "createToggleContainerColor",
-    ) { isExpanded ->
-        if (isExpanded) {
-            MaterialTheme.colorScheme.secondaryContainer
-        } else {
-            MaterialTheme.colorScheme.primary
-        }
-    }
-    val buttonContentColor by transition.animateColor(
-        transitionSpec = { motionScheme.fastEffectsSpec() },
-        label = "createToggleContentColor",
-    ) { isExpanded ->
-        if (isExpanded) {
-            MaterialTheme.colorScheme.onSecondaryContainer
-        } else {
-            MaterialTheme.colorScheme.onPrimary
-        }
-    }
 
     Box(
         modifier = modifier
@@ -355,6 +421,11 @@ internal fun SonaCreateMenuOverlay(
         )
 
         if (isOverlayActive && relativeAnchor != null) {
+            val clampedProgress = progress.coerceIn(0f, 1f)
+            val scrimAlpha = 0.28f * clampedProgress
+            val closeDesc = stringResource(R.string.create_menu_close_description)
+            val openDesc = stringResource(R.string.create_action_description)
+
             if (scrimAlpha > 0.001f) {
                 Box(
                     modifier = Modifier
@@ -365,6 +436,7 @@ internal fun SonaCreateMenuOverlay(
                                 Modifier.clickable(
                                     interactionSource = scrimInteractionSource,
                                     indication = null,
+                                    onClickLabel = closeDesc,
                                     onClick = onDismiss,
                                 )
                             } else {
@@ -374,82 +446,196 @@ internal fun SonaCreateMenuOverlay(
                 )
             }
 
-            val anchorWidthDp = with(density) { relativeAnchor.width.toDp() }
-            val anchorHeightDp = with(density) { relativeAnchor.height.toDp() }
-            val menuGapPx = with(density) { 12.dp.roundToPx() }
+            val menuGapPx = with(density) { 12.dp.toPx() }
             val screenEdgePaddingPx = with(density) { 16.dp.roundToPx() }
-            // Reserve padding inside the graphicsLayer so Surface shadow is never clipped during fade/scale.
             val shadowBufferDp = 20.dp
             val shadowBufferPx = with(density) { shadowBufferDp.roundToPx() }
-            val safeMenuAlpha = menuAlpha.coerceIn(0f, 1f)
-            val safeMenuScale = menuScale.coerceAtLeast(0.01f)
-            val menuSlidePx = with(density) { menuOffsetDp.toPx() }
-
-            if (safeMenuAlpha > 0.005f) {
-                Box(
-                    modifier = Modifier
-                        .layout { measurable, constraints ->
-                            val looseConstraints = constraints.copy(minWidth = 0, minHeight = 0)
-                            val placeable = measurable.measure(looseConstraints)
-                            val visualWidth = (placeable.width - shadowBufferPx * 2).coerceAtLeast(0)
-                            val visualHeight = (placeable.height - shadowBufferPx * 2).coerceAtLeast(0)
-                            val maxVisualX = (constraints.maxWidth - visualWidth - screenEdgePaddingPx)
-                                .coerceAtLeast(screenEdgePaddingPx)
-                            val maxVisualY = (constraints.maxHeight - visualHeight - screenEdgePaddingPx)
-                                .coerceAtLeast(screenEdgePaddingPx)
-                            val targetVisualX = when (placement) {
-                                SonaCreateMenuPlacement.ABOVE_END ->
-                                    (relativeAnchor.right.roundToInt() - visualWidth)
-                                SonaCreateMenuPlacement.END_TOP ->
-                                    (relativeAnchor.right.roundToInt() + menuGapPx)
-                            }.coerceIn(screenEdgePaddingPx, maxVisualX)
-                            val targetVisualY = when (placement) {
-                                SonaCreateMenuPlacement.ABOVE_END ->
-                                    (relativeAnchor.top.roundToInt() - visualHeight - menuGapPx)
-                                SonaCreateMenuPlacement.END_TOP ->
-                                    relativeAnchor.top.roundToInt()
-                            }.coerceIn(screenEdgePaddingPx, maxVisualY)
-                            layout(constraints.maxWidth, constraints.maxHeight) {
-                                placeable.place(
-                                    x = targetVisualX - shadowBufferPx,
-                                    y = targetVisualY - shadowBufferPx,
-                                )
-                            }
-                        }
-                        .graphicsLayer {
-                            alpha = safeMenuAlpha
-                            scaleX = safeMenuScale
-                            scaleY = safeMenuScale
-                            when (placement) {
-                                SonaCreateMenuPlacement.ABOVE_END -> {
-                                    transformOrigin = TransformOrigin(0.84f, 0.92f)
-                                    translationY = menuSlidePx
-                                }
-                                SonaCreateMenuPlacement.END_TOP -> {
-                                    transformOrigin = TransformOrigin(0.08f, 0.2f)
-                                    translationX = -menuSlidePx
-                                }
-                            }
-                        }
-                        .padding(shadowBufferDp),
-                ) {
-                    SonaCreateMenuCard(
-                        shadowElevation = (8f * safeMenuAlpha).dp,
-                        onStartLiveRecording = onStartLiveRecording,
-                        onStartBatchTranscription = onStartBatchTranscription,
-                    )
-                }
+            val idleCornerRadius = when (placement) {
+                SonaCreateMenuPlacement.ABOVE_END -> SonaFloatingDockDefaults.IdleCreateCornerRadius
+                SonaCreateMenuPlacement.END_TOP -> SonaNavigationRailDefaults.FabCornerRadius
             }
-
-            val toggleDesc = stringResource(
-                if (expanded) R.string.create_menu_close_description else R.string.create_action_description,
-            )
-            val toggleShape = RoundedCornerShape(buttonCornerRadius)
-            val toggleElevation = if (placement == SonaCreateMenuPlacement.ABOVE_END) {
+            val expandedCornerRadius = when (placement) {
+                SonaCreateMenuPlacement.ABOVE_END -> SonaFloatingDockDefaults.ExpandedCreateCornerRadius
+                SonaCreateMenuPlacement.END_TOP -> SonaNavigationRailDefaults.FabCornerRadius
+            }
+            val anchorElevation = if (placement == SonaCreateMenuPlacement.ABOVE_END) {
                 SonaFloatingDockDefaults.Elevation
             } else {
                 4.dp
             }
+            val primaryColor = MaterialTheme.colorScheme.primary
+            val onPrimaryColor = MaterialTheme.colorScheme.onPrimary
+            val expandedToggleContainerColor = MaterialTheme.colorScheme.primaryContainer
+            val expandedToggleContentColor = MaterialTheme.colorScheme.onPrimaryContainer
+            val surfaceContainerHighColor = MaterialTheme.colorScheme.surfaceContainerHigh
+            val outlineVariantColor = MaterialTheme.colorScheme.outlineVariant
+
+            val cardAlpha = ((progress - 0.03f) / 0.22f).coerceIn(0f, 1f)
+            if (cardAlpha > 0.005f) {
+                val contentReveal = ((progress - 0.18f) / 0.65f).coerceIn(0f, 1f)
+                val canTriggerMenuItem = !actionDispatched && (expanded || progress > 0.45f)
+                val cardCornerRadius = lerp(idleCornerRadius, 24.dp, clampedProgress)
+                val borderAlpha = ((progress - 0.28f) / 0.72f).coerceIn(0f, 1f) * 0.45f
+                val cardShadowElevation = 8.dp * cardAlpha
+                val flowOffsetPx = with(density) { (12.dp * (1f - contentReveal)).toPx() }
+                val contentShiftX = when (placement) {
+                    SonaCreateMenuPlacement.ABOVE_END -> 0f
+                    SonaCreateMenuPlacement.END_TOP ->
+                        if (layoutDirection == LayoutDirection.Rtl) flowOffsetPx else -flowOffsetPx
+                }
+                val contentShiftY = when (placement) {
+                    SonaCreateMenuPlacement.ABOVE_END -> flowOffsetPx
+                    SonaCreateMenuPlacement.END_TOP -> 0f
+                }
+                val innerScale = lerp(0.92f, 1f, contentReveal)
+
+                SubcomposeLayout(modifier = Modifier.fillMaxSize()) { constraints ->
+                    val maxMenuWidthPx = (constraints.maxWidth - screenEdgePaddingPx * 2)
+                        .coerceAtLeast(0)
+                    val maxMenuHeightPx = (constraints.maxHeight - screenEdgePaddingPx * 2)
+                        .coerceAtLeast(0)
+                    val contentPlaceables = subcompose("menuContent") {
+                        SonaCreateMenuCardContent(
+                            enabled = canTriggerMenuItem,
+                            onStartLiveRecording = {
+                                if (!actionDispatched) {
+                                    actionDispatched = true
+                                    onStartLiveRecording()
+                                }
+                            },
+                            onStartBatchTranscription = {
+                                if (!actionDispatched) {
+                                    actionDispatched = true
+                                    onStartBatchTranscription()
+                                }
+                            },
+                            modifier = Modifier.graphicsLayer {
+                                alpha = contentReveal
+                                scaleX = innerScale
+                                scaleY = innerScale
+                                translationX = contentShiftX
+                                translationY = contentShiftY
+                            },
+                        )
+                    }.map { measurable ->
+                        measurable.measure(
+                            Constraints(
+                                minWidth = 0,
+                                maxWidth = maxMenuWidthPx,
+                                minHeight = 0,
+                                maxHeight = maxMenuHeightPx,
+                            ),
+                        )
+                    }
+
+                    val targetWidthPx = contentPlaceables.maxOfOrNull { it.width }?.toFloat() ?: 0f
+                    val targetHeightPx = contentPlaceables.maxOfOrNull { it.height }?.toFloat() ?: 0f
+                    val targetRect = SonaCreateMenuGeometry.resolveTargetRect(
+                        anchorRect = relativeAnchor,
+                        cardWidthPx = targetWidthPx,
+                        cardHeightPx = targetHeightPx,
+                        placement = placement,
+                        layoutDirection = layoutDirection,
+                        viewportWidthPx = constraints.maxWidth.toFloat(),
+                        viewportHeightPx = constraints.maxHeight.toFloat(),
+                        menuGapPx = menuGapPx,
+                        screenEdgePaddingPx = screenEdgePaddingPx.toFloat(),
+                    )
+                    val currentRect = SonaCreateMenuGeometry.interpolateMorphRect(
+                        anchorRect = relativeAnchor,
+                        targetRect = targetRect,
+                        progress = progress,
+                        placement = placement,
+                        layoutDirection = layoutDirection,
+                    )
+                    val currentWidthDp = currentRect.width.toDp()
+                    val currentHeightDp = currentRect.height.toDp()
+
+                    val chromePlaceables = subcompose("menuChrome") {
+                        Surface(
+                            modifier = Modifier
+                                .padding(shadowBufferDp)
+                                .size(width = currentWidthDp, height = currentHeightDp)
+                                .graphicsLayer { alpha = cardAlpha },
+                            shape = RoundedCornerShape(cardCornerRadius),
+                            color = surfaceContainerHighColor,
+                            tonalElevation = 4.dp * cardAlpha,
+                            shadowElevation = cardShadowElevation,
+                            border = if (borderAlpha > 0.01f) {
+                                BorderStroke(
+                                    width = 0.8.dp,
+                                    color = outlineVariantColor.copy(alpha = borderAlpha),
+                                )
+                            } else {
+                                null
+                            },
+                        ) {}
+                    }.map { measurable ->
+                        measurable.measure(Constraints())
+                    }
+
+                    val contentX = (currentRect.left + (currentRect.width - targetWidthPx) / 2f)
+                        .roundToInt()
+                    val contentY = (currentRect.top + (currentRect.height - targetHeightPx) / 2f)
+                        .roundToInt()
+                    val clipShape = object : Shape {
+                        override fun createOutline(
+                            size: Size,
+                            layoutDirection: LayoutDirection,
+                            density: Density,
+                        ): Outline {
+                            val localLeft = currentRect.left - contentX
+                            val localTop = currentRect.top - contentY
+                            val radiusPx = with(density) { cardCornerRadius.toPx() }
+                            return Outline.Rounded(
+                                RoundRect(
+                                    left = localLeft,
+                                    top = localTop,
+                                    right = localLeft + currentRect.width,
+                                    bottom = localTop + currentRect.height,
+                                    cornerRadius = CornerRadius(radiusPx, radiusPx),
+                                ),
+                            )
+                        }
+                    }
+
+                    layout(constraints.maxWidth, constraints.maxHeight) {
+                        chromePlaceables.forEach { placeable ->
+                            placeable.place(
+                                x = currentRect.left.roundToInt() - shadowBufferPx,
+                                y = currentRect.top.roundToInt() - shadowBufferPx,
+                            )
+                        }
+                        if (contentReveal > 0.005f) {
+                            contentPlaceables.forEach { placeable ->
+                                placeable.placeWithLayer(x = contentX, y = contentY) {
+                                    clip = true
+                                    shape = clipShape
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            val anchorWidthDp = with(density) { relativeAnchor.width.toDp() }
+            val anchorHeightDp = with(density) { relativeAnchor.height.toDp() }
+            val toggleDesc = if (expanded) closeDesc else openDesc
+            val buttonRotation = 45f * clampedProgress
+            val toggleShape = RoundedCornerShape(
+                lerp(idleCornerRadius, expandedCornerRadius, clampedProgress),
+            )
+            val buttonContainerColor = lerp(
+                primaryColor,
+                expandedToggleContainerColor,
+                clampedProgress,
+            )
+            val buttonContentColor = lerp(
+                onPrimaryColor,
+                expandedToggleContentColor,
+                clampedProgress,
+            )
+            val toggleCanClick = expanded || !actionDispatched
 
             Surface(
                 modifier = Modifier
@@ -460,23 +646,23 @@ internal fun SonaCreateMenuOverlay(
                         )
                     }
                     .size(width = anchorWidthDp, height = anchorHeightDp)
-                    .then(
-                        if (expanded) {
-                            Modifier
-                                .clip(toggleShape)
-                                .clickable(
-                                    role = Role.Button,
-                                    onClick = onDismiss,
-                                )
-                                .semantics { contentDescription = toggleDesc }
-                        } else {
-                            Modifier
+                    .clip(toggleShape)
+                    .clickable(
+                        enabled = toggleCanClick,
+                        role = Role.Button,
+                        onClick = {
+                            if (expanded) {
+                                onDismiss()
+                            } else if (!actionDispatched) {
+                                onReopen()
+                            }
                         },
-                    ),
+                    )
+                    .semantics { contentDescription = toggleDesc },
                 shape = toggleShape,
                 color = buttonContainerColor,
                 contentColor = buttonContentColor,
-                shadowElevation = toggleElevation,
+                shadowElevation = anchorElevation,
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
@@ -493,43 +679,34 @@ internal fun SonaCreateMenuOverlay(
 }
 
 @Composable
-private fun SonaCreateMenuCard(
-    shadowElevation: Dp,
+private fun SonaCreateMenuCardContent(
+    enabled: Boolean,
     onStartLiveRecording: () -> Unit,
     onStartBatchTranscription: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val cardShape = RoundedCornerShape(24.dp)
-    Surface(
-        modifier = modifier.widthIn(min = 204.dp, max = 256.dp),
-        shape = cardShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        tonalElevation = 4.dp,
-        shadowElevation = shadowElevation,
-        border = BorderStroke(
-            width = 0.8.dp,
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-        ),
+    Column(
+        modifier = modifier
+            .widthIn(min = 204.dp, max = 256.dp)
+            .padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Column(
-            modifier = Modifier.padding(8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            SonaCreateMenuItem(
-                icon = Icons.Rounded.Mic,
-                label = stringResource(R.string.create_option_live_recording),
-                badgeContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                badgeContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                onClick = onStartLiveRecording,
-            )
-            SonaCreateMenuItem(
-                icon = Icons.Rounded.AudioFile,
-                label = stringResource(R.string.create_option_batch_transcription),
-                badgeContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                badgeContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                onClick = onStartBatchTranscription,
-            )
-        }
+        SonaCreateMenuItem(
+            icon = Icons.Rounded.Mic,
+            label = stringResource(R.string.create_option_live_recording),
+            badgeContainerColor = MaterialTheme.colorScheme.primaryContainer,
+            badgeContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            enabled = enabled,
+            onClick = onStartLiveRecording,
+        )
+        SonaCreateMenuItem(
+            icon = Icons.Rounded.AudioFile,
+            label = stringResource(R.string.create_option_batch_transcription),
+            badgeContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+            badgeContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            enabled = enabled,
+            onClick = onStartBatchTranscription,
+        )
     }
 }
 
@@ -539,6 +716,7 @@ private fun SonaCreateMenuItem(
     label: String,
     badgeContainerColor: Color,
     badgeContentColor: Color,
+    enabled: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -550,6 +728,7 @@ private fun SonaCreateMenuItem(
             .defaultMinSize(minHeight = 52.dp)
             .clip(itemShape)
             .clickable(
+                enabled = enabled,
                 interactionSource = interactionSource,
                 indication = ripple(bounded = true),
                 role = Role.Button,
