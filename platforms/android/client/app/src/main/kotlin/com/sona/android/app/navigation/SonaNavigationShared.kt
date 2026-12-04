@@ -12,6 +12,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -59,6 +60,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -637,7 +639,11 @@ internal fun SonaCreateActionButton(
                 onBoundsChanged(coordinates.boundsInRoot())
             }
             .graphicsLayer { alpha = if (hideButton) 0f else 1f }
-            .animateContentSize(animationSpec = motionScheme.fastSpatialSpec())
+            .shadow(
+                elevation = if (hideButton) 0.dp else shadowElevation,
+                shape = SonaNavChromeTokens.CaptureShape,
+                clip = false,
+            )
             .then(
                 if (hideButton) {
                     Modifier.clearAndSetSemantics {}
@@ -648,100 +654,105 @@ internal fun SonaCreateActionButton(
         shape = SonaNavChromeTokens.CaptureShape,
         color = colors.containerColor,
         contentColor = colors.contentColor,
-        shadowElevation = shadowElevation,
+        shadowElevation = 0.dp,
     ) {
-        AnimatedContent(
-            targetState = isActive,
-            transitionSpec = {
-                (
+        Box(
+            modifier = Modifier.animateContentSize(animationSpec = motionScheme.fastSpatialSpec()),
+            contentAlignment = Alignment.Center,
+        ) {
+            AnimatedContent(
+                targetState = isActive,
+                transitionSpec = {
+                    (
                         fadeIn(animationSpec = motionScheme.fastEffectsSpec()) +
-                                scaleIn(
-                                    initialScale = 0.86f,
-                                    animationSpec = motionScheme.fastSpatialSpec()
-                                )
+                            scaleIn(
+                                initialScale = 0.86f,
+                                animationSpec = motionScheme.fastSpatialSpec(),
+                            )
                         ) togetherWith (
                         fadeOut(animationSpec = motionScheme.fastEffectsSpec()) +
-                                scaleOut(
-                                    targetScale = 0.86f,
-                                    animationSpec = motionScheme.fastSpatialSpec()
-                                )
-                        ) using SizeTransform(clip = false)
-            },
-            contentAlignment = Alignment.Center,
-            label = "createActionButtonContent",
-        ) { active ->
-            if (active) {
-                val statusIndicator: @Composable () -> Unit = {
-                    if (isBusy) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(14.dp),
-                            color = colors.contentColor,
-                            strokeWidth = 2.dp,
-                        )
-                    } else {
-                        RecordingPulseDot(
-                            isPaused = isPaused,
-                            color = colors.contentColor,
-                        )
-                    }
-                }
-                val timerTextStyle = if (verticalActiveLayout) {
-                    MaterialTheme.typography.labelMedium
-                } else {
-                    MaterialTheme.typography.titleMedium
-                }.copy(fontFeatureSettings = "tnum")
-                val timerText: @Composable () -> Unit = {
-                    Text(
-                        text = formatRecordingTimer(elapsedMillis),
-                        style = timerTextStyle,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (verticalActiveLayout) {
-                    Column(
-                        modifier = Modifier
-                            .defaultMinSize(
-                                minWidth = SonaNavChromeTokens.CreateButtonSize,
-                                minHeight = SonaNavChromeTokens.CreateButtonSize,
+                            scaleOut(
+                                targetScale = 0.86f,
+                                animationSpec = motionScheme.fastSpatialSpec(),
                             )
-                            .padding(horizontal = 6.dp, vertical = 8.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(
-                            3.dp,
-                            Alignment.CenterVertically
-                        ),
-                    ) {
-                        statusIndicator()
-                        timerText()
+                        ) using SizeTransform(clip = false) { _, _ -> snap() }
+                },
+                contentAlignment = Alignment.Center,
+                label = "createActionButtonContent",
+            ) { active ->
+                if (active) {
+                    val statusIndicator: @Composable () -> Unit = {
+                        if (isBusy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                color = colors.contentColor,
+                                strokeWidth = 2.dp,
+                            )
+                        } else {
+                            RecordingPulseDot(
+                                isPaused = isPaused,
+                                color = colors.contentColor,
+                            )
+                        }
+                    }
+                    val timerTextStyle = if (verticalActiveLayout) {
+                        MaterialTheme.typography.labelMedium
+                    } else {
+                        MaterialTheme.typography.titleMedium
+                    }.copy(fontFeatureSettings = "tnum")
+                    val timerText: @Composable () -> Unit = {
+                        Text(
+                            text = formatRecordingTimer(elapsedMillis),
+                            style = timerTextStyle,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (verticalActiveLayout) {
+                        Column(
+                            modifier = Modifier
+                                .defaultMinSize(
+                                    minWidth = SonaNavChromeTokens.CreateButtonSize,
+                                    minHeight = SonaNavChromeTokens.CreateButtonSize,
+                                )
+                                .padding(horizontal = 6.dp, vertical = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(
+                                3.dp,
+                                Alignment.CenterVertically,
+                            ),
+                        ) {
+                            statusIndicator()
+                            timerText()
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = SonaNavChromeTokens.CreateButtonSize)
+                                .padding(horizontal = timerHorizontalPadding, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(
+                                8.dp,
+                                Alignment.CenterHorizontally,
+                            ),
+                        ) {
+                            statusIndicator()
+                            timerText()
+                        }
                     }
                 } else {
-                    Row(
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = SonaNavChromeTokens.CreateButtonSize)
-                            .padding(horizontal = timerHorizontalPadding, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(
-                            8.dp,
-                            Alignment.CenterHorizontally
-                        ),
+                    Box(
+                        modifier = Modifier.size(SonaNavChromeTokens.CreateButtonSize),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        statusIndicator()
-                        timerText()
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(24.dp),
+                        )
                     }
-                }
-            } else {
-                Box(
-                    modifier = Modifier.size(SonaNavChromeTokens.CreateButtonSize),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = null,
-                        modifier = Modifier.size(24.dp),
-                    )
                 }
             }
         }
@@ -1155,11 +1166,16 @@ internal fun SonaCreateMenuOverlay(
                         enabled = toggleCanClick,
                         modifier = Modifier
                             .size(width = anchorWidthDp, height = anchorHeightDp)
+                            .shadow(
+                                elevation = anchorElevation,
+                                shape = toggleShape,
+                                clip = false,
+                            )
                             .semantics { contentDescription = toggleDesc },
                         shape = toggleShape,
                         color = buttonContainerColor,
                         contentColor = buttonContentColor,
-                        shadowElevation = anchorElevation,
+                        shadowElevation = 0.dp,
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
