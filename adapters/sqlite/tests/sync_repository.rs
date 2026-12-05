@@ -1785,3 +1785,133 @@ fn granular_scope_skips_excluded_remote_ops_and_toggles_without_tombstones() {
             .any(|op| matches!(op.kind, SyncOperationKind::DeleteEntity))
     );
 }
+
+#[test]
+fn enabling_additional_config_subscopes_later_seeds_missing_baselines_without_clobbering_remote() {
+    use sona_core::config::{
+        AppConfigLibrary, AppConfigStartupProjection, AppConfigStore, AppConfigStoredState,
+        PolishPresetRecord, SpeakerProfileRecord, SummaryTemplateRecord,
+    };
+    use sona_sqlite::SqliteConfigStore;
+
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let config_repo = SqliteConfigStore::new(Arc::clone(&db));
+    AppConfigStore::replace_state(
+        &config_repo,
+        AppConfigStoredState {
+            base_config_json: serde_json::to_string(&json!({
+                "language": "en",
+                "activeMediaServerId": "srv-1",
+                "mediaServers": [
+                    {
+                        "id": "srv-1",
+                        "name": "Home",
+                        "serverType": "emby",
+                        "serverUrl": "https://emby.local",
+                        "apiKey": "secret-should-be-redacted"
+                    }
+                ]
+            }))
+            .unwrap(),
+            library: AppConfigLibrary {
+                summary_templates: vec![SummaryTemplateRecord {
+                    id: "tmpl-1".to_string(),
+                    name: "Meeting".to_string(),
+                    instructions: "Summarize".to_string(),
+                }],
+                polish_presets: vec![PolishPresetRecord {
+                    id: "polish-1".to_string(),
+                    name: "Clean".to_string(),
+                    context: "Formal".to_string(),
+                }],
+                speaker_profiles: vec![SpeakerProfileRecord {
+                    id: "spk-1".to_string(),
+                    name: "Alice".to_string(),
+                    enabled: true,
+                    scope: "global".to_string(),
+                    project_ids: vec![],
+                    samples: vec![],
+                }],
+                ..AppConfigLibrary::default()
+            },
+            config_version: 10,
+            updated_at: 1_000,
+            startup_projection: AppConfigStartupProjection {
+                http_server_enabled: false,
+                host: "127.0.0.1".into(),
+                port: 18080,
+                api_key: String::new(),
+                max_concurrent: 2,
+                max_queue_size: 16,
+                max_upload_size_mb: 64,
+                job_ttl_minutes: 10,
+                max_streaming: 4,
+                ip_whitelist: String::new(),
+                gpu_acceleration: "auto".into(),
+            },
+        },
+    )
+    .unwrap();
+
+    let general_only = sona_core::sync::SyncScopeConfig {
+        general_settings: true,
+        ..sona_core::sync::SyncScopeConfig::from_preset(SyncPresetV1::Content)
+    };
+    let sync = RealSqliteSyncRepository::initialize_with_scope(
+        Arc::clone(&db),
+        Arc::new(FixedClock),
+        "vault-a",
+        "device-a",
+        SyncPresetV1::Content,
+        &general_only,
+    )
+    .unwrap();
+
+    // Receive a remote language update while media_servers / templates / speakers are disabled.
+    let mut remote_op = field_operation(
+        "op-lang",
+        "device-b",
+        1,
+        SyncEntityKind::Setting,
+        "app-config::language",
+        "value",
+        json!("ja"),
+    );
+    remote_op.version.clock.physical_ms = 9_000;
+    sync.apply_remote_segment_with_scope(
+        &general_only,
+        &SyncRemoteSegment {
+            device_id: "device-b".to_string(),
+            sequence: 1,
+            cipher_hash: "hash-lang-1".to_string(),
+            operations: vec![remote_op],
+        },
+    )
+    .unwrap();
+
+    let expanded = sona_core::sync::SyncScopeConfig {
+        media_servers: true,
+        templates_and_prompts: true,
+        speaker_profiles: true,
+        ..general_only
+    };
+    sync.update_scope_non_destructive(&expanded).unwrap();
+
+    let pending = sync
+        .load_pending_operations_for_scope(&expanded, 256, usize::MAX)
+        .unwrap();
+    let pending_keys = pending
+        .iter()
+        .map(|op| (op.entity.kind, op.entity.id.as_str()))
+        .collect::<Vec<_>>();
+    assert!(pending_keys.contains(&(SyncEntityKind::Setting, "app-config::mediaServers")));
+    assert!(pending_keys.contains(&(SyncEntityKind::Setting, "app-config::activeMediaServerId")));
+    assert!(pending_keys.contains(&(SyncEntityKind::SummaryTemplate, "tmpl-1")));
+    assert!(pending_keys.contains(&(SyncEntityKind::PolishPreset, "polish-1")));
+    assert!(pending_keys.contains(&(SyncEntityKind::SpeakerProfile, "spk-1")));
+
+    // Remote general setting value must NOT have been overwritten by local baseline.
+    let saved = AppConfigStore::load_state(&config_repo).unwrap().unwrap();
+    let saved_json: serde_json::Value = serde_json::from_str(&saved.base_config_json).unwrap();
+    assert_eq!(saved_json["language"], "ja");
+}

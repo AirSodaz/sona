@@ -354,7 +354,8 @@ class SyncSettingsViewModel(
                 hasSavedProviderCredential = savedCred,
             )
         }
-        scheduler.schedulePeriodic()
+        scheduler.schedulePeriodic(mutableState.value.syncPolicy)
+        scheduler.scheduleImmediate()
     }
 
     fun unlockWithRecovery(providerPassword: String, recoveryKey: String) = launchAction("unlockWithRecovery") {
@@ -368,7 +369,8 @@ class SyncSettingsViewModel(
                 hasSavedProviderCredential = savedCred,
             )
         }
-        scheduler.schedulePeriodic()
+        scheduler.schedulePeriodic(mutableState.value.syncPolicy)
+        scheduler.scheduleImmediate()
     }
 
     fun runNow() = launchAction("run") {

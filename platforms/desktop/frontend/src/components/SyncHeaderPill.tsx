@@ -15,6 +15,7 @@ import { syncRuntimeService } from '../services/syncRuntimeService';
 import { runSyncNow, setSyncPaused } from '../services/tauri/sync';
 import { useUIConfig } from '../stores/configStore';
 import { useSyncStatusStore } from '../stores/syncStatusStore';
+import { matchedScopeTemplate, resolveScopeFromStatus } from './settings/sync/syncScope';
 import '../styles/sync-header-pill.css';
 import { Button } from './ui/Button';
 
@@ -89,7 +90,9 @@ export function SyncHeaderPill({
   const handleRunNow = async () => {
     setIsActionBusy(true);
     try {
-      setLastRunResult(await runSyncNow('manual'));
+      const result = await runSyncNow('manual');
+      setLastRunResult(result);
+      await syncRuntimeService.notifySyncResultApplied?.(result);
       await syncRuntimeService.refreshStatus();
     } catch {
       // Error is caught and surfaced in status store
@@ -270,9 +273,18 @@ export function SyncHeaderPill({
               <div className="sync-popover-metric-row">
                 <span>{t('settings.sync.preset', { defaultValue: 'Preset scope' })}:</span>
                 <strong>
-                  {t(`settings.sync.preset_${status.preset}`, {
-                    defaultValue: status.preset ?? '-',
-                  })}
+                  {(() => {
+                    const matched = matchedScopeTemplate(resolveScopeFromStatus(status));
+                    if (matched === 'privacy') {
+                      return t('settings.sync.preset_privacy', { defaultValue: 'No Secrets' });
+                    }
+                    if (matched === 'custom') {
+                      return t('settings.sync.preset_custom', { defaultValue: 'Custom' });
+                    }
+                    return t(`settings.sync.preset_${matched}`, {
+                      defaultValue: status.preset ?? matched,
+                    });
+                  })()}
                 </strong>
               </div>
               {lastRunResult && (

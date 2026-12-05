@@ -141,6 +141,7 @@ export function useSyncController(options: UseSyncControllerOptions = {}) {
     runReturningAction('join', async () => {
       const result = await joinSyncVault(request);
       setLastRunResult(result);
+      await syncRuntimeService.notifySyncResultApplied(result);
       await syncRuntimeService.refreshStatus();
       return result;
     });
@@ -151,6 +152,7 @@ export function useSyncController(options: UseSyncControllerOptions = {}) {
     runReturningAction('pairing_join', async () => {
       const result = await joinSyncWithPairingToken(request);
       setLastRunResult(result);
+      await syncRuntimeService.notifySyncResultApplied(result);
       await syncRuntimeService.refreshStatus();
       return result;
     });
@@ -206,7 +208,9 @@ export function useSyncController(options: UseSyncControllerOptions = {}) {
 
   const handleRunNow = (): Promise<void> =>
     runAction('run', async () => {
-      setLastRunResult(await runSyncNow('manual'));
+      const result = await runSyncNow('manual');
+      setLastRunResult(result);
+      await syncRuntimeService.notifySyncResultApplied(result);
       await syncRuntimeService.refreshStatus();
       await refreshActivityLogs();
     });
@@ -269,6 +273,7 @@ export function useSyncController(options: UseSyncControllerOptions = {}) {
   const handleUpdateScope = (scope: SyncScopeConfig): Promise<void> =>
     runAction('update_scope', async () => {
       setStatus(await updateSyncScope(scope));
+      await syncRuntimeService.notifySyncResultApplied();
       syncRuntimeService.requestSync(0);
     });
 

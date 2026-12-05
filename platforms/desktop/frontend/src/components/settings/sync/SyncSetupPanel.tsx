@@ -557,11 +557,9 @@ export function SyncSetupPanel({
         vaultId: requestedVaultId,
       });
     } catch (err) {
-      if (!validationError) {
-        const msg = err instanceof Error ? err.message : '';
-        if (msg) {
-          setValidationError(msg);
-        }
+      const msg = err instanceof Error ? err.message : '';
+      if (msg) {
+        setValidationError(msg);
       }
     } finally {
       setIsConnecting(false);
@@ -1394,6 +1392,11 @@ export function SyncSetupPanel({
                         <span className="sync-scope-tag is-badge">
                           {t(`settings.sync.preset_${v.preset}`, { defaultValue: v.preset })}
                         </span>
+                        {v.needsUpgrade && (
+                          <span className="sync-scope-tag is-badge is-warning">
+                            {t('settings.sync.vault_v2_badge', { defaultValue: 'v2' })}
+                          </span>
+                        )}
                       </span>
                     ),
                     description:

@@ -1350,7 +1350,7 @@ impl SyncApplication {
                 .as_ref()
                 .map(|p| p.display_name.clone())
                 .unwrap_or_else(|| {
-                    format!("Device {}", &trimmed.chars().take(8).collect::<String>())
+                    format!("Device {}", trimmed.chars().take(8).collect::<String>())
                 }),
             platform: existing
                 .as_ref()
@@ -1389,6 +1389,26 @@ impl SyncApplication {
             config.preset = matched;
         }
         self.config_store.save(&config)?;
+        if let Some(cred_store) = self.credential_store.as_ref()
+            && scope.credentials.any_enabled()
+        {
+            let vault_key = {
+                let session = self.session.lock().await;
+                session
+                    .as_ref()
+                    .map(|session| session.opened.vault_key.as_slice().to_vec())
+            };
+            if let Some(vault_key) = vault_key {
+                reconcile_unapplied_remote_credentials(
+                    repository.runtime_repository(),
+                    cred_store.as_ref(),
+                    &vault_key,
+                    &config.vault_id,
+                    &scope.credentials,
+                )
+                .await?;
+            }
+        }
         self.status().await
     }
 
@@ -1975,18 +1995,62 @@ pub fn build_sync_status_with_scope(
         SyncLifecycleState::Idle
     };
 
+    let effective_scope = scope.unwrap_or_else(|| SyncScopeConfig::from_preset(context.preset));
     SyncStatusSnapshot {
         state,
         provider_id: Some(context.provider_id),
         vault_id: Some(context.vault_id),
-        preset: Some(context.preset),
-        scope: Some(scope.unwrap_or_else(|| SyncScopeConfig::from_preset(context.preset))),
+        preset: effective_scope.matched_preset(),
+        scope: Some(effective_scope),
         last_success_at_ms: retry.last_success_at_ms,
         pending_operation_count: context.pending_operation_count,
         conflict_count: context.conflict_count,
         next_retry_at_ms: retry.next_retry_at_ms,
         last_error: retry.last_error.clone(),
     }
+}
+
+async fn reconcile_unapplied_remote_credentials(
+    local: &dyn SyncLocalRepository,
+    cred_store: &dyn SyncCredentialStorePort,
+    vault_key: &[u8],
+    vault_id: &str,
+    scopes: &SyncCredentialScopes,
+) -> Result<(), SyncApplicationError> {
+    let stored = local.load_credential_envelopes()?;
+    if !stored
+        .iter()
+        .any(|entry| !entry.applied_to_domain && scopes.allows_entity_id(&entry.entity_id))
+    {
+        return Ok(());
+    }
+    let subkey = derive_credential_subkey(vault_key, vault_id)?;
+    let mut applied_ids = Vec::new();
+    for entry in stored {
+        if entry.applied_to_domain || !scopes.allows_entity_id(&entry.entity_id) {
+            continue;
+        }
+        if entry.deleted {
+            cred_store.delete_local_credential(&entry.entity_id).await?;
+            applied_ids.push(entry.entity_id);
+            continue;
+        }
+        let Some(envelope) = entry.envelope.as_deref() else {
+            continue;
+        };
+        let payload = open_credential_envelope(&subkey, &entry.entity_id, envelope)?;
+        cred_store
+            .upsert_local_credential(&LocalCredentialRecord {
+                entity_id: entry.entity_id.clone(),
+                payload,
+            })
+            .await?;
+        applied_ids.push(entry.entity_id);
+    }
+    if !applied_ids.is_empty() {
+        local.mark_credential_envelopes_applied(&applied_ids)?;
+    }
+    Ok(())
 }
 
 async fn reconcile_local_credentials_before_sync(
@@ -1997,6 +2061,9 @@ async fn reconcile_local_credentials_before_sync(
     scopes: &SyncCredentialScopes,
     now_ms: u64,
 ) -> Result<BTreeMap<String, LocalCredentialRecord>, SyncApplicationError> {
+    // Materialize any remote credential envelopes received while a scope was disabled
+    // before computing local deletions or overwrites.
+    reconcile_unapplied_remote_credentials(local, cred_store, vault_key, vault_id, scopes).await?;
     let subkey = derive_credential_subkey(vault_key, vault_id)?;
     let local_records: BTreeMap<String, LocalCredentialRecord> = cred_store
         .list_local_credentials()
@@ -2005,17 +2072,24 @@ async fn reconcile_local_credentials_before_sync(
         .filter(|record| scopes.allows_category(record.payload.category))
         .map(|record| (record.entity_id.clone(), record))
         .collect();
-    let existing_envelopes: BTreeMap<String, (Option<String>, bool)> = local
+    let existing_envelopes: BTreeMap<String, (Option<String>, bool, bool)> = local
         .load_credential_envelopes()?
         .into_iter()
-        .map(|entry| (entry.entity_id, (entry.envelope, entry.deleted)))
+        .map(|entry| {
+            (
+                entry.entity_id,
+                (entry.envelope, entry.deleted, entry.applied_to_domain),
+            )
+        })
         .collect();
 
     let mut upserts = Vec::new();
     for (entity_id, record) in &local_records {
         let matches_existing = match existing_envelopes.get(entity_id) {
-            Some((Some(envelope), false)) => open_credential_envelope(&subkey, entity_id, envelope)
-                .is_ok_and(|decoded| decoded.fields == record.payload.fields),
+            Some((Some(envelope), false, _)) => {
+                open_credential_envelope(&subkey, entity_id, envelope)
+                    .is_ok_and(|decoded| decoded.fields == record.payload.fields)
+            }
             _ => false,
         };
         if !matches_existing {
@@ -2025,8 +2099,11 @@ async fn reconcile_local_credentials_before_sync(
     }
 
     let mut deletes = Vec::new();
-    for (entity_id, (_, deleted)) in &existing_envelopes {
-        if !*deleted && scopes.allows_entity_id(entity_id) && !local_records.contains_key(entity_id)
+    for (entity_id, (_, deleted, applied_to_domain)) in &existing_envelopes {
+        if *applied_to_domain
+            && !*deleted
+            && scopes.allows_entity_id(entity_id)
+            && !local_records.contains_key(entity_id)
         {
             deletes.push(entity_id.clone());
         }
@@ -2048,13 +2125,17 @@ async fn reconcile_remote_credentials_after_sync(
 ) -> Result<(), SyncApplicationError> {
     let subkey = derive_credential_subkey(vault_key, vault_id)?;
     let stored = local.load_credential_envelopes()?;
+    let mut applied_ids = Vec::new();
     for entry in stored {
         if !scopes.allows_entity_id(&entry.entity_id) {
             continue;
         }
         if entry.deleted {
-            if pre_sync_local.is_some_and(|map| map.contains_key(&entry.entity_id)) {
+            if pre_sync_local.is_none_or(|map| map.contains_key(&entry.entity_id)) {
                 cred_store.delete_local_credential(&entry.entity_id).await?;
+            }
+            if !entry.applied_to_domain {
+                applied_ids.push(entry.entity_id);
             }
             continue;
         }
@@ -2068,11 +2149,17 @@ async fn reconcile_remote_credentials_after_sync(
         if !already_same {
             cred_store
                 .upsert_local_credential(&LocalCredentialRecord {
-                    entity_id: entry.entity_id,
+                    entity_id: entry.entity_id.clone(),
                     payload,
                 })
                 .await?;
         }
+        if !entry.applied_to_domain {
+            applied_ids.push(entry.entity_id);
+        }
+    }
+    if !applied_ids.is_empty() {
+        local.mark_credential_envelopes_applied(&applied_ids)?;
     }
     Ok(())
 }

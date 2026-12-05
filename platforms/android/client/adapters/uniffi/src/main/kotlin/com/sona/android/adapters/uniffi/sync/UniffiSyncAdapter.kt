@@ -529,6 +529,8 @@ internal fun FfiSyncRunResultV1.toApplication() = SyncRunResult(
 internal fun FfiDiscoveredVaultSummaryV1.toApplication() = DiscoveredVaultSummary(
     vaultId = vaultId,
     preset = SyncPreset.valueOf(preset.name),
+    protocolVersion = protocolVersion.toLongChecked("Vault protocol version"),
+    needsUpgrade = needsUpgrade,
 )
 
 internal fun FfiSyncPairingInfoV1.toApplication() = SyncPairingInfo(

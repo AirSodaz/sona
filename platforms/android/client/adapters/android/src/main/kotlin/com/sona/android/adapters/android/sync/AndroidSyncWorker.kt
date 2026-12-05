@@ -144,12 +144,11 @@ internal suspend fun runSyncWork(
             SyncLifecycleState.SYNCING,
         )
     ) return SyncWorkOutcome.SUCCESS
-    if (status.state == SyncLifecycleState.ERROR) {
-        return if (status.lastError?.retryable == true) {
-            SyncWorkOutcome.RETRY
-        } else {
-            SyncWorkOutcome.FAILURE
-        }
+    if (status.state == SyncLifecycleState.ERROR &&
+        trigger != SyncActivityTrigger.MANUAL &&
+        status.lastError?.retryable == false
+    ) {
+        return SyncWorkOutcome.FAILURE
     }
 
     return try {

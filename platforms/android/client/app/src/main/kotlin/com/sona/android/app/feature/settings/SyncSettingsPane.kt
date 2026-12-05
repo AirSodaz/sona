@@ -135,6 +135,7 @@ internal fun SyncSettingsPane(
         if (state.status.state != SyncLifecycleState.DISABLED) {
             setupForm = SyncSetupFormState()
             externalSetupErrorRes = null
+            showImportPairingDialog = false
             pendingConnectProvider = null
             discoveredVaultsToResolve = null
             pendingJoinPreviewTarget = null
@@ -162,6 +163,12 @@ internal fun SyncSettingsPane(
                 onJoin(provider, vaultId, master)
             }
         }
+
+    val syncErrorText = when (state.errorCategory) {
+        SyncUiError.INVALID_PAIRING_TOKEN -> stringResource(R.string.sync_invalid_pairing_token)
+        SyncUiError.OPERATION_FAILED -> stringResource(R.string.sync_operation_failed)
+        null -> state.error
+    }
 
     Box(modifier = modifier.fillMaxSize()) {
         Column(
@@ -227,11 +234,6 @@ internal fun SyncSettingsPane(
                 }
             }
 
-            val syncErrorText = when (state.errorCategory) {
-                SyncUiError.INVALID_PAIRING_TOKEN -> stringResource(R.string.sync_invalid_pairing_token)
-                SyncUiError.OPERATION_FAILED -> stringResource(R.string.sync_operation_failed)
-                null -> state.error
-            }
             syncErrorText?.let { err ->
                 Surface(
                     shape = RoundedCornerShape(18.dp),
@@ -436,6 +438,7 @@ internal fun SyncSettingsPane(
                 }
             },
             busy = state.busy,
+            externalError = if (!state.busy) syncErrorText else null,
             onImported = { payload ->
                 onClearTestStatus()
                 setupForm = when (payload) {

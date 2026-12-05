@@ -139,6 +139,7 @@ pub struct StoredCredentialEnvelope {
     pub entity_id: String,
     pub envelope: Option<String>,
     pub deleted: bool,
+    pub applied_to_domain: bool,
 }
 
 #[async_trait]
@@ -211,6 +212,10 @@ pub trait SyncLocalRepository: Send + Sync {
         deletes: &[String],
         now_ms: u64,
     ) -> Result<(), SyncError>;
+
+    fn mark_credential_envelopes_applied(&self, _entity_ids: &[String]) -> Result<(), SyncError> {
+        Ok(())
+    }
 }
 
 /// Application-facing repository capabilities that sit alongside the runtime

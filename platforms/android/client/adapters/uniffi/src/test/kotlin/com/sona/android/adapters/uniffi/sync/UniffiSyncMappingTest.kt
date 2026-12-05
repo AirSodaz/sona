@@ -157,9 +157,11 @@ class UniffiSyncMappingTest {
 
     @Test
     fun `maps discovered vault summary`() {
-        val mapped = FfiDiscoveredVaultSummaryV1("vault-abc", FfiSyncPresetV1.FULL).toApplication()
+        val mapped = FfiDiscoveredVaultSummaryV1("vault-abc", FfiSyncPresetV1.FULL, 2uL, true).toApplication()
         assertEquals("vault-abc", mapped.vaultId)
         assertEquals(SyncPreset.FULL, mapped.preset)
+        assertEquals(2L, mapped.protocolVersion)
+        assertEquals(true, mapped.needsUpgrade)
     }
 
     @Test

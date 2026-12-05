@@ -19,6 +19,7 @@ vi.mock('../../services/tauri/sync', () => ({
 vi.mock('../../services/syncRuntimeService', () => ({
   syncRuntimeService: {
     refreshStatus: (...args: unknown[]) => testContext.refreshStatus(...args),
+    notifySyncResultApplied: vi.fn().mockResolvedValue(undefined),
     requestSync: vi.fn(),
   },
 }));
@@ -165,5 +166,34 @@ describe('SyncHeaderPill', () => {
     const resumeBtn = screen.getByRole('button', { name: /Resume/i });
     fireEvent.click(resumeBtn);
     expect(testContext.setSyncPaused).toHaveBeenCalledWith(false);
+  });
+
+  it('displays No Secrets and Custom scope labels even when preset is null', () => {
+    setStatus({
+      state: 'idle',
+      providerId: 'webdav',
+      vaultId: 'vault-123',
+      preset: null,
+      scope: {
+        projectsAndHistory: true,
+        vocabularies: true,
+        templatesAndPrompts: true,
+        speakerProfiles: true,
+        generalSettings: true,
+        aiAndAsrConfigs: true,
+        automationRules: false,
+        mediaServers: false,
+        credentials: {
+          llmProviders: false,
+          asrProviders: false,
+          mediaServers: false,
+          httpApiServer: false,
+        },
+      },
+    });
+
+    render(<SyncHeaderPill onOpenSyncSettings={onOpenSyncSettings} />);
+    fireEvent.click(screen.getByRole('button', { name: /Cloud Sync/i }));
+    expect(screen.getByText('No Secrets')).toBeDefined();
   });
 });

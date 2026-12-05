@@ -424,6 +424,14 @@ export function SyncConnectedPanel({
     };
   }, [generatedBundle?.token, showPairingModal]);
 
+  const closePairingModal = React.useCallback(() => {
+    setShowPairingModal(false);
+    setGeneratedBundle(null);
+    setPairingQrDataUrl(null);
+    setPairingMasterPassword('');
+    setCopiedToken(false);
+  }, []);
+
   const openEditProviderModal = () => {
     const isS3 =
       status.providerId === 's3' ||
@@ -603,7 +611,9 @@ export function SyncConnectedPanel({
     );
   }, [status.vaultId, isS3Provider, pairingInfo]);
 
-  const displayedPairingToken = generatedBundle?.token || pairingToken;
+  const displayedPairingToken = onCreatePairingBundle
+    ? (generatedBundle?.token ?? '')
+    : pairingToken;
 
   const handleCopyPairingToken = async () => {
     if (displayedPairingToken && navigator.clipboard?.writeText) {
@@ -1685,18 +1695,19 @@ export function SyncConnectedPanel({
       {/* Pairing Modal */}
       <Modal
         isOpen={showPairingModal}
-        onClose={() => setShowPairingModal(false)}
+        onClose={closePairingModal}
         title={t('settings.sync.pair_device_modal_title', { defaultValue: 'Pair New Device' })}
         size="md"
         footer={
           <>
-            <Button tier="secondary" onClick={() => setShowPairingModal(false)}>
+            <Button tier="secondary" onClick={closePairingModal}>
               {t('common.close', { defaultValue: 'Close' })}
             </Button>
             <Button
               tier="primary"
               feedback={copiedToken ? 'success' : 'idle'}
               leftIcon={copiedToken ? <Check size={14} /> : <Copy size={14} />}
+              disabled={!displayedPairingToken}
               onClick={handleCopyPairingToken}
             >
               {copiedToken
@@ -1725,6 +1736,7 @@ export function SyncConnectedPanel({
                 onChange={(nextMode) => {
                   setPairingSecretMode(nextMode);
                   setGeneratedBundle(null);
+                  setPairingQrDataUrl(null);
                 }}
                 disabled={busyAction === 'create_pairing'}
                 items={[
@@ -1755,6 +1767,7 @@ export function SyncConnectedPanel({
                   onChange={(checked) => {
                     setPairingIncludeSecret(checked);
                     setGeneratedBundle(null);
+                    setPairingQrDataUrl(null);
                   }}
                 />
               </div>

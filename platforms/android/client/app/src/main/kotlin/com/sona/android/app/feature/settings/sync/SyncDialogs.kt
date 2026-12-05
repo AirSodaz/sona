@@ -117,6 +117,7 @@ internal fun ImportPairingCodeDialog(
     onImported: (SyncPairingPayload) -> Unit,
     onJoinWithPairingToken: ((String, String, String?) -> Unit)? = null,
     busy: Boolean = false,
+    externalError: String? = null,
 ) {
     val context = LocalContext.current
     val clipboard = remember(context) {
@@ -186,7 +187,6 @@ internal fun ImportPairingCodeDialog(
                     pairingSecretInput,
                     overrideProviderSecretInput.takeIf { it.isNotBlank() },
                 )
-                onDismiss()
             }
         } else {
             val payload = onApplyPairingToken?.invoke(pairingTokenInput)
@@ -302,7 +302,7 @@ internal fun ImportPairingCodeDialog(
                         ),
                     )
                 }
-                pairingTokenError?.let { err ->
+                (pairingTokenError ?: externalError)?.let { err ->
                     Text(text = err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
                 Row(
@@ -447,7 +447,12 @@ internal fun PairNewDeviceDialog(
                     SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                         SegmentedButton(
                             selected = secretMode == PairingSecretMode.PIN,
-                            onClick = { secretMode = PairingSecretMode.PIN },
+                            onClick = {
+                                if (secretMode != PairingSecretMode.PIN) {
+                                    secretMode = PairingSecretMode.PIN
+                                    onConsumePairingBundle()
+                                }
+                            },
                             enabled = !busy,
                             shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
                             contentPadding = SyncSegmentedButtonContentPadding,
@@ -457,7 +462,12 @@ internal fun PairNewDeviceDialog(
                         }
                         SegmentedButton(
                             selected = secretMode == PairingSecretMode.MASTER_PASSWORD,
-                            onClick = { secretMode = PairingSecretMode.MASTER_PASSWORD },
+                            onClick = {
+                                if (secretMode != PairingSecretMode.MASTER_PASSWORD) {
+                                    secretMode = PairingSecretMode.MASTER_PASSWORD
+                                    onConsumePairingBundle()
+                                }
+                            },
                             enabled = !busy,
                             shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
                             contentPadding = SyncSegmentedButtonContentPadding,
@@ -473,7 +483,12 @@ internal fun PairNewDeviceDialog(
                     ) {
                         Checkbox(
                             checked = includeProviderSecret,
-                            onCheckedChange = { includeProviderSecret = it },
+                            onCheckedChange = {
+                                if (includeProviderSecret != it) {
+                                    includeProviderSecret = it
+                                    onConsumePairingBundle()
+                                }
+                            },
                             enabled = !busy,
                         )
                         Text(

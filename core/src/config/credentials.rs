@@ -349,6 +349,16 @@ pub fn delete_config_credential(config: &mut Value, entity_id: &str) -> bool {
                     }
                 }
             }
+            if target_id == "default-emby" {
+                for legacy_key in ["embyApiKey", "emby_api_key", "embyToken", "emby_token"] {
+                    if let Some(Value::String(s)) = root.get_mut(legacy_key)
+                        && !s.is_empty()
+                    {
+                        *s = String::new();
+                        changed = true;
+                    }
+                }
+            }
             changed
         }
         CredentialCategory::HttpApiServer => {
@@ -465,5 +475,17 @@ mod tests {
             "http_api_server::default"
         ));
         assert_eq!(target["httpServerApiKey"], "");
+
+        let mut legacy_emby = json!({
+            "embyServerUrl": "https://emby.local",
+            "embyApiKey": "legacy-key",
+            "embyToken": "legacy-token"
+        });
+        assert!(delete_config_credential(
+            &mut legacy_emby,
+            "media_server::default-emby"
+        ));
+        assert_eq!(legacy_emby["embyApiKey"], "");
+        assert_eq!(legacy_emby["embyToken"], "");
     }
 }

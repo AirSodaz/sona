@@ -128,6 +128,8 @@ pub struct FfiSyncJoinPreviewV1 {
 pub struct FfiDiscoveredVaultSummaryV1 {
     pub vault_id: String,
     pub preset: FfiSyncPresetV1,
+    pub protocol_version: u64,
+    pub needs_upgrade: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -594,6 +596,8 @@ impl From<sona_sync::DiscoveredVaultSummary> for FfiDiscoveredVaultSummaryV1 {
         Self {
             vault_id: value.vault_id,
             preset: value.preset.into(),
+            protocol_version: value.protocol_version,
+            needs_upgrade: value.needs_upgrade,
         }
     }
 }

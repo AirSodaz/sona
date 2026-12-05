@@ -153,6 +153,8 @@ data class SyncCreateResult(
 data class DiscoveredVaultSummary(
     val vaultId: String,
     val preset: SyncPreset,
+    val protocolVersion: Long = 3L,
+    val needsUpgrade: Boolean = false,
 )
 
 data class SyncPairingInfo(

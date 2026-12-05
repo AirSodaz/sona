@@ -1621,3 +1621,155 @@ async fn device_registry_and_activity_logs_round_trip_across_devices() {
     assert_eq!(after_remove.len(), 1);
     assert_eq!(after_remove[0].device_id, "dev-a");
 }
+
+#[tokio::test]
+async fn enabling_credentials_scope_later_preserves_remote_credentials_and_allows_subsequent_local_delete()
+ {
+    let store = Arc::new(MemoryStore::default());
+    let cred_a = Arc::new(MemoryCredentialPort::default());
+    cred_a.records.lock().unwrap().insert(
+        "llm_provider::openai".to_string(),
+        LocalCredentialRecord {
+            entity_id: "llm_provider::openai".to_string(),
+            payload: SyncedCredentialPayload {
+                category: CredentialCategory::LlmProvider,
+                target_id: "openai".to_string(),
+                fields: BTreeMap::from([("apiKey".to_string(), "sk-remote-keep".to_string())]),
+                updated_at_ms: 1_000,
+            },
+        },
+    );
+
+    let app_a = SyncApplication::new(
+        Arc::new(MemoryConfigStore::default()),
+        Arc::new(sqlite_sync_repository_factory(Arc::new(
+            Database::open_in_memory().unwrap(),
+        ))),
+        SyncProviderRegistry::new([Arc::new(TestProviderFactory {
+            store: store.clone(),
+        }) as Arc<dyn SyncProviderFactory>]),
+        Arc::new(MemorySecretStore::default()),
+        Arc::new(FixedEnvironment::new(["dev-a"])),
+    )
+    .with_credential_store(cred_a.clone());
+
+    let provider_input = SyncProviderInput {
+        provider_id: "test".to_string(),
+        configuration: serde_json::json!({
+            "serverUrl": "https://dav.example.com/",
+            "remoteRoot": "Sona",
+            "username": "alice",
+            "password": "secret",
+        }),
+    };
+    app_a
+        .create_with_scope(
+            provider_input.clone(),
+            Some("vault-later".to_string()),
+            SyncScopeConfig::from_preset(SyncPresetV1::Standard),
+            TEST_MASTER_PASSWORD,
+            false,
+        )
+        .await
+        .unwrap();
+    app_a
+        .run_with_trigger(sona_core::sync::SyncActivityTrigger::Manual)
+        .await
+        .unwrap();
+
+    // Device B joins with custom scope (all credentials disabled -> preset snapshot is None).
+    let cred_b = Arc::new(MemoryCredentialPort::default());
+    let app_b = SyncApplication::new(
+        Arc::new(MemoryConfigStore::default()),
+        Arc::new(sqlite_sync_repository_factory(Arc::new(
+            Database::open_in_memory().unwrap(),
+        ))),
+        SyncProviderRegistry::new([Arc::new(TestProviderFactory {
+            store: store.clone(),
+        }) as Arc<dyn SyncProviderFactory>]),
+        Arc::new(MemorySecretStore::default()),
+        Arc::new(FixedEnvironment::new(["dev-b"])),
+    )
+    .with_credential_store(cred_b.clone());
+
+    let mut no_secrets_scope = SyncScopeConfig::from_preset(SyncPresetV1::Standard);
+    no_secrets_scope.credentials = sona_core::sync::SyncCredentialScopes::none();
+    let _joined = app_b
+        .join_with_scope(
+            provider_input,
+            "vault-later",
+            TEST_MASTER_PASSWORD,
+            Some(no_secrets_scope),
+        )
+        .await
+        .unwrap();
+    assert_eq!(app_b.status().await.unwrap().preset, None);
+
+    // Pull while credentials scope is disabled: credential is stored unapplied in SQLite, not in cred_b.
+    app_b
+        .run_with_trigger(sona_core::sync::SyncActivityTrigger::Manual)
+        .await
+        .unwrap();
+    assert!(cred_b.records.lock().unwrap().is_empty());
+
+    // Lock Device B, enable credentials while locked, unlock, then sync: must materialize instead of deleting!
+    app_b.lock().await.unwrap();
+    let mut enabled_scope = no_secrets_scope;
+    enabled_scope.credentials.llm_providers = true;
+    let updated_status = app_b.update_scope(enabled_scope).await.unwrap();
+    assert_eq!(updated_status.preset, None);
+    app_b
+        .unlock_with_password(Vec::new(), TEST_MASTER_PASSWORD)
+        .await
+        .unwrap();
+    app_b
+        .run_with_trigger(sona_core::sync::SyncActivityTrigger::Manual)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        cred_b
+            .records
+            .lock()
+            .unwrap()
+            .get("llm_provider::openai")
+            .and_then(|r| r.payload.fields.get("apiKey"))
+            .map(String::as_str),
+        Some("sk-remote-keep")
+    );
+    app_a
+        .run_with_trigger(sona_core::sync::SyncActivityTrigger::Manual)
+        .await
+        .unwrap();
+    assert!(
+        cred_a
+            .records
+            .lock()
+            .unwrap()
+            .contains_key("llm_provider::openai"),
+        "enabling credential sync on B must NOT delete A's remote credential"
+    );
+
+    // Subsequent genuine local deletion on B must still propagate tombstone to A.
+    cred_b
+        .records
+        .lock()
+        .unwrap()
+        .remove("llm_provider::openai");
+    app_b
+        .run_with_trigger(sona_core::sync::SyncActivityTrigger::Manual)
+        .await
+        .unwrap();
+    app_a
+        .run_with_trigger(sona_core::sync::SyncActivityTrigger::Manual)
+        .await
+        .unwrap();
+    assert!(
+        !cred_a
+            .records
+            .lock()
+            .unwrap()
+            .contains_key("llm_provider::openai"),
+        "explicit local deletion after sync must still delete remotely"
+    );
+}

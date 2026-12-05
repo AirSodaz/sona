@@ -143,10 +143,12 @@ test('Android build identity aligns channel and version defaults with desktop bu
     new RegExp(`^${escapedVersion}\\+dev\\.(?:[0-9a-f]+|unknown)(?:\\.dirty)?$`, 'u'),
   );
 
-  assert.deepEqual(resolveAndroidClientBuildInfo({
+  const devBuildInfo = resolveAndroidClientBuildInfo({
     SONA_COMMIT_SHA: 'abc1234',
     SONA_IS_DIRTY: 'false',
-  }), {
+  });
+  assert.match(devBuildInfo.buildTimestamp, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u);
+  assert.deepEqual(devBuildInfo, {
     channel: 'dev',
     applicationId: 'com.sona.android',
     appName: 'Sona',
@@ -156,10 +158,7 @@ test('Android build identity aligns channel and version defaults with desktop bu
     commitSha: 'abc1234',
     isDirty: false,
     buildNumber: null,
-    buildTimestamp: resolveAndroidClientBuildInfo({
-      SONA_COMMIT_SHA: 'abc1234',
-      SONA_IS_DIRTY: 'false',
-    }).buildTimestamp,
+    buildTimestamp: devBuildInfo.buildTimestamp,
     displayVersion: `${projectVersion}+dev.abc1234`,
     isUpdateSupported: false,
   });

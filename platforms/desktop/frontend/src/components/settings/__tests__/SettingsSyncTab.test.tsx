@@ -58,6 +58,7 @@ vi.mock('../../../services/tauri/sync', () => ({
 vi.mock('../../../services/syncRuntimeService', () => ({
   syncRuntimeService: {
     refreshStatus: vi.fn().mockResolvedValue(null),
+    notifySyncResultApplied: vi.fn().mockResolvedValue(undefined),
     requestSync: vi.fn(),
   },
 }));

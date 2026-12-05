@@ -246,4 +246,19 @@ describe('syncRuntimeService', () => {
       });
     }
   });
+
+  it('reloads local data stores when scheduled sync applies remote operations', async () => {
+    const { SyncRuntimeService } = await import('../syncRuntimeService');
+    const reloadLocalData = vi.fn().mockResolvedValue(undefined);
+    const service = new SyncRuntimeService({
+      getSyncStatus: vi.fn().mockResolvedValue(IDLE_STATUS),
+      runSyncNow: vi.fn().mockResolvedValue({ ...RUN_RESULT, appliedOperationCount: 3 }),
+      reloadLocalData,
+      subscribeToSyncLocalChanges: () => () => {},
+    });
+    service.init();
+    await flushStartup();
+    expect(reloadLocalData).toHaveBeenCalledTimes(1);
+    service.dispose();
+  });
 });

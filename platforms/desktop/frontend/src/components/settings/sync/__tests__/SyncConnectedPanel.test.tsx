@@ -542,6 +542,12 @@ describe('SyncConnectedPanel', () => {
       expect(screen.getByText('654321')).toBeDefined();
       expect(screen.getByAltText(/Sona Sync Pairing QR Code/i)).toBeDefined();
     });
+
+    // Closing the pairing modal clears ephemeral PIN/QR/token state.
+    fireEvent.click(screen.getAllByRole('button', { name: /^Close$/i })[0]);
+    fireEvent.click(screen.getByRole('button', { name: /Pair new device/i }));
+    expect(screen.queryByText('654321')).toBeNull();
+    expect(screen.queryByAltText(/Sona Sync Pairing QR Code/i)).toBeNull();
   });
 
   it('requires backup confirmation in recovery wizard modal after vault creation', () => {

@@ -70,6 +70,8 @@ export interface LegacyRemoteBackupListResult {
 export interface DiscoveredVaultSummary {
   vaultId: string;
   preset: SyncPresetV1;
+  protocolVersion?: number;
+  needsUpgrade?: boolean;
 }
 
 export interface SyncPairingInfo {

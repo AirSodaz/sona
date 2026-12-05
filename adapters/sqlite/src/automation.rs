@@ -195,7 +195,7 @@ where
     }
 }
 
-fn record_automation_rules_sync(
+pub(crate) fn record_automation_rules_sync(
     tx: &rusqlite::Transaction<'_>,
     previous: &[AutomationRuleRecord],
     current: &[AutomationRuleRecord],

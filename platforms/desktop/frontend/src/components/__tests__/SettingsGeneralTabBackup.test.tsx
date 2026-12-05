@@ -75,6 +75,7 @@ vi.mock('../../services/storageService', () => ({
 vi.mock('../../services/syncRuntimeService', () => ({
   syncRuntimeService: {
     refreshStatus: (...args: unknown[]) => testContext.refreshStatus(...args),
+    notifySyncResultApplied: vi.fn().mockResolvedValue(undefined),
     requestSync: vi.fn(),
   },
 }));

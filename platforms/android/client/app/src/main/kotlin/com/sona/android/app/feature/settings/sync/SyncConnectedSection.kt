@@ -136,7 +136,6 @@ internal fun SyncConnectedSection(
         ActivityResultContracts.CreateDocument("text/plain"),
     ) { uri -> uri?.let { onExportRecoveryKey(it.toString()) } }
 
-    var pendingShrinkPreset by remember { mutableStateOf<SyncPreset?>(null) }
     val committedScope = remember(state.status.scope, state.status.preset) {
         state.status.scope ?: SyncScopeConfig.fromPreset(state.status.preset ?: SyncPreset.STANDARD)
     }
@@ -1096,17 +1095,6 @@ internal fun SyncConnectedSection(
             }
         }
     }
-    }
-
-    pendingShrinkPreset?.let { targetPreset ->
-        ShrinkPresetConfirmDialog(
-            targetPreset = targetPreset,
-            onDismiss = { pendingShrinkPreset = null },
-            onConfirm = {
-                pendingShrinkPreset = null
-                onChangePreset(targetPreset)
-            },
-        )
     }
 
     if (showEditStorageDialog) {

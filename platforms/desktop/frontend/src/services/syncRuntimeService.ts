@@ -1,16 +1,21 @@
 import { type ITransport, TauriCommand } from '../platform';
 import { useBatchQueueStore } from '../stores/batchQueueStore';
 import { useConfigStore } from '../stores/configStore';
+import { useHistoryStore } from '../stores/historyStore';
+import { useProjectStore } from '../stores/projectStore';
 import { useSyncStatusStore } from '../stores/syncStatusStore';
 import { useTranscriptRuntimeStore } from '../stores/transcriptRuntimeStore';
+import type { AppConfig } from '../types/config';
 import type { SyncActivityTrigger, SyncRunResult, SyncStatusSnapshot } from '../types/sync';
 import { logger } from '../utils/logger';
+import { STORE_KEY_CONFIG, settingsStore } from './storageService';
 import { subscribeToSyncLocalChanges } from './syncLocalChangeBus';
 import { getSyncStatus, runSyncNow } from './syncOperations';
 
 export interface SyncRuntimeServicePorts {
   getSyncStatus?: () => Promise<SyncStatusSnapshot>;
   runSyncNow?: (trigger?: SyncActivityTrigger) => Promise<SyncRunResult>;
+  reloadLocalData?: () => Promise<void>;
   subscribeToSyncLocalChanges?: (callback: () => void) => () => void;
   transport?: ITransport;
 }
@@ -192,6 +197,7 @@ export class SyncRuntimeService {
           : await runSyncNow(trigger);
       this.lastSyncAtMs = Date.now();
       useSyncStatusStore.getState().setLastRunResult(result);
+      await this.notifySyncResultApplied(result);
     } catch (error) {
       logger.warn('[Sync] Scheduled run failed:', error);
     } finally {
@@ -288,6 +294,39 @@ export class SyncRuntimeService {
       state.isQueueProcessing ||
       state.queueItems.some((item) => item.status === 'pending' || item.status === 'processing')
     );
+  }
+
+  async notifySyncResultApplied(
+    result?: Pick<SyncRunResult, 'appliedOperationCount'>
+  ): Promise<void> {
+    if (result && result.appliedOperationCount <= 0) {
+      return;
+    }
+    await this.reloadLocalDataAfterRemoteSync();
+  }
+
+  private async reloadLocalDataAfterRemoteSync(): Promise<void> {
+    if (this.ports?.reloadLocalData) {
+      await this.ports.reloadLocalData();
+      return;
+    }
+    try {
+      const config = await settingsStore.get<AppConfig>(STORE_KEY_CONFIG);
+      if (config) {
+        useConfigStore.getState().setConfig(config);
+        await settingsStore.notifyExternalUpdate(STORE_KEY_CONFIG, config);
+      }
+    } catch (error) {
+      logger.warn('[Sync] Failed to reload config after sync:', error);
+    }
+    try {
+      await Promise.all([
+        useProjectStore.getState().loadProjects(),
+        useHistoryStore.getState().loadItems(),
+      ]);
+    } catch (error) {
+      logger.warn('[Sync] Failed to reload library stores after sync:', error);
+    }
   }
 
   private isOnline(): boolean {

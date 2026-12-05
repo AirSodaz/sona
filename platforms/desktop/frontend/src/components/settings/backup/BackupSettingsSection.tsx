@@ -66,10 +66,20 @@ export function BackupSettingsSection({
           <SyncConnectedPanel
             busyAction={sync.busyAction}
             recoveryKey={sync.recoveryKey}
+            requireRecoveryBackupConfirm={sync.requireRecoveryBackupConfirm}
+            onAcknowledgeRecoveryBackup={sync.acknowledgeRecoveryBackup}
             status={sync.status}
+            lastRunResult={sync.lastRunResult}
+            devices={sync.devices}
+            activityLogs={sync.activityLogs}
             onChangeMasterPassword={sync.handleChangeMasterPassword}
             onChangePreset={sync.handleChangePreset}
             onUpdateScope={sync.handleUpdateScope}
+            onUpdateProviderConfig={sync.handleUpdateProviderConfig}
+            onRefreshDevices={sync.refreshDevices}
+            onRefreshActivityLogs={sync.refreshActivityLogs}
+            onRenameDevice={sync.handleRenameDevice}
+            onRemoveDevice={sync.handleRemoveDevice}
             onCreatePairingBundle={sync.handleCreatePairingBundle}
             onCopyRecoveryKey={sync.handleCopyRecoveryKey}
             onDisconnect={sync.handleDisconnect}
