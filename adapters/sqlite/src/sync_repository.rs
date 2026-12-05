@@ -1481,7 +1481,12 @@ impl SyncLocalRepository for SqliteSyncRepository {
         maximum_bytes: usize,
     ) -> Result<Vec<SyncOperation>, SyncError> {
         self.load_pending_operations_filtered(
-            |operation| operation_allowed(preset, operation),
+            // Keep confirmed preset-shrink tombstones publishable through this legacy API.
+            // The scope-based API below uses the granular entity-level predicate.
+            |operation| {
+                operation_allowed(preset, operation)
+                    || matches!(operation.kind, SyncOperationKind::DeleteEntity)
+            },
             maximum_operations,
             maximum_bytes,
         )
@@ -1590,10 +1595,7 @@ impl SyncLocalRepository for SqliteSyncRepository {
                     .collect::<Result<Vec<_>, _>>()?;
                 Ok(operations
                     .into_iter()
-                    .filter(|operation| {
-                        operation_allowed_for_scope(&scope, operation)
-                            || matches!(operation.kind, SyncOperationKind::DeleteEntity)
-                    })
+                    .filter(|operation| operation_allowed_for_scope(&scope, operation))
                     .collect())
             })
             .map_err(sync_database_error)
@@ -1747,9 +1749,7 @@ impl SqliteSyncRepository {
                 for row in rows {
                     let json = row?;
                     let operation = serde_json::from_str(&json)?;
-                    if !allow(&operation)
-                        && !matches!(operation.kind, SyncOperationKind::DeleteEntity)
-                    {
+                    if !allow(&operation) {
                         continue;
                     }
                     if operations.len() >= maximum_operations {
@@ -1851,8 +1851,6 @@ fn apply_remote_segment_in_transaction(
 
         let apply_to_domain = if explicit_scope.is_some() {
             operation_allowed_for_scope(&configured_scope, &operation)
-                || (matches!(operation.kind, SyncOperationKind::DeleteEntity)
-                    && configured_scope.allows_entity_kind(operation.entity.kind))
         } else {
             operation_allowed_incoming(configured_preset, &operation)
                 || (matches!(operation.kind, SyncOperationKind::DeleteEntity)
@@ -2284,8 +2282,18 @@ fn operation_allowed_for_scope(scope: &SyncScopeConfig, operation: &SyncOperatio
     if !scope.allows_entity_kind(operation.entity.kind) {
         return false;
     }
-    let Some(field) = operation.kind.field() else {
-        return true;
+    let field = match &operation.kind {
+        SyncOperationKind::DeleteEntity => {
+            return match operation.entity.kind {
+                SyncEntityKind::Setting => portable_setting_entity_key(&operation.entity.id)
+                    .is_some_and(|key| scope.allows_setting_key(key)),
+                SyncEntityKind::CredentialProfile => {
+                    scope.credentials.allows_entity_id(&operation.entity.id)
+                }
+                _ => true,
+            };
+        }
+        SyncOperationKind::SetField { field, .. } => field.as_str(),
     };
     match operation.entity.kind {
         SyncEntityKind::Setting => {

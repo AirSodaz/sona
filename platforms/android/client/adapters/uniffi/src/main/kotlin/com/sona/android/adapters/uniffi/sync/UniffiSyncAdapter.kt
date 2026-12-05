@@ -146,7 +146,7 @@ class UniffiSyncAdapter(
         )
         try {
             val created = syncCreateVaultV1(appDataDir, request)
-            val recoveryKey = if (createRecoveryKey) syncGenerateRecoveryKey(appDataDir) else null
+            val recoveryKey = created.recoveryKey?.reveal()
             SyncCreateResult(created.vaultId, created.deviceId, recoveryKey, created.status.toApplication())
         } finally {
             request.destroy()

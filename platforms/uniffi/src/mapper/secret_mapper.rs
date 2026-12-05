@@ -40,10 +40,29 @@ impl FfiSecret {
     pub fn new(value: String) -> Arc<Self> {
         Arc::new(Self { value })
     }
+
+    /// Explicitly reveal a secret returned by an operation that needs to show
+    /// it to the user, such as the one-time vault recovery key.
+    pub fn reveal(&self) -> String {
+        self.value.clone()
+    }
 }
 
 impl FfiSecret {
     pub(crate) fn expose(&self) -> &str {
         &self.value
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FfiSecret;
+
+    #[test]
+    fn secret_can_only_be_read_through_explicit_reveal() {
+        let secret = FfiSecret::new("one-time-recovery-key".to_string());
+
+        assert_eq!(secret.reveal(), "one-time-recovery-key");
+        assert!(!format!("{secret:?}").contains("one-time-recovery-key"));
     }
 }

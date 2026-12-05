@@ -15,9 +15,10 @@ use sona_core::ports::time::ClockPort;
 use sona_core::project::ProjectCreateInput;
 use sona_core::project::ports::{ProjectIdGenerator, ProjectRepository};
 use sona_core::sync::{
-    HybridLogicalClock, SyncCausalContext, SyncConflictResolution, SyncEntityKey, SyncEntityKind,
-    SyncLocalRepository, SyncOperation, SyncOperationKind, SyncPresetV1, SyncPublishedSegment,
-    SyncRemoteSegment, SyncRepositoryFactory, SyncVersion,
+    HybridLogicalClock, SyncCausalContext, SyncConflictResolution, SyncCredentialScopes,
+    SyncEntityKey, SyncEntityKind, SyncLocalRepository, SyncOperation, SyncOperationKind,
+    SyncPresetV1, SyncPublishedSegment, SyncRemoteSegment, SyncRepositoryFactory, SyncScopeConfig,
+    SyncVersion,
 };
 use sona_sqlite::{
     Database, DatabaseError, SqliteAppConfigAdapter, SqliteAutomationRepository,
@@ -183,6 +184,19 @@ fn delete_operation(
             id: entity_id.to_string(),
         },
         kind: SyncOperationKind::DeleteEntity,
+    }
+}
+
+fn general_settings_with_asr_credentials_scope() -> SyncScopeConfig {
+    SyncScopeConfig {
+        ai_and_asr_configs: false,
+        credentials: SyncCredentialScopes {
+            llm_providers: false,
+            asr_providers: true,
+            media_servers: false,
+            http_api_server: false,
+        },
+        ..SyncScopeConfig::from_preset(SyncPresetV1::Full)
     }
 }
 
@@ -1560,6 +1574,153 @@ fn remote_rule_field_outside_allowlist_rolls_back() {
         })
         .unwrap();
     assert_eq!(cursor_count, 0);
+}
+
+#[test]
+fn granular_scope_filters_excluded_setting_and_credential_deletes_on_inbound() {
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let config = SqliteAppConfigAdapter::new(Arc::clone(&db), Arc::new(FixedClock));
+    config
+        .save_config(&json!({
+            "language": "en",
+            "llmSettings": { "activeProvider": "openai" }
+        }))
+        .unwrap();
+    let scope = general_settings_with_asr_credentials_scope();
+    let sync = RealSqliteSyncRepository::initialize_with_scope(
+        Arc::clone(&db),
+        Arc::new(FixedClock),
+        "vault-a",
+        "device-a",
+        SyncPresetV1::Full,
+        &scope,
+    )
+    .unwrap();
+
+    let result = sync
+        .apply_remote_segment_with_scope(
+            &scope,
+            &SyncRemoteSegment {
+                device_id: "device-b".to_string(),
+                sequence: 1,
+                cipher_hash: "hash-granular-deletes-inbound".to_string(),
+                operations: vec![
+                    delete_operation(
+                        "op-delete-llm-setting",
+                        "device-b",
+                        1,
+                        SyncEntityKind::Setting,
+                        "app-config::llmSettings",
+                    ),
+                    delete_operation(
+                        "op-delete-llm-credential",
+                        "device-b",
+                        2,
+                        SyncEntityKind::CredentialProfile,
+                        "llm_provider::remote-llm",
+                    ),
+                    delete_operation(
+                        "op-delete-general-setting",
+                        "device-b",
+                        3,
+                        SyncEntityKind::Setting,
+                        "app-config::language",
+                    ),
+                    delete_operation(
+                        "op-delete-asr-credential",
+                        "device-b",
+                        4,
+                        SyncEntityKind::CredentialProfile,
+                        "asr_online::remote-asr",
+                    ),
+                ],
+            },
+        )
+        .unwrap();
+
+    assert_eq!(result.applied_operation_count, 2);
+    let stored_config = config.load_config().unwrap().unwrap();
+    assert_eq!(stored_config["llmSettings"]["activeProvider"], "openai");
+    assert!(stored_config.get("language").is_none());
+}
+
+#[test]
+fn granular_scope_filters_excluded_delete_operations_from_outbox_and_checkpoint() {
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let full_scope = SyncScopeConfig::from_preset(SyncPresetV1::Full);
+    let sync = RealSqliteSyncRepository::initialize_with_scope(
+        Arc::clone(&db),
+        Arc::new(FixedClock),
+        "vault-a",
+        "device-a",
+        SyncPresetV1::Full,
+        &full_scope,
+    )
+    .unwrap();
+    let deletes = vec![
+        delete_operation(
+            "op-delete-general-setting",
+            "device-a",
+            1,
+            SyncEntityKind::Setting,
+            "app-config::language",
+        ),
+        delete_operation(
+            "op-delete-llm-setting",
+            "device-a",
+            2,
+            SyncEntityKind::Setting,
+            "app-config::llmSettings",
+        ),
+        delete_operation(
+            "op-delete-llm-credential",
+            "device-a",
+            3,
+            SyncEntityKind::CredentialProfile,
+            "llm_provider::local-llm",
+        ),
+        delete_operation(
+            "op-delete-asr-credential",
+            "device-a",
+            4,
+            SyncEntityKind::CredentialProfile,
+            "asr_online::local-asr",
+        ),
+    ];
+    db.with_rw_transaction(|transaction| {
+        for operation in &deletes {
+            record_sync_operation_in_transaction(transaction, operation)?;
+        }
+        Ok(())
+    })
+    .unwrap();
+
+    let scope = general_settings_with_asr_credentials_scope();
+    sync.update_scope_non_destructive(&scope).unwrap();
+
+    let pending = sync
+        .load_pending_operations_for_scope(&scope, 256, usize::MAX)
+        .unwrap();
+    let pending_ids = pending
+        .iter()
+        .map(|operation| operation.entity.id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(pending.len(), 2);
+    assert!(pending_ids.contains(&"app-config::language"));
+    assert!(pending_ids.contains(&"asr_online::local-asr"));
+    assert!(!pending_ids.contains(&"app-config::llmSettings"));
+    assert!(!pending_ids.contains(&"llm_provider::local-llm"));
+
+    let checkpoint = sync.load_checkpoint_operations().unwrap();
+    let checkpoint_ids = checkpoint
+        .iter()
+        .map(|operation| operation.entity.id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(checkpoint.len(), 2);
+    assert!(checkpoint_ids.contains(&"app-config::language"));
+    assert!(checkpoint_ids.contains(&"asr_online::local-asr"));
+    assert!(!checkpoint_ids.contains(&"app-config::llmSettings"));
+    assert!(!checkpoint_ids.contains(&"llm_provider::local-llm"));
 }
 
 #[test]
