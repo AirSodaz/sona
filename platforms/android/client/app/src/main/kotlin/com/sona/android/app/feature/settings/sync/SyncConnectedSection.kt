@@ -625,6 +625,12 @@ internal fun SyncConnectedSection(
     }
 
     // 4. Devices & Activity Log Accordion
+    LaunchedEffect(devicesActivityExpanded) {
+        if (devicesActivityExpanded) {
+            onRefreshDevices()
+        }
+    }
+
     SyncAccordionCard(
         title = stringResource(R.string.sync_devices_activity_title, activeDevices.size),
         expanded = devicesActivityExpanded,
@@ -1109,6 +1115,7 @@ internal fun SyncConnectedSection(
         EditStorageProviderDialog(
             pairingInfo = state.pairingInfo,
             busy = state.busy,
+            errorMessage = state.error,
             onDismiss = { showEditStorageDialog = false },
             onSave = onUpdateProviderConfig,
         )

@@ -861,6 +861,6 @@ data class AppCredentialRecord(
 
 interface AppCredentialBridgePort {
     suspend fun listLocalCredentials(): List<AppCredentialRecord>
-    suspend fun upsertLocalCredential(record: AppCredentialRecord)
+    suspend fun upsertLocalCredential(record: AppCredentialRecord): Boolean
     suspend fun deleteLocalCredential(entityId: String)
 }

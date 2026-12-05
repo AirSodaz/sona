@@ -57,6 +57,16 @@ interface UseSyncControllerOptions {
   confirmPresetShrink?: boolean;
 }
 
+function isV2UpgradeRequiredError(error: unknown): boolean {
+  const message =
+    error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+  return (
+    message.includes('vault version 2') ||
+    message.includes('protocol version 2') ||
+    message.includes('upgrade remote vault')
+  );
+}
+
 export function useSyncController(options: UseSyncControllerOptions = {}) {
   const { confirmPresetShrink = true } = options;
   const { t } = useTranslation();
@@ -91,7 +101,11 @@ export function useSyncController(options: UseSyncControllerOptions = {}) {
       try {
         return await task();
       } catch (error) {
-        await reportError(action, error);
+        if (
+          !((action === 'preview_join' || action === 'join') && isV2UpgradeRequiredError(error))
+        ) {
+          await reportError(action, error);
+        }
         throw error;
       } finally {
         setBusyAction(null);

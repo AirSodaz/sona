@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -50,13 +51,15 @@ class AndroidAppCredentialBridgeTest {
         val batch = FakeBatchCredentialStore()
         val bridge = AndroidAppCredentialBridge(llm, batch, batch)
 
-        bridge.upsertLocalCredential(
-            AppCredentialRecord(
-                entityId = "llm_provider::anthropic",
-                category = "llm_provider",
-                targetId = "anthropic",
-                fields = mapOf("apiKey" to "sk-ant-999"),
-                updatedAtMs = 100L,
+        assertTrue(
+            bridge.upsertLocalCredential(
+                AppCredentialRecord(
+                    entityId = "llm_provider::anthropic",
+                    category = "llm_provider",
+                    targetId = "anthropic",
+                    fields = mapOf("apiKey" to "sk-ant-999"),
+                    updatedAtMs = 100L,
+                ),
             ),
         )
         assertEquals("anthropic", llm.state.value.providerId)
@@ -64,25 +67,29 @@ class AndroidAppCredentialBridgeTest {
         assertTrue(llm.state.value.configured)
         assertEquals("sk-ant-999", llm.loadApiKey())
 
-        bridge.upsertLocalCredential(
-            AppCredentialRecord(
-                entityId = "asr_online::groqWhisper",
-                category = "asr_online",
-                targetId = "groqWhisper",
-                fields = mapOf("apiKey" to "gsk-abc"),
-                updatedAtMs = 100L,
+        assertTrue(
+            bridge.upsertLocalCredential(
+                AppCredentialRecord(
+                    entityId = "asr_online::groqWhisper",
+                    category = "asr_online",
+                    targetId = "groqWhisper",
+                    fields = mapOf("apiKey" to "gsk-abc"),
+                    updatedAtMs = 100L,
+                ),
             ),
         )
         assertEquals("gsk-abc", batch.load("groq-whisper")?.apiKey)
 
-        // Desktop-only category is safely ignored on Android.
-        bridge.upsertLocalCredential(
-            AppCredentialRecord(
-                entityId = "media_server::0",
-                category = "media_server",
-                targetId = "0",
-                fields = mapOf("apiKey" to "emby-token"),
-                updatedAtMs = 100L,
+        // Desktop-only category is safely ignored on Android without marking applied.
+        assertFalse(
+            bridge.upsertLocalCredential(
+                AppCredentialRecord(
+                    entityId = "media_server::0",
+                    category = "media_server",
+                    targetId = "0",
+                    fields = mapOf("apiKey" to "emby-token"),
+                    updatedAtMs = 100L,
+                ),
             ),
         )
 

@@ -62,6 +62,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -980,6 +981,7 @@ internal fun RecoveryKeyBackupDialog(
 internal fun EditStorageProviderDialog(
     pairingInfo: SyncPairingInfo?,
     busy: Boolean,
+    errorMessage: String? = null,
     onDismiss: () -> Unit,
     onSave: (SyncProviderConfig) -> Unit,
 ) {
@@ -997,6 +999,14 @@ internal fun EditStorageProviderDialog(
     var s3SecretKey by remember { mutableStateOf("") }
     var s3ForcePathStyle by remember(pairingInfo) { mutableStateOf(pairingInfo?.forcePathStyle ?: false) }
     var validationErrorRes by remember { mutableStateOf<Int?>(null) }
+    var submitted by remember { mutableStateOf(false) }
+
+    LaunchedEffect(submitted, busy, errorMessage) {
+        if (submitted && !busy && errorMessage == null) {
+            submitted = false
+            onDismiss()
+        }
+    }
 
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
@@ -1009,42 +1019,42 @@ internal fun EditStorageProviderDialog(
                 if (isS3) {
                     OutlinedTextField(
                         value = s3Endpoint,
-                        onValueChange = { s3Endpoint = it; validationErrorRes = null },
+                        onValueChange = { s3Endpoint = it; validationErrorRes = null; submitted = false },
                         label = { Text(stringResource(R.string.sync_s3_endpoint)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(
                         value = s3Region,
-                        onValueChange = { s3Region = it; validationErrorRes = null },
+                        onValueChange = { s3Region = it; validationErrorRes = null; submitted = false },
                         label = { Text(stringResource(R.string.sync_s3_region)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(
                         value = s3Bucket,
-                        onValueChange = { s3Bucket = it; validationErrorRes = null },
+                        onValueChange = { s3Bucket = it; validationErrorRes = null; submitted = false },
                         label = { Text(stringResource(R.string.sync_s3_bucket)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(
                         value = s3Root,
-                        onValueChange = { s3Root = it; validationErrorRes = null },
+                        onValueChange = { s3Root = it; validationErrorRes = null; submitted = false },
                         label = { Text(stringResource(R.string.sync_remote_root)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(
                         value = s3AccessKeyId,
-                        onValueChange = { s3AccessKeyId = it; validationErrorRes = null },
+                        onValueChange = { s3AccessKeyId = it; validationErrorRes = null; submitted = false },
                         label = { Text(stringResource(R.string.sync_s3_access_key_id)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(
                         value = s3SecretKey,
-                        onValueChange = { s3SecretKey = it; validationErrorRes = null },
+                        onValueChange = { s3SecretKey = it; validationErrorRes = null; submitted = false },
                         label = { Text(stringResource(R.string.sync_s3_secret_access_key)) },
                         visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,
@@ -1064,28 +1074,28 @@ internal fun EditStorageProviderDialog(
                 } else {
                     OutlinedTextField(
                         value = serverUrl,
-                        onValueChange = { serverUrl = it; validationErrorRes = null },
+                        onValueChange = { serverUrl = it; validationErrorRes = null; submitted = false },
                         label = { Text(stringResource(R.string.sync_server_url)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(
                         value = webDavRoot,
-                        onValueChange = { webDavRoot = it; validationErrorRes = null },
+                        onValueChange = { webDavRoot = it; validationErrorRes = null; submitted = false },
                         label = { Text(stringResource(R.string.sync_remote_root)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(
                         value = username,
-                        onValueChange = { username = it; validationErrorRes = null },
+                        onValueChange = { username = it; validationErrorRes = null; submitted = false },
                         label = { Text(stringResource(R.string.sync_username)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(
                         value = webDavPassword,
-                        onValueChange = { webDavPassword = it; validationErrorRes = null },
+                        onValueChange = { webDavPassword = it; validationErrorRes = null; submitted = false },
                         label = { Text(stringResource(R.string.sync_provider_password)) },
                         visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,
@@ -1095,6 +1105,13 @@ internal fun EditStorageProviderDialog(
                 validationErrorRes?.let { err ->
                     Text(
                         text = stringResource(err),
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                if (submitted && !busy && !errorMessage.isNullOrBlank()) {
+                    Text(
+                        text = errorMessage,
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodySmall,
                     )
@@ -1138,8 +1155,8 @@ internal fun EditStorageProviderDialog(
                             password = webDavPassword,
                         )
                     }
+                    submitted = true
                     onSave(config)
-                    onDismiss()
                 },
             ) {
                 Text(stringResource(R.string.action_save))

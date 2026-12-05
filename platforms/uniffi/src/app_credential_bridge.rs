@@ -12,7 +12,10 @@ use crate::{SonaCoreBindingError, SonaCoreBindingResult};
 #[async_trait]
 pub trait FfiAppCredentialBridge: Send + Sync {
     async fn list_local_credentials_json(&self) -> SonaCoreBindingResult<String>;
-    async fn upsert_local_credential_json(&self, record_json: String) -> SonaCoreBindingResult<()>;
+    async fn upsert_local_credential_json(
+        &self,
+        record_json: String,
+    ) -> SonaCoreBindingResult<bool>;
     async fn delete_local_credential(&self, entity_id: String) -> SonaCoreBindingResult<()>;
 }
 
@@ -63,9 +66,9 @@ impl SyncCredentialStorePort for HostAppCredentialStore {
     async fn upsert_local_credential(
         &self,
         record: &LocalCredentialRecord,
-    ) -> Result<(), SyncError> {
+    ) -> Result<bool, SyncError> {
         let Some(callback) = self.registered() else {
-            return Ok(());
+            return Ok(false);
         };
         let record_json = serde_json::to_string(record)
             .map_err(|error| SyncError::LocalRepository(error.to_string()))?;

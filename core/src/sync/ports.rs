@@ -145,10 +145,15 @@ pub struct StoredCredentialEnvelope {
 #[async_trait]
 pub trait SyncCredentialStorePort: Send + Sync {
     async fn list_local_credentials(&self) -> Result<Vec<LocalCredentialRecord>, SyncError>;
+    /// Applies a decrypted remote credential record to the local domain store.
+    ///
+    /// Returns `Ok(true)` if the credential is now reflected in the local domain
+    /// store (either updated or already matching), or `Ok(false)` if the local
+    /// platform/domain intentionally ignored or could not materialize it.
     async fn upsert_local_credential(
         &self,
         record: &LocalCredentialRecord,
-    ) -> Result<(), SyncError>;
+    ) -> Result<bool, SyncError>;
     async fn delete_local_credential(&self, entity_id: &str) -> Result<(), SyncError>;
 }
 

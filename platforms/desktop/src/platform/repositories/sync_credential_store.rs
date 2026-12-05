@@ -43,7 +43,7 @@ impl SyncCredentialStorePort for DesktopSyncCredentialStore {
     async fn upsert_local_credential(
         &self,
         record: &LocalCredentialRecord,
-    ) -> Result<(), SyncError> {
+    ) -> Result<bool, SyncError> {
         let context = self
             .sqlite
             .current_context()
@@ -57,8 +57,15 @@ impl SyncCredentialStorePort for DesktopSyncCredentialStore {
             adapter
                 .save_config_without_sync(&config)
                 .map_err(|error| SyncError::LocalRepository(error.to_string()))?;
+            return Ok(true);
         }
-        Ok(())
+        let already_present = extract_config_credentials(&config, 0)
+            .iter()
+            .any(|existing| {
+                existing.entity_id == record.entity_id
+                    && existing.payload.fields == record.payload.fields
+            });
+        Ok(already_present)
     }
 
     async fn delete_local_credential(&self, entity_id: &str) -> Result<(), SyncError> {
@@ -118,18 +125,34 @@ mod tests {
         let baseline_pending = repo.pending_operation_count().unwrap();
 
         let store = DesktopSyncCredentialStore::new(sqlite);
-        store
-            .upsert_local_credential(&LocalCredentialRecord {
-                entity_id: "llm_provider::openai".to_string(),
-                payload: SyncedCredentialPayload {
-                    category: CredentialCategory::LlmProvider,
-                    target_id: "openai".to_string(),
-                    fields: BTreeMap::from([("apiKey".to_string(), "sk-test-123".to_string())]),
-                    updated_at_ms: 1_000,
-                },
-            })
-            .await
-            .unwrap();
+        assert!(
+            store
+                .upsert_local_credential(&LocalCredentialRecord {
+                    entity_id: "llm_provider::openai".to_string(),
+                    payload: SyncedCredentialPayload {
+                        category: CredentialCategory::LlmProvider,
+                        target_id: "openai".to_string(),
+                        fields: BTreeMap::from([("apiKey".to_string(), "sk-test-123".to_string())]),
+                        updated_at_ms: 1_000,
+                    },
+                })
+                .await
+                .unwrap()
+        );
+        assert!(
+            !store
+                .upsert_local_credential(&LocalCredentialRecord {
+                    entity_id: "media_server::0".to_string(),
+                    payload: SyncedCredentialPayload {
+                        category: CredentialCategory::MediaServer,
+                        target_id: "0".to_string(),
+                        fields: BTreeMap::from([("apiKey".to_string(), "emby-token".to_string())]),
+                        updated_at_ms: 1_000,
+                    },
+                })
+                .await
+                .unwrap()
+        );
 
         assert_eq!(repo.pending_operation_count().unwrap(), baseline_pending);
         let updated = adapter.load_config().unwrap().unwrap();

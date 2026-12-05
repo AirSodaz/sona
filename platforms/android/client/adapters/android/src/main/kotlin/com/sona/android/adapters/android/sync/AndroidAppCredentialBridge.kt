@@ -55,11 +55,11 @@ class AndroidAppCredentialBridge(
         return records
     }
 
-    override suspend fun upsertLocalCredential(record: AppCredentialRecord) {
-        val apiKey = extractApiKey(record.fields) ?: return
-        when (record.category) {
+    override suspend fun upsertLocalCredential(record: AppCredentialRecord): Boolean {
+        val apiKey = extractApiKey(record.fields) ?: return false
+        return when (record.category) {
             CATEGORY_LLM_PROVIDER -> {
-                val targetId = record.targetId.trim().takeIf { it.isNotEmpty() } ?: return
+                val targetId = record.targetId.trim().takeIf { it.isNotEmpty() } ?: return false
                 val current = llmConfiguration.configuration.first()
                 if (!current.configured || current.providerId == targetId) {
                     val nextConfig = if (current.providerId == targetId) {
@@ -78,7 +78,12 @@ class AndroidAppCredentialBridge(
                     }
                     if (nextConfig.validate(apiKey)) {
                         llmConfiguration.save(nextConfig, apiKey)
+                        true
+                    } else {
+                        false
                     }
+                } else {
+                    false
                 }
             }
 
@@ -86,11 +91,12 @@ class AndroidAppCredentialBridge(
             CATEGORY_ASR_BATCH,
             CATEGORY_ASR_STREAMING,
             -> {
-                val canonicalId = OnlineAsrProviderIds.normalizeLegacyId(record.targetId) ?: return
+                val canonicalId = OnlineAsrProviderIds.normalizeLegacyId(record.targetId) ?: return false
                 batchCredentialSettings.save(canonicalId, OnlineBatchCredential(apiKey))
+                true
             }
 
-            else -> Unit // `media_server`, `http_api_server`, `llm_model` are Desktop-only or not stored locally.
+            else -> false // `media_server`, `http_api_server`, `llm_model` are Desktop-only or not stored locally.
         }
     }
 

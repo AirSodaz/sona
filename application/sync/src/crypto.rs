@@ -565,6 +565,15 @@ pub fn generate_pairing_pin() -> String {
     format!("{number:06}")
 }
 
+fn normalize_pairing_secret(secret: &str) -> &str {
+    let trimmed = secret.trim();
+    if trimmed.len() == 6 && trimmed.chars().all(|ch| ch.is_ascii_digit()) {
+        trimmed
+    } else {
+        secret
+    }
+}
+
 pub fn encode_encrypted_pairing_token(
     payload: &PairingPayloadV3,
     secret: &str,
@@ -572,6 +581,7 @@ pub fn encode_encrypted_pairing_token(
     if secret.trim().is_empty() {
         return Err(crypto_error("Pairing PIN or password must not be empty."));
     }
+    let effective_secret = normalize_pairing_secret(secret);
     let json = Zeroizing::new(
         serde_json::to_vec(payload)
             .map_err(|error| crypto_error(format!("Pairing payload encoding failed: {error}")))?,
@@ -586,7 +596,7 @@ pub fn encode_encrypted_pairing_token(
         nonce: URL_SAFE_NO_PAD.encode(nonce),
         wrapped_vault_key: String::new(),
     };
-    let mut key = derive_master_key(secret.trim(), &salt, &slot)?;
+    let mut key = derive_master_key(effective_secret, &salt, &slot)?;
     let ciphertext = encrypt_key(&key, &nonce, &json, b"sona-sync/pairing/v3".to_vec())?;
     key.zeroize();
     let envelope = PairingEnvelopeV3 {
@@ -640,7 +650,8 @@ pub fn decode_encrypted_pairing_token(
     let salt = decode_exact(&envelope.salt, SALT_BYTES, "pairing salt")?;
     let nonce = decode_exact(&envelope.nonce, NONCE_BYTES, "pairing nonce")?;
     let ciphertext = decode(&envelope.ciphertext, "pairing ciphertext")?;
-    let mut key = derive_master_key(secret.trim(), &salt, &slot)?;
+    let effective_secret = normalize_pairing_secret(secret);
+    let mut key = derive_master_key(effective_secret, &salt, &slot)?;
     let plaintext = Zeroizing::new(decrypt_key(
         &key,
         &nonce,

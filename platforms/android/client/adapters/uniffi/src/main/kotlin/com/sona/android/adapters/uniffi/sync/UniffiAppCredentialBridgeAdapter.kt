@@ -47,8 +47,8 @@ internal class UniffiAppCredentialBridgeAdapter(
         json.encodeToString(records)
     }
 
-    override suspend fun upsertLocalCredentialJson(recordJson: String) {
-        mapFailure {
+    override suspend fun upsertLocalCredentialJson(recordJson: String): Boolean {
+        return mapFailure {
             val wire = json.decodeFromString<WireLocalCredentialRecord>(recordJson)
             delegate.upsertLocalCredential(
                 AppCredentialRecord(
