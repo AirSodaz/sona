@@ -378,6 +378,24 @@ class SyncSettingsViewModelTest {
     }
 
     @Test
+    fun `surfaces v2 upgrade prompt from previewJoin and full protocol version 2 error`() = runTest {
+        val sync = FakeSyncPort().apply {
+            previewJoinFailure = IllegalStateException(
+                "Sync vault legacy-vault uses legacy protocol version 2 and must be upgraded to version 3 before resuming sync."
+            )
+        }
+        val scheduler = FakeScheduler()
+        val viewModel = SyncSettingsViewModel(sync, scheduler, FakeFiles)
+        val provider = WebDavSyncProvider("https://dav.example", "Sona", "alice", "secret")
+
+        viewModel.previewJoin(provider, "legacy-vault", "master-pw")
+        advanceUntilIdle()
+
+        assertEquals("legacy-vault", viewModel.state.value.upgradeRequiredVaultId)
+        assertNull(viewModel.state.value.error)
+    }
+
+    @Test
     fun `updates provider config, sync policy, devices, recovery ack, and batch conflicts`() = runTest {
         val sync = FakeSyncPort().apply {
             conflictsToReturn = listOf(
@@ -458,6 +476,7 @@ class SyncSettingsViewModelTest {
         var upgradeCalls = 0
         var lastProvider: SyncProviderConfig? = null
         var failure: Exception? = null
+        var previewJoinFailure: Exception? = null
         var joinFailure: Exception? = null
         var conflictsToReturn: List<SyncConflict> = emptyList()
         val resolvedConflicts = mutableListOf<String>()
@@ -491,7 +510,10 @@ class SyncSettingsViewModelTest {
             failure?.let { throw it }
             return if (provider is S3SyncProvider) "S3 Storage" else "WebDAV"
         }
-        override suspend fun previewJoin(provider: SyncProviderConfig, vaultId: String, masterPassword: String) = SyncJoinPreview(0, 0, 0)
+        override suspend fun previewJoin(provider: SyncProviderConfig, vaultId: String, masterPassword: String): SyncJoinPreview {
+            previewJoinFailure?.let { throw it }
+            return SyncJoinPreview(0, 0, 0)
+        }
         override suspend fun join(provider: SyncProviderConfig, vaultId: String, masterPassword: String): SyncRunResult {
             joinFailure?.let { throw it }
             joinCalls += 1

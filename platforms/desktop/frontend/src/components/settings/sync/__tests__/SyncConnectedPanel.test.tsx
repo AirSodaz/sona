@@ -665,4 +665,38 @@ describe('SyncConnectedPanel', () => {
     expect(screen.getAllByText('Studio Desktop').length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText(/Applied 4 · Published 2 · Conflicts 0/i)).toBeDefined();
   });
+
+  it('keeps hero scope label on committed scope while draft scope edits are unapplied', () => {
+    const { container } = render(
+      <SyncConnectedPanel
+        busyAction={null}
+        recoveryKey={null}
+        status={mockStatus}
+        onChangeMasterPassword={onChangeMasterPassword}
+        onChangePreset={onChangePreset}
+        onCopyRecoveryKey={onCopyRecoveryKey}
+        onDisconnect={onDisconnect}
+        onExportRecoveryKey={onExportRecoveryKey}
+        onGenerateRecoveryKey={onGenerateRecoveryKey}
+        onLock={onLock}
+        onRunNow={onRunNow}
+        onSetPaused={onSetPaused}
+        onUnlock={onUnlock}
+        onUnlockWithRecovery={onUnlockWithRecovery}
+        onDeleteRecoveryKey={onDeleteRecoveryKey}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Customize Modules & Encrypted Secrets/i }));
+
+    const mediaCredSwitch = container.querySelector('#sync-scope-cred-mediaServers');
+    expect(mediaCredSwitch).not.toBeNull();
+    fireEvent.click(mediaCredSwitch as Element);
+
+    expect(screen.getByText(/Scope will change from "Standard" to "Custom"/i)).toBeDefined();
+    const metricCards = Array.from(container.querySelectorAll('.sync-metric-card'));
+    const scopeCard = metricCards.find((card) => card.textContent?.includes('Sync scope'));
+    expect(scopeCard).toBeDefined();
+    expect(scopeCard?.querySelector('.sync-metric-value')?.textContent).toBe('standard');
+  });
 });

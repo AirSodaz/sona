@@ -358,9 +358,17 @@ internal fun SyncConnectedSection(
             }
 
             state.status.lastError?.let { lastErr ->
+                val msg = lastErr.message
                 val isAuthErr = lastErr.code.contains("auth", ignoreCase = true) ||
                     lastErr.code.contains("unauthorized", ignoreCase = true) ||
-                    lastErr.message.contains("401", ignoreCase = true)
+                    msg.contains("401", ignoreCase = true) ||
+                    msg.contains("403", ignoreCase = true) ||
+                    msg.contains("unauthorized", ignoreCase = true) ||
+                    msg.contains("forbidden", ignoreCase = true) ||
+                    msg.contains("invalidaccesskeyid", ignoreCase = true) ||
+                    msg.contains("signaturedoesnotmatch", ignoreCase = true) ||
+                    msg.contains("accessdenied", ignoreCase = true) ||
+                    msg.contains("authentication", ignoreCase = true)
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),

@@ -202,7 +202,8 @@ export class BackupService {
     return typeof selected === 'string' && selected.trim().length > 0 ? selected : null;
   }
 
-  private async pickImportArchivePath(): Promise<string | null> {
+  async pickImportArchivePath(): Promise<string | null> {
+    this.ensureBackupOperationsIdle();
     const selected = await this.ports.openDialog({
       multiple: false,
     });

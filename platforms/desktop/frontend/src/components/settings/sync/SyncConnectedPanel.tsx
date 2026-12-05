@@ -226,6 +226,7 @@ export function SyncConnectedPanel({
 
   // Scope state
   const committedScope = React.useMemo(() => resolveScopeFromStatus(status), [status]);
+  const committedTemplate = matchedScopeTemplate(committedScope);
   const [userSelectedScope, setUserSelectedScope] = React.useState<SyncScopeConfig | null>(null);
   const selectedScope = userSelectedScope ?? committedScope;
   const matchedSelectedTemplate = matchedScopeTemplate(selectedScope);
@@ -1026,11 +1027,11 @@ export function SyncConnectedPanel({
               {t('settings.sync.preset', { defaultValue: 'Sync scope' })}
             </span>
             <strong className="sync-metric-value">
-              {matchedSelectedTemplate === 'privacy'
+              {committedTemplate === 'privacy'
                 ? t('settings.sync.preset_privacy', { defaultValue: 'No Secrets' })
-                : matchedSelectedTemplate === 'custom'
+                : committedTemplate === 'custom'
                   ? t('settings.sync.preset_custom', { defaultValue: 'Custom' })
-                  : t(`settings.sync.preset_${status.preset}`, {
+                  : t(`settings.sync.preset_${status.preset ?? committedTemplate}`, {
                       defaultValue: status.preset ?? '-',
                     })}
             </strong>

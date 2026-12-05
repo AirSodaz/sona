@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { applyImportBackup, backupService } from '../../services/backupService';
 import { useSyncStatusStore } from '../../stores/syncStatusStore';
 import { DISABLED_SYNC_STATUS, type SyncStatusSnapshot } from '../../types/sync';
 import { BackupSettingsSection } from '../settings/backup/BackupSettingsSection';
@@ -7,6 +8,7 @@ import { BackupSettingsSection } from '../settings/backup/BackupSettingsSection'
 const testContext = vi.hoisted(() => ({
   alert: vi.fn().mockResolvedValue(undefined),
   confirm: vi.fn().mockResolvedValue(true),
+  prompt: vi.fn().mockResolvedValue(null),
   showError: vi.fn().mockResolvedValue(undefined),
   createVault: vi.fn(),
   previewJoin: vi.fn(),
@@ -52,6 +54,7 @@ vi.mock('../../stores/dialogStore', () => ({
     selector({
       alert: testContext.alert,
       confirm: testContext.confirm,
+      prompt: testContext.prompt,
       showError: testContext.showError,
     }),
 }));
@@ -93,6 +96,7 @@ vi.mock('../../services/backupService', () => ({
   disposePreparedImport: vi.fn().mockResolvedValue(undefined),
   backupService: {
     exportBackup: vi.fn().mockResolvedValue(null),
+    pickImportArchivePath: vi.fn().mockResolvedValue(null),
     prepareImportBackup: vi.fn().mockResolvedValue(null),
   },
 }));
@@ -156,6 +160,9 @@ describe('Sync & Recovery settings', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     testContext.confirm.mockResolvedValue(true);
+    testContext.prompt.mockResolvedValue(null);
+    vi.mocked(backupService.pickImportArchivePath).mockResolvedValue(null);
+    vi.mocked(backupService.prepareImportBackup).mockResolvedValue(null);
     testContext.getSetting.mockResolvedValue(null);
     testContext.listLegacy.mockResolvedValue({ entries: [], credentialsMigrated: false });
     testContext.transcriptState.isRecording = false;
@@ -257,5 +264,47 @@ describe('Sync & Recovery settings', () => {
     screen.getByText('Pending upload');
     screen.getByText('4');
     expect(screen.queryByText('Advanced recovery')).toBeNull();
+  });
+
+  it('picks import archive once and reuses archivePath on password-protected retry', async () => {
+    const preparedImport = {
+      manifest: {
+        schemaVersion: 5,
+        hasCredentials: true,
+        counts: {
+          tags: 1,
+          historyItems: 2,
+          transcriptFiles: 2,
+          summaryFiles: 1,
+          automationRules: 0,
+          automationProcessedEntries: 0,
+          analyticsFiles: 0,
+          credentials: 1,
+        },
+      },
+      stagingDir: 'C:\\staging\\import-1',
+    };
+    vi.mocked(backupService.pickImportArchivePath).mockResolvedValueOnce(
+      'C:\\backups\\encrypted.sonabak'
+    );
+    vi.mocked(backupService.prepareImportBackup)
+      .mockRejectedValueOnce(new Error('Backup archive is encrypted and requires a password'))
+      .mockResolvedValueOnce(preparedImport as never);
+    testContext.prompt.mockResolvedValueOnce('archive-password');
+
+    render(<BackupSettingsSection />);
+    fireEvent.click(screen.getByRole('button', { name: /Offline Encrypted Backup Archive/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Import Backup' }));
+
+    await waitFor(() => expect(applyImportBackup).toHaveBeenCalledWith(preparedImport));
+    expect(backupService.pickImportArchivePath).toHaveBeenCalledTimes(1);
+    expect(testContext.prompt).toHaveBeenCalledTimes(1);
+    expect(backupService.prepareImportBackup).toHaveBeenNthCalledWith(1, {
+      archivePath: 'C:\\backups\\encrypted.sonabak',
+    });
+    expect(backupService.prepareImportBackup).toHaveBeenNthCalledWith(2, {
+      archivePath: 'C:\\backups\\encrypted.sonabak',
+      password: 'archive-password',
+    });
   });
 });

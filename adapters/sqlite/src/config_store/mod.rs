@@ -78,6 +78,14 @@ pub(crate) fn replace_state_in_transaction(
     )
 }
 
+pub(crate) fn replace_state_without_sync_in_transaction(
+    tx: &Transaction<'_>,
+    state: &AppConfigStoredState,
+) -> Result<(), DatabaseError> {
+    library::replace(tx, &state.library, state.updated_at)?;
+    app_config::replace(tx, state)
+}
+
 fn record_portable_config_sync(
     tx: &Transaction<'_>,
     state: &AppConfigStoredState,
@@ -511,6 +519,20 @@ where
 
     pub fn save_config(&self, config: &Value) -> Result<(), ConfigError> {
         self.service().save_config(config)
+    }
+
+    /// Persists `app_config` without enqueueing portable config fields into `sync_outbox`.
+    /// Used when materializing synced credentials locally so redacted secrets do not
+    /// re-emit unchanged `Setting` operations on every sync cycle.
+    pub fn save_config_without_sync(&self, config: &Value) -> Result<(), ConfigError> {
+        let updated_at = self.clock.now_ms()? as i64;
+        let state =
+            sona_application::config::app_config_stored_state_from_value(config, updated_at)?;
+        self.store
+            .get_db()
+            .map_err(|error| ConfigError::Repository(error.to_string()))?
+            .with_rw_transaction(|tx| replace_state_without_sync_in_transaction(tx, &state))
+            .map_err(|error| ConfigError::Repository(error.to_string()))
     }
 
     pub fn get_setting(&self, key: &str) -> Result<Option<Value>, ConfigError> {

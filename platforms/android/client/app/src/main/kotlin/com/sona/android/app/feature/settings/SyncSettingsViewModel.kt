@@ -250,9 +250,10 @@ class SyncSettingsViewModel(
 
     fun clearJoinPreview() = mutableState.update { it.copy(joinPreview = null) }
 
-    fun previewJoin(provider: SyncProviderConfig, vaultId: String, password: String) = launchAction("preview_join") {
-        mutableState.update { it.copy(joinPreview = sync.previewJoin(provider, vaultId, password)) }
-    }
+    fun previewJoin(provider: SyncProviderConfig, vaultId: String, password: String) =
+        launchAction("preview_join", upgradeVaultIdHint = vaultId) {
+            mutableState.update { it.copy(joinPreview = sync.previewJoin(provider, vaultId, password)) }
+        }
 
     fun join(
         provider: SyncProviderConfig,
@@ -590,8 +591,12 @@ class SyncSettingsViewModel(
                 throw error
             } catch (error: Exception) {
                 val msg = error.message.orEmpty()
-                val needsUpgrade = upgradeVaultIdHint != null &&
-                    (msg.contains("VaultUpgradeRequired") || msg.contains("protocol v2", ignoreCase = true))
+                val needsUpgrade = upgradeVaultIdHint != null && (
+                    msg.contains("VaultUpgradeRequired") ||
+                        msg.contains("protocol v2", ignoreCase = true) ||
+                        msg.contains("protocol version 2", ignoreCase = true) ||
+                        msg.contains("vault version 2", ignoreCase = true)
+                    )
                 mutableState.update {
                     it.copy(
                         error = if (needsUpgrade) null else "Sync operation failed.",

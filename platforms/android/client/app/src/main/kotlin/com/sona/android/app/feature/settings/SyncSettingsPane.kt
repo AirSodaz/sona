@@ -131,6 +131,12 @@ internal fun SyncSettingsPane(
     var pendingConnectProvider by remember { mutableStateOf<SyncProviderConfig?>(null) }
     var pendingJoinPreviewTarget by remember { mutableStateOf<Triple<SyncProviderConfig, String, SyncScopeConfig>?>(null) }
 
+    LaunchedEffect(state.upgradeRequiredVaultId) {
+        if (state.upgradeRequiredVaultId != null) {
+            pendingJoinPreviewTarget = null
+        }
+    }
+
     LaunchedEffect(state.status.state) {
         if (state.status.state != SyncLifecycleState.DISABLED) {
             setupForm = SyncSetupFormState()
@@ -443,6 +449,7 @@ internal fun SyncSettingsPane(
                 onClearTestStatus()
                 setupForm = when (payload) {
                     is SyncPairingPayload.S3 -> setupForm.copy(
+                        setupMode = "join",
                         protocolType = SyncProtocolType.S3,
                         selectedS3Preset = detectS3ProviderPresetId(payload.endpoint),
                         s3Endpoint = payload.endpoint,

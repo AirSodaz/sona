@@ -166,7 +166,14 @@ export function useBackupSettingsController(): UseBackupSettingsControllerResult
   );
 
   const prepareImportWithOptionalPassword = React.useCallback(async () => {
-    const initial = await backupService.prepareImportBackup().catch(async (error) => {
+    const hasPicker = typeof backupService.pickImportArchivePath === 'function';
+    const archivePath = hasPicker ? await backupService.pickImportArchivePath() : undefined;
+    if (hasPicker && !archivePath) {
+      return null;
+    }
+
+    const prepareArgs = archivePath ? { archivePath } : undefined;
+    const initial = await backupService.prepareImportBackup(prepareArgs).catch(async (error) => {
       if (!isBackupPasswordRequiredError(error)) {
         throw error;
       }
@@ -189,7 +196,10 @@ export function useBackupSettingsController(): UseBackupSettingsControllerResult
       if (!password) {
         return null;
       }
-      return backupService.prepareImportBackup({ password });
+      return backupService.prepareImportBackup({
+        ...(archivePath ? { archivePath } : {}),
+        password,
+      });
     });
     return initial;
   }, [prompt, t]);
