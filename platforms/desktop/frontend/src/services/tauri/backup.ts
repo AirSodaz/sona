@@ -14,13 +14,19 @@ export async function exportBackupArchive<TResult = BackupManifestV1>(
 }
 
 export async function prepareBackupImport<TResult = unknown>(
-  archivePath: string
+  archivePath: string,
+  password?: string
 ): Promise<TResult> {
-  return invokeTauri(TauriCommand.backup.prepareImport, { archivePath }) as Promise<TResult>;
+  const args = password !== undefined ? { archivePath, password } : { archivePath };
+  return invokeTauri(TauriCommand.backup.prepareImport, args) as Promise<TResult>;
 }
 
-export async function applyPreparedHistoryImport(importId: string): Promise<void> {
-  await invokeTauri(TauriCommand.backup.applyPreparedImport, { importId });
+export async function applyPreparedHistoryImport(
+  importId: string,
+  restoreCredentials?: boolean
+): Promise<void> {
+  const args = restoreCredentials !== undefined ? { importId, restoreCredentials } : { importId };
+  await invokeTauri(TauriCommand.backup.applyPreparedImport, args);
 }
 
 export async function disposePreparedBackupImport(importId: string): Promise<void> {

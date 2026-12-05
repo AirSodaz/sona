@@ -1561,3 +1561,66 @@ fn remote_rule_field_outside_allowlist_rolls_back() {
         .unwrap();
     assert_eq!(cursor_count, 0);
 }
+
+#[test]
+fn granular_scope_skips_excluded_remote_ops_and_toggles_without_tombstones() {
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let content_only = sona_core::sync::SyncScopeConfig::from_preset(SyncPresetV1::Content);
+    let sync = RealSqliteSyncRepository::initialize_with_scope(
+        Arc::clone(&db),
+        Arc::new(FixedClock),
+        "vault-a",
+        "device-a",
+        SyncPresetV1::Content,
+        &content_only,
+    )
+    .unwrap();
+
+    // Remote device sends an AutomationRule and a Setting while this device only enables Content.
+    let result = sync
+        .apply_remote_segment_with_scope(
+            &content_only,
+            &SyncRemoteSegment {
+                device_id: "device-b".to_string(),
+                sequence: 1,
+                cipher_hash: "hash-scope-1".to_string(),
+                operations: vec![
+                    rule_field_operation("op-rule", 2_000, "rule-remote", "name", json!("Watch")),
+                    field_operation(
+                        "op-setting",
+                        "device-b",
+                        1,
+                        SyncEntityKind::Setting,
+                        "app-config::language",
+                        "value",
+                        json!("zh"),
+                    ),
+                ],
+            },
+        )
+        .unwrap();
+    assert_eq!(result.applied_operation_count, 0);
+    assert_eq!(
+        sync.load_runtime_state().unwrap().remote_cursors["device-b"].sequence,
+        1
+    );
+
+    // Enable automation_rules & general_settings: materializes without emitting tombstones.
+    let expanded = sona_core::sync::SyncScopeConfig {
+        automation_rules: true,
+        general_settings: true,
+        ..content_only
+    };
+    sync.update_scope_non_destructive(&expanded).unwrap();
+
+    // Turning automation_rules back OFF must NOT emit any DeleteEntity tombstones.
+    sync.update_scope_non_destructive(&content_only).unwrap();
+    let pending = sync
+        .load_pending_operations_for_scope(&content_only, 256, usize::MAX)
+        .unwrap();
+    assert!(
+        !pending
+            .iter()
+            .any(|op| matches!(op.kind, SyncOperationKind::DeleteEntity))
+    );
+}

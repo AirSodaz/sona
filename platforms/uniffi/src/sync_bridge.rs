@@ -3,28 +3,34 @@ use std::sync::Arc;
 #[cfg(test)]
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use sona_core::sync::{SyncConflictResolution, SyncPresetV1, SyncSecretStore, SyncStatusSnapshot};
+use sona_core::sync::{
+    SyncConflictResolution, SyncCredentialStorePort, SyncPresetV1, SyncScopeConfig,
+    SyncSecretStore, SyncStatusSnapshot,
+};
 use sona_runtime_fs::SystemClock;
 use sona_sync::{
-    JsonFileSyncConfigStore, SyncApplication, SyncProviderFactory, SyncProviderInput,
-    SyncProviderRegistry, SystemSyncApplicationEnvironment,
+    JsonFileSyncConfigStore, PairingSecretMode, SyncApplication, SyncProviderFactory,
+    SyncProviderInput, SyncProviderRegistry, SystemSyncApplicationEnvironment,
 };
 use sona_sync_s3::S3SyncProviderFactory;
 use sona_sync_webdav::{WebDavObjectStoreConfig, WebDavSyncProviderFactory};
 
+use crate::app_credential_bridge::FfiAppCredentialBridge;
 use crate::application_context::{
-    ContextSource, register_default_sync_secret_store,
+    ContextSource, register_app_credential_bridge_for_app_data_dir as register_context_app_cred,
+    register_default_app_credential_bridge, register_default_sync_secret_store,
     register_sync_secret_store_for_app_data_dir as register_context_sync_secret_store,
 };
 use crate::json_bridge::{parse_core_json, serialize_core_json};
 use crate::mapper::{provider_configuration_from_ffi, sync_conflict_detail_to_ffi};
 use crate::sync_secret_store_bridge::FfiSecretStore;
 use crate::{
-    FfiDiscoveredVaultSummaryV1, FfiSecret, FfiSyncChangePasswordRequestV1,
+    FfiDiscoveredVaultSummaryV1, FfiPairingBundleV1, FfiSecret, FfiSyncChangePasswordRequestV1,
     FfiSyncConflictDetailV1, FfiSyncConflictResolutionV1, FfiSyncConflictSummaryV1,
-    FfiSyncCreateRequestV1, FfiSyncCreateResultV1, FfiSyncJoinPreviewV1, FfiSyncJoinRequestV1,
+    FfiSyncCreatePairingBundleRequestV1, FfiSyncCreateRequestV1, FfiSyncCreateResultV1,
+    FfiSyncJoinPreviewV1, FfiSyncJoinRequestV1, FfiSyncJoinWithPairingTokenRequestV1,
     FfiSyncPairingInfoV1, FfiSyncPresetV1, FfiSyncProviderDescriptorV1, FfiSyncProviderInputV1,
-    FfiSyncRunResultV1, FfiSyncStatusSnapshotV1, FfiSyncUnlockRequestV1,
+    FfiSyncRunResultV1, FfiSyncScopeConfigV1, FfiSyncStatusSnapshotV1, FfiSyncUnlockRequestV1,
 };
 use crate::{SonaCoreBindingError, SonaCoreBindingResult};
 
@@ -41,19 +47,34 @@ pub(crate) fn register_sync_secret_store_for_app_data_dir(
     register_context_sync_secret_store(app_data_dir, store).map_err(sync_error)
 }
 
+pub(crate) fn register_app_credential_bridge(bridge: Arc<dyn FfiAppCredentialBridge>) {
+    register_default_app_credential_bridge(bridge);
+}
+
+pub(crate) fn register_app_credential_bridge_for_app_data_dir(
+    app_data_dir: &str,
+    bridge: Arc<dyn FfiAppCredentialBridge>,
+) -> SonaCoreBindingResult<()> {
+    register_context_app_cred(app_data_dir, bridge).map_err(sync_error)
+}
+
 fn application(context: impl Into<ContextSource>) -> SonaCoreBindingResult<Arc<SyncApplication>> {
     let context = context.into().resolve().map_err(sync_error)?;
     let secret_store: Arc<dyn SyncSecretStore> = context.sync_secret_store();
+    let credential_store: Arc<dyn SyncCredentialStorePort> = context.app_credential_store();
     Ok(context.sync_application(|sqlite| {
-        Arc::new(SyncApplication::new(
-            Arc::new(JsonFileSyncConfigStore::new(
-                sqlite.app_data_dir().join(CONFIG_FILE),
-            )),
-            Arc::new(sqlite.sync_repository_factory(Arc::new(SystemClock))),
-            provider_registry(),
-            secret_store,
-            Arc::new(SystemSyncApplicationEnvironment),
-        ))
+        Arc::new(
+            SyncApplication::new(
+                Arc::new(JsonFileSyncConfigStore::new(
+                    sqlite.app_data_dir().join(CONFIG_FILE),
+                )),
+                Arc::new(sqlite.sync_repository_factory(Arc::new(SystemClock))),
+                provider_registry(),
+                secret_store,
+                Arc::new(SystemSyncApplicationEnvironment),
+            )
+            .with_credential_store(credential_store),
+        )
     }))
 }
 
@@ -92,6 +113,8 @@ fn parse_provider_input_json(
 struct CreateRequest {
     provider: ProviderInputWire,
     preset: SyncPresetV1,
+    #[serde(default)]
+    scope: Option<SyncScopeConfig>,
     master_password: String,
     create_recovery_key: bool,
     #[serde(default)]
@@ -104,14 +127,42 @@ struct JoinRequest {
     provider: ProviderInputWire,
     vault_id: String,
     master_password: String,
+    #[serde(default)]
+    scope: Option<SyncScopeConfig>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct UnlockRequest {
+    #[serde(default)]
     provider_password: String,
     master_password: Option<String>,
     recovery_key: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CreatePairingBundleRequest {
+    mode: PairingSecretMode,
+    #[serde(default = "default_true")]
+    include_provider_secret: bool,
+    #[serde(default)]
+    master_password: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct JoinWithPairingTokenRequest {
+    token: String,
+    secret: String,
+    #[serde(default)]
+    provider_password: Option<String>,
+    #[serde(default)]
+    scope: Option<SyncScopeConfig>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -172,11 +223,14 @@ pub(crate) async fn create_vault_json(
     request_json: String,
 ) -> SonaCoreBindingResult<String> {
     let request: CreateRequest = parse_core_json(&request_json, "sync create request")?;
+    let scope = request
+        .scope
+        .unwrap_or_else(|| SyncScopeConfig::from_preset(request.preset));
     let result = application(context)?
-        .create_with_vault_id(
+        .create_with_scope(
             request.provider.into_provider_input()?,
             request.vault_id,
-            request.preset,
+            scope,
             &request.master_password,
             request.create_recovery_key,
         )
@@ -215,14 +269,91 @@ pub(crate) async fn join_vault_json(
 ) -> SonaCoreBindingResult<String> {
     let request: JoinRequest = parse_core_json(&request_json, "sync join request")?;
     let result = application(context)?
-        .join(
+        .join_with_scope(
+            request.provider.into_provider_input()?,
+            &request.vault_id,
+            &request.master_password,
+            request.scope,
+        )
+        .await
+        .map_err(sync_error)?;
+    serialize_core_json(&result, "sync run result")
+}
+
+pub(crate) async fn has_saved_provider_credential(
+    context: impl Into<ContextSource>,
+) -> SonaCoreBindingResult<bool> {
+    application(context)?
+        .has_saved_provider_credential()
+        .await
+        .map_err(sync_error)
+}
+
+pub(crate) async fn create_pairing_bundle_json(
+    context: impl Into<ContextSource>,
+    request_json: String,
+) -> SonaCoreBindingResult<String> {
+    let request: CreatePairingBundleRequest =
+        parse_core_json(&request_json, "sync create pairing bundle request")?;
+    let bundle = application(context)?
+        .create_pairing_bundle(
+            request.mode,
+            request.include_provider_secret,
+            request.master_password.as_deref(),
+        )
+        .await
+        .map_err(sync_error)?;
+    serialize_core_json(&bundle, "sync pairing bundle")
+}
+
+pub(crate) async fn join_with_pairing_token_json(
+    context: impl Into<ContextSource>,
+    request_json: String,
+) -> SonaCoreBindingResult<String> {
+    let request: JoinWithPairingTokenRequest =
+        parse_core_json(&request_json, "sync pairing join request")?;
+    let override_cred = request
+        .provider_password
+        .filter(|value| !value.is_empty())
+        .map(String::into_bytes);
+    let result = application(context)?
+        .join_with_pairing_token(
+            &request.token,
+            &request.secret,
+            override_cred,
+            request.scope,
+        )
+        .await
+        .map_err(sync_error)?;
+    serialize_core_json(&result, "sync run result")
+}
+
+pub(crate) async fn update_scope_json(
+    context: impl Into<ContextSource>,
+    scope_json: String,
+) -> SonaCoreBindingResult<String> {
+    let scope: SyncScopeConfig = parse_core_json(&scope_json, "sync scope config")?;
+    let status = application(context)?
+        .update_scope(scope)
+        .await
+        .map_err(sync_error)?;
+    serialize_core_json(&status, "sync status")
+}
+
+pub(crate) async fn upgrade_remote_vault_json(
+    context: impl Into<ContextSource>,
+    request_json: String,
+) -> SonaCoreBindingResult<String> {
+    let request: JoinRequest = parse_core_json(&request_json, "sync upgrade vault request")?;
+    let preset = application(context)?
+        .upgrade_remote_vault(
             request.provider.into_provider_input()?,
             &request.vault_id,
             &request.master_password,
         )
         .await
         .map_err(sync_error)?;
-    serialize_core_json(&result, "sync run result")
+    serialize_core_json(&preset, "sync upgrade vault preset")
 }
 
 pub(crate) async fn unlock_json(
@@ -422,11 +553,15 @@ pub(crate) async fn create_vault_v1(
     request: FfiSyncCreateRequestV1,
 ) -> SonaCoreBindingResult<FfiSyncCreateResultV1> {
     let provider = provider_input_from_ffi(&request.provider)?;
+    let scope = request
+        .scope
+        .map(Into::into)
+        .unwrap_or_else(|| SyncScopeConfig::from_preset(request.preset.into()));
     let result = application(context)?
-        .create_with_vault_id(
+        .create_with_scope(
             provider,
             request.vault_id,
-            request.preset.into(),
+            scope,
             request.master_password.expose(),
             request.create_recovery_key,
         )
@@ -462,7 +597,75 @@ pub(crate) async fn join_vault_v1(
 ) -> SonaCoreBindingResult<FfiSyncRunResultV1> {
     let provider = provider_input_from_ffi(&request.provider)?;
     application(context)?
-        .join(
+        .join_with_scope(
+            provider,
+            &request.vault_id,
+            request.master_password.expose(),
+            request.scope.map(Into::into),
+        )
+        .await
+        .map(Into::into)
+        .map_err(sync_error)
+}
+
+pub(crate) async fn create_pairing_bundle_v1(
+    context: impl Into<ContextSource>,
+    request: FfiSyncCreatePairingBundleRequestV1,
+) -> SonaCoreBindingResult<Arc<FfiPairingBundleV1>> {
+    let master_password = request
+        .master_password
+        .as_ref()
+        .map(|secret| secret.expose().to_string());
+    application(context)?
+        .create_pairing_bundle(
+            request.mode.into(),
+            request.include_provider_secret,
+            master_password.as_deref(),
+        )
+        .await
+        .map(|bundle| Arc::new(FfiPairingBundleV1::from(bundle)))
+        .map_err(sync_error)
+}
+
+pub(crate) async fn join_with_pairing_token_v1(
+    context: impl Into<ContextSource>,
+    request: FfiSyncJoinWithPairingTokenRequestV1,
+) -> SonaCoreBindingResult<FfiSyncRunResultV1> {
+    let override_cred = request
+        .provider_password
+        .as_ref()
+        .map(|secret| secret.expose().as_bytes().to_vec())
+        .filter(|bytes| !bytes.is_empty());
+    application(context)?
+        .join_with_pairing_token(
+            request.token.expose(),
+            request.secret.expose(),
+            override_cred,
+            request.scope.map(Into::into),
+        )
+        .await
+        .map(Into::into)
+        .map_err(sync_error)
+}
+
+pub(crate) async fn update_scope_v1(
+    context: impl Into<ContextSource>,
+    scope: FfiSyncScopeConfigV1,
+) -> SonaCoreBindingResult<FfiSyncStatusSnapshotV1> {
+    application(context)?
+        .update_scope(scope.into())
+        .await
+        .map(Into::into)
+        .map_err(sync_error)
+}
+
+pub(crate) async fn upgrade_remote_vault_v1(
+    context: impl Into<ContextSource>,
+    request: FfiSyncJoinRequestV1,
+) -> SonaCoreBindingResult<FfiSyncPresetV1> {
+    let provider = provider_input_from_ffi(&request.provider)?;
+    application(context)?
+        .upgrade_remote_vault(
             provider,
             &request.vault_id,
             request.master_password.expose(),

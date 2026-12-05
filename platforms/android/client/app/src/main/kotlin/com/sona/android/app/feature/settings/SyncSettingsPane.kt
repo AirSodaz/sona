@@ -52,12 +52,14 @@ import com.sona.android.app.feature.settings.sync.SyncLockedSection
 import com.sona.android.app.feature.settings.sync.SyncSetupFormState
 import com.sona.android.app.feature.settings.sync.SyncSetupSection
 import com.sona.android.application.sync.DiscoveredVaultSummary
+import com.sona.android.application.sync.PairingSecretMode
 import com.sona.android.application.sync.SyncConflictResolution
 import com.sona.android.application.sync.SyncLifecycleState
 import com.sona.android.application.sync.SyncPairingPayload
 import com.sona.android.application.sync.SyncPreset
 import com.sona.android.application.sync.SyncProtocolType
 import com.sona.android.application.sync.SyncProviderConfig
+import com.sona.android.application.sync.SyncScopeConfig
 import com.sona.android.application.sync.detectProviderPresetId
 import com.sona.android.application.sync.detectS3ProviderPresetId
 
@@ -90,6 +92,14 @@ internal fun SyncSettingsPane(
     onGetPairingToken: ((Boolean, String) -> String?)? = null,
     onClearTestStatus: () -> Unit = {},
     onClearPasswordChangedSuccess: () -> Unit = {},
+    onCreateWithScope: ((SyncProviderConfig, SyncPreset, String, String?, Boolean, SyncScopeConfig?) -> Unit)? = null,
+    onJoinWithScope: ((SyncProviderConfig, String, String, SyncScopeConfig?) -> Unit)? = null,
+    onUpdateScope: ((SyncScopeConfig) -> Unit)? = null,
+    onCreatePairingBundle: ((PairingSecretMode, Boolean, String?) -> Unit)? = null,
+    onConsumePairingBundle: (() -> Unit)? = null,
+    onJoinWithPairingToken: ((String, String, String?, SyncScopeConfig?) -> Unit)? = null,
+    onUpgradeRemoteVault: ((SyncProviderConfig, String, String, SyncScopeConfig?) -> Unit)? = null,
+    onClearUpgradePrompt: () -> Unit = {},
 ) {
     LaunchedEffect(Unit) {
         onRefresh()
@@ -115,12 +125,22 @@ internal fun SyncSettingsPane(
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
 
-    val createVaultHelper: (SyncProviderConfig, String?, SyncPreset, String, Boolean) -> Unit =
-        { provider, targetVaultId, presetScope, master, createRecovery ->
-            if (onCreateWithVaultId != null) {
-                onCreateWithVaultId(provider, presetScope, master, targetVaultId, createRecovery)
+    val createVaultHelper: (SyncProviderConfig, String?, SyncPreset, String, Boolean, SyncScopeConfig) -> Unit =
+        { provider, targetVaultId, presetScope, master, createRecovery, scope ->
+            when {
+                onCreateWithScope != null ->
+                    onCreateWithScope(provider, presetScope, master, targetVaultId, createRecovery, scope)
+                onCreateWithVaultId != null ->
+                    onCreateWithVaultId(provider, presetScope, master, targetVaultId, createRecovery)
+                else -> onCreate(provider, presetScope, master)
+            }
+        }
+    val joinVaultHelper: (SyncProviderConfig, String, String, SyncScopeConfig) -> Unit =
+        { provider, vaultId, master, scope ->
+            if (onJoinWithScope != null) {
+                onJoinWithScope(provider, vaultId, master, scope)
             } else {
-                onCreate(provider, presetScope, master)
+                onJoin(provider, vaultId, master)
             }
         }
 
@@ -147,6 +167,7 @@ internal fun SyncSettingsPane(
             val pairingNoticeText = state.pairingImportedVaultId?.let { vault ->
                 stringResource(R.string.sync_pairing_imported_notice, vault)
             } ?: state.pairingSuccessNotice
+                ?: if (state.vaultUpgradedNotice) stringResource(R.string.sync_vault_upgraded) else null
             pairingNoticeText?.let { notice ->
                 Surface(
                     shape = RoundedCornerShape(18.dp),
@@ -171,7 +192,12 @@ internal fun SyncSettingsPane(
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier.weight(1f),
                         )
-                        IconButton(onClick = { onClearPairingNotice?.invoke() }) {
+                        IconButton(
+                            onClick = {
+                                onClearPairingNotice?.invoke()
+                                onClearUpgradePrompt()
+                            },
+                        ) {
                             Icon(
                                 Icons.Rounded.Close,
                                 contentDescription = stringResource(R.string.action_close),
@@ -242,12 +268,18 @@ internal fun SyncSettingsPane(
                         onOpenImportPairing = { showImportPairingDialog = true },
                         onTestProvider = onTestProvider,
                         onClearTestStatus = onClearTestStatus,
+                        onUpgradeRemoteVault = onUpgradeRemoteVault?.let { upgradeHandler ->
+                            { provider, vaultId, master, scope ->
+                                upgradeHandler(provider, vaultId, master, scope)
+                            }
+                        },
+                        onClearUpgradePrompt = onClearUpgradePrompt,
                         onSubmitConnect = { providerConfig ->
                             externalSetupErrorRes = null
                             val isRecoveryMode = setupForm.unlockMethod == "recovery"
                             val trimmedVault = setupForm.vaultId.trim()
                             if (trimmedVault.isNotEmpty()) {
-                                onJoin(providerConfig, trimmedVault, setupForm.masterPassword)
+                                joinVaultHelper(providerConfig, trimmedVault, setupForm.masterPassword, setupForm.scope)
                             } else if (onDiscoverVaults != null) {
                                 onDiscoverVaults(providerConfig) { vaults ->
                                     when {
@@ -262,14 +294,16 @@ internal fun SyncSettingsPane(
                                                     setupForm.selectedPresetScope,
                                                     setupForm.masterPassword,
                                                     setupForm.createRecoveryKey,
+                                                    setupForm.scope,
                                                 )
                                             }
                                         }
 
-                                        vaults.size == 1 -> onJoin(
+                                        vaults.size == 1 -> joinVaultHelper(
                                             providerConfig,
                                             vaults.first().vaultId,
                                             setupForm.masterPassword,
+                                            setupForm.scope,
                                         )
 
                                         else -> {
@@ -287,6 +321,7 @@ internal fun SyncSettingsPane(
                                     setupForm.selectedPresetScope,
                                     setupForm.masterPassword,
                                     setupForm.createRecoveryKey,
+                                    setupForm.scope,
                                 )
                             }
                         },
@@ -306,6 +341,13 @@ internal fun SyncSettingsPane(
                         onLock = onLock,
                         onOpenPairDevice = { showPairDeviceModal = true },
                         onChangePreset = onChangePreset,
+                        onUpdateScope = { scope ->
+                            if (onUpdateScope != null) {
+                                onUpdateScope(scope)
+                            } else {
+                                onChangePreset(scope.matchedPreset() ?: SyncPreset.STANDARD)
+                            }
+                        },
                         onGenerateRecoveryKey = onGenerateRecoveryKey,
                         onExportRecoveryKey = onExportRecoveryKey,
                         onConsumeRecoveryKey = onConsumeRecoveryKey,
@@ -324,6 +366,12 @@ internal fun SyncSettingsPane(
         ImportPairingCodeDialog(
             onDismiss = { showImportPairingDialog = false },
             onApplyPairingToken = onApplyPairingToken,
+            onJoinWithPairingToken = onJoinWithPairingToken?.let { joinHandler ->
+                { token, secret, overridePassword ->
+                    joinHandler(token, secret, overridePassword, setupForm.scope)
+                }
+            },
+            busy = state.busy,
             onImported = { payload ->
                 onClearTestStatus()
                 setupForm = when (payload) {
@@ -359,6 +407,10 @@ internal fun SyncSettingsPane(
             pairingInfo = state.pairingInfo,
             vaultId = state.status.vaultId,
             onGetPairingToken = onGetPairingToken,
+            pairingBundle = state.pairingBundle,
+            busy = state.busy,
+            onCreatePairingBundle = onCreatePairingBundle,
+            onConsumePairingBundle = { onConsumePairingBundle?.invoke() },
             onDismiss = { showPairDeviceModal = false },
         )
     }
@@ -381,12 +433,13 @@ internal fun SyncSettingsPane(
                     setupForm.selectedPresetScope,
                     setupForm.masterPassword,
                     setupForm.createRecoveryKey,
+                    setupForm.scope,
                 )
             },
             onJoinSelected = { selectedVaultId ->
                 discoveredVaultsToResolve = null
                 pendingConnectProvider = null
-                onJoin(provider, selectedVaultId, setupForm.masterPassword)
+                joinVaultHelper(provider, selectedVaultId, setupForm.masterPassword, setupForm.scope)
             },
         )
     }

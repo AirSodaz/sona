@@ -102,10 +102,12 @@ import com.sona.android.application.settings.ThemeMode
 import com.sona.android.application.recording.AsrModelSelection
 import com.sona.android.application.recording.AsrSelectionSlot
 import com.sona.android.application.sync.DiscoveredVaultSummary
+import com.sona.android.application.sync.PairingSecretMode
 import com.sona.android.application.sync.SyncPairingPayload
 import com.sona.android.application.sync.SyncConflictResolution
 import com.sona.android.application.sync.SyncPreset
 import com.sona.android.application.sync.SyncProviderConfig
+import com.sona.android.application.sync.SyncScopeConfig
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.launch
 
@@ -200,6 +202,14 @@ internal fun SettingsScreen(
     onGetSyncPairingToken: ((Boolean, String) -> String?)? = null,
     onClearSyncTestStatus: () -> Unit = {},
     onClearSyncPasswordChangedSuccess: () -> Unit = {},
+    onCreateSyncWithScope: ((SyncProviderConfig, SyncPreset, String, String?, Boolean, SyncScopeConfig?) -> Unit)? = null,
+    onJoinSyncWithScope: ((SyncProviderConfig, String, String, SyncScopeConfig?) -> Unit)? = null,
+    onUpdateSyncScope: ((SyncScopeConfig) -> Unit)? = null,
+    onCreateSyncPairingBundle: ((PairingSecretMode, Boolean, String?) -> Unit)? = null,
+    onConsumeSyncPairingBundle: (() -> Unit)? = null,
+    onJoinWithSyncPairingToken: ((String, String, String?, SyncScopeConfig?) -> Unit)? = null,
+    onUpgradeSyncVault: ((SyncProviderConfig, String, String, SyncScopeConfig?) -> Unit)? = null,
+    onClearSyncUpgradePrompt: () -> Unit = {},
     onLlmProvider: (String) -> Unit = {},
     onLlmModel: (String) -> Unit = {},
     onLlmBaseUrl: (String) -> Unit = {},
@@ -1039,6 +1049,14 @@ private fun SettingsDetailPane(
     onGetSyncPairingToken: ((Boolean, String) -> String?)? = null,
     onClearSyncTestStatus: () -> Unit = {},
     onClearSyncPasswordChangedSuccess: () -> Unit = {},
+    onCreateSyncWithScope: ((SyncProviderConfig, SyncPreset, String, String?, Boolean, SyncScopeConfig?) -> Unit)? = null,
+    onJoinSyncWithScope: ((SyncProviderConfig, String, String, SyncScopeConfig?) -> Unit)? = null,
+    onUpdateSyncScope: ((SyncScopeConfig) -> Unit)? = null,
+    onCreateSyncPairingBundle: ((PairingSecretMode, Boolean, String?) -> Unit)? = null,
+    onConsumeSyncPairingBundle: (() -> Unit)? = null,
+    onJoinWithSyncPairingToken: ((String, String, String?, SyncScopeConfig?) -> Unit)? = null,
+    onUpgradeSyncVault: ((SyncProviderConfig, String, String, SyncScopeConfig?) -> Unit)? = null,
+    onClearSyncUpgradePrompt: () -> Unit = {},
     onLlmProvider: (String) -> Unit,
     onLlmModel: (String) -> Unit,
     onLlmBaseUrl: (String) -> Unit,
@@ -1136,6 +1154,14 @@ private fun SettingsDetailPane(
                     onGetPairingToken = onGetSyncPairingToken,
                     onClearTestStatus = onClearSyncTestStatus,
                     onClearPasswordChangedSuccess = onClearSyncPasswordChangedSuccess,
+                    onCreateWithScope = onCreateSyncWithScope,
+                    onJoinWithScope = onJoinSyncWithScope,
+                    onUpdateScope = onUpdateSyncScope,
+                    onCreatePairingBundle = onCreateSyncPairingBundle,
+                    onConsumePairingBundle = onConsumeSyncPairingBundle,
+                    onJoinWithPairingToken = onJoinWithSyncPairingToken,
+                    onUpgradeRemoteVault = onUpgradeSyncVault,
+                    onClearUpgradePrompt = onClearSyncUpgradePrompt,
                     extraBottomPadding = extraBottomPadding,
                     modifier = contentModifier,
                 )

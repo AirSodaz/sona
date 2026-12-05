@@ -3,14 +3,15 @@ use std::sync::Arc;
 
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::Value;
+use sona_core::config::is_credential_field_key;
 use sona_core::ports::time::ClockPort;
 use sona_core::sync::{
-    HybridLogicalClock, SyncApplicationRepository, SyncCausalContext, SyncConflict,
-    SyncConflictDetail, SyncConflictResolution, SyncConflictSummary, SyncDeviceCursor,
-    SyncEntityKey, SyncEntityKind, SyncError, SyncJoinPreview, SyncLocalRepository,
-    SyncLocalRuntimeState, SyncOperation, SyncOperationKind, SyncPresetV1, SyncPublishedCheckpoint,
-    SyncPublishedSegment, SyncRemoteApplyResult, SyncRemoteSegment, SyncRepositoryFactory,
-    SyncVersion, merge_operations,
+    HybridLogicalClock, StoredCredentialEnvelope, SyncApplicationRepository, SyncCausalContext,
+    SyncConflict, SyncConflictDetail, SyncConflictResolution, SyncConflictSummary,
+    SyncDeviceCursor, SyncEntityKey, SyncEntityKind, SyncError, SyncJoinPreview,
+    SyncLocalRepository, SyncLocalRuntimeState, SyncOperation, SyncOperationKind, SyncPresetV1,
+    SyncPublishedCheckpoint, SyncPublishedSegment, SyncRemoteApplyResult, SyncRemoteSegment,
+    SyncRepositoryFactory, SyncScopeConfig, SyncVersion, merge_operations,
 };
 
 use crate::{Database, DatabaseError, legacy_change_time};
@@ -51,12 +52,32 @@ impl SyncRepositoryFactory for SqliteSyncRepositoryFactory {
         device_id: &str,
         preset: SyncPresetV1,
     ) -> Result<Arc<dyn SyncApplicationRepository>, SyncError> {
-        SqliteSyncRepository::initialize(
+        let scope = SyncScopeConfig::from_preset(preset);
+        SqliteSyncRepository::initialize_with_scope(
             Arc::clone(&self.db),
             Arc::clone(&self.clock),
             vault_id,
             device_id,
             preset,
+            &scope,
+        )
+        .map(|repository| Arc::new(repository) as Arc<dyn SyncApplicationRepository>)
+    }
+
+    fn initialize_with_scope(
+        &self,
+        vault_id: &str,
+        device_id: &str,
+        scope: &SyncScopeConfig,
+    ) -> Result<Arc<dyn SyncApplicationRepository>, SyncError> {
+        let preset = scope.matched_preset().unwrap_or(SyncPresetV1::Full);
+        SqliteSyncRepository::initialize_with_scope(
+            Arc::clone(&self.db),
+            Arc::clone(&self.clock),
+            vault_id,
+            device_id,
+            preset,
+            scope,
         )
         .map(|repository| Arc::new(repository) as Arc<dyn SyncApplicationRepository>)
     }
@@ -68,12 +89,33 @@ impl SyncRepositoryFactory for SqliteSyncRepositoryFactory {
         preset: SyncPresetV1,
         remote_segments: &[SyncRemoteSegment],
     ) -> Result<SyncJoinPreview, SyncError> {
-        SqliteSyncRepository::preview_join(
+        let scope = SyncScopeConfig::from_preset(preset);
+        SqliteSyncRepository::preview_join_with_scope(
             Arc::clone(&self.db),
             Arc::clone(&self.clock),
             vault_id,
             preview_device_id,
             preset,
+            &scope,
+            remote_segments,
+        )
+    }
+
+    fn preview_with_scope(
+        &self,
+        vault_id: &str,
+        preview_device_id: &str,
+        scope: &SyncScopeConfig,
+        remote_segments: &[SyncRemoteSegment],
+    ) -> Result<SyncJoinPreview, SyncError> {
+        let preset = scope.matched_preset().unwrap_or(SyncPresetV1::Full);
+        SqliteSyncRepository::preview_join_with_scope(
+            Arc::clone(&self.db),
+            Arc::clone(&self.clock),
+            vault_id,
+            preview_device_id,
+            preset,
+            scope,
             remote_segments,
         )
     }
@@ -105,16 +147,29 @@ impl SqliteSyncRepository {
         device_id: &str,
         preset: SyncPresetV1,
     ) -> Result<Self, SyncError> {
+        let scope = SyncScopeConfig::from_preset(preset);
+        Self::initialize_with_scope(db, clock, vault_id, device_id, preset, &scope)
+    }
+
+    pub fn initialize_with_scope(
+        db: Arc<Database>,
+        clock: Arc<dyn ClockPort>,
+        vault_id: &str,
+        device_id: &str,
+        preset: SyncPresetV1,
+        scope: &SyncScopeConfig,
+    ) -> Result<Self, SyncError> {
         validate_identifier(vault_id, "vault ID")?;
         validate_identifier(device_id, "device ID")?;
         let now_ms = clock.now_ms()?;
         let preset_json = serde_json::to_string(&preset).map_err(sync_serialization_error)?;
+        let scope_json = serde_json::to_string(scope).map_err(sync_serialization_error)?;
         db.with_rw_transaction(|transaction| {
             let inserted = transaction.execute(
                 "INSERT OR IGNORE INTO sync_state (
-                    id, vault_id, device_id, preset
-                 ) VALUES (1, ?1, ?2, ?3)",
-                params![vault_id, device_id, preset_json],
+                    id, vault_id, device_id, preset, scope_json
+                 ) VALUES (1, ?1, ?2, ?3, ?4)",
+                params![vault_id, device_id, preset_json, scope_json],
             )?;
             let existing = transaction.query_row(
                 "SELECT vault_id, device_id FROM sync_state WHERE id = 1",
@@ -128,7 +183,7 @@ impl SqliteSyncRepository {
                 ));
             }
             if inserted == 1 {
-                seed_sync_baseline_in_transaction(transaction, preset, now_ms)?;
+                seed_sync_baseline_for_scope_in_transaction(transaction, scope, now_ms)?;
             }
             Ok(())
         })
@@ -144,21 +199,43 @@ impl SqliteSyncRepository {
         preset: SyncPresetV1,
         remote_segments: &[SyncRemoteSegment],
     ) -> Result<SyncJoinPreview, SyncError> {
+        let scope = SyncScopeConfig::from_preset(preset);
+        Self::preview_join_with_scope(
+            db,
+            clock,
+            vault_id,
+            preview_device_id,
+            preset,
+            &scope,
+            remote_segments,
+        )
+    }
+
+    pub fn preview_join_with_scope(
+        db: Arc<Database>,
+        clock: Arc<dyn ClockPort>,
+        vault_id: &str,
+        preview_device_id: &str,
+        preset: SyncPresetV1,
+        scope: &SyncScopeConfig,
+        remote_segments: &[SyncRemoteSegment],
+    ) -> Result<SyncJoinPreview, SyncError> {
         validate_identifier(vault_id, "vault ID")?;
         validate_identifier(preview_device_id, "preview device ID")?;
         let now_ms = clock.now_ms()?;
         let preset_json = serde_json::to_string(&preset).map_err(sync_serialization_error)?;
+        let scope_json = serde_json::to_string(scope).map_err(sync_serialization_error)?;
         db.with_write_connection(|connection| {
             let transaction = connection
                 .unchecked_transaction()
                 .map_err(DatabaseError::QueryError)?;
             let preview = (|| {
                 transaction.execute(
-                    "INSERT INTO sync_state (id, vault_id, device_id, preset)
-                     VALUES (1, ?1, ?2, ?3)",
-                    params![vault_id, preview_device_id, preset_json],
+                    "INSERT INTO sync_state (id, vault_id, device_id, preset, scope_json)
+                     VALUES (1, ?1, ?2, ?3, ?4)",
+                    params![vault_id, preview_device_id, preset_json, scope_json],
                 )?;
-                seed_sync_baseline_in_transaction(&transaction, preset, now_ms)?;
+                seed_sync_baseline_for_scope_in_transaction(&transaction, scope, now_ms)?;
                 let local_operation_count =
                     transaction.query_row("SELECT COUNT(*) FROM sync_outbox", [], |row| {
                         row.get::<_, i64>(0)
@@ -169,7 +246,8 @@ impl SqliteSyncRepository {
                     remote_operation_count = remote_operation_count.saturating_add(
                         u64::try_from(segment.operations.len()).unwrap_or(u64::MAX),
                     );
-                    let applied = apply_remote_segment_in_transaction(&transaction, segment)?;
+                    let applied =
+                        apply_remote_segment_in_transaction(&transaction, Some(scope), segment)?;
                     projected_conflict_count =
                         projected_conflict_count.saturating_add(applied.conflict_count);
                 }
@@ -383,11 +461,15 @@ impl SqliteSyncRepository {
                     }
                 }
 
+                let next_scope = SyncScopeConfig::from_preset(next);
                 transaction.execute(
                     "UPDATE sync_state
-                     SET preset = ?1, checkpoint_required = 1
+                     SET preset = ?1, scope_json = ?2, checkpoint_required = 1
                      WHERE id = 1",
-                    [serde_json::to_string(&next)?],
+                    params![
+                        serde_json::to_string(&next)?,
+                        serde_json::to_string(&next_scope)?
+                    ],
                 )?;
 
                 if !shrinking {
@@ -401,6 +483,134 @@ impl SqliteSyncRepository {
                     }
                 }
                 Ok(tombstone_count)
+            })
+            .map_err(sync_database_error)
+    }
+
+    pub fn update_scope_non_destructive(
+        &self,
+        next_scope: &SyncScopeConfig,
+    ) -> Result<(), SyncError> {
+        let now_ms = self.clock.now_ms()?;
+        let next_preset = next_scope.matched_preset().unwrap_or(SyncPresetV1::Full);
+        let next_preset_json =
+            serde_json::to_string(&next_preset).map_err(sync_serialization_error)?;
+        let next_scope_json =
+            serde_json::to_string(next_scope).map_err(sync_serialization_error)?;
+        self.db
+            .with_rw_transaction(|transaction| {
+                let (device_id, current_preset, current_scope_json): (
+                    String,
+                    String,
+                    Option<String>,
+                ) = transaction.query_row(
+                    "SELECT device_id, preset, scope_json FROM sync_state WHERE id = 1",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )?;
+                let prev_scope = parse_scope_or_preset(current_preset, current_scope_json)?;
+
+                transaction.execute(
+                    "UPDATE sync_state
+                     SET preset = ?1, scope_json = ?2, checkpoint_required = 1
+                     WHERE id = 1",
+                    params![next_preset_json, next_scope_json],
+                )?;
+
+                materialize_newly_enabled_remote_versions(
+                    transaction,
+                    &device_id,
+                    &prev_scope,
+                    next_scope,
+                )?;
+                seed_missing_baseline_for_newly_enabled_scope(
+                    transaction,
+                    &prev_scope,
+                    next_scope,
+                    now_ms,
+                )?;
+                Ok(())
+            })
+            .map_err(sync_database_error)
+    }
+
+    pub fn load_credential_envelopes(&self) -> Result<Vec<StoredCredentialEnvelope>, SyncError> {
+        self.db
+            .with_connection(|connection| {
+                let entity_kind = entity_kind_json(SyncEntityKind::CredentialProfile)?;
+                let mut statement = connection.prepare_cached(
+                    "SELECT entity_id, field_name, operation_json
+                     FROM sync_entity_versions
+                     WHERE entity_kind = ?1
+                     ORDER BY entity_id, field_name",
+                )?;
+                let rows = statement.query_map([entity_kind], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                })?;
+                let mut grouped = BTreeMap::<String, StoredCredentialEnvelope>::new();
+                for row in rows {
+                    let (entity_id, field_name, op_json) = row?;
+                    let op: SyncOperation = serde_json::from_str(&op_json)?;
+                    let entry = grouped.entry(entity_id.clone()).or_insert_with(|| {
+                        StoredCredentialEnvelope {
+                            entity_id,
+                            envelope: None,
+                            deleted: false,
+                        }
+                    });
+                    match &op.kind {
+                        SyncOperationKind::DeleteEntity => {
+                            entry.deleted = true;
+                            entry.envelope = None;
+                        }
+                        SyncOperationKind::SetField { field, value }
+                            if field == "envelope" && field_name == "envelope" =>
+                        {
+                            entry.envelope = value.as_str().map(str::to_string);
+                            entry.deleted = false;
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(grouped.into_values().collect())
+            })
+            .map_err(sync_database_error)
+    }
+
+    pub fn record_credential_envelope_changes(
+        &self,
+        upserts: &[(String, String)],
+        deletes: &[String],
+        now_ms: u64,
+    ) -> Result<(), SyncError> {
+        if upserts.is_empty() && deletes.is_empty() {
+            return Ok(());
+        }
+        self.db
+            .with_rw_transaction(|transaction| {
+                for (entity_id, envelope) in upserts {
+                    record_local_field_change_in_transaction(
+                        transaction,
+                        SyncEntityKind::CredentialProfile,
+                        entity_id,
+                        "envelope",
+                        Value::String(envelope.clone()),
+                        now_ms,
+                    )?;
+                }
+                for entity_id in deletes {
+                    record_local_delete_in_transaction(
+                        transaction,
+                        SyncEntityKind::CredentialProfile,
+                        entity_id,
+                        now_ms,
+                    )?;
+                }
+                Ok(())
             })
             .map_err(sync_database_error)
     }
@@ -425,7 +635,7 @@ impl SqliteSyncRepository {
     pub fn pending_operation_count(&self) -> Result<u64, SyncError> {
         let state = self.load_runtime_state()?;
         let count = self
-            .load_pending_operations(state.preset, usize::MAX, usize::MAX)?
+            .load_pending_operations_for_scope(&state.scope, usize::MAX, usize::MAX)?
             .len();
         u64::try_from(count).map_err(|error| SyncError::LocalRepository(error.to_string()))
     }
@@ -530,21 +740,156 @@ fn sync_entities_excluded_by_preset(
     Ok(entities)
 }
 
-fn seed_sync_baseline_in_transaction(
+fn seed_sync_baseline_for_scope_in_transaction(
     transaction: &Transaction<'_>,
-    preset: SyncPresetV1,
+    scope: &SyncScopeConfig,
     now_ms: u64,
 ) -> Result<(), DatabaseError> {
-    for project in crate::project::load_projects_in_transaction(transaction)? {
-        let sort_order = project.sort_order;
-        crate::project::record_project_sync_fields(transaction, &project, Some(sort_order))?;
+    if scope.projects_and_history {
+        for project in crate::project::load_projects_in_transaction(transaction)? {
+            let sort_order = project.sort_order;
+            crate::project::record_project_sync_fields(transaction, &project, Some(sort_order))?;
+        }
+        seed_history_baseline_in_transaction(transaction, now_ms)?;
     }
-    seed_history_baseline_in_transaction(transaction, now_ms)?;
-    if preset != SyncPresetV1::Content {
+    if scope.vocabularies
+        || scope.templates_and_prompts
+        || scope.speaker_profiles
+        || scope.general_settings
+        || scope.ai_and_asr_configs
+        || scope.media_servers
+    {
         crate::config_store::seed_sync_config_baseline_in_transaction(transaction)?;
     }
-    if preset == SyncPresetV1::Full {
+    if scope.automation_rules {
         crate::automation::seed_sync_automation_baseline_in_transaction(transaction)?;
+    }
+    Ok(())
+}
+
+fn materialize_newly_enabled_remote_versions(
+    transaction: &Transaction<'_>,
+    local_device_id: &str,
+    prev_scope: &SyncScopeConfig,
+    next_scope: &SyncScopeConfig,
+) -> Result<(), DatabaseError> {
+    let mut statement = transaction.prepare_cached(
+        "SELECT operation_json
+         FROM sync_entity_versions
+         ORDER BY entity_kind, entity_id, field_name",
+    )?;
+    let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+    let mut ops_to_apply = Vec::new();
+    for row in rows {
+        let json = row?;
+        let op: SyncOperation = serde_json::from_str(&json)?;
+        if op.source_device_id == local_device_id {
+            continue;
+        }
+        if op.entity.kind == SyncEntityKind::CredentialProfile {
+            continue;
+        }
+        if !operation_allowed_for_scope(prev_scope, &op)
+            && operation_allowed_for_scope(next_scope, &op)
+        {
+            ops_to_apply.push(op);
+        }
+    }
+    for op in ops_to_apply {
+        apply_domain_operation(transaction, &op)?;
+    }
+    Ok(())
+}
+
+fn seed_missing_baseline_for_newly_enabled_scope(
+    transaction: &Transaction<'_>,
+    prev_scope: &SyncScopeConfig,
+    next_scope: &SyncScopeConfig,
+    now_ms: u64,
+) -> Result<(), DatabaseError> {
+    let projects_newly_enabled =
+        !prev_scope.projects_and_history && next_scope.projects_and_history;
+    let config_newly_enabled = (!prev_scope.vocabularies && next_scope.vocabularies)
+        || (!prev_scope.templates_and_prompts && next_scope.templates_and_prompts)
+        || (!prev_scope.speaker_profiles && next_scope.speaker_profiles)
+        || (!prev_scope.general_settings && next_scope.general_settings)
+        || (!prev_scope.ai_and_asr_configs && next_scope.ai_and_asr_configs)
+        || (!prev_scope.media_servers && next_scope.media_servers);
+    let automation_newly_enabled = !prev_scope.automation_rules && next_scope.automation_rules;
+
+    if !projects_newly_enabled && !config_newly_enabled && !automation_newly_enabled {
+        return Ok(());
+    }
+
+    // Only seed domains newly turned on; existing sync_entity_versions entries are preserved
+    // inside record_local_change_in_transaction if the entity already exists.
+    if projects_newly_enabled {
+        for project in crate::project::load_projects_in_transaction(transaction)? {
+            if !has_any_entity_version(transaction, SyncEntityKind::Project, &project.id)? {
+                let sort_order = project.sort_order;
+                crate::project::record_project_sync_fields(
+                    transaction,
+                    &project,
+                    Some(sort_order),
+                )?;
+            }
+        }
+        seed_missing_history_baseline_in_transaction(transaction, now_ms)?;
+    }
+    if config_newly_enabled {
+        // Re-record config baseline; record_local_change_in_transaction filters by next_scope
+        // and skips any entity/field already recorded from remote to avoid clobbering.
+        seed_config_fields_if_absent(transaction)?;
+    }
+    if automation_newly_enabled {
+        let state = crate::automation::load_automation_in_transaction(transaction)?;
+        for rule in state.rules {
+            if !has_any_entity_version(transaction, SyncEntityKind::AutomationRule, &rule.id)? {
+                crate::automation::seed_sync_automation_baseline_in_transaction(transaction)?;
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn has_any_entity_version(
+    transaction: &Transaction<'_>,
+    kind: SyncEntityKind,
+    entity_id: &str,
+) -> Result<bool, DatabaseError> {
+    let kind_json = entity_kind_json(kind)?;
+    let exists: bool = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sync_entity_versions WHERE entity_kind = ?1 AND entity_id = ?2)",
+        params![kind_json, entity_id],
+        |row| row.get(0),
+    )?;
+    Ok(exists)
+}
+
+fn seed_missing_history_baseline_in_transaction(
+    transaction: &Transaction<'_>,
+    fallback_now_ms: u64,
+) -> Result<(), DatabaseError> {
+    let has_any: bool = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sync_entity_versions WHERE entity_kind = ?1)",
+        [entity_kind_json(SyncEntityKind::HistoryItem)?],
+        |row| row.get(0),
+    )?;
+    if !has_any {
+        seed_history_baseline_in_transaction(transaction, fallback_now_ms)?;
+    }
+    Ok(())
+}
+
+fn seed_config_fields_if_absent(transaction: &Transaction<'_>) -> Result<(), DatabaseError> {
+    let has_any_setting: bool = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sync_entity_versions WHERE entity_kind = ?1)",
+        [entity_kind_json(SyncEntityKind::Setting)?],
+        |row| row.get(0),
+    )?;
+    if !has_any_setting {
+        crate::config_store::seed_sync_config_baseline_in_transaction(transaction)?;
     }
     Ok(())
 }
@@ -884,18 +1229,21 @@ fn record_local_change_in_transaction(
 ) -> Result<(), DatabaseError> {
     let state = transaction
         .query_row(
-            "SELECT device_id, preset, next_sequence, hlc_physical, hlc_logical
+            "SELECT device_id, preset, scope_json, next_sequence, hlc_physical, hlc_logical
              FROM sync_state WHERE id = 1",
             [],
             |row| {
+                let preset_str = row.get::<_, String>(1)?;
+                let scope_json = row.get::<_, Option<String>>(2)?;
                 Ok((
                     row.get::<_, String>(0)?,
-                    parse_preset(row.get::<_, String>(1)?)?,
-                    i64_to_u64(row.get(2)?, "next sequence")?,
-                    i64_to_u64(row.get(3)?, "HLC physical time")?,
-                    u32::try_from(row.get::<_, i64>(4)?).map_err(|error| {
+                    preset_str,
+                    scope_json,
+                    i64_to_u64(row.get(3)?, "next sequence")?,
+                    i64_to_u64(row.get(4)?, "HLC physical time")?,
+                    u32::try_from(row.get::<_, i64>(5)?).map_err(|error| {
                         rusqlite::Error::FromSqlConversionFailure(
-                            4,
+                            5,
                             rusqlite::types::Type::Integer,
                             Box::new(error),
                         )
@@ -904,9 +1252,11 @@ fn record_local_change_in_transaction(
             },
         )
         .optional()?;
-    let Some((device_id, preset, source_sequence, physical_ms, logical)) = state else {
+    let Some((device_id, preset_str, scope_json, source_sequence, physical_ms, logical)) = state
+    else {
         return Ok(());
     };
+    let scope = parse_scope_or_preset(preset_str, scope_json)?;
     let operation_id = uuid::Uuid::new_v4().to_string();
     let operation = SyncOperation {
         operation_id: operation_id.clone(),
@@ -928,7 +1278,7 @@ fn record_local_change_in_transaction(
         },
         kind,
     };
-    if !operation_allowed(preset, &operation) {
+    if !operation_allowed_for_scope(&scope, &operation) {
         return Ok(());
     }
     record_sync_operation_in_transaction(transaction, &operation)
@@ -953,28 +1303,33 @@ impl SyncLocalRepository for SqliteSyncRepository {
         self.db
             .with_connection(|connection| {
                 let mut state = connection.query_row(
-                    "SELECT vault_id, device_id, preset, next_sequence,
+                    "SELECT vault_id, device_id, preset, scope_json, next_sequence,
                             previous_cipher_hash, operations_since_checkpoint,
                             bytes_since_checkpoint, checkpoint_required
                      FROM sync_state WHERE id = 1",
                     [],
                     |row| {
+                        let preset_str = row.get::<_, String>(2)?;
+                        let preset = parse_preset(preset_str.clone())?;
+                        let scope_json = row.get::<_, Option<String>>(3)?;
+                        let scope = parse_scope_or_preset_sql(preset, scope_json)?;
                         Ok(SyncLocalRuntimeState {
                             vault_id: row.get(0)?,
                             device_id: row.get(1)?,
-                            preset: parse_preset(row.get::<_, String>(2)?)?,
-                            next_sequence: i64_to_u64(row.get(3)?, "next sequence")?,
-                            previous_cipher_hash: row.get(4)?,
+                            preset,
+                            scope,
+                            next_sequence: i64_to_u64(row.get(4)?, "next sequence")?,
+                            previous_cipher_hash: row.get(5)?,
                             remote_cursors: BTreeMap::new(),
                             operations_since_checkpoint: i64_to_u64(
-                                row.get(5)?,
+                                row.get(6)?,
                                 "checkpoint operation count",
                             )?,
                             bytes_since_checkpoint: i64_to_u64(
-                                row.get(6)?,
+                                row.get(7)?,
                                 "checkpoint byte count",
                             )?,
-                            checkpoint_required: row.get::<_, i64>(7)? != 0,
+                            checkpoint_required: row.get::<_, i64>(8)? != 0,
                         })
                     },
                 )?;
@@ -1006,38 +1361,24 @@ impl SyncLocalRepository for SqliteSyncRepository {
         maximum_operations: usize,
         maximum_bytes: usize,
     ) -> Result<Vec<SyncOperation>, SyncError> {
-        self.db
-            .with_connection(|connection| {
-                let mut statement = connection.prepare(
-                    "SELECT operation_json
-                     FROM sync_outbox
-                     ORDER BY created_at, operation_id",
-                )?;
-                let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
-                let mut operations = Vec::new();
-                let mut encoded_bytes = 0_usize;
-                for row in rows {
-                    let json = row?;
-                    let operation = serde_json::from_str(&json)?;
-                    if !operation_allowed(preset, &operation)
-                        && !matches!(operation.kind, SyncOperationKind::DeleteEntity)
-                    {
-                        continue;
-                    }
-                    if operations.len() >= maximum_operations {
-                        break;
-                    }
-                    if !operations.is_empty()
-                        && encoded_bytes.saturating_add(json.len()) > maximum_bytes
-                    {
-                        break;
-                    }
-                    encoded_bytes = encoded_bytes.saturating_add(json.len());
-                    operations.push(operation);
-                }
-                Ok(operations)
-            })
-            .map_err(sync_database_error)
+        self.load_pending_operations_filtered(
+            |operation| operation_allowed(preset, operation),
+            maximum_operations,
+            maximum_bytes,
+        )
+    }
+
+    fn load_pending_operations_for_scope(
+        &self,
+        scope: &SyncScopeConfig,
+        maximum_operations: usize,
+        maximum_bytes: usize,
+    ) -> Result<Vec<SyncOperation>, SyncError> {
+        self.load_pending_operations_filtered(
+            |operation| operation_allowed_for_scope(scope, operation),
+            maximum_operations,
+            maximum_bytes,
+        )
     }
 
     fn mark_segment_published(&self, published: &SyncPublishedSegment) -> Result<(), SyncError> {
@@ -1110,11 +1451,12 @@ impl SyncLocalRepository for SqliteSyncRepository {
     fn load_checkpoint_operations(&self) -> Result<Vec<SyncOperation>, SyncError> {
         self.db
             .with_connection(|connection| {
-                let preset = connection.query_row(
-                    "SELECT preset FROM sync_state WHERE id = 1",
+                let (preset_str, scope_json): (String, Option<String>) = connection.query_row(
+                    "SELECT preset, scope_json FROM sync_state WHERE id = 1",
                     [],
-                    |row| parse_preset(row.get::<_, String>(0)?),
+                    |row| Ok((row.get(0)?, row.get(1)?)),
                 )?;
+                let scope = parse_scope_or_preset(preset_str, scope_json)?;
                 let mut statement = connection.prepare(
                     "SELECT operation_json
                      FROM sync_entity_versions
@@ -1130,7 +1472,7 @@ impl SyncLocalRepository for SqliteSyncRepository {
                 Ok(operations
                     .into_iter()
                     .filter(|operation| {
-                        operation_allowed(preset, operation)
+                        operation_allowed_for_scope(&scope, operation)
                             || matches!(operation.kind, SyncOperationKind::DeleteEntity)
                     })
                     .collect())
@@ -1170,7 +1512,19 @@ impl SyncLocalRepository for SqliteSyncRepository {
     ) -> Result<SyncRemoteApplyResult, SyncError> {
         self.db
             .with_rw_transaction(|transaction| {
-                apply_remote_segment_in_transaction(transaction, segment)
+                apply_remote_segment_in_transaction(transaction, None, segment)
+            })
+            .map_err(sync_database_error)
+    }
+
+    fn apply_remote_segment_with_scope(
+        &self,
+        scope: &SyncScopeConfig,
+        segment: &SyncRemoteSegment,
+    ) -> Result<SyncRemoteApplyResult, SyncError> {
+        self.db
+            .with_rw_transaction(|transaction| {
+                apply_remote_segment_in_transaction(transaction, Some(scope), segment)
             })
             .map_err(sync_database_error)
     }
@@ -1185,6 +1539,23 @@ impl SyncLocalRepository for SqliteSyncRepository {
 
     fn change_preset(&self, preset: SyncPresetV1, confirm_shrink: bool) -> Result<(), SyncError> {
         SqliteSyncRepository::change_preset(self, preset, confirm_shrink).map(|_| ())
+    }
+
+    fn update_scope(&self, scope: &SyncScopeConfig) -> Result<(), SyncError> {
+        SqliteSyncRepository::update_scope_non_destructive(self, scope)
+    }
+
+    fn load_credential_envelopes(&self) -> Result<Vec<StoredCredentialEnvelope>, SyncError> {
+        SqliteSyncRepository::load_credential_envelopes(self)
+    }
+
+    fn record_credential_envelope_changes(
+        &self,
+        upserts: &[(String, String)],
+        deletes: &[String],
+        now_ms: u64,
+    ) -> Result<(), SyncError> {
+        SqliteSyncRepository::record_credential_envelope_changes(self, upserts, deletes, now_ms)
     }
 }
 
@@ -1234,14 +1605,66 @@ impl SyncApplicationRepository for SqliteSyncRepository {
     }
 }
 
+impl SqliteSyncRepository {
+    fn load_pending_operations_filtered<F>(
+        &self,
+        allow: F,
+        maximum_operations: usize,
+        maximum_bytes: usize,
+    ) -> Result<Vec<SyncOperation>, SyncError>
+    where
+        F: Fn(&SyncOperation) -> bool,
+    {
+        self.db
+            .with_connection(|connection| {
+                let mut statement = connection.prepare(
+                    "SELECT operation_json
+                     FROM sync_outbox
+                     ORDER BY created_at, operation_id",
+                )?;
+                let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+                let mut operations = Vec::new();
+                let mut encoded_bytes = 0_usize;
+                for row in rows {
+                    let json = row?;
+                    let operation = serde_json::from_str(&json)?;
+                    if !allow(&operation)
+                        && !matches!(operation.kind, SyncOperationKind::DeleteEntity)
+                    {
+                        continue;
+                    }
+                    if operations.len() >= maximum_operations {
+                        break;
+                    }
+                    if !operations.is_empty()
+                        && encoded_bytes.saturating_add(json.len()) > maximum_bytes
+                    {
+                        break;
+                    }
+                    encoded_bytes = encoded_bytes.saturating_add(json.len());
+                    operations.push(operation);
+                }
+                Ok(operations)
+            })
+            .map_err(sync_database_error)
+    }
+}
+
 fn apply_remote_segment_in_transaction(
     transaction: &Transaction<'_>,
+    explicit_scope: Option<&SyncScopeConfig>,
     segment: &SyncRemoteSegment,
 ) -> Result<SyncRemoteApplyResult, DatabaseError> {
-    let configured_preset =
-        transaction.query_row("SELECT preset FROM sync_state WHERE id = 1", [], |row| {
-            parse_preset(row.get::<_, String>(0)?)
-        })?;
+    let (preset_str, scope_json): (String, Option<String>) = transaction.query_row(
+        "SELECT preset, scope_json FROM sync_state WHERE id = 1",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let configured_preset = parse_preset(preset_str.clone())?;
+    let configured_scope = match explicit_scope {
+        Some(scope) => *scope,
+        None => parse_scope_or_preset(preset_str, scope_json)?,
+    };
     let existing_cursor = transaction
         .query_row(
             "SELECT sequence FROM sync_device_cursors WHERE device_id = ?1",
@@ -1267,7 +1690,24 @@ fn apply_remote_segment_in_transaction(
         }
         validate_operation(&operation)
             .map_err(|error| DatabaseError::Internal(error.to_string()))?;
-        if !operation_allowed_incoming(configured_preset, &operation)
+
+        let is_banned_local_field = matches!(
+            (operation.entity.kind, operation.kind.field()),
+            (SyncEntityKind::HistoryItem, Some("audioPath"))
+                | (SyncEntityKind::AutomationRule, Some("watchDirectory"))
+        );
+        if is_banned_local_field {
+            return Err(DatabaseError::Internal(format!(
+                "Sync operation targets a forbidden local-only field: {:?} {}.",
+                operation.entity.kind,
+                operation_field(&operation.kind),
+            )));
+        }
+
+        if explicit_scope.is_none()
+            && !operation_allowed_incoming(configured_preset, &operation)
+            && !(operation.entity.kind == SyncEntityKind::CredentialProfile
+                && operation.kind.field() == Some("envelope"))
             && !matches!(operation.kind, SyncOperationKind::DeleteEntity)
         {
             return Err(DatabaseError::Internal(format!(
@@ -1276,9 +1716,41 @@ fn apply_remote_segment_in_transaction(
                 operation_field(&operation.kind),
             )));
         }
+
+        let supported_known_field = operation_allowed_incoming(SyncPresetV1::Full, &operation)
+            || (operation.entity.kind == SyncEntityKind::CredentialProfile
+                && operation.kind.field() == Some("envelope"));
+        if !supported_known_field && !matches!(operation.kind, SyncOperationKind::DeleteEntity) {
+            // Protocol v3 forward compatibility: skip unknown fields without blocking cursor.
+            log::debug!(
+                "[Sync] Skipping unknown remote sync field {:?} {}",
+                operation.entity.kind,
+                operation_field(&operation.kind)
+            );
+            continue;
+        }
+
+        let apply_to_domain = if explicit_scope.is_some() {
+            operation_allowed_for_scope(&configured_scope, &operation)
+                || (matches!(operation.kind, SyncOperationKind::DeleteEntity)
+                    && configured_scope.allows_entity_kind(operation.entity.kind))
+        } else {
+            operation_allowed_incoming(configured_preset, &operation)
+                || (matches!(operation.kind, SyncOperationKind::DeleteEntity)
+                    && preset_allows(configured_preset, operation.entity.kind))
+        };
+
         let entity_kind = entity_kind_json(operation.entity.kind)?;
-        apply_merged_remote_operation(transaction, &operation, &entity_kind, &mut result)?;
-        result.applied_operation_count += 1;
+        apply_merged_remote_operation(
+            transaction,
+            &operation,
+            &entity_kind,
+            apply_to_domain,
+            &mut result,
+        )?;
+        if apply_to_domain {
+            result.applied_operation_count += 1;
+        }
     }
     observe_remote_clocks(transaction, &segment.operations)?;
     transaction.execute(
@@ -1342,6 +1814,7 @@ fn apply_merged_remote_operation(
     transaction: &Transaction<'_>,
     operation: &SyncOperation,
     entity_kind: &str,
+    apply_to_domain: bool,
     result: &mut SyncRemoteApplyResult,
 ) -> Result<(), DatabaseError> {
     match &operation.kind {
@@ -1352,7 +1825,9 @@ fn apply_merged_remote_operation(
             {
                 let outcome = merge_operations(&tombstone, operation)
                     .map_err(|error| DatabaseError::Internal(error.to_string()))?;
-                persist_merge_conflict(transaction, outcome.conflict.as_ref(), result)?;
+                if apply_to_domain {
+                    persist_merge_conflict(transaction, outcome.conflict.as_ref(), result)?;
+                }
                 if outcome.winner != *operation {
                     return Ok(());
                 }
@@ -1369,12 +1844,14 @@ fn apply_merged_remote_operation(
             let winner = if let Some(current) = current {
                 let outcome = merge_operations(&current, operation)
                     .map_err(|error| DatabaseError::Internal(error.to_string()))?;
-                persist_merge_conflict(transaction, outcome.conflict.as_ref(), result)?;
+                if apply_to_domain {
+                    persist_merge_conflict(transaction, outcome.conflict.as_ref(), result)?;
+                }
                 outcome.winner
             } else {
                 operation.clone()
             };
-            if resurrecting || winner == *operation {
+            if apply_to_domain && (resurrecting || winner == *operation) {
                 apply_domain_operation(transaction, &winner)?;
             }
             upsert_entity_version(transaction, entity_kind, field, &winner)
@@ -1398,7 +1875,9 @@ fn apply_merged_remote_operation(
                 let current: SyncOperation = serde_json::from_str(&current_json)?;
                 let outcome = merge_operations(&current, operation)
                     .map_err(|error| DatabaseError::Internal(error.to_string()))?;
-                persist_merge_conflict(transaction, outcome.conflict.as_ref(), result)?;
+                if apply_to_domain {
+                    persist_merge_conflict(transaction, outcome.conflict.as_ref(), result)?;
+                }
                 if outcome.winner != *operation
                     && !matches!(outcome.winner.kind, SyncOperationKind::DeleteEntity)
                 {
@@ -1409,7 +1888,9 @@ fn apply_merged_remote_operation(
                 return Ok(());
             }
 
-            apply_domain_operation(transaction, operation)?;
+            if apply_to_domain {
+                apply_domain_operation(transaction, operation)?;
+            }
             transaction.execute(
                 "DELETE FROM sync_entity_versions
                  WHERE entity_kind = ?1 AND entity_id = ?2",
@@ -1674,9 +2155,29 @@ fn operation_allowed(preset: SyncPresetV1, operation: &SyncOperation) -> bool {
         SyncEntityKind::CredentialProfile => {
             matches!(
                 field,
-                "providerId" | "authorizedDeviceId" | "authorizedAtMs"
+                "envelope" | "providerId" | "authorizedDeviceId" | "authorizedAtMs"
             )
         }
+    }
+}
+
+fn operation_allowed_for_scope(scope: &SyncScopeConfig, operation: &SyncOperation) -> bool {
+    if !scope.allows_entity_kind(operation.entity.kind) {
+        return false;
+    }
+    let Some(field) = operation.kind.field() else {
+        return true;
+    };
+    match operation.entity.kind {
+        SyncEntityKind::Setting => {
+            field == "value"
+                && portable_setting_entity_key(&operation.entity.id)
+                    .is_some_and(|key| scope.allows_setting_key(key))
+        }
+        SyncEntityKind::CredentialProfile => {
+            field == "envelope" && scope.credentials.allows_entity_id(&operation.entity.id)
+        }
+        _ => operation_allowed(SyncPresetV1::Full, operation),
     }
 }
 
@@ -1980,7 +2481,24 @@ fn apply_app_config_field(
     let object = config.as_object_mut().ok_or_else(|| {
         DatabaseError::Internal("Stored app config is not a JSON object.".to_string())
     })?;
-    object.insert(setting_key.to_string(), value.clone());
+    let merged_value = match setting_key {
+        "llmSettings" | "asr" => {
+            if let Some(existing) = object.get(setting_key) {
+                merge_preserving_local_credentials(existing, value)
+            } else {
+                value.clone()
+            }
+        }
+        "mediaServers" => {
+            if let Some(existing) = object.get(setting_key) {
+                merge_media_servers_preserving_credentials(existing, value)
+            } else {
+                value.clone()
+            }
+        }
+        _ => value.clone(),
+    };
+    object.insert(setting_key.to_string(), merged_value);
     transaction.execute(
         "INSERT INTO app_config (id, config) VALUES (1, ?1)
          ON CONFLICT(id) DO UPDATE SET config = excluded.config",
@@ -2029,6 +2547,8 @@ fn operation_allowed_field_for_setting(field: &str) -> bool {
             | "maxConcurrent"
             | "llmSettings"
             | "asr"
+            | "mediaServers"
+            | "activeMediaServerId"
             | "summaryEnabled"
             | "summaryTemplateId"
             | "translationLanguage"
@@ -2037,6 +2557,67 @@ fn operation_allowed_field_for_setting(field: &str) -> bool {
             | "polishContext"
             | "polishScenario"
     )
+}
+
+fn merge_preserving_local_credentials(existing: &Value, incoming: &Value) -> Value {
+    match (existing, incoming) {
+        (Value::Object(existing_map), Value::Object(incoming_map)) => {
+            let mut merged = incoming_map.clone();
+            for (key, existing_val) in existing_map {
+                if is_credential_field_key(key) {
+                    if let Some(secret) = existing_val.as_str()
+                        && !secret.is_empty()
+                    {
+                        merged.insert(key.clone(), existing_val.clone());
+                    }
+                } else if let Some(incoming_val) = incoming_map.get(key) {
+                    merged.insert(
+                        key.clone(),
+                        merge_preserving_local_credentials(existing_val, incoming_val),
+                    );
+                }
+            }
+            Value::Object(merged)
+        }
+        _ => incoming.clone(),
+    }
+}
+
+fn merge_media_servers_preserving_credentials(existing: &Value, incoming: &Value) -> Value {
+    let (Some(existing_arr), Some(incoming_arr)) = (existing.as_array(), incoming.as_array())
+    else {
+        return incoming.clone();
+    };
+    let existing_by_id: BTreeMap<&str, &serde_json::Map<String, Value>> = existing_arr
+        .iter()
+        .filter_map(|item| item.as_object())
+        .filter_map(|obj| obj.get("id").and_then(Value::as_str).map(|id| (id, obj)))
+        .collect();
+    let merged = incoming_arr
+        .iter()
+        .map(|item| {
+            let Some(incoming_obj) = item.as_object() else {
+                return item.clone();
+            };
+            let Some(id) = incoming_obj.get("id").and_then(Value::as_str) else {
+                return item.clone();
+            };
+            let Some(existing_obj) = existing_by_id.get(id) else {
+                return item.clone();
+            };
+            let mut out = incoming_obj.clone();
+            for (key, val) in *existing_obj {
+                if is_credential_field_key(key)
+                    && let Some(secret) = val.as_str()
+                    && !secret.is_empty()
+                {
+                    out.insert(key.clone(), val.clone());
+                }
+            }
+            Value::Object(out)
+        })
+        .collect();
+    Value::Array(merged)
 }
 
 fn retired_setting_key(field: &str) -> bool {
@@ -2296,6 +2877,35 @@ fn parse_preset(value: String) -> Result<SyncPresetV1, rusqlite::Error> {
     serde_json::from_str(&value).map_err(|error| {
         rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(error))
     })
+}
+
+fn parse_scope_or_preset(
+    preset_json: String,
+    scope_json: Option<String>,
+) -> Result<SyncScopeConfig, DatabaseError> {
+    let preset: SyncPresetV1 = serde_json::from_str(&preset_json)?;
+    if let Some(raw) = scope_json {
+        Ok(serde_json::from_str(&raw)?)
+    } else {
+        Ok(SyncScopeConfig::from_preset(preset))
+    }
+}
+
+fn parse_scope_or_preset_sql(
+    preset: SyncPresetV1,
+    scope_json: Option<String>,
+) -> Result<SyncScopeConfig, rusqlite::Error> {
+    if let Some(raw) = scope_json {
+        serde_json::from_str(&raw).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(
+                0,
+                rusqlite::types::Type::Text,
+                Box::new(error),
+            )
+        })
+    } else {
+        Ok(SyncScopeConfig::from_preset(preset))
+    }
 }
 
 fn preset_allows(preset: SyncPresetV1, kind: SyncEntityKind) -> bool {

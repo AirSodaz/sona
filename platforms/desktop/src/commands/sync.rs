@@ -2,16 +2,17 @@ use tauri::State;
 
 use sona_core::sync::{
     SyncConflictDetail, SyncConflictResolution, SyncConflictSummary, SyncJoinPreview, SyncPresetV1,
-    SyncProviderDescriptor, SyncRunResult, SyncStatusSnapshot,
+    SyncProviderDescriptor, SyncRunResult, SyncScopeConfig, SyncStatusSnapshot,
 };
-use sona_sync::{DiscoveredVaultSummary, SyncPairingInfo, SyncProviderInput};
+use sona_sync::{DiscoveredVaultSummary, PairingBundle, SyncPairingInfo, SyncProviderInput};
 use sona_sync_webdav::WebDavObjectStoreConfig;
 
 use crate::platform::history_repository::PreparedBackupImport;
 use crate::platform::sync::{
-    DesktopSyncManager, LegacyRemoteBackupListResult, SyncChangePasswordRequest, SyncCreateRequest,
-    SyncCreateResult, SyncJoinRequest, SyncPreviewJoinRequest, SyncUnlockRecoveryRequest,
-    SyncUnlockRequest, webdav_provider_input,
+    DesktopSyncManager, LegacyRemoteBackupListResult, SyncChangePasswordRequest,
+    SyncCreatePairingBundleRequest, SyncCreateRequest, SyncCreateResult, SyncJoinRequest,
+    SyncJoinWithPairingTokenRequest, SyncPreviewJoinRequest, SyncUnlockRecoveryRequest,
+    SyncUnlockRequest, SyncUpgradeVaultRequest, webdav_provider_input,
 };
 use crate::services::DesktopServices;
 
@@ -91,7 +92,7 @@ pub async fn sync_prepare_legacy_backup_import(
     }
     let result = services
         .history
-        .prepare_backup_import(archive_path.to_string_lossy().into_owned())
+        .prepare_backup_import(archive_path.to_string_lossy().into_owned(), None)
         .await;
     let _ = std::fs::remove_dir_all(&temporary_dir);
     result
@@ -169,6 +170,45 @@ pub async fn sync_change_preset(
     confirm_shrink: bool,
 ) -> Result<SyncStatusSnapshot, String> {
     services.sync.change_preset(preset, confirm_shrink).await
+}
+
+#[tauri::command]
+pub async fn sync_has_saved_provider_credential(
+    services: State<'_, DesktopServices>,
+) -> Result<bool, String> {
+    services.sync.has_saved_provider_credential().await
+}
+
+#[tauri::command]
+pub async fn sync_create_pairing_bundle(
+    services: State<'_, DesktopServices>,
+    request: SyncCreatePairingBundleRequest,
+) -> Result<PairingBundle, String> {
+    services.sync.create_pairing_bundle(request).await
+}
+
+#[tauri::command]
+pub async fn sync_join_with_pairing_token(
+    services: State<'_, DesktopServices>,
+    request: SyncJoinWithPairingTokenRequest,
+) -> Result<SyncRunResult, String> {
+    services.sync.join_with_pairing_token(request).await
+}
+
+#[tauri::command]
+pub async fn sync_update_scope(
+    services: State<'_, DesktopServices>,
+    scope: SyncScopeConfig,
+) -> Result<SyncStatusSnapshot, String> {
+    services.sync.update_scope(scope).await
+}
+
+#[tauri::command]
+pub async fn sync_upgrade_remote_vault(
+    services: State<'_, DesktopServices>,
+    request: SyncUpgradeVaultRequest,
+) -> Result<SyncPresetV1, String> {
+    services.sync.upgrade_remote_vault(request).await
 }
 
 #[tauri::command]

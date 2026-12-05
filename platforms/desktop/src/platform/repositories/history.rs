@@ -133,12 +133,23 @@ impl HistoryService {
     pub async fn prepare_backup_import(
         &self,
         archive_path: String,
+        password: Option<String>,
     ) -> Result<PreparedBackupImport, String> {
-        prepare_backup_import(&self.sqlite, &self.backup_state, archive_path).await
+        prepare_backup_import(&self.sqlite, &self.backup_state, archive_path, password).await
     }
 
-    pub async fn apply_prepared_history_import(&self, import_id: String) -> Result<(), String> {
-        apply_prepared_history_import(&self.sqlite, &self.backup_state, import_id).await
+    pub async fn apply_prepared_history_import(
+        &self,
+        import_id: String,
+        restore_credentials: bool,
+    ) -> Result<(), String> {
+        apply_prepared_history_import(
+            &self.sqlite,
+            &self.backup_state,
+            import_id,
+            restore_credentials,
+        )
+        .await
     }
 
     pub async fn dispose_prepared_backup_import(&self, import_id: String) -> Result<(), String> {
@@ -249,6 +260,9 @@ pub async fn export_backup_archive(
         adapter.export_archive(BackupExportRequest {
             archive_path: request.archive_path,
             app_version: request.app_version,
+            include_credentials: request.include_credentials,
+            encryption_password: request.encryption_password,
+            credential_scopes: request.credential_scopes,
         })
     })
     .await
@@ -258,9 +272,13 @@ pub async fn prepare_backup_import(
     sqlite: &DesktopSqliteState,
     state: &PreparedBackupImportState,
     archive_path: String,
+    password: Option<String>,
 ) -> Result<PreparedBackupImport, String> {
     run_backup_adapter_task(sqlite, state, move |adapter| {
-        adapter.prepare_import(BackupPrepareImportRequest { archive_path })
+        adapter.prepare_import(BackupPrepareImportRequest {
+            archive_path,
+            password,
+        })
     })
     .await
 }
@@ -269,12 +287,14 @@ pub async fn apply_prepared_history_import(
     sqlite: &DesktopSqliteState,
     state: &PreparedBackupImportState,
     import_id: String,
+    restore_credentials: bool,
 ) -> Result<(), String> {
     run_backup_adapter_task(sqlite, state, move |adapter| {
         adapter
             .apply_prepared_import(BackupApplyPreparedImportRequest {
                 import_id,
                 default_rule_set_name: "Default Rules".to_string(),
+                restore_credentials,
             })
             .map(|_| ())
     })

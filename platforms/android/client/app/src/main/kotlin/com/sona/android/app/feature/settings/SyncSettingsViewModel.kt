@@ -5,6 +5,8 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.sona.android.application.data.FileTransferPort
 import com.sona.android.application.sync.DiscoveredVaultSummary
+import com.sona.android.application.sync.PairingBundle
+import com.sona.android.application.sync.PairingSecretMode
 import com.sona.android.application.sync.SyncConflict
 import com.sona.android.application.sync.SyncConflictDetail
 import com.sona.android.application.sync.SyncConflictResolution
@@ -16,6 +18,7 @@ import com.sona.android.application.sync.SyncPort
 import com.sona.android.application.sync.SyncPreset
 import com.sona.android.application.sync.SyncProviderConfig
 import com.sona.android.application.sync.SyncSchedulerPort
+import com.sona.android.application.sync.SyncScopeConfig
 import com.sona.android.application.sync.SyncStatus
 import com.sona.android.application.sync.decodeSyncPairingToken
 import com.sona.android.application.sync.encodeS3SyncPairingToken
@@ -45,6 +48,10 @@ data class SyncSettingsUiState(
     val testSuccessProviderName: String? = null,
     val testFailed: Boolean = false,
     val passwordChangedSuccess: Boolean = false,
+    val hasSavedProviderCredential: Boolean = false,
+    val upgradeRequiredVaultId: String? = null,
+    val vaultUpgradedNotice: Boolean = false,
+    val pairingBundle: PairingBundle? = null,
     val busy: Boolean = false,
     val busyAction: String? = null,
     val error: String? = null,
@@ -62,7 +69,19 @@ class SyncSettingsViewModel(
     fun refresh() = launchAction("refresh") {
         val status = sync.status()
         val pairing = if (status.state != SyncLifecycleState.DISABLED) sync.getPairingInfo() else null
-        mutableState.update { it.copy(status = status, conflicts = sync.listConflicts(), pairingInfo = pairing) }
+        val savedCred = if (status.state != SyncLifecycleState.DISABLED) {
+            runCatching { sync.hasSavedProviderCredential() }.getOrDefault(false)
+        } else {
+            false
+        }
+        mutableState.update {
+            it.copy(
+                status = status,
+                conflicts = sync.listConflicts(),
+                pairingInfo = pairing,
+                hasSavedProviderCredential = savedCred,
+            )
+        }
         if (status.state !in setOf(SyncLifecycleState.DISABLED, SyncLifecycleState.PAUSED)) {
             scheduler.schedulePeriodic()
         }
@@ -112,15 +131,23 @@ class SyncSettingsViewModel(
         password: String,
         vaultId: String? = null,
         createRecoveryKey: Boolean = true,
+        scope: SyncScopeConfig? = null,
     ) = launchAction("create") {
-        val result = sync.createVault(provider, preset, password, vaultId, createRecoveryKey)
+        val result = if (scope != null) {
+            sync.createVault(provider, preset, scope, password, vaultId, createRecoveryKey)
+        } else {
+            sync.createVault(provider, preset, password, vaultId, createRecoveryKey)
+        }
         scheduler.schedulePeriodic()
         val pairing = sync.getPairingInfo()
+        val savedCred = runCatching { sync.hasSavedProviderCredential() }.getOrDefault(true)
         mutableState.update {
             it.copy(
                 status = result.status,
                 recoveryKey = result.recoveryKey,
                 pairingInfo = pairing,
+                hasSavedProviderCredential = savedCred,
+                upgradeRequiredVaultId = null,
                 discoveredVaults = null,
                 joinPreview = null,
                 pairingSuccessNotice = null,
@@ -208,11 +235,21 @@ class SyncSettingsViewModel(
         mutableState.update { it.copy(joinPreview = sync.previewJoin(provider, vaultId, password)) }
     }
 
-    fun join(provider: SyncProviderConfig, vaultId: String, password: String) = launchAction("join") {
-        sync.join(provider, vaultId, password)
+    fun join(
+        provider: SyncProviderConfig,
+        vaultId: String,
+        password: String,
+        scope: SyncScopeConfig? = null,
+    ) = launchAction("join", upgradeVaultIdHint = vaultId) {
+        if (scope != null) {
+            sync.join(provider, vaultId, password, scope)
+        } else {
+            sync.join(provider, vaultId, password)
+        }
         scheduler.schedulePeriodic()
         mutableState.update {
             it.copy(
+                upgradeRequiredVaultId = null,
                 discoveredVaults = null,
                 joinPreview = null,
                 pairingSuccessNotice = null,
@@ -224,17 +261,92 @@ class SyncSettingsViewModel(
         refreshState()
     }
 
+    fun joinWithPairingToken(
+        token: String,
+        secret: String,
+        providerPassword: String? = null,
+        scope: SyncScopeConfig? = null,
+    ) = launchAction("join_pairing") {
+        sync.joinWithPairingToken(token, secret, providerPassword, scope)
+        scheduler.schedulePeriodic()
+        mutableState.update {
+            it.copy(
+                upgradeRequiredVaultId = null,
+                discoveredVaults = null,
+                joinPreview = null,
+                pairingSuccessNotice = null,
+                pairingImportedVaultId = null,
+                testSuccessProviderName = null,
+                testFailed = false,
+            )
+        }
+        refreshState()
+    }
+
+    fun generatePairingBundle(
+        mode: PairingSecretMode,
+        includeProviderSecret: Boolean,
+        masterPassword: String? = null,
+    ) = launchAction("create_pairing_bundle") {
+        val bundle = sync.createPairingBundle(mode, includeProviderSecret, masterPassword)
+        mutableState.update { it.copy(pairingBundle = bundle) }
+    }
+
+    fun consumePairingBundle() = mutableState.update { it.copy(pairingBundle = null) }
+
+    fun upgradeRemoteVault(
+        provider: SyncProviderConfig,
+        vaultId: String,
+        password: String,
+        scope: SyncScopeConfig? = null,
+    ) = launchAction("upgrade_vault") {
+        sync.upgradeRemoteVault(provider, vaultId, password, scope)
+        if (scope != null) {
+            sync.join(provider, vaultId, password, scope)
+        } else {
+            sync.join(provider, vaultId, password)
+        }
+        scheduler.schedulePeriodic()
+        mutableState.update {
+            it.copy(
+                upgradeRequiredVaultId = null,
+                vaultUpgradedNotice = true,
+                discoveredVaults = null,
+                joinPreview = null,
+            )
+        }
+        refreshState()
+    }
+
+    fun clearUpgradePrompt() = mutableState.update {
+        it.copy(upgradeRequiredVaultId = null, vaultUpgradedNotice = false)
+    }
+
     fun unlock(providerPassword: String, masterPassword: String) = launchAction("unlock") {
         val status = sync.unlock(providerPassword, masterPassword)
         val pairing = sync.getPairingInfo()
-        mutableState.update { it.copy(status = status, pairingInfo = pairing) }
+        val savedCred = runCatching { sync.hasSavedProviderCredential() }.getOrDefault(false)
+        mutableState.update {
+            it.copy(
+                status = status,
+                pairingInfo = pairing,
+                hasSavedProviderCredential = savedCred,
+            )
+        }
         scheduler.schedulePeriodic()
     }
 
     fun unlockWithRecovery(providerPassword: String, recoveryKey: String) = launchAction("unlockWithRecovery") {
         val status = sync.unlockWithRecovery(providerPassword, recoveryKey)
         val pairing = sync.getPairingInfo()
-        mutableState.update { it.copy(status = status, pairingInfo = pairing) }
+        val savedCred = runCatching { sync.hasSavedProviderCredential() }.getOrDefault(false)
+        mutableState.update {
+            it.copy(
+                status = status,
+                pairingInfo = pairing,
+                hasSavedProviderCredential = savedCred,
+            )
+        }
         scheduler.schedulePeriodic()
     }
 
@@ -270,6 +382,10 @@ class SyncSettingsViewModel(
                 recoveryKey = null,
                 conflictDetail = null,
                 passwordChangedSuccess = false,
+                hasSavedProviderCredential = false,
+                upgradeRequiredVaultId = null,
+                vaultUpgradedNotice = false,
+                pairingBundle = null,
             )
         }
         scheduler.cancelAll()
@@ -277,6 +393,10 @@ class SyncSettingsViewModel(
 
     fun changePreset(preset: SyncPreset) = launchAction("change_preset") {
         mutableState.update { it.copy(status = sync.changePreset(preset, confirmShrink = true)) }
+    }
+
+    fun updateScope(scope: SyncScopeConfig) = launchAction("update_scope") {
+        mutableState.update { it.copy(status = sync.updateScope(scope)) }
     }
 
     fun changePassword(current: String, next: String) = launchAction("change_password") {
@@ -310,16 +430,37 @@ class SyncSettingsViewModel(
     private suspend fun refreshState() {
         val status = sync.status()
         val pairing = if (status.state != SyncLifecycleState.DISABLED) sync.getPairingInfo() else null
-        mutableState.update { it.copy(status = status, conflicts = sync.listConflicts(), pairingInfo = pairing) }
+        val savedCred = if (status.state != SyncLifecycleState.DISABLED) {
+            runCatching { sync.hasSavedProviderCredential() }.getOrDefault(false)
+        } else {
+            false
+        }
+        mutableState.update {
+            it.copy(
+                status = status,
+                conflicts = sync.listConflicts(),
+                pairingInfo = pairing,
+                hasSavedProviderCredential = savedCred,
+            )
+        }
     }
 
     private fun launchAction(
         action: String? = null,
+        upgradeVaultIdHint: String? = null,
         onCompleted: (() -> Unit)? = null,
         block: suspend () -> Unit,
     ) {
         if (mutableState.value.busy) return
-        mutableState.update { it.copy(busy = true, busyAction = action, error = null, errorCategory = null) }
+        mutableState.update {
+            it.copy(
+                busy = true,
+                busyAction = action,
+                error = null,
+                errorCategory = null,
+                upgradeRequiredVaultId = if (action == "join") null else it.upgradeRequiredVaultId,
+            )
+        }
         viewModelScope.launch {
             var succeeded = false
             try {
@@ -327,11 +468,15 @@ class SyncSettingsViewModel(
                 succeeded = true
             } catch (error: CancellationException) {
                 throw error
-            } catch (_: Exception) {
+            } catch (error: Exception) {
+                val msg = error.message.orEmpty()
+                val needsUpgrade = upgradeVaultIdHint != null &&
+                    (msg.contains("VaultUpgradeRequired") || msg.contains("protocol v2", ignoreCase = true))
                 mutableState.update {
                     it.copy(
-                        error = "Sync operation failed.",
-                        errorCategory = SyncUiError.OPERATION_FAILED,
+                        error = if (needsUpgrade) null else "Sync operation failed.",
+                        errorCategory = if (needsUpgrade) null else SyncUiError.OPERATION_FAILED,
+                        upgradeRequiredVaultId = if (needsUpgrade) upgradeVaultIdHint else it.upgradeRequiredVaultId,
                     )
                 }
             } finally {

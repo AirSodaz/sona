@@ -87,6 +87,7 @@ impl BackupArchivePort for RecordingArchive {
         archive_path: &str,
         manifest: &BackupManifest,
         dataset: &BackupDataset,
+        _encryption_password: Option<&str>,
     ) -> Result<(), BackupError> {
         self.calls.lock().unwrap().push(ArchiveCall::Write {
             archive_path: archive_path.to_string(),
@@ -96,7 +97,11 @@ impl BackupArchivePort for RecordingArchive {
         self.write_result.lock().unwrap().take().unwrap_or(Ok(()))
     }
 
-    fn prepare_import(&self, archive_path: &str) -> Result<PreparedBackupImport, BackupError> {
+    fn prepare_import(
+        &self,
+        archive_path: &str,
+        _password: Option<&str>,
+    ) -> Result<PreparedBackupImport, BackupError> {
         self.calls
             .lock()
             .unwrap()
@@ -194,6 +199,7 @@ fn dataset(config: Value) -> BackupDataset {
         history: empty_history(),
         automation: AutomationRepositoryState::default(),
         analytics_content: "[]".to_string(),
+        credentials: vec![],
     }
 }
 
@@ -203,12 +209,15 @@ fn manifest() -> BackupManifest {
         created_at: "2026-07-13T00:00:00.000Z".to_string(),
         app_version: TEST_APP_VERSION.to_string(),
         history_mode: "light".to_string(),
+        encrypted: false,
+        has_credentials: false,
         scopes: BackupManifestScopes {
             config: true,
             workspace: true,
             history: true,
             automation: true,
             analytics: true,
+            credentials: false,
         },
         counts: BackupManifestCounts {
             tags: 0,
@@ -218,6 +227,7 @@ fn manifest() -> BackupManifest {
             automation_rules: 0,
             automation_processed_entries: 0,
             analytics_files: 1,
+            credentials: 0,
         },
     }
 }
@@ -232,6 +242,7 @@ fn preview(import_id: &str) -> PreparedBackupImport {
         automation_rules: vec![],
         automation_processed_entries: vec![],
         analytics_content: "[]".to_string(),
+        credential_count: 0,
     }
 }
 
@@ -253,6 +264,9 @@ fn export_validates_request_before_calling_either_port() {
         .export_archive(BackupExportRequest {
             archive_path: "  ".to_string(),
             app_version: TEST_APP_VERSION.to_string(),
+            include_credentials: false,
+            encryption_password: None,
+            credential_scopes: None,
         })
         .unwrap_err();
 
@@ -271,10 +285,13 @@ fn export_builds_manifest_from_the_typed_snapshot_and_writes_it() {
         .export_archive(BackupExportRequest {
             archive_path: "backup.sona-backup".to_string(),
             app_version: TEST_APP_VERSION.to_string(),
+            include_credentials: false,
+            encryption_password: None,
+            credential_scopes: None,
         })
         .unwrap();
 
-    assert_eq!(result.schema_version, 4);
+    assert_eq!(result.schema_version, 5);
     assert_eq!(result.created_at, "2026-07-13T00:00:00.123Z");
     assert_eq!(result.history_mode, "light");
     assert_eq!(result.counts.analytics_files, 1);
@@ -298,6 +315,9 @@ fn export_maps_clock_failure_without_writing_an_archive() {
         .export_archive(BackupExportRequest {
             archive_path: "backup.sona-backup".to_string(),
             app_version: TEST_APP_VERSION.to_string(),
+            include_credentials: false,
+            encryption_password: None,
+            credential_scopes: None,
         })
         .unwrap_err();
 
@@ -321,6 +341,7 @@ fn prepare_returns_the_validated_archive_preview_without_disposing_it() {
     let actual = service
         .prepare_import(BackupPrepareImportRequest {
             archive_path: "backup.sona-backup".to_string(),
+            password: None,
         })
         .unwrap();
 
@@ -349,6 +370,7 @@ fn apply_rejects_a_manifest_count_mismatch_before_replacing_state_and_disposes()
         .apply_prepared_import(BackupApplyPreparedImportRequest {
             import_id: "prepared-2".to_string(),
             default_rule_set_name: "Imported Rules".to_string(),
+            restore_credentials: true,
         })
         .unwrap_err();
 
@@ -380,6 +402,7 @@ fn apply_migrates_config_and_builds_the_pure_stored_state_before_replace() {
         .apply_prepared_import(BackupApplyPreparedImportRequest {
             import_id: "prepared-3".to_string(),
             default_rule_set_name: "Imported Rules".to_string(),
+            restore_credentials: true,
         })
         .unwrap();
 
@@ -417,6 +440,7 @@ fn apply_keeps_the_primary_error_when_cleanup_also_fails() {
         .apply_prepared_import(BackupApplyPreparedImportRequest {
             import_id: "prepared-4".to_string(),
             default_rule_set_name: "Imported Rules".to_string(),
+            restore_credentials: true,
         })
         .unwrap_err();
 
@@ -435,6 +459,7 @@ fn apply_propagates_cleanup_error_after_a_successful_replace() {
         .apply_prepared_import(BackupApplyPreparedImportRequest {
             import_id: "prepared-5".to_string(),
             default_rule_set_name: "Imported Rules".to_string(),
+            restore_credentials: true,
         })
         .unwrap_err();
 
@@ -470,6 +495,7 @@ fn inspect_prepares_validates_and_disposes_without_loading_or_replacing() {
     let actual = service
         .inspect_archive(BackupInspectRequest {
             archive_path: "backup.sona-backup".to_string(),
+            password: None,
         })
         .unwrap();
 
@@ -495,6 +521,8 @@ fn one_shot_import_requires_confirmation_before_any_port_call() {
             archive_path: "backup.sona-backup".to_string(),
             default_rule_set_name: "Imported Rules".to_string(),
             confirm_replace: false,
+            password: None,
+            restore_credentials: true,
         })
         .unwrap_err();
 
@@ -520,6 +548,8 @@ fn one_shot_import_prepares_applies_and_disposes_the_session() {
             archive_path: "backup.sona-backup".to_string(),
             default_rule_set_name: "Imported Rules".to_string(),
             confirm_replace: true,
+            password: None,
+            restore_credentials: true,
         })
         .unwrap();
 

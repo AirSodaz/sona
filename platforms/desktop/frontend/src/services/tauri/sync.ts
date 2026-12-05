@@ -3,16 +3,20 @@ import type {
   AnySyncProviderConfig,
   DiscoveredVaultSummary,
   LegacyRemoteBackupListResult,
+  PairingBundle,
   S3ObjectStoreConfig,
   SyncChangePasswordRequest,
   SyncConflictDetail,
   SyncConflictResolution,
   SyncConflictSummary,
+  SyncCreatePairingBundleRequest,
   SyncCreateRequest,
   SyncCreateResult,
   SyncCreateTransportRequest,
   SyncJoinPreview,
   SyncJoinRequest,
+  SyncJoinTransportRequest,
+  SyncJoinWithPairingTokenRequest,
   SyncPairingInfo,
   SyncPresetV1,
   SyncPreviewJoinRequest,
@@ -20,9 +24,11 @@ import type {
   SyncProviderDescriptor,
   SyncProviderTransportInput,
   SyncRunResult,
+  SyncScopeConfig,
   SyncStatusSnapshot,
   SyncUnlockRecoveryRequest,
   SyncUnlockRequest,
+  SyncUpgradeVaultRequest,
   WebDavObjectStoreConfig,
 } from '../../types/sync';
 import { TauriCommand } from './commands';
@@ -130,7 +136,29 @@ export const previewSyncJoin = (request: SyncPreviewJoinRequest): Promise<SyncJo
 
 export const joinSyncVault = (request: SyncJoinRequest): Promise<SyncRunResult> =>
   invokeTauri(TauriCommand.sync.joinVault, {
-    request: joinTransportRequest(request),
+    request: joinTransportRequest(request) as SyncJoinTransportRequest,
+  });
+
+export const hasSavedProviderCredential = (): Promise<boolean> =>
+  invokeTauri(TauriCommand.sync.hasSavedProviderCredential);
+
+export const createSyncPairingBundle = (
+  request: SyncCreatePairingBundleRequest
+): Promise<PairingBundle> => invokeTauri(TauriCommand.sync.createPairingBundle, { request });
+
+export const joinSyncWithPairingToken = (
+  request: SyncJoinWithPairingTokenRequest
+): Promise<SyncRunResult> => invokeTauri(TauriCommand.sync.joinWithPairingToken, { request });
+
+export const updateSyncScope = (scope: SyncScopeConfig): Promise<SyncStatusSnapshot> =>
+  invokeTauri(TauriCommand.sync.updateScope, { scope });
+
+export const upgradeRemoteSyncVault = (request: SyncUpgradeVaultRequest): Promise<SyncPresetV1> =>
+  invokeTauri(TauriCommand.sync.upgradeRemoteVault, {
+    request: {
+      ...request,
+      provider: toSyncProviderTransportInput(request.provider),
+    },
   });
 
 export const unlockSyncVault = (request: SyncUnlockRequest): Promise<SyncStatusSnapshot> =>

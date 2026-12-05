@@ -3,6 +3,8 @@ import {
   decodeSyncPairingToken,
   encodeS3SyncPairingToken,
   encodeSyncPairingToken,
+  generatePairingQrDataUrl,
+  isEncryptedPairingToken,
   isS3PairingPayload,
   isWebDavPairingPayload,
 } from '../syncPairing';
@@ -90,5 +92,12 @@ describe('syncPairing', () => {
     expect(decodeSyncPairingToken('invalid-token')).toBeNull();
     expect(decodeSyncPairingToken('sonasync://v1?data=invalid_base64_???')).toBeNull();
     expect(decodeSyncPairingToken(`sonasync://v1?data=${btoa('{"invalid": true}')}`)).toBeNull();
+  });
+
+  it('detects encrypted v3 pairing tokens and generates QR data URLs', async () => {
+    expect(isEncryptedPairingToken('sonasync://v3?data=abc123')).toBe(true);
+    expect(isEncryptedPairingToken('sonasync://v1?data=abc123')).toBe(false);
+    const qrUrl = await generatePairingQrDataUrl('sonasync://v3?data=abc123');
+    expect(qrUrl).toMatch(/^data:image\/png;base64,/);
   });
 });

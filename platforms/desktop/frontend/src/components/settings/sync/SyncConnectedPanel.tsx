@@ -17,28 +17,48 @@ import {
   QrCode,
   RefreshCw,
   ShieldCheck,
+  Sliders,
   Sparkles,
   Trash2,
   Unplug,
 } from 'lucide-react';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { getSyncPairingInfo } from '../../../services/tauri/sync';
+import {
+  hasSavedProviderCredential as fetchHasSavedProviderCredential,
+  getSyncPairingInfo,
+} from '../../../services/tauri/sync';
 import { useDialogStore } from '../../../stores/dialogStore';
 import type {
+  PairingBundle,
+  PairingSecretMode,
+  SyncCreatePairingBundleRequest,
   SyncPairingInfo,
   SyncPresetV1,
+  SyncScopeConfig,
   SyncStatusSnapshot,
   SyncUnlockRecoveryRequest,
   SyncUnlockRequest,
 } from '../../../types/sync';
 import { Modal } from '../../Modal';
+import { Switch } from '../../Switch';
 import { Button } from '../../ui/Button';
 import { Tooltip } from '../../ui/Tooltip';
 import { SettingsAccordion, SettingsItem, SettingsSection } from '../SettingsLayout';
 import { PasswordInput } from './PasswordInput';
-import { encodeS3SyncPairingToken, encodeSyncPairingToken } from './syncPairing';
+import { SyncScopeMatrix } from './SyncScopeMatrix';
+import {
+  encodeS3SyncPairingToken,
+  encodeSyncPairingToken,
+  generatePairingQrDataUrl,
+} from './syncPairing';
 import { isPresetShrink } from './syncPreset';
+import {
+  isSyncScopeEqual,
+  matchedScopeTemplate,
+  resolveScopeFromStatus,
+  scopeFromTemplate,
+} from './syncScope';
 
 export interface SettingsSyncNavRequest {
   requestId: number;
@@ -52,6 +72,9 @@ interface SyncConnectedPanelProps {
   navRequest?: SettingsSyncNavRequest;
   onChangeMasterPassword: (currentPassword: string, nextPassword: string) => Promise<void>;
   onChangePreset: (preset: SyncPresetV1) => Promise<void>;
+  onUpdateScope?: (scope: SyncScopeConfig) => Promise<void>;
+  onCreatePairingBundle?: (request: SyncCreatePairingBundleRequest) => Promise<PairingBundle>;
+  hasSavedProviderCredential?: () => Promise<boolean>;
   onCopyRecoveryKey: () => Promise<void>;
   onDisconnect: () => Promise<void>;
   onExportRecoveryKey: () => Promise<void>;
@@ -109,6 +132,9 @@ export function SyncConnectedPanel({
   navRequest,
   onChangeMasterPassword,
   onChangePreset,
+  onUpdateScope,
+  onCreatePairingBundle,
+  hasSavedProviderCredential: hasSavedProviderCredentialProp,
   onCopyRecoveryKey,
   onDisconnect,
   onExportRecoveryKey,
@@ -125,10 +151,22 @@ export function SyncConnectedPanel({
   const confirm = useDialogStore((state) => state.confirm);
   const [unlockMode, setUnlockMode] = React.useState<'password' | 'recovery'>('password');
   const [providerPassword, setProviderPassword] = React.useState('');
+  const [savedProviderSecret, setSavedProviderSecret] = React.useState(false);
+  const [showManualProviderPassword, setShowManualProviderPassword] = React.useState(false);
   const [masterPassword, setMasterPassword] = React.useState('');
   const [recoveryInput, setRecoveryInput] = React.useState('');
-  const [userSelectedPreset, setUserSelectedPreset] = React.useState<SyncPresetV1 | null>(null);
-  const selectedPreset = userSelectedPreset ?? status.preset ?? 'standard';
+  const committedScope = React.useMemo(() => resolveScopeFromStatus(status), [status]);
+  const [userSelectedScope, setUserSelectedScope] = React.useState<SyncScopeConfig | null>(null);
+  const [showCustomScopeMatrix, setShowCustomScopeMatrix] = React.useState(false);
+  const selectedScope = userSelectedScope ?? committedScope;
+  const matchedSelectedTemplate = matchedScopeTemplate(selectedScope);
+  const selectedPreset: SyncPresetV1 =
+    matchedSelectedTemplate === 'content' ||
+    matchedSelectedTemplate === 'standard' ||
+    matchedSelectedTemplate === 'full'
+      ? matchedSelectedTemplate
+      : (status.preset ?? 'standard');
+  const hasScopeChanges = !isSyncScopeEqual(selectedScope, committedScope);
   const getPresetLabel = React.useCallback(
     (presetId: SyncPresetV1 | null): string => {
       switch (presetId) {
@@ -147,12 +185,16 @@ export function SyncConnectedPanel({
 
   const handleApplyPreset = React.useCallback(async () => {
     try {
-      await onChangePreset(selectedPreset);
-      setUserSelectedPreset(null);
+      if (onUpdateScope) {
+        await onUpdateScope(selectedScope);
+      } else {
+        await onChangePreset(selectedPreset);
+      }
+      setUserSelectedScope(null);
     } catch {
       // Retain selection if failed so user can retry or cancel
     }
-  }, [onChangePreset, selectedPreset]);
+  }, [onChangePreset, onUpdateScope, selectedPreset, selectedScope]);
   const [currentPassword, setCurrentPassword] = React.useState('');
   const [nextPassword, setNextPassword] = React.useState('');
   const [confirmPassword, setConfirmPassword] = React.useState('');
@@ -162,6 +204,11 @@ export function SyncConnectedPanel({
   );
   // Pairing Modal state
   const [showPairingModal, setShowPairingModal] = React.useState(false);
+  const [pairingSecretMode, setPairingSecretMode] = React.useState<PairingSecretMode>('pin');
+  const [pairingIncludeSecret, setPairingIncludeSecret] = React.useState(true);
+  const [pairingMasterPassword, setPairingMasterPassword] = React.useState('');
+  const [generatedBundle, setGeneratedBundle] = React.useState<PairingBundle | null>(null);
+  const [pairingQrDataUrl, setPairingQrDataUrl] = React.useState<string | null>(null);
   const [copiedToken, setCopiedToken] = React.useState(false);
   const [copiedKey, setCopiedKey] = React.useState(false);
   const [pairingInfo, setPairingInfo] = React.useState<SyncPairingInfo | null>(null);
@@ -196,7 +243,9 @@ export function SyncConnectedPanel({
       return;
     }
     let active = true;
-    getSyncPairingInfo()
+    const loader =
+      typeof getSyncPairingInfo === 'function' ? getSyncPairingInfo() : Promise.resolve(null);
+    loader
       .then((info) => {
         if (active && info) {
           setPairingInfo(info);
@@ -207,6 +256,72 @@ export function SyncConnectedPanel({
       active = false;
     };
   }, [status.vaultId]);
+
+  React.useEffect(() => {
+    if (status.state !== 'locked') {
+      setSavedProviderSecret(false);
+      setShowManualProviderPassword(false);
+      return;
+    }
+    let active = true;
+    const check = hasSavedProviderCredentialProp ?? fetchHasSavedProviderCredential;
+    if (typeof check !== 'function') {
+      return;
+    }
+    Promise.resolve(check())
+      .then((saved) => {
+        if (active) {
+          setSavedProviderSecret(Boolean(saved));
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setSavedProviderSecret(false);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [hasSavedProviderCredentialProp, status.state]);
+
+  React.useEffect(() => {
+    const activeToken = generatedBundle?.token ?? '';
+    if (!showPairingModal || !activeToken) {
+      setPairingQrDataUrl(null);
+      return;
+    }
+    let active = true;
+    void generatePairingQrDataUrl(activeToken)
+      .then((url) => {
+        if (active) {
+          setPairingQrDataUrl(url);
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setPairingQrDataUrl(null);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [generatedBundle?.token, showPairingModal]);
+
+  const handleGenerateEncryptedPairing = async () => {
+    if (!onCreatePairingBundle) return;
+    try {
+      const bundle = await onCreatePairingBundle({
+        mode: pairingSecretMode,
+        includeProviderSecret: pairingIncludeSecret,
+        ...(pairingSecretMode === 'master_password'
+          ? { masterPassword: pairingMasterPassword }
+          : {}),
+      });
+      setGeneratedBundle(bundle);
+    } catch {
+      // Error dialog shown by controller
+    }
+  };
   const serverUrl = pairingInfo?.serverUrl;
   const serverHost = React.useMemo(() => {
     if (!serverUrl) return null;
@@ -276,9 +391,11 @@ export function SyncConnectedPanel({
     );
   }, [status.vaultId, pairingInfo]);
 
+  const displayedPairingToken = generatedBundle?.token || pairingToken;
+
   const handleCopyPairingToken = async () => {
-    if (pairingToken && navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(pairingToken);
+    if (displayedPairingToken && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(displayedPairingToken);
       setCopiedToken(true);
       setTimeout(() => setCopiedToken(false), 2000);
     }
@@ -291,18 +408,23 @@ export function SyncConnectedPanel({
   };
 
   if (status.state === 'locked') {
+    const needsProviderPassword = !savedProviderSecret || showManualProviderPassword;
     const canUnlock =
-      providerPassword.length > 0 &&
+      (!needsProviderPassword || providerPassword.length > 0) &&
       (unlockMode === 'password' ? masterPassword.length > 0 : recoveryInput.length > 0);
+    const effectiveProviderPassword = needsProviderPassword ? providerPassword : '';
     return (
       <form
         className="sync-form sync-unlock-form"
         onSubmit={(event) => {
           event.preventDefault();
           if (unlockMode === 'password') {
-            void onUnlock({ providerPassword, masterPassword });
+            void onUnlock({ providerPassword: effectiveProviderPassword, masterPassword });
           } else {
-            void onUnlockWithRecovery({ providerPassword, recoveryKey: recoveryInput });
+            void onUnlockWithRecovery({
+              providerPassword: effectiveProviderPassword,
+              recoveryKey: recoveryInput,
+            });
           }
         }}
       >
@@ -347,22 +469,43 @@ export function SyncConnectedPanel({
           </button>
         </div>
 
-        <SettingsItem
-          title={t('settings.sync.provider_password', { defaultValue: 'WebDAV password' })}
-          hint={t('settings.sync.provider_password_hint', {
-            defaultValue: 'Enter your WebDAV application password',
-          })}
-        >
-          <PasswordInput
-            id="sync-unlock-provider-password"
-            autoComplete="current-password"
-            ariaLabel={t('settings.sync.provider_password', { defaultValue: 'WebDAV password' })}
-            value={providerPassword}
-            onChange={(event) => setProviderPassword(event.target.value)}
-            disabled={isBusy}
-            style={{ width: '260px' }}
-          />
-        </SettingsItem>
+        {needsProviderPassword ? (
+          <SettingsItem
+            title={t('settings.sync.provider_password', { defaultValue: 'WebDAV password' })}
+            hint={t('settings.sync.provider_password_hint', {
+              defaultValue: 'Enter your WebDAV application password',
+            })}
+          >
+            <PasswordInput
+              id="sync-unlock-provider-password"
+              autoComplete="current-password"
+              ariaLabel={t('settings.sync.provider_password', { defaultValue: 'WebDAV password' })}
+              value={providerPassword}
+              onChange={(event) => setProviderPassword(event.target.value)}
+              disabled={isBusy}
+              style={{ width: '260px' }}
+            />
+          </SettingsItem>
+        ) : (
+          <div className="sync-saved-secret-banner">
+            <ShieldCheck size={15} />
+            <span>
+              {t('settings.sync.provider_secret_saved', {
+                defaultValue:
+                  'Storage credential is saved in your OS keychain — enter only your Master Password to unlock.',
+              })}
+            </span>
+            <button
+              type="button"
+              className="sync-inline-link-btn"
+              onClick={() => setShowManualProviderPassword(true)}
+            >
+              {t('settings.sync.change_provider_password_link', {
+                defaultValue: 'Enter manually',
+              })}
+            </button>
+          </div>
+        )}
 
         {unlockMode === 'password' ? (
           <SettingsItem
@@ -644,15 +787,19 @@ export function SyncConnectedPanel({
                   }),
                 },
               ].map((p) => {
-                const isSelected = selectedPreset === p.id;
-                const isCurrent = status.preset === p.id;
-                const isPending = isSelected && !isCurrent;
+                const isSelected = matchedSelectedTemplate === p.id;
+                const isCurrent =
+                  matchedScopeTemplate(committedScope) === p.id ||
+                  (matchedScopeTemplate(committedScope) === 'custom' &&
+                    status.preset === p.id &&
+                    !hasScopeChanges);
+                const isPending = isSelected && hasScopeChanges;
                 return (
                   <button
                     key={p.id}
                     type="button"
                     className={`settings-scenario-card${isSelected ? ' active' : ''}`}
-                    onClick={() => setUserSelectedPreset(p.id)}
+                    onClick={() => setUserSelectedScope(scopeFromTemplate(p.id))}
                     disabled={isBusy}
                   >
                     <span className="settings-scenario-card-icon">
@@ -679,13 +826,43 @@ export function SyncConnectedPanel({
                 );
               })}
             </div>
-            {selectedPreset !== status.preset &&
+
+            <div className="sync-custom-scope-drawer">
+              <button
+                type="button"
+                className="sync-custom-scope-toggle"
+                onClick={() => setShowCustomScopeMatrix((prev) => !prev)}
+                aria-expanded={showCustomScopeMatrix}
+              >
+                <Sliders size={14} />
+                <span>
+                  {t('settings.sync.customize_modules_secrets', {
+                    defaultValue: 'Customize Modules & Encrypted Secrets',
+                  })}
+                </span>
+              </button>
+              {showCustomScopeMatrix && (
+                <div className="sync-custom-scope-content">
+                  <SyncScopeMatrix
+                    value={selectedScope}
+                    onChange={(next) => setUserSelectedScope(next)}
+                    disabled={isBusy}
+                  />
+                </div>
+              )}
+            </div>
+
+            {hasScopeChanges &&
               (() => {
-                const isShrink = status.preset
-                  ? isPresetShrink(status.preset, selectedPreset)
-                  : false;
+                const isShrink =
+                  !onUpdateScope && status.preset
+                    ? isPresetShrink(status.preset, selectedPreset)
+                    : false;
                 const currentLabel = getPresetLabel(status.preset ?? null);
-                const targetLabel = getPresetLabel(selectedPreset);
+                const targetLabel =
+                  matchedSelectedTemplate === 'custom' || matchedSelectedTemplate === 'privacy'
+                    ? t('settings.sync.preset_custom', { defaultValue: 'Custom' })
+                    : getPresetLabel(selectedPreset);
 
                 return (
                   <div
@@ -702,19 +879,14 @@ export function SyncConnectedPanel({
                           {t('settings.sync.preset_change_desc', {
                             from: currentLabel,
                             to: targetLabel,
-                            defaultValue: `Preset will change from "${currentLabel}" to "${targetLabel}"`,
+                            defaultValue: `Scope will change from "${currentLabel}" to "${targetLabel}"`,
                           })}
                         </span>
                         <span className="sync-preset-action-hint">
-                          {isShrink
-                            ? t('settings.sync.shrink_confirm', {
-                                defaultValue:
-                                  'Shrinking the preset publishes tombstones for excluded data. Continue?',
-                              })
-                            : t('settings.sync.preset_hint', {
-                                defaultValue:
-                                  'Choose which data domains participate in cloud sync.',
-                              })}
+                          {t('settings.sync.non_destructive_scope_note', {
+                            defaultValue:
+                              'Per-device filter: disabling an item only pauses syncing it on this device and never deletes existing cloud data.',
+                          })}
                         </span>
                       </div>
                     </div>
@@ -722,7 +894,7 @@ export function SyncConnectedPanel({
                       <Button
                         tier="secondary"
                         size="sm"
-                        onClick={() => setUserSelectedPreset(null)}
+                        onClick={() => setUserSelectedScope(null)}
                         disabled={isBusy}
                       >
                         {t('common.cancel', { defaultValue: 'Cancel' })}
@@ -730,12 +902,12 @@ export function SyncConnectedPanel({
                       <Button
                         tier="primary"
                         size="sm"
-                        loading={busyAction === 'change_preset'}
+                        loading={busyAction === 'change_preset' || busyAction === 'update_scope'}
                         leftIcon={<Check size={14} />}
                         onClick={() => void handleApplyPreset()}
                         disabled={isBusy}
                       >
-                        {busyAction === 'change_preset'
+                        {busyAction === 'change_preset' || busyAction === 'update_scope'
                           ? t('settings.sync.updating_preset', { defaultValue: 'Updating...' })
                           : t('settings.sync.apply_preset', {
                               defaultValue: 'Apply preset change',
@@ -1086,25 +1258,125 @@ export function SyncConnectedPanel({
           <p className="sync-pairing-modal-desc">
             {t('settings.sync.pairing_modal_desc', {
               defaultValue:
-                'Use this pairing code to quickly connect your second device without re-entering server parameters.',
+                'Generate an encrypted pairing QR & code (sonasync://v3) so your second device joins cleanly with minimal manual typing.',
             })}
           </p>
+
+          {onCreatePairingBundle && (
+            <div className="sync-v3-pairing-generator">
+              <div className="sync-segmented-control" role="tablist">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={pairingSecretMode === 'pin'}
+                  className={`sync-segmented-btn${pairingSecretMode === 'pin' ? ' is-active' : ''}`}
+                  onClick={() => {
+                    setPairingSecretMode('pin');
+                    setGeneratedBundle(null);
+                  }}
+                >
+                  {t('settings.sync.pairing_mode_pin', {
+                    defaultValue: '6-digit One-Time PIN (Recommended)',
+                  })}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={pairingSecretMode === 'master_password'}
+                  className={`sync-segmented-btn${pairingSecretMode === 'master_password' ? ' is-active' : ''}`}
+                  onClick={() => {
+                    setPairingSecretMode('master_password');
+                    setGeneratedBundle(null);
+                  }}
+                >
+                  {t('settings.sync.pairing_mode_master', { defaultValue: 'Master Password' })}
+                </button>
+              </div>
+
+              <div className="sync-scope-toggle-row">
+                <span className="sync-scope-toggle-title">
+                  {t('settings.sync.pairing_include_provider_secret', {
+                    defaultValue: 'Include cloud storage password / secret key inside token',
+                  })}
+                </span>
+                <Switch
+                  id="sync-pairing-include-provider-secret"
+                  checked={pairingIncludeSecret}
+                  onChange={(checked) => {
+                    setPairingIncludeSecret(checked);
+                    setGeneratedBundle(null);
+                  }}
+                />
+              </div>
+
+              {pairingSecretMode === 'master_password' && (
+                <PasswordInput
+                  id="sync-pairing-gen-master-password"
+                  ariaLabel={t('settings.sync.master_password', {
+                    defaultValue: 'Master password',
+                  })}
+                  value={pairingMasterPassword}
+                  onChange={(e) => setPairingMasterPassword(e.target.value)}
+                  placeholder={t('settings.sync.enter_master_password', {
+                    defaultValue: 'Enter vault master password',
+                  })}
+                />
+              )}
+
+              <Button
+                tier="primary"
+                size="sm"
+                leftIcon={<QrCode size={14} />}
+                loading={busyAction === 'create_pairing'}
+                disabled={
+                  busyAction === 'create_pairing' ||
+                  (pairingSecretMode === 'master_password' && !pairingMasterPassword)
+                }
+                onClick={() => void handleGenerateEncryptedPairing()}
+              >
+                {t('settings.sync.generate_pairing_code_btn', {
+                  defaultValue: 'Generate Encrypted Pairing QR & Token',
+                })}
+              </Button>
+            </div>
+          )}
+
+          {generatedBundle?.pin && (
+            <div className="sync-pairing-pin-box">
+              <span className="sync-pairing-pin-label">
+                {t('settings.sync.pairing_pin_label', { defaultValue: '6-digit Pairing PIN' })}
+              </span>
+              <strong className="sync-pairing-pin-value">{generatedBundle.pin}</strong>
+            </div>
+          )}
+
+          {pairingQrDataUrl && (
+            <div className="sync-pairing-qr-wrapper">
+              <img
+                src={pairingQrDataUrl}
+                alt={t('settings.sync.pairing_qr_alt', {
+                  defaultValue: 'Sona Sync Pairing QR Code',
+                })}
+                className="sync-pairing-qr-image"
+              />
+            </div>
+          )}
 
           <div className="sync-pairing-summary-card">
             <div className="sync-pairing-summary-row">
               <span>{t('settings.sync.server_url', { defaultValue: 'Server URL' })}</span>
               <Tooltip
-                content={pairingInfo?.serverUrl || undefined}
+                content={pairingInfo?.serverUrl || pairingInfo?.endpoint || undefined}
                 placement="top"
                 onlyWhenTruncated
-                disabled={!pairingInfo?.serverUrl}
+                disabled={!pairingInfo?.serverUrl && !pairingInfo?.endpoint}
               >
-                <code>{pairingInfo?.serverUrl || '—'}</code>
+                <code>{pairingInfo?.serverUrl || pairingInfo?.endpoint || '—'}</code>
               </Tooltip>
             </div>
             <div className="sync-pairing-summary-row">
               <span>{t('settings.sync.username', { defaultValue: 'Username' })}</span>
-              <strong>{pairingInfo?.username || '—'}</strong>
+              <strong>{pairingInfo?.username || pairingInfo?.accessKeyId || '—'}</strong>
             </div>
             <div className="sync-pairing-summary-row">
               <span>{t('settings.sync.vault_id', { defaultValue: 'Vault ID' })}</span>
@@ -1112,35 +1384,39 @@ export function SyncConnectedPanel({
             </div>
           </div>
 
-          <div className="sync-pairing-token-container">
-            <div className="sync-pairing-token-header">
-              <span className="sync-pairing-token-label">
-                <Link2 size={13} />
-                {t('settings.sync.pairing_token_label', { defaultValue: 'Pairing code' })}
-              </span>
-              <Button
-                tier="secondary"
-                size="sm"
-                feedback={copiedToken ? 'success' : 'idle'}
-                leftIcon={copiedToken ? <Check size={13} /> : <Copy size={13} />}
-                className="sync-token-copy-inline-btn"
-                onClick={handleCopyPairingToken}
-              >
-                {copiedToken
-                  ? t('common.copied', { defaultValue: 'Copied' })
-                  : t('common.copy', { defaultValue: 'Copy' })}
-              </Button>
+          {displayedPairingToken && (
+            <div className="sync-pairing-token-container">
+              <div className="sync-pairing-token-header">
+                <span className="sync-pairing-token-label">
+                  <Link2 size={13} />
+                  {t('settings.sync.pairing_token_label', { defaultValue: 'Pairing code' })}
+                </span>
+                <Button
+                  tier="secondary"
+                  size="sm"
+                  feedback={copiedToken ? 'success' : 'idle'}
+                  leftIcon={copiedToken ? <Check size={13} /> : <Copy size={13} />}
+                  className="sync-token-copy-inline-btn"
+                  onClick={handleCopyPairingToken}
+                >
+                  {copiedToken
+                    ? t('common.copied', { defaultValue: 'Copied' })
+                    : t('common.copy', { defaultValue: 'Copy' })}
+                </Button>
+              </div>
+              <textarea
+                readOnly
+                className="sync-pairing-token-textarea"
+                value={displayedPairingToken}
+                onClick={(e) => (e.target as HTMLTextAreaElement).select()}
+                rows={3}
+                spellCheck={false}
+                aria-label={t('settings.sync.pairing_token_label', {
+                  defaultValue: 'Pairing code',
+                })}
+              />
             </div>
-            <textarea
-              readOnly
-              className="sync-pairing-token-textarea"
-              value={pairingToken}
-              onClick={(e) => (e.target as HTMLTextAreaElement).select()}
-              rows={3}
-              spellCheck={false}
-              aria-label={t('settings.sync.pairing_token_label', { defaultValue: 'Pairing code' })}
-            />
-          </div>
+          )}
 
           <div className="sync-pairing-steps-guide">
             <div className="sync-pairing-step-item">

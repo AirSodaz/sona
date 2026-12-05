@@ -1,4 +1,17 @@
+import QRCode from 'qrcode';
 import type { S3ObjectStoreConfig, WebDavObjectStoreConfig } from '../../../types/sync';
+
+export function isEncryptedPairingToken(token: string): boolean {
+  return token.trim().toLowerCase().startsWith('sonasync://v3');
+}
+
+export async function generatePairingQrDataUrl(token: string): Promise<string> {
+  return QRCode.toDataURL(token, {
+    width: 200,
+    margin: 2,
+    errorCorrectionLevel: 'M',
+  });
+}
 
 export interface WebDavSyncPairingPayload {
   v: 1 | 2;

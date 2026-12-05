@@ -6,7 +6,8 @@ use serde_json::Value;
 
 use super::SyncError;
 
-pub const SYNC_PROTOCOL_VERSION: u64 = 2;
+pub const SYNC_PROTOCOL_VERSION: u64 = 3;
+pub const SYNC_LEGACY_PROTOCOL_VERSION_V2: u64 = 2;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -16,6 +17,255 @@ pub enum SyncPresetV1 {
     #[default]
     Standard,
     Full,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(default, rename_all = "camelCase")]
+pub struct SyncCredentialScopes {
+    pub llm_providers: bool,
+    pub asr_providers: bool,
+    pub media_servers: bool,
+    pub http_api_server: bool,
+}
+
+impl Default for SyncCredentialScopes {
+    fn default() -> Self {
+        Self {
+            llm_providers: true,
+            asr_providers: true,
+            media_servers: false,
+            http_api_server: false,
+        }
+    }
+}
+
+impl SyncCredentialScopes {
+    pub fn none() -> Self {
+        Self {
+            llm_providers: false,
+            asr_providers: false,
+            media_servers: false,
+            http_api_server: false,
+        }
+    }
+
+    pub fn all() -> Self {
+        Self {
+            llm_providers: true,
+            asr_providers: true,
+            media_servers: true,
+            http_api_server: true,
+        }
+    }
+
+    pub fn any_enabled(&self) -> bool {
+        self.llm_providers || self.asr_providers || self.media_servers || self.http_api_server
+    }
+
+    pub fn allows_category(&self, category: CredentialCategory) -> bool {
+        match category {
+            CredentialCategory::LlmProvider | CredentialCategory::LlmModel => self.llm_providers,
+            CredentialCategory::AsrOnline
+            | CredentialCategory::AsrBatch
+            | CredentialCategory::AsrStreaming => self.asr_providers,
+            CredentialCategory::MediaServer => self.media_servers,
+            CredentialCategory::HttpApiServer => self.http_api_server,
+        }
+    }
+
+    pub fn allows_entity_id(&self, entity_id: &str) -> bool {
+        if let Some(category) = CredentialCategory::from_entity_id(entity_id) {
+            self.allows_category(category)
+        } else {
+            false
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(default, rename_all = "camelCase")]
+pub struct SyncScopeConfig {
+    pub projects_and_history: bool,
+    pub vocabularies: bool,
+    pub templates_and_prompts: bool,
+    pub speaker_profiles: bool,
+    pub general_settings: bool,
+    pub ai_and_asr_configs: bool,
+    pub automation_rules: bool,
+    pub media_servers: bool,
+    pub credentials: SyncCredentialScopes,
+}
+
+impl Default for SyncScopeConfig {
+    fn default() -> Self {
+        Self::from_preset(SyncPresetV1::Standard)
+    }
+}
+
+impl SyncScopeConfig {
+    pub fn from_preset(preset: SyncPresetV1) -> Self {
+        match preset {
+            SyncPresetV1::Content => Self {
+                projects_and_history: true,
+                vocabularies: false,
+                templates_and_prompts: false,
+                speaker_profiles: false,
+                general_settings: false,
+                ai_and_asr_configs: false,
+                automation_rules: false,
+                media_servers: false,
+                credentials: SyncCredentialScopes::none(),
+            },
+            SyncPresetV1::Standard => Self {
+                projects_and_history: true,
+                vocabularies: true,
+                templates_and_prompts: true,
+                speaker_profiles: true,
+                general_settings: true,
+                ai_and_asr_configs: true,
+                automation_rules: false,
+                media_servers: false,
+                credentials: SyncCredentialScopes::default(),
+            },
+            SyncPresetV1::Full => Self {
+                projects_and_history: true,
+                vocabularies: true,
+                templates_and_prompts: true,
+                speaker_profiles: true,
+                general_settings: true,
+                ai_and_asr_configs: true,
+                automation_rules: true,
+                media_servers: true,
+                credentials: SyncCredentialScopes::all(),
+            },
+        }
+    }
+
+    /// Legacy v2 preset mapping without credentials (used for migrating v2 vaults cleanly).
+    pub fn from_legacy_v2_preset(preset: SyncPresetV1) -> Self {
+        let mut scope = Self::from_preset(preset);
+        scope.credentials = SyncCredentialScopes::none();
+        scope.media_servers = false;
+        scope
+    }
+
+    pub fn matched_preset(&self) -> Option<SyncPresetV1> {
+        if *self == Self::from_preset(SyncPresetV1::Content) {
+            Some(SyncPresetV1::Content)
+        } else if *self == Self::from_preset(SyncPresetV1::Standard) {
+            Some(SyncPresetV1::Standard)
+        } else if *self == Self::from_preset(SyncPresetV1::Full) {
+            Some(SyncPresetV1::Full)
+        } else {
+            None
+        }
+    }
+
+    pub fn allows_entity_kind(&self, kind: SyncEntityKind) -> bool {
+        match kind {
+            SyncEntityKind::Project
+            | SyncEntityKind::HistoryItem
+            | SyncEntityKind::HistoryTranscript
+            | SyncEntityKind::HistorySummary
+            | SyncEntityKind::TranscriptSnapshot => self.projects_and_history,
+            SyncEntityKind::VocabularySet | SyncEntityKind::VocabularyRule => self.vocabularies,
+            SyncEntityKind::SummaryTemplate | SyncEntityKind::PolishPreset => {
+                self.templates_and_prompts
+            }
+            SyncEntityKind::SpeakerProfile => self.speaker_profiles,
+            SyncEntityKind::Setting => {
+                self.general_settings
+                    || self.templates_and_prompts
+                    || self.ai_and_asr_configs
+                    || self.media_servers
+            }
+            SyncEntityKind::AutomationProfile | SyncEntityKind::AutomationRule => {
+                self.automation_rules
+            }
+            SyncEntityKind::CredentialProfile => self.credentials.any_enabled(),
+        }
+    }
+
+    pub fn allows_setting_key(&self, key: &str) -> bool {
+        match key {
+            "language" | "enableTimeline" | "enableITN" | "batchVadEnabled" | "vadBufferSize"
+            | "maxConcurrent" => self.general_settings,
+            "summaryEnabled"
+            | "summaryTemplateId"
+            | "translationLanguage"
+            | "polishKeywords"
+            | "polishPresetId"
+            | "polishContext"
+            | "polishScenario" => self.templates_and_prompts,
+            "llmSettings" | "asr" => self.ai_and_asr_configs,
+            "mediaServers" | "activeMediaServerId" => self.media_servers,
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "snake_case")]
+pub enum CredentialCategory {
+    LlmProvider,
+    LlmModel,
+    AsrOnline,
+    AsrBatch,
+    AsrStreaming,
+    MediaServer,
+    HttpApiServer,
+}
+
+impl CredentialCategory {
+    pub fn entity_prefix(self) -> &'static str {
+        match self {
+            Self::LlmProvider => "llm_provider::",
+            Self::LlmModel => "llm_model::",
+            Self::AsrOnline => "asr_online::",
+            Self::AsrBatch => "asr_batch::",
+            Self::AsrStreaming => "asr_streaming::",
+            Self::MediaServer => "media_server::",
+            Self::HttpApiServer => "http_api_server::",
+        }
+    }
+
+    pub fn entity_id(self, target_id: &str) -> String {
+        format!("{}{target_id}", self.entity_prefix())
+    }
+
+    pub fn from_entity_id(entity_id: &str) -> Option<Self> {
+        if entity_id.starts_with("llm_provider::") {
+            Some(Self::LlmProvider)
+        } else if entity_id.starts_with("llm_model::") {
+            Some(Self::LlmModel)
+        } else if entity_id.starts_with("asr_online::") {
+            Some(Self::AsrOnline)
+        } else if entity_id.starts_with("asr_batch::") {
+            Some(Self::AsrBatch)
+        } else if entity_id.starts_with("asr_streaming::") {
+            Some(Self::AsrStreaming)
+        } else if entity_id.starts_with("media_server::") {
+            Some(Self::MediaServer)
+        } else if entity_id.starts_with("http_api_server::") {
+            Some(Self::HttpApiServer)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct SyncedCredentialPayload {
+    pub category: CredentialCategory,
+    pub target_id: String,
+    pub fields: BTreeMap<String, String>,
+    #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
+    pub updated_at_ms: u64,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -47,6 +297,8 @@ pub struct SyncStatusSnapshot {
     pub provider_id: Option<String>,
     pub vault_id: Option<String>,
     pub preset: Option<SyncPresetV1>,
+    #[serde(default)]
+    pub scope: Option<SyncScopeConfig>,
     #[cfg_attr(
         feature = "specta",
         specta(type = Option<specta_typescript::Number>)

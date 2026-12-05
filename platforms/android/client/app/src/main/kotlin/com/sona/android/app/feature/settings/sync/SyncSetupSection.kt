@@ -20,12 +20,15 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -65,6 +68,7 @@ import com.sona.android.application.sync.SYNC_PROVIDER_PRESETS
 import com.sona.android.application.sync.SyncPreset
 import com.sona.android.application.sync.SyncProtocolType
 import com.sona.android.application.sync.SyncProviderConfig
+import com.sona.android.application.sync.SyncScopeConfig
 import com.sona.android.application.sync.SyncUrlValidationError
 import com.sona.android.application.sync.WebDavSyncProvider
 import com.sona.android.application.sync.WellKnownS3ProviderId
@@ -96,6 +100,7 @@ internal data class SyncSetupFormState(
     val confirmPassword: String = "",
     val vaultId: String = "",
     val selectedPresetScope: SyncPreset = SyncPreset.STANDARD,
+    val scope: SyncScopeConfig = SyncScopeConfig.fromPreset(SyncPreset.STANDARD),
     val createRecoveryKey: Boolean = true,
 ) {
     fun activeProviderConfig(): SyncProviderConfig = when (protocolType) {
@@ -128,6 +133,8 @@ internal fun SyncSetupSection(
     onTestProvider: (SyncProviderConfig) -> Unit,
     onClearTestStatus: () -> Unit,
     onSubmitConnect: (SyncProviderConfig) -> Unit,
+    onUpgradeRemoteVault: ((SyncProviderConfig, String, String, SyncScopeConfig) -> Unit)? = null,
+    onClearUpgradePrompt: () -> Unit = {},
 ) {
     var webDavPresetDialogVisible by rememberSaveable { mutableStateOf(false) }
     var s3PresetDialogVisible by rememberSaveable { mutableStateOf(false) }
@@ -754,10 +761,39 @@ internal fun SyncSetupSection(
                     preset = preset,
                     selected = form.selectedPresetScope == preset,
                     enabled = !state.busy,
-                    onSelect = { onFormChange(form.copy(selectedPresetScope = preset)) },
+                    onSelect = {
+                        onFormChange(
+                            form.copy(
+                                selectedPresetScope = preset,
+                                scope = SyncScopeConfig.fromPreset(preset),
+                            ),
+                        )
+                    },
                 )
             }
         }
+
+        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+        Text(
+            text = stringResource(R.string.sync_customize_modules_secrets),
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.primary,
+        )
+
+        SyncScopeMatrix(
+            value = form.scope,
+            onChange = { nextScope ->
+                onFormChange(
+                    form.copy(
+                        scope = nextScope,
+                        selectedPresetScope = nextScope.matchedPreset() ?: form.selectedPresetScope,
+                    ),
+                )
+            },
+            enabled = !state.busy,
+        )
 
         SyncToggleRow(
             headline = stringResource(R.string.sync_create_recovery_key_label),
@@ -767,7 +803,65 @@ internal fun SyncSetupSection(
         )
     }
 
-    // 5. Validation Error & Save & Enable Button
+    // 5. V2 -> V3 Remote Upgrade Prompt / Validation Error & Save & Enable Button
+    state.upgradeRequiredVaultId?.let { legacyVaultId ->
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.tertiaryContainer,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Warning,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.sync_v2_upgrade_prompt, legacyVaultId),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                    )
+                }
+                if (onUpgradeRemoteVault != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = onClearUpgradePrompt,
+                            enabled = !state.busy,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(stringResource(R.string.action_cancel))
+                        }
+                        Button(
+                            onClick = {
+                                onUpgradeRemoteVault(
+                                    form.activeProviderConfig(),
+                                    legacyVaultId,
+                                    form.masterPassword,
+                                    form.scope,
+                                )
+                            },
+                            enabled = !state.busy && form.masterPassword.isNotBlank(),
+                            modifier = Modifier.weight(1.4f),
+                        ) {
+                            Text(stringResource(R.string.sync_upgrade_v2_to_v3_action))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     (validationErrorRes ?: externalErrorRes)?.let { errRes ->
         Surface(
             shape = RoundedCornerShape(18.dp),

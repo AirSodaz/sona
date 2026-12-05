@@ -82,6 +82,7 @@ import com.sona.android.app.ui.theme.LocalSonaSemanticColors
 import com.sona.android.application.sync.SyncConflictResolution
 import com.sona.android.application.sync.SyncLifecycleState
 import com.sona.android.application.sync.SyncPreset
+import com.sona.android.application.sync.SyncScopeConfig
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -92,6 +93,9 @@ internal fun SyncConnectedSection(
     onLock: () -> Unit,
     onOpenPairDevice: () -> Unit,
     onChangePreset: (SyncPreset) -> Unit,
+    onUpdateScope: (SyncScopeConfig) -> Unit = { scope ->
+        onChangePreset(scope.matchedPreset() ?: SyncPreset.STANDARD)
+    },
     onGenerateRecoveryKey: () -> Unit,
     onExportRecoveryKey: (String) -> Unit,
     onConsumeRecoveryKey: () -> Unit,
@@ -110,6 +114,11 @@ internal fun SyncConnectedSection(
     ) { uri -> uri?.let { onExportRecoveryKey(it.toString()) } }
 
     var pendingShrinkPreset by remember { mutableStateOf<SyncPreset?>(null) }
+    val committedScope = remember(state.status.scope, state.status.preset) {
+        state.status.scope ?: SyncScopeConfig.fromPreset(state.status.preset ?: SyncPreset.STANDARD)
+    }
+    var draftScope by remember(committedScope) { mutableStateOf(committedScope) }
+    val hasPendingScopeChanges = draftScope != committedScope
     var securityExpanded by rememberSaveable(state.recoveryKey != null) {
         mutableStateOf(state.recoveryKey != null)
     }
@@ -261,7 +270,12 @@ internal fun SyncConnectedSection(
                     SyncMetricTile(
                         icon = Icons.Rounded.Layers,
                         label = stringResource(R.string.sync_metric_scope),
-                        value = state.status.preset?.let { stringResource(it.labelRes()) } ?: "-",
+                        value = committedScope.matchedPreset()?.let { stringResource(it.labelRes()) }
+                            ?: if (state.status.scope != null) {
+                                stringResource(R.string.sync_preset_custom)
+                            } else {
+                                "-"
+                            },
                         modifier = Modifier.weight(1f),
                     )
                     SyncMetricTile(
@@ -389,40 +403,27 @@ internal fun SyncConnectedSection(
         }
     }
 
-    // 2. Sync Scope Section (Direct Mobile Selection + Shrink Confirmation Dialog)
+    // 2. Granular Sync Scope Matrix (Non-Destructive Per-Device Control)
     InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
         Column(
-            modifier = Modifier
-                .padding(horizontal = 18.dp, vertical = 16.dp)
-                .selectableGroup(),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = stringResource(R.string.sync_preset),
+                text = stringResource(R.string.sync_customize_modules_secrets),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.primary,
             )
 
-            SyncPreset.entries.forEach { preset ->
-                val isSelected = state.status.preset == preset
-                val onPresetTap = {
-                    val current = state.status.preset
-                    if (current != preset) {
-                        if (current != null && isPresetShrink(current, preset)) {
-                            pendingShrinkPreset = preset
-                        } else {
-                            onChangePreset(preset)
-                        }
-                    }
-                }
-                SyncPresetOptionRow(
-                    preset = preset,
-                    selected = isSelected,
-                    enabled = !state.busy && !isSyncing,
-                    onSelect = onPresetTap,
-                )
-            }
+            SyncScopeMatrix(
+                value = draftScope,
+                onChange = { draftScope = it },
+                enabled = !state.busy && !isSyncing,
+                hasPendingChanges = hasPendingScopeChanges,
+                onApply = { onUpdateScope(draftScope) },
+                onCancel = { draftScope = committedScope },
+            )
         }
     }
 

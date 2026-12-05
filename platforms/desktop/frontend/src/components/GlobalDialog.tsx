@@ -255,7 +255,7 @@ export function GlobalDialog(): React.JSX.Element | null {
           <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
             <input
               ref={inputRef}
-              type="text"
+              type={options.inputType ?? 'text'}
               className="input"
               value={inputValue}
               onChange={(e) => setInputValue(e.target.value)}

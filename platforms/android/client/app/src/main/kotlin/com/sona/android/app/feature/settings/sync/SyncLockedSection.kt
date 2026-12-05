@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -24,6 +25,7 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -54,17 +56,24 @@ internal fun SyncLockedSection(
 ) {
     var unlockMethod by remember { mutableStateOf("password") }
     var providerSecret by remember { mutableStateOf("") }
+    var manualProviderSecret by remember(state.hasSavedProviderCredential) {
+        mutableStateOf(!state.hasSavedProviderCredential)
+    }
     var masterOrRecovery by remember { mutableStateOf("") }
     val isS3 = state.status.providerId == "s3" || state.pairingInfo?.endpoint != null
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
 
-    val canUnlock = !state.busy && providerSecret.isNotBlank() && masterOrRecovery.isNotBlank()
+    val needsManualProviderSecret = !state.hasSavedProviderCredential || manualProviderSecret
+    val canUnlock = !state.busy &&
+        (!needsManualProviderSecret || providerSecret.isNotBlank()) &&
+        masterOrRecovery.isNotBlank()
     val submitUnlock = {
+        val effectiveProviderSecret = if (needsManualProviderSecret) providerSecret else ""
         if (unlockMethod == "recovery") {
-            onUnlockWithRecovery(providerSecret, masterOrRecovery)
+            onUnlockWithRecovery(effectiveProviderSecret, masterOrRecovery)
         } else {
-            onUnlock(providerSecret, masterOrRecovery)
+            onUnlock(effectiveProviderSecret, masterOrRecovery)
         }
     }
 
@@ -145,16 +154,49 @@ internal fun SyncLockedSection(
                 }
             }
 
-            SecretField(
-                value = providerSecret,
-                onChange = { providerSecret = it },
-                labelRes = if (isS3) R.string.sync_s3_secret_access_key else R.string.sync_provider_password,
-                enabled = !state.busy,
-                imeAction = ImeAction.Next,
-                keyboardActions = KeyboardActions(
-                    onNext = { focusManager.moveFocus(FocusDirection.Down) },
-                ),
-            )
+            if (needsManualProviderSecret) {
+                SecretField(
+                    value = providerSecret,
+                    onChange = { providerSecret = it },
+                    labelRes = if (isS3) R.string.sync_s3_secret_access_key else R.string.sync_provider_password,
+                    enabled = !state.busy,
+                    imeAction = ImeAction.Next,
+                    keyboardActions = KeyboardActions(
+                        onNext = { focusManager.moveFocus(FocusDirection.Down) },
+                    ),
+                )
+            } else {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Key,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = stringResource(R.string.sync_provider_secret_saved),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = { manualProviderSecret = true },
+                            enabled = !state.busy,
+                        ) {
+                            Text(stringResource(R.string.sync_change_provider_password_link))
+                        }
+                    }
+                }
+            }
 
             SecretField(
                 value = masterOrRecovery,

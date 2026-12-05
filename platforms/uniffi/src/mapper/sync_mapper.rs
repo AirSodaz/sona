@@ -2,9 +2,10 @@ use crate::FfiSecret;
 use serde_json::Value;
 use sona_core::sync::{
     HybridLogicalClock, SyncCausalContext, SyncConflictDetail, SyncConflictKind,
-    SyncConflictResolution, SyncConflictSummary, SyncEntityKey, SyncEntityKind, SyncErrorSnapshot,
-    SyncJoinPreview, SyncLifecycleState, SyncOperation, SyncOperationKind, SyncPresetV1,
-    SyncProviderDescriptor, SyncRunResult, SyncStatusSnapshot, SyncVersion,
+    SyncConflictResolution, SyncConflictSummary, SyncCredentialScopes, SyncEntityKey,
+    SyncEntityKind, SyncErrorSnapshot, SyncJoinPreview, SyncLifecycleState, SyncOperation,
+    SyncOperationKind, SyncPresetV1, SyncProviderDescriptor, SyncRunResult, SyncScopeConfig,
+    SyncStatusSnapshot, SyncVersion,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -14,6 +15,33 @@ pub enum FfiSyncPresetV1 {
     Content,
     Standard,
     Full,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiPairingSecretModeV1 {
+    Pin,
+    MasterPassword,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FfiSyncCredentialScopesV1 {
+    pub llm_providers: bool,
+    pub asr_providers: bool,
+    pub media_servers: bool,
+    pub http_api_server: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FfiSyncScopeConfigV1 {
+    pub projects_and_history: bool,
+    pub vocabularies: bool,
+    pub templates_and_prompts: bool,
+    pub speaker_profiles: bool,
+    pub general_settings: bool,
+    pub ai_and_asr_configs: bool,
+    pub automation_rules: bool,
+    pub media_servers: bool,
+    pub credentials: FfiSyncCredentialScopesV1,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -70,6 +98,7 @@ pub struct FfiSyncStatusSnapshotV1 {
     pub provider_id: Option<String>,
     pub vault_id: Option<String>,
     pub preset: Option<FfiSyncPresetV1>,
+    pub scope: Option<FfiSyncScopeConfigV1>,
     pub last_success_at_ms: Option<u64>,
     pub pending_operation_count: u64,
     pub conflict_count: u64,
@@ -191,6 +220,7 @@ pub struct FfiSyncProviderInputV1 {
 pub struct FfiSyncCreateRequestV1 {
     pub provider: FfiSyncProviderInputV1,
     pub preset: FfiSyncPresetV1,
+    pub scope: Option<FfiSyncScopeConfigV1>,
     pub master_password: Arc<FfiSecret>,
     pub create_recovery_key: bool,
     pub vault_id: Option<String>,
@@ -201,6 +231,72 @@ pub struct FfiSyncJoinRequestV1 {
     pub provider: FfiSyncProviderInputV1,
     pub vault_id: String,
     pub master_password: Arc<FfiSecret>,
+    pub scope: Option<FfiSyncScopeConfigV1>,
+}
+
+#[derive(Clone, uniffi::Object)]
+pub struct FfiPairingBundleV1 {
+    token: String,
+    pin: Option<String>,
+    includes_provider_secret: bool,
+    includes_vault_key: bool,
+    vault_id: String,
+    provider_id: String,
+}
+
+impl std::fmt::Debug for FfiPairingBundleV1 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FfiPairingBundleV1")
+            .field("token", &"<redacted>")
+            .field("pin", &self.pin.as_ref().map(|_| "<redacted>"))
+            .field("includes_provider_secret", &self.includes_provider_secret)
+            .field("includes_vault_key", &self.includes_vault_key)
+            .field("vault_id", &self.vault_id)
+            .field("provider_id", &self.provider_id)
+            .finish()
+    }
+}
+
+#[uniffi::export]
+impl FfiPairingBundleV1 {
+    pub fn token(&self) -> String {
+        self.token.clone()
+    }
+
+    pub fn pin(&self) -> Option<String> {
+        self.pin.clone()
+    }
+
+    pub fn includes_provider_secret(&self) -> bool {
+        self.includes_provider_secret
+    }
+
+    pub fn includes_vault_key(&self) -> bool {
+        self.includes_vault_key
+    }
+
+    pub fn vault_id(&self) -> String {
+        self.vault_id.clone()
+    }
+
+    pub fn provider_id(&self) -> String {
+        self.provider_id.clone()
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiSyncCreatePairingBundleRequestV1 {
+    pub mode: FfiPairingSecretModeV1,
+    pub include_provider_secret: bool,
+    pub master_password: Option<Arc<FfiSecret>>,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiSyncJoinWithPairingTokenRequestV1 {
+    pub token: Arc<FfiSecret>,
+    pub secret: Arc<FfiSecret>,
+    pub provider_password: Option<Arc<FfiSecret>>,
+    pub scope: Option<FfiSyncScopeConfigV1>,
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -311,6 +407,82 @@ impl From<SyncErrorSnapshot> for FfiSyncErrorSnapshotV1 {
     }
 }
 
+impl From<SyncCredentialScopes> for FfiSyncCredentialScopesV1 {
+    fn from(value: SyncCredentialScopes) -> Self {
+        Self {
+            llm_providers: value.llm_providers,
+            asr_providers: value.asr_providers,
+            media_servers: value.media_servers,
+            http_api_server: value.http_api_server,
+        }
+    }
+}
+
+impl From<FfiSyncCredentialScopesV1> for SyncCredentialScopes {
+    fn from(value: FfiSyncCredentialScopesV1) -> Self {
+        Self {
+            llm_providers: value.llm_providers,
+            asr_providers: value.asr_providers,
+            media_servers: value.media_servers,
+            http_api_server: value.http_api_server,
+        }
+    }
+}
+
+impl From<SyncScopeConfig> for FfiSyncScopeConfigV1 {
+    fn from(value: SyncScopeConfig) -> Self {
+        Self {
+            projects_and_history: value.projects_and_history,
+            vocabularies: value.vocabularies,
+            templates_and_prompts: value.templates_and_prompts,
+            speaker_profiles: value.speaker_profiles,
+            general_settings: value.general_settings,
+            ai_and_asr_configs: value.ai_and_asr_configs,
+            automation_rules: value.automation_rules,
+            media_servers: value.media_servers,
+            credentials: value.credentials.into(),
+        }
+    }
+}
+
+impl From<FfiSyncScopeConfigV1> for SyncScopeConfig {
+    fn from(value: FfiSyncScopeConfigV1) -> Self {
+        Self {
+            projects_and_history: value.projects_and_history,
+            vocabularies: value.vocabularies,
+            templates_and_prompts: value.templates_and_prompts,
+            speaker_profiles: value.speaker_profiles,
+            general_settings: value.general_settings,
+            ai_and_asr_configs: value.ai_and_asr_configs,
+            automation_rules: value.automation_rules,
+            media_servers: value.media_servers,
+            credentials: value.credentials.into(),
+        }
+    }
+}
+
+impl From<FfiPairingSecretModeV1> for sona_sync::PairingSecretMode {
+    fn from(value: FfiPairingSecretModeV1) -> Self {
+        match value {
+            FfiPairingSecretModeV1::Pin => Self::Pin,
+            FfiPairingSecretModeV1::MasterPassword => Self::MasterPassword,
+        }
+    }
+}
+
+impl From<sona_sync::PairingBundle> for FfiPairingBundleV1 {
+    fn from(value: sona_sync::PairingBundle) -> Self {
+        Self {
+            token: value.token,
+            pin: value.pin,
+            includes_provider_secret: value.includes_provider_secret,
+            includes_vault_key: value.includes_vault_key,
+            vault_id: value.vault_id,
+            provider_id: value.provider_id,
+        }
+    }
+}
+
 impl From<SyncStatusSnapshot> for FfiSyncStatusSnapshotV1 {
     fn from(value: SyncStatusSnapshot) -> Self {
         Self {
@@ -318,6 +490,7 @@ impl From<SyncStatusSnapshot> for FfiSyncStatusSnapshotV1 {
             provider_id: value.provider_id,
             vault_id: value.vault_id,
             preset: value.preset.map(Into::into),
+            scope: value.scope.map(Into::into),
             last_success_at_ms: value.last_success_at_ms,
             pending_operation_count: value.pending_operation_count,
             conflict_count: value.conflict_count,
@@ -521,6 +694,7 @@ mod tests {
             provider_id: Some("webdav".to_string()),
             vault_id: Some("vault-1".to_string()),
             preset: Some(SyncPresetV1::Full),
+            scope: None,
             last_success_at_ms: Some(42),
             pending_operation_count: 5,
             conflict_count: 2,
@@ -589,6 +763,7 @@ mod tests {
                 configuration_json: "{}".to_string(),
             },
             preset: FfiSyncPresetV1::Standard,
+            scope: None,
             master_password: FfiSecret::new("hunter2".to_string()),
             create_recovery_key: true,
             vault_id: None,

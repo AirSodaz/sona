@@ -9,17 +9,20 @@ mod runtime;
 mod vault;
 
 pub use application::{
-    DiscoveredVaultSummary, JsonFileSyncConfigStore, SyncApplication, SyncApplicationConfig,
-    SyncApplicationEnvironment, SyncApplicationError, SyncConfigStore, SyncCreateResult,
-    SyncPairingInfo, SyncPresetChangeError, SyncProvider, SyncProviderFactory, SyncProviderInput,
-    SyncProviderRegistry, SyncRetryState, SyncStatusContext, SystemSyncApplicationEnvironment,
-    apply_sync_run_result, build_sync_status, change_sync_preset, disabled_sync_status,
+    DiscoveredVaultSummary, JsonFileSyncConfigStore, PairingBundle, PairingSecretMode,
+    SyncApplication, SyncApplicationConfig, SyncApplicationEnvironment, SyncApplicationError,
+    SyncConfigStore, SyncCreateResult, SyncPairingInfo, SyncPresetChangeError, SyncProvider,
+    SyncProviderFactory, SyncProviderInput, SyncProviderRegistry, SyncRetryState,
+    SyncStatusContext, SystemSyncApplicationEnvironment, apply_sync_run_result, build_sync_status,
+    build_sync_status_with_scope, change_sync_preset, disabled_sync_status,
     is_retryable_sync_error, run_sync_cycle, sync_error_code,
 };
 pub use backoff::SyncBackoffPolicy;
 pub use crypto::{
-    CreatedVault, PasswordKeySlotV1, RecoveryKeySlotV1, VaultHeaderV1, change_master_password,
-    create_vault, open_json, seal_json, unlock_with_master_password, unlock_with_recovery_key,
+    CreatedVault, PairingPayloadV3, PasswordKeySlotV1, RecoveryKeySlotV1, VaultHeaderV1,
+    change_master_password, create_vault, decode_encrypted_pairing_token, derive_credential_subkey,
+    encode_encrypted_pairing_token, generate_pairing_pin, open_credential_envelope, open_json,
+    seal_credential_envelope, seal_json, unlock_with_master_password, unlock_with_recovery_key,
 };
 pub use legacy_backup::{
     LegacyRemoteBackupEntry, LegacyRemoteBackupService, legacy_provider_credential_key,
@@ -32,7 +35,8 @@ pub use protocol::{
 pub use runtime::{SyncRuntime, load_remote_state_for_join};
 pub use vault::{
     CreatedRemoteVault, OpenedRemoteVault, change_remote_master_password, create_remote_vault,
-    open_remote_vault_with_password, open_remote_vault_with_password_or_recovery_key,
-    open_remote_vault_with_recovery_key, open_remote_vault_with_vault_key,
-    regenerate_remote_recovery_key, update_remote_vault_preset, vault_header_object_key,
+    load_remote_header_raw, open_remote_vault_with_password,
+    open_remote_vault_with_password_or_recovery_key, open_remote_vault_with_recovery_key,
+    open_remote_vault_with_vault_key, regenerate_remote_recovery_key, update_remote_vault_preset,
+    upgrade_remote_vault_v2_to_v3, vault_header_object_key,
 };

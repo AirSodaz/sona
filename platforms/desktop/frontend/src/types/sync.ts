@@ -1,19 +1,28 @@
-import type { SyncPresetV1, SyncStatusSnapshot } from '../bindings';
+import type {
+  SyncCredentialScopes_Serialize as SyncCredentialScopes,
+  SyncPresetV1,
+  SyncScopeConfig_Serialize as SyncScopeConfig,
+  SyncStatusSnapshot,
+} from '../bindings';
 
 export type {
+  CredentialCategory,
   SyncConflictDetail,
   SyncConflictKind,
   SyncConflictResolution,
   SyncConflictSummary,
+  SyncCredentialScopes_Serialize as SyncCredentialScopes,
   SyncEntityKey,
   SyncEntityKind,
   SyncErrorSnapshot,
+  SyncedCredentialPayload,
   SyncJoinPreview,
   SyncLifecycleState,
   SyncOperation,
   SyncPresetV1,
   SyncProviderDescriptor,
   SyncRunResult,
+  SyncScopeConfig_Serialize as SyncScopeConfig,
   SyncStatusSnapshot,
 } from '../bindings';
 
@@ -75,6 +84,7 @@ export interface SyncCreateRequest {
   provider: SyncProviderTransportInput | WebDavObjectStoreConfig | S3ObjectStoreConfig;
   vaultId?: string;
   preset: SyncPresetV1;
+  scope?: SyncScopeConfig;
   masterPassword: string;
   createRecoveryKey: boolean;
 }
@@ -96,13 +106,53 @@ export interface SyncPreviewJoinRequest {
   masterPassword: string;
 }
 
-export type SyncJoinRequest = SyncPreviewJoinRequest;
+export interface SyncJoinRequest extends SyncPreviewJoinRequest {
+  scope?: SyncScopeConfig;
+}
 
 export type SyncPreviewJoinTransportRequest = Omit<SyncPreviewJoinRequest, 'provider'> & {
   provider: SyncProviderTransportInput;
 };
 
-export type SyncJoinTransportRequest = SyncPreviewJoinTransportRequest;
+export type SyncJoinTransportRequest = Omit<SyncJoinRequest, 'provider'> & {
+  provider: SyncProviderTransportInput;
+};
+
+export type PairingSecretMode = 'pin' | 'master_password';
+
+export interface PairingBundle {
+  token: string;
+  pin?: string | null;
+  includesProviderSecret: boolean;
+  includesVaultKey: boolean;
+  vaultId: string;
+  providerId: string;
+}
+
+export interface SyncCreatePairingBundleRequest {
+  mode: PairingSecretMode;
+  includeProviderSecret?: boolean;
+  masterPassword?: string;
+}
+
+export interface SyncJoinWithPairingTokenRequest {
+  token: string;
+  secret: string;
+  providerPassword?: string;
+  scope?: SyncScopeConfig;
+}
+
+export interface SyncUpgradeVaultRequest {
+  provider: SyncProviderTransportInput | WebDavObjectStoreConfig | S3ObjectStoreConfig;
+  vaultId: string;
+  masterPassword: string;
+}
+
+export interface SyncUpgradeVaultTransportRequest {
+  provider: SyncProviderTransportInput;
+  vaultId: string;
+  masterPassword: string;
+}
 
 export interface SyncUnlockRequest {
   providerPassword: string;
@@ -119,11 +169,79 @@ export interface SyncChangePasswordRequest {
   nextMasterPassword: string;
 }
 
+export function defaultSyncCredentialScopes(
+  preset: SyncPresetV1 = 'standard'
+): SyncCredentialScopes {
+  if (preset === 'content') {
+    return {
+      llmProviders: false,
+      asrProviders: false,
+      mediaServers: false,
+      httpApiServer: false,
+    };
+  }
+  if (preset === 'full') {
+    return {
+      llmProviders: true,
+      asrProviders: true,
+      mediaServers: true,
+      httpApiServer: true,
+    };
+  }
+  return {
+    llmProviders: true,
+    asrProviders: true,
+    mediaServers: false,
+    httpApiServer: false,
+  };
+}
+
+export function defaultSyncScopeConfig(preset: SyncPresetV1 = 'standard'): SyncScopeConfig {
+  if (preset === 'content') {
+    return {
+      projectsAndHistory: true,
+      vocabularies: false,
+      templatesAndPrompts: false,
+      speakerProfiles: false,
+      generalSettings: false,
+      aiAndAsrConfigs: false,
+      automationRules: false,
+      mediaServers: false,
+      credentials: defaultSyncCredentialScopes('content'),
+    };
+  }
+  if (preset === 'full') {
+    return {
+      projectsAndHistory: true,
+      vocabularies: true,
+      templatesAndPrompts: true,
+      speakerProfiles: true,
+      generalSettings: true,
+      aiAndAsrConfigs: true,
+      automationRules: true,
+      mediaServers: true,
+      credentials: defaultSyncCredentialScopes('full'),
+    };
+  }
+  return {
+    projectsAndHistory: true,
+    vocabularies: true,
+    templatesAndPrompts: true,
+    speakerProfiles: true,
+    generalSettings: true,
+    aiAndAsrConfigs: true,
+    automationRules: false,
+    mediaServers: false,
+    credentials: defaultSyncCredentialScopes('standard'),
+  };
+}
+
 export const DISABLED_SYNC_STATUS: SyncStatusSnapshot = {
   state: 'disabled',
   providerId: null,
   vaultId: null,
   preset: null,
+  scope: null,
   lastSuccessAtMs: null,
   pendingOperationCount: 0,
   conflictCount: 0,

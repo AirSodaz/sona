@@ -4,21 +4,30 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sona_core::sync::{
-    SyncConflictDetail, SyncConflictResolution, SyncConflictSummary, SyncError, SyncErrorSnapshot,
-    SyncLifecycleState, SyncLocalRepository, SyncObjectStore, SyncPresetV1, SyncRepositoryFactory,
-    SyncRunResult, SyncSecretStore, SyncStatusSnapshot,
+    LocalCredentialRecord, SYNC_LEGACY_PROTOCOL_VERSION_V2, SYNC_PROTOCOL_VERSION,
+    SyncConflictDetail, SyncConflictResolution, SyncConflictSummary, SyncCredentialScopes,
+    SyncCredentialStorePort, SyncError, SyncErrorSnapshot, SyncLifecycleState, SyncLocalRepository,
+    SyncObjectStore, SyncPresetV1, SyncRepositoryFactory, SyncRunResult, SyncScopeConfig,
+    SyncSecretStore, SyncStatusSnapshot,
 };
 use tokio::sync::Mutex;
 
+use crate::crypto::{
+    PairingPayloadV3, decode_encrypted_pairing_token, derive_credential_subkey,
+    encode_encrypted_pairing_token, generate_pairing_pin, open_credential_envelope,
+    seal_credential_envelope,
+};
 use crate::runtime::load_remote_state_for_join;
 use crate::vault::{
-    OpenedRemoteVault, change_remote_master_password, create_remote_vault,
+    OpenedRemoteVault, change_remote_master_password, create_remote_vault, load_remote_header_raw,
     open_remote_vault_with_password, open_remote_vault_with_password_or_recovery_key,
     open_remote_vault_with_recovery_key, open_remote_vault_with_vault_key,
-    regenerate_remote_recovery_key, update_remote_vault_preset,
+    regenerate_remote_recovery_key, update_remote_vault_preset, upgrade_remote_vault_v2_to_v3,
 };
 use crate::{SyncBackoffPolicy, SyncRuntime};
 
@@ -180,6 +189,29 @@ pub struct SyncCreateResult {
 pub struct DiscoveredVaultSummary {
     pub vault_id: String,
     pub preset: SyncPresetV1,
+    #[serde(default)]
+    pub protocol_version: u64,
+    #[serde(default)]
+    pub needs_upgrade: bool,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PairingSecretMode {
+    Pin,
+    MasterPassword,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingBundle {
+    pub token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<String>,
+    pub includes_provider_secret: bool,
+    pub includes_vault_key: bool,
+    pub vault_id: String,
+    pub provider_id: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -220,6 +252,7 @@ pub struct SyncApplication {
     repository_factory: Arc<dyn SyncRepositoryFactory>,
     providers: SyncProviderRegistry,
     secret_store: Arc<dyn SyncSecretStore>,
+    credential_store: Option<Arc<dyn SyncCredentialStorePort>>,
     environment: Arc<dyn SyncApplicationEnvironment>,
     lifecycle: Mutex<()>,
     session: Mutex<Option<UnlockedSession>>,
@@ -240,12 +273,21 @@ impl SyncApplication {
             repository_factory,
             providers,
             secret_store,
+            credential_store: None,
             environment,
             lifecycle: Mutex::new(()),
             session: Mutex::new(None),
             syncing: AtomicBool::new(false),
             manually_locked: AtomicBool::new(false),
         }
+    }
+
+    pub fn with_credential_store(
+        mut self,
+        credential_store: Arc<dyn SyncCredentialStorePort>,
+    ) -> Self {
+        self.credential_store = Some(credential_store);
+        self
     }
 
     pub async fn status(&self) -> Result<SyncStatusSnapshot, SyncApplicationError> {
@@ -261,8 +303,9 @@ impl SyncApplication {
             )
         })?;
         let runtime = repository.runtime_repository().load_runtime_state()?;
+        let effective_scope = config.scope.unwrap_or(runtime.scope);
         let unlocked = self.session.lock().await.is_some();
-        Ok(build_sync_status(
+        Ok(build_sync_status_with_scope(
             SyncStatusContext {
                 provider_id: config.provider_id,
                 vault_id: config.vault_id,
@@ -273,8 +316,23 @@ impl SyncApplication {
                 pending_operation_count: repository.pending_operation_count()?,
                 conflict_count: repository.unresolved_conflict_count()?,
             },
+            Some(effective_scope),
             &config.retry,
         ))
+    }
+
+    pub async fn has_saved_provider_credential(&self) -> Result<bool, SyncApplicationError> {
+        let Some(config) = self.config_store.load()? else {
+            return Ok(false);
+        };
+        let provider_key = self
+            .providers
+            .credential_secret_key(&config.provider_id, &config.vault_id)?;
+        Ok(self
+            .secret_store
+            .read_secret(&provider_key)
+            .await?
+            .is_some())
     }
 
     pub async fn test_provider(
@@ -327,12 +385,17 @@ impl SyncApplication {
         let mut discovered = Vec::new();
         for vault_id in vault_ids {
             if let Ok((header, _)) =
-                crate::vault::load_remote_header(provider.store.as_ref(), &vault_id).await
+                load_remote_header_raw(provider.store.as_ref(), &vault_id).await
             {
-                discovered.push(DiscoveredVaultSummary {
-                    vault_id: header.vault_id,
-                    preset: header.preset,
-                });
+                let needs_upgrade = header.protocol_version == SYNC_LEGACY_PROTOCOL_VERSION_V2;
+                if header.protocol_version == SYNC_PROTOCOL_VERSION || needs_upgrade {
+                    discovered.push(DiscoveredVaultSummary {
+                        vault_id: header.vault_id,
+                        preset: header.preset,
+                        protocol_version: header.protocol_version,
+                        needs_upgrade,
+                    });
+                }
             }
         }
         Ok(discovered)
@@ -415,6 +478,24 @@ impl SyncApplication {
         master_password: &str,
         create_recovery_key: bool,
     ) -> Result<SyncCreateResult, SyncApplicationError> {
+        self.create_with_scope(
+            provider_input,
+            vault_id,
+            SyncScopeConfig::from_preset(preset),
+            master_password,
+            create_recovery_key,
+        )
+        .await
+    }
+
+    pub async fn create_with_scope(
+        &self,
+        provider_input: SyncProviderInput,
+        vault_id: Option<String>,
+        scope: SyncScopeConfig,
+        master_password: &str,
+        create_recovery_key: bool,
+    ) -> Result<SyncCreateResult, SyncApplicationError> {
         let _lifecycle = self.lifecycle.lock().await;
         self.ensure_unconfigured()?;
         let provider = self.providers.prepare(provider_input).await?;
@@ -423,7 +504,8 @@ impl SyncApplication {
             Some(id) if !id.trim().is_empty() => id.trim().to_string(),
             _ => self.environment.next_id(),
         };
-        log::info!("[Sync] Creating new remote vault {vault_id} with preset {preset:?}");
+        let preset = scope.matched_preset().unwrap_or(SyncPresetV1::Full);
+        log::info!("[Sync] Creating new remote vault {vault_id} with scope {scope:?}");
         let device_id = self.environment.next_id();
         let created = create_remote_vault(
             provider.store.as_ref(),
@@ -434,12 +516,13 @@ impl SyncApplication {
         )
         .await?;
         self.repository_factory
-            .initialize(&vault_id, &device_id, preset)?;
+            .initialize_with_scope(&vault_id, &device_id, &scope)?;
         self.config_store.save(&SyncApplicationConfig {
             provider_id: provider.descriptor.id.clone(),
             vault_id: vault_id.clone(),
             device_id: device_id.clone(),
             preset,
+            scope: Some(scope),
             provider_configuration: provider.persisted_configuration.clone(),
             retry: SyncRetryState::default(),
         })?;
@@ -486,11 +569,12 @@ impl SyncApplication {
             opened.vault_key.as_slice(),
         )
         .await?;
+        let scope = SyncScopeConfig::from_preset(opened.header.preset);
         self.repository_factory
-            .preview(
+            .preview_with_scope(
                 vault_id,
                 &self.environment.next_id(),
-                opened.header.preset,
+                &scope,
                 &remote_segments,
             )
             .map_err(Into::into)
@@ -502,6 +586,17 @@ impl SyncApplication {
         vault_id: &str,
         master_password: &str,
     ) -> Result<SyncRunResult, SyncApplicationError> {
+        self.join_with_scope(provider_input, vault_id, master_password, None)
+            .await
+    }
+
+    pub async fn join_with_scope(
+        &self,
+        provider_input: SyncProviderInput,
+        vault_id: &str,
+        master_password: &str,
+        requested_scope: Option<SyncScopeConfig>,
+    ) -> Result<SyncRunResult, SyncApplicationError> {
         let _lifecycle = self.lifecycle.lock().await;
         self.ensure_unconfigured()?;
         log::info!("[Sync] Joining remote vault {vault_id}");
@@ -512,21 +607,151 @@ impl SyncApplication {
             master_password,
         )
         .await?;
+        self.complete_join(provider, opened, requested_scope).await
+    }
+
+    pub async fn upgrade_remote_vault(
+        &self,
+        provider_input: SyncProviderInput,
+        vault_id: &str,
+        master_password: &str,
+    ) -> Result<SyncPresetV1, SyncApplicationError> {
+        let _lifecycle = self.lifecycle.lock().await;
+        let provider = self.providers.prepare(provider_input).await?;
+        let opened =
+            upgrade_remote_vault_v2_to_v3(provider.store.as_ref(), vault_id, master_password)
+                .await?;
+        Ok(opened.header.preset)
+    }
+
+    pub async fn create_pairing_bundle(
+        &self,
+        mode: PairingSecretMode,
+        include_provider_secret: bool,
+        master_password_for_envelope: Option<&str>,
+    ) -> Result<PairingBundle, SyncApplicationError> {
+        let _lifecycle = self.lifecycle.lock().await;
+        let config = self.config_store.load()?.ok_or_else(not_configured)?;
+        if !self.manually_locked.load(Ordering::SeqCst) {
+            let _ = self.restore_session(&config).await;
+        }
+        let session = self.session.lock().await;
+        let session = session.as_ref().ok_or_else(locked)?;
+        let provider_credential_b64 = if include_provider_secret {
+            Some(URL_SAFE_NO_PAD.encode(&session.provider.credential))
+        } else {
+            None
+        };
+        let (secret, pin, includes_vault_key) = match mode {
+            PairingSecretMode::Pin => {
+                let pin = generate_pairing_pin();
+                (pin.clone(), Some(pin), true)
+            }
+            PairingSecretMode::MasterPassword => {
+                let password = master_password_for_envelope
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty())
+                    .ok_or_else(|| {
+                        SyncApplicationError::Config(
+                            "Master password is required to encrypt the pairing token.".to_string(),
+                        )
+                    })?;
+                (password.to_string(), None, true)
+            }
+        };
+        let payload = PairingPayloadV3 {
+            provider_id: config.provider_id.clone(),
+            provider_configuration: config.provider_configuration.clone(),
+            provider_credential_b64,
+            vault_id: config.vault_id.clone(),
+            vault_key_b64: Some(URL_SAFE_NO_PAD.encode(session.opened.vault_key.as_slice())),
+        };
+        let token = encode_encrypted_pairing_token(&payload, &secret)?;
+        Ok(PairingBundle {
+            token,
+            pin,
+            includes_provider_secret: include_provider_secret,
+            includes_vault_key,
+            vault_id: config.vault_id,
+            provider_id: config.provider_id,
+        })
+    }
+
+    pub async fn join_with_pairing_token(
+        &self,
+        token: &str,
+        secret: &str,
+        override_provider_credential: Option<Vec<u8>>,
+        requested_scope: Option<SyncScopeConfig>,
+    ) -> Result<SyncRunResult, SyncApplicationError> {
+        let _lifecycle = self.lifecycle.lock().await;
+        self.ensure_unconfigured()?;
+        let payload = decode_encrypted_pairing_token(token, secret)?;
+        let provider_credential = if let Some(cred) =
+            override_provider_credential.filter(|c| !c.is_empty())
+        {
+            cred
+        } else if let Some(b64) = payload.provider_credential_b64.as_deref() {
+            URL_SAFE_NO_PAD.decode(b64).map_err(|_| {
+                SyncApplicationError::Config("Pairing provider credential is invalid.".to_string())
+            })?
+        } else {
+            return Err(SyncApplicationError::Config(
+                "Pairing token does not include storage credentials; enter your storage password to continue."
+                    .to_string(),
+            ));
+        };
+        let provider = self
+            .providers
+            .restore(
+                &payload.provider_id,
+                payload.provider_configuration,
+                provider_credential,
+            )
+            .await?;
+        let opened = if let Some(vault_key_b64) = payload.vault_key_b64.as_deref() {
+            let vault_key = URL_SAFE_NO_PAD.decode(vault_key_b64).map_err(|_| {
+                SyncApplicationError::Config("Pairing vault key is invalid.".to_string())
+            })?;
+            open_remote_vault_with_vault_key(provider.store.as_ref(), &payload.vault_id, &vault_key)
+                .await?
+        } else {
+            open_remote_vault_with_password_or_recovery_key(
+                provider.store.as_ref(),
+                &payload.vault_id,
+                secret,
+            )
+            .await?
+        };
+        self.complete_join(provider, opened, requested_scope).await
+    }
+
+    async fn complete_join(
+        &self,
+        provider: SyncProvider,
+        opened: OpenedRemoteVault,
+        requested_scope: Option<SyncScopeConfig>,
+    ) -> Result<SyncRunResult, SyncApplicationError> {
+        let vault_id = opened.header.vault_id.clone();
+        let scope =
+            requested_scope.unwrap_or_else(|| SyncScopeConfig::from_preset(opened.header.preset));
+        let preset = scope.matched_preset().unwrap_or(opened.header.preset);
         let device_id = self.environment.next_id();
         self.repository_factory
-            .initialize(vault_id, &device_id, opened.header.preset)?;
+            .initialize_with_scope(&vault_id, &device_id, &scope)?;
         self.config_store.save(&SyncApplicationConfig {
             provider_id: provider.descriptor.id.clone(),
-            vault_id: vault_id.to_string(),
+            vault_id: vault_id.clone(),
             device_id,
-            preset: opened.header.preset,
+            preset,
+            scope: Some(scope),
             provider_configuration: provider.persisted_configuration.clone(),
             retry: SyncRetryState::default(),
         })?;
         let _ = self
             .persist_session_secrets(
                 provider.descriptor.id.as_str(),
-                vault_id,
+                &vault_id,
                 &provider.credential,
                 opened.vault_key.as_slice(),
             )
@@ -544,6 +769,9 @@ impl SyncApplication {
         let _lifecycle = self.lifecycle.lock().await;
         let config = self.config_store.load()?.ok_or_else(not_configured)?;
         log::info!("[Sync] Unlocking vault {} with password", config.vault_id);
+        let provider_credential = self
+            .resolve_provider_credential(&config, provider_credential)
+            .await?;
         let provider = self
             .providers
             .restore(
@@ -569,6 +797,9 @@ impl SyncApplication {
     ) -> Result<SyncStatusSnapshot, SyncApplicationError> {
         let _lifecycle = self.lifecycle.lock().await;
         let config = self.config_store.load()?.ok_or_else(not_configured)?;
+        let provider_credential = self
+            .resolve_provider_credential(&config, provider_credential)
+            .await?;
         let provider = self
             .providers
             .restore(
@@ -585,6 +816,28 @@ impl SyncApplication {
         .await?;
         self.finish_unlock(&config, provider, opened).await;
         self.status().await
+    }
+
+    async fn resolve_provider_credential(
+        &self,
+        config: &SyncApplicationConfig,
+        provided: Vec<u8>,
+    ) -> Result<Vec<u8>, SyncApplicationError> {
+        if !provided.is_empty() {
+            return Ok(provided);
+        }
+        let provider_key = self
+            .providers
+            .credential_secret_key(&config.provider_id, &config.vault_id)?;
+        self.secret_store
+            .read_secret(&provider_key)
+            .await?
+            .filter(|secret| !secret.is_empty())
+            .ok_or_else(|| {
+                SyncApplicationError::Config(
+                    "Storage provider password is required to unlock.".to_string(),
+                )
+            })
     }
 
     pub async fn lock(&self) -> Result<SyncStatusSnapshot, SyncApplicationError> {
@@ -666,17 +919,68 @@ impl SyncApplication {
                 session.opened.vault_key.as_slice().to_vec(),
             )
         };
+        let now_ms = self.environment.now_ms();
+        let effective_scope = config
+            .scope
+            .unwrap_or_else(|| SyncScopeConfig::from_preset(config.preset));
+        let pre_sync_local_credentials = if let Some(cred_store) = self.credential_store.as_ref()
+            && effective_scope.credentials.any_enabled()
+        {
+            Some(
+                reconcile_local_credentials_before_sync(
+                    repository.runtime_repository(),
+                    cred_store.as_ref(),
+                    &vault_key,
+                    &config.vault_id,
+                    &effective_scope.credentials,
+                    now_ms,
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
         let result = run_sync_cycle(
             repository.runtime_repository(),
             store.as_ref(),
             &vault_key,
             &mut config.retry,
-            self.environment.now_ms(),
+            now_ms,
             self.environment.jitter(),
         )
         .await;
+        if result.is_ok()
+            && let Some(cred_store) = self.credential_store.as_ref()
+            && effective_scope.credentials.any_enabled()
+        {
+            reconcile_remote_credentials_after_sync(
+                repository.runtime_repository(),
+                cred_store.as_ref(),
+                &vault_key,
+                &config.vault_id,
+                &effective_scope.credentials,
+                pre_sync_local_credentials.as_ref(),
+            )
+            .await?;
+        }
         self.config_store.save(&config)?;
         result.map_err(Into::into)
+    }
+
+    pub async fn update_scope(
+        &self,
+        scope: SyncScopeConfig,
+    ) -> Result<SyncStatusSnapshot, SyncApplicationError> {
+        let _lifecycle = self.lifecycle.lock().await;
+        let repository = self.repository()?.ok_or_else(not_configured)?;
+        repository.runtime_repository().update_scope(&scope)?;
+        let mut config = self.config_store.load()?.ok_or_else(not_configured)?;
+        config.scope = Some(scope);
+        if let Some(matched) = scope.matched_preset() {
+            config.preset = matched;
+        }
+        self.config_store.save(&config)?;
+        self.status().await
     }
 
     pub async fn change_master_password(
@@ -731,6 +1035,7 @@ impl SyncApplication {
         }
         let mut config = self.config_store.load()?.ok_or_else(not_configured)?;
         config.preset = preset;
+        config.scope = Some(SyncScopeConfig::from_preset(preset));
         self.config_store.save(&config)?;
         self.status().await
     }
@@ -920,6 +1225,7 @@ pub struct SyncApplicationConfig {
     pub vault_id: String,
     pub device_id: String,
     pub preset: SyncPresetV1,
+    pub scope: Option<SyncScopeConfig>,
     pub provider_configuration: Value,
     pub retry: SyncRetryState,
 }
@@ -962,14 +1268,23 @@ impl SyncConfigStore for JsonFileSyncConfigStore {
                 "Sync configuration is missing provider settings for {provider_id}."
             ))
         })?;
+        let preset: SyncPresetV1 =
+            serde_json::from_value(object.get("preset").cloned().ok_or_else(|| {
+                SyncApplicationError::Config("Sync configuration is missing preset.".to_string())
+            })?)
+            .map_err(config_error)?;
+        let scope: Option<SyncScopeConfig> = object
+            .get("scope")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(config_error)?;
         Ok(Some(SyncApplicationConfig {
             provider_id,
             vault_id: required_config_string(object, "vaultId")?,
             device_id: required_config_string(object, "deviceId")?,
-            preset: serde_json::from_value(object.get("preset").cloned().ok_or_else(|| {
-                SyncApplicationError::Config("Sync configuration is missing preset.".to_string())
-            })?)
-            .map_err(config_error)?,
+            preset,
+            scope,
             provider_configuration,
             retry: serde_json::from_value(value).map_err(config_error)?,
         }))
@@ -993,6 +1308,12 @@ impl SyncConfigStore for JsonFileSyncConfigStore {
             "preset".to_string(),
             serde_json::to_value(config.preset).map_err(config_error)?,
         );
+        if let Some(scope) = config.scope {
+            object.insert(
+                "scope".to_string(),
+                serde_json::to_value(scope).map_err(config_error)?,
+            );
+        }
         object.insert(
             config.provider_id.clone(),
             config.provider_configuration.clone(),
@@ -1055,6 +1376,7 @@ pub fn disabled_sync_status() -> SyncStatusSnapshot {
         provider_id: None,
         vault_id: None,
         preset: None,
+        scope: None,
         last_success_at_ms: None,
         pending_operation_count: 0,
         conflict_count: 0,
@@ -1064,6 +1386,14 @@ pub fn disabled_sync_status() -> SyncStatusSnapshot {
 }
 
 pub fn build_sync_status(context: SyncStatusContext, retry: &SyncRetryState) -> SyncStatusSnapshot {
+    build_sync_status_with_scope(context, None, retry)
+}
+
+pub fn build_sync_status_with_scope(
+    context: SyncStatusContext,
+    scope: Option<SyncScopeConfig>,
+    retry: &SyncRetryState,
+) -> SyncStatusSnapshot {
     let state = if context.syncing {
         SyncLifecycleState::Syncing
     } else if context.paused {
@@ -1081,12 +1411,101 @@ pub fn build_sync_status(context: SyncStatusContext, retry: &SyncRetryState) -> 
         provider_id: Some(context.provider_id),
         vault_id: Some(context.vault_id),
         preset: Some(context.preset),
+        scope: Some(scope.unwrap_or_else(|| SyncScopeConfig::from_preset(context.preset))),
         last_success_at_ms: retry.last_success_at_ms,
         pending_operation_count: context.pending_operation_count,
         conflict_count: context.conflict_count,
         next_retry_at_ms: retry.next_retry_at_ms,
         last_error: retry.last_error.clone(),
     }
+}
+
+async fn reconcile_local_credentials_before_sync(
+    local: &dyn SyncLocalRepository,
+    cred_store: &dyn SyncCredentialStorePort,
+    vault_key: &[u8],
+    vault_id: &str,
+    scopes: &SyncCredentialScopes,
+    now_ms: u64,
+) -> Result<BTreeMap<String, LocalCredentialRecord>, SyncApplicationError> {
+    let subkey = derive_credential_subkey(vault_key, vault_id)?;
+    let local_records: BTreeMap<String, LocalCredentialRecord> = cred_store
+        .list_local_credentials()
+        .await?
+        .into_iter()
+        .filter(|record| scopes.allows_category(record.payload.category))
+        .map(|record| (record.entity_id.clone(), record))
+        .collect();
+    let existing_envelopes: BTreeMap<String, (Option<String>, bool)> = local
+        .load_credential_envelopes()?
+        .into_iter()
+        .map(|entry| (entry.entity_id, (entry.envelope, entry.deleted)))
+        .collect();
+
+    let mut upserts = Vec::new();
+    for (entity_id, record) in &local_records {
+        let matches_existing = match existing_envelopes.get(entity_id) {
+            Some((Some(envelope), false)) => open_credential_envelope(&subkey, entity_id, envelope)
+                .is_ok_and(|decoded| decoded.fields == record.payload.fields),
+            _ => false,
+        };
+        if !matches_existing {
+            let sealed = seal_credential_envelope(&subkey, entity_id, &record.payload)?;
+            upserts.push((entity_id.clone(), sealed));
+        }
+    }
+
+    let mut deletes = Vec::new();
+    for (entity_id, (_, deleted)) in &existing_envelopes {
+        if !*deleted && scopes.allows_entity_id(entity_id) && !local_records.contains_key(entity_id)
+        {
+            deletes.push(entity_id.clone());
+        }
+    }
+
+    if !upserts.is_empty() || !deletes.is_empty() {
+        local.record_credential_envelope_changes(&upserts, &deletes, now_ms)?;
+    }
+    Ok(local_records)
+}
+
+async fn reconcile_remote_credentials_after_sync(
+    local: &dyn SyncLocalRepository,
+    cred_store: &dyn SyncCredentialStorePort,
+    vault_key: &[u8],
+    vault_id: &str,
+    scopes: &SyncCredentialScopes,
+    pre_sync_local: Option<&BTreeMap<String, LocalCredentialRecord>>,
+) -> Result<(), SyncApplicationError> {
+    let subkey = derive_credential_subkey(vault_key, vault_id)?;
+    let stored = local.load_credential_envelopes()?;
+    for entry in stored {
+        if !scopes.allows_entity_id(&entry.entity_id) {
+            continue;
+        }
+        if entry.deleted {
+            if pre_sync_local.is_some_and(|map| map.contains_key(&entry.entity_id)) {
+                cred_store.delete_local_credential(&entry.entity_id).await?;
+            }
+            continue;
+        }
+        let Some(envelope) = entry.envelope.as_deref() else {
+            continue;
+        };
+        let payload = open_credential_envelope(&subkey, &entry.entity_id, envelope)?;
+        let already_same = pre_sync_local
+            .and_then(|map| map.get(&entry.entity_id))
+            .is_some_and(|existing| existing.payload.fields == payload.fields);
+        if !already_same {
+            cred_store
+                .upsert_local_credential(&LocalCredentialRecord {
+                    entity_id: entry.entity_id,
+                    payload,
+                })
+                .await?;
+        }
+    }
+    Ok(())
 }
 
 pub fn sync_error_code(error: &SyncError) -> &'static str {

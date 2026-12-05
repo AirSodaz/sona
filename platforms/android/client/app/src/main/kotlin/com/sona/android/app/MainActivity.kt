@@ -355,6 +355,14 @@ class MainActivity : AppCompatActivity() {
                 onGetSyncPairingToken = syncSettingsViewModel::getPairingToken,
                 onClearSyncTestStatus = syncSettingsViewModel::clearTestStatus,
                 onClearSyncPasswordChangedSuccess = syncSettingsViewModel::clearPasswordChangedSuccess,
+                onCreateSyncWithScope = syncSettingsViewModel::create,
+                onJoinSyncWithScope = syncSettingsViewModel::join,
+                onUpdateSyncScope = syncSettingsViewModel::updateScope,
+                onCreateSyncPairingBundle = syncSettingsViewModel::generatePairingBundle,
+                onConsumeSyncPairingBundle = syncSettingsViewModel::consumePairingBundle,
+                onJoinWithSyncPairingToken = syncSettingsViewModel::joinWithPairingToken,
+                onUpgradeSyncVault = syncSettingsViewModel::upgradeRemoteVault,
+                onClearSyncUpgradePrompt = syncSettingsViewModel::clearUpgradePrompt,
             )
         }
     }

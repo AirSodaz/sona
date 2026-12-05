@@ -33,6 +33,8 @@ const PORTABLE_CONFIG_FIELDS: &[&str] = &[
     "maxConcurrent",
     "llmSettings",
     "asr",
+    "mediaServers",
+    "activeMediaServerId",
     "summaryEnabled",
     "summaryTemplateId",
     "translationLanguage",
@@ -84,7 +86,7 @@ fn record_portable_config_sync(
         };
         let value = match *field {
             "asr" => redact_sensitive_config(value, true),
-            "llmSettings" => redact_sensitive_config(value, false),
+            "llmSettings" | "mediaServers" => redact_sensitive_config(value, false),
             _ => value.clone(),
         };
         record_local_field_change_in_transaction(

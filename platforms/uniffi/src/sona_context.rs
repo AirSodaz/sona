@@ -418,6 +418,38 @@ impl SonaContext {
         sync_bridge::change_preset_json(self.source(), preset_json, confirm_shrink).await
     }
 
+    pub async fn sync_has_saved_provider_credential(&self) -> SonaCoreBindingResult<bool> {
+        sync_bridge::has_saved_provider_credential(self.source()).await
+    }
+
+    pub async fn sync_create_pairing_bundle_json(
+        &self,
+        request_json: String,
+    ) -> SonaCoreBindingResult<String> {
+        sync_bridge::create_pairing_bundle_json(self.source(), request_json).await
+    }
+
+    pub async fn sync_join_with_pairing_token_json(
+        &self,
+        request_json: String,
+    ) -> SonaCoreBindingResult<String> {
+        sync_bridge::join_with_pairing_token_json(self.source(), request_json).await
+    }
+
+    pub async fn sync_update_scope_json(
+        &self,
+        scope_json: String,
+    ) -> SonaCoreBindingResult<String> {
+        sync_bridge::update_scope_json(self.source(), scope_json).await
+    }
+
+    pub async fn sync_upgrade_remote_vault_json(
+        &self,
+        request_json: String,
+    ) -> SonaCoreBindingResult<String> {
+        sync_bridge::upgrade_remote_vault_json(self.source(), request_json).await
+    }
+
     pub async fn sync_change_master_password_json(
         &self,
         request_json: String,
@@ -516,6 +548,34 @@ impl SonaContext {
         confirm_shrink: bool,
     ) -> SonaCoreBindingResult<FfiSyncStatusSnapshotV1> {
         sync_bridge::change_preset_v1(self.source(), preset, confirm_shrink).await
+    }
+
+    pub async fn sync_create_pairing_bundle_v1(
+        &self,
+        request: FfiSyncCreatePairingBundleRequestV1,
+    ) -> SonaCoreBindingResult<Arc<FfiPairingBundleV1>> {
+        sync_bridge::create_pairing_bundle_v1(self.source(), request).await
+    }
+
+    pub async fn sync_join_with_pairing_token_v1(
+        &self,
+        request: FfiSyncJoinWithPairingTokenRequestV1,
+    ) -> SonaCoreBindingResult<FfiSyncRunResultV1> {
+        sync_bridge::join_with_pairing_token_v1(self.source(), request).await
+    }
+
+    pub async fn sync_update_scope_v1(
+        &self,
+        scope: FfiSyncScopeConfigV1,
+    ) -> SonaCoreBindingResult<FfiSyncStatusSnapshotV1> {
+        sync_bridge::update_scope_v1(self.source(), scope).await
+    }
+
+    pub async fn sync_upgrade_remote_vault_v1(
+        &self,
+        request: FfiSyncJoinRequestV1,
+    ) -> SonaCoreBindingResult<FfiSyncPresetV1> {
+        sync_bridge::upgrade_remote_vault_v1(self.source(), request).await
     }
 
     pub async fn sync_change_master_password_v1(

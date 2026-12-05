@@ -29,6 +29,7 @@ export const OPERATIONS_MARKER =
 export const LIFECYCLE_ONLY = new Map([
   ['release_application_context', 'frees a directory rather than operating on one'],
   ['register_sync_secret_store_for_app_data_dir', 'registers a store before a context exists'],
+  ['register_app_credential_bridge_for_app_data_dir', 'registers a credential bridge before a context exists'],
 ]);
 
 function read(filePath) {

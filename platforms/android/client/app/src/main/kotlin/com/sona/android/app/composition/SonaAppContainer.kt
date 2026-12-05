@@ -23,6 +23,7 @@ import com.sona.android.adapters.android.settings.AndroidLocalAsrDeviceCapabilit
 import com.sona.android.adapters.android.settings.AndroidNetworkStatus
 import com.sona.android.adapters.android.settings.AndroidRecognitionSettingsRepository
 import com.sona.android.adapters.android.llm.AndroidLlmConfigurationRepository
+import com.sona.android.adapters.android.sync.AndroidAppCredentialBridge
 import com.sona.android.adapters.android.sync.AndroidSyncSecretStore
 import com.sona.android.adapters.android.system.AndroidMonotonicClock
 import com.sona.android.adapters.android.system.UuidRecordingIdPort
@@ -45,6 +46,7 @@ import com.sona.android.adapters.uniffi.recording.UniffiStreamingProviderCatalog
 import com.sona.android.adapters.uniffi.recording.UniffiStreamingTranscriptionAdapter
 import com.sona.android.adapters.uniffi.settings.UniffiDiagnosticsAdapter
 import com.sona.android.adapters.uniffi.settings.UniffiStorageUsageAdapter
+import com.sona.android.adapters.uniffi.sync.UniffiAppCredentialBridgeRegistrar
 import com.sona.android.adapters.uniffi.sync.UniffiSyncSecretStoreRegistrar
 import com.sona.android.adapters.uniffi.sync.UniffiSyncAdapter
 import com.sona.android.app.BuildConfig
@@ -137,6 +139,14 @@ class SonaAppContainer(context: Context) {
     )
     private val batchCredentialRepository = AndroidBatchCredentialRepository.create(appContext)
     private val llmConfigurationRepository = AndroidLlmConfigurationRepository.create(appContext, ::loadLlmProviders)
+    private val appCredentialBridge = AndroidAppCredentialBridge(
+        llmConfiguration = llmConfigurationRepository,
+        batchCredentialSettings = batchCredentialRepository,
+        batchCredentialResolver = batchCredentialRepository,
+    )
+    private val appCredentialBridgeRegistration = UniffiAppCredentialBridgeRegistrar().apply {
+        register(appDataDir, appCredentialBridge)
+    }
     private val recognitionSettingsRepository = AndroidRecognitionSettingsRepository.create(
         appContext,
         localAsrModelStorage,

@@ -5,12 +5,12 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use serde_json::json;
 use sona_core::sync::{
-    HybridLogicalClock, SyncCausalContext, SyncDeleteResult, SyncDeviceCursor, SyncEntityKey,
-    SyncEntityKind, SyncError, SyncListPage, SyncLocalRepository, SyncLocalRuntimeState,
-    SyncObject, SyncObjectKey, SyncObjectMetadata, SyncObjectPrefix, SyncObjectStore,
-    SyncObjectStoreCapabilities, SyncOperation, SyncOperationKind, SyncPresetV1,
+    HybridLogicalClock, StoredCredentialEnvelope, SyncCausalContext, SyncDeleteResult,
+    SyncDeviceCursor, SyncEntityKey, SyncEntityKind, SyncError, SyncListPage, SyncLocalRepository,
+    SyncLocalRuntimeState, SyncObject, SyncObjectKey, SyncObjectMetadata, SyncObjectPrefix,
+    SyncObjectStore, SyncObjectStoreCapabilities, SyncOperation, SyncOperationKind, SyncPresetV1,
     SyncPublishedCheckpoint, SyncPublishedSegment, SyncPutResult, SyncRemoteApplyResult,
-    SyncRemoteSegment, SyncVersion,
+    SyncRemoteSegment, SyncScopeConfig, SyncVersion,
 };
 use sona_sync::{CreatedVault, SyncRuntime, create_vault, load_remote_state_for_join};
 
@@ -185,6 +185,7 @@ impl FakeLocalRepository {
                     vault_id: "vault-a".to_string(),
                     device_id: device_id.to_string(),
                     preset: SyncPresetV1::Standard,
+                    scope: SyncScopeConfig::from_preset(SyncPresetV1::Standard),
                     next_sequence: 1,
                     previous_cipher_hash: None,
                     remote_cursors: BTreeMap::new(),
@@ -317,6 +318,24 @@ impl SyncLocalRepository for FakeLocalRepository {
 
     fn change_preset(&self, preset: SyncPresetV1, _confirm_shrink: bool) -> Result<(), SyncError> {
         self.inner.lock().unwrap().runtime.preset = preset;
+        Ok(())
+    }
+
+    fn update_scope(&self, scope: &SyncScopeConfig) -> Result<(), SyncError> {
+        self.inner.lock().unwrap().runtime.scope = *scope;
+        Ok(())
+    }
+
+    fn load_credential_envelopes(&self) -> Result<Vec<StoredCredentialEnvelope>, SyncError> {
+        Ok(Vec::new())
+    }
+
+    fn record_credential_envelope_changes(
+        &self,
+        _upserts: &[(String, String)],
+        _deletes: &[String],
+        _now_ms: u64,
+    ) -> Result<(), SyncError> {
         Ok(())
     }
 }

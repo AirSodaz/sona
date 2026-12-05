@@ -29,6 +29,7 @@ vi.mock('../../../../services/tauri/sync', () => ({
     vaultId: 'vault-xyz',
     serverUrl: 'https://dav.example.com/',
   }),
+  hasSavedProviderCredential: vi.fn().mockResolvedValue(false),
 }));
 
 const mockStatus: SyncStatusSnapshot = {
@@ -413,5 +414,135 @@ describe('SyncConnectedPanel', () => {
     const heroCard = container.querySelector('#settings-sync-webdav');
     expect(heroCard).not.toBeNull();
     expect(heroCard?.classList.contains('sync-status-hero-card')).toBe(true);
+  });
+
+  it('allows single-password unlock when storage credential is saved in keychain', async () => {
+    const lockedStatus: SyncStatusSnapshot = {
+      ...mockStatus,
+      state: 'locked',
+    };
+    render(
+      <SyncConnectedPanel
+        busyAction={null}
+        recoveryKey={null}
+        status={lockedStatus}
+        hasSavedProviderCredential={vi.fn().mockResolvedValue(true)}
+        onChangeMasterPassword={onChangeMasterPassword}
+        onChangePreset={onChangePreset}
+        onCopyRecoveryKey={onCopyRecoveryKey}
+        onDisconnect={onDisconnect}
+        onExportRecoveryKey={onExportRecoveryKey}
+        onGenerateRecoveryKey={onGenerateRecoveryKey}
+        onLock={onLock}
+        onRunNow={onRunNow}
+        onSetPaused={onSetPaused}
+        onUnlock={onUnlock}
+        onUnlockWithRecovery={onUnlockWithRecovery}
+        onDeleteRecoveryKey={onDeleteRecoveryKey}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/Storage credential is saved in your OS keychain/i)).toBeDefined();
+    });
+    expect(screen.queryByLabelText('WebDAV password')).toBeNull();
+    fireEvent.change(screen.getByLabelText('Master password'), {
+      target: { value: 'master-only' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Unlock' }));
+
+    await waitFor(() => {
+      expect(onUnlock).toHaveBeenCalledWith({
+        providerPassword: '',
+        masterPassword: 'master-only',
+      });
+    });
+  });
+
+  it('supports granular module & credential scope toggles via onUpdateScope', async () => {
+    const onUpdateScope = vi.fn().mockResolvedValue(undefined);
+    render(
+      <SyncConnectedPanel
+        busyAction={null}
+        recoveryKey={null}
+        status={mockStatus}
+        onChangeMasterPassword={onChangeMasterPassword}
+        onChangePreset={onChangePreset}
+        onUpdateScope={onUpdateScope}
+        onCopyRecoveryKey={onCopyRecoveryKey}
+        onDisconnect={onDisconnect}
+        onExportRecoveryKey={onExportRecoveryKey}
+        onGenerateRecoveryKey={onGenerateRecoveryKey}
+        onLock={onLock}
+        onRunNow={onRunNow}
+        onSetPaused={onSetPaused}
+        onUnlock={onUnlock}
+        onUnlockWithRecovery={onUnlockWithRecovery}
+        onDeleteRecoveryKey={onDeleteRecoveryKey}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Customize Modules & Encrypted Secrets/i }));
+    const mediaCredToggle = document.getElementById('sync-scope-cred-mediaServers')!;
+    fireEvent.click(mediaCredToggle);
+
+    const applyBtn = screen.getByRole('button', { name: /Apply preset change/i });
+    fireEvent.click(applyBtn);
+
+    await waitFor(() => {
+      expect(onUpdateScope).toHaveBeenCalledWith(
+        expect.objectContaining({
+          credentials: expect.objectContaining({
+            mediaServers: true,
+          }),
+        })
+      );
+    });
+  });
+
+  it('generates encrypted pairing PIN and QR bundle in pairing modal', async () => {
+    const onCreatePairingBundle = vi.fn().mockResolvedValue({
+      token: 'sonasync://v3?data=abc',
+      pin: '654321',
+      includesProviderSecret: true,
+      includesVaultKey: true,
+      vaultId: 'vault-xyz',
+      providerId: 'webdav',
+    });
+
+    render(
+      <SyncConnectedPanel
+        busyAction={null}
+        recoveryKey={null}
+        status={mockStatus}
+        onChangeMasterPassword={onChangeMasterPassword}
+        onChangePreset={onChangePreset}
+        onCreatePairingBundle={onCreatePairingBundle}
+        onCopyRecoveryKey={onCopyRecoveryKey}
+        onDisconnect={onDisconnect}
+        onExportRecoveryKey={onExportRecoveryKey}
+        onGenerateRecoveryKey={onGenerateRecoveryKey}
+        onLock={onLock}
+        onRunNow={onRunNow}
+        onSetPaused={onSetPaused}
+        onUnlock={onUnlock}
+        onUnlockWithRecovery={onUnlockWithRecovery}
+        onDeleteRecoveryKey={onDeleteRecoveryKey}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Pair new device/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Generate Encrypted Pairing QR & Token/i }));
+
+    await waitFor(() => {
+      expect(onCreatePairingBundle).toHaveBeenCalledWith({
+        mode: 'pin',
+        includeProviderSecret: true,
+      });
+    });
+    await waitFor(() => {
+      expect(screen.getByText('654321')).toBeDefined();
+      expect(screen.getByAltText(/Sona Sync Pairing QR Code/i)).toBeDefined();
+    });
   });
 });

@@ -1,8 +1,10 @@
 package com.sona.android.adapters.uniffi.sync
 
 import com.sona.android.application.sync.S3SyncProvider
+import com.sona.android.application.sync.SyncCredentialScopes
 import com.sona.android.application.sync.SyncLifecycleState
 import com.sona.android.application.sync.SyncPreset
+import com.sona.android.application.sync.SyncScopeConfig
 import com.sona.android.application.sync.WebDavSyncProvider
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.boolean
@@ -13,11 +15,13 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.sona_uniffi_bind.FfiDiscoveredVaultSummaryV1
+import uniffi.sona_uniffi_bind.FfiSyncCredentialScopesV1
 import uniffi.sona_uniffi_bind.FfiSyncErrorSnapshotV1
 import uniffi.sona_uniffi_bind.FfiSyncLifecycleStateV1
 import uniffi.sona_uniffi_bind.FfiSyncPairingInfoV1
 import uniffi.sona_uniffi_bind.FfiSyncPresetV1
 import uniffi.sona_uniffi_bind.FfiSyncRunResultV1
+import uniffi.sona_uniffi_bind.FfiSyncScopeConfigV1
 import uniffi.sona_uniffi_bind.FfiSyncStatusSnapshotV1
 
 class UniffiSyncMappingTest {
@@ -77,20 +81,61 @@ class UniffiSyncMappingTest {
     @Test
     fun `maps structured sync status and retryability`() {
         val mapped = FfiSyncStatusSnapshotV1(
-            FfiSyncLifecycleStateV1.ERROR,
-            "webdav",
-            "vault-1",
-            FfiSyncPresetV1.STANDARD,
-            100uL,
-            2uL,
-            3uL,
-            200uL,
-            FfiSyncErrorSnapshotV1("timeout", "Timed out", true),
+            state = FfiSyncLifecycleStateV1.ERROR,
+            providerId = "webdav",
+            vaultId = "vault-1",
+            preset = FfiSyncPresetV1.STANDARD,
+            scope = FfiSyncScopeConfigV1(
+                projectsAndHistory = true,
+                vocabularies = true,
+                templatesAndPrompts = true,
+                speakerProfiles = true,
+                generalSettings = true,
+                aiAndAsrConfigs = true,
+                automationRules = false,
+                mediaServers = false,
+                credentials = FfiSyncCredentialScopesV1(
+                    llmProviders = true,
+                    asrProviders = true,
+                    mediaServers = false,
+                    httpApiServer = false,
+                ),
+            ),
+            lastSuccessAtMs = 100uL,
+            pendingOperationCount = 2uL,
+            conflictCount = 3uL,
+            nextRetryAtMs = 200uL,
+            lastError = FfiSyncErrorSnapshotV1("timeout", "Timed out", true),
         ).toApplication()
 
         assertEquals(SyncLifecycleState.ERROR, mapped.state)
         assertEquals(2, mapped.pendingOperationCount)
         assertTrue(mapped.lastError?.retryable == true)
+        assertEquals(true, mapped.scope?.credentials?.llmProviders)
+        assertEquals(SyncPreset.STANDARD, mapped.scope?.matchedPreset())
+    }
+
+    @Test
+    fun `maps scope config round-trip`() {
+        val scope = SyncScopeConfig(
+            projectsAndHistory = true,
+            vocabularies = false,
+            templatesAndPrompts = true,
+            speakerProfiles = false,
+            generalSettings = true,
+            aiAndAsrConfigs = true,
+            automationRules = false,
+            mediaServers = false,
+            credentials = SyncCredentialScopes(
+                llmProviders = true,
+                asrProviders = false,
+                mediaServers = false,
+                httpApiServer = false,
+            ),
+        )
+        val roundTripped = scope.toFfi().toApplication()
+        assertEquals(scope, roundTripped)
+        assertEquals(null, roundTripped.matchedPreset())
     }
 
     @Test

@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use sona_core::sync::{
-    SYNC_PROTOCOL_VERSION, SyncCausalContext, SyncError, SyncObjectKey, SyncOperation,
+    SYNC_LEGACY_PROTOCOL_VERSION_V2, SYNC_PROTOCOL_VERSION, SyncCausalContext, SyncError,
+    SyncObjectKey, SyncOperation,
 };
 
 pub const MAX_SEGMENT_OPERATIONS: usize = 256;
@@ -152,7 +153,7 @@ fn object_key(
 }
 
 fn validate_protocol_version(version: u64) -> Result<(), SyncError> {
-    if version == SYNC_PROTOCOL_VERSION {
+    if version == SYNC_PROTOCOL_VERSION || version == SYNC_LEGACY_PROTOCOL_VERSION_V2 {
         Ok(())
     } else {
         Err(protocol_error(format!(

@@ -2,10 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sha2::{Digest, Sha256};
 use sona_core::sync::{
-    SYNC_PROTOCOL_VERSION, SyncCausalContext, SyncDeleteResult, SyncDeviceCursor, SyncError,
-    SyncLocalRepository, SyncLocalRuntimeState, SyncObjectKey, SyncObjectMetadata,
-    SyncObjectPrefix, SyncObjectStore, SyncPublishedCheckpoint, SyncPublishedSegment,
-    SyncPutResult, SyncRemoteSegment, SyncRunResult,
+    SyncCausalContext, SyncDeleteResult, SyncDeviceCursor, SyncError, SyncLocalRepository,
+    SyncLocalRuntimeState, SyncObjectKey, SyncObjectMetadata, SyncObjectPrefix, SyncObjectStore,
+    SyncPublishedCheckpoint, SyncPublishedSegment, SyncPutResult, SyncRemoteSegment, SyncRunResult,
 };
 
 use crate::{
@@ -268,7 +267,9 @@ impl<'a> SyncRuntime<'a> {
                 cipher_hash: checkpoint.covered_segment_cipher_hash.clone(),
                 operations: checkpoint.operations,
             };
-            let applied = self.local.apply_remote_segment(&remote)?;
+            let applied = self
+                .local
+                .apply_remote_segment_with_scope(&state.scope, &remote)?;
             state.remote_cursors.insert(
                 device_id,
                 SyncDeviceCursor {
@@ -344,7 +345,9 @@ impl<'a> SyncRuntime<'a> {
                 cipher_hash: parsed.cipher_hash.clone(),
                 operations: segment.operations,
             };
-            let applied = self.local.apply_remote_segment(&remote)?;
+            let applied = self
+                .local
+                .apply_remote_segment_with_scope(&state.scope, &remote)?;
             state.remote_cursors.insert(
                 parsed.device_id,
                 SyncDeviceCursor {
@@ -367,8 +370,8 @@ impl<'a> SyncRuntime<'a> {
         now_ms: u64,
         result: &mut SyncRunResult,
     ) -> Result<(), SyncError> {
-        let mut operations = self.local.load_pending_operations(
-            state.preset,
+        let mut operations = self.local.load_pending_operations_for_scope(
+            &state.scope,
             MAX_SEGMENT_OPERATIONS,
             MAX_SEGMENT_ENCODED_BYTES,
         )?;
@@ -520,9 +523,8 @@ impl<'a> SyncRuntime<'a> {
         }
         let sequence = state.next_sequence.saturating_sub(1);
         if sequence == 0 {
-            return Err(protocol_error(
-                "Cannot publish a checkpoint before the first segment.",
-            ));
+            // Device has not published any segment yet (e.g. fresh/empty device joining a vault).
+            return Ok(());
         }
         let covered_segment_cipher_hash = state.previous_cipher_hash.clone().ok_or_else(|| {
             protocol_error("Checkpoint is missing its covered segment cipher hash.")
@@ -1005,11 +1007,11 @@ fn checkpoint_aad_key_parts(
 }
 
 fn runtime_vault_prefix(vault_id: &str) -> String {
-    format!("sona-sync/v{SYNC_PROTOCOL_VERSION}/{vault_id}")
+    format!("sona-sync/{}/{vault_id}", protocol_version_component())
 }
 
-fn protocol_version_component() -> String {
-    format!("v{SYNC_PROTOCOL_VERSION}")
+fn protocol_version_component() -> &'static str {
+    "v2"
 }
 
 fn cipher_hash(bytes: &[u8]) -> String {

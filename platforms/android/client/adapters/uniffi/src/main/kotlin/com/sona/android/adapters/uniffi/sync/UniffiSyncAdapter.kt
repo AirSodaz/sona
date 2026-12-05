@@ -1,11 +1,14 @@
 package com.sona.android.adapters.uniffi.sync
 
 import com.sona.android.application.sync.DiscoveredVaultSummary
+import com.sona.android.application.sync.PairingBundle
+import com.sona.android.application.sync.PairingSecretMode
 import com.sona.android.application.sync.S3SyncProvider
 import com.sona.android.application.sync.SyncConflict
 import com.sona.android.application.sync.SyncConflictDetail
 import com.sona.android.application.sync.SyncConflictResolution
 import com.sona.android.application.sync.SyncCreateResult
+import com.sona.android.application.sync.SyncCredentialScopes
 import com.sona.android.application.sync.SyncError
 import com.sona.android.application.sync.SyncJoinPreview
 import com.sona.android.application.sync.SyncLifecycleState
@@ -15,6 +18,7 @@ import com.sona.android.application.sync.SyncPort
 import com.sona.android.application.sync.SyncPreset
 import com.sona.android.application.sync.SyncProviderConfig
 import com.sona.android.application.sync.SyncRunResult
+import com.sona.android.application.sync.SyncScopeConfig
 import com.sona.android.application.sync.SyncStatus
 import com.sona.android.application.sync.SyncUrlValidationError
 import com.sona.android.application.sync.WebDavSyncProvider
@@ -25,21 +29,28 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import uniffi.sona_uniffi_bind.FfiDiscoveredVaultSummaryV1
+import uniffi.sona_uniffi_bind.FfiPairingBundleV1
+import uniffi.sona_uniffi_bind.FfiPairingSecretModeV1
 import uniffi.sona_uniffi_bind.FfiSecret
 import uniffi.sona_uniffi_bind.FfiSyncChangePasswordRequestV1
 import uniffi.sona_uniffi_bind.FfiSyncConflictResolutionV1
+import uniffi.sona_uniffi_bind.FfiSyncCreatePairingBundleRequestV1
 import uniffi.sona_uniffi_bind.FfiSyncCreateRequestV1
+import uniffi.sona_uniffi_bind.FfiSyncCredentialScopesV1
 import uniffi.sona_uniffi_bind.FfiSyncJoinRequestV1
+import uniffi.sona_uniffi_bind.FfiSyncJoinWithPairingTokenRequestV1
 import uniffi.sona_uniffi_bind.FfiSyncLifecycleStateV1
 import uniffi.sona_uniffi_bind.FfiSyncOperationKindV1
 import uniffi.sona_uniffi_bind.FfiSyncPairingInfoV1
 import uniffi.sona_uniffi_bind.FfiSyncPresetV1
 import uniffi.sona_uniffi_bind.FfiSyncProviderInputV1
 import uniffi.sona_uniffi_bind.FfiSyncRunResultV1
+import uniffi.sona_uniffi_bind.FfiSyncScopeConfigV1
 import uniffi.sona_uniffi_bind.FfiSyncStatusSnapshotV1
 import uniffi.sona_uniffi_bind.FfiSyncUnlockRequestV1
 import uniffi.sona_uniffi_bind.syncChangeMasterPasswordV1
 import uniffi.sona_uniffi_bind.syncChangePresetV1
+import uniffi.sona_uniffi_bind.syncCreatePairingBundleV1
 import uniffi.sona_uniffi_bind.syncCreateVaultV1
 import uniffi.sona_uniffi_bind.syncDiscoverVaultsV1
 import uniffi.sona_uniffi_bind.syncDisconnectV1
@@ -47,7 +58,9 @@ import uniffi.sona_uniffi_bind.syncGenerateRecoveryKey
 import uniffi.sona_uniffi_bind.syncGetConflictV1
 import uniffi.sona_uniffi_bind.syncGetPairingInfoV1
 import uniffi.sona_uniffi_bind.syncGetStatusV1
+import uniffi.sona_uniffi_bind.syncHasSavedProviderCredential
 import uniffi.sona_uniffi_bind.syncJoinVaultV1
+import uniffi.sona_uniffi_bind.syncJoinWithPairingTokenV1
 import uniffi.sona_uniffi_bind.syncListConflictsV1
 import uniffi.sona_uniffi_bind.syncLock
 import uniffi.sona_uniffi_bind.syncPreviewJoinV1
@@ -57,6 +70,8 @@ import uniffi.sona_uniffi_bind.syncSetPausedV1
 import uniffi.sona_uniffi_bind.syncTestProviderV1
 import uniffi.sona_uniffi_bind.syncUnlockV1
 import uniffi.sona_uniffi_bind.syncUnlockWithRecoveryV1
+import uniffi.sona_uniffi_bind.syncUpdateScopeV1
+import uniffi.sona_uniffi_bind.syncUpgradeRemoteVaultV1
 
 class UniffiSyncAdapter(
     private val appDataDir: String,
@@ -88,10 +103,27 @@ class UniffiSyncAdapter(
         masterPassword: String,
         vaultId: String?,
         createRecoveryKey: Boolean,
+    ): SyncCreateResult = createVault(
+        provider = provider,
+        preset = preset,
+        scope = null,
+        masterPassword = masterPassword,
+        vaultId = vaultId,
+        createRecoveryKey = createRecoveryKey,
+    )
+
+    override suspend fun createVault(
+        provider: SyncProviderConfig,
+        preset: SyncPreset,
+        scope: SyncScopeConfig?,
+        masterPassword: String,
+        vaultId: String?,
+        createRecoveryKey: Boolean,
     ): SyncCreateResult = withContext(ioDispatcher) {
         val request = FfiSyncCreateRequestV1(
             provider = provider.toFfi(),
             preset = preset.toFfi(),
+            scope = scope?.toFfi(),
             masterPassword = FfiSecret(masterPassword),
             createRecoveryKey = createRecoveryKey,
             vaultId = vaultId?.takeIf { it.isNotBlank() },
@@ -110,7 +142,7 @@ class UniffiSyncAdapter(
         vaultId: String,
         masterPassword: String,
     ): SyncJoinPreview = withContext(ioDispatcher) {
-        joinRequest(provider, vaultId, masterPassword) { request ->
+        joinRequest(provider, vaultId, masterPassword, null) { request ->
             syncPreviewJoinV1(appDataDir, request).let {
                 SyncJoinPreview(
                     it.localOperationCount.toLongChecked("Local operation count"),
@@ -125,14 +157,25 @@ class UniffiSyncAdapter(
         provider: SyncProviderConfig,
         vaultId: String,
         masterPassword: String,
+    ): SyncRunResult = join(provider, vaultId, masterPassword, null)
+
+    override suspend fun join(
+        provider: SyncProviderConfig,
+        vaultId: String,
+        masterPassword: String,
+        scope: SyncScopeConfig?,
     ): SyncRunResult {
         val result = withContext(ioDispatcher) {
-            joinRequest(provider, vaultId, masterPassword) {
+            joinRequest(provider, vaultId, masterPassword, scope) {
                 syncJoinVaultV1(appDataDir, it).toApplication()
             }
         }
         onSyncDataChanged()
         return result
+    }
+
+    override suspend fun hasSavedProviderCredential(): Boolean = withContext(ioDispatcher) {
+        syncHasSavedProviderCredential(appDataDir)
     }
 
     override suspend fun unlock(providerPassword: String, masterPassword: String): SyncStatus =
@@ -218,6 +261,70 @@ class UniffiSyncAdapter(
         }
     }
 
+    override suspend fun updateScope(scope: SyncScopeConfig): SyncStatus {
+        val status = withContext(ioDispatcher) {
+            syncUpdateScopeV1(appDataDir, scope.toFfi()).toApplication()
+        }
+        onSyncDataChanged()
+        return status
+    }
+
+    override suspend fun upgradeRemoteVault(
+        provider: SyncProviderConfig,
+        vaultId: String,
+        masterPassword: String,
+        scope: SyncScopeConfig?,
+    ): SyncPreset = withContext(ioDispatcher) {
+        joinRequest(provider, vaultId, masterPassword, scope) { request ->
+            SyncPreset.valueOf(syncUpgradeRemoteVaultV1(appDataDir, request).name)
+        }
+    }
+
+    override suspend fun createPairingBundle(
+        mode: PairingSecretMode,
+        includeProviderSecret: Boolean,
+        masterPassword: String?,
+    ): PairingBundle = withContext(ioDispatcher) {
+        val request = FfiSyncCreatePairingBundleRequestV1(
+            mode = when (mode) {
+                PairingSecretMode.PIN -> FfiPairingSecretModeV1.PIN
+                PairingSecretMode.MASTER_PASSWORD -> FfiPairingSecretModeV1.MASTER_PASSWORD
+            },
+            includeProviderSecret = includeProviderSecret,
+            masterPassword = masterPassword?.takeIf { it.isNotBlank() }?.let(::FfiSecret),
+        )
+        val bundle = syncCreatePairingBundleV1(appDataDir, request)
+        try {
+            bundle.toApplication()
+        } finally {
+            bundle.destroy()
+            request.destroy()
+        }
+    }
+
+    override suspend fun joinWithPairingToken(
+        token: String,
+        secret: String,
+        providerPassword: String?,
+        scope: SyncScopeConfig?,
+    ): SyncRunResult {
+        val result = withContext(ioDispatcher) {
+            val request = FfiSyncJoinWithPairingTokenRequestV1(
+                token = FfiSecret(token),
+                secret = FfiSecret(secret),
+                providerPassword = providerPassword?.takeIf { it.isNotBlank() }?.let(::FfiSecret),
+                scope = scope?.toFfi(),
+            )
+            try {
+                syncJoinWithPairingTokenV1(appDataDir, request).toApplication()
+            } finally {
+                request.destroy()
+            }
+        }
+        onSyncDataChanged()
+        return result
+    }
+
     override suspend fun resolveConflict(conflictId: String, resolution: SyncConflictResolution) {
         withContext(ioDispatcher) {
             syncResolveConflictV1(
@@ -237,9 +344,15 @@ class UniffiSyncAdapter(
         provider: SyncProviderConfig,
         vaultId: String,
         masterPassword: String,
+        scope: SyncScopeConfig?,
         block: suspend (FfiSyncJoinRequestV1) -> T,
     ): T {
-        val request = FfiSyncJoinRequestV1(provider.toFfi(), vaultId, FfiSecret(masterPassword))
+        val request = FfiSyncJoinRequestV1(
+            provider = provider.toFfi(),
+            vaultId = vaultId,
+            masterPassword = FfiSecret(masterPassword),
+            scope = scope?.toFfi(),
+        )
         return try { block(request) } finally { request.destroy() }
     }
 
@@ -313,6 +426,49 @@ private fun SyncPreset.toFfi() = when (this) {
     SyncPreset.FULL -> FfiSyncPresetV1.FULL
 }
 
+internal fun SyncScopeConfig.toFfi() = FfiSyncScopeConfigV1(
+    projectsAndHistory = projectsAndHistory,
+    vocabularies = vocabularies,
+    templatesAndPrompts = templatesAndPrompts,
+    speakerProfiles = speakerProfiles,
+    generalSettings = generalSettings,
+    aiAndAsrConfigs = aiAndAsrConfigs,
+    automationRules = automationRules,
+    mediaServers = mediaServers,
+    credentials = FfiSyncCredentialScopesV1(
+        llmProviders = credentials.llmProviders,
+        asrProviders = credentials.asrProviders,
+        mediaServers = credentials.mediaServers,
+        httpApiServer = credentials.httpApiServer,
+    ),
+)
+
+internal fun FfiSyncScopeConfigV1.toApplication() = SyncScopeConfig(
+    projectsAndHistory = projectsAndHistory,
+    vocabularies = vocabularies,
+    templatesAndPrompts = templatesAndPrompts,
+    speakerProfiles = speakerProfiles,
+    generalSettings = generalSettings,
+    aiAndAsrConfigs = aiAndAsrConfigs,
+    automationRules = automationRules,
+    mediaServers = mediaServers,
+    credentials = SyncCredentialScopes(
+        llmProviders = credentials.llmProviders,
+        asrProviders = credentials.asrProviders,
+        mediaServers = credentials.mediaServers,
+        httpApiServer = credentials.httpApiServer,
+    ),
+)
+
+internal fun FfiPairingBundleV1.toApplication() = PairingBundle(
+    token = token(),
+    pin = pin(),
+    includesProviderSecret = includesProviderSecret(),
+    includesVaultKey = includesVaultKey(),
+    vaultId = vaultId(),
+    providerId = providerId(),
+)
+
 internal fun FfiSyncStatusSnapshotV1.toApplication() = SyncStatus(
     state = when (state) {
         FfiSyncLifecycleStateV1.DISABLED -> SyncLifecycleState.DISABLED
@@ -330,6 +486,7 @@ internal fun FfiSyncStatusSnapshotV1.toApplication() = SyncStatus(
     conflictCount = conflictCount.toLongChecked("Conflict count"),
     nextRetryAtEpochMillis = nextRetryAtMs?.toLongChecked("Next retry timestamp"),
     lastError = lastError?.let { SyncError(it.code, it.message, it.retryable) },
+    scope = scope?.toApplication(),
 )
 
 internal fun FfiSyncRunResultV1.toApplication() = SyncRunResult(

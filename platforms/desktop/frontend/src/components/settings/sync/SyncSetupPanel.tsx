@@ -10,23 +10,28 @@ import {
   Link2,
   Server,
   ShieldCheck,
+  Sliders,
   Sparkles,
 } from 'lucide-react';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import type {
-  AnySyncProviderConfig,
-  DiscoveredVaultSummary,
-  S3ObjectStoreConfig,
-  SyncCreateRequest,
-  SyncCreateResult,
-  SyncJoinPreview,
-  SyncJoinRequest,
-  SyncPresetV1,
-  SyncPreviewJoinRequest,
-  SyncProviderDescriptor,
-  SyncRunResult,
-  WebDavObjectStoreConfig,
+import {
+  type AnySyncProviderConfig,
+  type DiscoveredVaultSummary,
+  defaultSyncScopeConfig,
+  type S3ObjectStoreConfig,
+  type SyncCreateRequest,
+  type SyncCreateResult,
+  type SyncJoinPreview,
+  type SyncJoinRequest,
+  type SyncJoinWithPairingTokenRequest,
+  type SyncPresetV1,
+  type SyncPreviewJoinRequest,
+  type SyncProviderDescriptor,
+  type SyncRunResult,
+  type SyncScopeConfig,
+  type SyncUpgradeVaultRequest,
+  type WebDavObjectStoreConfig,
 } from '../../../types/sync';
 import { Dropdown, type DropdownOption } from '../../Dropdown';
 import { Modal } from '../../Modal';
@@ -49,7 +54,14 @@ import {
   type WellKnownS3ProviderId,
   type WellKnownSyncProviderId,
 } from './SyncProviderPresets';
-import { decodeSyncPairingToken, isS3PairingPayload, isWebDavPairingPayload } from './syncPairing';
+import { SyncScopeMatrix } from './SyncScopeMatrix';
+import {
+  decodeSyncPairingToken,
+  isEncryptedPairingToken,
+  isS3PairingPayload,
+  isWebDavPairingPayload,
+} from './syncPairing';
+import { matchedScopeTemplate, scopeFromTemplate } from './syncScope';
 import { validateSyncServerUrl } from './syncUrl';
 export interface SyncSetupPanelProps {
   busyAction: string | null;
@@ -58,6 +70,8 @@ export interface SyncSetupPanelProps {
   onPreviewJoin: (request: SyncPreviewJoinRequest) => Promise<SyncJoinPreview>;
   onTestProvider: (config: AnySyncProviderConfig) => Promise<SyncProviderDescriptor>;
   onDiscoverVaults?: (config: AnySyncProviderConfig) => Promise<DiscoveredVaultSummary[]>;
+  onJoinWithPairingToken?: (request: SyncJoinWithPairingTokenRequest) => Promise<SyncRunResult>;
+  onUpgradeVault?: (request: SyncUpgradeVaultRequest) => Promise<SyncPresetV1>;
   initialProtocolType?: SyncProtocolType;
 }
 
@@ -93,6 +107,8 @@ export function SyncSetupPanel({
   onJoin,
   onTestProvider,
   onDiscoverVaults,
+  onJoinWithPairingToken,
+  onUpgradeVault,
   initialProtocolType,
 }: SyncSetupPanelProps): React.JSX.Element {
   const { t } = useTranslation();
@@ -125,14 +141,21 @@ export function SyncSetupPanel({
   const [masterPassword, setMasterPassword] = React.useState('');
   const [confirmPassword, setConfirmPassword] = React.useState('');
   const [preset, setPreset] = React.useState<SyncPresetV1>('standard');
+  const [scope, setScope] = React.useState<SyncScopeConfig>(() =>
+    defaultSyncScopeConfig('standard')
+  );
+  const [showCustomScopeMatrix, setShowCustomScopeMatrix] = React.useState(false);
   const [vaultId, setVaultId] = React.useState('');
   const [createRecoveryKey, setCreateRecoveryKey] = React.useState(true);
   const [unlockMethod, setUnlockMethod] = React.useState<'password' | 'recovery'>('password');
   // Modals & Notices
   const [showPairingModal, setShowPairingModal] = React.useState(false);
   const [pairingTokenInput, setPairingTokenInput] = React.useState('');
+  const [pairingSecretInput, setPairingSecretInput] = React.useState('');
+  const [pairingOverrideProviderSecret, setPairingOverrideProviderSecret] = React.useState('');
   const [pairingSuccessNotice, setPairingSuccessNotice] = React.useState<string | null>(null);
   const [pairingTokenError, setPairingTokenError] = React.useState<string | null>(null);
+  const [upgradeRequiredVaultId, setUpgradeRequiredVaultId] = React.useState<string | null>(null);
 
   // Multi-vault resolution modal state
   const [discoveredVaults, setDiscoveredVaults] = React.useState<DiscoveredVaultSummary[] | null>(
@@ -290,10 +313,53 @@ export function SyncSetupPanel({
     }
   };
 
+  const isEncryptedV3Token = isEncryptedPairingToken(pairingTokenInput);
+
   // Pairing code import logic
-  const handleApplyPairingToken = () => {
-    if (!pairingTokenInput.trim()) return;
-    const decoded = decodeSyncPairingToken(pairingTokenInput);
+  const handleApplyPairingToken = async () => {
+    const trimmed = pairingTokenInput.trim();
+    if (!trimmed) return;
+    if (isEncryptedPairingToken(trimmed)) {
+      if (!onJoinWithPairingToken) {
+        setPairingTokenError(
+          t('settings.sync.v3_pairing_unsupported', {
+            defaultValue: 'Encrypted pairing join is unavailable in this mode.',
+          })
+        );
+        return;
+      }
+      if (!pairingSecretInput.trim()) {
+        setPairingTokenError(
+          t('settings.sync.pairing_secret_required', {
+            defaultValue: 'Enter the 6-digit pairing PIN or master password.',
+          })
+        );
+        return;
+      }
+      setPairingTokenError(null);
+      setIsConnecting(true);
+      try {
+        await onJoinWithPairingToken({
+          token: trimmed,
+          secret: pairingSecretInput.trim(),
+          ...(pairingOverrideProviderSecret.trim()
+            ? { providerPassword: pairingOverrideProviderSecret }
+            : {}),
+          scope,
+        });
+        setShowPairingModal(false);
+        setPairingTokenInput('');
+        setPairingSecretInput('');
+        setPairingOverrideProviderSecret('');
+      } catch (err) {
+        setPairingTokenError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setIsConnecting(false);
+      }
+      return;
+    }
+
+    const decoded = decodeSyncPairingToken(trimmed);
     if (!decoded) {
       setPairingTokenError(
         t('settings.sync.invalid_token', { defaultValue: 'Invalid pairing token format.' })
@@ -332,6 +398,42 @@ export function SyncSetupPanel({
         vaultId: decoded.vaultId,
       })
     );
+  };
+
+  const maybePromptV2Upgrade = (error: unknown, targetVaultId: string) => {
+    const message =
+      error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+    if (
+      onUpgradeVault &&
+      (message.includes('vault version 2') ||
+        message.includes('protocol version 2') ||
+        message.includes('upgrade remote vault'))
+    ) {
+      setUpgradeRequiredVaultId(targetVaultId);
+    }
+  };
+
+  const handleUpgradeAndJoin = async () => {
+    if (!onUpgradeVault || !upgradeRequiredVaultId) return;
+    setIsConnecting(true);
+    try {
+      await onUpgradeVault({
+        provider: activeProviderConfig,
+        vaultId: upgradeRequiredVaultId,
+        masterPassword,
+      });
+      await onJoin({
+        provider: activeProviderConfig,
+        vaultId: upgradeRequiredVaultId,
+        masterPassword,
+        scope,
+      });
+      setUpgradeRequiredVaultId(null);
+    } catch {
+      // Structured error handled by parent
+    } finally {
+      setIsConnecting(false);
+    }
   };
 
   // Main Save and Connect flow
@@ -386,16 +488,24 @@ export function SyncSetupPanel({
     }
 
     setValidationError(null);
+    setUpgradeRequiredVaultId(null);
     setIsConnecting(true);
 
     try {
       // If user explicitly specified a vaultId (or imported via pairing code)
       if (vaultId.trim()) {
-        await onJoin({
-          provider: activeProviderConfig,
-          vaultId: vaultId.trim(),
-          masterPassword,
-        });
+        const targetId = vaultId.trim();
+        try {
+          await onJoin({
+            provider: activeProviderConfig,
+            vaultId: targetId,
+            masterPassword,
+            scope,
+          });
+        } catch (err) {
+          maybePromptV2Upgrade(err, targetId);
+          throw err;
+        }
         return;
       }
 
@@ -414,6 +524,7 @@ export function SyncSetupPanel({
           await onCreate({
             provider: activeProviderConfig,
             preset,
+            scope,
             masterPassword,
             createRecoveryKey,
             vaultId: 'default',
@@ -423,11 +534,18 @@ export function SyncSetupPanel({
 
         if (vaults.length === 1) {
           // Exactly 1 vault -> Automatically join it
-          await onJoin({
-            provider: activeProviderConfig,
-            vaultId: vaults[0].vaultId,
-            masterPassword,
-          });
+          const targetId = vaults[0].vaultId;
+          try {
+            await onJoin({
+              provider: activeProviderConfig,
+              vaultId: targetId,
+              masterPassword,
+              scope,
+            });
+          } catch (err) {
+            maybePromptV2Upgrade(err, targetId);
+            throw err;
+          }
           return;
         }
 
@@ -442,6 +560,7 @@ export function SyncSetupPanel({
       await onCreate({
         provider: activeProviderConfig,
         preset,
+        scope,
         masterPassword,
         createRecoveryKey,
         vaultId: 'default',
@@ -461,16 +580,23 @@ export function SyncSetupPanel({
         await onCreate({
           provider: activeProviderConfig,
           preset,
+          scope,
           masterPassword,
           createRecoveryKey,
           vaultId: vaultId.trim() || undefined,
         });
       } else {
-        await onJoin({
-          provider: activeProviderConfig,
-          vaultId: selectedVaultToJoin,
-          masterPassword,
-        });
+        try {
+          await onJoin({
+            provider: activeProviderConfig,
+            vaultId: selectedVaultToJoin,
+            masterPassword,
+            scope,
+          });
+        } catch (err) {
+          maybePromptV2Upgrade(err, selectedVaultToJoin);
+          throw err;
+        }
       }
       setDiscoveredVaults(null);
     } catch {
@@ -1064,7 +1190,10 @@ export function SyncSetupPanel({
                     key={s.id}
                     type="button"
                     className={`settings-scenario-card${isSelected ? ' active' : ''}`}
-                    onClick={() => setPreset(s.id)}
+                    onClick={() => {
+                      setPreset(s.id);
+                      setScope(scopeFromTemplate(s.id));
+                    }}
                     disabled={isBusy}
                   >
                     <span className="settings-scenario-card-icon">
@@ -1105,11 +1234,66 @@ export function SyncSetupPanel({
               disabled={isBusy}
             />
           </SettingsItem>
+          <div className="sync-custom-scope-drawer">
+            <button
+              type="button"
+              className="sync-custom-scope-toggle"
+              onClick={() => setShowCustomScopeMatrix((prev) => !prev)}
+            >
+              <Sliders size={14} />
+              <span>
+                {t('settings.sync.customize_modules_secrets', {
+                  defaultValue: 'Customize Modules & Encrypted Secrets',
+                })}
+              </span>
+            </button>
+            {showCustomScopeMatrix && (
+              <div className="sync-custom-scope-content">
+                <SyncScopeMatrix
+                  compact
+                  value={scope}
+                  disabled={isBusy}
+                  onChange={(next) => {
+                    setScope(next);
+                    const matched = matchedScopeTemplate(next);
+                    if (matched === 'content' || matched === 'standard' || matched === 'full') {
+                      setPreset(matched);
+                    }
+                  }}
+                />
+              </div>
+            )}
+          </div>
         </SettingsAccordion>
       </SettingsSection>
 
       {/* Submit Action Footer */}
       <div className="sync-setup-footer">
+        {upgradeRequiredVaultId && onUpgradeVault && (
+          <div className="sync-banner-box is-warning" style={{ width: '100%', maxWidth: '460px' }}>
+            <AlertCircle size={16} />
+            <div style={{ flex: 1 }}>
+              <div>
+                {t('settings.sync.v2_upgrade_prompt', {
+                  defaultValue:
+                    'Remote vault "{{vaultId}}" uses legacy protocol v2. Upgrade it to v3 to enable granular scopes and encrypted credential sync.',
+                  vaultId: upgradeRequiredVaultId,
+                })}
+              </div>
+              <Button
+                tier="primary"
+                size="sm"
+                style={{ marginTop: '8px' }}
+                loading={isConnecting}
+                onClick={() => void handleUpgradeAndJoin()}
+              >
+                {t('settings.sync.upgrade_v2_to_v3_action', {
+                  defaultValue: 'Upgrade Vault to v3 & Join',
+                })}
+              </Button>
+            </div>
+          </div>
+        )}
         {validationError && (
           <div
             className="sync-banner-box is-warning"
@@ -1159,11 +1343,18 @@ export function SyncSetupPanel({
             </Button>
             <Button
               tier="primary"
+              loading={isConnecting}
               leftIcon={<CheckCircle2 size={15} />}
-              onClick={handleApplyPairingToken}
-              disabled={!pairingTokenInput.trim()}
+              onClick={() => void handleApplyPairingToken()}
+              disabled={
+                !pairingTokenInput.trim() ||
+                (isEncryptedV3Token && !pairingSecretInput.trim()) ||
+                isConnecting
+              }
             >
-              {t('common.import', { defaultValue: 'Import' })}
+              {isEncryptedV3Token
+                ? t('settings.sync.pairing_join_action', { defaultValue: 'Join with Pairing Code' })
+                : t('common.import', { defaultValue: 'Import' })}
             </Button>
           </>
         }
@@ -1172,7 +1363,7 @@ export function SyncSetupPanel({
           <p className="sync-pairing-modal-desc">
             {t('settings.sync.pairing_modal_desc', {
               defaultValue:
-                'Paste the pairing code (sonasync://...) generated on your other device to quickly fill connection parameters.',
+                'Paste the pairing code (sonasync://v3?... or v1/v2) generated on your other device.',
             })}
           </p>
 
@@ -1205,7 +1396,7 @@ export function SyncSetupPanel({
               autoFocus
               className="settings-input sync-monospace-input sync-token-textarea"
               rows={4}
-              placeholder="sonasync://v1?data=eyJ..."
+              placeholder="sonasync://v3?data=... or sonasync://v1?data=..."
               value={pairingTokenInput}
               onChange={(e) => {
                 setPairingTokenInput(e.target.value);
@@ -1213,6 +1404,42 @@ export function SyncSetupPanel({
               }}
             />
           </div>
+
+          {isEncryptedV3Token && (
+            <div className="sync-v3-pairing-secret-fields">
+              <label className="sync-field-label" htmlFor="sync-pairing-pin-or-password">
+                {t('settings.sync.pairing_secret_label', {
+                  defaultValue: '6-digit Pairing PIN or Master Password',
+                })}
+              </label>
+              <PasswordInput
+                id="sync-pairing-pin-or-password"
+                ariaLabel={t('settings.sync.pairing_secret_label', {
+                  defaultValue: '6-digit Pairing PIN or Master Password',
+                })}
+                value={pairingSecretInput}
+                onChange={(e) => {
+                  setPairingSecretInput(e.target.value);
+                  setPairingTokenError(null);
+                }}
+                placeholder="123456"
+              />
+              <label className="sync-field-label" htmlFor="sync-pairing-override-secret">
+                {t('settings.sync.pairing_override_secret_label', {
+                  defaultValue: 'Cloud Storage Password (only if excluded from token)',
+                })}
+              </label>
+              <PasswordInput
+                id="sync-pairing-override-secret"
+                ariaLabel={t('settings.sync.pairing_override_secret_label', {
+                  defaultValue: 'Cloud Storage Password',
+                })}
+                value={pairingOverrideProviderSecret}
+                onChange={(e) => setPairingOverrideProviderSecret(e.target.value)}
+                placeholder={t('common.optional', { defaultValue: 'Optional' })}
+              />
+            </div>
+          )}
 
           {pairingTokenError && (
             <div className="sync-banner-box is-error" role="alert">
@@ -1224,10 +1451,15 @@ export function SyncSetupPanel({
           <div className="sync-banner-box is-security" style={{ marginTop: '2px' }}>
             <ShieldCheck size={15} />
             <span>
-              {t('settings.sync.pairing_security_note', {
-                defaultValue:
-                  'The pairing code contains server metadata only. You will still need to enter your Master Password on the second device to unlock.',
-              })}
+              {isEncryptedV3Token
+                ? t('settings.sync.pairing_v3_security_note', {
+                    defaultValue:
+                      'Encrypted pairing tokens (sonasync://v3) protect your cloud credentials and vault key with Argon2id + XChaCha20-Poly1305 using your 6-digit PIN or Master Password.',
+                  })
+                : t('settings.sync.pairing_security_note', {
+                    defaultValue:
+                      'The pairing code contains server metadata only. You will still need to enter your Master Password on the second device to unlock.',
+                  })}
             </span>
           </div>
         </div>

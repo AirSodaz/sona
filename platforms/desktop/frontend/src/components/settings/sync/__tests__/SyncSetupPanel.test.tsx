@@ -476,4 +476,36 @@ describe('SyncSetupPanel Minimal Flow (Scheme A)', () => {
       );
     });
   });
+
+  it('joins directly via encrypted sonasync://v3 pairing token and 6-digit PIN', async () => {
+    const onJoinWithPairingToken = vi.fn().mockResolvedValue({ appliedOperationCount: 4 });
+    render(
+      <SyncSetupPanel
+        busyAction={null}
+        onCreate={onCreate}
+        onJoin={onJoin}
+        onPreviewJoin={onPreviewJoin}
+        onTestProvider={onTestProvider}
+        onJoinWithPairingToken={onJoinWithPairingToken}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Import pairing code/i }));
+    const textarea = screen.getByPlaceholderText(/sonasync:\/\/v3\?data=/i);
+    fireEvent.change(textarea, { target: { value: 'sonasync://v3?data=encryptedPayload' } });
+
+    const pinInput = screen.getByLabelText(/6-digit Pairing PIN or Master Password/i);
+    fireEvent.change(pinInput, { target: { value: '123456' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /Join with Pairing Code/i }));
+
+    await waitFor(() => {
+      expect(onJoinWithPairingToken).toHaveBeenCalledWith(
+        expect.objectContaining({
+          token: 'sonasync://v3?data=encryptedPayload',
+          secret: '123456',
+        })
+      );
+    });
+  });
 });

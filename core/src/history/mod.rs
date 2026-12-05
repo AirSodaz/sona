@@ -13,6 +13,7 @@ use specta::Type;
 pub use crate::backup::{
     BackupManifest, BackupManifestCounts, BackupManifestScopes, PreparedBackupImport,
 };
+use crate::sync::SyncCredentialScopes;
 
 pub trait HistoryIdGenerator: Send + Sync {
     fn generate_id(&self) -> String;
@@ -427,6 +428,12 @@ pub struct ExportBackupArchiveRequest {
     pub automation_processed_entries: Vec<Value>,
     #[serde(default)]
     pub analytics_content: String,
+    #[serde(default)]
+    pub include_credentials: bool,
+    #[serde(default)]
+    pub encryption_password: Option<String>,
+    #[serde(default)]
+    pub credential_scopes: Option<SyncCredentialScopes>,
 }
 
 #[derive(Clone, Debug)]

@@ -11,9 +11,9 @@ role = "application"
 
 [dependencies]
 async-trait = { workspace = true }
-argon2 = "0.6"
+argon2 = { workspace = true }
 base64 = { workspace = true }
-chacha20poly1305 = "0.11"
+chacha20poly1305 = { workspace = true }
 flate2 = { workspace = true, features = ["rust_backend"] }
 hex = { workspace = true }
 hkdf = { workspace = true }

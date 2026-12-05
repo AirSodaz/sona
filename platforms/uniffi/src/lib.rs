@@ -1,6 +1,7 @@
 #[cfg(target_os = "android")]
 mod android_tls;
 mod app_config_repository_bridge;
+mod app_credential_bridge;
 mod application_context;
 #[cfg(test)]
 mod application_context_tests;
@@ -30,6 +31,7 @@ mod storage_usage_bridge;
 mod sync_bridge;
 mod sync_secret_store_bridge;
 mod task_ledger_bridge;
+pub use app_credential_bridge::FfiAppCredentialBridge;
 pub use asr_batch_bridge::{
     FfiLocalAsrBatchRequest, FfiLocalAsrBatchResult, FfiLocalAsrModelFiles, FfiOnlineAsrApiKey,
     FfiOnlineAsrBatchProvider, FfiOnlineAsrBatchRequest, FfiOnlineAsrBatchResult,
@@ -86,32 +88,34 @@ pub use mapper::{
     FfiModelSelectionOption, FfiModelSelectionPaths, FfiOnlineAsrBatchCapability,
     FfiOnlineAsrCapability, FfiOnlineAsrLocalFileBatchMode, FfiOnlineAsrProvider,
     FfiOnlineAsrProviderRequest, FfiOnlineAsrProviderSpec, FfiOnlineAsrSupportedModel,
-    FfiOnlineAsrUiField, FfiOverviewStatsV1, FfiPolishMode, FfiPolishSegmentsRequest,
-    FfiPolishedSegment, FfiPreparedBackupImportV1, FfiPresetModel, FfiProjectCreateInputV1,
-    FfiProjectRecordV1, FfiProjectRepositorySnapshotV1, FfiProjectUpdateInputV1,
-    FfiRecoveredQueueItemV1, FfiRecoveredTranscriptSegmentV1, FfiRecoveredTranscriptTimingUnitV1,
-    FfiRecoveredTranscriptTimingV1, FfiRecoveryFileStatV1, FfiRecoveryItemInputV1,
-    FfiRecoveryItemStageV1, FfiRecoveryQueueStatusV1, FfiRecoveryResolutionV1,
-    FfiRecoverySnapshotV1, FfiRecoverySourceV1, FfiRequiredCompanionModels,
-    FfiResolvedModelDownload, FfiRuntimeEnvironmentStatusV1, FfiRuntimePathKind,
-    FfiRuntimePathStatus, FfiSecret, FfiSpeakerAttribution, FfiSpeakerCandidate,
-    FfiSpeakerLeaderV1, FfiSpeakerStatsV1, FfiSpeakerTag, FfiSqliteIndexUsageEntryV1,
-    FfiSqliteUsageSummaryV1, FfiStorageUsageCategoriesV1, FfiStorageUsageSnapshotV1,
-    FfiStringPatchV1, FfiSummarizeTranscriptRequest, FfiSummarySegmentInput,
-    FfiSummaryTemplateConfig, FfiSyncCausalContextV1, FfiSyncChangePasswordRequestV1,
-    FfiSyncConflictDetailV1, FfiSyncConflictKindV1, FfiSyncConflictResolutionV1,
-    FfiSyncConflictSummaryV1, FfiSyncCreateRequestV1, FfiSyncCreateResultV1, FfiSyncEntityKeyV1,
+    FfiOnlineAsrUiField, FfiOverviewStatsV1, FfiPairingBundleV1, FfiPairingSecretModeV1,
+    FfiPolishMode, FfiPolishSegmentsRequest, FfiPolishedSegment, FfiPreparedBackupImportV1,
+    FfiPresetModel, FfiProjectCreateInputV1, FfiProjectRecordV1, FfiProjectRepositorySnapshotV1,
+    FfiProjectUpdateInputV1, FfiRecoveredQueueItemV1, FfiRecoveredTranscriptSegmentV1,
+    FfiRecoveredTranscriptTimingUnitV1, FfiRecoveredTranscriptTimingV1, FfiRecoveryFileStatV1,
+    FfiRecoveryItemInputV1, FfiRecoveryItemStageV1, FfiRecoveryQueueStatusV1,
+    FfiRecoveryResolutionV1, FfiRecoverySnapshotV1, FfiRecoverySourceV1,
+    FfiRequiredCompanionModels, FfiResolvedModelDownload, FfiRuntimeEnvironmentStatusV1,
+    FfiRuntimePathKind, FfiRuntimePathStatus, FfiSecret, FfiSpeakerAttribution,
+    FfiSpeakerCandidate, FfiSpeakerLeaderV1, FfiSpeakerStatsV1, FfiSpeakerTag,
+    FfiSqliteIndexUsageEntryV1, FfiSqliteUsageSummaryV1, FfiStorageUsageCategoriesV1,
+    FfiStorageUsageSnapshotV1, FfiStringPatchV1, FfiSummarizeTranscriptRequest,
+    FfiSummarySegmentInput, FfiSummaryTemplateConfig, FfiSyncCausalContextV1,
+    FfiSyncChangePasswordRequestV1, FfiSyncConflictDetailV1, FfiSyncConflictKindV1,
+    FfiSyncConflictResolutionV1, FfiSyncConflictSummaryV1, FfiSyncCreatePairingBundleRequestV1,
+    FfiSyncCreateRequestV1, FfiSyncCreateResultV1, FfiSyncCredentialScopesV1, FfiSyncEntityKeyV1,
     FfiSyncEntityKindV1, FfiSyncErrorSnapshotV1, FfiSyncJoinPreviewV1, FfiSyncJoinRequestV1,
-    FfiSyncLifecycleStateV1, FfiSyncOperationKindV1, FfiSyncOperationV1, FfiSyncPairingInfoV1,
-    FfiSyncPresetV1, FfiSyncProviderDescriptorV1, FfiSyncProviderInputV1, FfiSyncRunResultV1,
-    FfiSyncStatusSnapshotV1, FfiSyncUnlockRequestV1, FfiSyncVersionV1, FfiTaskLedgerKindV1,
-    FfiTaskLedgerPatchV1, FfiTaskLedgerRecordV1, FfiTaskLedgerSnapshotV1, FfiTaskLedgerStatusV1,
-    FfiTimestampSupportHint, FfiTranscriptEditOperationV1, FfiTranscriptSegment,
-    FfiTranscriptSnapshotMetadataV1, FfiTranscriptSnapshotReasonV1, FfiTranscriptSnapshotRecordV1,
-    FfiTranscriptSummaryRecordV1, FfiTranscriptTiming, FfiTranscriptTimingLevel,
-    FfiTranscriptTimingSource, FfiTranscriptTimingUnit, FfiTranscriptUpdate,
-    FfiTranslateSegmentsRequest, FfiTranslatedSegment, FfiUsageBreakdownV1, FfiUsageTrendPointV1,
-    FfiVoiceTypingReadinessV1, FfiVolcengineDoubaoAsrConfig, FfiWebviewCacheUsageCategoryV1,
+    FfiSyncJoinWithPairingTokenRequestV1, FfiSyncLifecycleStateV1, FfiSyncOperationKindV1,
+    FfiSyncOperationV1, FfiSyncPairingInfoV1, FfiSyncPresetV1, FfiSyncProviderDescriptorV1,
+    FfiSyncProviderInputV1, FfiSyncRunResultV1, FfiSyncScopeConfigV1, FfiSyncStatusSnapshotV1,
+    FfiSyncUnlockRequestV1, FfiSyncVersionV1, FfiTaskLedgerKindV1, FfiTaskLedgerPatchV1,
+    FfiTaskLedgerRecordV1, FfiTaskLedgerSnapshotV1, FfiTaskLedgerStatusV1, FfiTimestampSupportHint,
+    FfiTranscriptEditOperationV1, FfiTranscriptSegment, FfiTranscriptSnapshotMetadataV1,
+    FfiTranscriptSnapshotReasonV1, FfiTranscriptSnapshotRecordV1, FfiTranscriptSummaryRecordV1,
+    FfiTranscriptTiming, FfiTranscriptTimingLevel, FfiTranscriptTimingSource,
+    FfiTranscriptTimingUnit, FfiTranscriptUpdate, FfiTranslateSegmentsRequest,
+    FfiTranslatedSegment, FfiUsageBreakdownV1, FfiUsageTrendPointV1, FfiVoiceTypingReadinessV1,
+    FfiVolcengineDoubaoAsrConfig, FfiWebviewCacheUsageCategoryV1,
 };
 pub use model_bridge::{FfiModelDownloadObserver, FfiModelDownloadProgress, FfiModelDownloadStage};
 pub use sona_context::SonaContext;
@@ -593,6 +597,19 @@ pub fn register_sync_secret_store_for_app_data_dir(
 }
 
 #[uniffi::export]
+pub fn register_app_credential_bridge(bridge: std::sync::Arc<dyn FfiAppCredentialBridge>) {
+    sync_bridge::register_app_credential_bridge(bridge);
+}
+
+#[uniffi::export]
+pub fn register_app_credential_bridge_for_app_data_dir(
+    app_data_dir: String,
+    bridge: std::sync::Arc<dyn FfiAppCredentialBridge>,
+) -> SonaCoreBindingResult<()> {
+    sync_bridge::register_app_credential_bridge_for_app_data_dir(&app_data_dir, bridge)
+}
+
+#[uniffi::export]
 pub fn release_application_context(app_data_dir: String) -> SonaCoreBindingResult<bool> {
     application_context::release_application_context(app_data_dir).map_err(|error| {
         SonaCoreBindingError::InvalidInput {
@@ -688,6 +705,45 @@ pub async fn sync_change_preset_json(
     confirm_shrink: bool,
 ) -> SonaCoreBindingResult<String> {
     sync_bridge::change_preset_json(app_data_dir, preset_json, confirm_shrink).await
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn sync_has_saved_provider_credential(
+    app_data_dir: String,
+) -> SonaCoreBindingResult<bool> {
+    sync_bridge::has_saved_provider_credential(app_data_dir).await
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn sync_create_pairing_bundle_json(
+    app_data_dir: String,
+    request_json: String,
+) -> SonaCoreBindingResult<String> {
+    sync_bridge::create_pairing_bundle_json(app_data_dir, request_json).await
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn sync_join_with_pairing_token_json(
+    app_data_dir: String,
+    request_json: String,
+) -> SonaCoreBindingResult<String> {
+    sync_bridge::join_with_pairing_token_json(app_data_dir, request_json).await
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn sync_update_scope_json(
+    app_data_dir: String,
+    scope_json: String,
+) -> SonaCoreBindingResult<String> {
+    sync_bridge::update_scope_json(app_data_dir, scope_json).await
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn sync_upgrade_remote_vault_json(
+    app_data_dir: String,
+    request_json: String,
+) -> SonaCoreBindingResult<String> {
+    sync_bridge::upgrade_remote_vault_json(app_data_dir, request_json).await
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -820,6 +876,38 @@ pub async fn sync_change_preset_v1(
     confirm_shrink: bool,
 ) -> SonaCoreBindingResult<FfiSyncStatusSnapshotV1> {
     sync_bridge::change_preset_v1(app_data_dir, preset, confirm_shrink).await
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn sync_create_pairing_bundle_v1(
+    app_data_dir: String,
+    request: FfiSyncCreatePairingBundleRequestV1,
+) -> SonaCoreBindingResult<Arc<FfiPairingBundleV1>> {
+    sync_bridge::create_pairing_bundle_v1(app_data_dir, request).await
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn sync_join_with_pairing_token_v1(
+    app_data_dir: String,
+    request: FfiSyncJoinWithPairingTokenRequestV1,
+) -> SonaCoreBindingResult<FfiSyncRunResultV1> {
+    sync_bridge::join_with_pairing_token_v1(app_data_dir, request).await
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn sync_update_scope_v1(
+    app_data_dir: String,
+    scope: FfiSyncScopeConfigV1,
+) -> SonaCoreBindingResult<FfiSyncStatusSnapshotV1> {
+    sync_bridge::update_scope_v1(app_data_dir, scope).await
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn sync_upgrade_remote_vault_v1(
+    app_data_dir: String,
+    request: FfiSyncJoinRequestV1,
+) -> SonaCoreBindingResult<FfiSyncPresetV1> {
+    sync_bridge::upgrade_remote_vault_v1(app_data_dir, request).await
 }
 
 #[uniffi::export(async_runtime = "tokio")]

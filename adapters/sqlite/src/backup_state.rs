@@ -77,6 +77,7 @@ where
                     history,
                     automation,
                     analytics_content,
+                    credentials: Vec::new(),
                 })
             })
             .map_err(backup_state_error)
