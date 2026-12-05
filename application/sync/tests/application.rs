@@ -2051,7 +2051,12 @@ async fn removed_device_locks_on_sync_without_unrevoking_and_rejoins_on_unlock()
 #[tokio::test]
 async fn master_password_pairing_verifies_vault_password_and_preserves_whitespace() {
     let store = Arc::new(MemoryStore::default());
-    let password_with_space = " pw-with-space ";
+    let entropy = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let password_with_space = format!(" {entropy} ");
+    let wrong_password = format!("other-{entropy}");
     let provider_input = SyncProviderInput {
         provider_id: "test".to_string(),
         configuration: serde_json::json!({
@@ -2078,7 +2083,7 @@ async fn master_password_pairing_verifies_vault_password_and_preserves_whitespac
             provider_input,
             Some("vault-pairing-pw".to_string()),
             SyncScopeConfig::from_preset(SyncPresetV1::Standard),
-            password_with_space,
+            &password_with_space,
             false,
         )
         .await
@@ -2089,7 +2094,7 @@ async fn master_password_pairing_verifies_vault_password_and_preserves_whitespac
         .create_pairing_bundle(
             PairingSecretMode::MasterPassword,
             true,
-            Some("wrong-password"),
+            Some(&wrong_password),
         )
         .await
         .unwrap_err();
@@ -2099,7 +2104,7 @@ async fn master_password_pairing_verifies_vault_password_and_preserves_whitespac
         .create_pairing_bundle(
             PairingSecretMode::MasterPassword,
             true,
-            Some(password_with_space),
+            Some(&password_with_space),
         )
         .await
         .unwrap();
@@ -2116,7 +2121,7 @@ async fn master_password_pairing_verifies_vault_password_and_preserves_whitespac
         Arc::new(FixedEnvironment::new(["dev-b"])),
     );
     app_b
-        .join_with_pairing_token(&bundle.token, password_with_space, None, None)
+        .join_with_pairing_token(&bundle.token, &password_with_space, None, None)
         .await
         .unwrap();
     assert_eq!(

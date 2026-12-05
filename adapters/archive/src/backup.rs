@@ -1168,14 +1168,16 @@ fn write_encrypted_staging_archive(
     }
     let compressed = Zeroizing::new(compressed);
 
-    let mut salt = [0_u8; BACKUP_SALT_BYTES];
-    let mut nonce = [0_u8; BACKUP_NONCE_BYTES];
-    SysRng
-        .try_fill_bytes(&mut salt)
-        .expect("unexpected failure from SysRng");
-    SysRng
-        .try_fill_bytes(&mut nonce)
-        .expect("unexpected failure from SysRng");
+    let salt: [u8; BACKUP_SALT_BYTES] = std::array::from_fn(|_| {
+        SysRng
+            .try_next_u32()
+            .expect("unexpected failure from SysRng") as u8
+    });
+    let nonce: [u8; BACKUP_NONCE_BYTES] = std::array::from_fn(|_| {
+        SysRng
+            .try_next_u32()
+            .expect("unexpected failure from SysRng") as u8
+    });
 
     let header = EncryptedBackupHeaderV5 {
         v: 5,
