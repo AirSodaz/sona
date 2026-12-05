@@ -132,11 +132,12 @@ pub use sona_core::storage_usage::{
     WebviewBrowsingDataClearResult, WebviewCacheUsageCategory,
 };
 pub use sona_core::sync::{
-    CredentialCategory, HybridLogicalClock, SyncCausalContext, SyncConflict, SyncConflictDetail,
-    SyncConflictKind, SyncConflictResolution, SyncConflictSummary, SyncCredentialScopes,
-    SyncEntityKey, SyncEntityKind, SyncErrorSnapshot, SyncJoinPreview, SyncLifecycleState,
-    SyncOperation, SyncOperationKind, SyncPresetV1, SyncProviderDescriptor, SyncRunResult,
-    SyncScopeConfig, SyncStatusSnapshot, SyncVersion, SyncedCredentialPayload,
+    CredentialCategory, HybridLogicalClock, SyncActivityEntry, SyncActivityOutcome,
+    SyncActivityTrigger, SyncCausalContext, SyncConflict, SyncConflictDetail, SyncConflictKind,
+    SyncConflictResolution, SyncConflictSummary, SyncCredentialScopes, SyncDevicePlatform,
+    SyncDeviceRecord, SyncEntityKey, SyncEntityKind, SyncErrorSnapshot, SyncJoinPreview,
+    SyncLifecycleState, SyncOperation, SyncOperationKind, SyncPresetV1, SyncProviderDescriptor,
+    SyncRunResult, SyncScopeConfig, SyncStatusSnapshot, SyncVersion, SyncedCredentialPayload,
 };
 pub use sona_core::task_ledger::types::{
     TaskLedgerKind, TaskLedgerPatch, TaskLedgerRecord, TaskLedgerSnapshot, TaskLedgerStatus,
@@ -794,6 +795,11 @@ pub fn desktop_types() -> specta::Types {
         .register::<SyncConflict>()
         .register::<SyncConflictSummary>()
         .register::<SyncConflictDetail>()
+        .register::<SyncDevicePlatform>()
+        .register::<SyncDeviceRecord>()
+        .register::<SyncActivityTrigger>()
+        .register::<SyncActivityOutcome>()
+        .register::<SyncActivityEntry>()
         .register::<TaskLedgerKind>()
         .register::<TaskLedgerStatus>()
         .register::<TaskLedgerRecord>()
@@ -1064,6 +1070,11 @@ const EXPORTED_CORE_TYPE_NAMES: &[&str] = &[
     "SyncConflict",
     "SyncConflictSummary",
     "SyncConflictDetail",
+    "SyncDevicePlatform",
+    "SyncDeviceRecord",
+    "SyncActivityTrigger",
+    "SyncActivityOutcome",
+    "SyncActivityEntry",
     "TaskLedgerKind",
     "TaskLedgerStatus",
     "TaskLedgerRecord",
@@ -1410,6 +1421,11 @@ mod tests {
             "SyncConflict",
             "SyncConflictSummary",
             "SyncConflictDetail",
+            "SyncDevicePlatform",
+            "SyncDeviceRecord",
+            "SyncActivityTrigger",
+            "SyncActivityOutcome",
+            "SyncActivityEntry",
         ] {
             assert!(names.contains(&expected), "missing {expected}");
         }

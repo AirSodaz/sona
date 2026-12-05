@@ -1,5 +1,5 @@
-import { KeyRound, ShieldCheck } from 'lucide-react';
-import type React from 'react';
+import { AlertTriangle, Check, KeyRound, Layers, ShieldCheck, Sliders } from 'lucide-react';
+import React from 'react';
 import { useTranslation } from 'react-i18next';
 import type { SyncPresetV1, SyncScopeConfig } from '../../../types/sync';
 import { Switch } from '../../Switch';
@@ -24,15 +24,22 @@ interface SyncScopeMatrixProps {
   applying?: boolean;
   onSelectPresetShortcut?: (preset: SyncPresetV1) => void;
   compact?: boolean;
+  showTemplates?: boolean;
+  collapsibleDetails?: boolean;
+  defaultDetailsOpen?: boolean;
+  committedScope?: SyncScopeConfig;
+  committedPreset?: SyncPresetV1 | null;
+  actionTitle?: string;
+  isShrink?: boolean;
 }
 
 const PRESET_CARDS: Array<{
-  id: SyncPresetV1;
+  id: SyncScopeTemplateId;
   titleKey: string;
   defaultTitle: string;
   descKey: string;
   defaultDesc: string;
-  badge?: string;
+  recommended?: boolean;
 }> = [
   {
     id: 'content',
@@ -46,7 +53,8 @@ const PRESET_CARDS: Array<{
     titleKey: 'settings.sync.preset_standard',
     defaultTitle: 'Standard',
     descKey: 'settings.sync.preset_standard_desc',
-    defaultDesc: 'Content, settings & AI/ASR keys (Recommended)',
+    defaultDesc: 'Transcripts, settings & AI/ASR keys',
+    recommended: true,
   },
   {
     id: 'full',
@@ -54,6 +62,13 @@ const PRESET_CARDS: Array<{
     defaultTitle: 'Full',
     descKey: 'settings.sync.preset_full_desc',
     defaultDesc: 'Everything including automation, servers & all secrets',
+  },
+  {
+    id: 'privacy',
+    titleKey: 'settings.sync.preset_privacy',
+    defaultTitle: 'No Secrets',
+    descKey: 'settings.sync.preset_privacy_desc',
+    defaultDesc: 'Standard workspace & settings without API keys',
   },
 ];
 
@@ -67,9 +82,30 @@ export function SyncScopeMatrix({
   applying = false,
   onSelectPresetShortcut,
   compact = false,
+  showTemplates = true,
+  collapsibleDetails = false,
+  defaultDetailsOpen = false,
+  committedScope,
+  committedPreset = null,
+  actionTitle,
+  isShrink = false,
 }: SyncScopeMatrixProps): React.JSX.Element {
   const { t } = useTranslation();
+  const [detailsOpen, setDetailsOpen] = React.useState(defaultDetailsOpen);
   const activeTemplate = matchedScopeTemplate(value);
+  const committedTemplate = committedScope ? matchedScopeTemplate(committedScope) : null;
+
+  const enabledModulesCount = [
+    value.projectsAndHistory,
+    value.vocabularies,
+    value.templatesAndPrompts,
+    value.speakerProfiles,
+    value.generalSettings,
+    value.aiAndAsrConfigs,
+    value.automationRules,
+    value.mediaServers,
+  ].filter(Boolean).length;
+  const enabledCredCount = Object.values(value.credentials).filter(Boolean).length;
 
   const toggleModule = (key: SyncModuleKey, checked: boolean) => {
     onChange({
@@ -95,45 +131,8 @@ export function SyncScopeMatrix({
     }
   };
 
-  return (
-    <div className={`sync-scope-matrix ${compact ? 'is-compact' : ''}`}>
-      <div className="sync-preset-cards" role="group" aria-label="Sync templates">
-        {PRESET_CARDS.map((card) => {
-          const isActive = activeTemplate === card.id;
-          return (
-            <button
-              key={card.id}
-              type="button"
-              disabled={disabled}
-              className={`sync-preset-card ${isActive ? 'active' : ''}`}
-              onClick={() => selectTemplate(card.id)}
-            >
-              <span className="sync-preset-card-title">
-                {t(card.titleKey, { defaultValue: card.defaultTitle })}
-              </span>
-              <span className="sync-preset-card-desc">
-                {t(card.descKey, { defaultValue: card.defaultDesc })}
-              </span>
-            </button>
-          );
-        })}
-        <button
-          type="button"
-          disabled={disabled}
-          className={`sync-preset-card ${activeTemplate === 'privacy' ? 'active' : ''}`}
-          onClick={() => selectTemplate('privacy')}
-        >
-          <span className="sync-preset-card-title">
-            {t('settings.sync.preset_privacy', { defaultValue: 'No Secrets' })}
-          </span>
-          <span className="sync-preset-card-desc">
-            {t('settings.sync.preset_privacy_desc', {
-              defaultValue: 'Standard workspace & settings without API keys',
-            })}
-          </span>
-        </button>
-      </div>
-
+  const detailsContent = (
+    <>
       <div className="sync-scope-note">
         <ShieldCheck size={14} />
         <span>
@@ -212,15 +211,121 @@ export function SyncScopeMatrix({
           ))}
         </div>
       </div>
+    </>
+  );
+
+  return (
+    <div className={`sync-scope-matrix ${compact ? 'is-compact' : ''}`}>
+      {showTemplates && (
+        <div className="sync-preset-cards" role="group" aria-label="Sync templates">
+          {PRESET_CARDS.map((card) => {
+            const isActive = activeTemplate === card.id;
+            const isCurrent = Boolean(
+              committedScope &&
+                (committedTemplate === card.id ||
+                  (committedTemplate === 'custom' &&
+                    committedPreset === card.id &&
+                    !hasPendingChanges))
+            );
+            const isPending = isActive && hasPendingChanges;
+            return (
+              <button
+                key={card.id}
+                type="button"
+                disabled={disabled}
+                className={`sync-preset-card ${isActive ? 'active' : ''}`}
+                onClick={() => selectTemplate(card.id)}
+              >
+                <span className="sync-preset-card-title">
+                  {t(card.titleKey, { defaultValue: card.defaultTitle })}
+                  {card.recommended && (
+                    <span className="sync-scope-tag is-badge">
+                      {t('common.recommended', { defaultValue: 'Recommended' })}
+                    </span>
+                  )}
+                  {isCurrent && (
+                    <span className="sync-scope-tag is-current">
+                      {t('settings.sync.preset_current_tag', { defaultValue: 'Current' })}
+                    </span>
+                  )}
+                  {isPending && (
+                    <span className="sync-scope-tag is-pending">
+                      {t('settings.sync.preset_pending_tag', { defaultValue: 'Pending' })}
+                    </span>
+                  )}
+                </span>
+                <span className="sync-preset-card-desc">
+                  {t(card.descKey, { defaultValue: card.defaultDesc })}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {collapsibleDetails ? (
+        <div className="sync-custom-scope-drawer">
+          <button
+            type="button"
+            className="sync-custom-scope-toggle"
+            onClick={() => setDetailsOpen((prev) => !prev)}
+            aria-expanded={detailsOpen}
+          >
+            <Sliders size={14} />
+            <span>
+              {t('settings.sync.customize_modules_secrets_count', {
+                defaultValue:
+                  'Customize Modules & Encrypted Secrets ({{modules}}/8 modules · {{creds}}/4 keys)',
+                modules: enabledModulesCount,
+                creds: enabledCredCount,
+              })}
+            </span>
+          </button>
+          {detailsOpen && <div className="sync-custom-scope-content">{detailsContent}</div>}
+        </div>
+      ) : (
+        detailsContent
+      )}
 
       {hasPendingChanges && onApply && onCancel && (
-        <div className="sync-preset-action-bar">
-          <Button tier="primary" size="sm" loading={applying} onClick={onApply}>
-            {t('settings.sync.apply_scope_change', { defaultValue: 'Apply preset change' })}
-          </Button>
-          <Button tier="ghost" size="sm" disabled={applying} onClick={onCancel}>
-            {t('common.cancel', { defaultValue: 'Cancel' })}
-          </Button>
+        <div
+          className="sync-preset-action-bar"
+          role="region"
+          aria-label={t('settings.sync.preset', { defaultValue: 'Sync preset' })}
+        >
+          {actionTitle && (
+            <div className="sync-preset-action-info">
+              <span className={`sync-preset-action-icon${isShrink ? ' is-shrink' : ''}`}>
+                {isShrink ? <AlertTriangle size={15} /> : <Layers size={15} />}
+              </span>
+              <div className="sync-preset-action-text">
+                <span className="sync-preset-action-title">{actionTitle}</span>
+                <span className="sync-preset-action-hint">
+                  {t('settings.sync.non_destructive_scope_note', {
+                    defaultValue:
+                      'Per-device filter: disabling an item only pauses syncing it on this device and never deletes existing cloud data.',
+                  })}
+                </span>
+              </div>
+            </div>
+          )}
+          <div className="sync-preset-action-buttons">
+            <Button tier="secondary" size="sm" disabled={applying} onClick={onCancel}>
+              {t('common.cancel', { defaultValue: 'Cancel' })}
+            </Button>
+            <Button
+              tier="primary"
+              size="sm"
+              loading={applying}
+              leftIcon={<Check size={14} />}
+              onClick={onApply}
+              disabled={disabled || applying}
+            >
+              {applying
+                ? t('settings.sync.updating_preset', { defaultValue: 'Updating...' })
+                : t('settings.sync.apply_preset', { defaultValue: 'Apply preset change' })}
+            </Button>
+          </div>
         </div>
       )}
     </div>

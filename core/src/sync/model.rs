@@ -558,6 +558,91 @@ pub struct SyncConflict {
     pub loser: SyncOperation,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "snake_case")]
+pub enum SyncDevicePlatform {
+    DesktopWindows,
+    DesktopMacos,
+    DesktopLinux,
+    Android,
+    Cli,
+    #[default]
+    Unknown,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct SyncDeviceRecord {
+    pub device_id: String,
+    pub display_name: String,
+    pub platform: SyncDevicePlatform,
+    #[cfg_attr(
+        feature = "specta",
+        specta(type = Option<specta_typescript::Number>)
+    )]
+    pub last_synced_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_version: Option<String>,
+    pub is_current_device: bool,
+    #[cfg_attr(
+        feature = "specta",
+        specta(type = Option<specta_typescript::Number>)
+    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoked_at_ms: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "snake_case")]
+pub enum SyncActivityTrigger {
+    #[default]
+    Manual,
+    Auto,
+    LocalChange,
+    Foreground,
+    InitialJoin,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "snake_case")]
+pub enum SyncActivityOutcome {
+    #[default]
+    Success,
+    Partial,
+    Error,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct SyncActivityEntry {
+    pub id: String,
+    #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
+    pub timestamp_ms: u64,
+    pub trigger: SyncActivityTrigger,
+    pub outcome: SyncActivityOutcome,
+    #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
+    pub pulled_count: u64,
+    #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
+    pub pushed_count: u64,
+    #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
+    pub applied_count: u64,
+    #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
+    pub published_count: u64,
+    #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
+    pub conflict_count: u64,
+    #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
+    pub duration_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_message: Option<String>,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
@@ -566,6 +651,8 @@ pub struct SyncConflictSummary {
     pub kind: SyncConflictKind,
     pub entity: SyncEntityKey,
     pub field: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity_title: Option<String>,
     #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
     pub created_at_ms: u64,
 }
@@ -577,6 +664,10 @@ pub struct SyncConflictDetail {
     pub summary: SyncConflictSummary,
     pub current: SyncOperation,
     pub conflicting: SyncOperation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_device_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflicting_device_name: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

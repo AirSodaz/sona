@@ -5,6 +5,8 @@ import type {
   LegacyRemoteBackupListResult,
   PairingBundle,
   S3ObjectStoreConfig,
+  SyncActivityEntry,
+  SyncActivityTrigger,
   SyncChangePasswordRequest,
   SyncConflictDetail,
   SyncConflictResolution,
@@ -13,6 +15,7 @@ import type {
   SyncCreateRequest,
   SyncCreateResult,
   SyncCreateTransportRequest,
+  SyncDeviceRecord,
   SyncJoinPreview,
   SyncJoinRequest,
   SyncJoinTransportRequest,
@@ -176,7 +179,27 @@ export const setSyncPaused = (paused: boolean): Promise<SyncStatusSnapshot> =>
 export const disconnectSyncVault = (): Promise<SyncStatusSnapshot> =>
   invokeTauri(TauriCommand.sync.disconnect);
 
-export const runSyncNow = (): Promise<SyncRunResult> => invokeTauri(TauriCommand.sync.runNow);
+export const runSyncNow = (trigger?: SyncActivityTrigger): Promise<SyncRunResult> =>
+  invokeTauri(TauriCommand.sync.runNow, trigger ? { trigger } : undefined);
+
+export const updateSyncProviderConfig = (
+  provider: SyncProviderTransportInput | WebDavObjectStoreConfig | S3ObjectStoreConfig
+): Promise<SyncPairingInfo> =>
+  invokeTauri(TauriCommand.sync.updateProviderConfig, {
+    provider: toSyncProviderTransportInput(provider),
+  });
+
+export const listSyncDevices = (): Promise<SyncDeviceRecord[]> =>
+  invokeTauri(TauriCommand.sync.listDevices);
+
+export const renameCurrentSyncDevice = (displayName: string): Promise<SyncDeviceRecord> =>
+  invokeTauri(TauriCommand.sync.renameCurrentDevice, { displayName });
+
+export const removeSyncDevice = (deviceId: string): Promise<void> =>
+  invokeTauri(TauriCommand.sync.removeDevice, { deviceId });
+
+export const listSyncActivityLogs = (limit = 50): Promise<SyncActivityEntry[]> =>
+  invokeTauri(TauriCommand.sync.listActivityLogs, { limit });
 
 export const changeSyncPreset = (
   preset: SyncPresetV1,

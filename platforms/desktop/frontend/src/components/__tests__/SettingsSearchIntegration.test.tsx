@@ -404,7 +404,7 @@ describe('Settings search integration', () => {
     expect(document.querySelector('.settings-search-shortcut')).not.toBeNull();
   });
 
-  it('falls back to settings-sync-toggle when sync target is not in the DOM', async () => {
+  it('falls back to settings-sync-panel when sync target is not in the DOM', async () => {
     const scrollIntoViewMock = vi.fn();
     window.HTMLElement.prototype.scrollIntoView = scrollIntoViewMock;
 
@@ -412,14 +412,14 @@ describe('Settings search integration', () => {
     expect(await screen.findByText('settings.general_title')).toBeDefined();
 
     const searchInput = screen.getByPlaceholderText('搜索设置...');
-    // Search for sync credentials/webdav which might not exist when sync is off
-    fireEvent.change(searchInput, { target: { value: 'webdav' } });
+    // Search for recovery key which is not rendered until vault setup is completed
+    fireEvent.change(searchInput, { target: { value: 'recovery key' } });
 
-    const credentialsResult = document.getElementById('settings-search-result-sync-credentials');
-    expect(credentialsResult).not.toBeNull();
+    const recoveryResult = document.getElementById('settings-search-result-sync-recovery-key');
+    expect(recoveryResult).not.toBeNull();
 
     scrollIntoViewMock.mockClear();
-    fireEvent.click(credentialsResult!);
+    fireEvent.click(recoveryResult!);
 
     await waitFor(
       () => {
@@ -431,10 +431,10 @@ describe('Settings search integration', () => {
 
     await waitFor(
       () => {
-        const toggleElement = document.getElementById('settings-sync-toggle');
-        expect(toggleElement).not.toBeNull();
-        expect(toggleElement?.classList.contains('settings-item--highlighted')).toBe(true);
-        expectLastScrollTarget(scrollIntoViewMock, toggleElement);
+        const panelElement = document.getElementById('settings-sync-panel');
+        expect(panelElement).not.toBeNull();
+        expect(panelElement?.classList.contains('settings-item--highlighted')).toBe(true);
+        expectLastScrollTarget(scrollIntoViewMock, panelElement);
       },
       { timeout: 3000 }
     );

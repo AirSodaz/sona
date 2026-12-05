@@ -604,6 +604,42 @@ impl SonaContext {
         sync_bridge::resolve_conflict_v1(self.source(), conflict_id, resolution)
     }
 
+    pub async fn sync_run_with_trigger_v1(
+        &self,
+        trigger: FfiSyncActivityTriggerV1,
+    ) -> SonaCoreBindingResult<FfiSyncRunResultV1> {
+        sync_bridge::run_with_trigger_v1(self.source(), trigger).await
+    }
+
+    pub async fn sync_update_provider_config_v1(
+        &self,
+        provider: FfiSyncProviderInputV1,
+    ) -> SonaCoreBindingResult<FfiSyncPairingInfoV1> {
+        sync_bridge::update_provider_config_v1(self.source(), provider).await
+    }
+
+    pub async fn sync_list_devices_v1(&self) -> SonaCoreBindingResult<Vec<FfiSyncDeviceRecordV1>> {
+        sync_bridge::list_devices_v1(self.source()).await
+    }
+
+    pub async fn sync_rename_current_device_v1(
+        &self,
+        display_name: String,
+    ) -> SonaCoreBindingResult<FfiSyncDeviceRecordV1> {
+        sync_bridge::rename_current_device_v1(self.source(), display_name).await
+    }
+
+    pub async fn sync_remove_device_v1(&self, device_id: String) -> SonaCoreBindingResult<()> {
+        sync_bridge::remove_device_v1(self.source(), device_id).await
+    }
+
+    pub fn sync_list_activity_logs_v1(
+        &self,
+        limit: u32,
+    ) -> SonaCoreBindingResult<Vec<FfiSyncActivityEntryV1>> {
+        sync_bridge::list_activity_logs_v1(self.source(), limit)
+    }
+
     pub async fn list_history_items_json(
         &self,
         limit: Option<u64>,

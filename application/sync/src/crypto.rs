@@ -15,8 +15,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use sona_core::sync::{
-    SYNC_LEGACY_PROTOCOL_VERSION_V2, SYNC_PROTOCOL_VERSION, SyncError, SyncPresetV1,
-    SyncedCredentialPayload,
+    SYNC_LEGACY_PROTOCOL_VERSION_V2, SYNC_PROTOCOL_VERSION, SyncDevicePlatform, SyncError,
+    SyncPresetV1, SyncedCredentialPayload,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -441,6 +441,98 @@ pub fn open_credential_envelope(
     );
     serde_json::from_slice(&plaintext)
         .map_err(|error| crypto_error(format!("Credential JSON decoding failed: {error}")))
+}
+
+const DEVICE_PROFILE_MAGIC: &[u8] = b"SONADEV1";
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceProfilePayloadV1 {
+    pub device_id: String,
+    pub display_name: String,
+    pub platform: SyncDevicePlatform,
+    pub last_synced_at_ms: Option<u64>,
+    #[serde(default)]
+    pub app_version: Option<String>,
+    #[serde(default)]
+    pub revoked_at_ms: Option<u64>,
+}
+
+pub fn derive_device_registry_subkey(
+    vault_key: &[u8],
+    vault_id: &str,
+) -> Result<Zeroizing<[u8; VAULT_KEY_BYTES]>, SyncError> {
+    require_vault_key(vault_key)?;
+    require_identifier(vault_id, "vault ID")?;
+    let hkdf = Hkdf::<Sha256>::new(Some(b"sona-sync-device-registry-v1"), vault_key);
+    let mut output = Zeroizing::new([0_u8; VAULT_KEY_BYTES]);
+    hkdf.expand(vault_id.as_bytes(), &mut *output)
+        .map_err(|_| crypto_error("Device registry subkey derivation failed."))?;
+    Ok(output)
+}
+
+fn device_profile_aad(vault_id: &str, device_id: &str) -> Vec<u8> {
+    format!("device-profile:{vault_id}:{device_id}").into_bytes()
+}
+
+pub fn seal_device_profile(
+    subkey: &[u8; VAULT_KEY_BYTES],
+    vault_id: &str,
+    payload: &DeviceProfilePayloadV1,
+) -> Result<Vec<u8>, SyncError> {
+    require_identifier(vault_id, "vault ID")?;
+    require_identifier(&payload.device_id, "device ID")?;
+    let json = serde_json::to_vec(payload)
+        .map_err(|error| crypto_error(format!("Device profile JSON encoding failed: {error}")))?;
+    let nonce = generate_random_bytes::<NONCE_BYTES>();
+    let cipher = XChaCha20Poly1305::new_from_slice(subkey)
+        .map_err(|_| crypto_error("Device registry subkey has an invalid size."))?;
+    let aad = device_profile_aad(vault_id, &payload.device_id);
+    let ciphertext = cipher
+        .encrypt(
+            &XNonce::from(nonce),
+            Payload {
+                msg: &json,
+                aad: &aad,
+            },
+        )
+        .map_err(|_| crypto_error("Device profile encryption failed."))?;
+    let mut packed =
+        Vec::with_capacity(DEVICE_PROFILE_MAGIC.len() + NONCE_BYTES + ciphertext.len());
+    packed.extend_from_slice(DEVICE_PROFILE_MAGIC);
+    packed.extend_from_slice(&nonce);
+    packed.extend_from_slice(&ciphertext);
+    Ok(packed)
+}
+
+pub fn open_device_profile(
+    subkey: &[u8; VAULT_KEY_BYTES],
+    vault_id: &str,
+    device_id: &str,
+    bytes: &[u8],
+) -> Result<DeviceProfilePayloadV1, SyncError> {
+    let payload_bytes = bytes
+        .strip_prefix(DEVICE_PROFILE_MAGIC)
+        .ok_or_else(|| crypto_error("Device profile magic header is invalid."))?;
+    if payload_bytes.len() <= NONCE_BYTES {
+        return Err(crypto_error("Device profile envelope is truncated."));
+    }
+    let (nonce, ciphertext) = payload_bytes.split_at(NONCE_BYTES);
+    let cipher = XChaCha20Poly1305::new_from_slice(subkey)
+        .map_err(|_| crypto_error("Device registry subkey has an invalid size."))?;
+    let aad = device_profile_aad(vault_id, device_id);
+    let plaintext = cipher
+        .decrypt(
+            <&XNonce>::try_from(nonce)
+                .map_err(|_| crypto_error("Device profile nonce has an invalid size."))?,
+            Payload {
+                msg: ciphertext,
+                aad: &aad,
+            },
+        )
+        .map_err(|_| crypto_error("Device profile authentication failed."))?;
+    serde_json::from_slice(&plaintext)
+        .map_err(|error| crypto_error(format!("Device profile JSON decoding failed: {error}")))
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]

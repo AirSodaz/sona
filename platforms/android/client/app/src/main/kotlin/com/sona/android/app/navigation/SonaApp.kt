@@ -76,6 +76,7 @@ import com.sona.android.app.feature.settings.OnlineModelsUiState
 import com.sona.android.app.feature.settings.RecognitionSettingsUiState
 import com.sona.android.app.feature.settings.SettingsScreen
 import com.sona.android.app.feature.settings.SettingsSection
+import com.sona.android.app.feature.settings.SyncExtendedActions
 import com.sona.android.app.feature.settings.SyncSettingsUiState
 import com.sona.android.app.ui.theme.SonaTheme
 import com.sona.android.application.settings.AppLogLevel
@@ -271,6 +272,7 @@ internal fun SonaApp(
     onJoinWithSyncPairingToken: ((String, String, String?, SyncScopeConfig?) -> Unit)? = null,
     onUpgradeSyncVault: ((SyncProviderConfig, String, String, SyncScopeConfig?) -> Unit)? = null,
     onClearSyncUpgradePrompt: () -> Unit = {},
+    syncExtendedActions: SyncExtendedActions = SyncExtendedActions(),
     onLlmProvider: (String) -> Unit = {},
     onLlmModel: (String) -> Unit = {},
     onLlmBaseUrl: (String) -> Unit = {},
@@ -789,6 +791,7 @@ internal fun SonaApp(
                                 onJoinWithSyncPairingToken = onJoinWithSyncPairingToken,
                                 onUpgradeSyncVault = onUpgradeSyncVault,
                                 onClearSyncUpgradePrompt = onClearSyncUpgradePrompt,
+                                syncExtendedActions = syncExtendedActions,
                                 onLlmProvider = onLlmProvider,
                                 onLlmModel = onLlmModel,
                                 onLlmBaseUrl = onLlmBaseUrl,

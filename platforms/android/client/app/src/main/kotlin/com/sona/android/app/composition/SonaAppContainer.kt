@@ -11,6 +11,7 @@ import com.sona.android.adapters.android.audio.FrameworkAudioRecordBackend
 import com.sona.android.adapters.android.data.AndroidSafFileTransferAdapter
 import com.sona.android.adapters.android.recovery.AndroidTranscriptEditRecoveryAdapter
 import com.sona.android.adapters.android.recovery.RecoveryCoordinator
+import com.sona.android.adapters.android.sync.AndroidSyncPolicyRepository
 import com.sona.android.adapters.android.sync.AndroidSyncScheduler
 import com.sona.android.adapters.android.sync.SyncWorkerFactory
 import com.sona.android.adapters.android.credential.AndroidBatchCredentialRepository
@@ -63,6 +64,7 @@ import com.sona.android.application.data.TranscriptExportPort
 import com.sona.android.application.recovery.TranscriptEditRecoveryPort
 import com.sona.android.application.recording.AudioImportEngine
 import com.sona.android.application.sync.SyncPort
+import com.sona.android.application.sync.SyncPolicyPort
 import com.sona.android.application.sync.SyncSchedulerPort
 import com.sona.android.application.recording.BatchCredentialResolverPort
 import com.sona.android.application.recording.BatchCredentialSettingsPort
@@ -132,7 +134,8 @@ class SonaAppContainer(context: Context) {
         modelsDir = File(appContext.filesDir, "models").absolutePath,
     )
     private val onlineAsrCatalogAdapter = UniffiOnlineAsrCatalogAdapter()
-    private val syncScheduler = AndroidSyncScheduler.create(appContext)
+    private val syncPolicyRepository = AndroidSyncPolicyRepository.create(appContext)
+    private val syncScheduler = AndroidSyncScheduler.create(appContext, syncPolicyRepository)
     private val onlineAsrConfigAdapter = UniffiOnlineAsrConfigAdapter(
         appDataDir = appDataDir,
         onLocalChange = syncScheduler::scheduleAfterLocalChange,
@@ -227,6 +230,7 @@ class SonaAppContainer(context: Context) {
     val syncSecrets: SyncSecretStorePort = syncSecretStore
     val syncOperations: SyncPort = sync
     val syncWork: SyncSchedulerPort = syncScheduler
+    val syncPolicy: SyncPolicyPort = syncPolicyRepository
     val transcriptExports: TranscriptExportPort = transcriptExporter
     val fileTransfers: FileTransferPort = fileTransfer
     val projectWorkspace: ProjectWorkspacePort = projects

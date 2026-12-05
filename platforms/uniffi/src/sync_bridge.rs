@@ -25,12 +25,13 @@ use crate::json_bridge::{parse_core_json, serialize_core_json};
 use crate::mapper::{provider_configuration_from_ffi, sync_conflict_detail_to_ffi};
 use crate::sync_secret_store_bridge::FfiSecretStore;
 use crate::{
-    FfiDiscoveredVaultSummaryV1, FfiPairingBundleV1, FfiSecret, FfiSyncChangePasswordRequestV1,
-    FfiSyncConflictDetailV1, FfiSyncConflictResolutionV1, FfiSyncConflictSummaryV1,
-    FfiSyncCreatePairingBundleRequestV1, FfiSyncCreateRequestV1, FfiSyncCreateResultV1,
-    FfiSyncJoinPreviewV1, FfiSyncJoinRequestV1, FfiSyncJoinWithPairingTokenRequestV1,
-    FfiSyncPairingInfoV1, FfiSyncPresetV1, FfiSyncProviderDescriptorV1, FfiSyncProviderInputV1,
-    FfiSyncRunResultV1, FfiSyncScopeConfigV1, FfiSyncStatusSnapshotV1, FfiSyncUnlockRequestV1,
+    FfiDiscoveredVaultSummaryV1, FfiPairingBundleV1, FfiSecret, FfiSyncActivityEntryV1,
+    FfiSyncActivityTriggerV1, FfiSyncChangePasswordRequestV1, FfiSyncConflictDetailV1,
+    FfiSyncConflictResolutionV1, FfiSyncConflictSummaryV1, FfiSyncCreatePairingBundleRequestV1,
+    FfiSyncCreateRequestV1, FfiSyncCreateResultV1, FfiSyncDeviceRecordV1, FfiSyncJoinPreviewV1,
+    FfiSyncJoinRequestV1, FfiSyncJoinWithPairingTokenRequestV1, FfiSyncPairingInfoV1,
+    FfiSyncPresetV1, FfiSyncProviderDescriptorV1, FfiSyncProviderInputV1, FfiSyncRunResultV1,
+    FfiSyncScopeConfigV1, FfiSyncStatusSnapshotV1, FfiSyncUnlockRequestV1,
 };
 use crate::{SonaCoreBindingError, SonaCoreBindingResult};
 
@@ -789,6 +790,70 @@ pub(crate) fn resolve_conflict_v1(
 ) -> SonaCoreBindingResult<()> {
     application(context)?
         .resolve_conflict(&conflict_id, resolution.into())
+        .map_err(sync_error)
+}
+
+pub(crate) async fn run_with_trigger_v1(
+    context: impl Into<ContextSource>,
+    trigger: FfiSyncActivityTriggerV1,
+) -> SonaCoreBindingResult<FfiSyncRunResultV1> {
+    application(context)?
+        .run_with_trigger(trigger.into())
+        .await
+        .map(Into::into)
+        .map_err(sync_error)
+}
+
+pub(crate) async fn update_provider_config_v1(
+    context: impl Into<ContextSource>,
+    provider: FfiSyncProviderInputV1,
+) -> SonaCoreBindingResult<FfiSyncPairingInfoV1> {
+    let provider = provider_input_from_ffi(&provider)?;
+    application(context)?
+        .update_provider_config(provider)
+        .await
+        .map(Into::into)
+        .map_err(sync_error)
+}
+
+pub(crate) async fn list_devices_v1(
+    context: impl Into<ContextSource>,
+) -> SonaCoreBindingResult<Vec<FfiSyncDeviceRecordV1>> {
+    application(context)?
+        .list_devices()
+        .await
+        .map(|items| items.into_iter().map(Into::into).collect())
+        .map_err(sync_error)
+}
+
+pub(crate) async fn rename_current_device_v1(
+    context: impl Into<ContextSource>,
+    display_name: String,
+) -> SonaCoreBindingResult<FfiSyncDeviceRecordV1> {
+    application(context)?
+        .rename_current_device(&display_name)
+        .await
+        .map(Into::into)
+        .map_err(sync_error)
+}
+
+pub(crate) async fn remove_device_v1(
+    context: impl Into<ContextSource>,
+    device_id: String,
+) -> SonaCoreBindingResult<()> {
+    application(context)?
+        .remove_device(&device_id)
+        .await
+        .map_err(sync_error)
+}
+
+pub(crate) fn list_activity_logs_v1(
+    context: impl Into<ContextSource>,
+    limit: u32,
+) -> SonaCoreBindingResult<Vec<FfiSyncActivityEntryV1>> {
+    application(context)?
+        .list_activity_logs(limit as usize)
+        .map(|items| items.into_iter().map(Into::into).collect())
         .map_err(sync_error)
 }
 

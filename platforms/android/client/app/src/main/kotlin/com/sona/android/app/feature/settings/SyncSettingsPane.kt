@@ -45,8 +45,10 @@ import com.sona.android.app.navigation.SonaNavMotion
 import com.sona.android.app.navigation.sonaFadeThroughTransition
 import com.sona.android.app.feature.settings.sync.DisconnectConfirmDialog
 import com.sona.android.app.feature.settings.sync.ImportPairingCodeDialog
+import com.sona.android.app.feature.settings.sync.JoinPreviewConfirmDialog
 import com.sona.android.app.feature.settings.sync.MultiVaultSelectionDialog
 import com.sona.android.app.feature.settings.sync.PairNewDeviceDialog
+import com.sona.android.app.feature.settings.sync.RecoveryKeyBackupDialog
 import com.sona.android.app.feature.settings.sync.SyncConnectedSection
 import com.sona.android.app.feature.settings.sync.SyncLockedSection
 import com.sona.android.app.feature.settings.sync.SyncSetupFormState
@@ -56,12 +58,26 @@ import com.sona.android.application.sync.PairingSecretMode
 import com.sona.android.application.sync.SyncConflictResolution
 import com.sona.android.application.sync.SyncLifecycleState
 import com.sona.android.application.sync.SyncPairingPayload
+import com.sona.android.application.sync.SyncPolicy
 import com.sona.android.application.sync.SyncPreset
 import com.sona.android.application.sync.SyncProtocolType
 import com.sona.android.application.sync.SyncProviderConfig
 import com.sona.android.application.sync.SyncScopeConfig
 import com.sona.android.application.sync.detectProviderPresetId
 import com.sona.android.application.sync.detectS3ProviderPresetId
+
+data class SyncExtendedActions(
+    val onPreviewJoin: ((SyncProviderConfig, String, String) -> Unit)? = null,
+    val onClearJoinPreview: () -> Unit = {},
+    val onAcknowledgeRecoveryBackup: () -> Unit = {},
+    val onUpdateSyncPolicy: (SyncPolicy) -> Unit = {},
+    val onUpdateProviderConfig: (SyncProviderConfig) -> Unit = {},
+    val onRefreshDevices: () -> Unit = {},
+    val onRenameCurrentDevice: (String) -> Unit = {},
+    val onRemoveDevice: (String) -> Unit = {},
+    val onResolveAllConflicts: (SyncConflictResolution) -> Unit = {},
+    val onClearProviderUpdatedNotice: () -> Unit = {},
+)
 
 @Composable
 internal fun SyncSettingsPane(
@@ -100,6 +116,7 @@ internal fun SyncSettingsPane(
     onJoinWithPairingToken: ((String, String, String?, SyncScopeConfig?) -> Unit)? = null,
     onUpgradeRemoteVault: ((SyncProviderConfig, String, String, SyncScopeConfig?) -> Unit)? = null,
     onClearUpgradePrompt: () -> Unit = {},
+    extendedActions: SyncExtendedActions = SyncExtendedActions(),
 ) {
     LaunchedEffect(Unit) {
         onRefresh()
@@ -112,6 +129,7 @@ internal fun SyncSettingsPane(
     var showDisconnectConfirm by remember { mutableStateOf(false) }
     var discoveredVaultsToResolve by remember { mutableStateOf<List<DiscoveredVaultSummary>?>(null) }
     var pendingConnectProvider by remember { mutableStateOf<SyncProviderConfig?>(null) }
+    var pendingJoinPreviewTarget by remember { mutableStateOf<Triple<SyncProviderConfig, String, SyncScopeConfig>?>(null) }
 
     LaunchedEffect(state.status.state) {
         if (state.status.state != SyncLifecycleState.DISABLED) {
@@ -119,6 +137,7 @@ internal fun SyncSettingsPane(
             externalSetupErrorRes = null
             pendingConnectProvider = null
             discoveredVaultsToResolve = null
+            pendingJoinPreviewTarget = null
         }
     }
 
@@ -267,6 +286,25 @@ internal fun SyncSettingsPane(
                         externalErrorRes = externalSetupErrorRes,
                         onOpenImportPairing = { showImportPairingDialog = true },
                         onTestProvider = onTestProvider,
+                        onDetectVaults = onDiscoverVaults?.let { discoverFn ->
+                            { providerConfig ->
+                                externalSetupErrorRes = null
+                                discoverFn(providerConfig) { vaults ->
+                                    when {
+                                        vaults.isEmpty() -> {
+                                            externalSetupErrorRes = R.string.sync_no_vaults_found
+                                        }
+                                        vaults.size == 1 -> {
+                                            setupForm = setupForm.copy(vaultId = vaults.first().vaultId)
+                                        }
+                                        else -> {
+                                            pendingConnectProvider = providerConfig
+                                            discoveredVaultsToResolve = vaults
+                                        }
+                                    }
+                                }
+                            }
+                        },
                         onClearTestStatus = onClearTestStatus,
                         onUpgradeRemoteVault = onUpgradeRemoteVault?.let { upgradeHandler ->
                             { provider, vaultId, master, scope ->
@@ -276,18 +314,50 @@ internal fun SyncSettingsPane(
                         onClearUpgradePrompt = onClearUpgradePrompt,
                         onSubmitConnect = { providerConfig ->
                             externalSetupErrorRes = null
-                            val isRecoveryMode = setupForm.unlockMethod == "recovery"
+                            val isJoinMode = setupForm.setupMode == "join"
                             val trimmedVault = setupForm.vaultId.trim()
-                            if (trimmedVault.isNotEmpty()) {
-                                joinVaultHelper(providerConfig, trimmedVault, setupForm.masterPassword, setupForm.scope)
-                            } else if (onDiscoverVaults != null) {
-                                onDiscoverVaults(providerConfig) { vaults ->
-                                    when {
-                                        vaults.isEmpty() -> {
-                                            if (isRecoveryMode) {
-                                                externalSetupErrorRes =
-                                                    R.string.sync_recovery_no_vault_found
-                                            } else {
+                            val triggerPreviewOrJoin: (String) -> Unit = { targetVaultId ->
+                                val previewHandler = extendedActions.onPreviewJoin
+                                if (previewHandler != null) {
+                                    pendingJoinPreviewTarget = Triple(providerConfig, targetVaultId, setupForm.scope)
+                                    previewHandler(providerConfig, targetVaultId, setupForm.masterPassword)
+                                } else {
+                                    joinVaultHelper(providerConfig, targetVaultId, setupForm.masterPassword, setupForm.scope)
+                                }
+                            }
+                            if (isJoinMode) {
+                                when {
+                                    trimmedVault.isNotEmpty() -> triggerPreviewOrJoin(trimmedVault)
+                                    onDiscoverVaults != null -> {
+                                        onDiscoverVaults(providerConfig) { vaults ->
+                                            when {
+                                                vaults.isEmpty() -> {
+                                                    externalSetupErrorRes = R.string.sync_no_vaults_found
+                                                }
+                                                vaults.size == 1 -> triggerPreviewOrJoin(vaults.first().vaultId)
+                                                else -> {
+                                                    pendingConnectProvider = providerConfig
+                                                    discoveredVaultsToResolve = vaults
+                                                }
+                                            }
+                                        }
+                                    }
+                                    else -> triggerPreviewOrJoin("default")
+                                }
+                            } else {
+                                // Create New Vault mode
+                                when {
+                                    trimmedVault.isNotEmpty() -> createVaultHelper(
+                                        providerConfig,
+                                        trimmedVault,
+                                        setupForm.selectedPresetScope,
+                                        setupForm.masterPassword,
+                                        setupForm.createRecoveryKey,
+                                        setupForm.scope,
+                                    )
+                                    onDiscoverVaults != null -> {
+                                        onDiscoverVaults(providerConfig) { vaults ->
+                                            if (vaults.isEmpty()) {
                                                 createVaultHelper(
                                                     providerConfig,
                                                     "default",
@@ -296,33 +366,21 @@ internal fun SyncSettingsPane(
                                                     setupForm.createRecoveryKey,
                                                     setupForm.scope,
                                                 )
+                                            } else {
+                                                pendingConnectProvider = providerConfig
+                                                discoveredVaultsToResolve = vaults
                                             }
                                         }
-
-                                        vaults.size == 1 -> joinVaultHelper(
-                                            providerConfig,
-                                            vaults.first().vaultId,
-                                            setupForm.masterPassword,
-                                            setupForm.scope,
-                                        )
-
-                                        else -> {
-                                            pendingConnectProvider = providerConfig
-                                            discoveredVaultsToResolve = vaults
-                                        }
                                     }
+                                    else -> createVaultHelper(
+                                        providerConfig,
+                                        "default",
+                                        setupForm.selectedPresetScope,
+                                        setupForm.masterPassword,
+                                        setupForm.createRecoveryKey,
+                                        setupForm.scope,
+                                    )
                                 }
-                            } else if (isRecoveryMode) {
-                                externalSetupErrorRes = R.string.sync_recovery_no_vault_found
-                            } else {
-                                createVaultHelper(
-                                    providerConfig,
-                                    "default",
-                                    setupForm.selectedPresetScope,
-                                    setupForm.masterPassword,
-                                    setupForm.createRecoveryKey,
-                                    setupForm.scope,
-                                )
                             }
                         },
                     )
@@ -348,6 +406,11 @@ internal fun SyncSettingsPane(
                                 onChangePreset(scope.matchedPreset() ?: SyncPreset.STANDARD)
                             }
                         },
+                        onUpdateSyncPolicy = extendedActions.onUpdateSyncPolicy,
+                        onUpdateProviderConfig = extendedActions.onUpdateProviderConfig,
+                        onRefreshDevices = extendedActions.onRefreshDevices,
+                        onRenameCurrentDevice = extendedActions.onRenameCurrentDevice,
+                        onRemoveDevice = extendedActions.onRemoveDevice,
                         onGenerateRecoveryKey = onGenerateRecoveryKey,
                         onExportRecoveryKey = onExportRecoveryKey,
                         onConsumeRecoveryKey = onConsumeRecoveryKey,
@@ -355,6 +418,7 @@ internal fun SyncSettingsPane(
                         onClearPasswordChangedSuccess = onClearPasswordChangedSuccess,
                         onLoadConflict = onLoadConflict,
                         onResolveConflict = onResolveConflict,
+                        onResolveAllConflicts = extendedActions.onResolveAllConflicts,
                         onRequestDisconnect = { showDisconnectConfirm = true },
                     )
                 }
@@ -389,6 +453,7 @@ internal fun SyncSettingsPane(
                     )
 
                     is SyncPairingPayload.WebDav -> setupForm.copy(
+                        setupMode = "join",
                         protocolType = SyncProtocolType.WEBDAV,
                         selectedWebDavPreset = detectProviderPresetId(payload.serverUrl),
                         serverUrl = payload.serverUrl,
@@ -419,7 +484,7 @@ internal fun SyncSettingsPane(
         val provider = pendingConnectProvider ?: setupForm.activeProviderConfig()
         MultiVaultSelectionDialog(
             vaults = vaults,
-            allowCreateNew = setupForm.unlockMethod != "recovery",
+            allowCreateNew = setupForm.setupMode == "create",
             onDismiss = {
                 discoveredVaultsToResolve = null
                 pendingConnectProvider = null
@@ -439,8 +504,47 @@ internal fun SyncSettingsPane(
             onJoinSelected = { selectedVaultId ->
                 discoveredVaultsToResolve = null
                 pendingConnectProvider = null
-                joinVaultHelper(provider, selectedVaultId, setupForm.masterPassword, setupForm.scope)
+                if (setupForm.setupMode == "join") {
+                    setupForm = setupForm.copy(vaultId = selectedVaultId)
+                    val previewHandler = extendedActions.onPreviewJoin
+                    if (previewHandler != null) {
+                        pendingJoinPreviewTarget = Triple(provider, selectedVaultId, setupForm.scope)
+                        previewHandler(provider, selectedVaultId, setupForm.masterPassword)
+                    } else {
+                        joinVaultHelper(provider, selectedVaultId, setupForm.masterPassword, setupForm.scope)
+                    }
+                } else {
+                    joinVaultHelper(provider, selectedVaultId, setupForm.masterPassword, setupForm.scope)
+                }
             },
+        )
+    }
+
+    val activePreview = state.joinPreview
+    val previewTarget = pendingJoinPreviewTarget
+    if (activePreview != null && previewTarget != null) {
+        JoinPreviewConfirmDialog(
+            vaultId = previewTarget.second,
+            preview = activePreview,
+            busy = state.busy,
+            onDismiss = {
+                pendingJoinPreviewTarget = null
+                extendedActions.onClearJoinPreview()
+            },
+            onConfirm = {
+                val (provider, vId, scope) = previewTarget
+                pendingJoinPreviewTarget = null
+                extendedActions.onClearJoinPreview()
+                joinVaultHelper(provider, vId, setupForm.masterPassword, scope)
+            },
+        )
+    }
+
+    if (state.requireRecoveryBackupConfirm && state.recoveryKey != null) {
+        RecoveryKeyBackupDialog(
+            recoveryKey = state.recoveryKey,
+            onExport = onExportRecoveryKey,
+            onAcknowledge = extendedActions.onAcknowledgeRecoveryBackup,
         )
     }
 

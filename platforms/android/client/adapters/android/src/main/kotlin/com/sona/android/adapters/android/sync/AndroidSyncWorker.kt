@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
+import androidx.work.Data
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
 import androidx.work.ListenableWorker
@@ -13,43 +14,80 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerFactory
 import androidx.work.WorkerParameters
+import com.sona.android.application.sync.SyncActivityTrigger
 import com.sona.android.application.sync.SyncLifecycleState
+import com.sona.android.application.sync.SyncPolicy
+import com.sona.android.application.sync.SyncPolicyPort
 import com.sona.android.application.sync.SyncPort
 import com.sona.android.application.sync.SyncSchedulerPort
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.onEach
 
 class AndroidSyncScheduler private constructor(
     private val workManager: Lazy<WorkManager>,
+    policyPort: SyncPolicyPort? = null,
 ) : SyncSchedulerPort {
-    override fun schedulePeriodic() {
+    @Volatile
+    private var currentPolicy: SyncPolicy = SyncPolicy()
+
+    init {
+        policyPort?.policy
+            ?.onEach { currentPolicy = it }
+            ?.launchIn(CoroutineScope(SupervisorJob() + Dispatchers.IO))
+    }
+
+    override fun schedulePeriodic() = schedulePeriodic(currentPolicy)
+
+    override fun schedulePeriodic(policy: SyncPolicy) {
+        currentPolicy = policy
+        if (!policy.autoSyncEnabled) {
+            workManager.value.cancelUniqueWork(PERIODIC_WORK)
+            return
+        }
+        val hours = policy.periodicIntervalHours.coerceIn(1L, 24L)
         workManager.value.enqueueUniquePeriodicWork(
             PERIODIC_WORK,
             ExistingPeriodicWorkPolicy.UPDATE,
-            PeriodicWorkRequestBuilder<SyncWorker>(6, TimeUnit.HOURS)
-                .setConstraints(syncNetworkConstraints())
+            PeriodicWorkRequestBuilder<SyncWorker>(hours, TimeUnit.HOURS)
+                .setConstraints(syncNetworkConstraints(policy.wifiOnly))
+                .setInputData(Data.Builder().putString(KEY_TRIGGER, SyncActivityTrigger.AUTO.name).build())
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
                 .build(),
         )
     }
 
-    override fun scheduleAfterLocalChange() {
+    override fun scheduleAfterLocalChange() = scheduleAfterLocalChange(currentPolicy)
+
+    override fun scheduleAfterLocalChange(policy: SyncPolicy) {
+        currentPolicy = policy
+        if (!policy.autoSyncEnabled) {
+            return
+        }
         workManager.value.enqueueUniqueWork(
             LOCAL_CHANGE_WORK,
             ExistingWorkPolicy.REPLACE,
             OneTimeWorkRequestBuilder<SyncWorker>()
                 .setInitialDelay(15, TimeUnit.SECONDS)
-                .setConstraints(syncNetworkConstraints())
+                .setConstraints(syncNetworkConstraints(policy.wifiOnly))
+                .setInputData(Data.Builder().putString(KEY_TRIGGER, SyncActivityTrigger.LOCAL_CHANGE.name).build())
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
                 .build(),
         )
     }
 
-    override fun scheduleImmediate() {
+    override fun scheduleImmediate() = scheduleImmediate(currentPolicy)
+
+    override fun scheduleImmediate(policy: SyncPolicy) {
         workManager.value.enqueueUniqueWork(
             MANUAL_WORK,
             ExistingWorkPolicy.REPLACE,
             OneTimeWorkRequestBuilder<SyncWorker>()
-                .setConstraints(syncNetworkConstraints())
+                .setConstraints(syncNetworkConstraints(wifiOnly = false))
+                .setInputData(Data.Builder().putString(KEY_TRIGGER, SyncActivityTrigger.MANUAL.name).build())
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
                 .build(),
         )
@@ -62,8 +100,11 @@ class AndroidSyncScheduler private constructor(
     }
 
     companion object {
-        fun create(context: Context): AndroidSyncScheduler =
-            AndroidSyncScheduler(lazy { WorkManager.getInstance(context.applicationContext) })
+        fun create(context: Context, policyPort: SyncPolicyPort? = null): AndroidSyncScheduler =
+            AndroidSyncScheduler(
+                lazy { WorkManager.getInstance(context.applicationContext) },
+                policyPort = policyPort,
+            )
     }
 }
 
@@ -72,16 +113,25 @@ class SyncWorker(
     params: WorkerParameters,
     private val sync: SyncPort,
 ) : CoroutineWorker(appContext, params) {
-    override suspend fun doWork(): Result = when (runSyncWork(sync)) {
-        SyncWorkOutcome.SUCCESS -> Result.success()
-        SyncWorkOutcome.RETRY -> Result.retry()
-        SyncWorkOutcome.FAILURE -> Result.failure()
+    override suspend fun doWork(): Result {
+        val triggerName = inputData.getString(KEY_TRIGGER)
+        val trigger = triggerName?.let {
+            runCatching { SyncActivityTrigger.valueOf(it) }.getOrNull()
+        } ?: SyncActivityTrigger.AUTO
+        return when (runSyncWork(sync, trigger)) {
+            SyncWorkOutcome.SUCCESS -> Result.success()
+            SyncWorkOutcome.RETRY -> Result.retry()
+            SyncWorkOutcome.FAILURE -> Result.failure()
+        }
     }
 }
 
 internal enum class SyncWorkOutcome { SUCCESS, RETRY, FAILURE }
 
-internal suspend fun runSyncWork(sync: SyncPort): SyncWorkOutcome {
+internal suspend fun runSyncWork(
+    sync: SyncPort,
+    trigger: SyncActivityTrigger = SyncActivityTrigger.AUTO,
+): SyncWorkOutcome {
     val status = try {
         sync.status()
     } catch (_: Exception) {
@@ -103,7 +153,7 @@ internal suspend fun runSyncWork(sync: SyncPort): SyncWorkOutcome {
     }
 
     return try {
-        sync.runNow()
+        sync.runWithTrigger(trigger)
         SyncWorkOutcome.SUCCESS
     } catch (_: Exception) {
         val refreshed = runCatching { sync.status() }.getOrNull()
@@ -126,7 +176,8 @@ class SyncWorkerFactory(private val sync: SyncPort) : WorkerFactory() {
 private const val PERIODIC_WORK = "sona-sync-periodic"
 private const val LOCAL_CHANGE_WORK = "sona-sync-local-change"
 private const val MANUAL_WORK = "sona-sync-manual"
+private const val KEY_TRIGGER = "sync_trigger"
 
-internal fun syncNetworkConstraints() = Constraints.Builder()
-    .setRequiredNetworkType(NetworkType.CONNECTED)
+internal fun syncNetworkConstraints(wifiOnly: Boolean = false) = Constraints.Builder()
+    .setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
     .build()

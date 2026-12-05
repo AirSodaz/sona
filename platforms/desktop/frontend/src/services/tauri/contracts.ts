@@ -94,6 +94,8 @@ import type {
   DiscoveredVaultSummary,
   LegacyRemoteBackupListResult,
   PairingBundle,
+  SyncActivityEntry,
+  SyncActivityTrigger,
   SyncChangePasswordRequest,
   SyncConflictDetail,
   SyncConflictResolution,
@@ -102,6 +104,7 @@ import type {
   SyncCreateResult,
   SyncCreateTransportRequest,
   SyncCredentialScopes,
+  SyncDeviceRecord,
   SyncJoinPreview,
   SyncJoinTransportRequest,
   SyncJoinWithPairingTokenRequest,
@@ -680,7 +683,7 @@ type ManualTauriCommandContractMap = {
     result: SyncStatusSnapshot;
   };
   [TauriCommand.sync.runNow]: {
-    args: undefined;
+    args: { trigger?: SyncActivityTrigger } | undefined;
     result: SyncRunResult;
   };
   [TauriCommand.sync.changePreset]: {
@@ -726,6 +729,26 @@ type ManualTauriCommandContractMap = {
   [TauriCommand.sync.resolveConflict]: {
     args: { conflictId: string; resolution: SyncConflictResolution };
     result: undefined;
+  };
+  [TauriCommand.sync.updateProviderConfig]: {
+    args: { provider: SyncProviderTransportInput };
+    result: SyncPairingInfo;
+  };
+  [TauriCommand.sync.listDevices]: {
+    args: undefined;
+    result: SyncDeviceRecord[];
+  };
+  [TauriCommand.sync.renameCurrentDevice]: {
+    args: { displayName: string };
+    result: SyncDeviceRecord;
+  };
+  [TauriCommand.sync.removeDevice]: {
+    args: { deviceId: string };
+    result: undefined;
+  };
+  [TauriCommand.sync.listActivityLogs]: {
+    args: { limit?: number };
+    result: SyncActivityEntry[];
   };
   [TauriCommand.speaker.annotateSegmentsFromFile]: {
     args: {

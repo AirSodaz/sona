@@ -254,6 +254,9 @@ importers:
       i18next-browser-languagedetector:
         specifier: ^8.3.1
         version: 8.3.1
+      jsqr:
+        specifier: ^1.4.0
+        version: 1.4.0
       lexical:
         specifier: ^0.53.0
         version: 0.53.0(typescript@7.0.2)
@@ -1570,6 +1573,9 @@ packages:
 
   json-schema-traverse@1.0.0:
     resolution: {integrity: sha512-NM8/P9n3XjXhIZn1lLhkFaACTOURQXjWhV4BA/RnOv8xvgqtqpAX9IO4mRQxSx1Rlo4tqzeqb0sOlruaOy3dug==}
+
+  jsqr@1.4.0:
+    resolution: {integrity: sha512-dxLob7q65Xg2DvstYkRpkYtmKm2sPJ9oFhrhmudT1dZvNFFTlroai3AWSpLey/w5vMcLBXRgOJsbXpdN9HzU/A==}
 
   lexical@0.53.0:
     resolution: {integrity: sha512-yAJJJsIkkfKVemlxC+akk1hJR+P7Zqzch+uTAJ1Wqq6H0o0TkjjaxCyaELd8M9OzWX07f9WOU6RJSyutcVewUw==}
@@ -3223,6 +3229,8 @@ snapshots:
   json-parse-even-better-errors@2.3.1: {}
 
   json-schema-traverse@1.0.0: {}
+
+  jsqr@1.4.0: {}
 
   lexical@0.53.0(typescript@7.0.2):
     dependencies:

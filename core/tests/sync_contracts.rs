@@ -132,10 +132,13 @@ fn conflict_detail_contract_preserves_both_versions() {
                 id: "project-1".to_string(),
             },
             field: Some("name".to_string()),
+            entity_title: Some("Project One".to_string()),
             created_at_ms: 123,
         },
         current: operation("winner", "current"),
         conflicting: operation("loser", "conflicting"),
+        current_device_name: None,
+        conflicting_device_name: None,
     };
 
     let json = serde_json::to_value(detail).unwrap();

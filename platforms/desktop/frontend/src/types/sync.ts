@@ -7,11 +7,16 @@ import type {
 
 export type {
   CredentialCategory,
+  SyncActivityEntry,
+  SyncActivityOutcome,
+  SyncActivityTrigger,
   SyncConflictDetail,
   SyncConflictKind,
   SyncConflictResolution,
   SyncConflictSummary,
   SyncCredentialScopes_Serialize as SyncCredentialScopes,
+  SyncDevicePlatform,
+  SyncDeviceRecord,
   SyncEntityKey,
   SyncEntityKind,
   SyncErrorSnapshot,

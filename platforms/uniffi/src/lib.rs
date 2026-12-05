@@ -100,11 +100,13 @@ pub use mapper::{
     FfiSpeakerCandidate, FfiSpeakerLeaderV1, FfiSpeakerStatsV1, FfiSpeakerTag,
     FfiSqliteIndexUsageEntryV1, FfiSqliteUsageSummaryV1, FfiStorageUsageCategoriesV1,
     FfiStorageUsageSnapshotV1, FfiStringPatchV1, FfiSummarizeTranscriptRequest,
-    FfiSummarySegmentInput, FfiSummaryTemplateConfig, FfiSyncCausalContextV1,
+    FfiSummarySegmentInput, FfiSummaryTemplateConfig, FfiSyncActivityEntryV1,
+    FfiSyncActivityOutcomeV1, FfiSyncActivityTriggerV1, FfiSyncCausalContextV1,
     FfiSyncChangePasswordRequestV1, FfiSyncConflictDetailV1, FfiSyncConflictKindV1,
     FfiSyncConflictResolutionV1, FfiSyncConflictSummaryV1, FfiSyncCreatePairingBundleRequestV1,
-    FfiSyncCreateRequestV1, FfiSyncCreateResultV1, FfiSyncCredentialScopesV1, FfiSyncEntityKeyV1,
-    FfiSyncEntityKindV1, FfiSyncErrorSnapshotV1, FfiSyncJoinPreviewV1, FfiSyncJoinRequestV1,
+    FfiSyncCreateRequestV1, FfiSyncCreateResultV1, FfiSyncCredentialScopesV1,
+    FfiSyncDevicePlatformV1, FfiSyncDeviceRecordV1, FfiSyncEntityKeyV1, FfiSyncEntityKindV1,
+    FfiSyncErrorSnapshotV1, FfiSyncJoinPreviewV1, FfiSyncJoinRequestV1,
     FfiSyncJoinWithPairingTokenRequestV1, FfiSyncLifecycleStateV1, FfiSyncOperationKindV1,
     FfiSyncOperationV1, FfiSyncPairingInfoV1, FfiSyncPresetV1, FfiSyncProviderDescriptorV1,
     FfiSyncProviderInputV1, FfiSyncRunResultV1, FfiSyncScopeConfigV1, FfiSyncStatusSnapshotV1,
@@ -940,6 +942,53 @@ pub fn sync_resolve_conflict_v1(
     resolution: FfiSyncConflictResolutionV1,
 ) -> SonaCoreBindingResult<()> {
     sync_bridge::resolve_conflict_v1(app_data_dir, conflict_id, resolution)
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn sync_run_with_trigger_v1(
+    app_data_dir: String,
+    trigger: FfiSyncActivityTriggerV1,
+) -> SonaCoreBindingResult<FfiSyncRunResultV1> {
+    sync_bridge::run_with_trigger_v1(app_data_dir, trigger).await
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn sync_update_provider_config_v1(
+    app_data_dir: String,
+    provider: FfiSyncProviderInputV1,
+) -> SonaCoreBindingResult<FfiSyncPairingInfoV1> {
+    sync_bridge::update_provider_config_v1(app_data_dir, provider).await
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn sync_list_devices_v1(
+    app_data_dir: String,
+) -> SonaCoreBindingResult<Vec<FfiSyncDeviceRecordV1>> {
+    sync_bridge::list_devices_v1(app_data_dir).await
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn sync_rename_current_device_v1(
+    app_data_dir: String,
+    display_name: String,
+) -> SonaCoreBindingResult<FfiSyncDeviceRecordV1> {
+    sync_bridge::rename_current_device_v1(app_data_dir, display_name).await
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn sync_remove_device_v1(
+    app_data_dir: String,
+    device_id: String,
+) -> SonaCoreBindingResult<()> {
+    sync_bridge::remove_device_v1(app_data_dir, device_id).await
+}
+
+#[uniffi::export]
+pub fn sync_list_activity_logs_v1(
+    app_data_dir: String,
+    limit: u32,
+) -> SonaCoreBindingResult<Vec<FfiSyncActivityEntryV1>> {
+    sync_bridge::list_activity_logs_v1(app_data_dir, limit)
 }
 
 #[uniffi::export(async_runtime = "tokio")]

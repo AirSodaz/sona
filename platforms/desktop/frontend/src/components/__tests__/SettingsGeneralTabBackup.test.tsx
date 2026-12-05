@@ -170,12 +170,18 @@ describe('Sync & Recovery settings', () => {
     screen.getByLabelText('Username');
     screen.getByLabelText('Password');
     screen.getByLabelText('Master password');
-    screen.getByRole('button', { name: 'Save & Enable Sync' });
+    screen.getByRole('button', { name: 'Create Vault & Sync' });
     expect(screen.queryByRole('button', { name: 'Upload Backup' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Refresh Cloud Backups' })).toBeNull();
   });
 
-  it('allows joining an explicit remote vault via advanced options', async () => {
+  it('allows joining an explicit remote vault via join mode', async () => {
+    testContext.previewJoin.mockResolvedValue({
+      vaultId: 'vault-remote',
+      localOperationCount: 4,
+      remoteOperationCount: 8,
+      projectedConflictCount: 0,
+    });
     testContext.joinVault.mockResolvedValue({
       pulledSegmentCount: 1,
       pulledCheckpointCount: 0,
@@ -187,6 +193,7 @@ describe('Sync & Recovery settings', () => {
     });
     render(<BackupSettingsSection />);
 
+    fireEvent.click(screen.getByRole('tab', { name: /Join Existing Vault/i }));
     fireEvent.change(screen.getByLabelText('Server URL'), {
       target: { value: 'https://dav.example.com' },
     });
@@ -198,7 +205,10 @@ describe('Sync & Recovery settings', () => {
     fireEvent.click(screen.getByRole('button', { name: /Advanced Settings|高级设置/i }));
     fireEvent.change(screen.getByLabelText('Vault ID'), { target: { value: 'vault-remote' } });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Save & Enable Sync' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Preview & Join Vault' }));
+
+    const confirmMergeBtn = await screen.findByRole('button', { name: 'Confirm & Merge Sync' });
+    fireEvent.click(confirmMergeBtn);
 
     await waitFor(() =>
       expect(testContext.joinVault).toHaveBeenCalledWith(

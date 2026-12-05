@@ -4,11 +4,16 @@ import com.sona.android.application.sync.DiscoveredVaultSummary
 import com.sona.android.application.sync.PairingBundle
 import com.sona.android.application.sync.PairingSecretMode
 import com.sona.android.application.sync.S3SyncProvider
+import com.sona.android.application.sync.SyncActivityEntry
+import com.sona.android.application.sync.SyncActivityOutcome
+import com.sona.android.application.sync.SyncActivityTrigger
 import com.sona.android.application.sync.SyncConflict
 import com.sona.android.application.sync.SyncConflictDetail
 import com.sona.android.application.sync.SyncConflictResolution
 import com.sona.android.application.sync.SyncCreateResult
 import com.sona.android.application.sync.SyncCredentialScopes
+import com.sona.android.application.sync.SyncDevicePlatform
+import com.sona.android.application.sync.SyncDeviceRecord
 import com.sona.android.application.sync.SyncError
 import com.sona.android.application.sync.SyncJoinPreview
 import com.sona.android.application.sync.SyncLifecycleState
@@ -32,11 +37,16 @@ import uniffi.sona_uniffi_bind.FfiDiscoveredVaultSummaryV1
 import uniffi.sona_uniffi_bind.FfiPairingBundleV1
 import uniffi.sona_uniffi_bind.FfiPairingSecretModeV1
 import uniffi.sona_uniffi_bind.FfiSecret
+import uniffi.sona_uniffi_bind.FfiSyncActivityEntryV1
+import uniffi.sona_uniffi_bind.FfiSyncActivityOutcomeV1
+import uniffi.sona_uniffi_bind.FfiSyncActivityTriggerV1
 import uniffi.sona_uniffi_bind.FfiSyncChangePasswordRequestV1
 import uniffi.sona_uniffi_bind.FfiSyncConflictResolutionV1
 import uniffi.sona_uniffi_bind.FfiSyncCreatePairingBundleRequestV1
 import uniffi.sona_uniffi_bind.FfiSyncCreateRequestV1
 import uniffi.sona_uniffi_bind.FfiSyncCredentialScopesV1
+import uniffi.sona_uniffi_bind.FfiSyncDevicePlatformV1
+import uniffi.sona_uniffi_bind.FfiSyncDeviceRecordV1
 import uniffi.sona_uniffi_bind.FfiSyncJoinRequestV1
 import uniffi.sona_uniffi_bind.FfiSyncJoinWithPairingTokenRequestV1
 import uniffi.sona_uniffi_bind.FfiSyncLifecycleStateV1
@@ -61,15 +71,21 @@ import uniffi.sona_uniffi_bind.syncGetStatusV1
 import uniffi.sona_uniffi_bind.syncHasSavedProviderCredential
 import uniffi.sona_uniffi_bind.syncJoinVaultV1
 import uniffi.sona_uniffi_bind.syncJoinWithPairingTokenV1
+import uniffi.sona_uniffi_bind.syncListActivityLogsV1
 import uniffi.sona_uniffi_bind.syncListConflictsV1
+import uniffi.sona_uniffi_bind.syncListDevicesV1
 import uniffi.sona_uniffi_bind.syncLock
 import uniffi.sona_uniffi_bind.syncPreviewJoinV1
+import uniffi.sona_uniffi_bind.syncRemoveDeviceV1
+import uniffi.sona_uniffi_bind.syncRenameCurrentDeviceV1
 import uniffi.sona_uniffi_bind.syncResolveConflictV1
 import uniffi.sona_uniffi_bind.syncRunNowV1
+import uniffi.sona_uniffi_bind.syncRunWithTriggerV1
 import uniffi.sona_uniffi_bind.syncSetPausedV1
 import uniffi.sona_uniffi_bind.syncTestProviderV1
 import uniffi.sona_uniffi_bind.syncUnlockV1
 import uniffi.sona_uniffi_bind.syncUnlockWithRecoveryV1
+import uniffi.sona_uniffi_bind.syncUpdateProviderConfigV1
 import uniffi.sona_uniffi_bind.syncUpdateScopeV1
 import uniffi.sona_uniffi_bind.syncUpgradeRemoteVaultV1
 
@@ -202,13 +218,20 @@ class UniffiSyncAdapter(
         syncDisconnectV1(appDataDir).toApplication()
     }
 
-    override suspend fun runNow(): SyncRunResult {
+    override suspend fun runNow(): SyncRunResult = runWithTrigger(SyncActivityTrigger.MANUAL)
+
+    override suspend fun runWithTrigger(trigger: SyncActivityTrigger): SyncRunResult {
         val result = withContext(ioDispatcher) {
-            syncRunNowV1(appDataDir).toApplication()
+            syncRunWithTriggerV1(appDataDir, trigger.toFfi()).toApplication()
         }
         onSyncDataChanged()
         return result
     }
+
+    override suspend fun updateProviderConfig(provider: SyncProviderConfig): SyncPairingInfo =
+        withContext(ioDispatcher) {
+            syncUpdateProviderConfigV1(appDataDir, provider.toFfi()).toApplication()
+        }
 
     override suspend fun changePreset(preset: SyncPreset, confirmShrink: Boolean): SyncStatus =
         withContext(ioDispatcher) {
@@ -240,26 +263,32 @@ class UniffiSyncAdapter(
             syncGetConflictV1(appDataDir, conflictId)?.let { detail ->
                 SyncConflictDetail(
                     summary = detail.summary.toApplication(),
-                    current = SyncOperation(
-                        detail.current.operationId,
-                        detail.current.sourceDeviceId,
-                        detail.current.sourceSequence.toLongChecked("Current source sequence"),
-                        detail.current.entity.kind.name,
-                        detail.current.entity.id,
-                        detail.current.kind.toApplicationLabel(),
-                    ),
-                    conflicting = SyncOperation(
-                        detail.conflicting.operationId,
-                        detail.conflicting.sourceDeviceId,
-                        detail.conflicting.sourceSequence.toLongChecked("Conflicting source sequence"),
-                        detail.conflicting.entity.kind.name,
-                        detail.conflicting.entity.id,
-                        detail.conflicting.kind.toApplicationLabel(),
-                    ),
+                    current = detail.current.toApplication(),
+                    conflicting = detail.conflicting.toApplication(),
+                    currentDeviceName = detail.currentDeviceName,
+                    conflictingDeviceName = detail.conflictingDeviceName,
                 )
             }
         }
     }
+
+    override suspend fun listDevices(): List<SyncDeviceRecord> = withContext(ioDispatcher) {
+        syncListDevicesV1(appDataDir).map { it.toApplication() }
+    }
+
+    override suspend fun renameCurrentDevice(displayName: String): SyncDeviceRecord =
+        withContext(ioDispatcher) {
+            syncRenameCurrentDeviceV1(appDataDir, displayName).toApplication()
+        }
+
+    override suspend fun removeDevice(deviceId: String) = withContext(ioDispatcher) {
+        syncRemoveDeviceV1(appDataDir, deviceId)
+    }
+
+    override suspend fun listActivityLogs(limit: Int): List<SyncActivityEntry> =
+        withContext(ioDispatcher) {
+            syncListActivityLogsV1(appDataDir, limit.coerceAtLeast(1).toUInt()).map { it.toApplication() }
+        }
 
     override suspend fun updateScope(scope: SyncScopeConfig): SyncStatus {
         val status = withContext(ioDispatcher) {
@@ -522,12 +551,81 @@ private fun uniffi.sona_uniffi_bind.FfiSyncConflictSummaryV1.toApplication() = S
     entityId = entity.id,
     field = field,
     createdAtEpochMillis = createdAtMs.toLongChecked("Conflict timestamp"),
+    entityTitle = entityTitle,
+)
+
+private fun uniffi.sona_uniffi_bind.FfiSyncOperationV1.toApplication() = SyncOperation(
+    id = operationId,
+    sourceDeviceId = sourceDeviceId,
+    sourceSequence = sourceSequence.toLongChecked("Operation source sequence"),
+    entityKind = entity.kind.name,
+    entityId = entity.id,
+    kind = kind.toApplicationLabel(),
+    field = (kind as? FfiSyncOperationKindV1.SetField)?.field,
+    valueJson = (kind as? FfiSyncOperationKindV1.SetField)?.valueJson,
+    versionTimestampEpochMillis = version.clock.physicalMs.toLongChecked("Version timestamp"),
 )
 
 private fun FfiSyncOperationKindV1.toApplicationLabel() = when (this) {
     is FfiSyncOperationKindV1.SetField -> "SET_FIELD:$field"
     FfiSyncOperationKindV1.DeleteEntity -> "DELETE_ENTITY"
 }
+
+private fun SyncActivityTrigger.toFfi() = when (this) {
+    SyncActivityTrigger.MANUAL -> FfiSyncActivityTriggerV1.MANUAL
+    SyncActivityTrigger.AUTO -> FfiSyncActivityTriggerV1.AUTO
+    SyncActivityTrigger.LOCAL_CHANGE -> FfiSyncActivityTriggerV1.LOCAL_CHANGE
+    SyncActivityTrigger.FOREGROUND -> FfiSyncActivityTriggerV1.FOREGROUND
+    SyncActivityTrigger.INITIAL_JOIN -> FfiSyncActivityTriggerV1.INITIAL_JOIN
+}
+
+private fun FfiSyncActivityTriggerV1.toApplication() = when (this) {
+    FfiSyncActivityTriggerV1.MANUAL -> SyncActivityTrigger.MANUAL
+    FfiSyncActivityTriggerV1.AUTO -> SyncActivityTrigger.AUTO
+    FfiSyncActivityTriggerV1.LOCAL_CHANGE -> SyncActivityTrigger.LOCAL_CHANGE
+    FfiSyncActivityTriggerV1.FOREGROUND -> SyncActivityTrigger.FOREGROUND
+    FfiSyncActivityTriggerV1.INITIAL_JOIN -> SyncActivityTrigger.INITIAL_JOIN
+}
+
+private fun FfiSyncActivityOutcomeV1.toApplication() = when (this) {
+    FfiSyncActivityOutcomeV1.SUCCESS -> SyncActivityOutcome.SUCCESS
+    FfiSyncActivityOutcomeV1.PARTIAL -> SyncActivityOutcome.PARTIAL
+    FfiSyncActivityOutcomeV1.ERROR -> SyncActivityOutcome.ERROR
+}
+
+private fun FfiSyncDevicePlatformV1.toApplication() = when (this) {
+    FfiSyncDevicePlatformV1.DESKTOP_WINDOWS -> SyncDevicePlatform.DESKTOP_WINDOWS
+    FfiSyncDevicePlatformV1.DESKTOP_MACOS -> SyncDevicePlatform.DESKTOP_MACOS
+    FfiSyncDevicePlatformV1.DESKTOP_LINUX -> SyncDevicePlatform.DESKTOP_LINUX
+    FfiSyncDevicePlatformV1.ANDROID -> SyncDevicePlatform.ANDROID
+    FfiSyncDevicePlatformV1.CLI -> SyncDevicePlatform.CLI
+    FfiSyncDevicePlatformV1.UNKNOWN -> SyncDevicePlatform.UNKNOWN
+}
+
+internal fun FfiSyncDeviceRecordV1.toApplication() = SyncDeviceRecord(
+    deviceId = deviceId,
+    displayName = displayName,
+    platform = platform.toApplication(),
+    lastSyncedAtEpochMillis = lastSyncedAtMs?.toLongChecked("Last synced timestamp"),
+    appVersion = appVersion,
+    isCurrentDevice = isCurrentDevice,
+    revokedAtEpochMillis = revokedAtMs?.toLongChecked("Revoked timestamp"),
+)
+
+internal fun FfiSyncActivityEntryV1.toApplication() = SyncActivityEntry(
+    id = id,
+    timestampEpochMillis = timestampMs.toLongChecked("Activity timestamp"),
+    trigger = trigger.toApplication(),
+    outcome = outcome.toApplication(),
+    pulledCount = pulledCount.toLongChecked("Pulled count"),
+    pushedCount = pushedCount.toLongChecked("Pushed count"),
+    appliedCount = appliedCount.toLongChecked("Applied count"),
+    publishedCount = publishedCount.toLongChecked("Published count"),
+    conflictCount = conflictCount.toLongChecked("Conflict count"),
+    durationMillis = durationMs.toLongChecked("Duration ms"),
+    errorCode = errorCode,
+    errorMessage = errorMessage,
+)
 
 private fun ULong.toLongChecked(label: String): Long {
     require(this <= Long.MAX_VALUE.toULong()) { "$label exceeds the Android Long range." }

@@ -1,8 +1,9 @@
 use crate::FfiSecret;
 use serde_json::Value;
 use sona_core::sync::{
-    HybridLogicalClock, SyncCausalContext, SyncConflictDetail, SyncConflictKind,
-    SyncConflictResolution, SyncConflictSummary, SyncCredentialScopes, SyncEntityKey,
+    HybridLogicalClock, SyncActivityEntry, SyncActivityOutcome, SyncActivityTrigger,
+    SyncCausalContext, SyncConflictDetail, SyncConflictKind, SyncConflictResolution,
+    SyncConflictSummary, SyncCredentialScopes, SyncDevicePlatform, SyncDeviceRecord, SyncEntityKey,
     SyncEntityKind, SyncErrorSnapshot, SyncJoinPreview, SyncLifecycleState, SyncOperation,
     SyncOperationKind, SyncPresetV1, SyncProviderDescriptor, SyncRunResult, SyncScopeConfig,
     SyncStatusSnapshot, SyncVersion,
@@ -155,12 +156,66 @@ pub struct FfiSyncEntityKeyV1 {
     pub id: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiSyncDevicePlatformV1 {
+    DesktopWindows,
+    DesktopMacos,
+    DesktopLinux,
+    Android,
+    Cli,
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FfiSyncDeviceRecordV1 {
+    pub device_id: String,
+    pub display_name: String,
+    pub platform: FfiSyncDevicePlatformV1,
+    pub last_synced_at_ms: Option<u64>,
+    pub app_version: Option<String>,
+    pub is_current_device: bool,
+    pub revoked_at_ms: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiSyncActivityTriggerV1 {
+    Manual,
+    Auto,
+    LocalChange,
+    Foreground,
+    InitialJoin,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiSyncActivityOutcomeV1 {
+    Success,
+    Partial,
+    Error,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FfiSyncActivityEntryV1 {
+    pub id: String,
+    pub timestamp_ms: u64,
+    pub trigger: FfiSyncActivityTriggerV1,
+    pub outcome: FfiSyncActivityOutcomeV1,
+    pub pulled_count: u64,
+    pub pushed_count: u64,
+    pub applied_count: u64,
+    pub published_count: u64,
+    pub conflict_count: u64,
+    pub duration_ms: u64,
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct FfiSyncConflictSummaryV1 {
     pub conflict_id: String,
     pub kind: FfiSyncConflictKindV1,
     pub entity: FfiSyncEntityKeyV1,
     pub field: Option<String>,
+    pub entity_title: Option<String>,
     pub created_at_ms: u64,
 }
 
@@ -206,6 +261,8 @@ pub struct FfiSyncConflictDetailV1 {
     pub summary: FfiSyncConflictSummaryV1,
     pub current: FfiSyncOperationV1,
     pub conflicting: FfiSyncOperationV1,
+    pub current_device_name: Option<String>,
+    pub conflicting_device_name: Option<String>,
 }
 
 /// `configuration_json` stays a dynamic leaf: Sync is provider-neutral by
@@ -567,6 +624,86 @@ impl From<SyncEntityKey> for FfiSyncEntityKeyV1 {
     }
 }
 
+impl From<SyncDevicePlatform> for FfiSyncDevicePlatformV1 {
+    fn from(value: SyncDevicePlatform) -> Self {
+        match value {
+            SyncDevicePlatform::DesktopWindows => Self::DesktopWindows,
+            SyncDevicePlatform::DesktopMacos => Self::DesktopMacos,
+            SyncDevicePlatform::DesktopLinux => Self::DesktopLinux,
+            SyncDevicePlatform::Android => Self::Android,
+            SyncDevicePlatform::Cli => Self::Cli,
+            SyncDevicePlatform::Unknown => Self::Unknown,
+        }
+    }
+}
+
+impl From<SyncDeviceRecord> for FfiSyncDeviceRecordV1 {
+    fn from(value: SyncDeviceRecord) -> Self {
+        Self {
+            device_id: value.device_id,
+            display_name: value.display_name,
+            platform: value.platform.into(),
+            last_synced_at_ms: value.last_synced_at_ms,
+            app_version: value.app_version,
+            is_current_device: value.is_current_device,
+            revoked_at_ms: value.revoked_at_ms,
+        }
+    }
+}
+
+impl From<SyncActivityTrigger> for FfiSyncActivityTriggerV1 {
+    fn from(value: SyncActivityTrigger) -> Self {
+        match value {
+            SyncActivityTrigger::Manual => Self::Manual,
+            SyncActivityTrigger::Auto => Self::Auto,
+            SyncActivityTrigger::LocalChange => Self::LocalChange,
+            SyncActivityTrigger::Foreground => Self::Foreground,
+            SyncActivityTrigger::InitialJoin => Self::InitialJoin,
+        }
+    }
+}
+
+impl From<FfiSyncActivityTriggerV1> for SyncActivityTrigger {
+    fn from(value: FfiSyncActivityTriggerV1) -> Self {
+        match value {
+            FfiSyncActivityTriggerV1::Manual => Self::Manual,
+            FfiSyncActivityTriggerV1::Auto => Self::Auto,
+            FfiSyncActivityTriggerV1::LocalChange => Self::LocalChange,
+            FfiSyncActivityTriggerV1::Foreground => Self::Foreground,
+            FfiSyncActivityTriggerV1::InitialJoin => Self::InitialJoin,
+        }
+    }
+}
+
+impl From<SyncActivityOutcome> for FfiSyncActivityOutcomeV1 {
+    fn from(value: SyncActivityOutcome) -> Self {
+        match value {
+            SyncActivityOutcome::Success => Self::Success,
+            SyncActivityOutcome::Partial => Self::Partial,
+            SyncActivityOutcome::Error => Self::Error,
+        }
+    }
+}
+
+impl From<SyncActivityEntry> for FfiSyncActivityEntryV1 {
+    fn from(value: SyncActivityEntry) -> Self {
+        Self {
+            id: value.id,
+            timestamp_ms: value.timestamp_ms,
+            trigger: value.trigger.into(),
+            outcome: value.outcome.into(),
+            pulled_count: value.pulled_count,
+            pushed_count: value.pushed_count,
+            applied_count: value.applied_count,
+            published_count: value.published_count,
+            conflict_count: value.conflict_count,
+            duration_ms: value.duration_ms,
+            error_code: value.error_code,
+            error_message: value.error_message,
+        }
+    }
+}
+
 impl From<SyncConflictSummary> for FfiSyncConflictSummaryV1 {
     fn from(value: SyncConflictSummary) -> Self {
         Self {
@@ -574,6 +711,7 @@ impl From<SyncConflictSummary> for FfiSyncConflictSummaryV1 {
             kind: value.kind.into(),
             entity: value.entity.into(),
             field: value.field,
+            entity_title: value.entity_title,
             created_at_ms: value.created_at_ms,
         }
     }
@@ -637,6 +775,8 @@ pub(crate) fn sync_conflict_detail_to_ffi(
         summary: value.summary.into(),
         current: sync_operation_to_ffi(value.current)?,
         conflicting: sync_operation_to_ffi(value.conflicting)?,
+        current_device_name: value.current_device_name,
+        conflicting_device_name: value.conflicting_device_name,
     })
 }
 

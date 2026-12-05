@@ -1,7 +1,10 @@
 package com.sona.android.adapters.uniffi.sync
 
 import com.sona.android.application.sync.S3SyncProvider
+import com.sona.android.application.sync.SyncActivityOutcome
+import com.sona.android.application.sync.SyncActivityTrigger
 import com.sona.android.application.sync.SyncCredentialScopes
+import com.sona.android.application.sync.SyncDevicePlatform
 import com.sona.android.application.sync.SyncLifecycleState
 import com.sona.android.application.sync.SyncPreset
 import com.sona.android.application.sync.SyncScopeConfig
@@ -15,7 +18,12 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.sona_uniffi_bind.FfiDiscoveredVaultSummaryV1
+import uniffi.sona_uniffi_bind.FfiSyncActivityEntryV1
+import uniffi.sona_uniffi_bind.FfiSyncActivityOutcomeV1
+import uniffi.sona_uniffi_bind.FfiSyncActivityTriggerV1
 import uniffi.sona_uniffi_bind.FfiSyncCredentialScopesV1
+import uniffi.sona_uniffi_bind.FfiSyncDevicePlatformV1
+import uniffi.sona_uniffi_bind.FfiSyncDeviceRecordV1
 import uniffi.sona_uniffi_bind.FfiSyncErrorSnapshotV1
 import uniffi.sona_uniffi_bind.FfiSyncLifecycleStateV1
 import uniffi.sona_uniffi_bind.FfiSyncPairingInfoV1
@@ -194,5 +202,43 @@ class UniffiSyncMappingTest {
         assertEquals("sona-sync", s3.bucket)
         assertEquals("ak-123", s3.accessKeyId)
         assertEquals(false, s3.forcePathStyle)
+    }
+
+    @Test
+    fun `maps device records and activity log entries`() {
+        val device = FfiSyncDeviceRecordV1(
+            deviceId = "dev-1",
+            displayName = "Pixel 9",
+            platform = FfiSyncDevicePlatformV1.ANDROID,
+            lastSyncedAtMs = 1_750_000_000_000uL,
+            appVersion = "0.10.8",
+            isCurrentDevice = true,
+            revokedAtMs = null,
+        ).toApplication()
+        assertEquals("dev-1", device.deviceId)
+        assertEquals("Pixel 9", device.displayName)
+        assertEquals(SyncDevicePlatform.ANDROID, device.platform)
+        assertTrue(device.isCurrentDevice)
+
+        val log = FfiSyncActivityEntryV1(
+            id = "log-1",
+            timestampMs = 1_750_000_005_000uL,
+            trigger = FfiSyncActivityTriggerV1.FOREGROUND,
+            outcome = FfiSyncActivityOutcomeV1.PARTIAL,
+            pulledCount = 3uL,
+            pushedCount = 2uL,
+            appliedCount = 4uL,
+            publishedCount = 5uL,
+            conflictCount = 1uL,
+            durationMs = 420uL,
+            errorCode = null,
+            errorMessage = null,
+        ).toApplication()
+        assertEquals("log-1", log.id)
+        assertEquals(SyncActivityTrigger.FOREGROUND, log.trigger)
+        assertEquals(SyncActivityOutcome.PARTIAL, log.outcome)
+        assertEquals(4L, log.appliedCount)
+        assertEquals(1L, log.conflictCount)
+        assertEquals(420L, log.durationMillis)
     }
 }

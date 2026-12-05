@@ -315,7 +315,7 @@ impl SqliteSyncRepository {
                 rows.map(|row| {
                     let (conflict_id, field_name, json, created_at) = row?;
                     let conflict: SyncConflict = serde_json::from_str(&json)?;
-                    conflict_summary(conflict_id, field_name, created_at, &conflict)
+                    conflict_summary(connection, conflict_id, field_name, created_at, &conflict)
                 })
                 .collect::<Result<Vec<_>, _>>()
             })
@@ -347,12 +347,19 @@ impl SqliteSyncRepository {
                     return Ok(None);
                 };
                 let conflict: SyncConflict = serde_json::from_str(&json)?;
-                let summary =
-                    conflict_summary(conflict_id.to_string(), field_name, created_at, &conflict)?;
+                let summary = conflict_summary(
+                    connection,
+                    conflict_id.to_string(),
+                    field_name,
+                    created_at,
+                    &conflict,
+                )?;
                 Ok(Some(SyncConflictDetail {
                     summary,
                     current: conflict.winner,
                     conflicting: conflict.loser,
+                    current_device_name: None,
+                    conflicting_device_name: None,
                 }))
             })
             .map_err(sync_database_error)
@@ -1042,17 +1049,129 @@ fn load_json_documents(
 }
 
 fn conflict_summary(
+    connection: &rusqlite::Connection,
     conflict_id: String,
     field_name: String,
     created_at: i64,
     conflict: &SyncConflict,
 ) -> Result<SyncConflictSummary, DatabaseError> {
+    let entity = conflict.winner.entity.clone();
+    let entity_title = resolve_conflict_entity_title(connection, &entity, conflict);
     Ok(SyncConflictSummary {
         conflict_id,
         kind: conflict.kind,
-        entity: conflict.winner.entity.clone(),
+        entity,
         field: (field_name != DELETE_FIELD).then_some(field_name),
+        entity_title,
         created_at_ms: i64_to_u64(created_at, "conflict creation time")?,
+    })
+}
+
+fn resolve_conflict_entity_title(
+    connection: &rusqlite::Connection,
+    entity: &SyncEntityKey,
+    conflict: &SyncConflict,
+) -> Option<String> {
+    let query_opt = |sql: &str, id: &str| -> Option<String> {
+        connection
+            .query_row(sql, [id], |row| row.get::<_, Option<String>>(0))
+            .optional()
+            .ok()
+            .flatten()
+            .flatten()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+
+    let from_db = match entity.kind {
+        SyncEntityKind::HistoryItem
+        | SyncEntityKind::HistoryTranscript
+        | SyncEntityKind::HistorySummary => query_opt(
+            "SELECT COALESCE(NULLIF(trim(title), ''), NULLIF(trim(substr(preview_text, 1, 60)), ''))
+             FROM history_items WHERE id = ?1",
+            &entity.id,
+        ),
+        SyncEntityKind::TranscriptSnapshot => {
+            split_entity_id(&entity.id, "transcript snapshot")
+                .ok()
+                .and_then(|(history_id, _)| {
+                    query_opt(
+                        "SELECT COALESCE(NULLIF(trim(title), ''), NULLIF(trim(substr(preview_text, 1, 60)), ''))
+                         FROM history_items WHERE id = ?1",
+                        history_id,
+                    )
+                })
+        }
+        SyncEntityKind::Project => {
+            query_opt("SELECT NULLIF(trim(name), '') FROM projects WHERE id = ?1", &entity.id)
+        }
+        SyncEntityKind::SummaryTemplate => query_opt(
+            "SELECT NULLIF(trim(name), '') FROM summary_templates WHERE id = ?1",
+            &entity.id,
+        ),
+        SyncEntityKind::PolishPreset => query_opt(
+            "SELECT NULLIF(trim(name), '') FROM polish_presets WHERE id = ?1",
+            &entity.id,
+        ),
+        SyncEntityKind::SpeakerProfile => query_opt(
+            "SELECT NULLIF(trim(name), '') FROM speaker_profiles WHERE id = ?1",
+            &entity.id,
+        ),
+        SyncEntityKind::VocabularySet => split_entity_id(&entity.id, "vocabulary set")
+            .ok()
+            .and_then(|(set_kind, set_id)| {
+                connection
+                    .query_row(
+                        "SELECT NULLIF(trim(name), '') FROM vocabulary_sets WHERE kind = ?1 AND id = ?2",
+                        params![set_kind, set_id],
+                        |row| row.get::<_, Option<String>>(0),
+                    )
+                    .optional()
+                    .ok()
+                    .flatten()
+                    .flatten()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            }),
+        SyncEntityKind::VocabularyRule => split_entity_id(&entity.id, "vocabulary rule")
+            .ok()
+            .and_then(|(set_kind, rest)| {
+                split_entity_id(rest, "vocabulary rule")
+                    .ok()
+                    .and_then(|(set_id, rule_id)| {
+                        connection
+                            .query_row(
+                                "SELECT COALESCE(NULLIF(trim(from_text), ''), NULLIF(trim(text), ''))
+                                 FROM vocabulary_rules WHERE set_kind = ?1 AND set_id = ?2 AND id = ?3",
+                                params![set_kind, set_id, rule_id],
+                                |row| row.get::<_, Option<String>>(0),
+                            )
+                            .optional()
+                            .ok()
+                            .flatten()
+                            .flatten()
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                    })
+            }),
+        SyncEntityKind::AutomationRule => query_opt(
+            "SELECT NULLIF(trim(name), '') FROM automation_rules WHERE id = ?1",
+            &entity.id,
+        ),
+        SyncEntityKind::Setting | SyncEntityKind::CredentialProfile => Some(entity.id.clone()),
+        SyncEntityKind::AutomationProfile => None,
+    };
+
+    from_db.or_else(|| {
+        for op in [&conflict.winner, &conflict.loser] {
+            if let SyncOperationKind::SetField { field, value } = &op.kind
+                && matches!(field.as_str(), "title" | "name" | "from" | "text")
+                && let Some(text) = value.as_str().map(str::trim).filter(|s| !s.is_empty())
+            {
+                return Some(text.chars().take(60).collect());
+            }
+        }
+        None
     })
 }
 

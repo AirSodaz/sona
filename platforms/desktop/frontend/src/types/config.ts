@@ -56,8 +56,14 @@ export interface UIConfig {
   silentStart?: boolean;
   /** Whether to automatically check for updates on startup. */
   autoCheckUpdates?: boolean;
-  /** Whether to enable multi-device cloud sync. Default: false. */
+  /** Legacy UI gate kept for migration compatibility. */
   enableCloudSync?: boolean;
+  /** Whether background automatic cloud sync is enabled. Default: true. */
+  syncAutoEnabled?: boolean;
+  /** Periodic background sync interval in minutes. Default: 5. */
+  syncIntervalMinutes?: number;
+  /** Header sync status pill display mode. Default: 'always'. */
+  syncHeaderPillMode?: 'always' | 'errors_only' | 'hidden';
   /** Minimum log level for frontend and native application logs. Default: 'info'. */
   logLevel?: AppLogLevel;
   /** Workspace view mode. Default: 'list' */

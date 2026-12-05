@@ -1458,3 +1458,166 @@ async fn encrypted_pairing_and_single_password_unlock_syncs_credentials_across_d
     assert_eq!(SYNC_PROTOCOL_VERSION, 3);
     assert_ne!(SYNC_LEGACY_PROTOCOL_VERSION_V2, SYNC_PROTOCOL_VERSION);
 }
+
+#[tokio::test]
+async fn update_provider_config_preserves_device_id_and_rejects_missing_vault() {
+    let config = Arc::new(MemoryConfigStore::default());
+    let secrets = Arc::new(MemorySecretStore::default());
+    let factory = Arc::new(sqlite_sync_repository_factory(Arc::new(
+        Database::open_in_memory().unwrap(),
+    )));
+    let store = Arc::new(MemoryStore::default());
+    let empty_store = Arc::new(MemoryStore::default());
+    let providers = SyncProviderRegistry::new([Arc::new(TestProviderFactory {
+        store: store.clone(),
+    }) as Arc<dyn SyncProviderFactory>]);
+    let application = SyncApplication::new(
+        config.clone(),
+        factory,
+        providers,
+        secrets.clone(),
+        Arc::new(FixedEnvironment::new(["device-preserve-1"])),
+    );
+
+    let created = application
+        .create_with_scope(
+            SyncProviderInput {
+                provider_id: "test".to_string(),
+                configuration: serde_json::json!({
+                    "serverUrl": "https://dav.example.com/",
+                    "remoteRoot": "Sona",
+                    "username": "alice",
+                    "password": "old-password",
+                }),
+            },
+            Some("vault-upd".to_string()),
+            SyncScopeConfig::from_preset(SyncPresetV1::Standard),
+            TEST_MASTER_PASSWORD,
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(created.device_id, "device-preserve-1");
+
+    let updated = application
+        .update_provider_config(SyncProviderInput {
+            provider_id: "test".to_string(),
+            configuration: serde_json::json!({
+                "serverUrl": "https://dav2.example.com/",
+                "remoteRoot": "Sona",
+                "username": "alice",
+                "password": "new-password",
+            }),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        updated.server_url.as_deref(),
+        Some("https://dav2.example.com/")
+    );
+    assert_eq!(
+        config.load().unwrap().unwrap().device_id,
+        "device-preserve-1"
+    );
+
+    // Reject provider pointing to an empty storage without this vault.
+    let empty_app = SyncApplication::new(
+        config,
+        Arc::new(sqlite_sync_repository_factory(Arc::new(
+            Database::open_in_memory().unwrap(),
+        ))),
+        SyncProviderRegistry::new([
+            Arc::new(TestProviderFactory { store: empty_store }) as Arc<dyn SyncProviderFactory>
+        ]),
+        secrets,
+        Arc::new(FixedEnvironment::new(["unused"])),
+    );
+    let err = empty_app
+        .update_provider_config(SyncProviderInput {
+            provider_id: "test".to_string(),
+            configuration: serde_json::json!({
+                "serverUrl": "https://empty.example.com/",
+                "remoteRoot": "Sona",
+                "username": "alice",
+                "password": "new-password",
+            }),
+        })
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("vault-upd"));
+}
+
+#[tokio::test]
+async fn device_registry_and_activity_logs_round_trip_across_devices() {
+    let store = Arc::new(MemoryStore::default());
+    let provider_input = SyncProviderInput {
+        provider_id: "test".to_string(),
+        configuration: serde_json::json!({
+            "serverUrl": "https://dav.example.com/",
+            "remoteRoot": "Sona",
+            "username": "alice",
+            "password": "secret",
+        }),
+    };
+
+    let app_a = SyncApplication::new(
+        Arc::new(MemoryConfigStore::default()),
+        Arc::new(sqlite_sync_repository_factory(Arc::new(
+            Database::open_in_memory().unwrap(),
+        ))),
+        SyncProviderRegistry::new([Arc::new(TestProviderFactory {
+            store: store.clone(),
+        }) as Arc<dyn SyncProviderFactory>]),
+        Arc::new(MemorySecretStore::default()),
+        Arc::new(FixedEnvironment::new(["dev-a"])),
+    );
+    app_a
+        .create_with_scope(
+            provider_input.clone(),
+            Some("vault-dev".to_string()),
+            SyncScopeConfig::from_preset(SyncPresetV1::Standard),
+            TEST_MASTER_PASSWORD,
+            false,
+        )
+        .await
+        .unwrap();
+    app_a.rename_current_device("Work Laptop").await.unwrap();
+
+    let app_b = SyncApplication::new(
+        Arc::new(MemoryConfigStore::default()),
+        Arc::new(sqlite_sync_repository_factory(Arc::new(
+            Database::open_in_memory().unwrap(),
+        ))),
+        SyncProviderRegistry::new([Arc::new(TestProviderFactory {
+            store: store.clone(),
+        }) as Arc<dyn SyncProviderFactory>]),
+        Arc::new(MemorySecretStore::default()),
+        Arc::new(FixedEnvironment::new(["dev-b"])),
+    );
+    app_b
+        .join_with_scope(provider_input, "vault-dev", TEST_MASTER_PASSWORD, None)
+        .await
+        .unwrap();
+    app_b.rename_current_device("Pixel Phone").await.unwrap();
+
+    let devices_on_a = app_a.list_devices().await.unwrap();
+    assert_eq!(devices_on_a.len(), 2);
+    assert!(
+        devices_on_a.iter().any(|d| d.device_id == "dev-a"
+            && d.display_name == "Work Laptop"
+            && d.is_current_device)
+    );
+    assert!(devices_on_a.iter().any(|d| d.device_id == "dev-b"
+        && d.display_name == "Pixel Phone"
+        && !d.is_current_device));
+
+    let logs = app_b.list_activity_logs(10).unwrap();
+    assert!(!logs.is_empty());
+
+    // Cannot remove current device, can remove peer device.
+    assert!(app_a.remove_device("dev-a").await.is_err());
+    app_a.remove_device("dev-b").await.unwrap();
+    let after_remove = app_a.list_devices().await.unwrap();
+    assert_eq!(after_remove.len(), 1);
+    assert_eq!(after_remove[0].device_id, "dev-a");
+}

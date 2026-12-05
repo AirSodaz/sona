@@ -85,11 +85,11 @@ describe('SyncConnectedPanel', () => {
 
     // Should find the 3 scenario card buttons
     expect(screen.getByRole('button', { name: /Content/i })).toBeDefined();
-    expect(screen.getByRole('button', { name: /Standard/i })).toBeDefined();
+    expect(screen.getByRole('button', { name: /^Standard/i })).toBeDefined();
     expect(screen.getByRole('button', { name: /Full/i })).toBeDefined();
 
     // Standard should be active initially
-    const standardBtn = screen.getByRole('button', { name: /Standard/i });
+    const standardBtn = screen.getByRole('button', { name: /^Standard/i });
     expect(standardBtn.className).toContain('active');
 
     // Click 'Content'
@@ -176,14 +176,12 @@ describe('SyncConnectedPanel', () => {
     expect(screen.queryByText(rawKey)).toBeNull();
     expect(screen.getByText(/••••••••••••••••••••••••/)).toBeDefined();
 
-    // Click View key to partially reveal
+    // Click View key to reveal full recovery key
     const viewBtn = screen.getByRole('button', { name: /View key/i });
     fireEvent.click(viewBtn);
 
-    // Should still NOT show full plaintext key
-    expect(screen.queryByText(rawKey)).toBeNull();
-    // But shows partial key with prefix and suffix
-    expect(screen.getByText(/secret••••••••••••••••1234/)).toBeDefined();
+    // Full plaintext key is now visible for backup/transcription
+    expect(screen.getByText(rawKey)).toBeDefined();
 
     // Toggle hide
     const hideBtn = screen.getByRole('button', { name: /Hide key/i });
@@ -544,5 +542,121 @@ describe('SyncConnectedPanel', () => {
       expect(screen.getByText('654321')).toBeDefined();
       expect(screen.getByAltText(/Sona Sync Pairing QR Code/i)).toBeDefined();
     });
+  });
+
+  it('requires backup confirmation in recovery wizard modal after vault creation', () => {
+    const onAcknowledgeRecoveryBackup = vi.fn();
+    render(
+      <SyncConnectedPanel
+        busyAction={null}
+        recoveryKey="full-recovery-key-999"
+        requireRecoveryBackupConfirm={true}
+        onAcknowledgeRecoveryBackup={onAcknowledgeRecoveryBackup}
+        status={mockStatus}
+        onChangeMasterPassword={onChangeMasterPassword}
+        onChangePreset={onChangePreset}
+        onCopyRecoveryKey={onCopyRecoveryKey}
+        onDisconnect={onDisconnect}
+        onExportRecoveryKey={onExportRecoveryKey}
+        onGenerateRecoveryKey={onGenerateRecoveryKey}
+        onLock={onLock}
+        onRunNow={onRunNow}
+        onSetPaused={onSetPaused}
+        onUnlock={onUnlock}
+        onUnlockWithRecovery={onUnlockWithRecovery}
+        onDeleteRecoveryKey={onDeleteRecoveryKey}
+      />
+    );
+
+    expect(screen.getByText(/Back Up Your Emergency Recovery Key/i)).toBeDefined();
+    const doneBtn = screen.getByRole('button', { name: /Continue to Sync/i }) as HTMLButtonElement;
+    expect(doneBtn.disabled).toBe(true);
+
+    fireEvent.click(screen.getByLabelText(/I have stored this recovery key/i));
+    expect(doneBtn.disabled).toBe(false);
+    fireEvent.click(doneBtn);
+    expect(onAcknowledgeRecoveryBackup).toHaveBeenCalled();
+  });
+
+  it('uses S3 Secret Access Key label in locked state when provider is S3', () => {
+    render(
+      <SyncConnectedPanel
+        busyAction={null}
+        recoveryKey={null}
+        status={{ ...mockStatus, state: 'locked', providerId: 's3' }}
+        onChangeMasterPassword={onChangeMasterPassword}
+        onChangePreset={onChangePreset}
+        onCopyRecoveryKey={onCopyRecoveryKey}
+        onDisconnect={onDisconnect}
+        onExportRecoveryKey={onExportRecoveryKey}
+        onGenerateRecoveryKey={onGenerateRecoveryKey}
+        onLock={onLock}
+        onRunNow={onRunNow}
+        onSetPaused={onSetPaused}
+        onUnlock={onUnlock}
+        onUnlockWithRecovery={onUnlockWithRecovery}
+        onDeleteRecoveryKey={onDeleteRecoveryKey}
+      />
+    );
+
+    expect(screen.getByLabelText(/Secret Access Key/i)).toBeDefined();
+    expect(screen.queryByLabelText(/WebDAV password/i)).toBeNull();
+  });
+
+  it('renders connected devices and activity logs when diagnostics accordion is expanded', async () => {
+    const onRefreshDevices = vi.fn().mockResolvedValue(undefined);
+    const onRefreshActivityLogs = vi.fn().mockResolvedValue(undefined);
+    render(
+      <SyncConnectedPanel
+        busyAction={null}
+        recoveryKey={null}
+        status={mockStatus}
+        devices={[
+          {
+            deviceId: 'dev-local-1234',
+            displayName: 'Studio Desktop',
+            platform: 'desktop_windows',
+            lastSyncedAtMs: Date.now() - 2000,
+            isCurrentDevice: true,
+          },
+        ]}
+        activityLogs={[
+          {
+            id: 'act-1',
+            timestampMs: Date.now() - 1000,
+            trigger: 'manual',
+            outcome: 'success',
+            pulledCount: 2,
+            pushedCount: 1,
+            appliedCount: 4,
+            publishedCount: 2,
+            conflictCount: 0,
+            durationMs: 320,
+          },
+        ]}
+        onRefreshDevices={onRefreshDevices}
+        onRefreshActivityLogs={onRefreshActivityLogs}
+        onChangeMasterPassword={onChangeMasterPassword}
+        onChangePreset={onChangePreset}
+        onCopyRecoveryKey={onCopyRecoveryKey}
+        onDisconnect={onDisconnect}
+        onExportRecoveryKey={onExportRecoveryKey}
+        onGenerateRecoveryKey={onGenerateRecoveryKey}
+        onLock={onLock}
+        onRunNow={onRunNow}
+        onSetPaused={onSetPaused}
+        onUnlock={onUnlock}
+        onUnlockWithRecovery={onUnlockWithRecovery}
+        onDeleteRecoveryKey={onDeleteRecoveryKey}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Connected Devices & Activity Log/i }));
+    await waitFor(() => {
+      expect(onRefreshDevices).toHaveBeenCalled();
+      expect(onRefreshActivityLogs).toHaveBeenCalled();
+    });
+    expect(screen.getAllByText('Studio Desktop').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText(/Applied 4 · Published 2 · Conflicts 0/i)).toBeDefined();
   });
 });

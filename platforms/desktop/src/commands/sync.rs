@@ -1,8 +1,9 @@
 use tauri::State;
 
 use sona_core::sync::{
-    SyncConflictDetail, SyncConflictResolution, SyncConflictSummary, SyncJoinPreview, SyncPresetV1,
-    SyncProviderDescriptor, SyncRunResult, SyncScopeConfig, SyncStatusSnapshot,
+    SyncActivityEntry, SyncActivityTrigger, SyncConflictDetail, SyncConflictResolution,
+    SyncConflictSummary, SyncDeviceRecord, SyncJoinPreview, SyncPresetV1, SyncProviderDescriptor,
+    SyncRunResult, SyncScopeConfig, SyncStatusSnapshot,
 };
 use sona_sync::{DiscoveredVaultSummary, PairingBundle, SyncPairingInfo, SyncProviderInput};
 use sona_sync_webdav::WebDavObjectStoreConfig;
@@ -159,8 +160,56 @@ pub async fn sync_disconnect(
 }
 
 #[tauri::command]
-pub async fn sync_run_now(services: State<'_, DesktopServices>) -> Result<SyncRunResult, String> {
-    services.sync.run_now().await
+pub async fn sync_run_now(
+    services: State<'_, DesktopServices>,
+    trigger: Option<SyncActivityTrigger>,
+) -> Result<SyncRunResult, String> {
+    match trigger {
+        Some(t) => services.sync.run_with_trigger(t).await,
+        None => services.sync.run_now().await,
+    }
+}
+
+#[tauri::command]
+pub async fn sync_update_provider_config(
+    services: State<'_, DesktopServices>,
+    provider: SyncProviderInput,
+) -> Result<SyncPairingInfo, String> {
+    services.sync.update_provider_config(provider).await
+}
+
+#[tauri::command]
+pub async fn sync_list_devices(
+    services: State<'_, DesktopServices>,
+) -> Result<Vec<SyncDeviceRecord>, String> {
+    services.sync.list_devices().await
+}
+
+#[tauri::command]
+pub async fn sync_rename_current_device(
+    services: State<'_, DesktopServices>,
+    display_name: String,
+) -> Result<SyncDeviceRecord, String> {
+    services.sync.rename_current_device(&display_name).await
+}
+
+#[tauri::command]
+pub async fn sync_remove_device(
+    services: State<'_, DesktopServices>,
+    device_id: String,
+) -> Result<(), String> {
+    services.sync.remove_device(&device_id).await
+}
+
+#[tauri::command]
+pub async fn sync_list_activity_logs(
+    services: State<'_, DesktopServices>,
+    limit: Option<u32>,
+) -> Result<Vec<SyncActivityEntry>, String> {
+    services
+        .sync
+        .list_activity_logs(limit.unwrap_or(50) as usize)
+        .await
 }
 
 #[tauri::command]

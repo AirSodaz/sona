@@ -134,6 +134,17 @@ pub fn checkpoint_object_key(
     object_key(vault_id, device_id, "checkpoints", sequence, cipher_hash)
 }
 
+pub fn device_profile_object_key(
+    vault_id: &str,
+    device_id: &str,
+) -> Result<SyncObjectKey, SyncError> {
+    validate_component(vault_id, "vault ID")?;
+    validate_component(device_id, "device ID")?;
+    SyncObjectKey::parse(format!(
+        "sona-sync/v2/{vault_id}/devices/{device_id}/profile.sync"
+    ))
+}
+
 fn object_key(
     vault_id: &str,
     device_id: &str,

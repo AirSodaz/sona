@@ -62,11 +62,11 @@ describe('SyncHeaderPill', () => {
     });
   }
 
-  it('hides the pill completely when enableCloudSync is false (default)', () => {
+  it('hides the pill when syncHeaderPillMode is hidden', () => {
     useConfigStore.setState({
       config: {
         ...DEFAULT_CONFIG,
-        enableCloudSync: false,
+        syncHeaderPillMode: 'hidden',
       },
     });
 
@@ -75,18 +75,41 @@ describe('SyncHeaderPill', () => {
     expect(screen.queryByRole('button', { name: /Cloud Sync/i })).toBeNull();
   });
 
-  it('renders disabled state and opens popover with enable CTA when switch is on', () => {
-    render(<SyncHeaderPill onOpenSyncSettings={onOpenSyncSettings} />);
-    const btn = screen.getByRole('button', { name: /Cloud Sync/i });
-    expect(btn).toBeDefined();
+  it('hides the pill in errors_only mode when idle without conflicts', () => {
+    useConfigStore.setState({
+      config: {
+        ...DEFAULT_CONFIG,
+        syncHeaderPillMode: 'errors_only',
+      },
+    });
+    setStatus({
+      state: 'idle',
+      providerId: 'webdav',
+      vaultId: 'vault-123',
+      conflictCount: 0,
+    });
 
-    // Click to open popover
-    fireEvent.click(btn);
-    expect(screen.getByText(/Multi-device sync is not configured yet/i)).toBeDefined();
+    const { container } = render(<SyncHeaderPill onOpenSyncSettings={onOpenSyncSettings} />);
+    expect(container.firstChild).toBeNull();
+  });
 
-    const cta = screen.getByRole('button', { name: /Enable Cloud Sync/i });
-    fireEvent.click(cta);
-    expect(onOpenSyncSettings).toHaveBeenCalled();
+  it('hides the pill when cloud sync is disabled or not yet loaded', () => {
+    const { container, rerender } = render(
+      <SyncHeaderPill onOpenSyncSettings={onOpenSyncSettings} />
+    );
+    expect(container.firstChild).toBeNull();
+    expect(screen.queryByRole('button', { name: /Cloud Sync/i })).toBeNull();
+
+    useSyncStatusStore.setState({
+      snapshot: {
+        ...DISABLED_SYNC_STATUS,
+        state: 'idle',
+      },
+      isLoaded: false,
+      lastRunResult: null,
+    });
+    rerender(<SyncHeaderPill onOpenSyncSettings={onOpenSyncSettings} />);
+    expect(container.firstChild).toBeNull();
   });
 
   it('renders synced state and allows manual sync', () => {

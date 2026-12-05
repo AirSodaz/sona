@@ -3,9 +3,10 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use sona_core::sync::{
-    SyncConflictDetail, SyncConflictResolution, SyncConflictSummary, SyncJoinPreview,
-    SyncLifecycleState, SyncObjectKey, SyncPresetV1, SyncProviderDescriptor, SyncRunResult,
-    SyncScopeConfig, SyncSecretStore, SyncStatusSnapshot,
+    SyncActivityEntry, SyncActivityTrigger, SyncConflictDetail, SyncConflictResolution,
+    SyncConflictSummary, SyncDeviceRecord, SyncJoinPreview, SyncLifecycleState, SyncObjectKey,
+    SyncPresetV1, SyncProviderDescriptor, SyncRunResult, SyncScopeConfig, SyncSecretStore,
+    SyncStatusSnapshot,
 };
 use sona_runtime_fs::SystemClock;
 use sona_sync::{
@@ -434,6 +435,62 @@ impl DesktopSyncManager {
 
     pub async fn run_now(&self) -> Result<SyncRunResult, String> {
         self.application().await?.run().await.map_err(sync_error)
+    }
+
+    pub async fn run_with_trigger(
+        &self,
+        trigger: SyncActivityTrigger,
+    ) -> Result<SyncRunResult, String> {
+        self.application()
+            .await?
+            .run_with_trigger(trigger)
+            .await
+            .map_err(sync_error)
+    }
+
+    pub async fn update_provider_config(
+        &self,
+        provider: SyncProviderInput,
+    ) -> Result<SyncPairingInfo, String> {
+        self.application()
+            .await?
+            .update_provider_config(provider)
+            .await
+            .map_err(sync_error)
+    }
+
+    pub async fn list_devices(&self) -> Result<Vec<SyncDeviceRecord>, String> {
+        self.application()
+            .await?
+            .list_devices()
+            .await
+            .map_err(sync_error)
+    }
+
+    pub async fn rename_current_device(
+        &self,
+        display_name: &str,
+    ) -> Result<SyncDeviceRecord, String> {
+        self.application()
+            .await?
+            .rename_current_device(display_name)
+            .await
+            .map_err(sync_error)
+    }
+
+    pub async fn remove_device(&self, device_id: &str) -> Result<(), String> {
+        self.application()
+            .await?
+            .remove_device(device_id)
+            .await
+            .map_err(sync_error)
+    }
+
+    pub async fn list_activity_logs(&self, limit: usize) -> Result<Vec<SyncActivityEntry>, String> {
+        self.application()
+            .await?
+            .list_activity_logs(limit)
+            .map_err(sync_error)
     }
 
     pub async fn change_preset(

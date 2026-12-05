@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_CONFIG, useConfigStore } from '../../../stores/configStore';
 import { useSyncStatusStore } from '../../../stores/syncStatusStore';
@@ -49,6 +49,11 @@ vi.mock('../../../services/tauri/sync', () => ({
   updateSyncScope: vi.fn(),
   upgradeRemoteSyncVault: vi.fn(),
   listSyncConflicts: vi.fn().mockResolvedValue([]),
+  listSyncDevices: vi.fn().mockResolvedValue([]),
+  listSyncActivityLogs: vi.fn().mockResolvedValue([]),
+  updateSyncProviderConfig: vi.fn(),
+  renameCurrentSyncDevice: vi.fn(),
+  removeSyncDevice: vi.fn(),
 }));
 vi.mock('../../../services/syncRuntimeService', () => ({
   syncRuntimeService: {
@@ -63,7 +68,6 @@ describe('SettingsSyncTab', () => {
     useConfigStore.setState({
       config: {
         ...DEFAULT_CONFIG,
-        enableCloudSync: false,
       },
     });
     useSyncStatusStore.setState({
@@ -84,44 +88,18 @@ describe('SettingsSyncTab', () => {
     });
   }
 
-  it('renders switch off by default and shows disabled notice card', () => {
-    render(<SettingsSyncTab isVisible={true} />);
-    expect(screen.getAllByText(/Cloud Sync|云同步/i).length).toBeGreaterThanOrEqual(1);
-    expect(
-      screen.getByText(/Cloud sync is currently turned off|云同步功能当前已关闭/i)
-    ).toBeDefined();
-
-    // Toggle switch
-    const switchEl = screen.getByRole('switch');
-    fireEvent.click(switchEl);
-
-    expect(useConfigStore.getState().config.enableCloudSync).toBe(true);
-  });
-
-  it('renders setup form when enabled but not configured', () => {
-    useConfigStore.setState({
-      config: {
-        ...DEFAULT_CONFIG,
-        enableCloudSync: true,
-      },
-    });
-
+  it('renders 3-way setup flow directly when vault is disabled', () => {
     render(<SettingsSyncTab isVisible={true} />);
 
-    expect(screen.getByLabelText(/Server URL|服务器地址/i)).toBeDefined();
-    expect(screen.getByLabelText(/^Master password$|^主密码$/i)).toBeDefined();
-    expect(
-      screen.getByRole('button', { name: /Save & Enable Sync|保存并开启同步/i })
-    ).toBeDefined();
+    expect(screen.getByRole('tab', { name: /Create New Vault/i })).toBeDefined();
+    expect(screen.getByRole('tab', { name: /Join Existing Vault/i })).toBeDefined();
+    expect(screen.getByRole('tab', { name: /Pair via QR \/ Code/i })).toBeDefined();
+    expect(screen.getByLabelText(/Server URL/i)).toBeDefined();
+    expect(screen.getByLabelText(/^Master password$/i)).toBeDefined();
     expect(screen.getAllByText(/Nutstore|坚果云/i).length).toBeGreaterThanOrEqual(1);
   });
-  it('renders status overview and security sections when connected', () => {
-    useConfigStore.setState({
-      config: {
-        ...DEFAULT_CONFIG,
-        enableCloudSync: true,
-      },
-    });
+
+  it('renders status overview, policy settings, and security sections when connected', () => {
     setStatus({
       state: 'idle',
       providerId: 'webdav',
@@ -136,5 +114,6 @@ describe('SettingsSyncTab', () => {
     expect(screen.getByRole('button', { name: /Sync now|立即同步/i })).toBeDefined();
     expect(screen.getByRole('button', { name: /Pause|暂停/i })).toBeDefined();
     expect(screen.getByRole('button', { name: /Pair new device|配对新设备/i })).toBeDefined();
+    expect(screen.getByRole('button', { name: /Edit Storage & Credentials/i })).toBeDefined();
   });
 });

@@ -53,8 +53,10 @@ class SyncWorkerPolicyTest {
     }
 
     @Test
-    fun `sync work requires a connected network`() {
+    fun `sync work requires a connected network and supports wifi-only constraint`() {
         assertEquals(NetworkType.CONNECTED, syncNetworkConstraints().requiredNetworkType)
+        assertEquals(NetworkType.CONNECTED, syncNetworkConstraints(wifiOnly = false).requiredNetworkType)
+        assertEquals(NetworkType.UNMETERED, syncNetworkConstraints(wifiOnly = true).requiredNetworkType)
     }
 
     private fun status(state: SyncLifecycleState, retryable: Boolean = false) = SyncStatus(

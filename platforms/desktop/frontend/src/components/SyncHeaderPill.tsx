@@ -2,14 +2,12 @@ import {
   AlertCircle,
   AlertTriangle,
   Cloud,
-  CloudOff,
   ExternalLink,
   Lock,
   Pause,
   Play,
   RefreshCw,
   Settings,
-  ShieldCheck,
 } from 'lucide-react';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
@@ -49,9 +47,11 @@ export function SyncHeaderPill({
   onOpenSyncSettings,
 }: SyncHeaderPillProps): React.JSX.Element | null {
   const { t, i18n } = useTranslation();
-  const enableCloudSync = useUIConfig().enableCloudSync;
+  const uiConfig = useUIConfig();
+  const syncHeaderPillMode = uiConfig.syncHeaderPillMode ?? 'always';
   const status = useSyncStatusStore((state) => state.snapshot);
   const isLoaded = useSyncStatusStore((state) => state.isLoaded);
+  const lastRunResult = useSyncStatusStore((state) => state.lastRunResult);
   const setStatus = useSyncStatusStore((state) => state.setSnapshot);
   const setLastRunResult = useSyncStatusStore((state) => state.setLastRunResult);
 
@@ -89,7 +89,7 @@ export function SyncHeaderPill({
   const handleRunNow = async () => {
     setIsActionBusy(true);
     try {
-      setLastRunResult(await runSyncNow());
+      setLastRunResult(await runSyncNow('manual'));
       await syncRuntimeService.refreshStatus();
     } catch {
       // Error is caught and surfaced in status store
@@ -115,17 +115,6 @@ export function SyncHeaderPill({
 
   // Status-specific visuals
   const renderPillContent = () => {
-    if (!isLoaded || status.state === 'disabled') {
-      return (
-        <span className="sync-pill-inner is-disabled">
-          <CloudOff size={14} />
-          <span className="sync-pill-label">
-            {t('settings.sync.pill_disabled', { defaultValue: 'Cloud Sync' })}
-          </span>
-        </span>
-      );
-    }
-
     if (status.conflictCount > 0) {
       return (
         <span className="sync-pill-inner is-conflict">
@@ -200,7 +189,13 @@ export function SyncHeaderPill({
     );
   };
 
-  if (!enableCloudSync) {
+  const hasAttentionState =
+    status.conflictCount > 0 || status.state === 'error' || status.state === 'locked';
+
+  if (!isLoaded || status.state === 'disabled' || syncHeaderPillMode === 'hidden') {
+    return null;
+  }
+  if (syncHeaderPillMode === 'errors_only' && !hasAttentionState && status.state !== 'syncing') {
     return null;
   }
 
@@ -230,129 +225,134 @@ export function SyncHeaderPill({
           </div>
 
           <div className="sync-popover-body">
-            {status.state === 'disabled' ? (
-              <div className="sync-popover-disabled-state">
-                <p>
-                  {t('settings.sync.popover_disabled_hint', {
-                    defaultValue:
-                      'Multi-device sync is not configured yet. Set up WebDAV cloud sync to keep your transcripts safe and in sync across devices.',
+            {status.conflictCount > 0 && (
+              <div
+                className="sync-popover-conflict-banner"
+                onClick={() => {
+                  setIsOpen(false);
+                  onOpenSyncSettings();
+                }}
+              >
+                <AlertTriangle size={15} />
+                <span>
+                  {t('settings.sync.conflicts_alert_text', {
+                    defaultValue: '{{count}} content conflicts need review.',
+                    count: status.conflictCount,
                   })}
-                </p>
+                </span>
+                <ExternalLink size={13} />
+              </div>
+            )}
+
+            {status.lastError && (
+              <div className="sync-popover-error-banner">
+                <AlertCircle size={14} />
+                <span>{status.lastError.message}</span>
+              </div>
+            )}
+
+            <div className="sync-popover-metrics">
+              <div className="sync-popover-metric-row">
+                <span>{t('settings.sync.last_success', { defaultValue: 'Last success' })}:</span>
+                <strong>
+                  {formatRelativeTime(
+                    status.lastSuccessAtMs ?? null,
+                    t('settings.sync.never', { defaultValue: 'Never' }),
+                    t,
+                    i18n?.language
+                  )}
+                </strong>
+              </div>
+              <div className="sync-popover-metric-row">
+                <span>{t('settings.sync.pending', { defaultValue: 'Pending upload' })}:</span>
+                <strong>{status.pendingOperationCount}</strong>
+              </div>
+              <div className="sync-popover-metric-row">
+                <span>{t('settings.sync.preset', { defaultValue: 'Preset scope' })}:</span>
+                <strong>
+                  {t(`settings.sync.preset_${status.preset}`, {
+                    defaultValue: status.preset ?? '-',
+                  })}
+                </strong>
+              </div>
+              {lastRunResult && (
+                <div className="sync-popover-metric-row">
+                  <span>
+                    {t('settings.sync.last_run_summary', { defaultValue: 'Last transfer' })}:
+                  </span>
+                  <strong>
+                    {t('settings.sync.last_run_counts', {
+                      defaultValue: '↓{{pulled}} · ↑{{pushed}}',
+                      pulled:
+                        lastRunResult.appliedOperationCount || lastRunResult.pulledSegmentCount,
+                      pushed:
+                        lastRunResult.publishedOperationCount || lastRunResult.pushedSegmentCount,
+                    })}
+                  </strong>
+                </div>
+              )}
+            </div>
+
+            <div className="sync-popover-actions">
+              {status.state === 'locked' ? (
                 <Button
                   tier="primary"
                   size="sm"
-                  className="sync-popover-cta"
-                  leftIcon={<ShieldCheck size={14} />}
+                  leftIcon={<Lock size={13} />}
                   onClick={() => {
                     setIsOpen(false);
                     onOpenSyncSettings();
                   }}
                 >
-                  <span>{t('settings.sync.setup_cta', { defaultValue: 'Enable Cloud Sync' })}</span>
+                  <span>{t('settings.sync.unlock_action', { defaultValue: 'Unlock' })}</span>
                 </Button>
-              </div>
-            ) : (
-              <>
-                {status.conflictCount > 0 && (
-                  <div
-                    className="sync-popover-conflict-banner"
-                    onClick={() => {
-                      setIsOpen(false);
-                      onOpenSyncSettings();
-                    }}
-                  >
-                    <AlertTriangle size={15} />
-                    <span>
-                      {t('settings.sync.conflicts_alert_text', {
-                        defaultValue: '{{count}} content conflicts need review.',
-                        count: status.conflictCount,
-                      })}
-                    </span>
-                    <ExternalLink size={13} />
-                  </div>
-                )}
+              ) : (
+                <Button
+                  tier="primary"
+                  size="sm"
+                  leftIcon={
+                    <RefreshCw
+                      size={13}
+                      className={status.state === 'syncing' ? 'queue-icon-spin' : undefined}
+                    />
+                  }
+                  onClick={() => void handleRunNow()}
+                  disabled={isActionBusy || status.state === 'paused'}
+                >
+                  <span>
+                    {status.state === 'syncing'
+                      ? t('settings.sync.syncing', { defaultValue: 'Syncing...' })
+                      : t('settings.sync.run_now', { defaultValue: 'Sync now' })}
+                  </span>
+                </Button>
+              )}
 
-                {status.lastError && (
-                  <div className="sync-popover-error-banner">
-                    <AlertCircle size={14} />
-                    <span>{status.lastError.message}</span>
-                  </div>
-                )}
+              <Button
+                tier="secondary"
+                size="sm"
+                leftIcon={status.state === 'paused' ? <Play size={13} /> : <Pause size={13} />}
+                onClick={() => void handleTogglePause()}
+                disabled={isActionBusy || status.state === 'locked'}
+              >
+                <span>
+                  {status.state === 'paused'
+                    ? t('settings.sync.resume', { defaultValue: 'Resume' })
+                    : t('settings.sync.pause', { defaultValue: 'Pause' })}
+                </span>
+              </Button>
 
-                <div className="sync-popover-metrics">
-                  <div className="sync-popover-metric-row">
-                    <span>
-                      {t('settings.sync.last_success', { defaultValue: 'Last success' })}:
-                    </span>
-                    <strong>
-                      {formatRelativeTime(
-                        status.lastSuccessAtMs ?? null,
-                        t('settings.sync.never', { defaultValue: 'Never' }),
-                        t,
-                        i18n?.language
-                      )}
-                    </strong>
-                  </div>
-                  <div className="sync-popover-metric-row">
-                    <span>{t('settings.sync.preset', { defaultValue: 'Preset scope' })}:</span>
-                    <strong>
-                      {t(`settings.sync.preset_${status.preset}`, {
-                        defaultValue: status.preset ?? '-',
-                      })}
-                    </strong>
-                  </div>
-                </div>
-
-                <div className="sync-popover-actions">
-                  <Button
-                    tier="primary"
-                    size="sm"
-                    leftIcon={
-                      <RefreshCw
-                        size={13}
-                        className={status.state === 'syncing' ? 'queue-icon-spin' : undefined}
-                      />
-                    }
-                    onClick={() => void handleRunNow()}
-                    disabled={
-                      isActionBusy || status.state === 'paused' || status.state === 'locked'
-                    }
-                  >
-                    <span>
-                      {status.state === 'syncing'
-                        ? t('settings.sync.syncing', { defaultValue: 'Syncing...' })
-                        : t('settings.sync.run_now', { defaultValue: 'Sync now' })}
-                    </span>
-                  </Button>
-
-                  <Button
-                    tier="secondary"
-                    size="sm"
-                    leftIcon={status.state === 'paused' ? <Play size={13} /> : <Pause size={13} />}
-                    onClick={() => void handleTogglePause()}
-                    disabled={isActionBusy || status.state === 'locked'}
-                  >
-                    <span>
-                      {status.state === 'paused'
-                        ? t('settings.sync.resume', { defaultValue: 'Resume' })
-                        : t('settings.sync.pause', { defaultValue: 'Pause' })}
-                    </span>
-                  </Button>
-
-                  <Button
-                    tier="secondary"
-                    size="sm"
-                    leftIcon={<Settings size={13} />}
-                    onClick={() => {
-                      setIsOpen(false);
-                      onOpenSyncSettings();
-                    }}
-                  >
-                    <span>{t('settings.sync.manage', { defaultValue: 'Manage' })}</span>
-                  </Button>
-                </div>
-              </>
-            )}
+              <Button
+                tier="secondary"
+                size="sm"
+                leftIcon={<Settings size={13} />}
+                onClick={() => {
+                  setIsOpen(false);
+                  onOpenSyncSettings();
+                }}
+              >
+                <span>{t('settings.sync.manage', { defaultValue: 'Manage' })}</span>
+              </Button>
+            </div>
           </div>
         </div>
       )}

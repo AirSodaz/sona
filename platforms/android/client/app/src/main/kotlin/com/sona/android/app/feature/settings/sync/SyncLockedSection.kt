@@ -121,8 +121,9 @@ internal fun SyncLockedSection(
                         }
                     }
                     state.status.vaultId?.let { id ->
+                        val endpointSummary = state.pairingInfo?.endpoint ?: state.pairingInfo?.serverUrl
                         Text(
-                            text = id,
+                            text = if (endpointSummary.isNullOrBlank()) id else "$id · $endpointSummary",
                             style = MaterialTheme.typography.bodySmall,
                             fontFamily = FontFamily.Monospace,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,

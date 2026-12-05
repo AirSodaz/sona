@@ -3761,6 +3761,42 @@ export type SummaryTemplateRecord = {
 	instructions: string,
 };
 
+export type SyncActivityEntry = SyncActivityEntry_Serialize | SyncActivityEntry_Deserialize;
+
+export type SyncActivityEntry_Deserialize = {
+	id: string,
+	timestampMs: number,
+	trigger: SyncActivityTrigger,
+	outcome: SyncActivityOutcome,
+	pulledCount: number,
+	pushedCount: number,
+	appliedCount: number,
+	publishedCount: number,
+	conflictCount: number,
+	durationMs: number,
+	errorCode?: string | null,
+	errorMessage?: string | null,
+};
+
+export type SyncActivityEntry_Serialize = {
+	id: string,
+	timestampMs: number,
+	trigger: SyncActivityTrigger,
+	outcome: SyncActivityOutcome,
+	pulledCount: number,
+	pushedCount: number,
+	appliedCount: number,
+	publishedCount: number,
+	conflictCount: number,
+	durationMs: number,
+	errorCode?: string,
+	errorMessage?: string,
+};
+
+export type SyncActivityOutcome = "success" | "partial" | "error";
+
+export type SyncActivityTrigger = "manual" | "auto" | "local_change" | "foreground" | "initial_join";
+
 export type SyncCausalContext = {
 	observedSequences: { [key in string]: number },
 };
@@ -3777,12 +3813,16 @@ export type SyncConflictDetail_Deserialize = {
 	summary: SyncConflictSummary_Deserialize,
 	current: SyncOperation,
 	conflicting: SyncOperation,
+	currentDeviceName?: string | null,
+	conflictingDeviceName?: string | null,
 };
 
 export type SyncConflictDetail_Serialize = {
 	summary: SyncConflictSummary_Serialize,
 	current: SyncOperation,
 	conflicting: SyncOperation,
+	currentDeviceName?: string,
+	conflictingDeviceName?: string,
 };
 
 export type SyncConflictKind = "concurrent_write" | "delete_vs_write";
@@ -3796,6 +3836,7 @@ export type SyncConflictSummary_Deserialize = {
 	kind: SyncConflictKind,
 	entity: SyncEntityKey,
 	field?: string | null,
+	entityTitle?: string | null,
 	createdAtMs: number,
 };
 
@@ -3804,6 +3845,7 @@ export type SyncConflictSummary_Serialize = {
 	kind: SyncConflictKind,
 	entity: SyncEntityKey,
 	field: string | null,
+	entityTitle?: string,
 	createdAtMs: number,
 };
 
@@ -3821,6 +3863,30 @@ export type SyncCredentialScopes_Serialize = {
 	asrProviders: boolean,
 	mediaServers: boolean,
 	httpApiServer: boolean,
+};
+
+export type SyncDevicePlatform = "desktop_windows" | "desktop_macos" | "desktop_linux" | "android" | "cli" | "unknown";
+
+export type SyncDeviceRecord = SyncDeviceRecord_Serialize | SyncDeviceRecord_Deserialize;
+
+export type SyncDeviceRecord_Deserialize = {
+	deviceId: string,
+	displayName: string,
+	platform: SyncDevicePlatform,
+	lastSyncedAtMs?: number | null,
+	appVersion?: string | null,
+	isCurrentDevice: boolean,
+	revokedAtMs?: number | null,
+};
+
+export type SyncDeviceRecord_Serialize = {
+	deviceId: string,
+	displayName: string,
+	platform: SyncDevicePlatform,
+	lastSyncedAtMs: number | null,
+	appVersion?: string,
+	isCurrentDevice: boolean,
+	revokedAtMs?: number,
 };
 
 export type SyncEntityKey = {

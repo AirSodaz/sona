@@ -1,15 +1,8 @@
-import { Cloud, CloudOff } from 'lucide-react';
+import { Cloud } from 'lucide-react';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { syncRuntimeService } from '../../services/syncRuntimeService';
-import { useSetConfig, useUIConfig } from '../../stores/configStore';
-import { Switch } from '../Switch';
-import {
-  SettingsItem,
-  SettingsPageHeader,
-  SettingsSection,
-  SettingsTabContainer,
-} from './SettingsLayout';
+import { SettingsPageHeader, SettingsSection, SettingsTabContainer } from './SettingsLayout';
 import { SyncConflictCenter } from './sync/SyncConflictCenter';
 import { type SettingsSyncNavRequest, SyncConnectedPanel } from './sync/SyncConnectedPanel';
 import { SyncSetupPanel } from './sync/SyncSetupPanel';
@@ -30,8 +23,6 @@ export function SettingsSyncTab({
   navRequest,
 }: SettingsSyncTabProps): React.JSX.Element {
   const { t } = useTranslation();
-  const setConfig = useSetConfig();
-  const enableCloudSync = useUIConfig().enableCloudSync ?? false;
   const sync = useSyncController({ confirmPresetShrink: false });
 
   React.useEffect(() => {
@@ -50,38 +41,7 @@ export function SettingsSyncTab({
         })}
       />
 
-      <SettingsSection>
-        <SettingsItem
-          id="settings-sync-toggle"
-          title={t('settings.sync.enable_cloud_sync', { defaultValue: 'Enable Cloud Sync' })}
-          hint={t('settings.sync.enable_cloud_sync_hint', {
-            defaultValue:
-              'Enable end-to-end encrypted sync across devices and show status capsule in the header.',
-          })}
-        >
-          <Switch
-            id="enable-cloud-sync-switch"
-            checked={enableCloudSync}
-            onChange={(checked) => setConfig({ enableCloudSync: checked })}
-          />
-        </SettingsItem>
-      </SettingsSection>
-
-      {!enableCloudSync ? (
-        <div className="sync-disabled-feature-card">
-          <div className="sync-disabled-feature-icon">
-            <CloudOff size={28} />
-          </div>
-          <div className="sync-disabled-feature-content">
-            <strong>
-              {t('settings.sync.disabled_feature_notice', {
-                defaultValue:
-                  'Cloud sync is currently turned off. Turn it on to configure WebDAV or S3 sync and seamlessly sync transcripts, settings, and encrypted credentials across devices.',
-              })}
-            </strong>
-          </div>
-        </div>
-      ) : !sync.isStatusLoaded ? (
+      {!sync.isStatusLoaded ? (
         <SettingsSection>
           <div className="sync-banner-row">
             <div className="sync-empty-state">
@@ -104,11 +64,21 @@ export function SettingsSyncTab({
         <SyncConnectedPanel
           busyAction={sync.busyAction}
           recoveryKey={sync.recoveryKey}
+          requireRecoveryBackupConfirm={sync.requireRecoveryBackupConfirm}
+          onAcknowledgeRecoveryBackup={sync.acknowledgeRecoveryBackup}
           status={sync.status}
+          lastRunResult={sync.lastRunResult}
+          devices={sync.devices}
+          activityLogs={sync.activityLogs}
           navRequest={navRequest}
           onChangeMasterPassword={sync.handleChangeMasterPassword}
           onChangePreset={sync.handleChangePreset}
           onUpdateScope={sync.handleUpdateScope}
+          onUpdateProviderConfig={sync.handleUpdateProviderConfig}
+          onRefreshDevices={sync.refreshDevices}
+          onRefreshActivityLogs={sync.refreshActivityLogs}
+          onRenameDevice={sync.handleRenameDevice}
+          onRemoveDevice={sync.handleRemoveDevice}
           onCreatePairingBundle={sync.handleCreatePairingBundle}
           onCopyRecoveryKey={sync.handleCopyRecoveryKey}
           onDisconnect={sync.handleDisconnect}

@@ -1,3 +1,4 @@
+import jsQR from 'jsqr';
 import QRCode from 'qrcode';
 import type { S3ObjectStoreConfig, WebDavObjectStoreConfig } from '../../../types/sync';
 
@@ -11,6 +12,61 @@ export async function generatePairingQrDataUrl(token: string): Promise<string> {
     margin: 2,
     errorCorrectionLevel: 'M',
   });
+}
+
+export async function decodePairingQrFromBlob(blob: Blob): Promise<string | null> {
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const element = new Image();
+      element.onload = () => resolve(element);
+      element.onerror = () => reject(new Error('Failed to load QR image'));
+      element.src = objectUrl;
+    });
+    const width = img.naturalWidth || img.width;
+    const height = img.naturalHeight || img.height;
+    if (!width || !height) {
+      return null;
+    }
+
+    const BarcodeDetectorCtor = (
+      window as unknown as {
+        BarcodeDetector?: new (opts?: {
+          formats?: string[];
+        }) => {
+          detect: (source: ImageBitmapSource) => Promise<Array<{ rawValue?: string }>>;
+        };
+      }
+    ).BarcodeDetector;
+    if (BarcodeDetectorCtor) {
+      try {
+        const detector = new BarcodeDetectorCtor({ formats: ['qr_code'] });
+        const detected = await detector.detect(img);
+        const match = detected.find((item) => item.rawValue?.trim());
+        if (match?.rawValue) {
+          return match.rawValue.trim();
+        }
+      } catch {
+        // Fallback to jsQR canvas decoding
+      }
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      return null;
+    }
+    ctx.drawImage(img, 0, 0, width, height);
+    const imageData = ctx.getImageData(0, 0, width, height);
+    const result = jsQR(imageData.data, imageData.width, imageData.height, {
+      inversionAttempts: 'attemptBoth',
+    });
+    return result?.data?.trim() || null;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
 }
 
 export interface WebDavSyncPairingPayload {

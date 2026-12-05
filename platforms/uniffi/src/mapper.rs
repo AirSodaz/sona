@@ -108,15 +108,16 @@ pub use storage_usage_mapper::{
 };
 pub use sync_mapper::{
     FfiDiscoveredVaultSummaryV1, FfiHybridLogicalClockV1, FfiPairingBundleV1,
-    FfiPairingSecretModeV1, FfiSyncCausalContextV1, FfiSyncChangePasswordRequestV1,
+    FfiPairingSecretModeV1, FfiSyncActivityEntryV1, FfiSyncActivityOutcomeV1,
+    FfiSyncActivityTriggerV1, FfiSyncCausalContextV1, FfiSyncChangePasswordRequestV1,
     FfiSyncConflictDetailV1, FfiSyncConflictKindV1, FfiSyncConflictResolutionV1,
     FfiSyncConflictSummaryV1, FfiSyncCreatePairingBundleRequestV1, FfiSyncCreateRequestV1,
-    FfiSyncCreateResultV1, FfiSyncCredentialScopesV1, FfiSyncEntityKeyV1, FfiSyncEntityKindV1,
-    FfiSyncErrorSnapshotV1, FfiSyncJoinPreviewV1, FfiSyncJoinRequestV1,
-    FfiSyncJoinWithPairingTokenRequestV1, FfiSyncLifecycleStateV1, FfiSyncOperationKindV1,
-    FfiSyncOperationV1, FfiSyncPairingInfoV1, FfiSyncPresetV1, FfiSyncProviderDescriptorV1,
-    FfiSyncProviderInputV1, FfiSyncRunResultV1, FfiSyncScopeConfigV1, FfiSyncStatusSnapshotV1,
-    FfiSyncUnlockRequestV1, FfiSyncVersionV1,
+    FfiSyncCreateResultV1, FfiSyncCredentialScopesV1, FfiSyncDevicePlatformV1,
+    FfiSyncDeviceRecordV1, FfiSyncEntityKeyV1, FfiSyncEntityKindV1, FfiSyncErrorSnapshotV1,
+    FfiSyncJoinPreviewV1, FfiSyncJoinRequestV1, FfiSyncJoinWithPairingTokenRequestV1,
+    FfiSyncLifecycleStateV1, FfiSyncOperationKindV1, FfiSyncOperationV1, FfiSyncPairingInfoV1,
+    FfiSyncPresetV1, FfiSyncProviderDescriptorV1, FfiSyncProviderInputV1, FfiSyncRunResultV1,
+    FfiSyncScopeConfigV1, FfiSyncStatusSnapshotV1, FfiSyncUnlockRequestV1, FfiSyncVersionV1,
 };
 pub(crate) use sync_mapper::{provider_configuration_from_ffi, sync_conflict_detail_to_ffi};
 pub use task_ledger_mapper::*;

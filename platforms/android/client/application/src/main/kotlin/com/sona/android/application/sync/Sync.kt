@@ -686,6 +686,7 @@ data class SyncConflict(
     val entityId: String,
     val field: String?,
     val createdAtEpochMillis: Long,
+    val entityTitle: String? = null,
 )
 
 data class SyncOperation(
@@ -695,13 +696,78 @@ data class SyncOperation(
     val entityKind: String,
     val entityId: String,
     val kind: String,
+    val field: String? = null,
+    val valueJson: String? = null,
+    val versionTimestampEpochMillis: Long? = null,
 )
 
 data class SyncConflictDetail(
     val summary: SyncConflict,
     val current: SyncOperation,
     val conflicting: SyncOperation,
+    val currentDeviceName: String? = null,
+    val conflictingDeviceName: String? = null,
 )
+
+enum class SyncDevicePlatform {
+    DESKTOP_WINDOWS,
+    DESKTOP_MACOS,
+    DESKTOP_LINUX,
+    ANDROID,
+    CLI,
+    UNKNOWN,
+}
+
+data class SyncDeviceRecord(
+    val deviceId: String,
+    val displayName: String,
+    val platform: SyncDevicePlatform,
+    val lastSyncedAtEpochMillis: Long?,
+    val appVersion: String?,
+    val isCurrentDevice: Boolean,
+    val revokedAtEpochMillis: Long?,
+)
+
+enum class SyncActivityTrigger {
+    MANUAL,
+    AUTO,
+    LOCAL_CHANGE,
+    FOREGROUND,
+    INITIAL_JOIN,
+}
+
+enum class SyncActivityOutcome {
+    SUCCESS,
+    PARTIAL,
+    ERROR,
+}
+
+data class SyncActivityEntry(
+    val id: String,
+    val timestampEpochMillis: Long,
+    val trigger: SyncActivityTrigger,
+    val outcome: SyncActivityOutcome,
+    val pulledCount: Long,
+    val pushedCount: Long,
+    val appliedCount: Long,
+    val publishedCount: Long,
+    val conflictCount: Long,
+    val durationMillis: Long,
+    val errorCode: String?,
+    val errorMessage: String?,
+)
+
+data class SyncPolicy(
+    val autoSyncEnabled: Boolean = true,
+    val periodicIntervalHours: Long = 6L,
+    val wifiOnly: Boolean = false,
+)
+
+interface SyncPolicyPort {
+    val policy: kotlinx.coroutines.flow.Flow<SyncPolicy>
+    suspend fun load(): SyncPolicy
+    suspend fun update(policy: SyncPolicy)
+}
 
 interface SyncPort {
     suspend fun testProvider(provider: SyncProviderConfig): String
@@ -738,6 +804,9 @@ interface SyncPort {
     suspend fun setPaused(paused: Boolean): SyncStatus
     suspend fun disconnect(): SyncStatus
     suspend fun runNow(): SyncRunResult
+    suspend fun runWithTrigger(trigger: SyncActivityTrigger): SyncRunResult = runNow()
+    suspend fun updateProviderConfig(provider: SyncProviderConfig): SyncPairingInfo =
+        throw UnsupportedOperationException("Updating provider configuration is unavailable.")
     suspend fun changePreset(preset: SyncPreset, confirmShrink: Boolean): SyncStatus
     suspend fun updateScope(scope: SyncScopeConfig): SyncStatus =
         changePreset(scope.matchedPreset() ?: SyncPreset.STANDARD, confirmShrink = true)
@@ -763,12 +832,20 @@ interface SyncPort {
     suspend fun listConflicts(): List<SyncConflict>
     suspend fun conflictDetail(conflictId: String): SyncConflictDetail?
     suspend fun resolveConflict(conflictId: String, resolution: SyncConflictResolution)
+    suspend fun listDevices(): List<SyncDeviceRecord> = emptyList()
+    suspend fun renameCurrentDevice(displayName: String): SyncDeviceRecord =
+        throw UnsupportedOperationException("Renaming current device is unavailable.")
+    suspend fun removeDevice(deviceId: String) = Unit
+    suspend fun listActivityLogs(limit: Int = 50): List<SyncActivityEntry> = emptyList()
 }
 
 interface SyncSchedulerPort {
     fun schedulePeriodic()
+    fun schedulePeriodic(policy: SyncPolicy) = schedulePeriodic()
     fun scheduleAfterLocalChange()
+    fun scheduleAfterLocalChange(policy: SyncPolicy) = scheduleAfterLocalChange()
     fun scheduleImmediate()
+    fun scheduleImmediate(policy: SyncPolicy) = scheduleImmediate()
     fun cancelAll()
 }
 

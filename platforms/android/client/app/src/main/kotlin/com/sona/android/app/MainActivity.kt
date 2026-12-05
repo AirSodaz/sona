@@ -154,6 +154,7 @@ class MainActivity : AppCompatActivity() {
                     container.syncOperations,
                     container.syncWork,
                     container.fileTransfers,
+                    container.syncPolicy,
                 ),
             )
             val llmSettingsViewModel: LlmSettingsViewModel = viewModel(factory = LlmSettingsViewModel.factory(container.llmConfiguration))
@@ -363,6 +364,18 @@ class MainActivity : AppCompatActivity() {
                 onJoinWithSyncPairingToken = syncSettingsViewModel::joinWithPairingToken,
                 onUpgradeSyncVault = syncSettingsViewModel::upgradeRemoteVault,
                 onClearSyncUpgradePrompt = syncSettingsViewModel::clearUpgradePrompt,
+                syncExtendedActions = com.sona.android.app.feature.settings.SyncExtendedActions(
+                    onPreviewJoin = syncSettingsViewModel::previewJoin,
+                    onClearJoinPreview = syncSettingsViewModel::clearJoinPreview,
+                    onAcknowledgeRecoveryBackup = syncSettingsViewModel::acknowledgeRecoveryBackup,
+                    onUpdateSyncPolicy = syncSettingsViewModel::updateSyncPolicy,
+                    onUpdateProviderConfig = syncSettingsViewModel::updateProviderConfig,
+                    onRefreshDevices = syncSettingsViewModel::refreshDevices,
+                    onRenameCurrentDevice = syncSettingsViewModel::renameCurrentDevice,
+                    onRemoveDevice = syncSettingsViewModel::removeDevice,
+                    onResolveAllConflicts = syncSettingsViewModel::resolveAllConflicts,
+                    onClearProviderUpdatedNotice = syncSettingsViewModel::clearProviderUpdatedNotice,
+                ),
             )
         }
     }

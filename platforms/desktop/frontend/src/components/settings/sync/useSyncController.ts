@@ -14,13 +14,18 @@ import {
   hasSavedProviderCredential,
   joinSyncVault,
   joinSyncWithPairingToken,
+  listSyncActivityLogs,
+  listSyncDevices,
   lockSyncVault,
   previewSyncJoin,
+  removeSyncDevice,
+  renameCurrentSyncDevice,
   runSyncNow,
   setSyncPaused,
   testSyncProvider,
   unlockSyncVault,
   unlockSyncVaultWithRecovery,
+  updateSyncProviderConfig,
   updateSyncScope,
   upgradeRemoteSyncVault,
 } from '../../../services/tauri/sync';
@@ -29,9 +34,11 @@ import { useSyncStatusStore } from '../../../stores/syncStatusStore';
 import type {
   AnySyncProviderConfig,
   PairingBundle,
+  SyncActivityEntry,
   SyncCreatePairingBundleRequest,
   SyncCreateRequest,
   SyncCreateResult,
+  SyncDeviceRecord,
   SyncJoinPreview,
   SyncJoinRequest,
   SyncJoinWithPairingTokenRequest,
@@ -58,10 +65,14 @@ export function useSyncController(options: UseSyncControllerOptions = {}) {
   const showError = useDialogStore((state) => state.showError);
   const status = useSyncStatusStore((state) => state.snapshot);
   const isStatusLoaded = useSyncStatusStore((state) => state.isLoaded);
+  const lastRunResult = useSyncStatusStore((state) => state.lastRunResult);
   const setStatus = useSyncStatusStore((state) => state.setSnapshot);
   const setLastRunResult = useSyncStatusStore((state) => state.setLastRunResult);
   const [busyAction, setBusyAction] = React.useState<string | null>(null);
   const [recoveryKey, setRecoveryKey] = React.useState<string | null>(null);
+  const [requireRecoveryBackupConfirm, setRequireRecoveryBackupConfirm] = React.useState(false);
+  const [devices, setDevices] = React.useState<SyncDeviceRecord[]>([]);
+  const [activityLogs, setActivityLogs] = React.useState<SyncActivityEntry[]>([]);
 
   const reportError = React.useCallback(
     (action: string, cause: unknown) =>
@@ -118,6 +129,7 @@ export function useSyncController(options: UseSyncControllerOptions = {}) {
       const result = await createSyncVault(request);
       setStatus(result.status);
       setRecoveryKey(result.recoveryKey);
+      setRequireRecoveryBackupConfirm(Boolean(result.recoveryKey));
       await syncRuntimeService.refreshStatus();
       return result;
     });
@@ -172,11 +184,74 @@ export function useSyncController(options: UseSyncControllerOptions = {}) {
       syncRuntimeService.requestSync(0);
     });
 
+  const refreshActivityLogs = React.useCallback(async () => {
+    try {
+      if (typeof listSyncActivityLogs === 'function') {
+        setActivityLogs(await listSyncActivityLogs(30));
+      }
+    } catch {
+      // Best-effort diagnostics refresh
+    }
+  }, []);
+
+  const refreshDevices = React.useCallback(async () => {
+    try {
+      if (typeof listSyncDevices === 'function') {
+        setDevices(await listSyncDevices());
+      }
+    } catch {
+      // Vault might be locked or offline
+    }
+  }, []);
+
   const handleRunNow = (): Promise<void> =>
     runAction('run', async () => {
-      setLastRunResult(await runSyncNow());
+      setLastRunResult(await runSyncNow('manual'));
       await syncRuntimeService.refreshStatus();
+      await refreshActivityLogs();
     });
+
+  const handleUpdateProviderConfig = (provider: AnySyncProviderConfig): Promise<void> =>
+    runAction('update_provider', async () => {
+      await updateSyncProviderConfig(provider);
+      await syncRuntimeService.refreshStatus();
+      await alert(
+        t('settings.sync.provider_updated', {
+          defaultValue: 'Storage configuration updated successfully.',
+        }),
+        { variant: 'success' }
+      );
+    });
+
+  const handleRenameDevice = (displayName: string): Promise<void> =>
+    runAction('rename_device', async () => {
+      const updated = await renameCurrentSyncDevice(displayName);
+      setDevices((prev) =>
+        prev.length > 0
+          ? prev.map((d) => (d.deviceId === updated.deviceId ? updated : d))
+          : [updated]
+      );
+    });
+
+  const handleRemoveDevice = async (deviceId: string, deviceName: string): Promise<void> => {
+    const accepted = await confirm(
+      t('settings.sync.remove_device_confirm', {
+        defaultValue:
+          'Remove "{{name}}" from the device list? This hides the device entry without deleting synced data. If this device was lost, also change your master password and storage password.',
+        name: deviceName,
+      }),
+      {
+        title: t('settings.sync.remove_device_title', { defaultValue: 'Remove Device' }),
+        confirmLabel: t('common.remove', { defaultValue: 'Remove' }),
+        cancelLabel: t('common.cancel', { defaultValue: 'Cancel' }),
+      }
+    );
+    if (!accepted) return;
+    await runAction('remove_device', async () => {
+      await removeSyncDevice(deviceId);
+      setDevices((prev) => prev.filter((d) => d.deviceId !== deviceId));
+    });
+  };
 
   const handleSetPaused = (paused: boolean): Promise<void> =>
     runAction(paused ? 'pause' : 'resume', async () => {
@@ -283,9 +358,19 @@ export function useSyncController(options: UseSyncControllerOptions = {}) {
   return {
     status,
     isStatusLoaded,
+    lastRunResult,
     busyAction,
     recoveryKey,
-    clearRecoveryKey: () => setRecoveryKey(null),
+    requireRecoveryBackupConfirm,
+    acknowledgeRecoveryBackup: () => setRequireRecoveryBackupConfirm(false),
+    devices,
+    activityLogs,
+    refreshDevices,
+    refreshActivityLogs,
+    clearRecoveryKey: () => {
+      setRecoveryKey(null);
+      setRequireRecoveryBackupConfirm(false);
+    },
     handleTestProvider,
     handleCreate,
     handlePreviewJoin,
@@ -296,6 +381,9 @@ export function useSyncController(options: UseSyncControllerOptions = {}) {
     handleUnlock,
     handleUnlockWithRecovery,
     handleRunNow,
+    handleUpdateProviderConfig,
+    handleRenameDevice,
+    handleRemoveDevice,
     handleSetPaused,
     handleLock,
     handleUpdateScope,

@@ -204,6 +204,11 @@ export const TauriCommand = {
     listConflicts: 'sync_list_conflicts',
     getConflict: 'sync_get_conflict',
     resolveConflict: 'sync_resolve_conflict',
+    updateProviderConfig: 'sync_update_provider_config',
+    listDevices: 'sync_list_devices',
+    renameCurrentDevice: 'sync_rename_current_device',
+    removeDevice: 'sync_remove_device',
+    listActivityLogs: 'sync_list_activity_logs',
   },
   speaker: {
     annotateSegmentsFromFile: 'annotate_speaker_segments_from_file',
