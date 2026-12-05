@@ -1,27 +1,36 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{self, BufReader, BufWriter, Read};
+use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use serde::Serialize;
+use argon2::{Algorithm, Argon2, Params, Version};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+use rand::TryRng;
+use rand::rngs::SysRng;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sona_application::backup::BackupService;
 use sona_core::automation::repository::{AutomationRepositoryState, AutomationRuleRecord};
 use sona_core::backup::LegacyBackupProjectRecord;
 use sona_core::backup::{
-    BackupApplyPreparedImportRequest, BackupApplyResult, BackupArchivePort, BackupDataset,
-    BackupError, BackupExportRequest, BackupImportRequest, BackupInspectRequest, BackupManifest,
-    BackupPrepareImportRequest, BackupStateRepository, PreparedBackupImport, PreparedBackupSession,
-    validate_backup_manifest,
+    BACKUP_LEGACY_SCHEMA_VERSION_V4, BackupApplyPreparedImportRequest, BackupApplyResult,
+    BackupArchivePort, BackupDataset, BackupError, BackupExportRequest, BackupImportRequest,
+    BackupInspectRequest, BackupManifest, BackupPrepareImportRequest, BackupStateRepository,
+    PreparedBackupImport, PreparedBackupSession, validate_backup_manifest,
 };
 use sona_core::history::{
     HistoryBackupSnapshot, HistoryItemRecord, HistoryItemStatus, TranscriptSnapshotMetadata,
     TranscriptSnapshotRecord,
 };
 use sona_core::ports::time::ClockPort;
+use sona_core::sync::{LocalCredentialRecord, SyncedCredentialPayload};
 use uuid::Uuid;
+use zeroize::{Zeroize, Zeroizing};
 
 pub const MAX_BACKUP_ENTRIES: usize = 100_000;
 pub const MAX_BACKUP_FILE_BYTES: u64 = 64 * 1024 * 1024;
@@ -37,6 +46,14 @@ const HISTORY_INDEX_PATH: &str = "history/index.json";
 const AUTOMATION_RULES_PATH: &str = "automation/rules.json";
 const AUTOMATION_PROCESSED_PATH: &str = "automation/processed.json";
 const ANALYTICS_PATH: &str = "analytics/llm-usage.json";
+const CREDENTIALS_PATH: &str = "secrets/credentials.json";
+const ENCRYPTED_BACKUP_MAGIC: &[u8; 8] = b"SONABKP5";
+const BACKUP_ARGON2_MEMORY_KIB: u32 = 64 * 1024;
+const BACKUP_ARGON2_TIME_COST: u32 = 3;
+const BACKUP_ARGON2_PARALLELISM: u32 = 1;
+const BACKUP_SALT_BYTES: usize = 16;
+const BACKUP_NONCE_BYTES: usize = 24;
+const BACKUP_KEY_BYTES: usize = 32;
 const TAR_BLOCK_BYTES: usize = 512;
 const TAR_SIZE_RANGE: std::ops::Range<usize> = 124..136;
 const TAR_CHECKSUM_RANGE: std::ops::Range<usize> = 148..156;
@@ -198,6 +215,7 @@ impl FsBackupArchiveRepository {
     fn prepare_import_with_limits(
         &self,
         archive_path: &str,
+        password: Option<&str>,
         limits: JsonLimits,
     ) -> Result<PreparedBackupImport, BackupError> {
         let source = Path::new(archive_path);
@@ -213,7 +231,9 @@ impl FsBackupArchiveRepository {
             .tempdir()
             .map_err(archive_error)?;
         let private_archive = workspace.path().join("source.sona-backup");
-        fs::copy(source, &private_archive).map_err(archive_error)?;
+        let raw_archive = workspace.path().join("raw.sona-backup");
+        fs::copy(source, &raw_archive).map_err(archive_error)?;
+        prepare_readable_archive(&raw_archive, &private_archive, password)?;
 
         let paths = inspect_archive(&private_archive)?;
         let extraction_dir = workspace.path().join("contents");
@@ -236,15 +256,17 @@ impl BackupArchivePort for FsBackupArchiveRepository {
         archive_path: &str,
         manifest: &BackupManifest,
         dataset: &BackupDataset,
+        encryption_password: Option<&str>,
     ) -> Result<(), BackupError> {
         let output = Path::new(archive_path);
         log::info!(
-            "[Backup] Writing backup archive (history_items={}, project_count={})",
+            "[Backup] Writing backup archive (history_items={}, project_count={}, encrypted={})",
             dataset.history.items.len(),
-            dataset.tags.len()
+            dataset.tags.len(),
+            encryption_password.is_some()
         );
         let entries = build_archive_entries(manifest, dataset)?;
-        let result = write_archive_atomically(output, &entries);
+        let result = write_archive_atomically(output, &entries, encryption_password);
         if let Err(ref e) = result {
             log::warn!("[Backup] Failed to write backup archive: {e}");
         } else {
@@ -253,9 +275,13 @@ impl BackupArchivePort for FsBackupArchiveRepository {
         result
     }
 
-    fn prepare_import(&self, archive_path: &str) -> Result<PreparedBackupImport, BackupError> {
+    fn prepare_import(
+        &self,
+        archive_path: &str,
+        password: Option<&str>,
+    ) -> Result<PreparedBackupImport, BackupError> {
         log::info!("[Backup] Preparing backup import");
-        let result = self.prepare_import_with_limits(archive_path, JsonLimits::default());
+        let result = self.prepare_import_with_limits(archive_path, password, JsonLimits::default());
         if let Err(ref e) = result {
             log::warn!("[Backup] Failed to prepare backup import: {e}");
         }
@@ -700,6 +726,19 @@ fn parse_prepared_session(
         .map(ToOwned::to_owned)
         .collect::<HashSet<_>>();
     expected_paths.insert(workspace_path.to_string());
+    let credentials = if paths.contains(CREDENTIALS_PATH) {
+        expected_paths.insert(CREDENTIALS_PATH.to_string());
+        let stored: Vec<StoredBackupCredentialEntry> = read_json(root, CREDENTIALS_PATH)?;
+        stored
+            .into_iter()
+            .map(|entry| LocalCredentialRecord {
+                entity_id: entry.entity_id,
+                payload: entry.payload,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let history = parse_history(root, paths, &mut expected_paths, history_items)?;
     if &expected_paths != paths {
         let unexpected = paths
@@ -722,6 +761,7 @@ fn parse_prepared_session(
         history,
         automation,
         analytics_content,
+        credentials,
     };
     validate_counts(&manifest, &dataset)?;
 
@@ -747,6 +787,7 @@ fn session_into_preview(
         history: _,
         automation,
         analytics_content,
+        credentials,
     } = dataset;
     let automation_rules = to_values(&automation.rules)?;
     let automation_processed_entries = to_values(&automation.processed_entries)?;
@@ -760,6 +801,7 @@ fn session_into_preview(
         automation_rules,
         automation_processed_entries,
         analytics_content,
+        credential_count: credentials.len() as u64,
     })
 }
 
@@ -1012,6 +1054,18 @@ fn build_archive_entries(
         entries.push(json_bytes(&format!("history/{relative_path}"), snapshot)?);
     }
 
+    if !dataset.credentials.is_empty() {
+        let stored: Vec<StoredBackupCredentialEntry> = dataset
+            .credentials
+            .iter()
+            .map(|record| StoredBackupCredentialEntry {
+                entity_id: record.entity_id.clone(),
+                payload: record.payload.clone(),
+            })
+            .collect();
+        entries.push(json_bytes(CREDENTIALS_PATH, &stored)?);
+    }
+
     validate_output_entries(&entries)?;
     Ok(entries)
 }
@@ -1044,9 +1098,28 @@ fn validate_output_entries(entries: &[(String, Vec<u8>)]) -> Result<(), BackupEr
     Ok(())
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredBackupCredentialEntry {
+    entity_id: String,
+    payload: SyncedCredentialPayload,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EncryptedBackupHeaderV5 {
+    v: u64,
+    memory_kib: u32,
+    time_cost: u32,
+    parallelism: u32,
+    salt: String,
+    nonce: String,
+}
+
 fn write_archive_atomically(
     output: &Path,
     entries: &[(String, Vec<u8>)],
+    encryption_password: Option<&str>,
 ) -> Result<(), BackupError> {
     let file_name = output
         .file_name()
@@ -1064,11 +1137,197 @@ fn write_archive_atomically(
         Uuid::new_v4()
     ));
 
-    let result = write_staging_archive(&staging, entries).and_then(|()| publish(&staging, output));
+    let result = match encryption_password.filter(|pw| !pw.trim().is_empty()) {
+        Some(password) => write_encrypted_staging_archive(&staging, entries, password)
+            .and_then(|()| publish(&staging, output)),
+        None => write_staging_archive(&staging, entries).and_then(|()| publish(&staging, output)),
+    };
     if result.is_err() {
         let _ = fs::remove_file(&staging);
     }
     result
+}
+
+fn write_encrypted_staging_archive(
+    staging: &Path,
+    entries: &[(String, Vec<u8>)],
+    password: &str,
+) -> Result<(), BackupError> {
+    let mut compressed = Vec::new();
+    {
+        let encoder = bzip2::write::BzEncoder::new(&mut compressed, bzip2::Compression::best());
+        let mut builder = tar::Builder::new(encoder);
+        for (path, bytes) in entries {
+            let header = regular_file_header(path, bytes.len() as u64)?;
+            builder
+                .append(&header, bytes.as_slice())
+                .map_err(archive_error)?;
+        }
+        let encoder = builder.into_inner().map_err(archive_error)?;
+        encoder.finish().map_err(archive_error)?;
+    }
+    let compressed = Zeroizing::new(compressed);
+
+    let salt: [u8; BACKUP_SALT_BYTES] = std::array::from_fn(|_| {
+        SysRng
+            .try_next_u32()
+            .expect("unexpected failure from SysRng") as u8
+    });
+    let nonce: [u8; BACKUP_NONCE_BYTES] = std::array::from_fn(|_| {
+        SysRng
+            .try_next_u32()
+            .expect("unexpected failure from SysRng") as u8
+    });
+
+    let header = EncryptedBackupHeaderV5 {
+        v: 5,
+        memory_kib: BACKUP_ARGON2_MEMORY_KIB,
+        time_cost: BACKUP_ARGON2_TIME_COST,
+        parallelism: BACKUP_ARGON2_PARALLELISM,
+        salt: URL_SAFE_NO_PAD.encode(salt),
+        nonce: URL_SAFE_NO_PAD.encode(nonce),
+    };
+    let header_bytes = serde_json::to_vec(&header).map_err(archive_error)?;
+    let header_len = u32::try_from(header_bytes.len())
+        .map_err(|_| archive_error("Encrypted backup header is too large."))?;
+
+    let mut key = derive_backup_key(
+        password,
+        &salt,
+        header.memory_kib,
+        header.time_cost,
+        header.parallelism,
+    )?;
+    let cipher = XChaCha20Poly1305::new_from_slice(&key)
+        .map_err(|_| BackupError::Archive("Invalid backup encryption key.".to_string()))?;
+    key.zeroize();
+    let mut aad = Vec::with_capacity(ENCRYPTED_BACKUP_MAGIC.len() + header_bytes.len());
+    aad.extend_from_slice(ENCRYPTED_BACKUP_MAGIC);
+    aad.extend_from_slice(&header_bytes);
+    let ciphertext = cipher
+        .encrypt(
+            &XNonce::from(nonce),
+            Payload {
+                msg: compressed.as_slice(),
+                aad: &aad,
+            },
+        )
+        .map_err(|_| BackupError::Archive("Backup encryption failed.".to_string()))?;
+
+    let file = File::create(staging).map_err(archive_error)?;
+    let mut writer = BufWriter::new(file);
+    writer
+        .write_all(ENCRYPTED_BACKUP_MAGIC)
+        .map_err(archive_error)?;
+    writer
+        .write_all(&header_len.to_le_bytes())
+        .map_err(archive_error)?;
+    writer.write_all(&header_bytes).map_err(archive_error)?;
+    writer.write_all(&ciphertext).map_err(archive_error)?;
+    let file = writer
+        .into_inner()
+        .map_err(|error| archive_error(error.into_error()))?;
+    file.sync_all().map_err(archive_error)
+}
+
+fn prepare_readable_archive(
+    raw_archive: &Path,
+    decrypted_archive: &Path,
+    password: Option<&str>,
+) -> Result<(), BackupError> {
+    let mut file = File::open(raw_archive).map_err(archive_error)?;
+    let mut magic = [0_u8; 8];
+    let read_len = file.read(&mut magic).map_err(archive_error)?;
+    drop(file);
+    if read_len < ENCRYPTED_BACKUP_MAGIC.len() || &magic != ENCRYPTED_BACKUP_MAGIC {
+        fs::rename(raw_archive, decrypted_archive).map_err(archive_error)?;
+        return Ok(());
+    }
+
+    let password = password
+        .map(str::trim)
+        .filter(|pw| !pw.is_empty())
+        .ok_or(BackupError::PasswordRequired)?;
+
+    let bytes = fs::read(raw_archive).map_err(archive_error)?;
+    if bytes.len() < 12 {
+        return Err(invalid_backup("Encrypted backup header is truncated."));
+    }
+    let header_len = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
+    let header_end = 12_usize
+        .checked_add(header_len)
+        .ok_or_else(|| invalid_backup("Encrypted backup header length overflows."))?;
+    if header_len == 0 || header_len > 16 * 1024 || bytes.len() <= header_end {
+        return Err(invalid_backup("Encrypted backup header is malformed."));
+    }
+    let header_bytes = &bytes[12..header_end];
+    let ciphertext = &bytes[header_end..];
+    let header: EncryptedBackupHeaderV5 = serde_json::from_slice(header_bytes)
+        .map_err(|error| invalid_backup(format!("Encrypted backup header is invalid: {error}")))?;
+    if header.v != 5
+        || header.memory_kib != BACKUP_ARGON2_MEMORY_KIB
+        || header.time_cost != BACKUP_ARGON2_TIME_COST
+        || header.parallelism != BACKUP_ARGON2_PARALLELISM
+    {
+        return Err(invalid_backup(
+            "Encrypted backup parameters are unsupported.",
+        ));
+    }
+    let salt = URL_SAFE_NO_PAD
+        .decode(&header.salt)
+        .map_err(|_| invalid_backup("Encrypted backup salt is invalid."))?;
+    let nonce = URL_SAFE_NO_PAD
+        .decode(&header.nonce)
+        .map_err(|_| invalid_backup("Encrypted backup nonce is invalid."))?;
+    if salt.len() != BACKUP_SALT_BYTES || nonce.len() != BACKUP_NONCE_BYTES {
+        return Err(invalid_backup(
+            "Encrypted backup salt or nonce has an invalid size.",
+        ));
+    }
+
+    let mut key = derive_backup_key(
+        password,
+        &salt,
+        header.memory_kib,
+        header.time_cost,
+        header.parallelism,
+    )?;
+    let cipher = XChaCha20Poly1305::new_from_slice(&key)
+        .map_err(|_| BackupError::Archive("Invalid backup decryption key.".to_string()))?;
+    key.zeroize();
+    let mut aad = Vec::with_capacity(ENCRYPTED_BACKUP_MAGIC.len() + header_bytes.len());
+    aad.extend_from_slice(ENCRYPTED_BACKUP_MAGIC);
+    aad.extend_from_slice(header_bytes);
+    let plaintext = Zeroizing::new(
+        cipher
+            .decrypt(
+                <&XNonce>::try_from(nonce.as_slice())
+                    .map_err(|_| invalid_backup("Encrypted backup nonce is invalid."))?,
+                Payload {
+                    msg: ciphertext,
+                    aad: &aad,
+                },
+            )
+            .map_err(|_| BackupError::InvalidPassword)?,
+    );
+    fs::write(decrypted_archive, plaintext.as_slice()).map_err(archive_error)
+}
+
+fn derive_backup_key(
+    password: &str,
+    salt: &[u8],
+    memory_kib: u32,
+    time_cost: u32,
+    parallelism: u32,
+) -> Result<Zeroizing<Vec<u8>>, BackupError> {
+    let params = Params::new(memory_kib, time_cost, parallelism, Some(BACKUP_KEY_BYTES))
+        .map_err(|error| BackupError::Archive(format!("Argon2 parameters are invalid: {error}")))?;
+    let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+    let mut output = Zeroizing::new(vec![0_u8; BACKUP_KEY_BYTES]);
+    argon2
+        .hash_password_into(password.as_bytes(), salt, &mut output)
+        .map_err(|error| BackupError::Archive(format!("Backup key derivation failed: {error}")))?;
+    Ok(output)
 }
 
 fn write_staging_archive(staging: &Path, entries: &[(String, Vec<u8>)]) -> Result<(), BackupError> {
@@ -1174,6 +1433,13 @@ fn validate_counts(manifest: &BackupManifest, dataset: &BackupDataset) -> Result
         dataset.automation.processed_entries.len(),
         "processed-entry",
     )?;
+    if manifest.schema_version > BACKUP_LEGACY_SCHEMA_VERSION_V4 {
+        ensure_count(
+            manifest.counts.credentials,
+            dataset.credentials.len(),
+            "credential",
+        )?;
+    }
     ensure_count(manifest.counts.analytics_files, 1, "analytics")
 }
 
@@ -1329,6 +1595,7 @@ mod tests {
         write_archive_atomically(
             &archive_path,
             &[("manifest.json".to_string(), b"[[[".to_vec())],
+            None,
         )
         .unwrap();
         let repository = FsBackupArchiveRepository::new();
@@ -1336,6 +1603,7 @@ mod tests {
         let error = repository
             .prepare_import_with_limits(
                 archive_path.to_str().unwrap(),
+                None,
                 JsonLimits {
                     max_bytes: 10,
                     max_tokens: 2,

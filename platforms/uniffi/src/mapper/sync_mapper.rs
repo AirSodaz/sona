@@ -1,10 +1,12 @@
 use crate::FfiSecret;
 use serde_json::Value;
 use sona_core::sync::{
-    HybridLogicalClock, SyncCausalContext, SyncConflictDetail, SyncConflictKind,
-    SyncConflictResolution, SyncConflictSummary, SyncEntityKey, SyncEntityKind, SyncErrorSnapshot,
-    SyncJoinPreview, SyncLifecycleState, SyncOperation, SyncOperationKind, SyncPresetV1,
-    SyncProviderDescriptor, SyncRunResult, SyncStatusSnapshot, SyncVersion,
+    HybridLogicalClock, SyncActivityEntry, SyncActivityOutcome, SyncActivityTrigger,
+    SyncCausalContext, SyncConflictDetail, SyncConflictKind, SyncConflictResolution,
+    SyncConflictSummary, SyncCredentialScopes, SyncDevicePlatform, SyncDeviceRecord, SyncEntityKey,
+    SyncEntityKind, SyncErrorSnapshot, SyncJoinPreview, SyncLifecycleState, SyncOperation,
+    SyncOperationKind, SyncPresetV1, SyncProviderDescriptor, SyncRunResult, SyncScopeConfig,
+    SyncStatusSnapshot, SyncVersion,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -14,6 +16,33 @@ pub enum FfiSyncPresetV1 {
     Content,
     Standard,
     Full,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiPairingSecretModeV1 {
+    Pin,
+    MasterPassword,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FfiSyncCredentialScopesV1 {
+    pub llm_providers: bool,
+    pub asr_providers: bool,
+    pub media_servers: bool,
+    pub http_api_server: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FfiSyncScopeConfigV1 {
+    pub projects_and_history: bool,
+    pub vocabularies: bool,
+    pub templates_and_prompts: bool,
+    pub speaker_profiles: bool,
+    pub general_settings: bool,
+    pub ai_and_asr_configs: bool,
+    pub automation_rules: bool,
+    pub media_servers: bool,
+    pub credentials: FfiSyncCredentialScopesV1,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -70,6 +99,7 @@ pub struct FfiSyncStatusSnapshotV1 {
     pub provider_id: Option<String>,
     pub vault_id: Option<String>,
     pub preset: Option<FfiSyncPresetV1>,
+    pub scope: Option<FfiSyncScopeConfigV1>,
     pub last_success_at_ms: Option<u64>,
     pub pending_operation_count: u64,
     pub conflict_count: u64,
@@ -98,6 +128,8 @@ pub struct FfiSyncJoinPreviewV1 {
 pub struct FfiDiscoveredVaultSummaryV1 {
     pub vault_id: String,
     pub preset: FfiSyncPresetV1,
+    pub protocol_version: u64,
+    pub needs_upgrade: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -126,12 +158,66 @@ pub struct FfiSyncEntityKeyV1 {
     pub id: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiSyncDevicePlatformV1 {
+    DesktopWindows,
+    DesktopMacos,
+    DesktopLinux,
+    Android,
+    Cli,
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FfiSyncDeviceRecordV1 {
+    pub device_id: String,
+    pub display_name: String,
+    pub platform: FfiSyncDevicePlatformV1,
+    pub last_synced_at_ms: Option<u64>,
+    pub app_version: Option<String>,
+    pub is_current_device: bool,
+    pub revoked_at_ms: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiSyncActivityTriggerV1 {
+    Manual,
+    Auto,
+    LocalChange,
+    Foreground,
+    InitialJoin,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiSyncActivityOutcomeV1 {
+    Success,
+    Partial,
+    Error,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FfiSyncActivityEntryV1 {
+    pub id: String,
+    pub timestamp_ms: u64,
+    pub trigger: FfiSyncActivityTriggerV1,
+    pub outcome: FfiSyncActivityOutcomeV1,
+    pub pulled_count: u64,
+    pub pushed_count: u64,
+    pub applied_count: u64,
+    pub published_count: u64,
+    pub conflict_count: u64,
+    pub duration_ms: u64,
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct FfiSyncConflictSummaryV1 {
     pub conflict_id: String,
     pub kind: FfiSyncConflictKindV1,
     pub entity: FfiSyncEntityKeyV1,
     pub field: Option<String>,
+    pub entity_title: Option<String>,
     pub created_at_ms: u64,
 }
 
@@ -177,6 +263,8 @@ pub struct FfiSyncConflictDetailV1 {
     pub summary: FfiSyncConflictSummaryV1,
     pub current: FfiSyncOperationV1,
     pub conflicting: FfiSyncOperationV1,
+    pub current_device_name: Option<String>,
+    pub conflicting_device_name: Option<String>,
 }
 
 /// `configuration_json` stays a dynamic leaf: Sync is provider-neutral by
@@ -191,6 +279,7 @@ pub struct FfiSyncProviderInputV1 {
 pub struct FfiSyncCreateRequestV1 {
     pub provider: FfiSyncProviderInputV1,
     pub preset: FfiSyncPresetV1,
+    pub scope: Option<FfiSyncScopeConfigV1>,
     pub master_password: Arc<FfiSecret>,
     pub create_recovery_key: bool,
     pub vault_id: Option<String>,
@@ -201,6 +290,72 @@ pub struct FfiSyncJoinRequestV1 {
     pub provider: FfiSyncProviderInputV1,
     pub vault_id: String,
     pub master_password: Arc<FfiSecret>,
+    pub scope: Option<FfiSyncScopeConfigV1>,
+}
+
+#[derive(Clone, uniffi::Object)]
+pub struct FfiPairingBundleV1 {
+    token: String,
+    pin: Option<String>,
+    includes_provider_secret: bool,
+    includes_vault_key: bool,
+    vault_id: String,
+    provider_id: String,
+}
+
+impl std::fmt::Debug for FfiPairingBundleV1 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FfiPairingBundleV1")
+            .field("token", &"<redacted>")
+            .field("pin", &self.pin.as_ref().map(|_| "<redacted>"))
+            .field("includes_provider_secret", &self.includes_provider_secret)
+            .field("includes_vault_key", &self.includes_vault_key)
+            .field("vault_id", &self.vault_id)
+            .field("provider_id", &self.provider_id)
+            .finish()
+    }
+}
+
+#[uniffi::export]
+impl FfiPairingBundleV1 {
+    pub fn token(&self) -> String {
+        self.token.clone()
+    }
+
+    pub fn pin(&self) -> Option<String> {
+        self.pin.clone()
+    }
+
+    pub fn includes_provider_secret(&self) -> bool {
+        self.includes_provider_secret
+    }
+
+    pub fn includes_vault_key(&self) -> bool {
+        self.includes_vault_key
+    }
+
+    pub fn vault_id(&self) -> String {
+        self.vault_id.clone()
+    }
+
+    pub fn provider_id(&self) -> String {
+        self.provider_id.clone()
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiSyncCreatePairingBundleRequestV1 {
+    pub mode: FfiPairingSecretModeV1,
+    pub include_provider_secret: bool,
+    pub master_password: Option<Arc<FfiSecret>>,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiSyncJoinWithPairingTokenRequestV1 {
+    pub token: Arc<FfiSecret>,
+    pub secret: Arc<FfiSecret>,
+    pub provider_password: Option<Arc<FfiSecret>>,
+    pub scope: Option<FfiSyncScopeConfigV1>,
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -311,6 +466,82 @@ impl From<SyncErrorSnapshot> for FfiSyncErrorSnapshotV1 {
     }
 }
 
+impl From<SyncCredentialScopes> for FfiSyncCredentialScopesV1 {
+    fn from(value: SyncCredentialScopes) -> Self {
+        Self {
+            llm_providers: value.llm_providers,
+            asr_providers: value.asr_providers,
+            media_servers: value.media_servers,
+            http_api_server: value.http_api_server,
+        }
+    }
+}
+
+impl From<FfiSyncCredentialScopesV1> for SyncCredentialScopes {
+    fn from(value: FfiSyncCredentialScopesV1) -> Self {
+        Self {
+            llm_providers: value.llm_providers,
+            asr_providers: value.asr_providers,
+            media_servers: value.media_servers,
+            http_api_server: value.http_api_server,
+        }
+    }
+}
+
+impl From<SyncScopeConfig> for FfiSyncScopeConfigV1 {
+    fn from(value: SyncScopeConfig) -> Self {
+        Self {
+            projects_and_history: value.projects_and_history,
+            vocabularies: value.vocabularies,
+            templates_and_prompts: value.templates_and_prompts,
+            speaker_profiles: value.speaker_profiles,
+            general_settings: value.general_settings,
+            ai_and_asr_configs: value.ai_and_asr_configs,
+            automation_rules: value.automation_rules,
+            media_servers: value.media_servers,
+            credentials: value.credentials.into(),
+        }
+    }
+}
+
+impl From<FfiSyncScopeConfigV1> for SyncScopeConfig {
+    fn from(value: FfiSyncScopeConfigV1) -> Self {
+        Self {
+            projects_and_history: value.projects_and_history,
+            vocabularies: value.vocabularies,
+            templates_and_prompts: value.templates_and_prompts,
+            speaker_profiles: value.speaker_profiles,
+            general_settings: value.general_settings,
+            ai_and_asr_configs: value.ai_and_asr_configs,
+            automation_rules: value.automation_rules,
+            media_servers: value.media_servers,
+            credentials: value.credentials.into(),
+        }
+    }
+}
+
+impl From<FfiPairingSecretModeV1> for sona_sync::PairingSecretMode {
+    fn from(value: FfiPairingSecretModeV1) -> Self {
+        match value {
+            FfiPairingSecretModeV1::Pin => Self::Pin,
+            FfiPairingSecretModeV1::MasterPassword => Self::MasterPassword,
+        }
+    }
+}
+
+impl From<sona_sync::PairingBundle> for FfiPairingBundleV1 {
+    fn from(value: sona_sync::PairingBundle) -> Self {
+        Self {
+            token: value.token,
+            pin: value.pin,
+            includes_provider_secret: value.includes_provider_secret,
+            includes_vault_key: value.includes_vault_key,
+            vault_id: value.vault_id,
+            provider_id: value.provider_id,
+        }
+    }
+}
+
 impl From<SyncStatusSnapshot> for FfiSyncStatusSnapshotV1 {
     fn from(value: SyncStatusSnapshot) -> Self {
         Self {
@@ -318,6 +549,7 @@ impl From<SyncStatusSnapshot> for FfiSyncStatusSnapshotV1 {
             provider_id: value.provider_id,
             vault_id: value.vault_id,
             preset: value.preset.map(Into::into),
+            scope: value.scope.map(Into::into),
             last_success_at_ms: value.last_success_at_ms,
             pending_operation_count: value.pending_operation_count,
             conflict_count: value.conflict_count,
@@ -364,6 +596,8 @@ impl From<sona_sync::DiscoveredVaultSummary> for FfiDiscoveredVaultSummaryV1 {
         Self {
             vault_id: value.vault_id,
             preset: value.preset.into(),
+            protocol_version: value.protocol_version,
+            needs_upgrade: value.needs_upgrade,
         }
     }
 }
@@ -394,6 +628,86 @@ impl From<SyncEntityKey> for FfiSyncEntityKeyV1 {
     }
 }
 
+impl From<SyncDevicePlatform> for FfiSyncDevicePlatformV1 {
+    fn from(value: SyncDevicePlatform) -> Self {
+        match value {
+            SyncDevicePlatform::DesktopWindows => Self::DesktopWindows,
+            SyncDevicePlatform::DesktopMacos => Self::DesktopMacos,
+            SyncDevicePlatform::DesktopLinux => Self::DesktopLinux,
+            SyncDevicePlatform::Android => Self::Android,
+            SyncDevicePlatform::Cli => Self::Cli,
+            SyncDevicePlatform::Unknown => Self::Unknown,
+        }
+    }
+}
+
+impl From<SyncDeviceRecord> for FfiSyncDeviceRecordV1 {
+    fn from(value: SyncDeviceRecord) -> Self {
+        Self {
+            device_id: value.device_id,
+            display_name: value.display_name,
+            platform: value.platform.into(),
+            last_synced_at_ms: value.last_synced_at_ms,
+            app_version: value.app_version,
+            is_current_device: value.is_current_device,
+            revoked_at_ms: value.revoked_at_ms,
+        }
+    }
+}
+
+impl From<SyncActivityTrigger> for FfiSyncActivityTriggerV1 {
+    fn from(value: SyncActivityTrigger) -> Self {
+        match value {
+            SyncActivityTrigger::Manual => Self::Manual,
+            SyncActivityTrigger::Auto => Self::Auto,
+            SyncActivityTrigger::LocalChange => Self::LocalChange,
+            SyncActivityTrigger::Foreground => Self::Foreground,
+            SyncActivityTrigger::InitialJoin => Self::InitialJoin,
+        }
+    }
+}
+
+impl From<FfiSyncActivityTriggerV1> for SyncActivityTrigger {
+    fn from(value: FfiSyncActivityTriggerV1) -> Self {
+        match value {
+            FfiSyncActivityTriggerV1::Manual => Self::Manual,
+            FfiSyncActivityTriggerV1::Auto => Self::Auto,
+            FfiSyncActivityTriggerV1::LocalChange => Self::LocalChange,
+            FfiSyncActivityTriggerV1::Foreground => Self::Foreground,
+            FfiSyncActivityTriggerV1::InitialJoin => Self::InitialJoin,
+        }
+    }
+}
+
+impl From<SyncActivityOutcome> for FfiSyncActivityOutcomeV1 {
+    fn from(value: SyncActivityOutcome) -> Self {
+        match value {
+            SyncActivityOutcome::Success => Self::Success,
+            SyncActivityOutcome::Partial => Self::Partial,
+            SyncActivityOutcome::Error => Self::Error,
+        }
+    }
+}
+
+impl From<SyncActivityEntry> for FfiSyncActivityEntryV1 {
+    fn from(value: SyncActivityEntry) -> Self {
+        Self {
+            id: value.id,
+            timestamp_ms: value.timestamp_ms,
+            trigger: value.trigger.into(),
+            outcome: value.outcome.into(),
+            pulled_count: value.pulled_count,
+            pushed_count: value.pushed_count,
+            applied_count: value.applied_count,
+            published_count: value.published_count,
+            conflict_count: value.conflict_count,
+            duration_ms: value.duration_ms,
+            error_code: value.error_code,
+            error_message: value.error_message,
+        }
+    }
+}
+
 impl From<SyncConflictSummary> for FfiSyncConflictSummaryV1 {
     fn from(value: SyncConflictSummary) -> Self {
         Self {
@@ -401,6 +715,7 @@ impl From<SyncConflictSummary> for FfiSyncConflictSummaryV1 {
             kind: value.kind.into(),
             entity: value.entity.into(),
             field: value.field,
+            entity_title: value.entity_title,
             created_at_ms: value.created_at_ms,
         }
     }
@@ -464,6 +779,8 @@ pub(crate) fn sync_conflict_detail_to_ffi(
         summary: value.summary.into(),
         current: sync_operation_to_ffi(value.current)?,
         conflicting: sync_operation_to_ffi(value.conflicting)?,
+        current_device_name: value.current_device_name,
+        conflicting_device_name: value.conflicting_device_name,
     })
 }
 
@@ -521,6 +838,7 @@ mod tests {
             provider_id: Some("webdav".to_string()),
             vault_id: Some("vault-1".to_string()),
             preset: Some(SyncPresetV1::Full),
+            scope: None,
             last_success_at_ms: Some(42),
             pending_operation_count: 5,
             conflict_count: 2,
@@ -589,6 +907,7 @@ mod tests {
                 configuration_json: "{}".to_string(),
             },
             preset: FfiSyncPresetV1::Standard,
+            scope: None,
             master_password: FfiSecret::new("hunter2".to_string()),
             create_recovery_key: true,
             vault_id: None,

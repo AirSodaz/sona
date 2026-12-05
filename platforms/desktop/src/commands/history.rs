@@ -587,18 +587,23 @@ pub async fn export_backup_archive(
 pub async fn prepare_backup_import(
     services: State<'_, DesktopServices>,
     archive_path: String,
+    password: Option<String>,
 ) -> Result<PreparedBackupImport, String> {
-    services.history.prepare_backup_import(archive_path).await
+    services
+        .history
+        .prepare_backup_import(archive_path, password)
+        .await
 }
 
 #[tauri::command]
 pub async fn apply_prepared_history_import(
     services: State<'_, DesktopServices>,
     import_id: String,
+    restore_credentials: Option<bool>,
 ) -> Result<(), String> {
     services
         .history
-        .apply_prepared_history_import(import_id)
+        .apply_prepared_history_import(import_id, restore_credentials.unwrap_or(true))
         .await
 }
 

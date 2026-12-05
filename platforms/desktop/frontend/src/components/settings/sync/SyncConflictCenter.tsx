@@ -161,6 +161,7 @@ export function SyncConflictCenter({
 }: SyncConflictCenterProps): React.JSX.Element {
   const { t } = useTranslation();
   const showError = useDialogStore((state) => state.showError);
+  const confirm = useDialogStore((state) => state.confirm);
   const [isOpen, setIsOpen] = React.useState(false);
   const [summaries, setSummaries] = React.useState<SyncConflictSummary[]>([]);
   const [detail, setDetail] = React.useState<SyncConflictDetail | null>(null);
@@ -179,26 +180,51 @@ export function SyncConflictCenter({
     [showError]
   );
 
+  const openDetail = React.useCallback(
+    async (summary: SyncConflictSummary) => {
+      setLoading(true);
+      setDiffRows([]);
+      try {
+        setDetail(await getSyncConflict(summary.conflictId));
+      } catch (error) {
+        await reportError(error);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [reportError]
+  );
+
   const loadSummaries = React.useCallback(async () => {
     setLoading(true);
     try {
       const next = await listSyncConflicts();
       setSummaries(next);
+      return next;
     } catch (error) {
       await reportError(error);
+      return [];
     } finally {
       setLoading(false);
     }
   }, [reportError]);
 
   React.useEffect(() => {
-    const timer = isOpen && conflictCount >= 0 ? setTimeout(() => void loadSummaries(), 0) : null;
-    return () => {
-      if (timer) {
-        clearTimeout(timer);
-      }
-    };
-  }, [isOpen, conflictCount, loadSummaries]);
+    if (!isOpen) return;
+    if (conflictCount === 0) {
+      setSummaries([]);
+      setDetail(null);
+      return;
+    }
+    const timer = setTimeout(() => {
+      void loadSummaries().then((next) => {
+        if (next.length > 0 && !detail) {
+          void openDetail(next[0]);
+        }
+      });
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [isOpen, conflictCount, loadSummaries, openDetail, detail]);
 
   React.useEffect(() => {
     if (!detail) {
@@ -227,18 +253,6 @@ export function SyncConflictCenter({
     };
   }, [detail, reportError]);
 
-  const openDetail = async (summary: SyncConflictSummary) => {
-    setLoading(true);
-    setDiffRows([]);
-    try {
-      setDetail(await getSyncConflict(summary.conflictId));
-    } catch (error) {
-      await reportError(error);
-    } finally {
-      setLoading(false);
-    }
-  };
-
   const resolve = async (resolution: SyncConflictResolution) => {
     if (!detail) {
       return;
@@ -248,7 +262,48 @@ export function SyncConflictCenter({
       await resolveSyncConflict(detail.summary.conflictId, resolution);
       setDetail(null);
       setDiffRows([]);
+      const [next] = await Promise.all([loadSummaries(), syncRuntimeService.refreshStatus()]);
+      if (next.length > 0) {
+        await openDetail(next[0]);
+      } else {
+        syncRuntimeService.requestSync(0, 'manual');
+      }
+    } catch (error) {
+      await reportError(error);
+    } finally {
+      setResolving(false);
+    }
+  };
+
+  const resolveAll = async (resolution: 'keep_current' | 'use_conflicting') => {
+    if (summaries.length === 0) return;
+    const confirmed = await confirm(
+      resolution === 'keep_current'
+        ? t('settings.sync.resolve_all_current_confirm', {
+            defaultValue: 'Keep local device versions for all {{count}} unresolved conflicts?',
+            count: summaries.length,
+          })
+        : t('settings.sync.resolve_all_remote_confirm', {
+            defaultValue: 'Use remote conflict versions for all {{count}} unresolved conflicts?',
+            count: summaries.length,
+          }),
+      {
+        title: t('settings.sync.resolve_all_title', { defaultValue: 'Batch Resolve Conflicts' }),
+        confirmLabel: t('common.confirm', { defaultValue: 'Confirm' }),
+        cancelLabel: t('common.cancel', { defaultValue: 'Cancel' }),
+      }
+    );
+    if (!confirmed) return;
+
+    setResolving(true);
+    try {
+      for (const summary of summaries) {
+        await resolveSyncConflict(summary.conflictId, resolution);
+      }
+      setDetail(null);
+      setDiffRows([]);
       await Promise.all([loadSummaries(), syncRuntimeService.refreshStatus()]);
+      syncRuntimeService.requestSync(0, 'manual');
     } catch (error) {
       await reportError(error);
     } finally {
@@ -291,143 +346,186 @@ export function SyncConflictCenter({
             })}
           </div>
         ) : (
-          <div className="sync-conflict-layout">
-            {/* Conflict list */}
-            <div
-              className="sync-conflict-list"
-              aria-label={t('settings.sync.conflict_list', { defaultValue: 'Conflicts' })}
-            >
-              {summaries.map((summary) => (
-                <button
-                  type="button"
-                  key={summary.conflictId}
-                  role="tab"
-                  aria-selected={detail?.summary.conflictId === summary.conflictId}
-                  className={`sync-conflict-item-btn ${detail?.summary.conflictId === summary.conflictId ? 'active' : ''}`}
-                  onClick={() => void openDetail(summary)}
-                >
-                  <EntityKindIcon kind={summary.entity.kind} />
-                  <div className="sync-conflict-item-text">
-                    <strong>
-                      {t(`settings.sync.entity_${summary.entity.kind}`, {
-                        defaultValue: summary.entity.kind,
-                      })}
-                    </strong>
-                    <small>
-                      {summary.field ??
-                        t('settings.sync.entity_delete', { defaultValue: 'Delete' })}{' '}
-                      · {new Date(summary.createdAtMs).toLocaleTimeString()}
-                    </small>
-                  </div>
-                </button>
-              ))}
-            </div>
+          <div className="sync-conflict-wrapper">
+            {summaries.length > 1 && (
+              <div className="sync-conflict-batch-bar">
+                <span>
+                  {t('settings.sync.batch_resolve_label', {
+                    defaultValue: 'Batch actions ({{count}} conflicts):',
+                    count: summaries.length,
+                  })}
+                </span>
+                <div className="sync-conflict-batch-actions">
+                  <Button
+                    tier="secondary"
+                    size="sm"
+                    disabled={resolving}
+                    onClick={() => void resolveAll('keep_current')}
+                  >
+                    {t('settings.sync.keep_all_current', { defaultValue: 'Keep all local' })}
+                  </Button>
+                  <Button
+                    tier="secondary"
+                    size="sm"
+                    disabled={resolving}
+                    onClick={() => void resolveAll('use_conflicting')}
+                  >
+                    {t('settings.sync.use_all_remote', { defaultValue: 'Use all remote' })}
+                  </Button>
+                </div>
+              </div>
+            )}
+            <div className="sync-conflict-layout">
+              {/* Conflict list */}
+              <div
+                className="sync-conflict-list"
+                aria-label={t('settings.sync.conflict_list', { defaultValue: 'Conflicts' })}
+              >
+                {summaries.map((summary) => (
+                  <button
+                    type="button"
+                    key={summary.conflictId}
+                    role="tab"
+                    aria-selected={detail?.summary.conflictId === summary.conflictId}
+                    className={`sync-conflict-item-btn ${detail?.summary.conflictId === summary.conflictId ? 'active' : ''}`}
+                    onClick={() => void openDetail(summary)}
+                  >
+                    <EntityKindIcon kind={summary.entity.kind} />
+                    <div className="sync-conflict-item-text">
+                      <strong>
+                        {summary.entityTitle ||
+                          t(`settings.sync.entity_${summary.entity.kind}`, {
+                            defaultValue: summary.entity.kind,
+                          })}
+                      </strong>
+                      <small>
+                        {t(`settings.sync.entity_${summary.entity.kind}`, {
+                          defaultValue: summary.entity.kind,
+                        })}{' '}
+                        ·{' '}
+                        {summary.field ??
+                          t('settings.sync.entity_delete', { defaultValue: 'Delete' })}{' '}
+                        · {new Date(summary.createdAtMs).toLocaleTimeString()}
+                      </small>
+                    </div>
+                  </button>
+                ))}
+              </div>
 
-            {/* Conflict Detail & Comparison */}
-            <div className="sync-conflict-detail">
-              {detail ? (
-                <>
-                  <div className="sync-conflict-detail-heading">
-                    <FileDiff size={17} />
-                    <strong>{detail.summary.entity.id}</strong>
-                    <span className="sync-conflict-field-pill">
-                      {detail.summary.field ||
-                        t('settings.sync.full_entity', { defaultValue: 'Entity' })}
-                    </span>
-                  </div>
+              {/* Conflict Detail & Comparison */}
+              <div className="sync-conflict-detail">
+                {detail ? (
+                  <>
+                    <div className="sync-conflict-detail-heading">
+                      <FileDiff size={17} />
+                      <strong>{detail.summary.entityTitle || detail.summary.entity.id}</strong>
+                      <span className="sync-conflict-field-pill">
+                        {detail.summary.field ||
+                          t('settings.sync.full_entity', { defaultValue: 'Entity' })}
+                      </span>
+                    </div>
 
-                  {diffRows.length > 0 ? (
-                    <div className="sync-transcript-diff">
-                      {diffRows
-                        .filter((row) => row.status !== 'unchanged')
-                        .map((row) => (
-                          <article key={row.id} className={`is-${row.status}`}>
-                            <span className="sync-diff-tag">
-                              {t(`versions.diff.${row.status}`, { defaultValue: row.status })}
+                    {diffRows.length > 0 ? (
+                      <div className="sync-transcript-diff">
+                        {diffRows
+                          .filter((row) => row.status !== 'unchanged')
+                          .map((row) => (
+                            <article key={row.id} className={`is-${row.status}`}>
+                              <span className="sync-diff-tag">
+                                {t(`versions.diff.${row.status}`, { defaultValue: row.status })}
+                              </span>
+                              <div className="sync-diff-text-compare">
+                                <p className="sync-diff-old">{segmentText(row.snapshotSegment)}</p>
+                                <p className="sync-diff-new">{segmentText(row.currentSegment)}</p>
+                              </div>
+                            </article>
+                          ))}
+                      </div>
+                    ) : (
+                      <div className="sync-conflict-columns-grid">
+                        {/* Left: Local / Current version */}
+                        <div className="sync-conflict-version-col is-local">
+                          <div className="sync-conflict-col-header">
+                            <Laptop size={14} />
+                            <span>
+                              {detail.currentDeviceName
+                                ? `${t('settings.sync.current_value', {
+                                    defaultValue: 'Current device version',
+                                  })} (${detail.currentDeviceName})`
+                                : t('settings.sync.current_value', {
+                                    defaultValue: 'Current device version',
+                                  })}
                             </span>
-                            <div className="sync-diff-text-compare">
-                              <p className="sync-diff-old">{segmentText(row.snapshotSegment)}</p>
-                              <p className="sync-diff-new">{segmentText(row.currentSegment)}</p>
-                            </div>
-                          </article>
-                        ))}
-                    </div>
-                  ) : (
-                    <div className="sync-conflict-columns-grid">
-                      {/* Left: Local / Current version */}
-                      <div className="sync-conflict-version-col is-local">
-                        <div className="sync-conflict-col-header">
-                          <Laptop size={14} />
-                          <span>
-                            {t('settings.sync.current_value', {
-                              defaultValue: 'Current device version',
-                            })}
-                          </span>
+                          </div>
+                          <div className="sync-conflict-col-body">
+                            <FormattedConflictValue operation={detail.current} />
+                          </div>
                         </div>
-                        <div className="sync-conflict-col-body">
-                          <FormattedConflictValue operation={detail.current} />
+
+                        {/* Right: Remote / Conflicting version */}
+                        <div className="sync-conflict-version-col is-remote">
+                          <div className="sync-conflict-col-header">
+                            <HardDrive size={14} />
+                            <span>
+                              {detail.conflictingDeviceName
+                                ? `${t('settings.sync.conflicting_value', {
+                                    defaultValue: 'Remote conflict version',
+                                  })} (${detail.conflictingDeviceName})`
+                                : t('settings.sync.conflicting_value', {
+                                    defaultValue: 'Remote conflict version',
+                                  })}
+                            </span>
+                          </div>
+                          <div className="sync-conflict-col-body">
+                            <FormattedConflictValue operation={detail.conflicting} />
+                          </div>
                         </div>
                       </div>
+                    )}
 
-                      {/* Right: Remote / Conflicting version */}
-                      <div className="sync-conflict-version-col is-remote">
-                        <div className="sync-conflict-col-header">
-                          <HardDrive size={14} />
-                          <span>
-                            {t('settings.sync.conflicting_value', {
-                              defaultValue: 'Remote conflict version',
-                            })}
-                          </span>
-                        </div>
-                        <div className="sync-conflict-col-body">
-                          <FormattedConflictValue operation={detail.conflicting} />
-                        </div>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Resolution Action Bar */}
-                  <div className="sync-conflict-actions-bar">
-                    <Button
-                      tier="primary"
-                      leftIcon={<Check size={16} />}
-                      disabled={resolving}
-                      onClick={() => void resolve('keep_current')}
-                    >
-                      {t('settings.sync.keep_current', { defaultValue: 'Keep current version' })}
-                    </Button>
-                    <Button
-                      tier="secondary"
-                      leftIcon={<HardDrive size={16} />}
-                      disabled={resolving}
-                      onClick={() => void resolve('use_conflicting')}
-                    >
-                      {t('settings.sync.use_conflicting', { defaultValue: 'Use remote version' })}
-                    </Button>
-                    {detail.summary.entity.kind === 'history_transcript' && (
+                    {/* Resolution Action Bar */}
+                    <div className="sync-conflict-actions-bar">
+                      <Button
+                        tier="primary"
+                        leftIcon={<Check size={16} />}
+                        disabled={resolving}
+                        onClick={() => void resolve('keep_current')}
+                      >
+                        {t('settings.sync.keep_current', { defaultValue: 'Keep current version' })}
+                      </Button>
                       <Button
                         tier="secondary"
-                        leftIcon={<Copy size={16} />}
+                        leftIcon={<HardDrive size={16} />}
                         disabled={resolving}
-                        onClick={() => void resolve('keep_both')}
+                        onClick={() => void resolve('use_conflicting')}
                       >
-                        {t('settings.sync.keep_both', {
-                          defaultValue: 'Keep both (create duplicate)',
-                        })}
+                        {t('settings.sync.use_conflicting', { defaultValue: 'Use remote version' })}
                       </Button>
-                    )}
+                      {detail.summary.entity.kind === 'history_transcript' && (
+                        <Button
+                          tier="secondary"
+                          leftIcon={<Copy size={16} />}
+                          disabled={resolving}
+                          onClick={() => void resolve('keep_both')}
+                        >
+                          {t('settings.sync.keep_both', {
+                            defaultValue: 'Keep both (create duplicate)',
+                          })}
+                        </Button>
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  <div className="sync-empty-state">
+                    <FileDiff size={20} />
+                    <span>
+                      {t('settings.sync.choose_conflict', {
+                        defaultValue: 'Select a conflict to compare versions',
+                      })}
+                    </span>
                   </div>
-                </>
-              ) : (
-                <div className="sync-empty-state">
-                  <FileDiff size={20} />
-                  <span>
-                    {t('settings.sync.choose_conflict', {
-                      defaultValue: 'Select a conflict to compare versions',
-                    })}
-                  </span>
-                </div>
-              )}
+                )}
+              </div>
             </div>
           </div>
         )}

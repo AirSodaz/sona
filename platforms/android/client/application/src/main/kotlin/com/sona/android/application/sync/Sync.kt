@@ -28,6 +28,108 @@ data class S3SyncProvider(
 
 data class SyncError(val code: String, val message: String, val retryable: Boolean)
 
+enum class PairingSecretMode { PIN, MASTER_PASSWORD }
+
+data class SyncCredentialScopes(
+    val llmProviders: Boolean = true,
+    val asrProviders: Boolean = true,
+    val mediaServers: Boolean = false,
+    val httpApiServer: Boolean = false,
+) {
+    companion object {
+        fun fromPreset(preset: SyncPreset): SyncCredentialScopes = when (preset) {
+            SyncPreset.CONTENT -> SyncCredentialScopes(
+                llmProviders = false,
+                asrProviders = false,
+                mediaServers = false,
+                httpApiServer = false,
+            )
+            SyncPreset.STANDARD -> SyncCredentialScopes(
+                llmProviders = true,
+                asrProviders = true,
+                mediaServers = false,
+                httpApiServer = false,
+            )
+            SyncPreset.FULL -> SyncCredentialScopes(
+                llmProviders = true,
+                asrProviders = true,
+                mediaServers = true,
+                httpApiServer = true,
+            )
+        }
+    }
+}
+
+data class SyncScopeConfig(
+    val projectsAndHistory: Boolean = true,
+    val vocabularies: Boolean = true,
+    val templatesAndPrompts: Boolean = true,
+    val speakerProfiles: Boolean = true,
+    val generalSettings: Boolean = true,
+    val aiAndAsrConfigs: Boolean = true,
+    val automationRules: Boolean = false,
+    val mediaServers: Boolean = false,
+    val credentials: SyncCredentialScopes = SyncCredentialScopes.fromPreset(SyncPreset.STANDARD),
+) {
+    fun matchedPreset(): SyncPreset? = when {
+        this == fromPreset(SyncPreset.CONTENT) -> SyncPreset.CONTENT
+        this == fromPreset(SyncPreset.STANDARD) -> SyncPreset.STANDARD
+        this == fromPreset(SyncPreset.FULL) -> SyncPreset.FULL
+        else -> null
+    }
+
+    companion object {
+        fun fromPreset(preset: SyncPreset): SyncScopeConfig = when (preset) {
+            SyncPreset.CONTENT -> SyncScopeConfig(
+                projectsAndHistory = true,
+                vocabularies = false,
+                templatesAndPrompts = false,
+                speakerProfiles = false,
+                generalSettings = false,
+                aiAndAsrConfigs = false,
+                automationRules = false,
+                mediaServers = false,
+                credentials = SyncCredentialScopes.fromPreset(SyncPreset.CONTENT),
+            )
+            SyncPreset.STANDARD -> SyncScopeConfig(
+                projectsAndHistory = true,
+                vocabularies = true,
+                templatesAndPrompts = true,
+                speakerProfiles = true,
+                generalSettings = true,
+                aiAndAsrConfigs = true,
+                automationRules = false,
+                mediaServers = false,
+                credentials = SyncCredentialScopes.fromPreset(SyncPreset.STANDARD),
+            )
+            SyncPreset.FULL -> SyncScopeConfig(
+                projectsAndHistory = true,
+                vocabularies = true,
+                templatesAndPrompts = true,
+                speakerProfiles = true,
+                generalSettings = true,
+                aiAndAsrConfigs = true,
+                automationRules = true,
+                mediaServers = true,
+                credentials = SyncCredentialScopes.fromPreset(SyncPreset.FULL),
+            )
+        }
+
+        fun privacyFirst(): SyncScopeConfig = fromPreset(SyncPreset.STANDARD).copy(
+            credentials = SyncCredentialScopes.fromPreset(SyncPreset.CONTENT),
+        )
+    }
+}
+
+data class PairingBundle(
+    val token: String,
+    val pin: String?,
+    val includesProviderSecret: Boolean,
+    val includesVaultKey: Boolean,
+    val vaultId: String,
+    val providerId: String,
+)
+
 data class SyncStatus(
     val state: SyncLifecycleState,
     val providerId: String?,
@@ -38,6 +140,7 @@ data class SyncStatus(
     val conflictCount: Long,
     val nextRetryAtEpochMillis: Long?,
     val lastError: SyncError?,
+    val scope: SyncScopeConfig? = null,
 )
 
 data class SyncCreateResult(
@@ -50,6 +153,8 @@ data class SyncCreateResult(
 data class DiscoveredVaultSummary(
     val vaultId: String,
     val preset: SyncPreset,
+    val protocolVersion: Long = 3L,
+    val needsUpgrade: Boolean = false,
 )
 
 data class SyncPairingInfo(
@@ -425,6 +530,9 @@ private fun encodeTokenJson(json: String, protocolVersion: String): String {
     return "sonasync://$protocolVersion?data=$encodedData"
 }
 
+fun isEncryptedPairingToken(token: String): Boolean =
+    token.trim().startsWith("sonasync://v3", ignoreCase = true)
+
 fun decodeSyncPairingToken(token: String): SyncPairingPayload? {
     val trimmed = token.trim()
     val base64 = if (trimmed.startsWith("sonasync://", ignoreCase = true)) {
@@ -580,6 +688,7 @@ data class SyncConflict(
     val entityId: String,
     val field: String?,
     val createdAtEpochMillis: Long,
+    val entityTitle: String? = null,
 )
 
 data class SyncOperation(
@@ -589,13 +698,78 @@ data class SyncOperation(
     val entityKind: String,
     val entityId: String,
     val kind: String,
+    val field: String? = null,
+    val valueJson: String? = null,
+    val versionTimestampEpochMillis: Long? = null,
 )
 
 data class SyncConflictDetail(
     val summary: SyncConflict,
     val current: SyncOperation,
     val conflicting: SyncOperation,
+    val currentDeviceName: String? = null,
+    val conflictingDeviceName: String? = null,
 )
+
+enum class SyncDevicePlatform {
+    DESKTOP_WINDOWS,
+    DESKTOP_MACOS,
+    DESKTOP_LINUX,
+    ANDROID,
+    CLI,
+    UNKNOWN,
+}
+
+data class SyncDeviceRecord(
+    val deviceId: String,
+    val displayName: String,
+    val platform: SyncDevicePlatform,
+    val lastSyncedAtEpochMillis: Long?,
+    val appVersion: String?,
+    val isCurrentDevice: Boolean,
+    val revokedAtEpochMillis: Long?,
+)
+
+enum class SyncActivityTrigger {
+    MANUAL,
+    AUTO,
+    LOCAL_CHANGE,
+    FOREGROUND,
+    INITIAL_JOIN,
+}
+
+enum class SyncActivityOutcome {
+    SUCCESS,
+    PARTIAL,
+    ERROR,
+}
+
+data class SyncActivityEntry(
+    val id: String,
+    val timestampEpochMillis: Long,
+    val trigger: SyncActivityTrigger,
+    val outcome: SyncActivityOutcome,
+    val pulledCount: Long,
+    val pushedCount: Long,
+    val appliedCount: Long,
+    val publishedCount: Long,
+    val conflictCount: Long,
+    val durationMillis: Long,
+    val errorCode: String?,
+    val errorMessage: String?,
+)
+
+data class SyncPolicy(
+    val autoSyncEnabled: Boolean = true,
+    val periodicIntervalHours: Long = 6L,
+    val wifiOnly: Boolean = false,
+)
+
+interface SyncPolicyPort {
+    val policy: kotlinx.coroutines.flow.Flow<SyncPolicy>
+    suspend fun load(): SyncPolicy
+    suspend fun update(policy: SyncPolicy)
+}
 
 interface SyncPort {
     suspend fun testProvider(provider: SyncProviderConfig): String
@@ -609,25 +783,84 @@ interface SyncPort {
         vaultId: String? = null,
         createRecoveryKey: Boolean = true,
     ): SyncCreateResult
+    suspend fun createVault(
+        provider: SyncProviderConfig,
+        preset: SyncPreset,
+        scope: SyncScopeConfig?,
+        masterPassword: String,
+        vaultId: String? = null,
+        createRecoveryKey: Boolean = true,
+    ): SyncCreateResult = createVault(provider, preset, masterPassword, vaultId, createRecoveryKey)
     suspend fun previewJoin(provider: SyncProviderConfig, vaultId: String, masterPassword: String): SyncJoinPreview
     suspend fun join(provider: SyncProviderConfig, vaultId: String, masterPassword: String): SyncRunResult
+    suspend fun join(
+        provider: SyncProviderConfig,
+        vaultId: String,
+        masterPassword: String,
+        scope: SyncScopeConfig?,
+    ): SyncRunResult = join(provider, vaultId, masterPassword)
+    suspend fun hasSavedProviderCredential(): Boolean = false
     suspend fun unlock(providerPassword: String, masterPassword: String): SyncStatus
     suspend fun unlockWithRecovery(providerPassword: String, recoveryKey: String): SyncStatus
     suspend fun lock()
     suspend fun setPaused(paused: Boolean): SyncStatus
     suspend fun disconnect(): SyncStatus
     suspend fun runNow(): SyncRunResult
+    suspend fun runWithTrigger(trigger: SyncActivityTrigger): SyncRunResult = runNow()
+    suspend fun updateProviderConfig(provider: SyncProviderConfig): SyncPairingInfo =
+        throw UnsupportedOperationException("Updating provider configuration is unavailable.")
     suspend fun changePreset(preset: SyncPreset, confirmShrink: Boolean): SyncStatus
+    suspend fun updateScope(scope: SyncScopeConfig): SyncStatus =
+        changePreset(scope.matchedPreset() ?: SyncPreset.STANDARD, confirmShrink = true)
+    suspend fun upgradeRemoteVault(
+        provider: SyncProviderConfig,
+        vaultId: String,
+        masterPassword: String,
+        scope: SyncScopeConfig? = null,
+    ): SyncPreset = throw UnsupportedOperationException("Vault protocol upgrade is unavailable.")
+    suspend fun createPairingBundle(
+        mode: PairingSecretMode,
+        includeProviderSecret: Boolean,
+        masterPassword: String? = null,
+    ): PairingBundle = throw UnsupportedOperationException("Encrypted pairing bundle is unavailable.")
+    suspend fun joinWithPairingToken(
+        token: String,
+        secret: String,
+        providerPassword: String? = null,
+        scope: SyncScopeConfig? = null,
+    ): SyncRunResult = throw UnsupportedOperationException("Encrypted pairing join is unavailable.")
     suspend fun changeMasterPassword(currentPassword: String, nextPassword: String)
     suspend fun generateRecoveryKey(): String
     suspend fun listConflicts(): List<SyncConflict>
     suspend fun conflictDetail(conflictId: String): SyncConflictDetail?
     suspend fun resolveConflict(conflictId: String, resolution: SyncConflictResolution)
+    suspend fun listDevices(): List<SyncDeviceRecord> = emptyList()
+    suspend fun renameCurrentDevice(displayName: String): SyncDeviceRecord =
+        throw UnsupportedOperationException("Renaming current device is unavailable.")
+    suspend fun removeDevice(deviceId: String) = Unit
+    suspend fun listActivityLogs(limit: Int = 50): List<SyncActivityEntry> = emptyList()
 }
 
 interface SyncSchedulerPort {
     fun schedulePeriodic()
+    fun schedulePeriodic(policy: SyncPolicy) = schedulePeriodic()
     fun scheduleAfterLocalChange()
+    fun scheduleAfterLocalChange(policy: SyncPolicy) = scheduleAfterLocalChange()
     fun scheduleImmediate()
+    fun scheduleImmediate(policy: SyncPolicy) = scheduleImmediate()
     fun cancelAll()
+}
+
+data class AppCredentialRecord(
+    val entityId: String,
+    val category: String,
+    val targetId: String,
+    val fields: Map<String, String>,
+    val updatedAtMs: Long,
+)
+
+interface AppCredentialBridgePort {
+    suspend fun listLocalCredentials(): List<AppCredentialRecord>
+    suspend fun upsertLocalCredential(record: AppCredentialRecord): Boolean
+    suspend fun deleteLocalCredential(entityId: String)
 }

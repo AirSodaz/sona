@@ -8,8 +8,10 @@ use sona_core::backup::{
     BackupApplyPreparedImportRequest, BackupApplyResult, BackupArchivePort, BackupDataset,
     BackupError, BackupExportRequest, BackupImportRequest, BackupInspectRequest, BackupManifest,
     BackupPrepareImportRequest, BackupRestoreDataset, BackupStateRepository, PreparedBackupImport,
-    PreparedBackupSession, build_backup_manifest, validate_backup_manifest,
+    PreparedBackupSession, build_backup_manifest_v5, validate_backup_manifest,
 };
+use sona_core::config::{extract_config_credentials, upsert_config_credential};
+use sona_core::sync::{LocalCredentialRecord, SyncCredentialScopes};
 
 pub struct BackupService<'a> {
     archive: &'a dyn BackupArchivePort,
@@ -36,19 +38,55 @@ impl<'a> BackupService<'a> {
     ) -> Result<BackupManifest, BackupError> {
         require_non_empty(&request.archive_path, "archive_path")?;
         require_non_empty(&request.app_version, "app_version")?;
+        let encryption_password = request
+            .encryption_password
+            .as_deref()
+            .map(str::trim)
+            .filter(|password| !password.is_empty());
+        if request.include_credentials && encryption_password.is_none() {
+            return Err(BackupError::InvalidRequest(
+                "An encryption password is required when exporting credentials.".to_string(),
+            ));
+        }
 
         let mut dataset = self.state.snapshot().map_err(|err| {
             log::error!("[BackupService] export_archive failed to snapshot state: {err:?}");
             err
         })?;
+        let now_ms = self.now_ms()?;
+        if request.include_credentials {
+            let scopes = request
+                .credential_scopes
+                .unwrap_or_else(SyncCredentialScopes::all);
+            let extracted = extract_config_credentials(&dataset.config, now_ms.max(0) as u64);
+            let mut merged = std::collections::BTreeMap::<String, LocalCredentialRecord>::new();
+            for record in dataset.credentials.drain(..).chain(extracted) {
+                if scopes.allows_category(record.payload.category) {
+                    merged.insert(record.entity_id.clone(), record);
+                }
+            }
+            dataset.credentials = merged.into_values().collect();
+        } else {
+            dataset.credentials.clear();
+        }
         sona_core::config::strip_config_credentials(&mut dataset.config);
         validate_dataset(&dataset).map_err(|err| {
             log::error!("[BackupService] export_archive dataset validation failed: {err:?}");
             err
         })?;
-        let manifest = manifest_for_dataset(self.now_ms()?, request.app_version, &dataset)?;
+        let manifest = manifest_for_dataset(
+            now_ms,
+            request.app_version,
+            &dataset,
+            encryption_password.is_some(),
+        )?;
         self.archive
-            .write_archive(&request.archive_path, &manifest, &dataset)
+            .write_archive(
+                &request.archive_path,
+                &manifest,
+                &dataset,
+                encryption_password,
+            )
             .map_err(|err| {
                 log::error!("[BackupService] export_archive failed to write archive: {err:?}");
                 err
@@ -67,7 +105,7 @@ impl<'a> BackupService<'a> {
         require_non_empty(&request.archive_path, "archive_path")?;
         let preview = self
             .archive
-            .prepare_import(&request.archive_path)
+            .prepare_import(&request.archive_path, request.password.as_deref())
             .map_err(|err| {
                 log::error!(
                     "[BackupService] prepare_import failed for {}: {err:?}",
@@ -117,6 +155,7 @@ impl<'a> BackupService<'a> {
         require_non_empty(&request.archive_path, "archive_path")?;
         let preview = self.prepare_import(BackupPrepareImportRequest {
             archive_path: request.archive_path,
+            password: request.password,
         })?;
         let import_id = preview.import_id.clone();
         self.finish_prepared(&import_id, Ok(preview))
@@ -134,10 +173,12 @@ impl<'a> BackupService<'a> {
 
         let preview = self.prepare_import(BackupPrepareImportRequest {
             archive_path: request.archive_path,
+            password: request.password,
         })?;
         self.apply_prepared_import(BackupApplyPreparedImportRequest {
             import_id: preview.import_id,
             default_rule_set_name: request.default_rule_set_name,
+            restore_credentials: request.restore_credentials,
         })
     }
 
@@ -154,12 +195,21 @@ impl<'a> BackupService<'a> {
             dataset,
         } = session;
         let BackupDataset {
-            config,
+            mut config,
             tags,
             history,
             automation,
             analytics_content,
+            credentials,
         } = dataset;
+        let restored_credentials = if request.restore_credentials {
+            for record in &credentials {
+                upsert_config_credential(&mut config, record);
+            }
+            credentials
+        } else {
+            Vec::new()
+        };
         let migration = migrate_app_config(Some(config), request.default_rule_set_name.clone());
         let config_state = app_config_stored_state_from_value(&migration.config, self.now_ms()?)
             .map_err(|error| BackupError::Config(error.to_string()))?;
@@ -171,6 +221,7 @@ impl<'a> BackupService<'a> {
             history,
             automation,
             analytics_content,
+            credentials: restored_credentials,
         })
     }
 
@@ -201,8 +252,9 @@ fn manifest_for_dataset(
     created_at_ms: i64,
     app_version: String,
     dataset: &BackupDataset,
+    encrypted: bool,
 ) -> Result<BackupManifest, BackupError> {
-    build_backup_manifest(
+    build_backup_manifest_v5(
         created_at_ms,
         app_version,
         dataset.tags.len(),
@@ -211,6 +263,8 @@ fn manifest_for_dataset(
         dataset.history.summary_files.len(),
         dataset.automation.rules.len(),
         dataset.automation.processed_entries.len(),
+        dataset.credentials.len(),
+        encrypted,
     )
 }
 
@@ -240,7 +294,7 @@ fn validate_preview(preview: &PreparedBackupImport) -> Result<(), BackupError> {
     ensure_config_object(&preview.config)?;
     ensure_analytics_json(&preview.analytics_content)?;
     ensure_count(preview.manifest.counts.tags, preview.tags.len(), "tag")?;
-    if preview.manifest.schema_version >= sona_core::backup::BACKUP_SCHEMA_VERSION {
+    if preview.manifest.schema_version >= sona_core::backup::BACKUP_LEGACY_SCHEMA_VERSION_V4 {
         ensure_count(
             preview.manifest.counts.automation_rules,
             preview.automation_rules.len(),
@@ -280,7 +334,7 @@ fn validate_manifest_counts(
         dataset.history.summary_files.len(),
         "summary",
     )?;
-    if manifest.schema_version >= sona_core::backup::BACKUP_SCHEMA_VERSION {
+    if manifest.schema_version >= sona_core::backup::BACKUP_LEGACY_SCHEMA_VERSION_V4 {
         ensure_count(
             manifest.counts.automation_rules,
             dataset.automation.rules.len(),
@@ -291,6 +345,11 @@ fn validate_manifest_counts(
         manifest.counts.automation_processed_entries,
         dataset.automation.processed_entries.len(),
         "processed-entry",
+    )?;
+    ensure_count(
+        manifest.counts.credentials,
+        dataset.credentials.len(),
+        "credential",
     )?;
     ensure_count(manifest.counts.analytics_files, 1, "analytics")
 }

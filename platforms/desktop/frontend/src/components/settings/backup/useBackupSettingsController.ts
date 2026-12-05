@@ -9,6 +9,8 @@ import { useBatchQueueStore } from '../../../stores/batchQueueStore';
 import { useDialogStore } from '../../../stores/dialogStore';
 import { useTranscriptRuntimeStore } from '../../../stores/transcriptRuntimeStore';
 import type { PreparedBackupImport } from '../../../types/backup';
+import { defaultSyncCredentialScopes, type SyncCredentialScopes } from '../../../types/sync';
+import { extractErrorMessage } from '../../../utils/errorUtils';
 import { buildBackupImportDetails, runPreparedBackupImportFlow } from './backupImportFlow';
 
 export type BackupBusyAction = 'export' | 'import';
@@ -22,20 +24,39 @@ interface UseBackupSettingsControllerResult {
   backupBlockerHint: string;
   busyAction: BackupBusyAction | null;
   isBackupBlocked: boolean;
+  includeCredentials: boolean;
+  setIncludeCredentials: (include: boolean) => void;
+  credentialScopes: SyncCredentialScopes;
+  setCredentialScopes: (scopes: SyncCredentialScopes) => void;
   handleExportBackup: () => Promise<void>;
   handleImportBackup: () => Promise<void>;
+}
+
+function isBackupPasswordRequiredError(error: unknown): boolean {
+  const message = extractErrorMessage(error).toLowerCase();
+  return (
+    message.includes('requires a password') ||
+    message.includes('encrypted and requires') ||
+    message.includes('passwordrequired')
+  );
 }
 
 export function useBackupSettingsController(): UseBackupSettingsControllerResult {
   const { t } = useTranslation();
   const alert = useDialogStore((state) => state.alert);
   const confirm = useDialogStore((state) => state.confirm);
+  const prompt = useDialogStore((state) => state.prompt);
   const showError = useDialogStore((state) => state.showError);
   const isRecording = useTranscriptRuntimeStore((state) => state.isRecording);
   const hasBlockingQueueItems = useBatchQueueStore((state) =>
     state.queueItems.some((item) => item.status === 'pending' || item.status === 'processing')
   );
   const [busyAction, setBusyAction] = React.useState<BackupBusyAction | null>(null);
+  const [includeCredentials, setIncludeCredentials] = React.useState(false);
+  const [credentialScopes, setCredentialScopes] = React.useState<SyncCredentialScopes>(() =>
+    defaultSyncCredentialScopes('standard')
+  );
+
   const blocker = isRecording ? 'recording' : hasBlockingQueueItems ? 'batch' : null;
   const backupBlockerHint =
     blocker === 'recording'
@@ -96,7 +117,36 @@ export function useBackupSettingsController(): UseBackupSettingsControllerResult
     async () =>
       runAction('export', async () => {
         try {
-          const result = await backupService.exportBackup();
+          let encryptionPassword: string | undefined;
+          if (includeCredentials) {
+            const entered = await prompt(
+              t('settings.backup.export_password_prompt', {
+                defaultValue:
+                  'Enter an encryption password to protect API keys & secrets inside this backup archive:',
+              }),
+              {
+                title: t('settings.backup.export_password_title', {
+                  defaultValue: 'Encrypt Backup Archive',
+                }),
+                inputPlaceholder: t('settings.backup.password_placeholder', {
+                  defaultValue: 'Backup encryption password',
+                }),
+                inputType: 'password',
+                confirmLabel: t('common.continue', { defaultValue: 'Continue' }),
+                cancelLabel: t('common.cancel'),
+              }
+            );
+            if (!entered?.trim()) {
+              return;
+            }
+            encryptionPassword = entered;
+          }
+
+          const result = await backupService.exportBackup({
+            includeCredentials,
+            encryptionPassword,
+            credentialScopes: includeCredentials ? credentialScopes : undefined,
+          });
           if (result) {
             await alert(
               t('settings.backup.export_success', {
@@ -112,14 +162,53 @@ export function useBackupSettingsController(): UseBackupSettingsControllerResult
           await reportError('backup.export_failed', 'errors.backup.export_failed', error);
         }
       }),
-    [alert, reportError, runAction, t]
+    [alert, credentialScopes, includeCredentials, prompt, reportError, runAction, t]
   );
+
+  const prepareImportWithOptionalPassword = React.useCallback(async () => {
+    const hasPicker = typeof backupService.pickImportArchivePath === 'function';
+    const archivePath = hasPicker ? await backupService.pickImportArchivePath() : undefined;
+    if (hasPicker && !archivePath) {
+      return null;
+    }
+
+    const prepareArgs = archivePath ? { archivePath } : undefined;
+    const initial = await backupService.prepareImportBackup(prepareArgs).catch(async (error) => {
+      if (!isBackupPasswordRequiredError(error)) {
+        throw error;
+      }
+      const password = await prompt(
+        t('settings.backup.import_password_prompt', {
+          defaultValue: 'This backup archive is encrypted. Enter its password to unlock:',
+        }),
+        {
+          title: t('settings.backup.import_password_title', {
+            defaultValue: 'Unlock Encrypted Backup',
+          }),
+          inputPlaceholder: t('settings.backup.password_placeholder', {
+            defaultValue: 'Backup encryption password',
+          }),
+          inputType: 'password',
+          confirmLabel: t('settings.backup.unlock_button', { defaultValue: 'Unlock' }),
+          cancelLabel: t('common.cancel'),
+        }
+      );
+      if (!password) {
+        return null;
+      }
+      return backupService.prepareImportBackup({
+        ...(archivePath ? { archivePath } : {}),
+        password,
+      });
+    });
+    return initial;
+  }, [prompt, t]);
 
   const handleImportBackup = React.useCallback(
     async () =>
       runAction('import', async () => {
         await runPreparedBackupImportFlow({
-          prepare: () => backupService.prepareImportBackup(),
+          prepare: prepareImportWithOptionalPassword,
           confirm: confirmImport,
           ...preparedBackupImportActions,
           alertSuccess: () =>
@@ -133,13 +222,17 @@ export function useBackupSettingsController(): UseBackupSettingsControllerResult
             reportError('backup.import_failed', 'errors.backup.import_failed', error),
         });
       }),
-    [alert, confirmImport, reportError, runAction, t]
+    [alert, confirmImport, prepareImportWithOptionalPassword, reportError, runAction, t]
   );
 
   return {
     backupBlockerHint,
     busyAction,
     isBackupBlocked: blocker !== null,
+    includeCredentials,
+    setIncludeCredentials,
+    credentialScopes,
+    setCredentialScopes,
     handleExportBackup,
     handleImportBackup,
   };

@@ -487,10 +487,13 @@ export function Settings({
           el = modal?.querySelector<HTMLElement>(`#settings-panel-migrated-${tool}`) ?? null;
         } else {
           el = modal?.querySelector<HTMLElement>(`#${targetId}`) ?? null;
-          const isSyncDisabledCardPresent =
-            hit.tab === 'sync' && Boolean(modal?.querySelector('.sync-disabled-feature-card'));
-          if (!el && hit.tab === 'sync' && isSyncDisabledCardPresent) {
-            el = modal?.querySelector<HTMLElement>('#settings-sync-toggle') ?? null;
+          if (
+            !el &&
+            hit.tab === 'sync' &&
+            hit.fallbackTargetId &&
+            modal?.querySelector('.sync-setup-clean, .sync-lock-card, .sync-banner-row')
+          ) {
+            el = modal?.querySelector<HTMLElement>(`#${hit.fallbackTargetId}`) ?? null;
           }
         }
         if (el && !el.closest('[hidden]')) {

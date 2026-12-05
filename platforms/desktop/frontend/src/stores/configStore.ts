@@ -43,6 +43,9 @@ export const DEFAULT_CONFIG: AppConfig = {
   silentStart: false,
   autoCheckUpdates: true,
   enableCloudSync: false,
+  syncAutoEnabled: true,
+  syncIntervalMinutes: 5,
+  syncHeaderPillMode: 'always',
   logLevel: 'info',
 
   // Shortcuts
@@ -256,6 +259,9 @@ const UI_KEYS: (keyof UIConfig)[] = [
   'silentStart',
   'autoCheckUpdates',
   'enableCloudSync',
+  'syncAutoEnabled',
+  'syncIntervalMinutes',
+  'syncHeaderPillMode',
   'logLevel',
   'projectsViewMode',
 ];

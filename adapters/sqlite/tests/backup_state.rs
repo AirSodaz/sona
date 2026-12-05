@@ -419,6 +419,7 @@ fn restore_dataset(dataset: BackupDataset, import_id: &str) -> BackupRestoreData
         history: dataset.history,
         automation: dataset.automation,
         analytics_content: dataset.analytics_content,
+        credentials: dataset.credentials,
     }
 }
 

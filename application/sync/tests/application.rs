@@ -1,23 +1,26 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use sona_core::ports::time::{ClockError, ClockPort};
 use sona_core::sync::{
-    SyncDeleteResult, SyncError, SyncLifecycleState, SyncListPage, SyncLocalRepository,
-    SyncLocalRuntimeState, SyncObject, SyncObjectKey, SyncObjectMetadata, SyncObjectPrefix,
-    SyncObjectStore, SyncObjectStoreCapabilities, SyncOperation, SyncPresetV1,
-    SyncPublishedCheckpoint, SyncPublishedSegment, SyncPutResult, SyncRemoteApplyResult,
-    SyncRemoteSegment, SyncRepositoryFactory, SyncRunResult, SyncSecretStore,
+    CredentialCategory, LocalCredentialRecord, SYNC_LEGACY_PROTOCOL_VERSION_V2,
+    SYNC_PROTOCOL_VERSION, StoredCredentialEnvelope, SyncCredentialStorePort, SyncDeleteResult,
+    SyncError, SyncLifecycleState, SyncListPage, SyncLocalRepository, SyncLocalRuntimeState,
+    SyncObject, SyncObjectKey, SyncObjectMetadata, SyncObjectPrefix, SyncObjectStore,
+    SyncObjectStoreCapabilities, SyncOperation, SyncPresetV1, SyncPublishedCheckpoint,
+    SyncPublishedSegment, SyncPutResult, SyncRemoteApplyResult, SyncRemoteSegment,
+    SyncRepositoryFactory, SyncRunResult, SyncScopeConfig, SyncSecretStore,
+    SyncedCredentialPayload,
 };
 use sona_sqlite::{Database, SqliteSyncRepositoryFactory as RealSqliteSyncRepositoryFactory};
 use sona_sync::{
-    JsonFileSyncConfigStore, OpenedRemoteVault, SyncApplication, SyncApplicationConfig,
-    SyncApplicationEnvironment, SyncApplicationError, SyncConfigStore, SyncPresetChangeError,
-    SyncProvider, SyncProviderFactory, SyncProviderInput, SyncProviderRegistry, SyncRetryState,
-    SyncStatusContext, apply_sync_run_result, build_sync_status, change_sync_preset,
-    create_remote_vault, disabled_sync_status,
+    JsonFileSyncConfigStore, OpenedRemoteVault, PairingSecretMode, SyncApplication,
+    SyncApplicationConfig, SyncApplicationEnvironment, SyncApplicationError, SyncConfigStore,
+    SyncPresetChangeError, SyncProvider, SyncProviderFactory, SyncProviderInput,
+    SyncProviderRegistry, SyncRetryState, SyncStatusContext, apply_sync_run_result,
+    build_sync_status, change_sync_preset, create_remote_vault, disabled_sync_status,
 };
 use tokio::sync::Notify;
 const TEST_MASTER_PASSWORD: &str = "test-sync-master-password";
@@ -52,11 +55,16 @@ struct MemoryStore {
     objects: Mutex<BTreeMap<String, (Vec<u8>, String)>>,
     compare_calls: AtomicUsize,
     fail_compare_call: Mutex<Option<usize>>,
+    fail_list: AtomicBool,
 }
 
 impl MemoryStore {
     fn fail_compare_call(&self, call: usize) {
         *self.fail_compare_call.lock().unwrap() = Some(call);
+    }
+
+    fn set_fail_list(&self, fail: bool) {
+        self.fail_list.store(fail, Ordering::SeqCst);
     }
 }
 
@@ -75,6 +83,9 @@ impl SyncObjectStore for MemoryStore {
         prefix: &SyncObjectPrefix,
         _continuation: Option<&str>,
     ) -> Result<SyncListPage, SyncError> {
+        if self.fail_list.load(Ordering::SeqCst) {
+            return Err(SyncError::ObjectStore("simulated list failure".to_string()));
+        }
         let objects = self.objects.lock().unwrap();
         let matched = objects
             .iter()
@@ -188,6 +199,7 @@ impl SyncLocalRepository for PresetRepository {
             vault_id: "vault-a".to_string(),
             device_id: "device-a".to_string(),
             preset: *self.preset.lock().unwrap(),
+            scope: SyncScopeConfig::from_preset(*self.preset.lock().unwrap()),
             next_sequence: 1,
             previous_cipher_hash: None,
             remote_cursors: BTreeMap::new(),
@@ -243,6 +255,23 @@ impl SyncLocalRepository for PresetRepository {
             ));
         }
         *self.preset.lock().unwrap() = preset;
+        Ok(())
+    }
+
+    fn update_scope(&self, _scope: &SyncScopeConfig) -> Result<(), SyncError> {
+        Ok(())
+    }
+
+    fn load_credential_envelopes(&self) -> Result<Vec<StoredCredentialEnvelope>, SyncError> {
+        Ok(Vec::new())
+    }
+
+    fn record_credential_envelope_changes(
+        &self,
+        _upserts: &[(String, String)],
+        _deletes: &[String],
+        _now_ms: u64,
+    ) -> Result<(), SyncError> {
         Ok(())
     }
 }
@@ -670,9 +699,11 @@ async fn application_manual_lock_suppresses_restore_until_restart() {
     let factory = Arc::new(sqlite_sync_repository_factory(Arc::new(
         Database::open_in_memory().unwrap(),
     )));
-    let providers = SyncProviderRegistry::new([
-        Arc::new(TestProviderFactory::default()) as Arc<dyn SyncProviderFactory>
-    ]);
+    let store = Arc::new(MemoryStore::default());
+    store.set_fail_list(true);
+    let providers = SyncProviderRegistry::new([Arc::new(TestProviderFactory {
+        store: store.clone(),
+    }) as Arc<dyn SyncProviderFactory>]);
     let application = SyncApplication::new(
         config.clone(),
         factory.clone(),
@@ -739,7 +770,10 @@ async fn application_manual_lock_suppresses_restore_until_restart() {
 
 #[tokio::test]
 async fn application_owns_join_unlock_pause_and_disconnect_lifecycle() {
-    let provider_factory = Arc::new(TestProviderFactory::default());
+    let store = Arc::new(MemoryStore::default());
+    let provider_factory = Arc::new(TestProviderFactory {
+        store: store.clone(),
+    });
     let providers =
         SyncProviderRegistry::new([provider_factory.clone() as Arc<dyn SyncProviderFactory>]);
     let source = SyncApplication::new(
@@ -793,6 +827,7 @@ async fn application_owns_join_unlock_pause_and_disconnect_lifecycle() {
         .unwrap();
     assert_eq!(preview.remote_operation_count, 0);
 
+    store.set_fail_list(true);
     let join_error = joining
         .join(provider_input(), "vault-shared", "old-password")
         .await
@@ -1294,4 +1329,803 @@ async fn pairing_info_extracts_s3_provider_fields() {
     assert_eq!(pairing_info.remote_root.as_deref(), Some("sona"));
     assert_eq!(pairing_info.access_key_id.as_deref(), Some("AKIA123"));
     assert_eq!(pairing_info.force_path_style, Some(true));
+}
+
+#[derive(Default)]
+struct MemoryCredentialPort {
+    records: Mutex<BTreeMap<String, LocalCredentialRecord>>,
+    ignore_categories: Mutex<BTreeSet<CredentialCategory>>,
+    fail_list: Mutex<bool>,
+    fail_upsert: Mutex<bool>,
+}
+
+#[async_trait]
+impl SyncCredentialStorePort for MemoryCredentialPort {
+    async fn list_local_credentials(&self) -> Result<Vec<LocalCredentialRecord>, SyncError> {
+        if *self.fail_list.lock().unwrap() {
+            return Err(SyncError::LocalRepository(
+                "simulated credential read failure".to_string(),
+            ));
+        }
+        Ok(self.records.lock().unwrap().values().cloned().collect())
+    }
+
+    async fn upsert_local_credential(
+        &self,
+        record: &LocalCredentialRecord,
+    ) -> Result<bool, SyncError> {
+        if *self.fail_upsert.lock().unwrap() {
+            return Err(SyncError::LocalRepository(
+                "simulated credential write failure".to_string(),
+            ));
+        }
+        if self
+            .ignore_categories
+            .lock()
+            .unwrap()
+            .contains(&record.payload.category)
+        {
+            return Ok(false);
+        }
+        self.records
+            .lock()
+            .unwrap()
+            .insert(record.entity_id.clone(), record.clone());
+        Ok(true)
+    }
+
+    async fn delete_local_credential(&self, entity_id: &str) -> Result<(), SyncError> {
+        self.records.lock().unwrap().remove(entity_id);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn encrypted_pairing_and_single_password_unlock_syncs_credentials_across_devices() {
+    let store = Arc::new(MemoryStore::default());
+    let provider_factory_a = Arc::new(TestProviderFactory {
+        store: store.clone(),
+    });
+    let cred_a = Arc::new(MemoryCredentialPort::default());
+    cred_a.records.lock().unwrap().insert(
+        "llm_provider::openai".to_string(),
+        LocalCredentialRecord {
+            entity_id: "llm_provider::openai".to_string(),
+            payload: SyncedCredentialPayload {
+                category: CredentialCategory::LlmProvider,
+                target_id: "openai".to_string(),
+                fields: BTreeMap::from([("apiKey".to_string(), "sk-live-secret".to_string())]),
+                updated_at_ms: 1_000,
+            },
+        },
+    );
+
+    let app_a = SyncApplication::new(
+        Arc::new(MemoryConfigStore::default()),
+        Arc::new(sqlite_sync_repository_factory(Arc::new(
+            Database::open_in_memory().unwrap(),
+        ))),
+        SyncProviderRegistry::new([provider_factory_a as Arc<dyn SyncProviderFactory>]),
+        Arc::new(MemorySecretStore::default()),
+        Arc::new(FixedEnvironment::new(["device-a"])),
+    )
+    .with_credential_store(cred_a.clone());
+
+    let provider_input = SyncProviderInput {
+        provider_id: "test".to_string(),
+        configuration: serde_json::json!({
+            "serverUrl": "https://dav.example.com/",
+            "remoteRoot": "Sona",
+            "username": "alice",
+            "password": "provider-secret-password",
+        }),
+    };
+    app_a
+        .create_with_scope(
+            provider_input,
+            Some("vault-cred".to_string()),
+            SyncScopeConfig::from_preset(SyncPresetV1::Standard),
+            TEST_MASTER_PASSWORD,
+            false,
+        )
+        .await
+        .unwrap();
+
+    app_a.lock().await.unwrap();
+    assert!(app_a.has_saved_provider_credential().await.unwrap());
+    let unlocked = app_a
+        .unlock_with_password(Vec::new(), TEST_MASTER_PASSWORD)
+        .await
+        .unwrap();
+    assert_eq!(unlocked.state, SyncLifecycleState::Idle);
+
+    let bundle = app_a
+        .create_pairing_bundle(PairingSecretMode::Pin, true, None)
+        .await
+        .unwrap();
+    let pin = bundle.pin.expect("pin must be generated");
+
+    let provider_factory_b = Arc::new(TestProviderFactory {
+        store: store.clone(),
+    });
+    let cred_b = Arc::new(MemoryCredentialPort::default());
+    let app_b = SyncApplication::new(
+        Arc::new(MemoryConfigStore::default()),
+        Arc::new(sqlite_sync_repository_factory(Arc::new(
+            Database::open_in_memory().unwrap(),
+        ))),
+        SyncProviderRegistry::new([provider_factory_b as Arc<dyn SyncProviderFactory>]),
+        Arc::new(MemorySecretStore::default()),
+        Arc::new(FixedEnvironment::new(["device-b"])),
+    )
+    .with_credential_store(cred_b.clone());
+
+    app_b
+        .join_with_pairing_token(&bundle.token, &pin, None, None)
+        .await
+        .unwrap();
+
+    let synced_cred = cred_b
+        .records
+        .lock()
+        .unwrap()
+        .get("llm_provider::openai")
+        .cloned()
+        .expect("LLM credential should be decrypted and stored on device B");
+    assert_eq!(
+        synced_cred.payload.fields.get("apiKey").map(String::as_str),
+        Some("sk-live-secret")
+    );
+    assert_eq!(SYNC_PROTOCOL_VERSION, 3);
+    assert_ne!(SYNC_LEGACY_PROTOCOL_VERSION_V2, SYNC_PROTOCOL_VERSION);
+}
+
+#[tokio::test]
+async fn update_provider_config_preserves_device_id_and_rejects_missing_vault() {
+    let config = Arc::new(MemoryConfigStore::default());
+    let secrets = Arc::new(MemorySecretStore::default());
+    let factory = Arc::new(sqlite_sync_repository_factory(Arc::new(
+        Database::open_in_memory().unwrap(),
+    )));
+    let store = Arc::new(MemoryStore::default());
+    let empty_store = Arc::new(MemoryStore::default());
+    let providers = SyncProviderRegistry::new([Arc::new(TestProviderFactory {
+        store: store.clone(),
+    }) as Arc<dyn SyncProviderFactory>]);
+    let application = SyncApplication::new(
+        config.clone(),
+        factory,
+        providers,
+        secrets.clone(),
+        Arc::new(FixedEnvironment::new(["device-preserve-1"])),
+    );
+
+    let created = application
+        .create_with_scope(
+            SyncProviderInput {
+                provider_id: "test".to_string(),
+                configuration: serde_json::json!({
+                    "serverUrl": "https://dav.example.com/",
+                    "remoteRoot": "Sona",
+                    "username": "alice",
+                    "password": "old-password",
+                }),
+            },
+            Some("vault-upd".to_string()),
+            SyncScopeConfig::from_preset(SyncPresetV1::Standard),
+            TEST_MASTER_PASSWORD,
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(created.device_id, "device-preserve-1");
+
+    let updated = application
+        .update_provider_config(SyncProviderInput {
+            provider_id: "test".to_string(),
+            configuration: serde_json::json!({
+                "serverUrl": "https://dav2.example.com/",
+                "remoteRoot": "Sona",
+                "username": "alice",
+                "password": "new-password",
+            }),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        updated.server_url.as_deref(),
+        Some("https://dav2.example.com/")
+    );
+    assert_eq!(
+        config.load().unwrap().unwrap().device_id,
+        "device-preserve-1"
+    );
+
+    // Reject provider pointing to an empty storage without this vault.
+    let empty_app = SyncApplication::new(
+        config,
+        Arc::new(sqlite_sync_repository_factory(Arc::new(
+            Database::open_in_memory().unwrap(),
+        ))),
+        SyncProviderRegistry::new([
+            Arc::new(TestProviderFactory { store: empty_store }) as Arc<dyn SyncProviderFactory>
+        ]),
+        secrets,
+        Arc::new(FixedEnvironment::new(["unused"])),
+    );
+    let err = empty_app
+        .update_provider_config(SyncProviderInput {
+            provider_id: "test".to_string(),
+            configuration: serde_json::json!({
+                "serverUrl": "https://empty.example.com/",
+                "remoteRoot": "Sona",
+                "username": "alice",
+                "password": "new-password",
+            }),
+        })
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("vault-upd"));
+}
+
+#[tokio::test]
+async fn device_registry_and_activity_logs_round_trip_across_devices() {
+    let store = Arc::new(MemoryStore::default());
+    let provider_input = SyncProviderInput {
+        provider_id: "test".to_string(),
+        configuration: serde_json::json!({
+            "serverUrl": "https://dav.example.com/",
+            "remoteRoot": "Sona",
+            "username": "alice",
+            "password": "secret",
+        }),
+    };
+
+    let app_a = SyncApplication::new(
+        Arc::new(MemoryConfigStore::default()),
+        Arc::new(sqlite_sync_repository_factory(Arc::new(
+            Database::open_in_memory().unwrap(),
+        ))),
+        SyncProviderRegistry::new([Arc::new(TestProviderFactory {
+            store: store.clone(),
+        }) as Arc<dyn SyncProviderFactory>]),
+        Arc::new(MemorySecretStore::default()),
+        Arc::new(FixedEnvironment::new(["dev-a"])),
+    );
+    app_a
+        .create_with_scope(
+            provider_input.clone(),
+            Some("vault-dev".to_string()),
+            SyncScopeConfig::from_preset(SyncPresetV1::Standard),
+            TEST_MASTER_PASSWORD,
+            false,
+        )
+        .await
+        .unwrap();
+    app_a.rename_current_device("Work Laptop").await.unwrap();
+
+    let app_b = SyncApplication::new(
+        Arc::new(MemoryConfigStore::default()),
+        Arc::new(sqlite_sync_repository_factory(Arc::new(
+            Database::open_in_memory().unwrap(),
+        ))),
+        SyncProviderRegistry::new([Arc::new(TestProviderFactory {
+            store: store.clone(),
+        }) as Arc<dyn SyncProviderFactory>]),
+        Arc::new(MemorySecretStore::default()),
+        Arc::new(FixedEnvironment::new(["dev-b"])),
+    );
+    app_b
+        .join_with_scope(provider_input, "vault-dev", TEST_MASTER_PASSWORD, None)
+        .await
+        .unwrap();
+    app_b.rename_current_device("Pixel Phone").await.unwrap();
+
+    let devices_on_a = app_a.list_devices().await.unwrap();
+    assert_eq!(devices_on_a.len(), 2);
+    assert!(
+        devices_on_a.iter().any(|d| d.device_id == "dev-a"
+            && d.display_name == "Work Laptop"
+            && d.is_current_device)
+    );
+    assert!(devices_on_a.iter().any(|d| d.device_id == "dev-b"
+        && d.display_name == "Pixel Phone"
+        && !d.is_current_device));
+
+    let logs = app_b.list_activity_logs(10).unwrap();
+    assert!(!logs.is_empty());
+
+    // Cannot remove current device, can remove peer device.
+    assert!(app_a.remove_device("dev-a").await.is_err());
+    app_a.remove_device("dev-b").await.unwrap();
+    let after_remove = app_a.list_devices().await.unwrap();
+    assert_eq!(after_remove.len(), 1);
+    assert_eq!(after_remove[0].device_id, "dev-a");
+}
+
+#[tokio::test]
+async fn enabling_credentials_scope_later_preserves_remote_credentials_and_allows_subsequent_local_delete()
+ {
+    let store = Arc::new(MemoryStore::default());
+    let cred_a = Arc::new(MemoryCredentialPort::default());
+    cred_a.records.lock().unwrap().insert(
+        "llm_provider::openai".to_string(),
+        LocalCredentialRecord {
+            entity_id: "llm_provider::openai".to_string(),
+            payload: SyncedCredentialPayload {
+                category: CredentialCategory::LlmProvider,
+                target_id: "openai".to_string(),
+                fields: BTreeMap::from([("apiKey".to_string(), "sk-remote-keep".to_string())]),
+                updated_at_ms: 1_000,
+            },
+        },
+    );
+
+    let app_a = SyncApplication::new(
+        Arc::new(MemoryConfigStore::default()),
+        Arc::new(sqlite_sync_repository_factory(Arc::new(
+            Database::open_in_memory().unwrap(),
+        ))),
+        SyncProviderRegistry::new([Arc::new(TestProviderFactory {
+            store: store.clone(),
+        }) as Arc<dyn SyncProviderFactory>]),
+        Arc::new(MemorySecretStore::default()),
+        Arc::new(FixedEnvironment::new(["dev-a"])),
+    )
+    .with_credential_store(cred_a.clone());
+
+    let provider_input = SyncProviderInput {
+        provider_id: "test".to_string(),
+        configuration: serde_json::json!({
+            "serverUrl": "https://dav.example.com/",
+            "remoteRoot": "Sona",
+            "username": "alice",
+            "password": "secret",
+        }),
+    };
+    app_a
+        .create_with_scope(
+            provider_input.clone(),
+            Some("vault-later".to_string()),
+            SyncScopeConfig::from_preset(SyncPresetV1::Standard),
+            TEST_MASTER_PASSWORD,
+            false,
+        )
+        .await
+        .unwrap();
+    app_a
+        .run_with_trigger(sona_core::sync::SyncActivityTrigger::Manual)
+        .await
+        .unwrap();
+
+    // Device B joins with custom scope (all credentials disabled -> preset snapshot is None).
+    let cred_b = Arc::new(MemoryCredentialPort::default());
+    let app_b = SyncApplication::new(
+        Arc::new(MemoryConfigStore::default()),
+        Arc::new(sqlite_sync_repository_factory(Arc::new(
+            Database::open_in_memory().unwrap(),
+        ))),
+        SyncProviderRegistry::new([Arc::new(TestProviderFactory {
+            store: store.clone(),
+        }) as Arc<dyn SyncProviderFactory>]),
+        Arc::new(MemorySecretStore::default()),
+        Arc::new(FixedEnvironment::new(["dev-b"])),
+    )
+    .with_credential_store(cred_b.clone());
+
+    let mut no_secrets_scope = SyncScopeConfig::from_preset(SyncPresetV1::Standard);
+    no_secrets_scope.credentials = sona_core::sync::SyncCredentialScopes::none();
+    let _joined = app_b
+        .join_with_scope(
+            provider_input,
+            "vault-later",
+            TEST_MASTER_PASSWORD,
+            Some(no_secrets_scope),
+        )
+        .await
+        .unwrap();
+    assert_eq!(app_b.status().await.unwrap().preset, None);
+
+    // Pull while credentials scope is disabled: credential is stored unapplied in SQLite, not in cred_b.
+    app_b
+        .run_with_trigger(sona_core::sync::SyncActivityTrigger::Manual)
+        .await
+        .unwrap();
+    assert!(cred_b.records.lock().unwrap().is_empty());
+
+    // Lock Device B, enable credentials while locked, unlock, then sync: must materialize instead of deleting!
+    app_b.lock().await.unwrap();
+    let mut enabled_scope = no_secrets_scope;
+    enabled_scope.credentials.llm_providers = true;
+    let updated_status = app_b.update_scope(enabled_scope).await.unwrap();
+    assert_eq!(updated_status.preset, None);
+    app_b
+        .unlock_with_password(Vec::new(), TEST_MASTER_PASSWORD)
+        .await
+        .unwrap();
+    app_b
+        .run_with_trigger(sona_core::sync::SyncActivityTrigger::Manual)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        cred_b
+            .records
+            .lock()
+            .unwrap()
+            .get("llm_provider::openai")
+            .and_then(|r| r.payload.fields.get("apiKey"))
+            .map(String::as_str),
+        Some("sk-remote-keep")
+    );
+    app_a
+        .run_with_trigger(sona_core::sync::SyncActivityTrigger::Manual)
+        .await
+        .unwrap();
+    assert!(
+        cred_a
+            .records
+            .lock()
+            .unwrap()
+            .contains_key("llm_provider::openai"),
+        "enabling credential sync on B must NOT delete A's remote credential"
+    );
+
+    // Subsequent genuine local deletion on B must still propagate tombstone to A.
+    cred_b
+        .records
+        .lock()
+        .unwrap()
+        .remove("llm_provider::openai");
+    app_b
+        .run_with_trigger(sona_core::sync::SyncActivityTrigger::Manual)
+        .await
+        .unwrap();
+    app_a
+        .run_with_trigger(sona_core::sync::SyncActivityTrigger::Manual)
+        .await
+        .unwrap();
+    assert!(
+        !cred_a
+            .records
+            .lock()
+            .unwrap()
+            .contains_key("llm_provider::openai"),
+        "explicit local deletion after sync must still delete remotely"
+    );
+}
+
+#[tokio::test]
+async fn ignored_remote_credential_is_never_marked_applied_or_deleted_by_peer() {
+    let store = Arc::new(MemoryStore::default());
+    let cred_a = Arc::new(MemoryCredentialPort::default());
+    cred_a.records.lock().unwrap().insert(
+        "media_server::0".to_string(),
+        LocalCredentialRecord {
+            entity_id: "media_server::0".to_string(),
+            payload: SyncedCredentialPayload {
+                category: CredentialCategory::MediaServer,
+                target_id: "0".to_string(),
+                fields: BTreeMap::from([("apiKey".to_string(), "emby-secret".to_string())]),
+                updated_at_ms: 1_000,
+            },
+        },
+    );
+
+    let app_a = SyncApplication::new(
+        Arc::new(MemoryConfigStore::default()),
+        Arc::new(sqlite_sync_repository_factory(Arc::new(
+            Database::open_in_memory().unwrap(),
+        ))),
+        SyncProviderRegistry::new([Arc::new(TestProviderFactory {
+            store: store.clone(),
+        }) as Arc<dyn SyncProviderFactory>]),
+        Arc::new(MemorySecretStore::default()),
+        Arc::new(FixedEnvironment::new(["dev-a"])),
+    )
+    .with_credential_store(cred_a.clone());
+
+    let provider_input = SyncProviderInput {
+        provider_id: "test".to_string(),
+        configuration: serde_json::json!({
+            "serverUrl": "https://dav.example.com/",
+            "remoteRoot": "Sona",
+            "username": "alice",
+            "password": "provider-secret-password",
+        }),
+    };
+
+    app_a
+        .create_with_scope(
+            provider_input.clone(),
+            Some("vault-ignored-cred".to_string()),
+            SyncScopeConfig::from_preset(SyncPresetV1::Full),
+            TEST_MASTER_PASSWORD,
+            false,
+        )
+        .await
+        .unwrap();
+    app_a
+        .run_with_trigger(sona_core::sync::SyncActivityTrigger::Manual)
+        .await
+        .unwrap();
+
+    // Device B mimics Android/Desktop-without-target-object returning Ok(false) for `MediaServer`.
+    let cred_b = Arc::new(MemoryCredentialPort::default());
+    cred_b
+        .ignore_categories
+        .lock()
+        .unwrap()
+        .insert(CredentialCategory::MediaServer);
+
+    let app_b = SyncApplication::new(
+        Arc::new(MemoryConfigStore::default()),
+        Arc::new(sqlite_sync_repository_factory(Arc::new(
+            Database::open_in_memory().unwrap(),
+        ))),
+        SyncProviderRegistry::new([Arc::new(TestProviderFactory {
+            store: store.clone(),
+        }) as Arc<dyn SyncProviderFactory>]),
+        Arc::new(MemorySecretStore::default()),
+        Arc::new(FixedEnvironment::new(["dev-b"])),
+    )
+    .with_credential_store(cred_b.clone());
+
+    app_b
+        .join_with_scope(
+            provider_input,
+            "vault-ignored-cred",
+            TEST_MASTER_PASSWORD,
+            Some(SyncScopeConfig::from_preset(SyncPresetV1::Full)),
+        )
+        .await
+        .unwrap();
+
+    // Sync multiple times on B; B must never emit a DeleteEntity tombstone for `media_server::0`.
+    app_b
+        .run_with_trigger(sona_core::sync::SyncActivityTrigger::Manual)
+        .await
+        .unwrap();
+    app_b
+        .run_with_trigger(sona_core::sync::SyncActivityTrigger::Manual)
+        .await
+        .unwrap();
+    app_a
+        .run_with_trigger(sona_core::sync::SyncActivityTrigger::Manual)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        cred_a
+            .records
+            .lock()
+            .unwrap()
+            .get("media_server::0")
+            .and_then(|r| r.payload.fields.get("apiKey"))
+            .map(String::as_str),
+        Some("emby-secret")
+    );
+}
+
+#[tokio::test]
+async fn credential_reconciliation_failures_persist_retry_and_activity_logs() {
+    let store = Arc::new(MemoryStore::default());
+    let cred_a = Arc::new(MemoryCredentialPort::default());
+    let app_a = SyncApplication::new(
+        Arc::new(MemoryConfigStore::default()),
+        Arc::new(sqlite_sync_repository_factory(Arc::new(
+            Database::open_in_memory().unwrap(),
+        ))),
+        SyncProviderRegistry::new([Arc::new(TestProviderFactory {
+            store: store.clone(),
+        }) as Arc<dyn SyncProviderFactory>]),
+        Arc::new(MemorySecretStore::default()),
+        Arc::new(FixedEnvironment::new(["dev-a"])),
+    )
+    .with_credential_store(cred_a.clone());
+
+    let provider_input = SyncProviderInput {
+        provider_id: "test".to_string(),
+        configuration: serde_json::json!({
+            "serverUrl": "https://dav.example.com/",
+            "remoteRoot": "Sona",
+            "username": "alice",
+            "password": "provider-secret-password",
+        }),
+    };
+    app_a
+        .create_with_scope(
+            provider_input,
+            Some("vault-reconcile-err".to_string()),
+            SyncScopeConfig::from_preset(SyncPresetV1::Standard),
+            TEST_MASTER_PASSWORD,
+            false,
+        )
+        .await
+        .unwrap();
+
+    *cred_a.fail_list.lock().unwrap() = true;
+    let err = app_a
+        .run_with_trigger(sona_core::sync::SyncActivityTrigger::Manual)
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("simulated credential read failure")
+    );
+
+    let status = app_a.status().await.unwrap();
+    assert!(status.last_error.is_some());
+    assert!(status.next_retry_at_ms.is_some());
+    let logs = app_a.list_activity_logs(10).unwrap();
+    assert_eq!(logs[0].outcome, sona_core::sync::SyncActivityOutcome::Error);
+    assert_eq!(
+        logs[0].error_code.as_deref(),
+        Some("local_repository_error")
+    );
+}
+
+#[tokio::test]
+async fn removed_device_locks_on_sync_without_unrevoking_and_rejoins_on_unlock() {
+    let store = Arc::new(MemoryStore::default());
+    let provider_input = SyncProviderInput {
+        provider_id: "test".to_string(),
+        configuration: serde_json::json!({
+            "serverUrl": "https://dav.example.com/",
+            "remoteRoot": "Sona",
+            "username": "alice",
+            "password": "provider-secret-password",
+        }),
+    };
+
+    let app_a = SyncApplication::new(
+        Arc::new(MemoryConfigStore::default()),
+        Arc::new(sqlite_sync_repository_factory(Arc::new(
+            Database::open_in_memory().unwrap(),
+        ))),
+        SyncProviderRegistry::new([Arc::new(TestProviderFactory {
+            store: store.clone(),
+        }) as Arc<dyn SyncProviderFactory>]),
+        Arc::new(MemorySecretStore::default()),
+        Arc::new(FixedEnvironment::new(["dev-a"])),
+    );
+    app_a
+        .create_with_scope(
+            provider_input.clone(),
+            Some("vault-revoke".to_string()),
+            SyncScopeConfig::from_preset(SyncPresetV1::Standard),
+            TEST_MASTER_PASSWORD,
+            false,
+        )
+        .await
+        .unwrap();
+
+    let app_b = SyncApplication::new(
+        Arc::new(MemoryConfigStore::default()),
+        Arc::new(sqlite_sync_repository_factory(Arc::new(
+            Database::open_in_memory().unwrap(),
+        ))),
+        SyncProviderRegistry::new([Arc::new(TestProviderFactory {
+            store: store.clone(),
+        }) as Arc<dyn SyncProviderFactory>]),
+        Arc::new(MemorySecretStore::default()),
+        Arc::new(FixedEnvironment::new(["dev-b"])),
+    );
+    app_b
+        .join_with_scope(provider_input, "vault-revoke", TEST_MASTER_PASSWORD, None)
+        .await
+        .unwrap();
+    app_b
+        .run_with_trigger(sona_core::sync::SyncActivityTrigger::Manual)
+        .await
+        .unwrap();
+
+    // Remove dev-b from dev-a; verify dev-b detects revocation, locks itself, and remains excluded.
+    app_a.remove_device("dev-b").await.unwrap();
+    let revoke_err = app_b
+        .run_with_trigger(sona_core::sync::SyncActivityTrigger::Manual)
+        .await
+        .unwrap_err();
+    assert!(revoke_err.to_string().contains("removed from the vault"));
+    assert_eq!(
+        app_b.status().await.unwrap().state,
+        sona_core::sync::SyncLifecycleState::Locked
+    );
+    let devices_after_sync = app_a.list_devices().await.unwrap();
+    assert_eq!(devices_after_sync.len(), 1);
+    assert_eq!(devices_after_sync[0].device_id, "dev-a");
+
+    // Re-unlocking dev-b with master password restores access and clears revoked status.
+    app_b
+        .unlock_with_password(Vec::new(), TEST_MASTER_PASSWORD)
+        .await
+        .unwrap();
+    app_b
+        .run_with_trigger(sona_core::sync::SyncActivityTrigger::Manual)
+        .await
+        .unwrap();
+    let devices_after_rejoin = app_a.list_devices().await.unwrap();
+    assert_eq!(devices_after_rejoin.len(), 2);
+}
+
+#[tokio::test]
+async fn master_password_pairing_verifies_vault_password_and_preserves_whitespace() {
+    let store = Arc::new(MemoryStore::default());
+    let entropy = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let password_with_space = format!(" {entropy} ");
+    let wrong_password = format!("other-{entropy}");
+    let provider_input = SyncProviderInput {
+        provider_id: "test".to_string(),
+        configuration: serde_json::json!({
+            "serverUrl": "https://dav.example.com/",
+            "remoteRoot": "Sona",
+            "username": "alice",
+            "password": "provider-secret-password",
+        }),
+    };
+
+    let app_a = SyncApplication::new(
+        Arc::new(MemoryConfigStore::default()),
+        Arc::new(sqlite_sync_repository_factory(Arc::new(
+            Database::open_in_memory().unwrap(),
+        ))),
+        SyncProviderRegistry::new([Arc::new(TestProviderFactory {
+            store: store.clone(),
+        }) as Arc<dyn SyncProviderFactory>]),
+        Arc::new(MemorySecretStore::default()),
+        Arc::new(FixedEnvironment::new(["dev-a"])),
+    );
+    app_a
+        .create_with_scope(
+            provider_input,
+            Some("vault-pairing-pw".to_string()),
+            SyncScopeConfig::from_preset(SyncPresetV1::Standard),
+            &password_with_space,
+            false,
+        )
+        .await
+        .unwrap();
+
+    // Wrong password must fail upfront during bundle generation.
+    let wrong_pw = app_a
+        .create_pairing_bundle(
+            PairingSecretMode::MasterPassword,
+            true,
+            Some(&wrong_password),
+        )
+        .await
+        .unwrap_err();
+    assert!(wrong_pw.to_string().contains("does not match"));
+
+    let bundle = app_a
+        .create_pairing_bundle(
+            PairingSecretMode::MasterPassword,
+            true,
+            Some(&password_with_space),
+        )
+        .await
+        .unwrap();
+
+    let app_b = SyncApplication::new(
+        Arc::new(MemoryConfigStore::default()),
+        Arc::new(sqlite_sync_repository_factory(Arc::new(
+            Database::open_in_memory().unwrap(),
+        ))),
+        SyncProviderRegistry::new([Arc::new(TestProviderFactory {
+            store: store.clone(),
+        }) as Arc<dyn SyncProviderFactory>]),
+        Arc::new(MemorySecretStore::default()),
+        Arc::new(FixedEnvironment::new(["dev-b"])),
+    );
+    app_b
+        .join_with_pairing_token(&bundle.token, &password_with_space, None, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        app_b.status().await.unwrap().vault_id.as_deref(),
+        Some("vault-pairing-pw")
+    );
 }

@@ -263,6 +263,20 @@ export const S3_PROVIDER_PRESETS: readonly S3ProviderPreset[] = [
   },
 ] as const;
 
+export function prefillEndpointTemplate(template: string): string {
+  if (!template) return '';
+  if (
+    template.includes('<') ||
+    template.includes('USERNAME') ||
+    template.includes('your-nas') ||
+    template.includes('your-alist') ||
+    template.includes('cloud.example.com')
+  ) {
+    return '';
+  }
+  return template;
+}
+
 export function detectS3ProviderPresetId(endpoint: string): WellKnownS3ProviderId {
   const { hostname, port } = parseUrlComponents(endpoint);
   if (matchesDomain(hostname, 'r2.cloudflarestorage.com')) return 'cloudflare-r2';

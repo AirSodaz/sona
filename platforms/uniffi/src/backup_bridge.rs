@@ -74,6 +74,9 @@ async fn run_export_archive(
             .export_archive(BackupExportRequest {
                 archive_path,
                 app_version,
+                include_credentials: false,
+                encryption_password: None,
+                credential_scopes: None,
             })
             .map_err(backup_error)
     })
@@ -93,7 +96,10 @@ async fn run_inspect_archive(archive_path: String) -> SonaCoreBindingResult<Prep
             SystemClock,
         );
         adapter
-            .inspect_archive(BackupInspectRequest { archive_path })
+            .inspect_archive(BackupInspectRequest {
+                archive_path,
+                password: None,
+            })
             .map_err(backup_error)
     })
     .await
@@ -125,6 +131,8 @@ async fn run_import_archive(
                 archive_path,
                 default_rule_set_name,
                 confirm_replace,
+                password: None,
+                restore_credentials: true,
             })
             .map_err(backup_error)
     })

@@ -16,7 +16,7 @@ use sona_core::backup::LegacyBackupProjectRecord;
 use sona_core::backup::{
     BackupApplyResult, BackupArchivePort, BackupDataset, BackupError, BackupExportRequest,
     BackupInspectRequest, BackupManifest, BackupManifestCounts, BackupManifestScopes,
-    BackupRestoreDataset, BackupStateRepository,
+    BackupPrepareImportRequest, BackupRestoreDataset, BackupStateRepository,
 };
 use sona_core::history::{
     HistoryAudioStatus, HistoryBackupSnapshot, HistoryItemKind, HistoryItemRecord,
@@ -147,6 +147,7 @@ fn dataset() -> BackupDataset {
         },
         automation: automation(),
         analytics_content: "{\"requests\":1}".to_string(),
+        credentials: vec![],
     }
 }
 
@@ -156,12 +157,15 @@ fn manifest() -> BackupManifest {
         created_at: "2026-07-13T00:00:00.000Z".to_string(),
         app_version: TEST_APP_VERSION.to_string(),
         history_mode: "light".to_string(),
+        encrypted: false,
+        has_credentials: false,
         scopes: BackupManifestScopes {
             config: true,
             workspace: true,
             history: true,
             automation: true,
             analytics: true,
+            credentials: false,
         },
         counts: BackupManifestCounts {
             tags: 1,
@@ -171,6 +175,7 @@ fn manifest() -> BackupManifest {
             automation_rules: 1,
             automation_processed_entries: 1,
             analytics_files: 1,
+            credentials: 0,
         },
     }
 }
@@ -219,7 +224,7 @@ fn assert_export_fails_without_artifacts(source: &BackupDataset, name: &str) -> 
     let repository = FsBackupArchiveRepository::new();
 
     let error = repository
-        .write_archive(archive_path.to_str().unwrap(), &manifest(), source)
+        .write_archive(archive_path.to_str().unwrap(), &manifest(), source, None)
         .unwrap_err();
 
     assert!(!archive_path.exists());
@@ -409,7 +414,7 @@ fn assert_prepare_fails_cleanly(
     archive_path: &Path,
 ) -> String {
     let error = repository
-        .prepare_import(archive_path.to_str().unwrap())
+        .prepare_import(archive_path.to_str().unwrap(), None)
         .unwrap_err();
     assert!(!error.to_string().is_empty());
     assert!(
@@ -453,6 +458,9 @@ fn filesystem_backup_adapter_composes_archive_state_and_clock() {
         .export_archive(BackupExportRequest {
             archive_path: archive_path.clone(),
             app_version: TEST_APP_VERSION.to_string(),
+            include_credentials: false,
+            encryption_password: None,
+            credential_scopes: None,
         })
         .unwrap();
 
@@ -460,7 +468,10 @@ fn filesystem_backup_adapter_composes_archive_state_and_clock() {
     assert!(Path::new(&archive_path).is_file());
 
     let preview = adapter
-        .inspect_archive(BackupInspectRequest { archive_path })
+        .inspect_archive(BackupInspectRequest {
+            archive_path,
+            password: None,
+        })
         .unwrap();
 
     assert_eq!(preview.manifest.app_version, TEST_APP_VERSION);
@@ -506,6 +517,9 @@ fn export_archive_strips_sensitive_api_keys_from_config() {
         .export_archive(BackupExportRequest {
             archive_path: archive_path_str.clone(),
             app_version: TEST_APP_VERSION.to_string(),
+            include_credentials: false,
+            encryption_password: None,
+            credential_scopes: None,
         })
         .unwrap();
 
@@ -552,7 +566,7 @@ fn writes_prepares_loads_and_disposes_v2_archive_with_exact_layout() {
     let source = dataset();
 
     repository
-        .write_archive(archive_path.to_str().unwrap(), &manifest(), &source)
+        .write_archive(archive_path.to_str().unwrap(), &manifest(), &source, None)
         .unwrap();
 
     assert_eq!(
@@ -573,7 +587,7 @@ fn writes_prepares_loads_and_disposes_v2_archive_with_exact_layout() {
     );
 
     let preview = repository
-        .prepare_import(archive_path.to_str().unwrap())
+        .prepare_import(archive_path.to_str().unwrap(), None)
         .unwrap();
     assert_eq!(preview.manifest, manifest());
     assert_eq!(preview.config, source.config);
@@ -658,7 +672,7 @@ fn rejects_v1_archive_schema() {
 
     let repository = FsBackupArchiveRepository::new();
     let error = repository
-        .prepare_import(archive_path.to_str().unwrap())
+        .prepare_import(archive_path.to_str().unwrap(), None)
         .expect_err("old backup schema must be rejected");
     assert!(
         error
@@ -725,7 +739,7 @@ fn rejects_v3_archive_schema() {
 
     let repository = FsBackupArchiveRepository::new();
     let error = repository
-        .prepare_import(archive_path.to_str().unwrap())
+        .prepare_import(archive_path.to_str().unwrap(), None)
         .expect_err("old backup schema must be rejected");
     assert!(
         error
@@ -767,7 +781,7 @@ fn rejects_v3_archive_schema_before_parsing_legacy_rule_shapes() {
 
     let repository = FsBackupArchiveRepository::new();
     let error = repository
-        .prepare_import(archive_path.to_str().unwrap())
+        .prepare_import(archive_path.to_str().unwrap(), None)
         .expect_err("non-object rule entry should fail the import");
     assert!(
         error
@@ -865,13 +879,13 @@ fn export_accepts_paths_at_the_direct_tar_name_boundary() {
     let repository = FsBackupArchiveRepository::new();
 
     repository
-        .write_archive(archive_path.to_str().unwrap(), &manifest(), &source)
+        .write_archive(archive_path.to_str().unwrap(), &manifest(), &source, None)
         .unwrap();
     let paths = archive_paths(&archive_path);
 
     assert!(paths.iter().any(|path| path.len() == 100));
     repository
-        .prepare_import(archive_path.to_str().unwrap())
+        .prepare_import(archive_path.to_str().unwrap(), None)
         .unwrap();
 }
 
@@ -889,7 +903,7 @@ fn disposing_a_prepared_workspace_removes_its_disk_state() {
     write_entries(&archive_path, &valid_entries());
     let repository = FsBackupArchiveRepository::new();
     let preview = repository
-        .prepare_import(archive_path.to_str().unwrap())
+        .prepare_import(archive_path.to_str().unwrap(), None)
         .unwrap();
     assert_eq!(prepare_artifacts(&archive_path).len(), 1);
 
@@ -907,7 +921,12 @@ fn publishes_from_a_same_directory_staging_file() {
     let repository = FsBackupArchiveRepository::new();
 
     repository
-        .write_archive(archive_path.to_str().unwrap(), &manifest(), &dataset())
+        .write_archive(
+            archive_path.to_str().unwrap(),
+            &manifest(),
+            &dataset(),
+            None,
+        )
         .unwrap();
 
     assert!(archive_path.is_file());
@@ -922,7 +941,12 @@ fn atomically_replaces_an_existing_output() {
     let repository = FsBackupArchiveRepository::new();
 
     repository
-        .write_archive(archive_path.to_str().unwrap(), &manifest(), &dataset())
+        .write_archive(
+            archive_path.to_str().unwrap(),
+            &manifest(),
+            &dataset(),
+            None,
+        )
         .unwrap();
 
     assert_ne!(fs::read(&archive_path).unwrap(), b"old archive");
@@ -946,7 +970,12 @@ fn failed_windows_replacement_preserves_existing_output_and_removes_staging() {
     let repository = FsBackupArchiveRepository::new();
 
     let error = repository
-        .write_archive(archive_path.to_str().unwrap(), &manifest(), &dataset())
+        .write_archive(
+            archive_path.to_str().unwrap(),
+            &manifest(),
+            &dataset(),
+            None,
+        )
         .unwrap_err();
 
     assert!(!error.to_string().is_empty());
@@ -990,7 +1019,7 @@ fn rejects_unsupported_manifest_policy_and_count_mismatches() {
     let mut invalid_manifests = Vec::new();
 
     let mut unsupported_schema = manifest();
-    unsupported_schema.schema_version = 5;
+    unsupported_schema.schema_version = 6;
     invalid_manifests.push(unsupported_schema);
     let mut unsupported_mode = manifest();
     unsupported_mode.history_mode = "full".to_string();
@@ -1155,7 +1184,7 @@ fn accepts_safe_directory_entries_without_treating_them_as_dataset_files() {
     let repository = FsBackupArchiveRepository::new();
 
     let preview = repository
-        .prepare_import(archive_path.to_str().unwrap())
+        .prepare_import(archive_path.to_str().unwrap(), None)
         .unwrap();
 
     assert_eq!(preview.manifest, manifest());
@@ -1308,6 +1337,109 @@ fn rejects_a_file_size_over_the_per_entry_limit_before_unpacking() {
 
     let error = assert_prepare_fails_cleanly(&FsBackupArchiveRepository::new(), &archive_path);
     assert!(error.contains("file size limit"));
+}
+
+#[test]
+fn encrypted_v5_backup_protects_and_restores_all_credentials() {
+    let temp = tempfile::tempdir().unwrap();
+    let archive_path = temp.path().join("encrypted-v5.sona-backup");
+    let archive_path_str = archive_path.to_string_lossy().into_owned();
+
+    let mut custom_dataset = dataset();
+    custom_dataset.config = json!({
+        "language": "zh",
+        "httpServerApiKey": "http-api-secret",
+        "llmSettings": {
+            "providers": {
+                "openai": {
+                    "apiKey": "sk-openai-v5",
+                    "model": "gpt-4o"
+                }
+            }
+        },
+        "asr": {
+            "providers": {
+                "online": {
+                    "deepgram": {
+                        "apiKey": "dg-v5-secret"
+                    }
+                }
+            }
+        },
+        "mediaServers": [
+            {
+                "id": "emby-1",
+                "name": "Home Emby",
+                "serverType": "emby",
+                "serverUrl": "https://emby.local",
+                "apiKey": "emby-v5-secret",
+                "allowInvalidCerts": false,
+                "createdAt": 100,
+                "updatedAt": 200
+            }
+        ]
+    });
+
+    let repository = FsBackupArchiveRepository::new();
+    let state = FixedBackupState(custom_dataset);
+    let clock = FixedClock(1_234);
+    let service = BackupService::new(&repository, &state, &clock);
+
+    let manifest = service
+        .export_archive(BackupExportRequest {
+            archive_path: archive_path_str.clone(),
+            app_version: TEST_APP_VERSION.to_string(),
+            include_credentials: true,
+            encryption_password: Some("strong-backup-pass".to_string()),
+            credential_scopes: None,
+        })
+        .unwrap();
+
+    assert_eq!(manifest.schema_version, 5);
+    assert!(manifest.encrypted);
+    assert!(manifest.has_credentials);
+    assert_eq!(manifest.counts.credentials, 4);
+
+    // Raw file must not leak plaintext secrets
+    let raw_bytes = std::fs::read(&archive_path).unwrap();
+    assert!(raw_bytes.starts_with(b"SONABKP5"));
+    assert!(!String::from_utf8_lossy(&raw_bytes).contains("sk-openai-v5"));
+
+    // Prepare without password -> PasswordRequired
+    assert!(matches!(
+        service.prepare_import(BackupPrepareImportRequest {
+            archive_path: archive_path_str.clone(),
+            password: None,
+        }),
+        Err(BackupError::PasswordRequired)
+    ));
+
+    // Prepare with wrong password -> InvalidPassword
+    assert!(matches!(
+        service.prepare_import(BackupPrepareImportRequest {
+            archive_path: archive_path_str.clone(),
+            password: Some("wrong-pass".to_string()),
+        }),
+        Err(BackupError::InvalidPassword)
+    ));
+
+    // Prepare with correct password
+    let prepared = service
+        .prepare_import(BackupPrepareImportRequest {
+            archive_path: archive_path_str,
+            password: Some("strong-backup-pass".to_string()),
+        })
+        .unwrap();
+    assert_eq!(prepared.credential_count, 4);
+    assert!(prepared.manifest.encrypted);
+
+    // Load prepared session and verify credentials are present while config was stripped
+    let session = repository.load_prepared(&prepared.import_id).unwrap();
+    assert_eq!(session.dataset.credentials.len(), 4);
+    assert_eq!(
+        session.dataset.config["llmSettings"]["providers"]["openai"]["apiKey"],
+        ""
+    );
 }
 
 #[test]

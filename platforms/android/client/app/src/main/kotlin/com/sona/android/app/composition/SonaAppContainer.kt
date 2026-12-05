@@ -11,6 +11,7 @@ import com.sona.android.adapters.android.audio.FrameworkAudioRecordBackend
 import com.sona.android.adapters.android.data.AndroidSafFileTransferAdapter
 import com.sona.android.adapters.android.recovery.AndroidTranscriptEditRecoveryAdapter
 import com.sona.android.adapters.android.recovery.RecoveryCoordinator
+import com.sona.android.adapters.android.sync.AndroidSyncPolicyRepository
 import com.sona.android.adapters.android.sync.AndroidSyncScheduler
 import com.sona.android.adapters.android.sync.SyncWorkerFactory
 import com.sona.android.adapters.android.credential.AndroidBatchCredentialRepository
@@ -23,6 +24,7 @@ import com.sona.android.adapters.android.settings.AndroidLocalAsrDeviceCapabilit
 import com.sona.android.adapters.android.settings.AndroidNetworkStatus
 import com.sona.android.adapters.android.settings.AndroidRecognitionSettingsRepository
 import com.sona.android.adapters.android.llm.AndroidLlmConfigurationRepository
+import com.sona.android.adapters.android.sync.AndroidAppCredentialBridge
 import com.sona.android.adapters.android.sync.AndroidSyncSecretStore
 import com.sona.android.adapters.android.system.AndroidMonotonicClock
 import com.sona.android.adapters.android.system.UuidRecordingIdPort
@@ -45,6 +47,7 @@ import com.sona.android.adapters.uniffi.recording.UniffiStreamingProviderCatalog
 import com.sona.android.adapters.uniffi.recording.UniffiStreamingTranscriptionAdapter
 import com.sona.android.adapters.uniffi.settings.UniffiDiagnosticsAdapter
 import com.sona.android.adapters.uniffi.settings.UniffiStorageUsageAdapter
+import com.sona.android.adapters.uniffi.sync.UniffiAppCredentialBridgeRegistrar
 import com.sona.android.adapters.uniffi.sync.UniffiSyncSecretStoreRegistrar
 import com.sona.android.adapters.uniffi.sync.UniffiSyncAdapter
 import com.sona.android.app.BuildConfig
@@ -61,6 +64,7 @@ import com.sona.android.application.data.TranscriptExportPort
 import com.sona.android.application.recovery.TranscriptEditRecoveryPort
 import com.sona.android.application.recording.AudioImportEngine
 import com.sona.android.application.sync.SyncPort
+import com.sona.android.application.sync.SyncPolicyPort
 import com.sona.android.application.sync.SyncSchedulerPort
 import com.sona.android.application.recording.BatchCredentialResolverPort
 import com.sona.android.application.recording.BatchCredentialSettingsPort
@@ -130,13 +134,22 @@ class SonaAppContainer(context: Context) {
         modelsDir = File(appContext.filesDir, "models").absolutePath,
     )
     private val onlineAsrCatalogAdapter = UniffiOnlineAsrCatalogAdapter()
-    private val syncScheduler = AndroidSyncScheduler.create(appContext)
+    private val syncPolicyRepository = AndroidSyncPolicyRepository.create(appContext)
+    private val syncScheduler = AndroidSyncScheduler.create(appContext, syncPolicyRepository)
     private val onlineAsrConfigAdapter = UniffiOnlineAsrConfigAdapter(
         appDataDir = appDataDir,
         onLocalChange = syncScheduler::scheduleAfterLocalChange,
     )
     private val batchCredentialRepository = AndroidBatchCredentialRepository.create(appContext)
     private val llmConfigurationRepository = AndroidLlmConfigurationRepository.create(appContext, ::loadLlmProviders)
+    private val appCredentialBridge = AndroidAppCredentialBridge(
+        llmConfiguration = llmConfigurationRepository,
+        batchCredentialSettings = batchCredentialRepository,
+        batchCredentialResolver = batchCredentialRepository,
+    )
+    private val appCredentialBridgeRegistration = UniffiAppCredentialBridgeRegistrar().apply {
+        register(appDataDir, appCredentialBridge)
+    }
     private val recognitionSettingsRepository = AndroidRecognitionSettingsRepository.create(
         appContext,
         localAsrModelStorage,
@@ -217,6 +230,7 @@ class SonaAppContainer(context: Context) {
     val syncSecrets: SyncSecretStorePort = syncSecretStore
     val syncOperations: SyncPort = sync
     val syncWork: SyncSchedulerPort = syncScheduler
+    val syncPolicy: SyncPolicyPort = syncPolicyRepository
     val transcriptExports: TranscriptExportPort = transcriptExporter
     val fileTransfers: FileTransferPort = fileTransfer
     val projectWorkspace: ProjectWorkspacePort = projects

@@ -4,6 +4,7 @@ import androidx.work.NetworkType
 import com.sona.android.application.sync.SyncConflict
 import com.sona.android.application.sync.DiscoveredVaultSummary
 import com.sona.android.application.sync.SyncPairingInfo
+import com.sona.android.application.sync.SyncActivityTrigger
 import com.sona.android.application.sync.SyncConflictResolution
 import com.sona.android.application.sync.SyncCreateResult
 import com.sona.android.application.sync.SyncError
@@ -42,19 +43,33 @@ class SyncWorkerPolicyTest {
     }
 
     @Test
-    fun `only retryable structured errors retry`() = runTest {
-        val retryable = FakeSyncPort(status(SyncLifecycleState.ERROR, retryable = true))
-        val terminal = FakeSyncPort(status(SyncLifecycleState.ERROR, retryable = false))
+    fun `error state retries when retryable runs auto sync and allows manual override`() = runTest {
+        val failingRetryable = FakeSyncPort(
+            status(SyncLifecycleState.ERROR, retryable = true),
+            failRun = true,
+        )
+        val recoveredRetryable = FakeSyncPort(status(SyncLifecycleState.ERROR, retryable = true))
+        val terminalAuto = FakeSyncPort(status(SyncLifecycleState.ERROR, retryable = false))
+        val terminalManual = FakeSyncPort(status(SyncLifecycleState.ERROR, retryable = false))
 
-        assertEquals(SyncWorkOutcome.RETRY, runSyncWork(retryable))
-        assertEquals(SyncWorkOutcome.FAILURE, runSyncWork(terminal))
-        assertEquals(0, retryable.runCount)
-        assertEquals(0, terminal.runCount)
+        assertEquals(SyncWorkOutcome.RETRY, runSyncWork(failingRetryable))
+        assertEquals(1, failingRetryable.runCount)
+
+        assertEquals(SyncWorkOutcome.SUCCESS, runSyncWork(recoveredRetryable))
+        assertEquals(1, recoveredRetryable.runCount)
+
+        assertEquals(SyncWorkOutcome.FAILURE, runSyncWork(terminalAuto))
+        assertEquals(0, terminalAuto.runCount)
+
+        assertEquals(SyncWorkOutcome.SUCCESS, runSyncWork(terminalManual, SyncActivityTrigger.MANUAL))
+        assertEquals(1, terminalManual.runCount)
     }
 
     @Test
-    fun `sync work requires a connected network`() {
+    fun `sync work requires a connected network and supports wifi-only constraint`() {
         assertEquals(NetworkType.CONNECTED, syncNetworkConstraints().requiredNetworkType)
+        assertEquals(NetworkType.CONNECTED, syncNetworkConstraints(wifiOnly = false).requiredNetworkType)
+        assertEquals(NetworkType.UNMETERED, syncNetworkConstraints(wifiOnly = true).requiredNetworkType)
     }
 
     private fun status(state: SyncLifecycleState, retryable: Boolean = false) = SyncStatus(
@@ -69,11 +84,17 @@ class SyncWorkerPolicyTest {
         lastError = if (state == SyncLifecycleState.ERROR) SyncError("sync", "failed", retryable) else null,
     )
 
-    private class FakeSyncPort(private var current: SyncStatus) : SyncPort {
+    private class FakeSyncPort(
+        private var current: SyncStatus,
+        private val failRun: Boolean = false,
+    ) : SyncPort {
         var runCount = 0
         override suspend fun status() = current
         override suspend fun runNow(): SyncRunResult {
             runCount += 1
+            if (failRun) {
+                throw IllegalStateException("transient error")
+            }
             return SyncRunResult(0, 0, 0, 0, 0)
         }
         override suspend fun testProvider(provider: SyncProviderConfig) = "WebDAV"

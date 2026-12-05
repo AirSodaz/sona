@@ -76,6 +76,7 @@ import com.sona.android.app.feature.settings.OnlineModelsUiState
 import com.sona.android.app.feature.settings.RecognitionSettingsUiState
 import com.sona.android.app.feature.settings.SettingsScreen
 import com.sona.android.app.feature.settings.SettingsSection
+import com.sona.android.app.feature.settings.SyncExtendedActions
 import com.sona.android.app.feature.settings.SyncSettingsUiState
 import com.sona.android.app.ui.theme.SonaTheme
 import com.sona.android.application.settings.AppLogLevel
@@ -99,10 +100,12 @@ import com.sona.android.application.recording.LiveRecordingState
 import com.sona.android.application.recording.OnlineAsrProviderIds
 import com.sona.android.application.recording.TranscriptSegment
 import com.sona.android.application.sync.DiscoveredVaultSummary
+import com.sona.android.application.sync.PairingSecretMode
 import com.sona.android.application.sync.SyncConflictResolution
 import com.sona.android.application.sync.SyncPairingPayload
 import com.sona.android.application.sync.SyncPreset
 import com.sona.android.application.sync.SyncProviderConfig
+import com.sona.android.application.sync.SyncScopeConfig
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import kotlin.coroutines.cancellation.CancellationException
@@ -261,6 +264,15 @@ internal fun SonaApp(
     onGetSyncPairingToken: ((Boolean, String) -> String?)? = null,
     onClearSyncTestStatus: () -> Unit = {},
     onClearSyncPasswordChangedSuccess: () -> Unit = {},
+    onCreateSyncWithScope: ((SyncProviderConfig, SyncPreset, String, String?, Boolean, SyncScopeConfig?) -> Unit)? = null,
+    onJoinSyncWithScope: ((SyncProviderConfig, String, String, SyncScopeConfig?) -> Unit)? = null,
+    onUpdateSyncScope: ((SyncScopeConfig) -> Unit)? = null,
+    onCreateSyncPairingBundle: ((PairingSecretMode, Boolean, String?) -> Unit)? = null,
+    onConsumeSyncPairingBundle: (() -> Unit)? = null,
+    onJoinWithSyncPairingToken: ((String, String, String?, SyncScopeConfig?) -> Unit)? = null,
+    onUpgradeSyncVault: ((SyncProviderConfig, String, String, SyncScopeConfig?) -> Unit)? = null,
+    onClearSyncUpgradePrompt: () -> Unit = {},
+    syncExtendedActions: SyncExtendedActions = SyncExtendedActions(),
     onLlmProvider: (String) -> Unit = {},
     onLlmModel: (String) -> Unit = {},
     onLlmBaseUrl: (String) -> Unit = {},
@@ -771,6 +783,15 @@ internal fun SonaApp(
                                 onGetSyncPairingToken = onGetSyncPairingToken,
                                 onClearSyncTestStatus = onClearSyncTestStatus,
                                 onClearSyncPasswordChangedSuccess = onClearSyncPasswordChangedSuccess,
+                                onCreateSyncWithScope = onCreateSyncWithScope,
+                                onJoinSyncWithScope = onJoinSyncWithScope,
+                                onUpdateSyncScope = onUpdateSyncScope,
+                                onCreateSyncPairingBundle = onCreateSyncPairingBundle,
+                                onConsumeSyncPairingBundle = onConsumeSyncPairingBundle,
+                                onJoinWithSyncPairingToken = onJoinWithSyncPairingToken,
+                                onUpgradeSyncVault = onUpgradeSyncVault,
+                                onClearSyncUpgradePrompt = onClearSyncUpgradePrompt,
+                                syncExtendedActions = syncExtendedActions,
                                 onLlmProvider = onLlmProvider,
                                 onLlmModel = onLlmModel,
                                 onLlmBaseUrl = onLlmBaseUrl,

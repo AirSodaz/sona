@@ -54,6 +54,8 @@ export interface DialogOptions {
   defaultValue?: string;
   /** Placeholder for prompt input. */
   inputPlaceholder?: string;
+  /** Optional HTML input type for prompt dialog (`text` by default, `password` for secrets). */
+  inputType?: 'text' | 'password';
   /** Optional callback for an AI action (e.g., auto-generating text). */
   onAiAction?: () => Promise<string>;
   /** Optional checkbox configuration for confirm dialogs. */

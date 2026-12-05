@@ -1,6 +1,6 @@
 import type {
-  BackupManifest_Serialize as GeneratedBackupManifest,
-  PreparedBackupImport_Serialize as GeneratedPreparedBackupImport,
+  BackupManifest_Deserialize as GeneratedBackupManifest,
+  PreparedBackupImport_Deserialize as GeneratedPreparedBackupImport,
 } from '../bindings';
 import type { AutomationProcessedEntry, AutomationRule } from './automation';
 import type { AppConfig } from './config';
@@ -16,7 +16,8 @@ export type LegacyBackupTag = {
   updatedAt: number;
 };
 
-export const BACKUP_SCHEMA_VERSION = 4 as const;
+export const BACKUP_LEGACY_SCHEMA_VERSION_V4 = 4 as const;
+export const BACKUP_SCHEMA_VERSION = 5 as const;
 export const BACKUP_HISTORY_MODE = 'light' as const;
 
 export type BackupManifest = GeneratedBackupManifest;

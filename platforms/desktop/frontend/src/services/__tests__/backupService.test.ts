@@ -614,4 +614,51 @@ describe('backupService', () => {
     expect(testContext.evictNonRecordingSessionsMock).toHaveBeenCalledWith([historyItem.id]);
     expect(testContext.transcriptPlaybackState.setAudioFile).toHaveBeenCalledWith(null);
   });
+
+  it('exports v5 encrypted backup with credentials when requested and restores with password', async () => {
+    testContext.saveMock.mockResolvedValue('/backups/sona-secret-backup.tar.bz2');
+    testContext.invokeMock.mockResolvedValue({
+      ...makeManifest(),
+      schemaVersion: 5,
+      encrypted: true,
+      hasCredentials: true,
+      scopes: {
+        ...makeManifest().scopes,
+        credentials: true,
+      },
+      counts: {
+        ...makeManifest().counts,
+        credentials: 2,
+      },
+    });
+
+    const exported = await exportBackup({
+      includeCredentials: true,
+      encryptionPassword: 'backup-passphrase',
+      credentialScopes: {
+        llmProviders: true,
+        asrProviders: true,
+        mediaServers: false,
+        httpApiServer: false,
+      },
+    });
+
+    expect(exported?.manifest.schemaVersion).toBe(5);
+    expect(exported?.manifest.encrypted).toBe(true);
+    expect(exported?.manifest.hasCredentials).toBe(true);
+    expect(testContext.invokeMock).toHaveBeenCalledWith('export_backup_archive', {
+      request: {
+        archivePath: '/backups/sona-secret-backup.tar.bz2',
+        appVersion: packageJson.version,
+        includeCredentials: true,
+        encryptionPassword: 'backup-passphrase',
+        credentialScopes: {
+          llmProviders: true,
+          asrProviders: true,
+          mediaServers: false,
+          httpApiServer: false,
+        },
+      },
+    });
+  });
 });

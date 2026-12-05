@@ -4,24 +4,37 @@ import com.sona.android.app.MainDispatcherRule
 import com.sona.android.app.feature.settings.sync.prefillEndpointForPreset
 import com.sona.android.application.data.FileTransferPort
 import com.sona.android.application.sync.DiscoveredVaultSummary
+import com.sona.android.application.sync.PairingBundle
+import com.sona.android.application.sync.PairingSecretMode
 import com.sona.android.application.sync.S3SyncProvider
+import com.sona.android.application.sync.SyncActivityEntry
+import com.sona.android.application.sync.SyncActivityOutcome
+import com.sona.android.application.sync.SyncActivityTrigger
 import com.sona.android.application.sync.SyncConflict
 import com.sona.android.application.sync.SyncConflictResolution
 import com.sona.android.application.sync.SyncCreateResult
+import com.sona.android.application.sync.SyncCredentialScopes
+import com.sona.android.application.sync.SyncDevicePlatform
+import com.sona.android.application.sync.SyncDeviceRecord
 import com.sona.android.application.sync.SyncJoinPreview
 import com.sona.android.application.sync.SyncLifecycleState
 import com.sona.android.application.sync.SyncPairingInfo
 import com.sona.android.application.sync.SyncPairingPayload
+import com.sona.android.application.sync.SyncPolicy
+import com.sona.android.application.sync.SyncPolicyPort
 import com.sona.android.application.sync.SyncPort
 import com.sona.android.application.sync.SyncPreset
 import com.sona.android.application.sync.SyncProviderConfig
 import com.sona.android.application.sync.SyncRunResult
 import com.sona.android.application.sync.SyncSchedulerPort
+import com.sona.android.application.sync.SyncScopeConfig
 import com.sona.android.application.sync.SyncStatus
 import com.sona.android.application.sync.WebDavSyncProvider
 import com.sona.android.application.sync.decodeSyncPairingToken
 import com.sona.android.application.sync.encodeS3SyncPairingToken
 import com.sona.android.application.sync.encodeSyncPairingToken
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -281,6 +294,168 @@ class SyncSettingsViewModelTest {
         assertEquals("http://localhost:9000", prefillEndpointForPreset("http://localhost:9000"))
     }
 
+    @Test
+    fun `tracks saved provider credential state across refresh and unlock`() = runTest {
+        val sync = FakeSyncPort().apply {
+            current = status(SyncLifecycleState.LOCKED)
+            savedCred = true
+        }
+        val viewModel = SyncSettingsViewModel(sync, FakeScheduler(), FakeFiles)
+        viewModel.refresh()
+        advanceUntilIdle()
+        assertTrue(viewModel.state.value.hasSavedProviderCredential)
+
+        sync.current = status(SyncLifecycleState.IDLE)
+        viewModel.unlock("", "master-pw")
+        advanceUntilIdle()
+        assertEquals(SyncLifecycleState.IDLE, viewModel.state.value.status.state)
+        assertTrue(viewModel.state.value.hasSavedProviderCredential)
+    }
+
+    @Test
+    fun `updates granular scope without triggering shrink warning`() = runTest {
+        val sync = FakeSyncPort()
+        val viewModel = SyncSettingsViewModel(sync, FakeScheduler(), FakeFiles)
+        val custom = SyncScopeConfig.fromPreset(SyncPreset.STANDARD).copy(
+            credentials = SyncCredentialScopes(
+                llmProviders = false,
+                asrProviders = true,
+                mediaServers = false,
+                httpApiServer = false,
+            ),
+        )
+
+        viewModel.updateScope(custom)
+        advanceUntilIdle()
+
+        assertEquals(custom, viewModel.state.value.status.scope)
+    }
+
+    @Test
+    fun `generates encrypted v3 pairing bundle and joins with PIN token`() = runTest {
+        val sync = FakeSyncPort()
+        val scheduler = FakeScheduler()
+        val viewModel = SyncSettingsViewModel(sync, scheduler, FakeFiles)
+
+        viewModel.generatePairingBundle(PairingSecretMode.PIN, includeProviderSecret = true)
+        advanceUntilIdle()
+        assertEquals("sonasync://v3?data=encrypted", viewModel.state.value.pairingBundle?.token)
+        assertEquals("123456", viewModel.state.value.pairingBundle?.pin)
+
+        viewModel.consumePairingBundle()
+        assertNull(viewModel.state.value.pairingBundle)
+
+        viewModel.joinWithPairingToken("sonasync://v3?data=encrypted", "123456", scope = SyncScopeConfig.privacyFirst())
+        advanceUntilIdle()
+        assertEquals(1, sync.joinWithTokenCalls)
+        assertEquals(1, scheduler.periodic)
+    }
+
+    @Test
+    fun `surfaces v2 upgrade prompt and upgrades vault cleanly`() = runTest {
+        val sync = FakeSyncPort().apply {
+            joinFailure = IllegalStateException("VaultUpgradeRequired: vault uses protocol v2")
+        }
+        val scheduler = FakeScheduler()
+        val viewModel = SyncSettingsViewModel(sync, scheduler, FakeFiles)
+        val provider = WebDavSyncProvider("https://dav.example", "Sona", "alice", "secret")
+
+        viewModel.join(provider, "legacy-vault", "master-pw")
+        advanceUntilIdle()
+
+        assertEquals("legacy-vault", viewModel.state.value.upgradeRequiredVaultId)
+        assertNull(viewModel.state.value.error)
+
+        sync.joinFailure = null
+        viewModel.upgradeRemoteVault(provider, "legacy-vault", "master-pw", SyncScopeConfig.fromPreset(SyncPreset.STANDARD))
+        advanceUntilIdle()
+
+        assertEquals(1, sync.upgradeCalls)
+        assertEquals(1, sync.joinCalls)
+        assertNull(viewModel.state.value.upgradeRequiredVaultId)
+        assertTrue(viewModel.state.value.vaultUpgradedNotice)
+        assertEquals(1, scheduler.periodic)
+    }
+
+    @Test
+    fun `surfaces v2 upgrade prompt from previewJoin and full protocol version 2 error`() = runTest {
+        val sync = FakeSyncPort().apply {
+            previewJoinFailure = IllegalStateException(
+                "Sync vault legacy-vault uses legacy protocol version 2 and must be upgraded to version 3 before resuming sync."
+            )
+        }
+        val scheduler = FakeScheduler()
+        val viewModel = SyncSettingsViewModel(sync, scheduler, FakeFiles)
+        val provider = WebDavSyncProvider("https://dav.example", "Sona", "alice", "secret")
+
+        viewModel.previewJoin(provider, "legacy-vault", "master-pw")
+        advanceUntilIdle()
+
+        assertEquals("legacy-vault", viewModel.state.value.upgradeRequiredVaultId)
+        assertNull(viewModel.state.value.error)
+    }
+
+    @Test
+    fun `updates provider config, sync policy, devices, recovery ack, and batch conflicts`() = runTest {
+        val sync = FakeSyncPort().apply {
+            conflictsToReturn = listOf(
+                SyncConflict("c1", "CONCURRENT_WRITE", "PROJECT", "p1", "title", 10L, "Alpha"),
+                SyncConflict("c2", "CONCURRENT_WRITE", "HISTORY_ITEM", "h1", "notes", 20L, "Meeting"),
+            )
+            devicesToReturn = mutableListOf(
+                SyncDeviceRecord("d1", "Phone", SyncDevicePlatform.ANDROID, 100L, "0.10.8", true, null),
+                SyncDeviceRecord("d2", "Laptop", SyncDevicePlatform.DESKTOP_WINDOWS, 90L, "0.10.8", false, null),
+            )
+            logsToReturn = listOf(
+                SyncActivityEntry("l1", 100L, SyncActivityTrigger.MANUAL, SyncActivityOutcome.SUCCESS, 1L, 1L, 1L, 1L, 0L, 50L, null, null),
+            )
+        }
+        val scheduler = FakeScheduler()
+        val policyPort = FakePolicyPort()
+        val viewModel = SyncSettingsViewModel(sync, scheduler, FakeFiles, policyPort)
+
+        viewModel.create(WebDavSyncProvider("https://dav.example", "Sona", "u", "p"), SyncPreset.STANDARD, "master")
+        advanceUntilIdle()
+        assertTrue(viewModel.state.value.requireRecoveryBackupConfirm)
+        viewModel.acknowledgeRecoveryBackup()
+        assertFalse(viewModel.state.value.requireRecoveryBackupConfirm)
+
+        val nextPolicy = SyncPolicy(autoSyncEnabled = true, periodicIntervalHours = 12L, wifiOnly = true)
+        viewModel.updateSyncPolicy(nextPolicy)
+        advanceUntilIdle()
+        assertEquals(nextPolicy, viewModel.state.value.syncPolicy)
+        assertEquals(nextPolicy, policyPort.current)
+
+        val updatedProvider = WebDavSyncProvider("https://next.example/dav", "Sona", "bob", "newpw")
+        viewModel.updateProviderConfig(updatedProvider)
+        advanceUntilIdle()
+        assertTrue(viewModel.state.value.providerUpdatedNotice)
+        assertEquals("https://next.example/dav", viewModel.state.value.pairingInfo?.serverUrl)
+
+        viewModel.renameCurrentDevice("Pixel Pro")
+        advanceUntilIdle()
+        assertEquals("Pixel Pro", viewModel.state.value.devices.first { it.isCurrentDevice }.displayName)
+
+        viewModel.removeDevice("d2")
+        advanceUntilIdle()
+        assertFalse(viewModel.state.value.devices.any { it.deviceId == "d2" })
+
+        viewModel.resolveAllConflicts(SyncConflictResolution.KEEP_CURRENT)
+        advanceUntilIdle()
+        assertEquals(listOf("c1", "c2"), sync.resolvedConflicts)
+        assertEquals(1, scheduler.immediate)
+    }
+
+    private class FakePolicyPort : SyncPolicyPort {
+        private val flow = MutableStateFlow(SyncPolicy())
+        val current: SyncPolicy get() = flow.value
+        override val policy: Flow<SyncPolicy> = flow
+        override suspend fun load() = flow.value
+        override suspend fun update(policy: SyncPolicy) {
+            flow.value = policy
+        }
+    }
+
     private class FakeScheduler : SyncSchedulerPort {
         var periodic = 0
         var immediate = 0
@@ -293,12 +468,22 @@ class SyncSettingsViewModelTest {
 
     private class FakeSyncPort : SyncPort {
         var current = status(SyncLifecycleState.IDLE)
+        var savedCred = false
         var runCalls = 0
         var createCalls = 0
         var joinCalls = 0
+        var joinWithTokenCalls = 0
+        var upgradeCalls = 0
         var lastProvider: SyncProviderConfig? = null
         var failure: Exception? = null
+        var previewJoinFailure: Exception? = null
+        var joinFailure: Exception? = null
+        var conflictsToReturn: List<SyncConflict> = emptyList()
+        val resolvedConflicts = mutableListOf<String>()
+        var devicesToReturn = mutableListOf<SyncDeviceRecord>()
+        var logsToReturn: List<SyncActivityEntry> = emptyList()
         override suspend fun status(): SyncStatus = failure?.let { throw it } ?: current
+        override suspend fun hasSavedProviderCredential(): Boolean = savedCred
         var discovered = emptyList<DiscoveredVaultSummary>()
         var pairingInfo: SyncPairingInfo? = SyncPairingInfo("webdav", "vault", "https://dav.example", "Sona", "alice")
         override suspend fun discoverVaults(provider: SyncProviderConfig) = discovered
@@ -325,10 +510,52 @@ class SyncSettingsViewModelTest {
             failure?.let { throw it }
             return if (provider is S3SyncProvider) "S3 Storage" else "WebDAV"
         }
-        override suspend fun previewJoin(provider: SyncProviderConfig, vaultId: String, masterPassword: String) = SyncJoinPreview(0, 0, 0)
+        override suspend fun previewJoin(provider: SyncProviderConfig, vaultId: String, masterPassword: String): SyncJoinPreview {
+            previewJoinFailure?.let { throw it }
+            return SyncJoinPreview(0, 0, 0)
+        }
         override suspend fun join(provider: SyncProviderConfig, vaultId: String, masterPassword: String): SyncRunResult {
+            joinFailure?.let { throw it }
             joinCalls += 1
             lastProvider = provider
+            return SyncRunResult(0, 0, 0, 0, 0)
+        }
+        override suspend fun join(
+            provider: SyncProviderConfig,
+            vaultId: String,
+            masterPassword: String,
+            scope: SyncScopeConfig?,
+        ): SyncRunResult = join(provider, vaultId, masterPassword)
+        override suspend fun updateScope(scope: SyncScopeConfig): SyncStatus =
+            current.copy(scope = scope, preset = scope.matchedPreset()).also { current = it }
+        override suspend fun upgradeRemoteVault(
+            provider: SyncProviderConfig,
+            vaultId: String,
+            masterPassword: String,
+            scope: SyncScopeConfig?,
+        ): SyncPreset {
+            upgradeCalls += 1
+            return SyncPreset.STANDARD
+        }
+        override suspend fun createPairingBundle(
+            mode: PairingSecretMode,
+            includeProviderSecret: Boolean,
+            masterPassword: String?,
+        ) = PairingBundle(
+            token = "sonasync://v3?data=encrypted",
+            pin = if (mode == PairingSecretMode.PIN) "123456" else null,
+            includesProviderSecret = includeProviderSecret,
+            includesVaultKey = true,
+            vaultId = "vault",
+            providerId = "webdav",
+        )
+        override suspend fun joinWithPairingToken(
+            token: String,
+            secret: String,
+            providerPassword: String?,
+            scope: SyncScopeConfig?,
+        ): SyncRunResult {
+            joinWithTokenCalls += 1
             return SyncRunResult(0, 0, 0, 0, 0)
         }
         override suspend fun unlock(providerPassword: String, masterPassword: String) = current
@@ -338,9 +565,28 @@ class SyncSettingsViewModelTest {
         override suspend fun changePreset(preset: SyncPreset, confirmShrink: Boolean) = current
         override suspend fun changeMasterPassword(currentPassword: String, nextPassword: String) = Unit
         override suspend fun generateRecoveryKey() = "recovery-key"
-        override suspend fun listConflicts() = emptyList<SyncConflict>()
+        override suspend fun listConflicts() = conflictsToReturn
         override suspend fun conflictDetail(conflictId: String) = null
-        override suspend fun resolveConflict(conflictId: String, resolution: SyncConflictResolution) = Unit
+        override suspend fun resolveConflict(conflictId: String, resolution: SyncConflictResolution) {
+            resolvedConflicts.add(conflictId)
+        }
+        override suspend fun updateProviderConfig(provider: SyncProviderConfig): SyncPairingInfo {
+            val webdav = provider as WebDavSyncProvider
+            val next = SyncPairingInfo("webdav", "vault", webdav.serverUrl, webdav.remoteRoot, webdav.username)
+            pairingInfo = next
+            return next
+        }
+        override suspend fun listDevices() = devicesToReturn.toList()
+        override suspend fun renameCurrentDevice(displayName: String): SyncDeviceRecord {
+            val idx = devicesToReturn.indexOfFirst { it.isCurrentDevice }
+            val updated = if (idx >= 0) devicesToReturn[idx].copy(displayName = displayName) else SyncDeviceRecord("d1", displayName, SyncDevicePlatform.ANDROID, 100L, null, true, null)
+            if (idx >= 0) devicesToReturn[idx] = updated else devicesToReturn.add(updated)
+            return updated
+        }
+        override suspend fun removeDevice(deviceId: String) {
+            devicesToReturn.removeAll { it.deviceId == deviceId }
+        }
+        override suspend fun listActivityLogs(limit: Int) = logsToReturn
     }
 
     private object FakeFiles : FileTransferPort {

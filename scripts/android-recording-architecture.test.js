@@ -380,7 +380,7 @@ test('Android recording composition preserves foreground-service, permission, an
   assert.match(syncWorker, /private val workManager: Lazy<WorkManager>/u);
   assert.match(
     syncWorker,
-    /AndroidSyncScheduler\(lazy \{ WorkManager\.getInstance\(context\.applicationContext\) \}\)/u,
+    /AndroidSyncScheduler\(\s*lazy \{ WorkManager\.getInstance\(context\.applicationContext\) \},/u,
   );
   assert.match(container, /AndroidBatchCredentialRepository\.create\(appContext\)/u);
   assert.doesNotMatch(container, /AndroidStreamingCredentialRepository/u);

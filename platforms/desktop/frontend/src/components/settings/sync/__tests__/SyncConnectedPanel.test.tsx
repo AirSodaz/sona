@@ -29,6 +29,7 @@ vi.mock('../../../../services/tauri/sync', () => ({
     vaultId: 'vault-xyz',
     serverUrl: 'https://dav.example.com/',
   }),
+  hasSavedProviderCredential: vi.fn().mockResolvedValue(false),
 }));
 
 const mockStatus: SyncStatusSnapshot = {
@@ -84,11 +85,11 @@ describe('SyncConnectedPanel', () => {
 
     // Should find the 3 scenario card buttons
     expect(screen.getByRole('button', { name: /Content/i })).toBeDefined();
-    expect(screen.getByRole('button', { name: /Standard/i })).toBeDefined();
+    expect(screen.getByRole('button', { name: /^Standard/i })).toBeDefined();
     expect(screen.getByRole('button', { name: /Full/i })).toBeDefined();
 
     // Standard should be active initially
-    const standardBtn = screen.getByRole('button', { name: /Standard/i });
+    const standardBtn = screen.getByRole('button', { name: /^Standard/i });
     expect(standardBtn.className).toContain('active');
 
     // Click 'Content'
@@ -175,14 +176,12 @@ describe('SyncConnectedPanel', () => {
     expect(screen.queryByText(rawKey)).toBeNull();
     expect(screen.getByText(/••••••••••••••••••••••••/)).toBeDefined();
 
-    // Click View key to partially reveal
+    // Click View key to reveal full recovery key
     const viewBtn = screen.getByRole('button', { name: /View key/i });
     fireEvent.click(viewBtn);
 
-    // Should still NOT show full plaintext key
-    expect(screen.queryByText(rawKey)).toBeNull();
-    // But shows partial key with prefix and suffix
-    expect(screen.getByText(/secret••••••••••••••••1234/)).toBeDefined();
+    // Full plaintext key is now visible for backup/transcription
+    expect(screen.getByText(rawKey)).toBeDefined();
 
     // Toggle hide
     const hideBtn = screen.getByRole('button', { name: /Hide key/i });
@@ -413,5 +412,291 @@ describe('SyncConnectedPanel', () => {
     const heroCard = container.querySelector('#settings-sync-webdav');
     expect(heroCard).not.toBeNull();
     expect(heroCard?.classList.contains('sync-status-hero-card')).toBe(true);
+  });
+
+  it('allows single-password unlock when storage credential is saved in keychain', async () => {
+    const lockedStatus: SyncStatusSnapshot = {
+      ...mockStatus,
+      state: 'locked',
+    };
+    render(
+      <SyncConnectedPanel
+        busyAction={null}
+        recoveryKey={null}
+        status={lockedStatus}
+        hasSavedProviderCredential={vi.fn().mockResolvedValue(true)}
+        onChangeMasterPassword={onChangeMasterPassword}
+        onChangePreset={onChangePreset}
+        onCopyRecoveryKey={onCopyRecoveryKey}
+        onDisconnect={onDisconnect}
+        onExportRecoveryKey={onExportRecoveryKey}
+        onGenerateRecoveryKey={onGenerateRecoveryKey}
+        onLock={onLock}
+        onRunNow={onRunNow}
+        onSetPaused={onSetPaused}
+        onUnlock={onUnlock}
+        onUnlockWithRecovery={onUnlockWithRecovery}
+        onDeleteRecoveryKey={onDeleteRecoveryKey}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/Storage credential is saved in your OS keychain/i)).toBeDefined();
+    });
+    expect(screen.queryByLabelText('WebDAV password')).toBeNull();
+    fireEvent.change(screen.getByLabelText('Master password'), {
+      target: { value: 'master-only' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Unlock' }));
+
+    await waitFor(() => {
+      expect(onUnlock).toHaveBeenCalledWith({
+        providerPassword: '',
+        masterPassword: 'master-only',
+      });
+    });
+  });
+
+  it('supports granular module & credential scope toggles via onUpdateScope', async () => {
+    const onUpdateScope = vi.fn().mockResolvedValue(undefined);
+    render(
+      <SyncConnectedPanel
+        busyAction={null}
+        recoveryKey={null}
+        status={mockStatus}
+        onChangeMasterPassword={onChangeMasterPassword}
+        onChangePreset={onChangePreset}
+        onUpdateScope={onUpdateScope}
+        onCopyRecoveryKey={onCopyRecoveryKey}
+        onDisconnect={onDisconnect}
+        onExportRecoveryKey={onExportRecoveryKey}
+        onGenerateRecoveryKey={onGenerateRecoveryKey}
+        onLock={onLock}
+        onRunNow={onRunNow}
+        onSetPaused={onSetPaused}
+        onUnlock={onUnlock}
+        onUnlockWithRecovery={onUnlockWithRecovery}
+        onDeleteRecoveryKey={onDeleteRecoveryKey}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Customize Modules & Encrypted Secrets/i }));
+    const mediaCredToggle = document.getElementById('sync-scope-cred-mediaServers')!;
+    fireEvent.click(mediaCredToggle);
+
+    const applyBtn = screen.getByRole('button', { name: /Apply preset change/i });
+    fireEvent.click(applyBtn);
+
+    await waitFor(() => {
+      expect(onUpdateScope).toHaveBeenCalledWith(
+        expect.objectContaining({
+          credentials: expect.objectContaining({
+            mediaServers: true,
+          }),
+        })
+      );
+    });
+  });
+
+  it('generates encrypted pairing PIN and QR bundle in pairing modal', async () => {
+    const onCreatePairingBundle = vi.fn().mockResolvedValue({
+      token: 'sonasync://v3?data=abc',
+      pin: '654321',
+      includesProviderSecret: true,
+      includesVaultKey: true,
+      vaultId: 'vault-xyz',
+      providerId: 'webdav',
+    });
+
+    render(
+      <SyncConnectedPanel
+        busyAction={null}
+        recoveryKey={null}
+        status={mockStatus}
+        onChangeMasterPassword={onChangeMasterPassword}
+        onChangePreset={onChangePreset}
+        onCreatePairingBundle={onCreatePairingBundle}
+        onCopyRecoveryKey={onCopyRecoveryKey}
+        onDisconnect={onDisconnect}
+        onExportRecoveryKey={onExportRecoveryKey}
+        onGenerateRecoveryKey={onGenerateRecoveryKey}
+        onLock={onLock}
+        onRunNow={onRunNow}
+        onSetPaused={onSetPaused}
+        onUnlock={onUnlock}
+        onUnlockWithRecovery={onUnlockWithRecovery}
+        onDeleteRecoveryKey={onDeleteRecoveryKey}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Pair new device/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Generate Encrypted Pairing QR & Token/i }));
+
+    await waitFor(() => {
+      expect(onCreatePairingBundle).toHaveBeenCalledWith({
+        mode: 'pin',
+        includeProviderSecret: true,
+      });
+    });
+    await waitFor(() => {
+      expect(screen.getByText('654321')).toBeDefined();
+      expect(screen.getByAltText(/Sona Sync Pairing QR Code/i)).toBeDefined();
+    });
+
+    // Closing the pairing modal clears ephemeral PIN/QR/token state.
+    fireEvent.click(screen.getAllByRole('button', { name: /^Close$/i })[0]);
+    fireEvent.click(screen.getByRole('button', { name: /Pair new device/i }));
+    expect(screen.queryByText('654321')).toBeNull();
+    expect(screen.queryByAltText(/Sona Sync Pairing QR Code/i)).toBeNull();
+  });
+
+  it('requires backup confirmation in recovery wizard modal after vault creation', () => {
+    const onAcknowledgeRecoveryBackup = vi.fn();
+    render(
+      <SyncConnectedPanel
+        busyAction={null}
+        recoveryKey="full-recovery-key-999"
+        requireRecoveryBackupConfirm={true}
+        onAcknowledgeRecoveryBackup={onAcknowledgeRecoveryBackup}
+        status={mockStatus}
+        onChangeMasterPassword={onChangeMasterPassword}
+        onChangePreset={onChangePreset}
+        onCopyRecoveryKey={onCopyRecoveryKey}
+        onDisconnect={onDisconnect}
+        onExportRecoveryKey={onExportRecoveryKey}
+        onGenerateRecoveryKey={onGenerateRecoveryKey}
+        onLock={onLock}
+        onRunNow={onRunNow}
+        onSetPaused={onSetPaused}
+        onUnlock={onUnlock}
+        onUnlockWithRecovery={onUnlockWithRecovery}
+        onDeleteRecoveryKey={onDeleteRecoveryKey}
+      />
+    );
+
+    expect(screen.getByText(/Back Up Your Emergency Recovery Key/i)).toBeDefined();
+    const doneBtn = screen.getByRole('button', { name: /Continue to Sync/i }) as HTMLButtonElement;
+    expect(doneBtn.disabled).toBe(true);
+
+    fireEvent.click(screen.getByLabelText(/I have stored this recovery key/i));
+    expect(doneBtn.disabled).toBe(false);
+    fireEvent.click(doneBtn);
+    expect(onAcknowledgeRecoveryBackup).toHaveBeenCalled();
+  });
+
+  it('uses S3 Secret Access Key label in locked state when provider is S3', () => {
+    render(
+      <SyncConnectedPanel
+        busyAction={null}
+        recoveryKey={null}
+        status={{ ...mockStatus, state: 'locked', providerId: 's3' }}
+        onChangeMasterPassword={onChangeMasterPassword}
+        onChangePreset={onChangePreset}
+        onCopyRecoveryKey={onCopyRecoveryKey}
+        onDisconnect={onDisconnect}
+        onExportRecoveryKey={onExportRecoveryKey}
+        onGenerateRecoveryKey={onGenerateRecoveryKey}
+        onLock={onLock}
+        onRunNow={onRunNow}
+        onSetPaused={onSetPaused}
+        onUnlock={onUnlock}
+        onUnlockWithRecovery={onUnlockWithRecovery}
+        onDeleteRecoveryKey={onDeleteRecoveryKey}
+      />
+    );
+
+    expect(screen.getByLabelText(/Secret Access Key/i)).toBeDefined();
+    expect(screen.queryByLabelText(/WebDAV password/i)).toBeNull();
+  });
+
+  it('renders connected devices and activity logs when diagnostics accordion is expanded', async () => {
+    const onRefreshDevices = vi.fn().mockResolvedValue(undefined);
+    const onRefreshActivityLogs = vi.fn().mockResolvedValue(undefined);
+    render(
+      <SyncConnectedPanel
+        busyAction={null}
+        recoveryKey={null}
+        status={mockStatus}
+        devices={[
+          {
+            deviceId: 'dev-local-1234',
+            displayName: 'Studio Desktop',
+            platform: 'desktop_windows',
+            lastSyncedAtMs: Date.now() - 2000,
+            isCurrentDevice: true,
+          },
+        ]}
+        activityLogs={[
+          {
+            id: 'act-1',
+            timestampMs: Date.now() - 1000,
+            trigger: 'manual',
+            outcome: 'success',
+            pulledCount: 2,
+            pushedCount: 1,
+            appliedCount: 4,
+            publishedCount: 2,
+            conflictCount: 0,
+            durationMs: 320,
+          },
+        ]}
+        onRefreshDevices={onRefreshDevices}
+        onRefreshActivityLogs={onRefreshActivityLogs}
+        onChangeMasterPassword={onChangeMasterPassword}
+        onChangePreset={onChangePreset}
+        onCopyRecoveryKey={onCopyRecoveryKey}
+        onDisconnect={onDisconnect}
+        onExportRecoveryKey={onExportRecoveryKey}
+        onGenerateRecoveryKey={onGenerateRecoveryKey}
+        onLock={onLock}
+        onRunNow={onRunNow}
+        onSetPaused={onSetPaused}
+        onUnlock={onUnlock}
+        onUnlockWithRecovery={onUnlockWithRecovery}
+        onDeleteRecoveryKey={onDeleteRecoveryKey}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Connected Devices & Activity Log/i }));
+    await waitFor(() => {
+      expect(onRefreshDevices).toHaveBeenCalled();
+      expect(onRefreshActivityLogs).toHaveBeenCalled();
+    });
+    expect(screen.getAllByText('Studio Desktop').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText(/Applied 4 · Published 2 · Conflicts 0/i)).toBeDefined();
+  });
+
+  it('keeps hero scope label on committed scope while draft scope edits are unapplied', () => {
+    const { container } = render(
+      <SyncConnectedPanel
+        busyAction={null}
+        recoveryKey={null}
+        status={mockStatus}
+        onChangeMasterPassword={onChangeMasterPassword}
+        onChangePreset={onChangePreset}
+        onCopyRecoveryKey={onCopyRecoveryKey}
+        onDisconnect={onDisconnect}
+        onExportRecoveryKey={onExportRecoveryKey}
+        onGenerateRecoveryKey={onGenerateRecoveryKey}
+        onLock={onLock}
+        onRunNow={onRunNow}
+        onSetPaused={onSetPaused}
+        onUnlock={onUnlock}
+        onUnlockWithRecovery={onUnlockWithRecovery}
+        onDeleteRecoveryKey={onDeleteRecoveryKey}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Customize Modules & Encrypted Secrets/i }));
+
+    const mediaCredSwitch = container.querySelector('#sync-scope-cred-mediaServers');
+    expect(mediaCredSwitch).not.toBeNull();
+    fireEvent.click(mediaCredSwitch as Element);
+
+    expect(screen.getByText(/Scope will change from "Standard" to "Custom"/i)).toBeDefined();
+    const metricCards = Array.from(container.querySelectorAll('.sync-metric-card'));
+    const scopeCard = metricCards.find((card) => card.textContent?.includes('Sync scope'));
+    expect(scopeCard).toBeDefined();
+    expect(scopeCard?.querySelector('.sync-metric-value')?.textContent).toBe('standard');
   });
 });

@@ -132,10 +132,12 @@ pub use sona_core::storage_usage::{
     WebviewBrowsingDataClearResult, WebviewCacheUsageCategory,
 };
 pub use sona_core::sync::{
-    HybridLogicalClock, SyncCausalContext, SyncConflict, SyncConflictDetail, SyncConflictKind,
-    SyncConflictResolution, SyncConflictSummary, SyncEntityKey, SyncEntityKind, SyncErrorSnapshot,
-    SyncJoinPreview, SyncLifecycleState, SyncOperation, SyncOperationKind, SyncPresetV1,
-    SyncProviderDescriptor, SyncRunResult, SyncStatusSnapshot, SyncVersion,
+    CredentialCategory, HybridLogicalClock, SyncActivityEntry, SyncActivityOutcome,
+    SyncActivityTrigger, SyncCausalContext, SyncConflict, SyncConflictDetail, SyncConflictKind,
+    SyncConflictResolution, SyncConflictSummary, SyncCredentialScopes, SyncDevicePlatform,
+    SyncDeviceRecord, SyncEntityKey, SyncEntityKind, SyncErrorSnapshot, SyncJoinPreview,
+    SyncLifecycleState, SyncOperation, SyncOperationKind, SyncPresetV1, SyncProviderDescriptor,
+    SyncRunResult, SyncScopeConfig, SyncStatusSnapshot, SyncVersion, SyncedCredentialPayload,
 };
 pub use sona_core::task_ledger::types::{
     TaskLedgerKind, TaskLedgerPatch, TaskLedgerRecord, TaskLedgerSnapshot, TaskLedgerStatus,
@@ -771,6 +773,10 @@ pub fn desktop_types() -> specta::Types {
         .register::<SQLiteIndexUsageEntry>()
         .register::<WebviewBrowsingDataClearResult>()
         .register::<SyncPresetV1>()
+        .register::<SyncCredentialScopes>()
+        .register::<SyncScopeConfig>()
+        .register::<CredentialCategory>()
+        .register::<SyncedCredentialPayload>()
         .register::<SyncLifecycleState>()
         .register::<SyncErrorSnapshot>()
         .register::<SyncStatusSnapshot>()
@@ -789,6 +795,11 @@ pub fn desktop_types() -> specta::Types {
         .register::<SyncConflict>()
         .register::<SyncConflictSummary>()
         .register::<SyncConflictDetail>()
+        .register::<SyncDevicePlatform>()
+        .register::<SyncDeviceRecord>()
+        .register::<SyncActivityTrigger>()
+        .register::<SyncActivityOutcome>()
+        .register::<SyncActivityEntry>()
         .register::<TaskLedgerKind>()
         .register::<TaskLedgerStatus>()
         .register::<TaskLedgerRecord>()
@@ -1037,6 +1048,10 @@ const EXPORTED_CORE_TYPE_NAMES: &[&str] = &[
     "SQLiteIndexUsageEntry",
     "WebviewBrowsingDataClearResult",
     "SyncPresetV1",
+    "SyncCredentialScopes",
+    "SyncScopeConfig",
+    "CredentialCategory",
+    "SyncedCredentialPayload",
     "SyncLifecycleState",
     "SyncErrorSnapshot",
     "SyncStatusSnapshot",
@@ -1055,6 +1070,11 @@ const EXPORTED_CORE_TYPE_NAMES: &[&str] = &[
     "SyncConflict",
     "SyncConflictSummary",
     "SyncConflictDetail",
+    "SyncDevicePlatform",
+    "SyncDeviceRecord",
+    "SyncActivityTrigger",
+    "SyncActivityOutcome",
+    "SyncActivityEntry",
     "TaskLedgerKind",
     "TaskLedgerStatus",
     "TaskLedgerRecord",
@@ -1379,6 +1399,10 @@ mod tests {
             "BackupManifestCounts",
             "PreparedBackupImport",
             "SyncPresetV1",
+            "SyncCredentialScopes",
+            "SyncScopeConfig",
+            "CredentialCategory",
+            "SyncedCredentialPayload",
             "SyncLifecycleState",
             "SyncErrorSnapshot",
             "SyncStatusSnapshot",
@@ -1397,6 +1421,11 @@ mod tests {
             "SyncConflict",
             "SyncConflictSummary",
             "SyncConflictDetail",
+            "SyncDevicePlatform",
+            "SyncDeviceRecord",
+            "SyncActivityTrigger",
+            "SyncActivityOutcome",
+            "SyncActivityEntry",
         ] {
             assert!(names.contains(&expected), "missing {expected}");
         }
@@ -1530,6 +1559,7 @@ mod tests {
             provider_id: None,
             vault_id: None,
             preset: None,
+            scope: None,
             last_success_at_ms: Some(TYPESCRIPT_MAX_SAFE_INTEGER + 1),
             pending_operation_count: 0,
             conflict_count: 0,

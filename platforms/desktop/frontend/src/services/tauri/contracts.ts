@@ -93,23 +93,32 @@ import type { StorageDirectoriesInfo } from '../../types/storage';
 import type {
   DiscoveredVaultSummary,
   LegacyRemoteBackupListResult,
+  PairingBundle,
+  SyncActivityEntry,
+  SyncActivityTrigger,
   SyncChangePasswordRequest,
   SyncConflictDetail,
   SyncConflictResolution,
   SyncConflictSummary,
+  SyncCreatePairingBundleRequest,
   SyncCreateResult,
   SyncCreateTransportRequest,
+  SyncCredentialScopes,
+  SyncDeviceRecord,
   SyncJoinPreview,
   SyncJoinTransportRequest,
+  SyncJoinWithPairingTokenRequest,
   SyncPairingInfo,
   SyncPresetV1,
   SyncPreviewJoinTransportRequest,
   SyncProviderDescriptor,
   SyncProviderTransportInput,
   SyncRunResult,
+  SyncScopeConfig,
   SyncStatusSnapshot,
   SyncUnlockRecoveryRequest,
   SyncUnlockRequest,
+  SyncUpgradeVaultTransportRequest,
   WebDavObjectStoreConfig,
 } from '../../types/sync';
 import type { TranscriptSegment } from '../../types/transcript';
@@ -198,6 +207,9 @@ type SetCapturePausedArgs = {
 type ExportBackupArchiveRequest = {
   archivePath: string;
   appVersion: string;
+  includeCredentials?: boolean;
+  encryptionPassword?: string;
+  credentialScopes?: SyncCredentialScopes;
 };
 
 export type ModelSelectionPaths = CoreModelSelectionPaths;
@@ -595,11 +607,11 @@ type ManualTauriCommandContractMap = {
     result: BackupManifestV1;
   };
   [TauriCommand.backup.prepareImport]: {
-    args: { archivePath: string };
+    args: { archivePath: string; password?: string };
     result: unknown;
   };
   [TauriCommand.backup.applyPreparedImport]: {
-    args: { importId: string };
+    args: { importId: string; restoreCredentials?: boolean };
     result: undefined;
   };
   [TauriCommand.backup.disposePreparedImport]: {
@@ -671,12 +683,32 @@ type ManualTauriCommandContractMap = {
     result: SyncStatusSnapshot;
   };
   [TauriCommand.sync.runNow]: {
-    args: undefined;
+    args: { trigger?: SyncActivityTrigger } | undefined;
     result: SyncRunResult;
   };
   [TauriCommand.sync.changePreset]: {
     args: { preset: SyncPresetV1; confirmShrink: boolean };
     result: SyncStatusSnapshot;
+  };
+  [TauriCommand.sync.hasSavedProviderCredential]: {
+    args: undefined;
+    result: boolean;
+  };
+  [TauriCommand.sync.createPairingBundle]: {
+    args: { request: SyncCreatePairingBundleRequest };
+    result: PairingBundle;
+  };
+  [TauriCommand.sync.joinWithPairingToken]: {
+    args: { request: SyncJoinWithPairingTokenRequest };
+    result: SyncRunResult;
+  };
+  [TauriCommand.sync.updateScope]: {
+    args: { scope: SyncScopeConfig };
+    result: SyncStatusSnapshot;
+  };
+  [TauriCommand.sync.upgradeRemoteVault]: {
+    args: { request: SyncUpgradeVaultTransportRequest };
+    result: SyncPresetV1;
   };
   [TauriCommand.sync.changeMasterPassword]: {
     args: { request: SyncChangePasswordRequest };
@@ -697,6 +729,26 @@ type ManualTauriCommandContractMap = {
   [TauriCommand.sync.resolveConflict]: {
     args: { conflictId: string; resolution: SyncConflictResolution };
     result: undefined;
+  };
+  [TauriCommand.sync.updateProviderConfig]: {
+    args: { provider: SyncProviderTransportInput };
+    result: SyncPairingInfo;
+  };
+  [TauriCommand.sync.listDevices]: {
+    args: undefined;
+    result: SyncDeviceRecord[];
+  };
+  [TauriCommand.sync.renameCurrentDevice]: {
+    args: { displayName: string };
+    result: SyncDeviceRecord;
+  };
+  [TauriCommand.sync.removeDevice]: {
+    args: { deviceId: string };
+    result: undefined;
+  };
+  [TauriCommand.sync.listActivityLogs]: {
+    args: { limit?: number };
+    result: SyncActivityEntry[];
   };
   [TauriCommand.speaker.annotateSegmentsFromFile]: {
     args: {

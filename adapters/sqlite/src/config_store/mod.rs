@@ -1,4 +1,4 @@
-﻿mod app_config;
+mod app_config;
 mod library;
 mod settings;
 
@@ -14,13 +14,14 @@ use sona_core::config::{
 };
 use sona_core::ports::time::ClockPort;
 use sona_core::runtime::serve::ServeStartupSettings;
-use sona_core::sync::SyncEntityKind;
+use sona_core::sync::{SyncEntityKind, SyncScopeConfig};
 
 use crate::{
     DatabaseError,
     ports::Database as DatabasePort,
     sync_repository::{
-        record_local_delete_in_transaction, record_local_field_change_in_transaction,
+        record_local_delete_in_transaction, record_local_field_change_if_absent_for_scope_expand,
+        record_local_field_change_in_transaction,
     },
 };
 
@@ -33,6 +34,8 @@ const PORTABLE_CONFIG_FIELDS: &[&str] = &[
     "maxConcurrent",
     "llmSettings",
     "asr",
+    "mediaServers",
+    "activeMediaServerId",
     "summaryEnabled",
     "summaryTemplateId",
     "translationLanguage",
@@ -65,13 +68,28 @@ pub(crate) fn replace_state_in_transaction(
     let previous_library = library::load(tx)?;
     library::replace(tx, &state.library, state.updated_at)?;
     app_config::replace(tx, state)?;
-    record_portable_config_sync(tx, state)?;
-    record_library_sync(tx, &previous_library, &state.library, state.updated_at)
+    record_portable_config_sync(tx, state, None)?;
+    record_library_sync(
+        tx,
+        &previous_library,
+        &state.library,
+        state.updated_at,
+        None,
+    )
+}
+
+pub(crate) fn replace_state_without_sync_in_transaction(
+    tx: &Transaction<'_>,
+    state: &AppConfigStoredState,
+) -> Result<(), DatabaseError> {
+    library::replace(tx, &state.library, state.updated_at)?;
+    app_config::replace(tx, state)
 }
 
 fn record_portable_config_sync(
     tx: &Transaction<'_>,
     state: &AppConfigStoredState,
+    prev_scope: Option<&SyncScopeConfig>,
 ) -> Result<(), DatabaseError> {
     let config: Value = serde_json::from_str(&state.base_config_json)?;
     let object = config.as_object().ok_or_else(|| {
@@ -84,16 +102,17 @@ fn record_portable_config_sync(
         };
         let value = match *field {
             "asr" => redact_sensitive_config(value, true),
-            "llmSettings" => redact_sensitive_config(value, false),
+            "llmSettings" | "mediaServers" => redact_sensitive_config(value, false),
             _ => value.clone(),
         };
-        record_local_field_change_in_transaction(
+        record_config_field(
             tx,
             SyncEntityKind::Setting,
             &format!("app-config::{field}"),
             "value",
             value,
             now_ms,
+            prev_scope,
         )?;
     }
     Ok(())
@@ -137,6 +156,7 @@ fn record_library_sync(
     previous: &sona_core::config::AppConfigLibrary,
     current: &sona_core::config::AppConfigLibrary,
     updated_at: i64,
+    prev_scope: Option<&SyncScopeConfig>,
 ) -> Result<(), DatabaseError> {
     let now_ms = u64::try_from(updated_at).unwrap_or(0);
 
@@ -165,6 +185,7 @@ fn record_library_sync(
                 ("updatedAt", serde_json::json!(now_ms)),
             ],
             now_ms,
+            prev_scope,
         )?;
     }
 
@@ -193,6 +214,7 @@ fn record_library_sync(
                 ("updatedAt", serde_json::json!(now_ms)),
             ],
             now_ms,
+            prev_scope,
         )?;
     }
 
@@ -229,6 +251,7 @@ fn record_library_sync(
                 ("updatedAt", serde_json::json!(now_ms)),
             ],
             now_ms,
+            prev_scope,
         )?;
         for (rule_order, rule) in set.rules.iter().enumerate() {
             let rule_id = format!("text_replacement::{}::{}", set.id, rule.id);
@@ -242,6 +265,7 @@ fn record_library_sync(
                     ("sortOrder", serde_json::json!(rule_order)),
                 ],
                 now_ms,
+                prev_scope,
             )?;
         }
     }
@@ -258,6 +282,7 @@ fn record_library_sync(
                 ("updatedAt", serde_json::json!(now_ms)),
             ],
             now_ms,
+            prev_scope,
         )?;
         for (rule_order, rule) in set.rules.iter().enumerate() {
             let rule_id = format!("hotword::{}::{}", set.id, rule.id);
@@ -270,6 +295,7 @@ fn record_library_sync(
                     ("sortOrder", serde_json::json!(rule_order)),
                 ],
                 now_ms,
+                prev_scope,
             )?;
         }
     }
@@ -287,6 +313,7 @@ fn record_library_sync(
                 ("updatedAt", serde_json::json!(now_ms)),
             ],
             now_ms,
+            prev_scope,
         )?;
     }
 
@@ -317,6 +344,7 @@ fn record_library_sync(
                 ("updatedAt", serde_json::json!(now_ms)),
             ],
             now_ms,
+            prev_scope,
         )?;
     }
     Ok(())
@@ -325,14 +353,29 @@ fn record_library_sync(
 pub(crate) fn seed_sync_config_baseline_in_transaction(
     tx: &Transaction<'_>,
 ) -> Result<(), DatabaseError> {
+    seed_sync_config_baseline_with_filter(tx, None)
+}
+
+pub(crate) fn seed_missing_sync_config_baseline_in_transaction(
+    tx: &Transaction<'_>,
+    prev_scope: &SyncScopeConfig,
+) -> Result<(), DatabaseError> {
+    seed_sync_config_baseline_with_filter(tx, Some(prev_scope))
+}
+
+fn seed_sync_config_baseline_with_filter(
+    tx: &Transaction<'_>,
+    prev_scope: Option<&SyncScopeConfig>,
+) -> Result<(), DatabaseError> {
     let library = library::load(tx)?;
     if let Some(state) = load_state_in_transaction(tx)? {
-        record_portable_config_sync(tx, &state)?;
+        record_portable_config_sync(tx, &state, prev_scope)?;
         record_library_sync(
             tx,
             &sona_core::config::AppConfigLibrary::default(),
             &library,
             state.updated_at,
+            prev_scope,
         )?;
     } else {
         record_library_sync(
@@ -340,9 +383,28 @@ pub(crate) fn seed_sync_config_baseline_in_transaction(
             &sona_core::config::AppConfigLibrary::default(),
             &library,
             0,
+            prev_scope,
         )?;
     }
     Ok(())
+}
+
+fn record_config_field(
+    tx: &Transaction<'_>,
+    kind: SyncEntityKind,
+    entity_id: &str,
+    field: &str,
+    value: Value,
+    now_ms: u64,
+    prev_scope: Option<&SyncScopeConfig>,
+) -> Result<(), DatabaseError> {
+    if let Some(prev_scope) = prev_scope {
+        record_local_field_change_if_absent_for_scope_expand(
+            tx, kind, entity_id, field, value, now_ms, prev_scope,
+        )
+    } else {
+        record_local_field_change_in_transaction(tx, kind, entity_id, field, value, now_ms)
+    }
 }
 
 fn record_fields<const N: usize>(
@@ -351,9 +413,10 @@ fn record_fields<const N: usize>(
     entity_id: &str,
     fields: [(&str, Value); N],
     now_ms: u64,
+    prev_scope: Option<&SyncScopeConfig>,
 ) -> Result<(), DatabaseError> {
     for (field, value) in fields {
-        record_local_field_change_in_transaction(tx, kind, entity_id, field, value, now_ms)?;
+        record_config_field(tx, kind, entity_id, field, value, now_ms, prev_scope)?;
     }
     Ok(())
 }
@@ -456,6 +519,20 @@ where
 
     pub fn save_config(&self, config: &Value) -> Result<(), ConfigError> {
         self.service().save_config(config)
+    }
+
+    /// Persists `app_config` without enqueueing portable config fields into `sync_outbox`.
+    /// Used when materializing synced credentials locally so redacted secrets do not
+    /// re-emit unchanged `Setting` operations on every sync cycle.
+    pub fn save_config_without_sync(&self, config: &Value) -> Result<(), ConfigError> {
+        let updated_at = self.clock.now_ms()? as i64;
+        let state =
+            sona_application::config::app_config_stored_state_from_value(config, updated_at)?;
+        self.store
+            .get_db()
+            .map_err(|error| ConfigError::Repository(error.to_string()))?
+            .with_rw_transaction(|tx| replace_state_without_sync_in_transaction(tx, &state))
+            .map_err(|error| ConfigError::Repository(error.to_string()))
     }
 
     pub fn get_setting(&self, key: &str) -> Result<Option<Value>, ConfigError> {

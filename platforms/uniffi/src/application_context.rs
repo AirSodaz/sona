@@ -6,6 +6,7 @@ use sona_runtime_fs::{SystemClock, UuidGenerator};
 use sona_sqlite::{DatabaseError, SqliteApplicationContext, SqliteHistoryStore};
 use sona_sync::SyncApplication;
 
+use crate::app_credential_bridge::{FfiAppCredentialBridge, HostAppCredentialStore};
 use crate::sync_secret_store_bridge::{FfiSecretStore, HostSyncSecretStore};
 
 const DEFAULT_CONTEXT_CACHE_CAPACITY: usize = 8;
@@ -14,17 +15,20 @@ pub(crate) struct HostApplicationContext {
     sqlite: Arc<SqliteApplicationContext>,
     sync: OnceLock<Arc<SyncApplication>>,
     sync_secret_store: Arc<HostSyncSecretStore>,
+    app_credential_store: Arc<HostAppCredentialStore>,
 }
 
 impl HostApplicationContext {
     fn open(
         app_data_dir: &Path,
         sync_secret_store: Option<Arc<dyn FfiSecretStore>>,
+        app_credential_store: Option<Arc<dyn FfiAppCredentialBridge>>,
     ) -> Result<Self, DatabaseError> {
         Ok(Self {
             sqlite: Arc::new(SqliteApplicationContext::open(app_data_dir)?),
             sync: OnceLock::new(),
             sync_secret_store: Arc::new(HostSyncSecretStore::new(sync_secret_store)),
+            app_credential_store: Arc::new(HostAppCredentialStore::new(app_credential_store)),
         })
     }
 
@@ -48,8 +52,16 @@ impl HostApplicationContext {
         Arc::clone(&self.sync_secret_store)
     }
 
+    pub(crate) fn app_credential_store(&self) -> Arc<HostAppCredentialStore> {
+        Arc::clone(&self.app_credential_store)
+    }
+
     fn register_sync_secret_store(&self, store: Arc<dyn FfiSecretStore>) {
         self.sync_secret_store.register(store);
+    }
+
+    fn register_app_credential_bridge(&self, bridge: Arc<dyn FfiAppCredentialBridge>) {
+        self.app_credential_store.register(bridge);
     }
 
     fn has_active_sync_handle(&self) -> bool {
@@ -70,6 +82,8 @@ pub(crate) struct ApplicationContextRegistry {
     entries: HashMap<PathBuf, CachedContext>,
     default_sync_secret_store: Option<Arc<dyn FfiSecretStore>>,
     sync_secret_store_overrides: HashMap<PathBuf, Arc<dyn FfiSecretStore>>,
+    default_app_credential_bridge: Option<Arc<dyn FfiAppCredentialBridge>>,
+    app_credential_bridge_overrides: HashMap<PathBuf, Arc<dyn FfiAppCredentialBridge>>,
 }
 
 impl ApplicationContextRegistry {
@@ -88,6 +102,8 @@ impl ApplicationContextRegistry {
             entries: HashMap::new(),
             default_sync_secret_store: None,
             sync_secret_store_overrides: HashMap::new(),
+            default_app_credential_bridge: None,
+            app_credential_bridge_overrides: HashMap::new(),
         }
     }
 
@@ -109,7 +125,16 @@ impl ApplicationContextRegistry {
             .get(&key)
             .cloned()
             .or_else(|| self.default_sync_secret_store.clone());
-        let context = Arc::new(HostApplicationContext::open(&key, sync_secret_store)?);
+        let app_credential_bridge = self
+            .app_credential_bridge_overrides
+            .get(&key)
+            .cloned()
+            .or_else(|| self.default_app_credential_bridge.clone());
+        let context = Arc::new(HostApplicationContext::open(
+            &key,
+            sync_secret_store,
+            app_credential_bridge,
+        )?);
         self.trim_to_capacity(self.capacity.saturating_sub(1), None);
         self.entries.insert(
             key,
@@ -188,6 +213,33 @@ impl ApplicationContextRegistry {
         Ok(())
     }
 
+    pub(crate) fn register_default_app_credential_bridge(
+        &mut self,
+        bridge: Arc<dyn FfiAppCredentialBridge>,
+    ) {
+        self.default_app_credential_bridge = Some(Arc::clone(&bridge));
+        for (path, cached) in &self.entries {
+            if !self.app_credential_bridge_overrides.contains_key(path) {
+                cached
+                    .context
+                    .register_app_credential_bridge(Arc::clone(&bridge));
+            }
+        }
+    }
+
+    pub(crate) fn register_app_credential_bridge(
+        &mut self,
+        app_data_dir: &Path,
+        bridge: Arc<dyn FfiAppCredentialBridge>,
+    ) -> Result<(), DatabaseError> {
+        let context = self.get_or_open(app_data_dir)?;
+        let key = context.sqlite().app_data_dir().to_path_buf();
+        self.app_credential_bridge_overrides
+            .insert(key, Arc::clone(&bridge));
+        context.register_app_credential_bridge(bridge);
+        Ok(())
+    }
+
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.entries.len()
@@ -203,7 +255,8 @@ impl ApplicationContextRegistry {
         let key = SqliteApplicationContext::normalize_existing_app_data_dir(app_data_dir)?;
         let context_removed = self.entries.remove(&key).is_some();
         let registration_removed = self.sync_secret_store_overrides.remove(&key).is_some();
-        Ok(context_removed || registration_removed)
+        let cred_removed = self.app_credential_bridge_overrides.remove(&key).is_some();
+        Ok(context_removed || registration_removed || cred_removed)
     }
 }
 
@@ -341,6 +394,17 @@ pub(crate) fn register_sync_secret_store_for_app_data_dir(
     store: Arc<dyn FfiSecretStore>,
 ) -> Result<(), DatabaseError> {
     lock_registry().register_sync_secret_store(app_data_dir.as_ref(), store)
+}
+
+pub(crate) fn register_default_app_credential_bridge(bridge: Arc<dyn FfiAppCredentialBridge>) {
+    lock_registry().register_default_app_credential_bridge(bridge);
+}
+
+pub(crate) fn register_app_credential_bridge_for_app_data_dir(
+    app_data_dir: impl AsRef<Path>,
+    bridge: Arc<dyn FfiAppCredentialBridge>,
+) -> Result<(), DatabaseError> {
+    lock_registry().register_app_credential_bridge(app_data_dir.as_ref(), bridge)
 }
 
 pub(crate) fn release_application_context(

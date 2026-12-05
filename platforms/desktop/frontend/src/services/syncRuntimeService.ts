@@ -1,15 +1,21 @@
 import { type ITransport, TauriCommand } from '../platform';
 import { useBatchQueueStore } from '../stores/batchQueueStore';
+import { useConfigStore } from '../stores/configStore';
+import { useHistoryStore } from '../stores/historyStore';
+import { useProjectStore } from '../stores/projectStore';
 import { useSyncStatusStore } from '../stores/syncStatusStore';
 import { useTranscriptRuntimeStore } from '../stores/transcriptRuntimeStore';
-import type { SyncRunResult, SyncStatusSnapshot } from '../types/sync';
+import type { AppConfig } from '../types/config';
+import type { SyncActivityTrigger, SyncRunResult, SyncStatusSnapshot } from '../types/sync';
 import { logger } from '../utils/logger';
+import { STORE_KEY_CONFIG, settingsStore } from './storageService';
 import { subscribeToSyncLocalChanges } from './syncLocalChangeBus';
 import { getSyncStatus, runSyncNow } from './syncOperations';
 
 export interface SyncRuntimeServicePorts {
   getSyncStatus?: () => Promise<SyncStatusSnapshot>;
-  runSyncNow?: () => Promise<SyncRunResult>;
+  runSyncNow?: (trigger?: SyncActivityTrigger) => Promise<SyncRunResult>;
+  reloadLocalData?: () => Promise<void>;
   subscribeToSyncLocalChanges?: (callback: () => void) => () => void;
   transport?: ITransport;
 }
@@ -25,6 +31,7 @@ export class SyncRuntimeService {
   private started = false;
   private running = false;
   private queued = false;
+  private pendingTrigger: SyncActivityTrigger = 'auto';
   private lastSyncAtMs = 0;
   private syncTimer: ReturnType<typeof setTimeout> | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
@@ -37,7 +44,7 @@ export class SyncRuntimeService {
     this.started = true;
     this.unsubscribers.push(
       (this.ports?.subscribeToSyncLocalChanges ?? subscribeToSyncLocalChanges)(() =>
-        this.requestSync(LOCAL_CHANGE_DEBOUNCE_MS)
+        this.requestSync(LOCAL_CHANGE_DEBOUNCE_MS, 'local_change')
       ),
       useTranscriptRuntimeStore.subscribe((state, previous) => {
         if (previous.isRecording && !state.isRecording) {
@@ -48,13 +55,23 @@ export class SyncRuntimeService {
         if (this.isQueueBusy(previous) && !this.isQueueBusy(state)) {
           this.flushQueuedSync();
         }
+      }),
+      useConfigStore.subscribe((state, previous) => {
+        if (
+          previous.config.syncAutoEnabled !== state.config.syncAutoEnabled &&
+          state.config.syncAutoEnabled === false &&
+          this.syncTimer
+        ) {
+          clearTimeout(this.syncTimer);
+          this.syncTimer = null;
+        }
       })
     );
 
     if (typeof window !== 'undefined') {
       const requestForegroundSync = () => {
         if (Date.now() - this.lastSyncAtMs >= MIN_FOREGROUND_SYNC_INTERVAL_MS) {
-          this.requestSync(0);
+          this.requestSync(0, 'foreground');
         }
       };
       const requestVisibleSync = () => {
@@ -62,7 +79,7 @@ export class SyncRuntimeService {
           requestForegroundSync();
         }
       };
-      const handleOnline = () => this.requestSync(0);
+      const handleOnline = () => this.requestSync(0, 'auto');
       window.addEventListener('focus', requestForegroundSync);
       window.addEventListener('online', handleOnline);
       document.addEventListener('visibilitychange', requestVisibleSync);
@@ -77,8 +94,8 @@ export class SyncRuntimeService {
       this.checkPeriodicSync();
     }, HEARTBEAT_INTERVAL_MS);
     void this.refreshStatus().then((snapshot) => {
-      if (snapshot) {
-        this.requestSync(0);
+      if (snapshot && this.isAutoSyncEnabled()) {
+        this.requestSync(0, 'auto');
       }
     });
   }
@@ -121,8 +138,12 @@ export class SyncRuntimeService {
     }
   }
 
-  requestSync(delayMs = LOCAL_CHANGE_DEBOUNCE_MS): void {
+  requestSync(delayMs = LOCAL_CHANGE_DEBOUNCE_MS, trigger: SyncActivityTrigger = 'auto'): void {
+    if (trigger !== 'manual' && !this.isAutoSyncEnabled()) {
+      return;
+    }
     this.queued = true;
+    this.pendingTrigger = trigger;
     if (this.isBusinessBusy() || !this.isOnline()) {
       return;
     }
@@ -166,15 +187,17 @@ export class SyncRuntimeService {
 
     this.running = true;
     this.queued = false;
+    const trigger = this.pendingTrigger;
     useSyncStatusStore.getState().setSnapshot({ ...snapshot, state: 'syncing' });
     try {
       const result = this.ports?.runSyncNow
-        ? await this.ports.runSyncNow()
+        ? await this.ports.runSyncNow(trigger)
         : this.ports?.transport
-          ? await this.ports.transport.invoke<SyncRunResult>(TauriCommand.sync.runNow)
-          : await runSyncNow();
+          ? await this.ports.transport.invoke<SyncRunResult>(TauriCommand.sync.runNow, { trigger })
+          : await runSyncNow(trigger);
       this.lastSyncAtMs = Date.now();
       useSyncStatusStore.getState().setLastRunResult(result);
+      await this.notifySyncResultApplied(result);
     } catch (error) {
       logger.warn('[Sync] Scheduled run failed:', error);
     } finally {
@@ -183,14 +206,23 @@ export class SyncRuntimeService {
       if (refreshed?.lastSuccessAtMs) {
         this.lastSyncAtMs = Math.max(this.lastSyncAtMs, refreshed.lastSuccessAtMs);
       }
-      if (this.queued || (refreshed?.pendingOperationCount ?? 0) > 0) {
-        this.requestSync(LOCAL_CHANGE_DEBOUNCE_MS);
+      if (
+        (this.queued || (refreshed?.pendingOperationCount ?? 0) > 0) &&
+        this.isAutoSyncEnabled()
+      ) {
+        this.requestSync(LOCAL_CHANGE_DEBOUNCE_MS, 'auto');
       }
     }
   }
 
   private checkPeriodicSync(): void {
-    if (this.running || this.syncTimer !== null || this.isBusinessBusy() || !this.isOnline()) {
+    if (
+      !this.isAutoSyncEnabled() ||
+      this.running ||
+      this.syncTimer !== null ||
+      this.isBusinessBusy() ||
+      !this.isOnline()
+    ) {
       return;
     }
     const snapshot = useSyncStatusStore.getState().snapshot;
@@ -202,25 +234,30 @@ export class SyncRuntimeService {
     // If an error occurred with a retry timestamp that has arrived, retry now
     if (snapshot.state === 'error') {
       if (snapshot.nextRetryAtMs && now >= snapshot.nextRetryAtMs) {
-        this.requestSync(0);
+        this.requestSync(0, 'auto');
       }
       return;
     }
 
     // If pending operations exist and not running/scheduled, sync
     if ((snapshot.pendingOperationCount ?? 0) > 0) {
-      this.requestSync(LOCAL_CHANGE_DEBOUNCE_MS);
+      this.requestSync(LOCAL_CHANGE_DEBOUNCE_MS, 'local_change');
       return;
     }
 
     // Periodic pull: check if interval has elapsed since last sync
-    const interval = this.isDocumentVisible()
-      ? PERIODIC_SYNC_INTERVAL_ACTIVE_MS
-      : PERIODIC_SYNC_INTERVAL_BACKGROUND_MS;
+    const configuredMinutes = useConfigStore.getState().config.syncIntervalMinutes ?? 5;
+    const activeMs = Math.max(1, configuredMinutes) * 60_000;
+    const backgroundMs = Math.max(activeMs * 3, PERIODIC_SYNC_INTERVAL_BACKGROUND_MS);
+    const interval = this.isDocumentVisible() ? activeMs : backgroundMs;
 
     if (now - this.lastSyncAtMs >= interval) {
-      this.requestSync(0);
+      this.requestSync(0, 'auto');
     }
+  }
+
+  private isAutoSyncEnabled(): boolean {
+    return useConfigStore.getState().config.syncAutoEnabled !== false;
   }
 
   private scheduleRetry(snapshot: SyncStatusSnapshot): void {
@@ -257,6 +294,39 @@ export class SyncRuntimeService {
       state.isQueueProcessing ||
       state.queueItems.some((item) => item.status === 'pending' || item.status === 'processing')
     );
+  }
+
+  async notifySyncResultApplied(
+    result?: Pick<SyncRunResult, 'appliedOperationCount'>
+  ): Promise<void> {
+    if (result && result.appliedOperationCount <= 0) {
+      return;
+    }
+    await this.reloadLocalDataAfterRemoteSync();
+  }
+
+  private async reloadLocalDataAfterRemoteSync(): Promise<void> {
+    if (this.ports?.reloadLocalData) {
+      await this.ports.reloadLocalData();
+      return;
+    }
+    try {
+      const config = await settingsStore.get<AppConfig>(STORE_KEY_CONFIG);
+      if (config) {
+        useConfigStore.getState().setConfig(config);
+        await settingsStore.notifyExternalUpdate(STORE_KEY_CONFIG, config);
+      }
+    } catch (error) {
+      logger.warn('[Sync] Failed to reload config after sync:', error);
+    }
+    try {
+      await Promise.all([
+        useProjectStore.getState().loadProjects(),
+        useHistoryStore.getState().loadItems(),
+      ]);
+    } catch (error) {
+      logger.warn('[Sync] Failed to reload library stores after sync:', error);
+    }
   }
 
   private isOnline(): boolean {

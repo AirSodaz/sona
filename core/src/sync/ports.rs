@@ -2,8 +2,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 
-use super::{SyncError, SyncObjectKey, SyncObjectPrefix, SyncOperation, SyncPresetV1};
+use super::{
+    SyncError, SyncObjectKey, SyncObjectPrefix, SyncOperation, SyncPresetV1, SyncScopeConfig,
+    SyncedCredentialPayload,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SyncObjectMetadata {
@@ -57,6 +61,7 @@ pub struct SyncLocalRuntimeState {
     pub vault_id: String,
     pub device_id: String,
     pub preset: SyncPresetV1,
+    pub scope: SyncScopeConfig,
     pub next_sequence: u64,
     pub previous_cipher_hash: Option<String>,
     pub remote_cursors: BTreeMap<String, SyncDeviceCursor>,
@@ -122,6 +127,36 @@ pub trait SyncObjectStore: Send + Sync {
     ) -> Result<SyncDeleteResult, SyncError>;
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalCredentialRecord {
+    pub entity_id: String,
+    pub payload: SyncedCredentialPayload,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredCredentialEnvelope {
+    pub entity_id: String,
+    pub envelope: Option<String>,
+    pub deleted: bool,
+    pub applied_to_domain: bool,
+}
+
+#[async_trait]
+pub trait SyncCredentialStorePort: Send + Sync {
+    async fn list_local_credentials(&self) -> Result<Vec<LocalCredentialRecord>, SyncError>;
+    /// Applies a decrypted remote credential record to the local domain store.
+    ///
+    /// Returns `Ok(true)` if the credential is now reflected in the local domain
+    /// store (either updated or already matching), or `Ok(false)` if the local
+    /// platform/domain intentionally ignored or could not materialize it.
+    async fn upsert_local_credential(
+        &self,
+        record: &LocalCredentialRecord,
+    ) -> Result<bool, SyncError>;
+    async fn delete_local_credential(&self, entity_id: &str) -> Result<(), SyncError>;
+}
+
 pub trait SyncLocalRepository: Send + Sync {
     fn load_runtime_state(&self) -> Result<SyncLocalRuntimeState, SyncError>;
 
@@ -131,6 +166,16 @@ pub trait SyncLocalRepository: Send + Sync {
         maximum_operations: usize,
         maximum_bytes: usize,
     ) -> Result<Vec<SyncOperation>, SyncError>;
+
+    fn load_pending_operations_for_scope(
+        &self,
+        scope: &SyncScopeConfig,
+        maximum_operations: usize,
+        maximum_bytes: usize,
+    ) -> Result<Vec<SyncOperation>, SyncError> {
+        let preset = scope.matched_preset().unwrap_or(SyncPresetV1::Full);
+        self.load_pending_operations(preset, maximum_operations, maximum_bytes)
+    }
 
     fn mark_segment_published(&self, published: &SyncPublishedSegment) -> Result<(), SyncError>;
 
@@ -146,6 +191,14 @@ pub trait SyncLocalRepository: Send + Sync {
         segment: &SyncRemoteSegment,
     ) -> Result<SyncRemoteApplyResult, SyncError>;
 
+    fn apply_remote_segment_with_scope(
+        &self,
+        _scope: &SyncScopeConfig,
+        segment: &SyncRemoteSegment,
+    ) -> Result<SyncRemoteApplyResult, SyncError> {
+        self.apply_remote_segment(segment)
+    }
+
     fn validate_preset_change(
         &self,
         preset: SyncPresetV1,
@@ -153,6 +206,21 @@ pub trait SyncLocalRepository: Send + Sync {
     ) -> Result<(), SyncError>;
 
     fn change_preset(&self, preset: SyncPresetV1, confirm_shrink: bool) -> Result<(), SyncError>;
+
+    fn update_scope(&self, scope: &SyncScopeConfig) -> Result<(), SyncError>;
+
+    fn load_credential_envelopes(&self) -> Result<Vec<StoredCredentialEnvelope>, SyncError>;
+
+    fn record_credential_envelope_changes(
+        &self,
+        upserts: &[(String, String)],
+        deletes: &[String],
+        now_ms: u64,
+    ) -> Result<(), SyncError>;
+
+    fn mark_credential_envelopes_applied(&self, _entity_ids: &[String]) -> Result<(), SyncError> {
+        Ok(())
+    }
 }
 
 /// Application-facing repository capabilities that sit alongside the runtime
@@ -190,6 +258,18 @@ pub trait SyncRepositoryFactory: Send + Sync {
         preset: SyncPresetV1,
     ) -> Result<Arc<dyn SyncApplicationRepository>, SyncError>;
 
+    fn initialize_with_scope(
+        &self,
+        vault_id: &str,
+        device_id: &str,
+        scope: &SyncScopeConfig,
+    ) -> Result<Arc<dyn SyncApplicationRepository>, SyncError> {
+        let preset = scope.matched_preset().unwrap_or(SyncPresetV1::Full);
+        let repository = self.initialize(vault_id, device_id, preset)?;
+        repository.runtime_repository().update_scope(scope)?;
+        Ok(repository)
+    }
+
     fn preview(
         &self,
         vault_id: &str,
@@ -197,6 +277,17 @@ pub trait SyncRepositoryFactory: Send + Sync {
         preset: SyncPresetV1,
         remote_segments: &[SyncRemoteSegment],
     ) -> Result<super::SyncJoinPreview, SyncError>;
+
+    fn preview_with_scope(
+        &self,
+        vault_id: &str,
+        preview_device_id: &str,
+        scope: &SyncScopeConfig,
+        remote_segments: &[SyncRemoteSegment],
+    ) -> Result<super::SyncJoinPreview, SyncError> {
+        let preset = scope.matched_preset().unwrap_or(SyncPresetV1::Full);
+        self.preview(vault_id, preview_device_id, preset, remote_segments)
+    }
 }
 
 #[async_trait]

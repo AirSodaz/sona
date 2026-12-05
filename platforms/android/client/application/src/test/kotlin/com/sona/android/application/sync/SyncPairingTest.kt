@@ -136,4 +136,12 @@ class SyncPairingTest {
         assertFalse(ftp.valid)
         assertEquals(SyncUrlValidationError.UNSUPPORTED_SCHEME, ftp.error)
     }
+
+    @Test
+    fun `detects encrypted v3 pairing tokens without decoding plaintext`() {
+        assertTrue(isEncryptedPairingToken("sonasync://v3?data=abc123"))
+        assertTrue(isEncryptedPairingToken("  SONASYNC://V3?data=xyz  "))
+        assertFalse(isEncryptedPairingToken("sonasync://v2?data=abc"))
+        assertNull(decodeSyncPairingToken("sonasync://v3?data=abc123"))
+    }
 }

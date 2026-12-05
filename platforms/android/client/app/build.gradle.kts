@@ -294,6 +294,7 @@ dependencies {
     implementation("androidx.navigation:navigation-compose:2.10.2")
     implementation("androidx.work:work-runtime-ktx:2.12.0")
     implementation("com.google.android.material:material:1.14.0")
+    implementation("com.google.zxing:core:3.5.3")
     implementation("org.rustls:rustls-platform-verifier:0.2.0")
 
     debugImplementation("androidx.compose.ui:ui-tooling")

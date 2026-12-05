@@ -3,25 +3,36 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use sona_core::sync::{
-    SyncConflictDetail, SyncConflictResolution, SyncConflictSummary, SyncJoinPreview,
-    SyncLifecycleState, SyncObjectKey, SyncPresetV1, SyncProviderDescriptor, SyncRunResult,
-    SyncSecretStore, SyncStatusSnapshot,
+    SyncActivityEntry, SyncActivityTrigger, SyncConflictDetail, SyncConflictResolution,
+    SyncConflictSummary, SyncDeviceRecord, SyncJoinPreview, SyncLifecycleState, SyncObjectKey,
+    SyncPresetV1, SyncProviderDescriptor, SyncRunResult, SyncScopeConfig, SyncSecretStore,
+    SyncStatusSnapshot,
 };
 use sona_runtime_fs::SystemClock;
 use sona_sync::{
     DiscoveredVaultSummary, JsonFileSyncConfigStore, LegacyRemoteBackupEntry,
-    LegacyRemoteBackupService, SyncApplication, SyncCreateResult as ApplicationCreateResult,
-    SyncPairingInfo, SyncProviderFactory, SyncProviderInput, SyncProviderRegistry,
-    SystemSyncApplicationEnvironment, legacy_provider_credential_key,
+    LegacyRemoteBackupService, PairingBundle, PairingSecretMode, SyncApplication,
+    SyncCreateResult as ApplicationCreateResult, SyncPairingInfo, SyncProviderFactory,
+    SyncProviderInput, SyncProviderRegistry, SystemSyncApplicationEnvironment,
+    legacy_provider_credential_key,
 };
 use sona_sync_s3::S3SyncProviderFactory;
 use sona_sync_webdav::{WebDavObjectStore, WebDavObjectStoreConfig, WebDavSyncProviderFactory};
 use tokio::sync::Mutex;
 
+use super::sync_credential_store::DesktopSyncCredentialStore;
 use super::sync_secret_store::SystemSyncSecretStore;
 use crate::platform::database::DesktopSqliteState;
 
 pub const SYNC_CONFIG_FILE: &str = "sync.json";
+
+fn default_standard_preset() -> SyncPresetV1 {
+    SyncPresetV1::Standard
+}
+
+fn default_true() -> bool {
+    true
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -29,7 +40,10 @@ pub struct SyncCreateRequest {
     pub provider: SyncProviderInput,
     #[serde(default)]
     pub vault_id: Option<String>,
+    #[serde(default = "default_standard_preset")]
     pub preset: SyncPresetV1,
+    #[serde(default)]
+    pub scope: Option<SyncScopeConfig>,
     pub master_password: String,
     pub create_recovery_key: bool,
 }
@@ -48,11 +62,14 @@ pub struct SyncJoinRequest {
     pub provider: SyncProviderInput,
     pub vault_id: String,
     pub master_password: String,
+    #[serde(default)]
+    pub scope: Option<SyncScopeConfig>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncUnlockRequest {
+    #[serde(default)]
     pub provider_password: String,
     pub master_password: String,
 }
@@ -60,8 +77,38 @@ pub struct SyncUnlockRequest {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncUnlockRecoveryRequest {
+    #[serde(default)]
     pub provider_password: String,
     pub recovery_key: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncCreatePairingBundleRequest {
+    pub mode: PairingSecretMode,
+    #[serde(default = "default_true")]
+    pub include_provider_secret: bool,
+    #[serde(default)]
+    pub master_password: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncJoinWithPairingTokenRequest {
+    pub token: String,
+    pub secret: String,
+    #[serde(default)]
+    pub provider_password: Option<String>,
+    #[serde(default)]
+    pub scope: Option<SyncScopeConfig>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncUpgradeVaultRequest {
+    pub provider: SyncProviderInput,
+    pub vault_id: String,
+    pub master_password: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -176,16 +223,19 @@ impl DesktopSyncManager {
             .map_err(|e| e.to_string())?
             .clone();
         let context = sqlite.current_context()?;
-        let application = Arc::new(SyncApplication::new(
-            Arc::new(JsonFileSyncConfigStore::new(config_path)),
-            Arc::new(context.sync_repository_factory(Arc::new(SystemClock))),
-            SyncProviderRegistry::new([
-                Arc::new(WebDavSyncProviderFactory) as Arc<dyn SyncProviderFactory>,
-                Arc::new(S3SyncProviderFactory) as Arc<dyn SyncProviderFactory>,
-            ]),
-            Arc::new(SystemSyncSecretStore),
-            Arc::new(SystemSyncApplicationEnvironment),
-        ));
+        let application = Arc::new(
+            SyncApplication::new(
+                Arc::new(JsonFileSyncConfigStore::new(config_path)),
+                Arc::new(context.sync_repository_factory(Arc::new(SystemClock))),
+                SyncProviderRegistry::new([
+                    Arc::new(WebDavSyncProviderFactory) as Arc<dyn SyncProviderFactory>,
+                    Arc::new(S3SyncProviderFactory) as Arc<dyn SyncProviderFactory>,
+                ]),
+                Arc::new(SystemSyncSecretStore),
+                Arc::new(SystemSyncApplicationEnvironment),
+            )
+            .with_credential_store(Arc::new(DesktopSyncCredentialStore::new(sqlite))),
+        );
         *shared = Some(Arc::clone(&application));
         Ok(application)
     }
@@ -209,12 +259,15 @@ impl DesktopSyncManager {
         &self,
         request: SyncCreateRequest,
     ) -> Result<SyncCreateResult, String> {
+        let scope = request
+            .scope
+            .unwrap_or_else(|| SyncScopeConfig::from_preset(request.preset));
         self.application()
             .await?
-            .create_with_vault_id(
+            .create_with_scope(
                 request.provider,
                 request.vault_id,
-                request.preset,
+                scope,
                 &request.master_password,
                 request.create_recovery_key,
             )
@@ -259,7 +312,74 @@ impl DesktopSyncManager {
     pub async fn join_vault(&self, request: SyncJoinRequest) -> Result<SyncRunResult, String> {
         self.application()
             .await?
-            .join(
+            .join_with_scope(
+                request.provider,
+                &request.vault_id,
+                &request.master_password,
+                request.scope,
+            )
+            .await
+            .map_err(sync_error)
+    }
+
+    pub async fn has_saved_provider_credential(&self) -> Result<bool, String> {
+        self.application()
+            .await?
+            .has_saved_provider_credential()
+            .await
+            .map_err(sync_error)
+    }
+
+    pub async fn create_pairing_bundle(
+        &self,
+        request: SyncCreatePairingBundleRequest,
+    ) -> Result<PairingBundle, String> {
+        self.application()
+            .await?
+            .create_pairing_bundle(
+                request.mode,
+                request.include_provider_secret,
+                request.master_password.as_deref(),
+            )
+            .await
+            .map_err(sync_error)
+    }
+
+    pub async fn join_with_pairing_token(
+        &self,
+        request: SyncJoinWithPairingTokenRequest,
+    ) -> Result<SyncRunResult, String> {
+        let override_cred = request
+            .provider_password
+            .filter(|password| !password.is_empty())
+            .map(String::into_bytes);
+        self.application()
+            .await?
+            .join_with_pairing_token(
+                &request.token,
+                &request.secret,
+                override_cred,
+                request.scope,
+            )
+            .await
+            .map_err(sync_error)
+    }
+
+    pub async fn update_scope(&self, scope: SyncScopeConfig) -> Result<SyncStatusSnapshot, String> {
+        self.application()
+            .await?
+            .update_scope(scope)
+            .await
+            .map_err(sync_error)
+    }
+
+    pub async fn upgrade_remote_vault(
+        &self,
+        request: SyncUpgradeVaultRequest,
+    ) -> Result<SyncPresetV1, String> {
+        self.application()
+            .await?
+            .upgrade_remote_vault(
                 request.provider,
                 &request.vault_id,
                 &request.master_password,
@@ -315,6 +435,62 @@ impl DesktopSyncManager {
 
     pub async fn run_now(&self) -> Result<SyncRunResult, String> {
         self.application().await?.run().await.map_err(sync_error)
+    }
+
+    pub async fn run_with_trigger(
+        &self,
+        trigger: SyncActivityTrigger,
+    ) -> Result<SyncRunResult, String> {
+        self.application()
+            .await?
+            .run_with_trigger(trigger)
+            .await
+            .map_err(sync_error)
+    }
+
+    pub async fn update_provider_config(
+        &self,
+        provider: SyncProviderInput,
+    ) -> Result<SyncPairingInfo, String> {
+        self.application()
+            .await?
+            .update_provider_config(provider)
+            .await
+            .map_err(sync_error)
+    }
+
+    pub async fn list_devices(&self) -> Result<Vec<SyncDeviceRecord>, String> {
+        self.application()
+            .await?
+            .list_devices()
+            .await
+            .map_err(sync_error)
+    }
+
+    pub async fn rename_current_device(
+        &self,
+        display_name: &str,
+    ) -> Result<SyncDeviceRecord, String> {
+        self.application()
+            .await?
+            .rename_current_device(display_name)
+            .await
+            .map_err(sync_error)
+    }
+
+    pub async fn remove_device(&self, device_id: &str) -> Result<(), String> {
+        self.application()
+            .await?
+            .remove_device(device_id)
+            .await
+            .map_err(sync_error)
+    }
+
+    pub async fn list_activity_logs(&self, limit: usize) -> Result<Vec<SyncActivityEntry>, String> {
+        self.application()
+            .await?
+            .list_activity_logs(limit)
+            .map_err(sync_error)
     }
 
     pub async fn change_preset(

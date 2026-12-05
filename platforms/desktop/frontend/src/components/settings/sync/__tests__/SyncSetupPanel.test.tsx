@@ -18,7 +18,7 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 
-describe('SyncSetupPanel Minimal Flow (Scheme A)', () => {
+describe('SyncSetupPanel 3-Way Flow', () => {
   let onCreate: Mock;
   let onJoin: Mock;
   let onPreviewJoin: Mock;
@@ -33,9 +33,9 @@ describe('SyncSetupPanel Minimal Flow (Scheme A)', () => {
     });
     onJoin = vi.fn().mockResolvedValue({ appliedOperationCount: 0 });
     onPreviewJoin = vi.fn().mockResolvedValue({
-      localOperationCount: 0,
+      localOperationCount: 2,
       remoteOperationCount: 5,
-      projectedConflictCount: 0,
+      projectedConflictCount: 1,
     });
     onTestProvider = vi.fn().mockResolvedValue({
       id: 'webdav',
@@ -43,18 +43,23 @@ describe('SyncSetupPanel Minimal Flow (Scheme A)', () => {
     });
   });
 
-  function fillFields(password = 'master-password-123') {
-    const urlInput = screen.getByLabelText(/Server URL/i);
-    const userInput = screen.getByLabelText(/Username/i);
-    const passInput = screen.getByLabelText(/^Password$/i);
-    const masterInput = screen.getByLabelText(/^Master password$/i);
-    const confirmInput = screen.getByLabelText(/^Confirm password$/i);
+  function fillCreateFields(password = 'master-password-123') {
+    fireEvent.change(screen.getByLabelText(/Server URL/i), {
+      target: { value: 'https://dav.example.com/' },
+    });
+    fireEvent.change(screen.getByLabelText(/Username/i), { target: { value: 'alice' } });
+    fireEvent.change(screen.getByLabelText(/^Password$/i), { target: { value: 'secret' } });
+    fireEvent.change(screen.getByLabelText(/^Master password$/i), { target: { value: password } });
+    fireEvent.change(screen.getByLabelText(/^Confirm password$/i), { target: { value: password } });
+  }
 
-    fireEvent.change(urlInput, { target: { value: 'https://dav.example.com/' } });
-    fireEvent.change(userInput, { target: { value: 'alice' } });
-    fireEvent.change(passInput, { target: { value: 'secret' } });
-    fireEvent.change(masterInput, { target: { value: password } });
-    fireEvent.change(confirmInput, { target: { value: password } });
+  function fillJoinFields(password = 'master-password-123') {
+    fireEvent.change(screen.getByLabelText(/Server URL/i), {
+      target: { value: 'https://dav.example.com/' },
+    });
+    fireEvent.change(screen.getByLabelText(/Username/i), { target: { value: 'alice' } });
+    fireEvent.change(screen.getByLabelText(/^Password$/i), { target: { value: 'secret' } });
+    fireEvent.change(screen.getByLabelText(/^Master password$/i), { target: { value: password } });
   }
 
   it('tests provider connection when clicking Test connection button', async () => {
@@ -68,10 +73,8 @@ describe('SyncSetupPanel Minimal Flow (Scheme A)', () => {
       />
     );
 
-    fillFields();
-
-    const testBtn = screen.getByRole('button', { name: /Test connection|测试连接/i });
-    fireEvent.click(testBtn);
+    fillCreateFields();
+    fireEvent.click(screen.getByRole('button', { name: /Test connection/i }));
 
     await waitFor(() => {
       expect(onTestProvider).toHaveBeenCalledWith(
@@ -84,7 +87,7 @@ describe('SyncSetupPanel Minimal Flow (Scheme A)', () => {
     });
   });
 
-  it('initializes default vault automatically when 0 vaults exist on server', async () => {
+  it('initializes default vault in create mode when 0 vaults exist on server', async () => {
     const onDiscoverVaults = vi.fn().mockResolvedValue([]);
 
     render(
@@ -98,10 +101,8 @@ describe('SyncSetupPanel Minimal Flow (Scheme A)', () => {
       />
     );
 
-    fillFields();
-
-    const saveBtn = screen.getByRole('button', { name: /Save & Enable Sync|保存并开启同步/i });
-    fireEvent.click(saveBtn);
+    fillCreateFields();
+    fireEvent.click(screen.getByRole('button', { name: /Create Vault & Sync/i }));
 
     await waitFor(() => {
       expect(onDiscoverVaults).toHaveBeenCalledTimes(1);
@@ -117,7 +118,34 @@ describe('SyncSetupPanel Minimal Flow (Scheme A)', () => {
     });
   });
 
-  it('automatically joins existing vault when exactly 1 vault exists on server', async () => {
+  it('surfaces discovery error explicitly in join mode without falling back to create', async () => {
+    const onDiscoverVaults = vi.fn().mockRejectedValue(new Error('401 Unauthorized'));
+
+    render(
+      <SyncSetupPanel
+        busyAction={null}
+        onCreate={onCreate}
+        onJoin={onJoin}
+        onPreviewJoin={onPreviewJoin}
+        onTestProvider={onTestProvider}
+        onDiscoverVaults={onDiscoverVaults}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('tab', { name: /Join Existing Vault/i }));
+    expect(screen.queryByLabelText(/^Confirm password$/i)).toBeNull();
+    fillJoinFields();
+
+    fireEvent.click(screen.getByRole('button', { name: /Preview & Join Vault/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/401 Unauthorized/i)).toBeDefined();
+    });
+    expect(onCreate).not.toHaveBeenCalled();
+    expect(onJoin).not.toHaveBeenCalled();
+  });
+
+  it('runs pre-join preview and confirms merge when joining existing vault', async () => {
     const existingVaults: DiscoveredVaultSummary[] = [
       { vaultId: 'existing-vault-abc', preset: 'standard' },
     ];
@@ -134,14 +162,22 @@ describe('SyncSetupPanel Minimal Flow (Scheme A)', () => {
       />
     );
 
-    fillFields();
-
-    const saveBtn = screen.getByRole('button', { name: /Save & Enable Sync|保存并开启同步/i });
-    fireEvent.click(saveBtn);
+    fireEvent.click(screen.getByRole('tab', { name: /Join Existing Vault/i }));
+    fillJoinFields();
+    fireEvent.click(screen.getByRole('button', { name: /Preview & Join Vault/i }));
 
     await waitFor(() => {
-      expect(onDiscoverVaults).toHaveBeenCalledTimes(1);
+      expect(onPreviewJoin).toHaveBeenCalledWith(
+        expect.objectContaining({
+          vaultId: 'existing-vault-abc',
+          masterPassword: 'master-password-123',
+        })
+      );
+      expect(screen.getByText(/Confirm Vault Merge/i)).toBeDefined();
+      expect(screen.getByText('5')).toBeDefined();
     });
+
+    fireEvent.click(screen.getByRole('button', { name: /Confirm & Merge Sync/i }));
 
     await waitFor(() => {
       expect(onJoin).toHaveBeenCalledWith(
@@ -153,7 +189,7 @@ describe('SyncSetupPanel Minimal Flow (Scheme A)', () => {
     });
   });
 
-  it('presents selection modal when multiple vaults are discovered and joins chosen vault', async () => {
+  it('presents multi-vault selection and then join preview when multiple vaults are discovered', async () => {
     const multipleVaults: DiscoveredVaultSummary[] = [
       { vaultId: 'personal-vault', preset: 'standard' },
       { vaultId: 'work-vault', preset: 'full' },
@@ -171,25 +207,25 @@ describe('SyncSetupPanel Minimal Flow (Scheme A)', () => {
       />
     );
 
-    fillFields();
-
-    const saveBtn = screen.getByRole('button', { name: /Save & Enable Sync|保存并开启同步/i });
-    fireEvent.click(saveBtn);
+    fireEvent.click(screen.getByRole('tab', { name: /Join Existing Vault/i }));
+    fillJoinFields();
+    fireEvent.click(screen.getByRole('button', { name: /Preview & Join Vault/i }));
 
     await waitFor(() => {
-      expect(onDiscoverVaults).toHaveBeenCalledTimes(1);
-      expect(screen.getByText(/Multiple Sync Vaults Detected|检测到多个同步库/i)).toBeDefined();
-      expect(screen.getByText('personal-vault')).toBeDefined();
+      expect(screen.getByText(/Existing Sync Vaults Detected/i)).toBeDefined();
       expect(screen.getByText('work-vault')).toBeDefined();
     });
 
-    // Select work-vault
     fireEvent.click(screen.getByText('work-vault'));
+    fireEvent.click(screen.getByRole('button', { name: /Confirm/i }));
 
-    // Click Confirm
-    const confirmBtn = screen.getByRole('button', { name: /Confirm|确认/i });
-    fireEvent.click(confirmBtn);
+    await waitFor(() => {
+      expect(onPreviewJoin).toHaveBeenCalledWith(
+        expect.objectContaining({ vaultId: 'work-vault' })
+      );
+    });
 
+    fireEvent.click(screen.getByRole('button', { name: /Confirm & Merge Sync/i }));
     await waitFor(() => {
       expect(onJoin).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -200,7 +236,7 @@ describe('SyncSetupPanel Minimal Flow (Scheme A)', () => {
     });
   });
 
-  it('imports parameters via pairing code modal', async () => {
+  it('imports legacy v1/v2 pairing token and switches to join mode with populated fields', async () => {
     render(
       <SyncSetupPanel
         busyAction={null}
@@ -211,12 +247,7 @@ describe('SyncSetupPanel Minimal Flow (Scheme A)', () => {
       />
     );
 
-    // Click quick import button
-    const importBtn = screen.getByRole('button', { name: /Import pairing code|从配对口令导入/i });
-    fireEvent.click(importBtn);
-    expect(
-      screen.getByRole('heading', { name: /Import Pairing Code|导入设备配对口令/i })
-    ).toBeDefined();
+    fireEvent.click(screen.getByRole('tab', { name: /Pair via QR \/ Code/i }));
     const token = encodeSyncPairingToken(
       {
         serverUrl: 'https://dav.paired.com/remote/',
@@ -228,30 +259,19 @@ describe('SyncSetupPanel Minimal Flow (Scheme A)', () => {
       true
     );
 
-    const textarea = screen.getByPlaceholderText(/sonasync:\/\/v1\?data=/i);
+    const textarea = screen.getByPlaceholderText(/sonasync:\/\/v3\?data=/i);
     fireEvent.change(textarea, { target: { value: token } });
+    fireEvent.click(screen.getByRole('button', { name: /^Import$/i }));
 
-    // Click Import in modal
-    const doImportBtn = screen.getByRole('button', { name: /^Import$|^导入$/i });
-    fireEvent.click(doImportBtn);
-
-    // Modal closes, fields populated
-    expect(
-      screen.queryByRole('heading', { name: /Import Pairing Code|导入设备配对口令/i })
-    ).toBeNull();
-    const urlInput = screen.getByLabelText(/Server URL/i) as HTMLInputElement;
-    const userInput = screen.getByLabelText(/Username/i) as HTMLInputElement;
-
-    // Expand Advanced Settings accordion to verify imported vaultId
-    fireEvent.click(screen.getByText(/Advanced Settings/i));
-    const vaultIdInput = screen.getByLabelText(/Vault ID/i) as HTMLInputElement;
-
-    expect(urlInput.value).toBe('https://dav.paired.com/remote/');
-    expect(userInput.value).toBe('paired-user');
-    expect(vaultIdInput.value).toBe('paired-vault-123');
+    await waitFor(() => {
+      expect((screen.getByLabelText(/Server URL/i) as HTMLInputElement).value).toBe(
+        'https://dav.paired.com/remote/'
+      );
+      expect((screen.getByLabelText(/Username/i) as HTMLInputElement).value).toBe('paired-user');
+    });
   });
 
-  it('imports S3 parameters via pairing code modal and switches protocol', async () => {
+  it('imports S3 legacy pairing token and switches protocol', async () => {
     render(
       <SyncSetupPanel
         busyAction={null}
@@ -262,9 +282,7 @@ describe('SyncSetupPanel Minimal Flow (Scheme A)', () => {
       />
     );
 
-    const importBtn = screen.getByRole('button', { name: /Import pairing code|从配对口令导入/i });
-    fireEvent.click(importBtn);
-
+    fireEvent.click(screen.getByRole('tab', { name: /Pair via QR \/ Code/i }));
     const s3Token = encodeS3SyncPairingToken(
       {
         endpoint: 'https://r2-test.cloudflarestorage.com',
@@ -279,30 +297,21 @@ describe('SyncSetupPanel Minimal Flow (Scheme A)', () => {
       true
     );
 
-    const textarea = screen.getByPlaceholderText(/sonasync:\/\/v1\?data=/i);
+    const textarea = screen.getByPlaceholderText(/sonasync:\/\/v3\?data=/i);
     fireEvent.change(textarea, { target: { value: s3Token } });
+    fireEvent.click(screen.getByRole('button', { name: /^Import$/i }));
 
-    const doImportBtn = screen.getByRole('button', { name: /^Import$|^导入$/i });
-    fireEvent.click(doImportBtn);
-
-    expect(
-      screen.queryByRole('heading', { name: /Import Pairing Code|导入设备配对口令/i })
-    ).toBeNull();
-    const endpointInput = screen.getByLabelText(/API Endpoint URL/i) as HTMLInputElement;
-    const bucketInput = screen.getByLabelText(/Bucket name/i) as HTMLInputElement;
-    const accessKeyInput = screen.getByLabelText(/Access Key ID/i) as HTMLInputElement;
-
-    // Expand Advanced Settings accordion to verify imported vaultId
-    fireEvent.click(screen.getByText(/Advanced Settings/i));
-    const vaultIdInput = screen.getByLabelText(/Vault ID/i) as HTMLInputElement;
-
-    expect(endpointInput.value).toBe('https://r2-test.cloudflarestorage.com');
-    expect(bucketInput.value).toBe('my-paired-bucket');
-    expect(accessKeyInput.value).toBe('AKIA_PAIRED');
-    expect(vaultIdInput.value).toBe('s3-vault-456');
+    await waitFor(() => {
+      expect((screen.getByLabelText(/API Endpoint URL/i) as HTMLInputElement).value).toBe(
+        'https://r2-test.cloudflarestorage.com'
+      );
+      expect((screen.getByLabelText(/Bucket name/i) as HTMLInputElement).value).toBe(
+        'my-paired-bucket'
+      );
+    });
   });
 
-  it('displays inline error inside pairing modal when invalid token is entered', async () => {
+  it('displays inline error when invalid pairing token is entered', () => {
     render(
       <SyncSetupPanel
         busyAction={null}
@@ -313,24 +322,16 @@ describe('SyncSetupPanel Minimal Flow (Scheme A)', () => {
       />
     );
 
-    const importBtn = screen.getByRole('button', { name: /Import pairing code|从配对口令导入/i });
-    fireEvent.click(importBtn);
-
-    const textarea = screen.getByPlaceholderText(/sonasync:\/\/v1\?data=/i);
+    fireEvent.click(screen.getByRole('tab', { name: /Pair via QR \/ Code/i }));
+    const textarea = screen.getByPlaceholderText(/sonasync:\/\/v3\?data=/i);
     fireEvent.change(textarea, { target: { value: 'invalid-token-string' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Import$/i }));
 
-    const doImportBtn = screen.getByRole('button', { name: /^Import$|^导入$/i });
-    fireEvent.click(doImportBtn);
-
-    // Modal stays open and displays inline error
     expect(screen.getByRole('alert')).toBeDefined();
-    expect(screen.getByText(/Invalid pairing token format|配对口令格式不正确/i)).toBeDefined();
-
-    // Closing modal dismisses error
-    const cancelBtn = screen.getByRole('button', { name: /Cancel|取消/i });
-    fireEvent.click(cancelBtn);
+    expect(screen.getByText(/Invalid pairing token format/i)).toBeDefined();
   });
-  it('allows changing sync preset via horizontal cards and toggling recovery key creation', async () => {
+
+  it('allows changing sync preset and toggling recovery key creation', async () => {
     const onDiscoverVaults = vi.fn().mockResolvedValue([]);
     render(
       <SyncSetupPanel
@@ -343,22 +344,11 @@ describe('SyncSetupPanel Minimal Flow (Scheme A)', () => {
       />
     );
 
-    fillFields();
-
-    // Open advanced options accordion
-    const advancedTitle = screen.getByText(/Advanced Settings|高级设置/i);
-    fireEvent.click(advancedTitle);
-
-    // Select 'Full workspace' preset
-    const fullCard = screen.getByRole('button', { name: /Full workspace/i });
-    fireEvent.click(fullCard);
-
-    // Toggle recovery key switch
-    const recoverySwitch = screen.getByLabelText(/Emergency Recovery Key/i);
-    fireEvent.click(recoverySwitch);
-
-    const saveBtn = screen.getByRole('button', { name: /Save & Enable Sync|保存并开启同步/i });
-    fireEvent.click(saveBtn);
+    fillCreateFields();
+    fireEvent.click(screen.getByRole('button', { name: /^Full/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Advanced Settings/i }));
+    fireEvent.click(screen.getByRole('switch', { name: /Emergency Recovery Key/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Create Vault & Sync/i }));
 
     await waitFor(() => {
       expect(onCreate).toHaveBeenCalledWith(
@@ -370,7 +360,7 @@ describe('SyncSetupPanel Minimal Flow (Scheme A)', () => {
     });
   });
 
-  it('accepts local HTTP endpoint for test connection', async () => {
+  it('rejects remote HTTP endpoint and accepts local HTTP endpoint', async () => {
     render(
       <SyncSetupPanel
         busyAction={null}
@@ -381,49 +371,29 @@ describe('SyncSetupPanel Minimal Flow (Scheme A)', () => {
       />
     );
 
-    fillFields();
-    const urlInput = screen.getByLabelText(/Server URL/i);
-    fireEvent.change(urlInput, { target: { value: 'http://localhost:8080/dav/' } });
+    fillCreateFields();
+    fireEvent.change(screen.getByLabelText(/Server URL/i), {
+      target: { value: 'http://dav.example.com/' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Test connection/i }));
 
-    const testBtn = screen.getByRole('button', { name: /Test connection|测试连接/i });
-    fireEvent.click(testBtn);
+    await waitFor(() => {
+      expect(screen.getByText(/Server URL must use HTTPS or a local\/LAN address/i)).toBeDefined();
+    });
+    expect(onTestProvider).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText(/Server URL/i), {
+      target: { value: 'http://localhost:8080/dav/' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Test connection/i }));
 
     await waitFor(() => {
       expect(onTestProvider).toHaveBeenCalledWith(
-        expect.objectContaining({
-          serverUrl: 'http://localhost:8080/dav/',
-          username: 'alice',
-          password: 'secret',
-        })
+        expect.objectContaining({ serverUrl: 'http://localhost:8080/dav/' })
       );
     });
   });
 
-  it('rejects remote HTTP endpoint with validation error', async () => {
-    render(
-      <SyncSetupPanel
-        busyAction={null}
-        onCreate={onCreate}
-        onJoin={onJoin}
-        onPreviewJoin={onPreviewJoin}
-        onTestProvider={onTestProvider}
-      />
-    );
-
-    fillFields();
-    const urlInput = screen.getByLabelText(/Server URL/i);
-    fireEvent.change(urlInput, { target: { value: 'http://dav.example.com/' } });
-
-    const testBtn = screen.getByRole('button', { name: /Test connection|测试连接/i });
-    fireEvent.click(testBtn);
-
-    await waitFor(() => {
-      expect(
-        screen.getByText(/WebDAV server URL must use HTTPS or a local\/LAN address/i)
-      ).toBeDefined();
-    });
-    expect(onTestProvider).not.toHaveBeenCalled();
-  });
   it('switches to S3 bucket protocol and tests connection', async () => {
     render(
       <SyncSetupPanel
@@ -435,43 +405,59 @@ describe('SyncSetupPanel Minimal Flow (Scheme A)', () => {
       />
     );
 
-    const s3TabBtn = screen.getByRole('button', { name: /Object Storage Bucket|对象存储桶/i });
-    fireEvent.click(s3TabBtn);
-
-    expect(screen.getByLabelText(/API Endpoint URL/i)).toBeDefined();
-    expect(screen.getByLabelText(/Bucket name/i)).toBeDefined();
-    expect(screen.getByLabelText(/Region/i)).toBeDefined();
-    expect(screen.getByLabelText(/Access Key ID/i)).toBeDefined();
-    expect(screen.getByLabelText(/Secret Access Key/i)).toBeDefined();
-
-    const testBtn = screen.getByRole('button', { name: /Test connection|测试连接/i });
-    fireEvent.click(testBtn);
+    fireEvent.click(screen.getByRole('tab', { name: /Object Storage Bucket/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Test connection/i }));
 
     await waitFor(() => {
       expect(screen.getByText(/Fill in all provider credentials/i)).toBeDefined();
     });
-    expect(onTestProvider).not.toHaveBeenCalled();
 
-    // Fill S3 credentials
-    const endpointInput = screen.getByLabelText(/API Endpoint URL/i);
-    const bucketInput = screen.getByLabelText(/Bucket name/i);
-    const akInput = screen.getByLabelText(/Access Key ID/i);
-    const skInput = screen.getByLabelText(/Secret Access Key/i);
-
-    fireEvent.change(endpointInput, { target: { value: 'https://r2.cloudflarestorage.com' } });
-    fireEvent.change(bucketInput, { target: { value: 'my-bucket' } });
-    fireEvent.change(akInput, { target: { value: 'my-ak-id' } });
-    fireEvent.change(skInput, { target: { value: 'my-sk-secret' } });
-
-    fireEvent.click(testBtn);
+    fireEvent.change(screen.getByLabelText(/API Endpoint URL/i), {
+      target: { value: 'https://r2.cloudflarestorage.com' },
+    });
+    fireEvent.change(screen.getByLabelText(/Bucket name/i), { target: { value: 'my-bucket' } });
+    fireEvent.change(screen.getByLabelText(/Access Key ID/i), { target: { value: 'my-ak-id' } });
+    fireEvent.change(screen.getByLabelText(/Secret Access Key/i), {
+      target: { value: 'my-sk-secret' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Test connection/i }));
 
     await waitFor(() => {
       expect(onTestProvider).toHaveBeenCalledWith(
         expect.objectContaining({
           endpoint: 'https://r2.cloudflarestorage.com',
           bucket: 'my-bucket',
-          accessKeyId: 'my-ak-id',
-          secretAccessKey: 'my-sk-secret',
+        })
+      );
+    });
+  });
+
+  it('joins directly via encrypted sonasync://v3 pairing token and 6-digit PIN', async () => {
+    const onJoinWithPairingToken = vi.fn().mockResolvedValue({ appliedOperationCount: 4 });
+    render(
+      <SyncSetupPanel
+        busyAction={null}
+        onCreate={onCreate}
+        onJoin={onJoin}
+        onPreviewJoin={onPreviewJoin}
+        onTestProvider={onTestProvider}
+        onJoinWithPairingToken={onJoinWithPairingToken}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('tab', { name: /Pair via QR \/ Code/i }));
+    const textarea = screen.getByPlaceholderText(/sonasync:\/\/v3\?data=/i);
+    fireEvent.change(textarea, { target: { value: 'sonasync://v3?data=encryptedPayload' } });
+
+    const pinInput = screen.getByLabelText(/6-digit Pairing PIN or Master Password/i);
+    fireEvent.change(pinInput, { target: { value: '123456' } });
+    fireEvent.click(screen.getByRole('button', { name: /Join with Pairing Code/i }));
+
+    await waitFor(() => {
+      expect(onJoinWithPairingToken).toHaveBeenCalledWith(
+        expect.objectContaining({
+          token: 'sonasync://v3?data=encryptedPayload',
+          secret: '123456',
         })
       );
     });

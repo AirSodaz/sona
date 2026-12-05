@@ -1,6 +1,9 @@
 use rand::TryRng;
 use rand::rngs::SysRng;
-use sona_core::sync::{SyncError, SyncObjectKey, SyncObjectStore, SyncPresetV1, SyncPutResult};
+use sona_core::sync::{
+    SYNC_LEGACY_PROTOCOL_VERSION_V2, SYNC_PROTOCOL_VERSION, SyncError, SyncObjectKey,
+    SyncObjectStore, SyncPresetV1, SyncPutResult,
+};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::crypto::{
@@ -170,7 +173,7 @@ pub fn vault_header_object_key(vault_id: &str) -> Result<SyncObjectKey, SyncErro
     SyncObjectKey::parse(format!("sona-sync/v1/{vault_id}/vault.json"))
 }
 
-pub(crate) async fn load_remote_header(
+pub async fn load_remote_header_raw(
     store: &dyn SyncObjectStore,
     vault_id: &str,
 ) -> Result<(VaultHeaderV1, Option<String>), SyncError> {
@@ -186,8 +189,62 @@ pub(crate) async fn load_remote_header(
             "Vault header ID does not match its object path.",
         ));
     }
-    unlock_header_version(&header)?;
     Ok((header, object.metadata.etag))
+}
+
+pub async fn upgrade_remote_vault_v2_to_v3(
+    store: &dyn SyncObjectStore,
+    vault_id: &str,
+    password_or_recovery_key: &str,
+) -> Result<OpenedRemoteVault, SyncError> {
+    let (header, etag) = load_remote_header_raw(store, vault_id).await?;
+    if header.protocol_version == SYNC_PROTOCOL_VERSION {
+        let vault_key = match unlock_with_master_password(&header, password_or_recovery_key) {
+            Ok(key) => key,
+            Err(password_err) => {
+                match unlock_with_recovery_key(&header, password_or_recovery_key) {
+                    Ok(key) => key,
+                    Err(_) => return Err(password_err),
+                }
+            }
+        };
+        return Ok(OpenedRemoteVault {
+            header,
+            vault_key,
+            etag,
+        });
+    }
+    if header.protocol_version != SYNC_LEGACY_PROTOCOL_VERSION_V2 {
+        return Err(protocol_error(format!(
+            "Sync protocol version {} cannot be upgraded by this client (version {}).",
+            header.protocol_version, SYNC_PROTOCOL_VERSION
+        )));
+    }
+    let vault_key = match unlock_with_master_password(&header, password_or_recovery_key) {
+        Ok(key) => key,
+        Err(password_err) => match unlock_with_recovery_key(&header, password_or_recovery_key) {
+            Ok(key) => key,
+            Err(_) => return Err(password_err),
+        },
+    };
+    let mut upgraded = header.clone();
+    upgraded.protocol_version = SYNC_PROTOCOL_VERSION;
+    let mut opened = OpenedRemoteVault {
+        header,
+        vault_key,
+        etag,
+    };
+    replace_remote_header(store, &mut opened, upgraded).await?;
+    Ok(opened)
+}
+
+pub(crate) async fn load_remote_header(
+    store: &dyn SyncObjectStore,
+    vault_id: &str,
+) -> Result<(VaultHeaderV1, Option<String>), SyncError> {
+    let (header, etag) = load_remote_header_raw(store, vault_id).await?;
+    unlock_header_version(&header)?;
+    Ok((header, etag))
 }
 
 async fn replace_remote_header(
@@ -215,13 +272,17 @@ async fn replace_remote_header(
 }
 
 fn unlock_header_version(header: &VaultHeaderV1) -> Result<(), SyncError> {
-    if header.protocol_version == sona_core::sync::SYNC_PROTOCOL_VERSION {
+    if header.protocol_version == SYNC_PROTOCOL_VERSION {
         Ok(())
+    } else if header.protocol_version == SYNC_LEGACY_PROTOCOL_VERSION_V2 {
+        Err(protocol_error(format!(
+            "Sync vault {} uses legacy protocol version 2 and must be upgraded to version {} before resuming sync.",
+            header.vault_id, SYNC_PROTOCOL_VERSION
+        )))
     } else {
         Err(protocol_error(format!(
             "Sync protocol version {} is incompatible with this client (version {}). Upgrade every connected client before resuming sync.",
-            header.protocol_version,
-            sona_core::sync::SYNC_PROTOCOL_VERSION,
+            header.protocol_version, SYNC_PROTOCOL_VERSION,
         )))
     }
 }

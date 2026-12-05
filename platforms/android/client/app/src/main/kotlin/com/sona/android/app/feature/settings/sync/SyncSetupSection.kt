@@ -10,22 +10,31 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -65,6 +74,7 @@ import com.sona.android.application.sync.SYNC_PROVIDER_PRESETS
 import com.sona.android.application.sync.SyncPreset
 import com.sona.android.application.sync.SyncProtocolType
 import com.sona.android.application.sync.SyncProviderConfig
+import com.sona.android.application.sync.SyncScopeConfig
 import com.sona.android.application.sync.SyncUrlValidationError
 import com.sona.android.application.sync.WebDavSyncProvider
 import com.sona.android.application.sync.WellKnownS3ProviderId
@@ -77,6 +87,7 @@ internal fun prefillEndpointForPreset(defaultEndpoint: String): String =
     if ('<' in defaultEndpoint) "" else defaultEndpoint
 
 internal data class SyncSetupFormState(
+    val setupMode: String = "create",
     val protocolType: SyncProtocolType = SyncProtocolType.WEBDAV,
     val selectedWebDavPreset: WellKnownSyncProviderId = WellKnownSyncProviderId.NUTSTORE,
     val serverUrl: String = SYNC_PROVIDER_PRESETS.first().defaultServerUrl,
@@ -96,6 +107,7 @@ internal data class SyncSetupFormState(
     val confirmPassword: String = "",
     val vaultId: String = "",
     val selectedPresetScope: SyncPreset = SyncPreset.STANDARD,
+    val scope: SyncScopeConfig = SyncScopeConfig.fromPreset(SyncPreset.STANDARD),
     val createRecoveryKey: Boolean = true,
 ) {
     fun activeProviderConfig(): SyncProviderConfig = when (protocolType) {
@@ -126,8 +138,11 @@ internal fun SyncSetupSection(
     externalErrorRes: Int? = null,
     onOpenImportPairing: () -> Unit,
     onTestProvider: (SyncProviderConfig) -> Unit,
+    onDetectVaults: ((SyncProviderConfig) -> Unit)? = null,
     onClearTestStatus: () -> Unit,
     onSubmitConnect: (SyncProviderConfig) -> Unit,
+    onUpgradeRemoteVault: ((SyncProviderConfig, String, String, SyncScopeConfig) -> Unit)? = null,
+    onClearUpgradePrompt: () -> Unit = {},
 ) {
     var webDavPresetDialogVisible by rememberSaveable { mutableStateOf(false) }
     var s3PresetDialogVisible by rememberSaveable { mutableStateOf(false) }
@@ -184,41 +199,71 @@ internal fun SyncSetupSection(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
-    // 1. Pairing Quick Import Card
+    // 1. 3-Way Setup Mode Selector (Create Vault | Join Vault | Pair Code / QR)
     InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        Column(
+            modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Link,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(20.dp),
-            )
-            Text(
-                text = stringResource(R.string.sync_have_device_hint),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f),
-            )
-            FilledTonalButton(
-                onClick = onOpenImportPairing,
-                enabled = !state.busy,
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-            ) {
-                Text(
-                    text = stringResource(R.string.sync_import_pairing_token),
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                val modes = listOf(
+                    "create" to R.string.sync_mode_create_title,
+                    "join" to R.string.sync_mode_join_title,
+                    "pair" to R.string.sync_mode_pair_title,
                 )
+                modes.forEachIndexed { idx, (modeId, labelRes) ->
+                    SegmentedButton(
+                        selected = form.setupMode == modeId,
+                        onClick = {
+                            validationErrorRes = null
+                            onFormChange(
+                                form.copy(
+                                    setupMode = modeId,
+                                    unlockMethod = if (modeId == "create") "password" else form.unlockMethod,
+                                ),
+                            )
+                        },
+                        enabled = !state.busy,
+                        shape = SegmentedButtonDefaults.itemShape(index = idx, count = modes.size),
+                        contentPadding = SyncSegmentedButtonContentPadding,
+                        icon = {},
+                    ) {
+                        SyncSegmentedButtonLabel(stringResource(labelRes))
+                    }
+                }
+            }
+            Text(
+                text = stringResource(
+                    when (form.setupMode) {
+                        "join" -> R.string.sync_mode_join_hint
+                        "pair" -> R.string.sync_mode_pair_hint
+                        else -> R.string.sync_mode_create_hint
+                    },
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (form.setupMode == "pair") {
+                FilledTonalButton(
+                    onClick = onOpenImportPairing,
+                    enabled = !state.busy,
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                ) {
+                    Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = stringResource(R.string.sync_import_pairing_token),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }
+
+    if (form.setupMode != "pair") {
 
     // 2. Cloud Storage Configuration Card
     InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
@@ -569,6 +614,48 @@ internal fun SyncSetupSection(
                     }
                 }
             }
+            if (form.setupMode == "join") {
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = form.vaultId,
+                        onValueChange = {
+                            validationErrorRes = null
+                            onFormChange(form.copy(vaultId = it))
+                        },
+                        enabled = !state.busy,
+                        label = { Text(stringResource(R.string.sync_vault_id)) },
+                        placeholder = { Text(stringResource(R.string.sync_vault_id_placeholder)) },
+                        shape = MaterialTheme.shapes.medium,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (onDetectVaults != null) {
+                        OutlinedButton(
+                            onClick = {
+                                val err = validateProviderFields()
+                                if (err != null) {
+                                    validationErrorRes = err
+                                } else {
+                                    onDetectVaults(form.activeProviderConfig())
+                                }
+                            },
+                            enabled = !state.busy,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(stringResource(R.string.sync_detect_vaults_action))
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -585,36 +672,38 @@ internal fun SyncSetupSection(
                 color = MaterialTheme.colorScheme.primary,
             )
 
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                SegmentedButton(
-                    selected = form.unlockMethod == "password",
-                    onClick = {
-                        validationErrorRes = null
-                        onFormChange(form.copy(unlockMethod = "password"))
-                    },
-                    enabled = !state.busy,
-                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                    contentPadding = SyncSegmentedButtonContentPadding,
-                    icon = {},
-                ) {
-                    SyncSegmentedButtonLabel(stringResource(R.string.sync_use_master_password))
-                }
-                SegmentedButton(
-                    selected = form.unlockMethod == "recovery",
-                    onClick = {
-                        validationErrorRes = null
-                        onFormChange(form.copy(unlockMethod = "recovery"))
-                    },
-                    enabled = !state.busy,
-                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                    contentPadding = SyncSegmentedButtonContentPadding,
-                    icon = {},
-                ) {
-                    SyncSegmentedButtonLabel(stringResource(R.string.sync_use_recovery_key))
+            if (form.setupMode == "join") {
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    SegmentedButton(
+                        selected = form.unlockMethod == "password",
+                        onClick = {
+                            validationErrorRes = null
+                            onFormChange(form.copy(unlockMethod = "password"))
+                        },
+                        enabled = !state.busy,
+                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                        contentPadding = SyncSegmentedButtonContentPadding,
+                        icon = {},
+                    ) {
+                        SyncSegmentedButtonLabel(stringResource(R.string.sync_use_master_password))
+                    }
+                    SegmentedButton(
+                        selected = form.unlockMethod == "recovery",
+                        onClick = {
+                            validationErrorRes = null
+                            onFormChange(form.copy(unlockMethod = "recovery"))
+                        },
+                        enabled = !state.busy,
+                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                        contentPadding = SyncSegmentedButtonContentPadding,
+                        icon = {},
+                    ) {
+                        SyncSegmentedButtonLabel(stringResource(R.string.sync_use_recovery_key))
+                    }
                 }
             }
 
-            if (form.unlockMethod == "password") {
+            if (form.setupMode == "create" || form.unlockMethod == "password") {
                 SecretField(
                     value = form.masterPassword,
                     onChange = {
@@ -623,7 +712,7 @@ internal fun SyncSetupSection(
                     },
                     labelRes = R.string.sync_master_password,
                     enabled = !state.busy,
-                    imeAction = if (form.vaultId.isBlank()) ImeAction.Next else ImeAction.Done,
+                    imeAction = if (form.setupMode == "create") ImeAction.Next else ImeAction.Done,
                     keyboardActions = KeyboardActions(
                         onNext = { focusManager.moveFocus(FocusDirection.Down) },
                         onDone = {
@@ -633,7 +722,32 @@ internal fun SyncSetupSection(
                     ),
                 )
 
-                if (form.vaultId.isBlank()) {
+                if (form.setupMode == "create") {
+                    if (form.masterPassword.isNotEmpty()) {
+                        val strength = computePasswordStrength(form.masterPassword)
+                        val strengthColor = when (strength) {
+                            0 -> MaterialTheme.colorScheme.error
+                            1 -> MaterialTheme.colorScheme.tertiary
+                            else -> MaterialTheme.colorScheme.primary
+                        }
+                        LinearProgressIndicator(
+                            progress = { (strength + 1) / 3f },
+                            color = strengthColor,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            text = stringResource(
+                                when (strength) {
+                                    0 -> R.string.sync_password_weak
+                                    1 -> R.string.sync_password_fair
+                                    else -> R.string.sync_password_strong
+                                },
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = strengthColor,
+                        )
+                    }
+
                     SecretField(
                         value = form.confirmPassword,
                         onChange = {
@@ -673,7 +787,35 @@ internal fun SyncSetupSection(
         }
     }
 
-    // 4. Advanced Settings Accordion
+    // 4. Sync Scope Card (Unified template chips + collapsible module switches)
+    InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.sync_preset),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            SyncScopeMatrix(
+                value = form.scope,
+                collapsibleDetails = true,
+                onChange = { nextScope ->
+                    onFormChange(
+                        form.copy(
+                            scope = nextScope,
+                            selectedPresetScope = nextScope.matchedPreset() ?: form.selectedPresetScope,
+                        ),
+                    )
+                },
+                enabled = !state.busy,
+            )
+        }
+    }
+
+    // 5. Advanced Settings Accordion (Remote root, path-style, target Vault ID, recovery option)
     SyncAccordionCard(
         title = stringResource(R.string.sync_advanced_title),
         expanded = showAdvanced,
@@ -712,62 +854,100 @@ internal fun SyncSetupSection(
             )
         }
 
-        OutlinedTextField(
-            value = form.vaultId,
-            onValueChange = {
-                validationErrorRes = null
-                onFormChange(form.copy(vaultId = it))
-            },
-            enabled = !state.busy,
-            label = { Text(stringResource(R.string.sync_vault_id)) },
-            placeholder = { Text(stringResource(R.string.sync_vault_id_placeholder)) },
-            shape = MaterialTheme.shapes.medium,
-            textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-            keyboardOptions = KeyboardOptions(
-                autoCorrectEnabled = false,
-                imeAction = ImeAction.Done,
-            ),
-            keyboardActions = KeyboardActions(
-                onDone = {
-                    keyboardController?.hide()
-                    focusManager.clearFocus()
+        if (form.setupMode == "create") {
+            OutlinedTextField(
+                value = form.vaultId,
+                onValueChange = {
+                    validationErrorRes = null
+                    onFormChange(form.copy(vaultId = it))
                 },
-            ),
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
-        )
-
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .selectableGroup(),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                text = stringResource(R.string.sync_preset),
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.primary,
+                enabled = !state.busy,
+                label = { Text(stringResource(R.string.sync_vault_id)) },
+                placeholder = { Text(stringResource(R.string.sync_vault_id_placeholder)) },
+                shape = MaterialTheme.shapes.medium,
+                textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                keyboardOptions = KeyboardOptions(
+                    autoCorrectEnabled = false,
+                    imeAction = ImeAction.Done,
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = {
+                        keyboardController?.hide()
+                        focusManager.clearFocus()
+                    },
+                ),
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
             )
-            SyncPreset.entries.forEach { preset ->
-                SyncPresetOptionRow(
-                    preset = preset,
-                    selected = form.selectedPresetScope == preset,
-                    enabled = !state.busy,
-                    onSelect = { onFormChange(form.copy(selectedPresetScope = preset)) },
-                )
-            }
-        }
 
-        SyncToggleRow(
-            headline = stringResource(R.string.sync_create_recovery_key_label),
-            checked = form.createRecoveryKey,
-            onCheckedChange = { onFormChange(form.copy(createRecoveryKey = it)) },
-            enabled = !state.busy,
-        )
+            SyncToggleRow(
+                headline = stringResource(R.string.sync_create_recovery_key_label),
+                checked = form.createRecoveryKey,
+                onCheckedChange = { onFormChange(form.copy(createRecoveryKey = it)) },
+                enabled = !state.busy,
+            )
+        }
     }
 
-    // 5. Validation Error & Save & Enable Button
+    // 5. V2 -> V3 Remote Upgrade Prompt / Validation Error & Save & Enable Button
+    state.upgradeRequiredVaultId?.let { legacyVaultId ->
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.tertiaryContainer,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Warning,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.sync_v2_upgrade_prompt, legacyVaultId),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                    )
+                }
+                if (onUpgradeRemoteVault != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = onClearUpgradePrompt,
+                            enabled = !state.busy,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(stringResource(R.string.action_cancel))
+                        }
+                        Button(
+                            onClick = {
+                                onUpgradeRemoteVault(
+                                    form.activeProviderConfig(),
+                                    legacyVaultId,
+                                    form.masterPassword,
+                                    form.scope,
+                                )
+                            },
+                            enabled = !state.busy && form.masterPassword.isNotBlank(),
+                            modifier = Modifier.weight(1.4f),
+                        ) {
+                            Text(stringResource(R.string.sync_upgrade_v2_to_v3_action))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     (validationErrorRes ?: externalErrorRes)?.let { errRes ->
         Surface(
             shape = RoundedCornerShape(18.dp),
@@ -810,7 +990,7 @@ internal fun SyncSetupSection(
                 }
                 return@Button
             }
-            if (form.unlockMethod == "password" && form.vaultId.isBlank() && form.confirmPassword != form.masterPassword) {
+            if (form.setupMode == "create" && form.confirmPassword != form.masterPassword) {
                 validationErrorRes = R.string.sync_validation_password_match
                 return@Button
             }
@@ -820,7 +1000,7 @@ internal fun SyncSetupSection(
         enabled = !state.busy,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        if (state.busy && state.busyAction in setOf("discover", "create", "join")) {
+        if (state.busy && state.busyAction in setOf("discover", "create", "join", "preview_join")) {
             CircularProgressIndicator(
                 modifier = Modifier.size(16.dp),
                 strokeWidth = 2.dp,
@@ -828,7 +1008,12 @@ internal fun SyncSetupSection(
             )
             Spacer(modifier = Modifier.width(8.dp))
         }
-        Text(stringResource(R.string.sync_save_and_enable))
+        Text(
+            stringResource(
+                if (form.setupMode == "join") R.string.sync_preview_and_join else R.string.sync_save_and_enable,
+            ),
+        )
+    }
     }
     }
 

@@ -1,18 +1,21 @@
 use serde_json::json;
 use sona_core::sync::{
     HybridLogicalClock, SyncCausalContext, SyncConflictDetail, SyncConflictKind,
-    SyncConflictResolution, SyncConflictSummary, SyncEntityKey, SyncEntityKind, SyncJoinPreview,
-    SyncLifecycleState, SyncOperation, SyncOperationKind, SyncPresetV1, SyncProviderDescriptor,
-    SyncRunResult, SyncStatusSnapshot, SyncVersion,
+    SyncConflictResolution, SyncConflictSummary, SyncCredentialScopes, SyncEntityKey,
+    SyncEntityKind, SyncJoinPreview, SyncLifecycleState, SyncOperation, SyncOperationKind,
+    SyncPresetV1, SyncProviderDescriptor, SyncRunResult, SyncScopeConfig, SyncStatusSnapshot,
+    SyncVersion,
 };
 
 #[test]
 fn status_contract_uses_stable_camel_case_json() {
+    let scope = SyncScopeConfig::from_preset(SyncPresetV1::Standard);
     let status = SyncStatusSnapshot {
         state: SyncLifecycleState::Idle,
         provider_id: Some("webdav".to_string()),
         vault_id: Some("vault-1".to_string()),
         preset: Some(SyncPresetV1::Standard),
+        scope: Some(scope),
         last_success_at_ms: Some(123),
         pending_operation_count: 4,
         conflict_count: 2,
@@ -27,6 +30,22 @@ fn status_contract_uses_stable_camel_case_json() {
             "providerId": "webdav",
             "vaultId": "vault-1",
             "preset": "standard",
+            "scope": {
+                "projectsAndHistory": true,
+                "vocabularies": true,
+                "templatesAndPrompts": true,
+                "speakerProfiles": true,
+                "generalSettings": true,
+                "aiAndAsrConfigs": true,
+                "automationRules": false,
+                "mediaServers": false,
+                "credentials": {
+                    "llmProviders": true,
+                    "asrProviders": true,
+                    "mediaServers": false,
+                    "httpApiServer": false
+                }
+            },
             "lastSuccessAtMs": 123,
             "pendingOperationCount": 4,
             "conflictCount": 2,
@@ -34,6 +53,26 @@ fn status_contract_uses_stable_camel_case_json() {
             "lastError": null
         })
     );
+}
+
+#[test]
+fn scope_preset_roundtrip_and_custom_detection() {
+    for preset in [
+        SyncPresetV1::Content,
+        SyncPresetV1::Standard,
+        SyncPresetV1::Full,
+    ] {
+        let scope = SyncScopeConfig::from_preset(preset);
+        assert_eq!(scope.matched_preset(), Some(preset));
+    }
+
+    let custom = SyncScopeConfig {
+        projects_and_history: false,
+        vocabularies: true,
+        credentials: SyncCredentialScopes::none(),
+        ..SyncScopeConfig::from_preset(SyncPresetV1::Standard)
+    };
+    assert_eq!(custom.matched_preset(), None);
 }
 
 #[test]
@@ -93,10 +132,13 @@ fn conflict_detail_contract_preserves_both_versions() {
                 id: "project-1".to_string(),
             },
             field: Some("name".to_string()),
+            entity_title: Some("Project One".to_string()),
             created_at_ms: 123,
         },
         current: operation("winner", "current"),
         conflicting: operation("loser", "conflicting"),
+        current_device_name: None,
+        conflicting_device_name: None,
     };
 
     let json = serde_json::to_value(detail).unwrap();

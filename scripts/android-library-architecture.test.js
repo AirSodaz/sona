@@ -178,7 +178,7 @@ test('Android public beta data capabilities stay behind typed application ports'
   assert.match(recoveryAdapter, /persistRecoveryQueueSnapshotV1/u);
   assert.match(syncAdapter, /syncGetConflictV1/u);
   assert.match(saf, /ContentResolver\.SCHEME_CONTENT/u);
-  assert.match(worker, /PeriodicWorkRequestBuilder<SyncWorker>\(6, TimeUnit\.HOURS\)/u);
+  assert.match(worker, /PeriodicWorkRequestBuilder<SyncWorker>\(\s*(?:hours|6),\s*TimeUnit\.HOURS/u);
   assert.match(worker, /NetworkType\.CONNECTED/u);
 
   for (const module of ['application', path.join('adapters', 'android'), 'app']) {

@@ -15,9 +15,10 @@ use sona_core::ports::time::ClockPort;
 use sona_core::project::ProjectCreateInput;
 use sona_core::project::ports::{ProjectIdGenerator, ProjectRepository};
 use sona_core::sync::{
-    HybridLogicalClock, SyncCausalContext, SyncConflictResolution, SyncEntityKey, SyncEntityKind,
-    SyncLocalRepository, SyncOperation, SyncOperationKind, SyncPresetV1, SyncPublishedSegment,
-    SyncRemoteSegment, SyncRepositoryFactory, SyncVersion,
+    HybridLogicalClock, SyncCausalContext, SyncConflictResolution, SyncCredentialScopes,
+    SyncEntityKey, SyncEntityKind, SyncLocalRepository, SyncOperation, SyncOperationKind,
+    SyncPresetV1, SyncPublishedSegment, SyncRemoteSegment, SyncRepositoryFactory, SyncScopeConfig,
+    SyncVersion,
 };
 use sona_sqlite::{
     Database, DatabaseError, SqliteAppConfigAdapter, SqliteAutomationRepository,
@@ -183,6 +184,19 @@ fn delete_operation(
             id: entity_id.to_string(),
         },
         kind: SyncOperationKind::DeleteEntity,
+    }
+}
+
+fn general_settings_with_asr_credentials_scope() -> SyncScopeConfig {
+    SyncScopeConfig {
+        ai_and_asr_configs: false,
+        credentials: SyncCredentialScopes {
+            llm_providers: false,
+            asr_providers: true,
+            media_servers: false,
+            http_api_server: false,
+        },
+        ..SyncScopeConfig::from_preset(SyncPresetV1::Full)
     }
 }
 
@@ -1560,4 +1574,344 @@ fn remote_rule_field_outside_allowlist_rolls_back() {
         })
         .unwrap();
     assert_eq!(cursor_count, 0);
+}
+
+#[test]
+fn granular_scope_filters_excluded_setting_and_credential_deletes_on_inbound() {
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let config = SqliteAppConfigAdapter::new(Arc::clone(&db), Arc::new(FixedClock));
+    config
+        .save_config(&json!({
+            "language": "en",
+            "llmSettings": { "activeProvider": "openai" }
+        }))
+        .unwrap();
+    let scope = general_settings_with_asr_credentials_scope();
+    let sync = RealSqliteSyncRepository::initialize_with_scope(
+        Arc::clone(&db),
+        Arc::new(FixedClock),
+        "vault-a",
+        "device-a",
+        SyncPresetV1::Full,
+        &scope,
+    )
+    .unwrap();
+
+    let result = sync
+        .apply_remote_segment_with_scope(
+            &scope,
+            &SyncRemoteSegment {
+                device_id: "device-b".to_string(),
+                sequence: 1,
+                cipher_hash: "hash-granular-deletes-inbound".to_string(),
+                operations: vec![
+                    delete_operation(
+                        "op-delete-llm-setting",
+                        "device-b",
+                        1,
+                        SyncEntityKind::Setting,
+                        "app-config::llmSettings",
+                    ),
+                    delete_operation(
+                        "op-delete-llm-credential",
+                        "device-b",
+                        2,
+                        SyncEntityKind::CredentialProfile,
+                        "llm_provider::remote-llm",
+                    ),
+                    delete_operation(
+                        "op-delete-general-setting",
+                        "device-b",
+                        3,
+                        SyncEntityKind::Setting,
+                        "app-config::language",
+                    ),
+                    delete_operation(
+                        "op-delete-asr-credential",
+                        "device-b",
+                        4,
+                        SyncEntityKind::CredentialProfile,
+                        "asr_online::remote-asr",
+                    ),
+                ],
+            },
+        )
+        .unwrap();
+
+    assert_eq!(result.applied_operation_count, 2);
+    let stored_config = config.load_config().unwrap().unwrap();
+    assert_eq!(stored_config["llmSettings"]["activeProvider"], "openai");
+    assert!(stored_config.get("language").is_none());
+}
+
+#[test]
+fn granular_scope_filters_excluded_delete_operations_from_outbox_and_checkpoint() {
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let full_scope = SyncScopeConfig::from_preset(SyncPresetV1::Full);
+    let sync = RealSqliteSyncRepository::initialize_with_scope(
+        Arc::clone(&db),
+        Arc::new(FixedClock),
+        "vault-a",
+        "device-a",
+        SyncPresetV1::Full,
+        &full_scope,
+    )
+    .unwrap();
+    let deletes = vec![
+        delete_operation(
+            "op-delete-general-setting",
+            "device-a",
+            1,
+            SyncEntityKind::Setting,
+            "app-config::language",
+        ),
+        delete_operation(
+            "op-delete-llm-setting",
+            "device-a",
+            2,
+            SyncEntityKind::Setting,
+            "app-config::llmSettings",
+        ),
+        delete_operation(
+            "op-delete-llm-credential",
+            "device-a",
+            3,
+            SyncEntityKind::CredentialProfile,
+            "llm_provider::local-llm",
+        ),
+        delete_operation(
+            "op-delete-asr-credential",
+            "device-a",
+            4,
+            SyncEntityKind::CredentialProfile,
+            "asr_online::local-asr",
+        ),
+    ];
+    db.with_rw_transaction(|transaction| {
+        for operation in &deletes {
+            record_sync_operation_in_transaction(transaction, operation)?;
+        }
+        Ok(())
+    })
+    .unwrap();
+
+    let scope = general_settings_with_asr_credentials_scope();
+    sync.update_scope_non_destructive(&scope).unwrap();
+
+    let pending = sync
+        .load_pending_operations_for_scope(&scope, 256, usize::MAX)
+        .unwrap();
+    let pending_ids = pending
+        .iter()
+        .map(|operation| operation.entity.id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(pending.len(), 2);
+    assert!(pending_ids.contains(&"app-config::language"));
+    assert!(pending_ids.contains(&"asr_online::local-asr"));
+    assert!(!pending_ids.contains(&"app-config::llmSettings"));
+    assert!(!pending_ids.contains(&"llm_provider::local-llm"));
+
+    let checkpoint = sync.load_checkpoint_operations().unwrap();
+    let checkpoint_ids = checkpoint
+        .iter()
+        .map(|operation| operation.entity.id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(checkpoint.len(), 2);
+    assert!(checkpoint_ids.contains(&"app-config::language"));
+    assert!(checkpoint_ids.contains(&"asr_online::local-asr"));
+    assert!(!checkpoint_ids.contains(&"app-config::llmSettings"));
+    assert!(!checkpoint_ids.contains(&"llm_provider::local-llm"));
+}
+
+#[test]
+fn granular_scope_skips_excluded_remote_ops_and_toggles_without_tombstones() {
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let content_only = sona_core::sync::SyncScopeConfig::from_preset(SyncPresetV1::Content);
+    let sync = RealSqliteSyncRepository::initialize_with_scope(
+        Arc::clone(&db),
+        Arc::new(FixedClock),
+        "vault-a",
+        "device-a",
+        SyncPresetV1::Content,
+        &content_only,
+    )
+    .unwrap();
+
+    // Remote device sends an AutomationRule and a Setting while this device only enables Content.
+    let result = sync
+        .apply_remote_segment_with_scope(
+            &content_only,
+            &SyncRemoteSegment {
+                device_id: "device-b".to_string(),
+                sequence: 1,
+                cipher_hash: "hash-scope-1".to_string(),
+                operations: vec![
+                    rule_field_operation("op-rule", 2_000, "rule-remote", "name", json!("Watch")),
+                    field_operation(
+                        "op-setting",
+                        "device-b",
+                        1,
+                        SyncEntityKind::Setting,
+                        "app-config::language",
+                        "value",
+                        json!("zh"),
+                    ),
+                ],
+            },
+        )
+        .unwrap();
+    assert_eq!(result.applied_operation_count, 0);
+    assert_eq!(
+        sync.load_runtime_state().unwrap().remote_cursors["device-b"].sequence,
+        1
+    );
+
+    // Enable automation_rules & general_settings: materializes without emitting tombstones.
+    let expanded = sona_core::sync::SyncScopeConfig {
+        automation_rules: true,
+        general_settings: true,
+        ..content_only
+    };
+    sync.update_scope_non_destructive(&expanded).unwrap();
+
+    // Turning automation_rules back OFF must NOT emit any DeleteEntity tombstones.
+    sync.update_scope_non_destructive(&content_only).unwrap();
+    let pending = sync
+        .load_pending_operations_for_scope(&content_only, 256, usize::MAX)
+        .unwrap();
+    assert!(
+        !pending
+            .iter()
+            .any(|op| matches!(op.kind, SyncOperationKind::DeleteEntity))
+    );
+}
+
+#[test]
+fn enabling_additional_config_subscopes_later_seeds_missing_baselines_without_clobbering_remote() {
+    use sona_core::config::{
+        AppConfigLibrary, AppConfigStartupProjection, AppConfigStore, AppConfigStoredState,
+        PolishPresetRecord, SpeakerProfileRecord, SummaryTemplateRecord,
+    };
+    use sona_sqlite::SqliteConfigStore;
+
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let config_repo = SqliteConfigStore::new(Arc::clone(&db));
+    AppConfigStore::replace_state(
+        &config_repo,
+        AppConfigStoredState {
+            base_config_json: serde_json::to_string(&json!({
+                "language": "en",
+                "activeMediaServerId": "srv-1",
+                "mediaServers": [
+                    {
+                        "id": "srv-1",
+                        "name": "Home",
+                        "serverType": "emby",
+                        "serverUrl": "https://emby.local",
+                        "apiKey": "secret-should-be-redacted"
+                    }
+                ]
+            }))
+            .unwrap(),
+            library: AppConfigLibrary {
+                summary_templates: vec![SummaryTemplateRecord {
+                    id: "tmpl-1".to_string(),
+                    name: "Meeting".to_string(),
+                    instructions: "Summarize".to_string(),
+                }],
+                polish_presets: vec![PolishPresetRecord {
+                    id: "polish-1".to_string(),
+                    name: "Clean".to_string(),
+                    context: "Formal".to_string(),
+                }],
+                speaker_profiles: vec![SpeakerProfileRecord {
+                    id: "spk-1".to_string(),
+                    name: "Alice".to_string(),
+                    enabled: true,
+                    scope: "global".to_string(),
+                    project_ids: vec![],
+                    samples: vec![],
+                }],
+                ..AppConfigLibrary::default()
+            },
+            config_version: 10,
+            updated_at: 1_000,
+            startup_projection: AppConfigStartupProjection {
+                http_server_enabled: false,
+                host: "127.0.0.1".into(),
+                port: 18080,
+                api_key: String::new(),
+                max_concurrent: 2,
+                max_queue_size: 16,
+                max_upload_size_mb: 64,
+                job_ttl_minutes: 10,
+                max_streaming: 4,
+                ip_whitelist: String::new(),
+                gpu_acceleration: "auto".into(),
+            },
+        },
+    )
+    .unwrap();
+
+    let general_only = sona_core::sync::SyncScopeConfig {
+        general_settings: true,
+        ..sona_core::sync::SyncScopeConfig::from_preset(SyncPresetV1::Content)
+    };
+    let sync = RealSqliteSyncRepository::initialize_with_scope(
+        Arc::clone(&db),
+        Arc::new(FixedClock),
+        "vault-a",
+        "device-a",
+        SyncPresetV1::Content,
+        &general_only,
+    )
+    .unwrap();
+
+    // Receive a remote language update while media_servers / templates / speakers are disabled.
+    let mut remote_op = field_operation(
+        "op-lang",
+        "device-b",
+        1,
+        SyncEntityKind::Setting,
+        "app-config::language",
+        "value",
+        json!("ja"),
+    );
+    remote_op.version.clock.physical_ms = 9_000;
+    sync.apply_remote_segment_with_scope(
+        &general_only,
+        &SyncRemoteSegment {
+            device_id: "device-b".to_string(),
+            sequence: 1,
+            cipher_hash: "hash-lang-1".to_string(),
+            operations: vec![remote_op],
+        },
+    )
+    .unwrap();
+
+    let expanded = sona_core::sync::SyncScopeConfig {
+        media_servers: true,
+        templates_and_prompts: true,
+        speaker_profiles: true,
+        ..general_only
+    };
+    sync.update_scope_non_destructive(&expanded).unwrap();
+
+    let pending = sync
+        .load_pending_operations_for_scope(&expanded, 256, usize::MAX)
+        .unwrap();
+    let pending_keys = pending
+        .iter()
+        .map(|op| (op.entity.kind, op.entity.id.as_str()))
+        .collect::<Vec<_>>();
+    assert!(pending_keys.contains(&(SyncEntityKind::Setting, "app-config::mediaServers")));
+    assert!(pending_keys.contains(&(SyncEntityKind::Setting, "app-config::activeMediaServerId")));
+    assert!(pending_keys.contains(&(SyncEntityKind::SummaryTemplate, "tmpl-1")));
+    assert!(pending_keys.contains(&(SyncEntityKind::PolishPreset, "polish-1")));
+    assert!(pending_keys.contains(&(SyncEntityKind::SpeakerProfile, "spk-1")));
+
+    // Remote general setting value must NOT have been overwritten by local baseline.
+    let saved = AppConfigStore::load_state(&config_repo).unwrap().unwrap();
+    let saved_json: serde_json::Value = serde_json::from_str(&saved.base_config_json).unwrap();
+    assert_eq!(saved_json["language"], "ja");
 }

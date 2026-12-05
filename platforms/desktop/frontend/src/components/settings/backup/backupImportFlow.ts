@@ -16,7 +16,7 @@ interface RunPreparedBackupImportFlowOptions {
  * restore flows.
  */
 export function buildBackupImportDetails(t: TranslateFn, manifest: BackupManifestV1): string {
-  return [
+  const details = [
     t('settings.backup.import_details_scope', {
       defaultValue:
         'This archive will replace config, workspace, light history, automation state, and dashboard LLM usage on this device.',
@@ -25,6 +25,19 @@ export function buildBackupImportDetails(t: TranslateFn, manifest: BackupManifes
       defaultValue:
         'Light history backups do not include audio files, so restored items may reopen without playback.',
     }),
+  ];
+
+  if (manifest.hasCredentials) {
+    details.push(
+      t('settings.backup.import_details_credentials', {
+        defaultValue:
+          'This encrypted archive includes {{count}} protected API key / credential profile(s).',
+        count: manifest.counts.credentials ?? 0,
+      })
+    );
+  }
+
+  details.push(
     '',
     t('settings.backup.summary_title', {
       defaultValue: 'Archive summary',
@@ -56,8 +69,19 @@ export function buildBackupImportDetails(t: TranslateFn, manifest: BackupManifes
     t('settings.backup.summary_analytics', {
       defaultValue: 'Analytics files: {{count}}',
       count: manifest.counts.analyticsFiles,
-    }),
-  ].join('\n');
+    })
+  );
+
+  if (manifest.hasCredentials) {
+    details.push(
+      t('settings.backup.summary_credentials', {
+        defaultValue: 'Credentials: {{count}}',
+        count: manifest.counts.credentials ?? 0,
+      })
+    );
+  }
+
+  return details.join('\n');
 }
 
 /**

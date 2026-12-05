@@ -901,9 +901,18 @@ export type AutomationRuntimeRuleConfig = {
 	stableWindowMs: number,
 };
 
-export type BackupApplyPreparedImportRequest = {
+export type BackupApplyPreparedImportRequest = BackupApplyPreparedImportRequest_Serialize | BackupApplyPreparedImportRequest_Deserialize;
+
+export type BackupApplyPreparedImportRequest_Deserialize = {
 	importId: string,
 	defaultRuleSetName: string,
+	restoreCredentials?: boolean,
+};
+
+export type BackupApplyPreparedImportRequest_Serialize = {
+	importId: string,
+	defaultRuleSetName: string,
+	restoreCredentials: boolean,
 };
 
 export type BackupApplyResult = BackupApplyResult_Serialize | BackupApplyResult_Deserialize;
@@ -918,19 +927,52 @@ export type BackupApplyResult_Serialize = {
 	manifest: BackupManifest_Serialize,
 };
 
-export type BackupExportRequest = {
+export type BackupExportRequest = BackupExportRequest_Serialize | BackupExportRequest_Deserialize;
+
+export type BackupExportRequest_Deserialize = {
 	archivePath: string,
 	appVersion: string,
+	includeCredentials?: boolean,
+	encryptionPassword?: string | null,
+	credentialScopes?: SyncCredentialScopes_Deserialize | null,
 };
 
-export type BackupImportRequest = {
+export type BackupExportRequest_Serialize = {
+	archivePath: string,
+	appVersion: string,
+	includeCredentials: boolean,
+	encryptionPassword: string | null,
+	credentialScopes: SyncCredentialScopes_Serialize | null,
+};
+
+export type BackupImportRequest = BackupImportRequest_Serialize | BackupImportRequest_Deserialize;
+
+export type BackupImportRequest_Deserialize = {
 	archivePath: string,
 	defaultRuleSetName: string,
 	confirmReplace: boolean,
+	password?: string | null,
+	restoreCredentials?: boolean,
 };
 
-export type BackupInspectRequest = {
+export type BackupImportRequest_Serialize = {
 	archivePath: string,
+	defaultRuleSetName: string,
+	confirmReplace: boolean,
+	password: string | null,
+	restoreCredentials: boolean,
+};
+
+export type BackupInspectRequest = BackupInspectRequest_Serialize | BackupInspectRequest_Deserialize;
+
+export type BackupInspectRequest_Deserialize = {
+	archivePath: string,
+	password?: string | null,
+};
+
+export type BackupInspectRequest_Serialize = {
+	archivePath: string,
+	password: string | null,
 };
 
 export type BackupManifest = BackupManifest_Serialize | BackupManifest_Deserialize;
@@ -944,6 +986,7 @@ export type BackupManifestCounts_Deserialize = {
 	automationRules: number,
 	automationProcessedEntries: number,
 	analyticsFiles: number,
+	credentials?: number,
 } & ({
 	tags: number,
 	projects?: never,
@@ -960,14 +1003,27 @@ export type BackupManifestCounts_Serialize = {
 	automationRules: number,
 	automationProcessedEntries: number,
 	analyticsFiles: number,
+	credentials: number,
 };
 
-export type BackupManifestScopes = {
+export type BackupManifestScopes = BackupManifestScopes_Serialize | BackupManifestScopes_Deserialize;
+
+export type BackupManifestScopes_Deserialize = {
 	config: boolean,
 	workspace: boolean,
 	history: boolean,
 	automation: boolean,
 	analytics: boolean,
+	credentials?: boolean,
+};
+
+export type BackupManifestScopes_Serialize = {
+	config: boolean,
+	workspace: boolean,
+	history: boolean,
+	automation: boolean,
+	analytics: boolean,
+	credentials: boolean,
 };
 
 export type BackupManifest_Deserialize = {
@@ -975,7 +1031,9 @@ export type BackupManifest_Deserialize = {
 	createdAt: string,
 	appVersion: string,
 	historyMode: string,
-	scopes: BackupManifestScopes,
+	encrypted?: boolean,
+	hasCredentials?: boolean,
+	scopes: BackupManifestScopes_Deserialize,
 	counts: BackupManifestCounts_Deserialize,
 };
 
@@ -984,12 +1042,22 @@ export type BackupManifest_Serialize = {
 	createdAt: string,
 	appVersion: string,
 	historyMode: string,
-	scopes: BackupManifestScopes,
+	encrypted: boolean,
+	hasCredentials: boolean,
+	scopes: BackupManifestScopes_Serialize,
 	counts: BackupManifestCounts_Serialize,
 };
 
-export type BackupPrepareImportRequest = {
+export type BackupPrepareImportRequest = BackupPrepareImportRequest_Serialize | BackupPrepareImportRequest_Deserialize;
+
+export type BackupPrepareImportRequest_Deserialize = {
 	archivePath: string,
+	password?: string | null,
+};
+
+export type BackupPrepareImportRequest_Serialize = {
+	archivePath: string,
+	password: string | null,
 };
 
 export type BatchSegmentationMode = "vad" | "whole";
@@ -1024,6 +1092,8 @@ export type ContentTrendPoint = {
 	durationSeconds: number,
 	durationDisplay: string,
 };
+
+export type CredentialCategory = "llm_provider" | "llm_model" | "asr_online" | "asr_batch" | "asr_streaming" | "media_server" | "http_api_server";
 
 export type CudaAddonInspection = CudaAddonInspection_Serialize | CudaAddonInspection_Deserialize;
 
@@ -3002,6 +3072,7 @@ export type PreparedBackupImport_Deserialize = {
 	automationRules: unknown[],
 	automationProcessedEntries: unknown[],
 	analyticsContent: string,
+	credentialCount?: number,
 } & ({
 	tags: unknown[],
 	projects?: never,
@@ -3019,6 +3090,7 @@ export type PreparedBackupImport_Serialize = {
 	automationRules: unknown[],
 	automationProcessedEntries: unknown[],
 	analyticsContent: string,
+	credentialCount: number,
 };
 
 export type PresetModelArtifact = PresetModelArtifact_Serialize | PresetModelArtifact_Deserialize;
@@ -3689,6 +3761,42 @@ export type SummaryTemplateRecord = {
 	instructions: string,
 };
 
+export type SyncActivityEntry = SyncActivityEntry_Serialize | SyncActivityEntry_Deserialize;
+
+export type SyncActivityEntry_Deserialize = {
+	id: string,
+	timestampMs: number,
+	trigger: SyncActivityTrigger,
+	outcome: SyncActivityOutcome,
+	pulledCount: number,
+	pushedCount: number,
+	appliedCount: number,
+	publishedCount: number,
+	conflictCount: number,
+	durationMs: number,
+	errorCode?: string | null,
+	errorMessage?: string | null,
+};
+
+export type SyncActivityEntry_Serialize = {
+	id: string,
+	timestampMs: number,
+	trigger: SyncActivityTrigger,
+	outcome: SyncActivityOutcome,
+	pulledCount: number,
+	pushedCount: number,
+	appliedCount: number,
+	publishedCount: number,
+	conflictCount: number,
+	durationMs: number,
+	errorCode?: string,
+	errorMessage?: string,
+};
+
+export type SyncActivityOutcome = "success" | "partial" | "error";
+
+export type SyncActivityTrigger = "manual" | "auto" | "local_change" | "foreground" | "initial_join";
+
 export type SyncCausalContext = {
 	observedSequences: { [key in string]: number },
 };
@@ -3705,12 +3813,16 @@ export type SyncConflictDetail_Deserialize = {
 	summary: SyncConflictSummary_Deserialize,
 	current: SyncOperation,
 	conflicting: SyncOperation,
+	currentDeviceName?: string | null,
+	conflictingDeviceName?: string | null,
 };
 
 export type SyncConflictDetail_Serialize = {
 	summary: SyncConflictSummary_Serialize,
 	current: SyncOperation,
 	conflicting: SyncOperation,
+	currentDeviceName?: string,
+	conflictingDeviceName?: string,
 };
 
 export type SyncConflictKind = "concurrent_write" | "delete_vs_write";
@@ -3724,6 +3836,7 @@ export type SyncConflictSummary_Deserialize = {
 	kind: SyncConflictKind,
 	entity: SyncEntityKey,
 	field?: string | null,
+	entityTitle?: string | null,
 	createdAtMs: number,
 };
 
@@ -3732,7 +3845,48 @@ export type SyncConflictSummary_Serialize = {
 	kind: SyncConflictKind,
 	entity: SyncEntityKey,
 	field: string | null,
+	entityTitle?: string,
 	createdAtMs: number,
+};
+
+export type SyncCredentialScopes = SyncCredentialScopes_Serialize | SyncCredentialScopes_Deserialize;
+
+export type SyncCredentialScopes_Deserialize = {
+	llmProviders?: boolean,
+	asrProviders?: boolean,
+	mediaServers?: boolean,
+	httpApiServer?: boolean,
+};
+
+export type SyncCredentialScopes_Serialize = {
+	llmProviders: boolean,
+	asrProviders: boolean,
+	mediaServers: boolean,
+	httpApiServer: boolean,
+};
+
+export type SyncDevicePlatform = "desktop_windows" | "desktop_macos" | "desktop_linux" | "android" | "cli" | "unknown";
+
+export type SyncDeviceRecord = SyncDeviceRecord_Serialize | SyncDeviceRecord_Deserialize;
+
+export type SyncDeviceRecord_Deserialize = {
+	deviceId: string,
+	displayName: string,
+	platform: SyncDevicePlatform,
+	lastSyncedAtMs?: number | null,
+	appVersion?: string | null,
+	isCurrentDevice: boolean,
+	revokedAtMs?: number | null,
+};
+
+export type SyncDeviceRecord_Serialize = {
+	deviceId: string,
+	displayName: string,
+	platform: SyncDevicePlatform,
+	lastSyncedAtMs: number | null,
+	appVersion?: string,
+	isCurrentDevice: boolean,
+	revokedAtMs?: number,
 };
 
 export type SyncEntityKey = {
@@ -3785,6 +3939,32 @@ export type SyncRunResult = {
 	checkpointPublished: boolean,
 };
 
+export type SyncScopeConfig = SyncScopeConfig_Serialize | SyncScopeConfig_Deserialize;
+
+export type SyncScopeConfig_Deserialize = {
+	projectsAndHistory?: boolean,
+	vocabularies?: boolean,
+	templatesAndPrompts?: boolean,
+	speakerProfiles?: boolean,
+	generalSettings?: boolean,
+	aiAndAsrConfigs?: boolean,
+	automationRules?: boolean,
+	mediaServers?: boolean,
+	credentials?: SyncCredentialScopes_Deserialize,
+};
+
+export type SyncScopeConfig_Serialize = {
+	projectsAndHistory: boolean,
+	vocabularies: boolean,
+	templatesAndPrompts: boolean,
+	speakerProfiles: boolean,
+	generalSettings: boolean,
+	aiAndAsrConfigs: boolean,
+	automationRules: boolean,
+	mediaServers: boolean,
+	credentials: SyncCredentialScopes_Serialize,
+};
+
 export type SyncStatusSnapshot = SyncStatusSnapshot_Serialize | SyncStatusSnapshot_Deserialize;
 
 export type SyncStatusSnapshot_Deserialize = {
@@ -3792,6 +3972,7 @@ export type SyncStatusSnapshot_Deserialize = {
 	providerId?: string | null,
 	vaultId?: string | null,
 	preset?: SyncPresetV1 | null,
+	scope?: SyncScopeConfig_Deserialize | null,
 	lastSuccessAtMs?: number | null,
 	pendingOperationCount: number,
 	conflictCount: number,
@@ -3804,6 +3985,7 @@ export type SyncStatusSnapshot_Serialize = {
 	providerId: string | null,
 	vaultId: string | null,
 	preset: SyncPresetV1 | null,
+	scope: SyncScopeConfig_Serialize | null,
 	lastSuccessAtMs: number | null,
 	pendingOperationCount: number,
 	conflictCount: number,
@@ -3815,6 +3997,13 @@ export type SyncVersion = {
 	clock: HybridLogicalClock,
 	deviceId: string,
 	operationId: string,
+};
+
+export type SyncedCredentialPayload = {
+	category: CredentialCategory,
+	targetId: string,
+	fields: { [key in string]: string },
+	updatedAtMs: number,
 };
 
 export type TaskLedgerKind = "batchImport" | "automation" | "llmPolish" | "llmTranslate" | "llmSummary" | "recovery" | "update";

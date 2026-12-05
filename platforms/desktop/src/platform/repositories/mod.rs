@@ -10,5 +10,6 @@ pub mod llm_usage;
 pub mod project;
 pub mod recovery;
 pub mod sync;
+pub mod sync_credential_store;
 pub mod sync_secret_store;
 pub mod task_ledger;

@@ -6,6 +6,10 @@ pub enum BackupError {
     InvalidRequest(String),
     #[error("Invalid backup: {0}")]
     InvalidBackup(String),
+    #[error("Backup archive is encrypted and requires a password.")]
+    PasswordRequired,
+    #[error("Backup decryption failed. Check your password.")]
+    InvalidPassword,
     #[error("Backup replacement requires explicit confirmation.")]
     ConfirmationRequired,
     #[error("Backup archive error: {0}")]

@@ -3,16 +3,23 @@ import type {
   AnySyncProviderConfig,
   DiscoveredVaultSummary,
   LegacyRemoteBackupListResult,
+  PairingBundle,
   S3ObjectStoreConfig,
+  SyncActivityEntry,
+  SyncActivityTrigger,
   SyncChangePasswordRequest,
   SyncConflictDetail,
   SyncConflictResolution,
   SyncConflictSummary,
+  SyncCreatePairingBundleRequest,
   SyncCreateRequest,
   SyncCreateResult,
   SyncCreateTransportRequest,
+  SyncDeviceRecord,
   SyncJoinPreview,
   SyncJoinRequest,
+  SyncJoinTransportRequest,
+  SyncJoinWithPairingTokenRequest,
   SyncPairingInfo,
   SyncPresetV1,
   SyncPreviewJoinRequest,
@@ -20,9 +27,11 @@ import type {
   SyncProviderDescriptor,
   SyncProviderTransportInput,
   SyncRunResult,
+  SyncScopeConfig,
   SyncStatusSnapshot,
   SyncUnlockRecoveryRequest,
   SyncUnlockRequest,
+  SyncUpgradeVaultRequest,
   WebDavObjectStoreConfig,
 } from '../../types/sync';
 import { TauriCommand } from './commands';
@@ -130,7 +139,29 @@ export const previewSyncJoin = (request: SyncPreviewJoinRequest): Promise<SyncJo
 
 export const joinSyncVault = (request: SyncJoinRequest): Promise<SyncRunResult> =>
   invokeTauri(TauriCommand.sync.joinVault, {
-    request: joinTransportRequest(request),
+    request: joinTransportRequest(request) as SyncJoinTransportRequest,
+  });
+
+export const hasSavedProviderCredential = (): Promise<boolean> =>
+  invokeTauri(TauriCommand.sync.hasSavedProviderCredential);
+
+export const createSyncPairingBundle = (
+  request: SyncCreatePairingBundleRequest
+): Promise<PairingBundle> => invokeTauri(TauriCommand.sync.createPairingBundle, { request });
+
+export const joinSyncWithPairingToken = (
+  request: SyncJoinWithPairingTokenRequest
+): Promise<SyncRunResult> => invokeTauri(TauriCommand.sync.joinWithPairingToken, { request });
+
+export const updateSyncScope = (scope: SyncScopeConfig): Promise<SyncStatusSnapshot> =>
+  invokeTauri(TauriCommand.sync.updateScope, { scope });
+
+export const upgradeRemoteSyncVault = (request: SyncUpgradeVaultRequest): Promise<SyncPresetV1> =>
+  invokeTauri(TauriCommand.sync.upgradeRemoteVault, {
+    request: {
+      ...request,
+      provider: toSyncProviderTransportInput(request.provider),
+    },
   });
 
 export const unlockSyncVault = (request: SyncUnlockRequest): Promise<SyncStatusSnapshot> =>
@@ -148,7 +179,27 @@ export const setSyncPaused = (paused: boolean): Promise<SyncStatusSnapshot> =>
 export const disconnectSyncVault = (): Promise<SyncStatusSnapshot> =>
   invokeTauri(TauriCommand.sync.disconnect);
 
-export const runSyncNow = (): Promise<SyncRunResult> => invokeTauri(TauriCommand.sync.runNow);
+export const runSyncNow = (trigger?: SyncActivityTrigger): Promise<SyncRunResult> =>
+  invokeTauri(TauriCommand.sync.runNow, trigger ? { trigger } : undefined);
+
+export const updateSyncProviderConfig = (
+  provider: SyncProviderTransportInput | WebDavObjectStoreConfig | S3ObjectStoreConfig
+): Promise<SyncPairingInfo> =>
+  invokeTauri(TauriCommand.sync.updateProviderConfig, {
+    provider: toSyncProviderTransportInput(provider),
+  });
+
+export const listSyncDevices = (): Promise<SyncDeviceRecord[]> =>
+  invokeTauri(TauriCommand.sync.listDevices);
+
+export const renameCurrentSyncDevice = (displayName: string): Promise<SyncDeviceRecord> =>
+  invokeTauri(TauriCommand.sync.renameCurrentDevice, { displayName });
+
+export const removeSyncDevice = (deviceId: string): Promise<void> =>
+  invokeTauri(TauriCommand.sync.removeDevice, { deviceId });
+
+export const listSyncActivityLogs = (limit = 50): Promise<SyncActivityEntry[]> =>
+  invokeTauri(TauriCommand.sync.listActivityLogs, { limit });
 
 export const changeSyncPreset = (
   preset: SyncPresetV1,

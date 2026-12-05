@@ -1,7 +1,11 @@
+use std::collections::BTreeMap;
+
 use serde_json::json;
-use sona_core::sync::SyncPresetV1;
+use sona_core::sync::{CredentialCategory, SyncPresetV1, SyncedCredentialPayload};
 use sona_sync::{
-    CreatedVault, change_master_password, create_vault, open_json, seal_json,
+    CreatedVault, PairingPayloadV3, change_master_password, create_vault,
+    decode_encrypted_pairing_token, derive_credential_subkey, encode_encrypted_pairing_token,
+    generate_pairing_pin, open_credential_envelope, open_json, seal_credential_envelope, seal_json,
     unlock_with_master_password, unlock_with_recovery_key,
 };
 
@@ -98,4 +102,51 @@ fn encrypted_json_round_trips_and_rejects_tampering() {
     let last = tampered.last_mut().unwrap();
     *last ^= 0x01;
     assert!(open_json::<serde_json::Value>(&created.vault_key, b"segment-key", &tampered).is_err());
+}
+
+#[test]
+fn credential_envelope_uses_hkdf_subkey_and_binds_entity_id() {
+    let created = create_vault("vault-a", SyncPresetV1::Standard, MASTER_PASSWORD, false).unwrap();
+    let subkey = derive_credential_subkey(&created.vault_key, "vault-a").unwrap();
+    let payload = SyncedCredentialPayload {
+        category: CredentialCategory::LlmProvider,
+        target_id: "openai".to_string(),
+        fields: BTreeMap::from([("apiKey".to_string(), "sk-secret-abc".to_string())]),
+        updated_at_ms: 42_000,
+    };
+
+    let envelope = seal_credential_envelope(&subkey, "llm_provider::openai", &payload).unwrap();
+    assert!(!envelope.contains("sk-secret-abc"));
+
+    let decoded = open_credential_envelope(&subkey, "llm_provider::openai", &envelope).unwrap();
+    assert_eq!(decoded, payload);
+
+    // AAD prevents moving ciphertext across entity IDs
+    assert!(open_credential_envelope(&subkey, "llm_provider::anthropic", &envelope).is_err());
+}
+
+#[test]
+fn pairing_v3_token_round_trips_and_rejects_wrong_pin() {
+    let pin = generate_pairing_pin();
+    assert_eq!(pin.len(), 6);
+    let payload = PairingPayloadV3 {
+        provider_id: "s3".to_string(),
+        provider_configuration: json!({
+            "endpoint": "https://r2.example.com",
+            "bucket": "sona",
+            "region": "auto",
+            "accessKeyId": "AKIA_TEST",
+        }),
+        provider_credential_b64: Some("c2VjcmV0".to_string()),
+        vault_id: "vault-xyz".to_string(),
+        vault_key_b64: Some("dmF1bHQta2V5".to_string()),
+    };
+
+    let token = encode_encrypted_pairing_token(&payload, &pin).unwrap();
+    assert!(token.starts_with("sonasync://v3?data="));
+    assert!(!token.contains("AKIA_TEST"));
+
+    let decoded = decode_encrypted_pairing_token(&token, &pin).unwrap();
+    assert_eq!(decoded, payload);
+    assert!(decode_encrypted_pairing_token(&token, "000000").is_err());
 }

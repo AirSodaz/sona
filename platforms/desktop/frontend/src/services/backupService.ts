@@ -14,6 +14,7 @@ import { useTranscriptRuntimeStore } from '../stores/transcriptRuntimeStore';
 import { useTranscriptSessionStore } from '../stores/transcriptSessionStore';
 import {
   BACKUP_HISTORY_MODE,
+  BACKUP_LEGACY_SCHEMA_VERSION_V4,
   BACKUP_SCHEMA_VERSION,
   type BackupManifestV1,
   type BackupOperationBlocker,
@@ -22,6 +23,7 @@ import {
 } from '../types/backup';
 import type { AppConfig } from '../types/config';
 import type { HistoryItem } from '../types/history';
+import type { SyncCredentialScopes } from '../types/sync';
 import { extractErrorMessage } from '../utils/errorUtils';
 import { logger } from '../utils/logger';
 import { historyService } from './historyService';
@@ -72,7 +74,10 @@ function validateManifest(raw: unknown): BackupManifestV1 {
   const scopes = ensureRecord(source.scopes, 'Backup manifest scopes');
   const counts = ensureRecord(source.counts, 'Backup manifest counts');
 
-  if (source.schemaVersion !== BACKUP_SCHEMA_VERSION) {
+  if (
+    source.schemaVersion !== BACKUP_SCHEMA_VERSION &&
+    source.schemaVersion !== BACKUP_LEGACY_SCHEMA_VERSION_V4
+  ) {
     throw new Error(`Unsupported backup schema version: ${String(source.schemaVersion)}`);
   }
 
@@ -87,17 +92,25 @@ function validateManifest(raw: unknown): BackupManifestV1 {
     }
   });
 
+  const schemaVersion =
+    source.schemaVersion === BACKUP_LEGACY_SCHEMA_VERSION_V4
+      ? BACKUP_LEGACY_SCHEMA_VERSION_V4
+      : BACKUP_SCHEMA_VERSION;
+
   return {
-    schemaVersion: BACKUP_SCHEMA_VERSION,
+    schemaVersion,
     createdAt: typeof source.createdAt === 'string' ? source.createdAt : new Date(0).toISOString(),
     appVersion: typeof source.appVersion === 'string' ? source.appVersion : 'unknown',
     historyMode: BACKUP_HISTORY_MODE,
+    encrypted: typeof source.encrypted === 'boolean' ? source.encrypted : false,
+    hasCredentials: typeof source.hasCredentials === 'boolean' ? source.hasCredentials : false,
     scopes: {
       config: true,
       workspace: true,
       history: true,
       automation: true,
       analytics: true,
+      ...(typeof scopes.credentials === 'boolean' ? { credentials: scopes.credentials } : {}),
     },
     counts: {
       tags: typeof counts.tags === 'number' ? counts.tags : 0,
@@ -110,6 +123,7 @@ function validateManifest(raw: unknown): BackupManifestV1 {
           ? counts.automationProcessedEntries
           : 0,
       analyticsFiles: typeof counts.analyticsFiles === 'number' ? counts.analyticsFiles : 0,
+      ...(typeof counts.credentials === 'number' ? { credentials: counts.credentials } : {}),
     },
   };
 }
@@ -188,7 +202,8 @@ export class BackupService {
     return typeof selected === 'string' && selected.trim().length > 0 ? selected : null;
   }
 
-  private async pickImportArchivePath(): Promise<string | null> {
+  async pickImportArchivePath(): Promise<string | null> {
+    this.ensureBackupOperationsIdle();
     const selected = await this.ports.openDialog({
       multiple: false,
     });
@@ -235,7 +250,12 @@ export class BackupService {
     this.ports.setAudioFile(null);
   }
 
-  async exportBackup(options?: { archivePath?: string }): Promise<ExportBackupResult | null> {
+  async exportBackup(options?: {
+    archivePath?: string;
+    includeCredentials?: boolean;
+    encryptionPassword?: string;
+    credentialScopes?: SyncCredentialScopes;
+  }): Promise<ExportBackupResult | null> {
     this.ensureBackupOperationsIdle();
 
     const archivePath = options?.archivePath || (await this.pickExportArchivePath());
@@ -243,10 +263,20 @@ export class BackupService {
       return null;
     }
 
-    const manifest = await this.ports.exportBackupArchive<BackupManifestV1>({
-      archivePath,
-      appVersion: this.ports.appVersion,
-    });
+    const request = options?.includeCredentials
+      ? {
+          archivePath,
+          appVersion: this.ports.appVersion,
+          includeCredentials: true,
+          ...(options.encryptionPassword ? { encryptionPassword: options.encryptionPassword } : {}),
+          ...(options.credentialScopes ? { credentialScopes: options.credentialScopes } : {}),
+        }
+      : {
+          archivePath,
+          appVersion: this.ports.appVersion,
+        };
+
+    const manifest = await this.ports.exportBackupArchive<BackupManifestV1>(request);
 
     return {
       archivePath,
@@ -256,6 +286,7 @@ export class BackupService {
 
   async prepareImportBackup(options?: {
     archivePath?: string;
+    password?: string;
   }): Promise<PreparedBackupImport | null> {
     this.ensureBackupOperationsIdle();
 
@@ -264,14 +295,19 @@ export class BackupService {
       return null;
     }
 
-    return this.ports.prepareBackupImport<PreparedBackupImport>(archivePath);
+    return options?.password !== undefined
+      ? this.ports.prepareBackupImport<PreparedBackupImport>(archivePath, options.password)
+      : this.ports.prepareBackupImport<PreparedBackupImport>(archivePath);
   }
 
   async disposePreparedImport(prepared: PreparedBackupImport): Promise<void> {
     await this.ports.disposePreparedBackupImport(prepared.importId);
   }
 
-  async applyImportBackup(prepared: PreparedBackupImport): Promise<void> {
+  async applyImportBackup(
+    prepared: PreparedBackupImport,
+    options?: { restoreCredentials?: boolean }
+  ): Promise<void> {
     let backendApplied = false;
     let automationStopAttempted = false;
     let automationReloaded = false;
@@ -281,7 +317,11 @@ export class BackupService {
       automationStopAttempted = true;
       await this.ports.stopAllAutomation();
       this.ports.cancelPendingAutoSave?.();
-      await this.ports.applyPreparedHistoryImport(prepared.importId);
+      if (options?.restoreCredentials !== undefined) {
+        await this.ports.applyPreparedHistoryImport(prepared.importId, options.restoreCredentials);
+      } else {
+        await this.ports.applyPreparedHistoryImport(prepared.importId);
+      }
       backendApplied = true;
 
       await this.ports.reloadConfig();

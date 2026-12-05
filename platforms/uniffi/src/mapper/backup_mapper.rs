@@ -10,6 +10,8 @@ pub struct FfiBackupManifestV1 {
     pub created_at: String,
     pub app_version: String,
     pub history_mode: String,
+    pub encrypted: bool,
+    pub has_credentials: bool,
     pub scopes: FfiBackupManifestScopesV1,
     pub counts: FfiBackupManifestCountsV1,
 }
@@ -88,6 +90,8 @@ impl From<BackupManifest> for FfiBackupManifestV1 {
             created_at: value.created_at,
             app_version: value.app_version,
             history_mode: value.history_mode,
+            encrypted: value.encrypted,
+            has_credentials: value.has_credentials,
             scopes: value.scopes.into(),
             counts: value.counts.into(),
         }

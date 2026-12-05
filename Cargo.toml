@@ -76,11 +76,13 @@ sona-vad = { path = "providers/asr/local/vad" }
 aimux-core = "0.7.0"
 aimux-provider-utils = "0.7.0"
 aimux-providers = "0.7.0"
+argon2 = "0.6"
 async-trait = "0.1"
 axum = "0.8"
 base64 = "0.23"
 bitflags = "2.13"
 bzip2 = "0.6"
+chacha20poly1305 = "0.11"
 chrono = { version = "0.4.42", default-features = false, features = ["clock", "std"] }
 clap = { version = "4", features = ["derive", "wrap_help"] }
 clap_complete = "4"
