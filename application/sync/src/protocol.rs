@@ -7,6 +7,7 @@ use sona_core::sync::{
 pub const MAX_SEGMENT_OPERATIONS: usize = 256;
 pub const MAX_SEGMENT_ENCODED_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_SINGLE_OPERATION_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_CHECKPOINT_PLAINTEXT_BYTES: usize = 256 * 1024 * 1024;
 pub const CHECKPOINT_OPERATION_THRESHOLD: u64 = 1_000;
 pub const CHECKPOINT_BYTE_THRESHOLD: u64 = 32 * 1024 * 1024;
 

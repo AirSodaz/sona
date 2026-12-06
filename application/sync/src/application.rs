@@ -9,12 +9,13 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sona_core::sync::{
-    LocalCredentialRecord, SYNC_LEGACY_PROTOCOL_VERSION_V2, SYNC_PROTOCOL_VERSION,
-    SyncActivityEntry, SyncActivityOutcome, SyncActivityTrigger, SyncConflictDetail,
-    SyncConflictResolution, SyncConflictSummary, SyncCredentialScopes, SyncCredentialStorePort,
-    SyncDevicePlatform, SyncDeviceRecord, SyncError, SyncErrorSnapshot, SyncLifecycleState,
-    SyncLocalRepository, SyncObjectPrefix, SyncObjectStore, SyncPresetV1, SyncPutResult,
-    SyncRepositoryFactory, SyncRunResult, SyncScopeConfig, SyncSecretStore, SyncStatusSnapshot,
+    CredentialCategory, LocalCredentialRecord, SYNC_LEGACY_PROTOCOL_VERSION_V2,
+    SYNC_PROTOCOL_VERSION, SyncActivityEntry, SyncActivityOutcome, SyncActivityTrigger,
+    SyncConflictDetail, SyncConflictResolution, SyncConflictSummary, SyncCredentialScopes,
+    SyncCredentialStorePort, SyncDevicePlatform, SyncDeviceRecord, SyncError, SyncErrorSnapshot,
+    SyncLifecycleState, SyncLocalRepository, SyncObjectPrefix, SyncObjectStore, SyncPresetV1,
+    SyncPutResult, SyncRepositoryFactory, SyncRunResult, SyncScopeConfig, SyncSecretStore,
+    SyncStatusSnapshot,
 };
 use tokio::sync::Mutex;
 
@@ -341,9 +342,6 @@ impl SyncApplication {
         let Some(config) = self.config_store.load()? else {
             return Ok(disabled_sync_status());
         };
-        if !self.manually_locked.load(Ordering::SeqCst) {
-            let _ = self.restore_session(&config).await;
-        }
         let repository = self.repository()?.ok_or_else(|| {
             SyncApplicationError::InvalidState(
                 "Sync connection metadata exists but local sync state is missing.".to_string(),
@@ -351,7 +349,13 @@ impl SyncApplication {
         })?;
         let runtime = repository.runtime_repository().load_runtime_state()?;
         let effective_scope = config.scope.unwrap_or(runtime.scope);
-        let unlocked = self.session.lock().await.is_some();
+        let unlocked = if self.session.lock().await.is_some() {
+            true
+        } else if !self.manually_locked.load(Ordering::SeqCst) {
+            self.has_restorable_session_secrets(&config).await
+        } else {
+            false
+        };
         Ok(build_sync_status_with_scope(
             SyncStatusContext {
                 provider_id: config.provider_id,
@@ -949,13 +953,13 @@ impl SyncApplication {
         if let Some(config) = self.config_store.load()? {
             self.delete_session_secrets(&config).await?;
         }
+        self.config_store.delete()?;
         if let Some(repository) = self.repository()? {
             repository.disconnect()?;
         }
         let mut session = self.session.lock().await;
         *session = None;
         self.manually_locked.store(false, Ordering::SeqCst);
-        self.config_store.delete()?;
         Ok(disabled_sync_status())
     }
 
@@ -994,15 +998,20 @@ impl SyncApplication {
                 "Sync is paused.".to_string(),
             ));
         }
-        if !self.manually_locked.load(Ordering::SeqCst) {
-            let _ = self.restore_session(&config).await;
-        }
         self.syncing
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .map_err(|_| {
                 SyncApplicationError::InvalidState("A sync run is already in progress.".to_string())
             })?;
         let _guard = SyncRunGuard(&self.syncing);
+        let started_ms = self.environment.now_ms();
+        if !self.manually_locked.load(Ordering::SeqCst)
+            && let Err(error) = self.restore_session(&config).await
+        {
+            return self
+                .record_sync_failure_and_save(&mut config, started_ms, trigger, error)
+                .await;
+        }
         let (store, vault_key) = {
             let session = self.session.lock().await;
             let session = session.as_ref().ok_or_else(locked)?;
@@ -1011,7 +1020,6 @@ impl SyncApplication {
                 session.opened.vault_key.as_slice().to_vec(),
             )
         };
-        let started_ms = self.environment.now_ms();
         let effective_scope = config
             .scope
             .unwrap_or_else(|| SyncScopeConfig::from_preset(config.preset));
@@ -1350,6 +1358,9 @@ impl SyncApplication {
                 "Cannot remove the current device; use disconnect instead.".to_string(),
             ));
         }
+        if !self.manually_locked.load(Ordering::SeqCst) {
+            let _ = self.restore_session(&config).await;
+        }
         let (store, vault_key) = {
             let session = self.session.lock().await;
             let session = session.as_ref().ok_or_else(locked)?;
@@ -1441,6 +1452,7 @@ impl SyncApplication {
         next_master_password: &str,
     ) -> Result<(), SyncApplicationError> {
         let _lifecycle = self.lifecycle.lock().await;
+        self.ensure_session_restored_if_unlocked().await;
         let mut session = self.session.lock().await;
         let session = session.as_mut().ok_or_else(locked)?;
         let UnlockedSession { provider, opened } = session;
@@ -1456,6 +1468,7 @@ impl SyncApplication {
 
     pub async fn generate_recovery_key(&self) -> Result<String, SyncApplicationError> {
         let _lifecycle = self.lifecycle.lock().await;
+        self.ensure_session_restored_if_unlocked().await;
         let mut session = self.session.lock().await;
         let session = session.as_mut().ok_or_else(locked)?;
         let UnlockedSession { provider, opened } = session;
@@ -1471,6 +1484,7 @@ impl SyncApplication {
     ) -> Result<SyncStatusSnapshot, SyncApplicationError> {
         let _lifecycle = self.lifecycle.lock().await;
         log::info!("[Sync] Changing sync preset to {preset:?}");
+        self.ensure_session_restored_if_unlocked().await;
         let repository = self.repository()?.ok_or_else(not_configured)?;
         {
             let mut session = self.session.lock().await;
@@ -1559,6 +1573,40 @@ impl SyncApplication {
     ) -> Result<Option<Arc<dyn sona_core::sync::SyncApplicationRepository>>, SyncApplicationError>
     {
         self.repository_factory.open().map_err(Into::into)
+    }
+
+    async fn has_restorable_session_secrets(&self, config: &SyncApplicationConfig) -> bool {
+        let Ok(provider_key) = self
+            .providers
+            .credential_secret_key(&config.provider_id, &config.vault_id)
+        else {
+            return false;
+        };
+        let has_provider_credential = self
+            .secret_store
+            .read_secret(&provider_key)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|secret| !secret.is_empty());
+        if !has_provider_credential {
+            return false;
+        }
+        self.secret_store
+            .read_secret(&vault_key_secret_key(&config.vault_id))
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|vault_key| vault_key.len() == 32)
+    }
+
+    async fn ensure_session_restored_if_unlocked(&self) {
+        if !self.manually_locked.load(Ordering::SeqCst)
+            && self.session.lock().await.is_none()
+            && let Ok(Some(config)) = self.config_store.load()
+        {
+            let _ = self.restore_session(&config).await;
+        }
     }
 
     async fn restore_session(
@@ -1945,7 +1993,23 @@ impl SyncConfigStore for JsonFileSyncConfigStore {
             std::fs::create_dir_all(parent).map_err(config_error)?;
         }
         let bytes = serde_json::to_vec_pretty(&Value::Object(object)).map_err(config_error)?;
-        std::fs::write(&self.path, bytes).map_err(config_error)
+        let file_name = self
+            .path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("sync.json");
+        let temp_path = self
+            .path
+            .with_file_name(format!(".{file_name}.tmp.{}", uuid::Uuid::new_v4()));
+        if let Err(error) = std::fs::write(&temp_path, &bytes) {
+            let _ = std::fs::remove_file(&temp_path);
+            return Err(config_error(error));
+        }
+        if let Err(error) = std::fs::rename(&temp_path, &self.path) {
+            let _ = std::fs::remove_file(&temp_path);
+            return Err(config_error(error));
+        }
+        Ok(())
     }
 
     fn delete(&self) -> Result<(), SyncApplicationError> {
@@ -2223,16 +2287,29 @@ async fn reconcile_local_credentials_before_sync(
     }
 
     let mut deletes = Vec::new();
+    let mut displaced_single_slot = Vec::new();
     for (entity_id, (_, deleted, applied_to_domain)) in &existing_envelopes {
         if *applied_to_domain
             && !*deleted
             && scopes.allows_entity_id(entity_id)
             && !local_records.contains_key(entity_id)
         {
+            if let Some(category) = CredentialCategory::from_entity_id(entity_id)
+                && !cred_store.supports_multiple_credentials_per_category(category)
+                && local_records
+                    .values()
+                    .any(|record| record.payload.category == category)
+            {
+                displaced_single_slot.push(entity_id.clone());
+                continue;
+            }
             deletes.push(entity_id.clone());
         }
     }
 
+    if !displaced_single_slot.is_empty() {
+        local.mark_credential_envelopes_unapplied(&displaced_single_slot)?;
+    }
     if !upserts.is_empty() || !deletes.is_empty() {
         local.record_credential_envelope_changes(&upserts, &deletes, now_ms)?;
     }

@@ -8,11 +8,13 @@ use sona_core::sync::{
 };
 
 use crate::{
-    MAX_SEGMENT_ENCODED_BYTES, MAX_SEGMENT_OPERATIONS, SyncCheckpointV1, SyncSegmentV1,
-    checkpoint_object_key, open_json, seal_json, segment_object_key, should_publish_checkpoint,
+    MAX_CHECKPOINT_PLAINTEXT_BYTES, MAX_SEGMENT_ENCODED_BYTES, MAX_SEGMENT_OPERATIONS,
+    SyncCheckpointV1, SyncSegmentV1, checkpoint_object_key, open_json, open_json_with_limit,
+    seal_json, seal_json_with_limit, segment_object_key, should_publish_checkpoint,
 };
 
 const SEGMENT_RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
+const MAX_SEGMENTS_PER_RUN: usize = 64;
 
 /// Downloads and validates the remote state needed to preview joining a vault.
 /// The returned batches are not applied to a local repository.
@@ -83,8 +85,12 @@ pub async fn load_remote_state_for_join(
             )));
         }
         let aad_key = checkpoint_aad_key_parts(vault_id, device_id, parsed.sequence)?;
-        let checkpoint: SyncCheckpointV1 =
-            open_json(vault_key, aad_key.as_str().as_bytes(), &object.bytes)?;
+        let checkpoint: SyncCheckpointV1 = open_json_with_limit(
+            vault_key,
+            aad_key.as_str().as_bytes(),
+            &object.bytes,
+            MAX_CHECKPOINT_PLAINTEXT_BYTES,
+        )?;
         checkpoint.validate()?;
         validate_remote_checkpoint(&checkpoint, parsed, vault_id)?;
         cursors.insert(
@@ -200,7 +206,7 @@ impl<'a> SyncRuntime<'a> {
             .await?;
         self.pull_remote_segments(&mut state, &device_objects, &mut result)
             .await?;
-        self.push_pending_segment(&mut state, &device_objects, now_ms, &mut result)
+        self.push_pending_segments(&mut state, &device_objects, now_ms, &mut result)
             .await?;
         self.publish_checkpoint_if_due(&state, &device_objects, now_ms, &mut result)
             .await?;
@@ -257,8 +263,12 @@ impl<'a> SyncRuntime<'a> {
             }
             let aad_key =
                 checkpoint_aad_key_parts(&state.vault_id, &parsed.device_id, parsed.sequence)?;
-            let checkpoint: SyncCheckpointV1 =
-                open_json(self.vault_key, aad_key.as_str().as_bytes(), &object.bytes)?;
+            let checkpoint: SyncCheckpointV1 = open_json_with_limit(
+                self.vault_key,
+                aad_key.as_str().as_bytes(),
+                &object.bytes,
+                MAX_CHECKPOINT_PLAINTEXT_BYTES,
+            )?;
             checkpoint.validate()?;
             validate_remote_checkpoint(&checkpoint, &parsed, &state.vault_id)?;
             let remote = SyncRemoteSegment {
@@ -363,20 +373,38 @@ impl<'a> SyncRuntime<'a> {
         Ok(())
     }
 
-    async fn push_pending_segment(
+    async fn push_pending_segments(
         &self,
         state: &mut SyncLocalRuntimeState,
         device_objects: &[SyncObjectMetadata],
         now_ms: u64,
         result: &mut SyncRunResult,
     ) -> Result<(), SyncError> {
+        for _ in 0..MAX_SEGMENTS_PER_RUN {
+            if !self
+                .push_pending_segment(state, device_objects, now_ms, result)
+                .await?
+            {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    async fn push_pending_segment(
+        &self,
+        state: &mut SyncLocalRuntimeState,
+        device_objects: &[SyncObjectMetadata],
+        now_ms: u64,
+        result: &mut SyncRunResult,
+    ) -> Result<bool, SyncError> {
         let mut operations = self.local.load_pending_operations_for_scope(
             &state.scope,
             MAX_SEGMENT_OPERATIONS,
             MAX_SEGMENT_ENCODED_BYTES,
         )?;
         if operations.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         for operation in &mut operations {
             if operation.source_device_id != state.device_id
@@ -403,7 +431,7 @@ impl<'a> SyncRuntime<'a> {
             self.find_existing_segment(&segment, device_objects).await?
         {
             self.finish_segment_publish(segment, hash, encrypted_bytes, state, result)?;
-            return Ok(());
+            return Ok(true);
         }
 
         let aad_key = segment_aad_key(&segment)?;
@@ -437,7 +465,7 @@ impl<'a> SyncRuntime<'a> {
             }
         }
         self.finish_segment_publish(segment, hash, sealed.len() as u64, state, result)?;
-        Ok(())
+        Ok(true)
     }
 
     async fn find_existing_segment(
@@ -562,7 +590,12 @@ impl<'a> SyncRuntime<'a> {
             return Ok(());
         }
         let aad_key = checkpoint_aad_key(&checkpoint)?;
-        let sealed = seal_json(self.vault_key, aad_key.as_str().as_bytes(), &checkpoint)?;
+        let sealed = seal_json_with_limit(
+            self.vault_key,
+            aad_key.as_str().as_bytes(),
+            &checkpoint,
+            MAX_CHECKPOINT_PLAINTEXT_BYTES,
+        )?;
         let hash = cipher_hash(&sealed);
         let key = checkpoint_object_key(
             &checkpoint.vault_id,
@@ -632,8 +665,12 @@ impl<'a> SyncRuntime<'a> {
                 &intended.device_id,
                 intended.sequence,
             )?;
-            let existing: SyncCheckpointV1 =
-                open_json(self.vault_key, aad_key.as_str().as_bytes(), &object.bytes)?;
+            let existing: SyncCheckpointV1 = open_json_with_limit(
+                self.vault_key,
+                aad_key.as_str().as_bytes(),
+                &object.bytes,
+                MAX_CHECKPOINT_PLAINTEXT_BYTES,
+            )?;
             existing.validate()?;
             if !same_checkpoint_payload(&existing, intended) {
                 return Err(protocol_error(format!(
@@ -674,29 +711,10 @@ impl<'a> SyncRuntime<'a> {
                 if parsed.device_id != state.device_id {
                     continue;
                 }
-                let object = self.remote.get(&metadata.key).await?.ok_or_else(|| {
-                    protocol_error(format!(
-                        "Local-device checkpoint disappeared: {}.",
-                        metadata.key
-                    ))
-                })?;
-                if cipher_hash(&object.bytes) != parsed.cipher_hash {
-                    return Err(protocol_error(format!(
-                        "Local-device checkpoint cipher hash does not match its key: {}.",
-                        metadata.key
-                    )));
-                }
-                let aad_key =
-                    checkpoint_aad_key_parts(&state.vault_id, &state.device_id, parsed.sequence)?;
-                let checkpoint: SyncCheckpointV1 =
-                    open_json(self.vault_key, aad_key.as_str().as_bytes(), &object.bytes)?;
-                checkpoint.validate()?;
-                validate_remote_checkpoint(&checkpoint, &parsed, &state.vault_id)?;
-                checkpoints.push(VerifiedCheckpointObject {
+                checkpoints.push(ListedCheckpointObject {
                     parsed,
                     key: metadata.key,
-                    etag: object.metadata.etag,
-                    checkpoint,
+                    etag: metadata.etag,
                 });
             }
             match page.continuation {
@@ -714,10 +732,15 @@ impl<'a> SyncRuntime<'a> {
         let Some(latest) = checkpoints.first() else {
             return Ok(());
         };
-        let covered_sequence = latest.checkpoint.sequence;
+        let covered_sequence = latest.parsed.sequence;
 
         for obsolete in checkpoints.iter().skip(2) {
-            delete_if_unchanged(self.remote, &obsolete.key, obsolete.etag.as_deref()).await?;
+            if let Some(etag) = obsolete.etag.as_deref() {
+                delete_if_unchanged(self.remote, &obsolete.key, Some(etag)).await?;
+            } else if let Some(object) = self.remote.get(&obsolete.key).await? {
+                delete_if_unchanged(self.remote, &obsolete.key, object.metadata.etag.as_deref())
+                    .await?;
+            }
         }
 
         let segment_prefix = SyncObjectPrefix::parse(format!(
@@ -736,6 +759,13 @@ impl<'a> SyncRuntime<'a> {
                     continue;
                 };
                 if parsed.device_id != state.device_id || parsed.sequence > covered_sequence {
+                    continue;
+                }
+                if let Some(modified_at) = metadata.modified_at.as_deref()
+                    && let Some(modified_ms) = parse_remote_timestamp_ms(modified_at)
+                    && now_ms >= modified_ms
+                    && now_ms.saturating_sub(modified_ms) <= SEGMENT_RETENTION_MS
+                {
                     continue;
                 }
                 let object = self.remote.get(&metadata.key).await?.ok_or_else(|| {
@@ -811,11 +841,21 @@ struct ParsedCheckpointKey {
     cipher_hash: String,
 }
 
-struct VerifiedCheckpointObject {
+struct ListedCheckpointObject {
     parsed: ParsedCheckpointKey,
     key: SyncObjectKey,
     etag: Option<String>,
-    checkpoint: SyncCheckpointV1,
+}
+
+fn parse_remote_timestamp_ms(value: &str) -> Option<u64> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let dt = chrono::DateTime::parse_from_rfc3339(trimmed)
+        .or_else(|_| chrono::DateTime::parse_from_rfc2822(trimmed))
+        .ok()?;
+    u64::try_from(dt.timestamp_millis()).ok()
 }
 
 fn parse_segment_key(

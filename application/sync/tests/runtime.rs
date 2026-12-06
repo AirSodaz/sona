@@ -661,3 +661,28 @@ async fn runtime_sync_cycle_issues_a_single_remote_list_call() {
         "A single sync run must consolidate remote list calls to 1"
     );
 }
+
+#[tokio::test]
+async fn runtime_drains_more_than_256_pending_operations_in_a_single_cycle() {
+    let created = test_created_vault();
+    let store = MemoryStore::default();
+    let pending: Vec<SyncOperation> = (0..300)
+        .map(|idx| operation_with(&format!("op-{idx}"), "device-a", 0, &format!("val-{idx}")))
+        .collect();
+    let device = FakeLocalRepository::new("device-a", pending);
+
+    let result = SyncRuntime::new(&device, &store, created.vault_key.as_slice())
+        .run_at(100)
+        .await
+        .unwrap();
+
+    assert_eq!(result.pushed_segment_count, 2);
+    assert_eq!(result.published_operation_count, 300);
+    assert_eq!(store.list_call_count(), 1);
+    assert!(
+        device
+            .load_pending_operations(SyncPresetV1::Standard, 256, usize::MAX)
+            .unwrap()
+            .is_empty()
+    );
+}

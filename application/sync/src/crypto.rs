@@ -177,10 +177,19 @@ pub fn seal_json<T: Serialize>(
     aad: &[u8],
     value: &T,
 ) -> Result<Vec<u8>, SyncError> {
+    seal_json_with_limit(vault_key, aad, value, MAX_SINGLE_OPERATION_BYTES)
+}
+
+pub fn seal_json_with_limit<T: Serialize>(
+    vault_key: &[u8],
+    aad: &[u8],
+    value: &T,
+    max_plaintext_bytes: usize,
+) -> Result<Vec<u8>, SyncError> {
     require_vault_key(vault_key)?;
     let json = serde_json::to_vec(value)
         .map_err(|error| crypto_error(format!("Sync JSON serialization failed: {error}")))?;
-    if json.len() > MAX_SINGLE_OPERATION_BYTES {
+    if json.len() > max_plaintext_bytes {
         return Err(crypto_error("Sync plaintext exceeds the supported limit."));
     }
     let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
@@ -190,6 +199,11 @@ pub fn seal_json<T: Serialize>(
     let compressed = encoder
         .finish()
         .map_err(|error| crypto_error(format!("Sync compression failed: {error}")))?;
+    if compressed.len() > MAX_SINGLE_OPERATION_BYTES {
+        return Err(crypto_error(
+            "Sync compressed payload exceeds the supported limit.",
+        ));
+    }
     let nonce = generate_random_bytes::<NONCE_BYTES>();
     let cipher = XChaCha20Poly1305::new_from_slice(vault_key)
         .map_err(|_| crypto_error("Vault key has an invalid size."))?;
@@ -214,6 +228,15 @@ pub fn open_json<T: DeserializeOwned>(
     aad: &[u8],
     envelope: &[u8],
 ) -> Result<T, SyncError> {
+    open_json_with_limit(vault_key, aad, envelope, MAX_SINGLE_OPERATION_BYTES)
+}
+
+pub fn open_json_with_limit<T: DeserializeOwned>(
+    vault_key: &[u8],
+    aad: &[u8],
+    envelope: &[u8],
+    max_plaintext_bytes: usize,
+) -> Result<T, SyncError> {
     require_vault_key(vault_key)?;
     let header_len = ENVELOPE_MAGIC.len() + NONCE_BYTES;
     if envelope.len() <= header_len || &envelope[..ENVELOPE_MAGIC.len()] != ENVELOPE_MAGIC {
@@ -237,10 +260,10 @@ pub fn open_json<T: DeserializeOwned>(
     let mut json = Vec::new();
     decoder
         .by_ref()
-        .take((MAX_SINGLE_OPERATION_BYTES + 1) as u64)
+        .take((max_plaintext_bytes + 1) as u64)
         .read_to_end(&mut json)
         .map_err(|error| crypto_error(format!("Sync decompression failed: {error}")))?;
-    if json.len() > MAX_SINGLE_OPERATION_BYTES {
+    if json.len() > max_plaintext_bytes {
         return Err(crypto_error(
             "Sync decompressed plaintext exceeds the supported limit.",
         ));

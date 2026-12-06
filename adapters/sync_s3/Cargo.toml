@@ -22,7 +22,7 @@ serde_json = { workspace = true }
 sha2 = { workspace = true }
 sona-core = { workspace = true }
 sona-sync = { workspace = true }
-tokio = { workspace = true, features = ["sync"] }
+tokio = { workspace = true, features = ["sync", "time"] }
 url = "2"
 urlencoding = { workspace = true }
 uuid = { workspace = true }

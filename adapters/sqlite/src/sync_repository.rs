@@ -596,6 +596,21 @@ impl SqliteSyncRepository {
         &self,
         entity_ids: &[String],
     ) -> Result<(), SyncError> {
+        self.set_credential_envelopes_applied(entity_ids, true)
+    }
+
+    pub fn mark_credential_envelopes_unapplied(
+        &self,
+        entity_ids: &[String],
+    ) -> Result<(), SyncError> {
+        self.set_credential_envelopes_applied(entity_ids, false)
+    }
+
+    fn set_credential_envelopes_applied(
+        &self,
+        entity_ids: &[String],
+        applied: bool,
+    ) -> Result<(), SyncError> {
         if entity_ids.is_empty() {
             return Ok(());
         }
@@ -604,11 +619,12 @@ impl SqliteSyncRepository {
                 let entity_kind = entity_kind_json(SyncEntityKind::CredentialProfile)?;
                 let mut statement = transaction.prepare_cached(
                     "UPDATE sync_entity_versions
-                     SET applied_to_domain = 1
-                     WHERE entity_kind = ?1 AND entity_id = ?2",
+                     SET applied_to_domain = ?1
+                     WHERE entity_kind = ?2 AND entity_id = ?3",
                 )?;
+                let flag = i64::from(applied);
                 for entity_id in entity_ids {
-                    statement.execute(params![entity_kind, entity_id])?;
+                    statement.execute(params![flag, entity_kind, entity_id])?;
                 }
                 Ok(())
             })
@@ -668,10 +684,28 @@ impl SqliteSyncRepository {
 
     pub fn pending_operation_count(&self) -> Result<u64, SyncError> {
         let state = self.load_runtime_state()?;
-        let count = self
-            .load_pending_operations_for_scope(&state.scope, usize::MAX, usize::MAX)?
-            .len();
-        u64::try_from(count).map_err(|error| SyncError::LocalRepository(error.to_string()))
+        self.db
+            .with_connection(|connection| {
+                let mut statement = connection
+                    .prepare_cached("SELECT entity_kind, entity_id, field_name FROM sync_outbox")?;
+                let rows = statement.query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                })?;
+                let mut count = 0_u64;
+                for row in rows {
+                    let (kind_json, entity_id, field_name) = row?;
+                    let kind: SyncEntityKind = serde_json::from_str(&kind_json)?;
+                    if entity_field_allowed_for_scope(&state.scope, kind, &entity_id, &field_name) {
+                        count = count.saturating_add(1);
+                    }
+                }
+                Ok(count)
+            })
+            .map_err(sync_database_error)
     }
 
     pub fn unresolved_conflict_count(&self) -> Result<u64, SyncError> {
@@ -967,7 +1001,7 @@ fn seed_history_baseline_with_filter(
     };
     for (id, timestamp, duration, title, preview_text, icon, kind, project_id, deleted_at) in items
     {
-        let now_ms = u64::try_from(timestamp).unwrap_or(0);
+        let now_ms = u64::try_from(timestamp).unwrap_or(0).min(fallback_now_ms);
         for (field, value) in [
             ("timestamp", serde_json::json!(timestamp)),
             ("duration", serde_json::json!(duration)),
@@ -1397,6 +1431,39 @@ pub(crate) fn record_local_field_change_in_transaction(
     )
 }
 
+pub(crate) fn record_local_field_change_if_changed_in_transaction(
+    transaction: &Transaction<'_>,
+    entity_kind: SyncEntityKind,
+    entity_id: &str,
+    field: &str,
+    value: Value,
+    now_ms: u64,
+) -> Result<bool, DatabaseError> {
+    let kind_json = entity_kind_json(entity_kind)?;
+    let has_tombstone =
+        load_entity_version(transaction, &kind_json, entity_id, DELETE_FIELD)?.is_some();
+    if !has_tombstone
+        && let Some(existing) = load_entity_version(transaction, &kind_json, entity_id, field)?
+        && let SyncOperationKind::SetField {
+            field: existing_field,
+            value: existing_value,
+        } = &existing.kind
+        && existing_field == field
+        && *existing_value == value
+    {
+        return Ok(false);
+    }
+    record_local_field_change_in_transaction(
+        transaction,
+        entity_kind,
+        entity_id,
+        field,
+        value,
+        now_ms,
+    )?;
+    Ok(true)
+}
+
 pub(crate) fn record_local_field_change_if_absent_for_scope_expand(
     transaction: &Transaction<'_>,
     entity_kind: SyncEntityKind,
@@ -1691,17 +1758,25 @@ impl SyncLocalRepository for SqliteSyncRepository {
                      FROM sync_entity_versions
                      ORDER BY entity_kind, entity_id, field_name",
                 )?;
-                let operations = statement
+                let mut operations: Vec<SyncOperation> = statement
                     .query_map([], |row| row.get::<_, String>(0))?
                     .map(|row| {
                         let json = row?;
                         serde_json::from_str(&json).map_err(DatabaseError::SerializationError)
                     })
-                    .collect::<Result<Vec<_>, _>>()?;
-                Ok(operations
+                    .collect::<Result<Vec<_>, _>>()?
                     .into_iter()
                     .filter(|operation| operation_allowed_for_scope(&scope, operation))
-                    .collect())
+                    .collect();
+                operations.sort_by_key(|operation| {
+                    (
+                        entity_dependency_rank(operation.entity.kind),
+                        operation.entity.kind,
+                        operation.entity.id.clone(),
+                        operation_field(&operation.kind).to_string(),
+                    )
+                });
+                Ok(operations)
             })
             .map_err(sync_database_error)
     }
@@ -1786,6 +1861,10 @@ impl SyncLocalRepository for SqliteSyncRepository {
 
     fn mark_credential_envelopes_applied(&self, entity_ids: &[String]) -> Result<(), SyncError> {
         SqliteSyncRepository::mark_credential_envelopes_applied(self, entity_ids)
+    }
+
+    fn mark_credential_envelopes_unapplied(&self, entity_ids: &[String]) -> Result<(), SyncError> {
+        SqliteSyncRepository::mark_credential_envelopes_unapplied(self, entity_ids)
     }
 }
 
@@ -1908,9 +1987,11 @@ fn apply_remote_segment_in_transaction(
         return Ok(SyncRemoteApplyResult::default());
     }
 
+    let mut ordered_operations = segment.operations.clone();
+    ordered_operations.sort_by_key(|operation| entity_dependency_rank(operation.entity.kind));
+
     let mut result = SyncRemoteApplyResult::default();
-    for operation in &segment.operations {
-        let operation = operation.clone();
+    for operation in ordered_operations {
         if operation.source_sequence == 0 {
             return Err(DatabaseError::Internal(
                 "Invalid sync operation: remote source sequence must be positive.".to_string(),
@@ -2077,11 +2158,13 @@ fn apply_merged_remote_operation(
             } else {
                 operation.clone()
             };
-            if apply_to_domain && (resurrecting || winner == *operation) {
-                apply_domain_operation(transaction, &winner)?;
-            }
+            let applied_domain = if apply_to_domain && (resurrecting || winner == *operation) {
+                apply_domain_operation(transaction, &winner)?
+            } else {
+                apply_to_domain
+            };
             let row_applied_to_domain =
-                apply_to_domain && operation.entity.kind != SyncEntityKind::CredentialProfile;
+                applied_domain && operation.entity.kind != SyncEntityKind::CredentialProfile;
             upsert_entity_version(
                 transaction,
                 entity_kind,
@@ -2123,7 +2206,7 @@ fn apply_merged_remote_operation(
             }
 
             if apply_to_domain {
-                apply_domain_operation(transaction, operation)?;
+                let _ = apply_domain_operation(transaction, operation)?;
             }
             transaction.execute(
                 "DELETE FROM sync_entity_versions
@@ -2406,43 +2489,146 @@ fn operation_allowed(preset: SyncPresetV1, operation: &SyncOperation) -> bool {
     }
 }
 
+fn entity_dependency_rank(kind: SyncEntityKind) -> u8 {
+    match kind {
+        SyncEntityKind::Project
+        | SyncEntityKind::SummaryTemplate
+        | SyncEntityKind::PolishPreset
+        | SyncEntityKind::VocabularySet
+        | SyncEntityKind::SpeakerProfile
+        | SyncEntityKind::Setting
+        | SyncEntityKind::CredentialProfile
+        | SyncEntityKind::AutomationProfile => 0,
+        SyncEntityKind::HistoryItem
+        | SyncEntityKind::VocabularyRule
+        | SyncEntityKind::AutomationRule => 1,
+        SyncEntityKind::HistoryTranscript
+        | SyncEntityKind::HistorySummary
+        | SyncEntityKind::TranscriptSnapshot => 2,
+    }
+}
+
 fn operation_allowed_for_scope(scope: &SyncScopeConfig, operation: &SyncOperation) -> bool {
-    if !scope.allows_entity_kind(operation.entity.kind) {
+    let field = operation_field(&operation.kind);
+    entity_field_allowed_for_scope(scope, operation.entity.kind, &operation.entity.id, field)
+}
+
+fn entity_field_allowed_for_scope(
+    scope: &SyncScopeConfig,
+    kind: SyncEntityKind,
+    entity_id: &str,
+    field: &str,
+) -> bool {
+    if !scope.allows_entity_kind(kind) {
         return false;
     }
-    let field = match &operation.kind {
-        SyncOperationKind::DeleteEntity => {
-            return match operation.entity.kind {
-                SyncEntityKind::Setting => portable_setting_entity_key(&operation.entity.id)
-                    .is_some_and(|key| scope.allows_setting_key(key)),
-                SyncEntityKind::CredentialProfile => {
-                    scope.credentials.allows_entity_id(&operation.entity.id)
-                }
-                _ => true,
-            };
-        }
-        SyncOperationKind::SetField { field, .. } => field.as_str(),
-    };
-    match operation.entity.kind {
+    if field == DELETE_FIELD {
+        return match kind {
+            SyncEntityKind::Setting => portable_setting_entity_key(entity_id)
+                .is_some_and(|key| scope.allows_setting_key(key)),
+            SyncEntityKind::CredentialProfile => scope.credentials.allows_entity_id(entity_id),
+            _ => true,
+        };
+    }
+    match kind {
         SyncEntityKind::Setting => {
             field == "value"
-                && portable_setting_entity_key(&operation.entity.id)
+                && portable_setting_entity_key(entity_id)
                     .is_some_and(|key| scope.allows_setting_key(key))
         }
         SyncEntityKind::CredentialProfile => {
-            field == "envelope" && scope.credentials.allows_entity_id(&operation.entity.id)
+            field == "envelope" && scope.credentials.allows_entity_id(entity_id)
         }
-        _ => operation_allowed(SyncPresetV1::Full, operation),
+        _ => match kind {
+            SyncEntityKind::Project => matches!(
+                field,
+                "name"
+                    | "description"
+                    | "icon"
+                    | "color"
+                    | "sortOrder"
+                    | "createdAt"
+                    | "updatedAt"
+                    | "pipeline"
+            ),
+            SyncEntityKind::HistoryItem => matches!(
+                field,
+                "timestamp"
+                    | "duration"
+                    | "title"
+                    | "previewText"
+                    | "icon"
+                    | "kind"
+                    | "deletedAt"
+                    | "projectId"
+            ),
+            SyncEntityKind::HistoryTranscript | SyncEntityKind::HistorySummary => {
+                field == "document"
+            }
+            SyncEntityKind::TranscriptSnapshot => {
+                matches!(field, "document" | "reason" | "createdAt" | "segmentCount")
+            }
+            SyncEntityKind::SummaryTemplate => matches!(
+                field,
+                "name" | "instructions" | "sortOrder" | "createdAt" | "updatedAt"
+            ),
+            SyncEntityKind::PolishPreset => matches!(
+                field,
+                "name" | "context" | "sortOrder" | "createdAt" | "updatedAt"
+            ),
+            SyncEntityKind::VocabularySet => matches!(
+                field,
+                "name"
+                    | "enabled"
+                    | "ignoreCase"
+                    | "keywords"
+                    | "sortOrder"
+                    | "createdAt"
+                    | "updatedAt"
+            ),
+            SyncEntityKind::VocabularyRule => {
+                matches!(field, "from" | "to" | "text" | "sortOrder")
+            }
+            SyncEntityKind::SpeakerProfile => matches!(
+                field,
+                "name"
+                    | "enabled"
+                    | "scope"
+                    | "projectIds"
+                    | "sortOrder"
+                    | "createdAt"
+                    | "updatedAt"
+            ),
+            SyncEntityKind::AutomationProfile => false,
+            SyncEntityKind::AutomationRule => matches!(
+                field,
+                "name"
+                    | "projectId"
+                    | "saveHistory"
+                    | "recursive"
+                    | "stageAutoPolish"
+                    | "stagePolishPresetId"
+                    | "stageAutoTranslate"
+                    | "stageTranslationLanguage"
+                    | "exportFormat"
+                    | "exportMode"
+                    | "exportPrefix"
+                    | "createdAt"
+                    | "updatedAt"
+            ),
+            SyncEntityKind::Setting | SyncEntityKind::CredentialProfile => unreachable!(),
+        },
     }
 }
 
 fn apply_domain_operation(
     transaction: &Transaction<'_>,
     operation: &SyncOperation,
-) -> Result<(), DatabaseError> {
+) -> Result<bool, DatabaseError> {
     match &operation.kind {
         SyncOperationKind::DeleteEntity => {
-            apply_domain_delete(transaction, operation.entity.kind, &operation.entity.id)
+            apply_domain_delete(transaction, operation.entity.kind, &operation.entity.id)?;
+            Ok(true)
         }
         SyncOperationKind::SetField { field, value } => apply_domain_field(
             transaction,
@@ -2530,92 +2716,173 @@ fn apply_domain_field(
     entity_id: &str,
     field: &str,
     value: &Value,
-) -> Result<(), DatabaseError> {
+) -> Result<bool, DatabaseError> {
     match kind {
-        SyncEntityKind::Project => apply_project_field(transaction, entity_id, field, value, kind),
+        SyncEntityKind::Project => {
+            apply_project_field(transaction, entity_id, field, value, kind)?;
+            Ok(true)
+        }
         SyncEntityKind::HistoryItem => {
             apply_history_item_field(transaction, entity_id, field, value)
         }
         SyncEntityKind::HistoryTranscript => {
             require_field(field, "document")?;
+            if !parent_history_item_exists(transaction, entity_id)? {
+                return Ok(false);
+            }
             let document = serde_json::to_string(value)?;
             transaction.execute(
                 "INSERT INTO history_transcripts (history_id, segments) VALUES (?1, ?2)
                  ON CONFLICT(history_id) DO UPDATE SET segments = excluded.segments",
                 params![entity_id, document],
             )?;
-            Ok(())
+            if let Ok(normalized) =
+                sona_core::history::transcript_payload::normalize_history_transcript_segments(
+                    value.clone(),
+                )
+            {
+                transaction.execute(
+                    "UPDATE history_items SET search_content = ?1 WHERE id = ?2",
+                    params![normalized.search_content, entity_id],
+                )?;
+            }
+            Ok(true)
         }
         SyncEntityKind::HistorySummary => {
             require_field(field, "document")?;
+            if !parent_history_item_exists(transaction, entity_id)? {
+                return Ok(false);
+            }
             let document = serde_json::to_string(value)?;
             transaction.execute(
                 "INSERT INTO history_summaries (history_id, payload) VALUES (?1, ?2)
                  ON CONFLICT(history_id) DO UPDATE SET payload = excluded.payload",
                 params![entity_id, document],
             )?;
-            Ok(())
+            Ok(true)
         }
         SyncEntityKind::TranscriptSnapshot => {
             apply_transcript_snapshot_field(transaction, entity_id, field, value)
         }
-        SyncEntityKind::Setting => apply_app_config_field(transaction, entity_id, field, value),
-        SyncEntityKind::SummaryTemplate => apply_simple_record_field(
-            transaction,
-            "summary_templates",
-            entity_id,
-            field,
-            value,
-            &[
-                ("name", "name"),
-                ("instructions", "instructions"),
-                ("sortOrder", "sort_order"),
-                ("createdAt", "created_at"),
-                ("updatedAt", "updated_at"),
-            ],
-        ),
-        SyncEntityKind::PolishPreset => apply_simple_record_field(
-            transaction,
-            "polish_presets",
-            entity_id,
-            field,
-            value,
-            &[
-                ("name", "name"),
-                ("context", "context"),
-                ("sortOrder", "sort_order"),
-                ("createdAt", "created_at"),
-                ("updatedAt", "updated_at"),
-            ],
-        ),
+        SyncEntityKind::Setting => {
+            apply_app_config_field(transaction, entity_id, field, value)?;
+            Ok(true)
+        }
+        SyncEntityKind::SummaryTemplate => {
+            apply_simple_record_field(
+                transaction,
+                "summary_templates",
+                entity_id,
+                field,
+                value,
+                &[
+                    ("name", "name"),
+                    ("instructions", "instructions"),
+                    ("sortOrder", "sort_order"),
+                    ("createdAt", "created_at"),
+                    ("updatedAt", "updated_at"),
+                ],
+            )?;
+            Ok(true)
+        }
+        SyncEntityKind::PolishPreset => {
+            apply_simple_record_field(
+                transaction,
+                "polish_presets",
+                entity_id,
+                field,
+                value,
+                &[
+                    ("name", "name"),
+                    ("context", "context"),
+                    ("sortOrder", "sort_order"),
+                    ("createdAt", "created_at"),
+                    ("updatedAt", "updated_at"),
+                ],
+            )?;
+            Ok(true)
+        }
         SyncEntityKind::VocabularySet => {
-            apply_vocabulary_set_field(transaction, entity_id, field, value)
+            apply_vocabulary_set_field(transaction, entity_id, field, value)?;
+            Ok(true)
         }
         SyncEntityKind::VocabularyRule => {
             apply_vocabulary_rule_field(transaction, entity_id, field, value)
         }
-        SyncEntityKind::SpeakerProfile => apply_simple_record_field(
-            transaction,
-            "speaker_profiles",
-            entity_id,
-            field,
-            value,
-            &[
-                ("name", "name"),
-                ("enabled", "enabled"),
-                ("scope", "scope"),
-                ("projectIds", "project_ids"),
-                ("sortOrder", "sort_order"),
-                ("createdAt", "created_at"),
-                ("updatedAt", "updated_at"),
-            ],
-        ),
-        SyncEntityKind::AutomationProfile => Ok(()),
-        SyncEntityKind::AutomationRule => {
-            apply_automation_rule_field(transaction, entity_id, field, value)
+        SyncEntityKind::SpeakerProfile => {
+            apply_simple_record_field(
+                transaction,
+                "speaker_profiles",
+                entity_id,
+                field,
+                value,
+                &[
+                    ("name", "name"),
+                    ("enabled", "enabled"),
+                    ("scope", "scope"),
+                    ("projectIds", "project_ids"),
+                    ("sortOrder", "sort_order"),
+                    ("createdAt", "created_at"),
+                    ("updatedAt", "updated_at"),
+                ],
+            )?;
+            Ok(true)
         }
-        SyncEntityKind::CredentialProfile => Ok(()),
+        SyncEntityKind::AutomationProfile => Ok(true),
+        SyncEntityKind::AutomationRule => {
+            apply_automation_rule_field(transaction, entity_id, field, value)?;
+            Ok(true)
+        }
+        SyncEntityKind::CredentialProfile => Ok(true),
     }
+}
+
+fn parent_history_item_exists(
+    transaction: &Transaction<'_>,
+    history_id: &str,
+) -> Result<bool, DatabaseError> {
+    let exists: bool = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM history_items WHERE id = ?1)",
+        [history_id],
+        |row| row.get(0),
+    )?;
+    Ok(exists)
+}
+
+fn materialize_pending_child_operations(
+    transaction: &Transaction<'_>,
+    kinds: &[SyncEntityKind],
+) -> Result<(), DatabaseError> {
+    for &kind in kinds {
+        let kind_json = entity_kind_json(kind)?;
+        let mut stmt = transaction.prepare_cached(
+            "SELECT entity_id, field_name, operation_json
+             FROM sync_entity_versions
+             WHERE entity_kind = ?1 AND applied_to_domain = 0",
+        )?;
+        let rows = stmt
+            .query_map([&kind_json], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+        for (entity_id, field_name, op_json) in rows {
+            let op: SyncOperation = serde_json::from_str(&op_json)?;
+            if apply_domain_operation(transaction, &op)? {
+                transaction.execute(
+                    "UPDATE sync_entity_versions
+                     SET applied_to_domain = 1
+                     WHERE entity_kind = ?1 AND entity_id = ?2 AND field_name = ?3",
+                    params![kind_json, entity_id, field_name],
+                )?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn apply_project_field(
@@ -2625,7 +2892,7 @@ fn apply_project_field(
     value: &Value,
     kind: SyncEntityKind,
 ) -> Result<(), DatabaseError> {
-    transaction.execute(
+    let inserted = transaction.execute(
         "INSERT OR IGNORE INTO projects (id, created_at, updated_at) VALUES (?1, 0, 0)",
         [entity_id],
     )?;
@@ -2648,7 +2915,11 @@ fn apply_project_field(
         "updatedAt" => "updated_at",
         _ => return unsupported_field(kind, field),
     };
-    update_json_column(transaction, "projects", "id", entity_id, column, value)
+    update_json_column(transaction, "projects", "id", entity_id, column, value)?;
+    if inserted > 0 {
+        materialize_pending_child_operations(transaction, &[SyncEntityKind::HistoryItem])?;
+    }
+    Ok(())
 }
 
 fn apply_history_item_field(
@@ -2656,18 +2927,51 @@ fn apply_history_item_field(
     entity_id: &str,
     field: &str,
     value: &Value,
-) -> Result<(), DatabaseError> {
-    transaction.execute(
+) -> Result<bool, DatabaseError> {
+    let inserted = transaction.execute(
         "INSERT OR IGNORE INTO history_items (id, timestamp) VALUES (?1, 0)",
         [entity_id],
     )?;
+    if inserted > 0 {
+        materialize_pending_child_operations(
+            transaction,
+            &[
+                SyncEntityKind::HistoryTranscript,
+                SyncEntityKind::HistorySummary,
+                SyncEntityKind::TranscriptSnapshot,
+            ],
+        )?;
+    }
     if field == "projectId" {
         let project_id = value.as_str().filter(|pid| !pid.is_empty());
+        if let Some(pid) = project_id {
+            let project_exists: bool = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM projects WHERE id = ?1)",
+                [pid],
+                |row| row.get(0),
+            )?;
+            if !project_exists {
+                transaction.execute(
+                    "UPDATE history_items SET project_id = NULL WHERE id = ?1",
+                    [entity_id],
+                )?;
+                let project_kind = entity_kind_json(SyncEntityKind::Project)?;
+                let project_deleted: bool = transaction.query_row(
+                    "SELECT EXISTS(
+                        SELECT 1 FROM sync_entity_versions
+                        WHERE entity_kind = ?1 AND entity_id = ?2 AND field_name = ?3
+                    )",
+                    params![project_kind, pid, DELETE_FIELD],
+                    |row| row.get(0),
+                )?;
+                return Ok(project_deleted);
+            }
+        }
         transaction.execute(
             "UPDATE history_items SET project_id = ?1 WHERE id = ?2",
             params![project_id, entity_id],
         )?;
-        return Ok(());
+        return Ok(true);
     }
     let column = match field {
         "timestamp" => "timestamp",
@@ -2679,7 +2983,8 @@ fn apply_history_item_field(
         "deletedAt" => "deleted_at",
         _ => return unsupported_field(SyncEntityKind::HistoryItem, field),
     };
-    update_json_column(transaction, "history_items", "id", entity_id, column, value)
+    update_json_column(transaction, "history_items", "id", entity_id, column, value)?;
+    Ok(true)
 }
 
 fn apply_transcript_snapshot_field(
@@ -2687,8 +2992,11 @@ fn apply_transcript_snapshot_field(
     entity_id: &str,
     field: &str,
     value: &Value,
-) -> Result<(), DatabaseError> {
+) -> Result<bool, DatabaseError> {
     let (history_id, snapshot_id) = split_entity_id(entity_id, "transcript snapshot")?;
+    if !parent_history_item_exists(transaction, history_id)? {
+        return Ok(false);
+    }
     transaction.execute(
         "INSERT OR IGNORE INTO transcript_snapshots
          (id, history_id, reason, created_at, segment_count, segments)
@@ -2709,7 +3017,8 @@ fn apply_transcript_snapshot_field(
         snapshot_id,
         column,
         &encoded,
-    )
+    )?;
+    Ok(true)
 }
 
 fn apply_app_config_field(
@@ -2922,7 +3231,7 @@ fn apply_vocabulary_set_field(
             "Sync vocabulary set kind is invalid.".to_string(),
         ));
     }
-    transaction.execute(
+    let inserted = transaction.execute(
         "INSERT OR IGNORE INTO vocabulary_sets (id, kind) VALUES (?1, ?2)",
         params![set_id, set_kind],
     )?;
@@ -2938,6 +3247,9 @@ fn apply_vocabulary_set_field(
     };
     let sql = format!("UPDATE vocabulary_sets SET {column} = ?1 WHERE kind = ?2 AND id = ?3");
     transaction.execute(&sql, params![json_to_sql_value(value)?, set_kind, set_id])?;
+    if inserted > 0 {
+        materialize_pending_child_operations(transaction, &[SyncEntityKind::VocabularyRule])?;
+    }
     Ok(())
 }
 
@@ -2946,9 +3258,17 @@ fn apply_vocabulary_rule_field(
     entity_id: &str,
     field: &str,
     value: &Value,
-) -> Result<(), DatabaseError> {
+) -> Result<bool, DatabaseError> {
     let (set_kind, rest) = split_entity_id(entity_id, "vocabulary rule")?;
     let (set_id, rule_id) = split_entity_id(rest, "vocabulary rule")?;
+    let set_exists: bool = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM vocabulary_sets WHERE kind = ?1 AND id = ?2)",
+        params![set_kind, set_id],
+        |row| row.get(0),
+    )?;
+    if !set_exists {
+        return Ok(false);
+    }
     transaction.execute(
         "INSERT OR IGNORE INTO vocabulary_rules (id, set_kind, set_id)
          VALUES (?1, ?2, ?3)",
@@ -2969,7 +3289,7 @@ fn apply_vocabulary_rule_field(
         &sql,
         params![json_to_sql_value(value)?, set_kind, set_id, rule_id],
     )?;
-    Ok(())
+    Ok(true)
 }
 
 fn apply_automation_rule_field(

@@ -18,11 +18,26 @@ use sona_core::sync::{
 use sona_sync::{SyncProvider, SyncProviderFactory};
 use url::Url;
 
-use self::sigv4::{SigV4Credentials, SigV4Signer, sha256_hex};
+use self::sigv4::{SigV4Credentials, SigV4Signer, canonical_uri, sha256_hex};
 use self::xml::{parse_error_response, parse_list_objects_v2_response};
 
 const MAX_OBJECT_BYTES: usize = 72 * 1024 * 1024; // 72MB limit, same as WebDAV
 const PROBE_PREFIX: &str = ".sona-sync-probe";
+const MAX_RATE_LIMIT_RETRIES: usize = 2;
+
+fn retry_delay(response: &Response, attempt: usize) -> std::time::Duration {
+    if let Some(header_value) = response.headers().get("Retry-After")
+        && let Ok(header_str) = header_value.to_str()
+        && let Ok(seconds) = header_str.trim().parse::<u64>()
+    {
+        std::time::Duration::from_secs(seconds.clamp(1, 5))
+    } else {
+        match attempt {
+            0 => std::time::Duration::from_millis(500),
+            _ => std::time::Duration::from_millis(1500),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct S3SyncProviderFactory;
@@ -191,10 +206,10 @@ pub struct S3ObjectStore {
 
 impl S3ObjectStore {
     fn build_client(endpoint_url: &Url) -> Result<Client, SyncError> {
-        let timeout = std::time::Duration::from_secs(30);
         let builder = Client::builder()
             .user_agent("Sona/1.0")
-            .timeout(timeout)
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .timeout(std::time::Duration::from_secs(60))
             .https_only(endpoint_url.scheme() == "https")
             .redirect(reqwest::redirect::Policy::none());
         let proxy_cfg = sona_core::network::global_network_proxy_config();
@@ -255,14 +270,21 @@ impl S3ObjectStore {
         })
     }
 
+    fn is_aliyun_oss(&self) -> bool {
+        self.endpoint_url
+            .host_str()
+            .is_some_and(|host| host == "aliyuncs.com" || host.ends_with(".aliyuncs.com"))
+    }
+
     /// Resolves the bucket URL and the URI path used for SigV4 signing.
     fn resolve_bucket_url_and_path(&self) -> Result<(Url, String), SyncError> {
         if self.config.force_path_style {
             // Path style: https://endpoint/bucket
             let mut url = self.endpoint_url.clone();
-            let encoded_path = format!("/{}", self.config.bucket);
+            let raw_path = format!("/{}", self.config.bucket);
+            let encoded_path = canonical_uri(&raw_path);
             url.set_path(&encoded_path);
-            Ok((url, encoded_path))
+            Ok((url, raw_path))
         } else {
             // Virtual-hosted style: https://bucket.endpoint/
             let mut url = self.endpoint_url.clone();
@@ -301,9 +323,10 @@ impl S3ObjectStore {
         if self.config.force_path_style {
             // Path style: https://endpoint/bucket/key
             let mut url = self.endpoint_url.clone();
-            let encoded_path = format!("/{}/{}", self.config.bucket, full_key);
+            let raw_path = format!("/{}/{}", self.config.bucket, full_key);
+            let encoded_path = canonical_uri(&raw_path);
             url.set_path(&encoded_path);
-            Ok((url, encoded_path))
+            Ok((url, raw_path))
         } else {
             // Virtual-hosted style: https://bucket.endpoint/key
             let mut url = self.endpoint_url.clone();
@@ -319,9 +342,10 @@ impl S3ObjectStore {
             url.set_host(Some(&new_host))
                 .map_err(|_| store_error("Failed to set virtual host on URL"))?;
 
-            let encoded_path = format!("/{}", full_key);
+            let raw_path = format!("/{}", full_key);
+            let encoded_path = canonical_uri(&raw_path);
             url.set_path(&encoded_path);
-            Ok((url, encoded_path))
+            Ok((url, raw_path))
         }
     }
 
@@ -348,40 +372,57 @@ impl S3ObjectStore {
         let mut headers_to_sign = extra_headers.clone();
         headers_to_sign.insert("host".to_string(), self.resolve_host_header(&url));
 
-        let signed_headers = self.signer.sign(
-            method.as_str(),
-            uri_path,
-            query_params,
-            &headers_to_sign,
-            &payload_hash,
-            Utc::now(),
-        );
-
-        let mut req_headers = HeaderMap::new();
-        for (k, v) in signed_headers {
-            let header_name = HeaderName::from_bytes(k.as_bytes())
-                .map_err(|e| store_error(format!("Invalid header name: {e}")))?;
-            let header_val = HeaderValue::from_str(&v)
-                .map_err(|e| store_error(format!("Invalid header value: {e}")))?;
-            req_headers.insert(header_name, header_val);
-        }
-
         let client = self.client()?;
-        let mut builder = client.request(method, url.clone()).headers(req_headers);
-        if let Some(bytes) = body {
-            builder = builder.body(bytes);
-        }
-
-        let resp = builder.send().await.map_err(|e| {
-            let sanitized =
-                sona_core::network::sanitize_global_proxy_error_text(&e.without_url().to_string());
-            log::warn!(
-                "[SyncS3] Request failed at {}: {}",
-                sona_core::runtime::logging::redacted_endpoint(url.as_str()),
-                sanitized
+        let mut attempts = 0;
+        let resp = loop {
+            let signed_headers = self.signer.sign(
+                method.as_str(),
+                uri_path,
+                query_params,
+                &headers_to_sign,
+                &payload_hash,
+                Utc::now(),
             );
-            store_error(format!("S3 HTTP request failed: {sanitized}"))
-        })?;
+
+            let mut req_headers = HeaderMap::new();
+            for (k, v) in signed_headers {
+                let header_name = HeaderName::from_bytes(k.as_bytes())
+                    .map_err(|e| store_error(format!("Invalid header name: {e}")))?;
+                let header_val = HeaderValue::from_str(&v)
+                    .map_err(|e| store_error(format!("Invalid header value: {e}")))?;
+                req_headers.insert(header_name, header_val);
+            }
+
+            let mut builder = client
+                .request(method.clone(), url.clone())
+                .headers(req_headers);
+            if let Some(bytes) = body.as_ref() {
+                builder = builder.body(bytes.clone());
+            }
+
+            let resp = builder.send().await.map_err(|e| {
+                let sanitized = sona_core::network::sanitize_global_proxy_error_text(
+                    &e.without_url().to_string(),
+                );
+                log::warn!(
+                    "[SyncS3] Request failed at {}: {}",
+                    sona_core::runtime::logging::redacted_endpoint(url.as_str()),
+                    sanitized
+                );
+                store_error(format!("S3 HTTP request failed: {sanitized}"))
+            })?;
+
+            if (resp.status() == StatusCode::TOO_MANY_REQUESTS
+                || resp.status() == StatusCode::SERVICE_UNAVAILABLE)
+                && attempts < MAX_RATE_LIMIT_RETRIES
+            {
+                let delay = retry_delay(&resp, attempts);
+                attempts += 1;
+                tokio::time::sleep(delay).await;
+                continue;
+            }
+            break resp;
+        };
 
         if resp.status() == reqwest::StatusCode::UNAUTHORIZED
             || resp.status() == reqwest::StatusCode::FORBIDDEN
@@ -635,8 +676,10 @@ impl SyncObjectStore for S3ObjectStore {
         let mut extra_headers = BTreeMap::new();
         // Standard S3 conditional header: fail if object already exists
         extra_headers.insert("if-none-match".to_string(), "*".to_string());
-        // Aliyun OSS specific header: forbid overwriting existing object
-        extra_headers.insert("x-oss-forbid-overwrite".to_string(), "true".to_string());
+        if self.is_aliyun_oss() {
+            // Aliyun OSS specific header: forbid overwriting existing object
+            extra_headers.insert("x-oss-forbid-overwrite".to_string(), "true".to_string());
+        }
 
         self.put_object(key, extra_headers, bytes, true).await
     }
@@ -658,6 +701,9 @@ impl SyncObjectStore for S3ObjectStore {
             false
         } else {
             extra_headers.insert("if-none-match".to_string(), "*".to_string());
+            if self.is_aliyun_oss() {
+                extra_headers.insert("x-oss-forbid-overwrite".to_string(), "true".to_string());
+            }
             true
         };
 
@@ -737,16 +783,24 @@ impl S3ObjectStore {
         }
 
         let (url, uri_path) = self.resolve_object_url_and_path(key.as_str())?;
-        let resp = self
+        let resp = match self
             .send_signed_request(
                 Method::PUT,
                 url,
                 &uri_path,
                 &[],
                 &extra_headers,
-                Some(bytes),
+                Some(bytes.clone()),
             )
-            .await?;
+            .await
+        {
+            Ok(resp) => resp,
+            Err(put_error) => {
+                return self
+                    .recover_ambiguous_put(key, &bytes, is_conditional_create, put_error)
+                    .await;
+            }
+        };
 
         let status = resp.status();
         if status.is_success() {
@@ -794,6 +848,33 @@ impl S3ObjectStore {
         Err(store_error(format!(
             "S3 PutObject failed with status {status}: {body_text}"
         )))
+    }
+
+    async fn recover_ambiguous_put(
+        &self,
+        key: &SyncObjectKey,
+        expected_bytes: &[u8],
+        is_conditional_create: bool,
+        put_error: SyncError,
+    ) -> Result<SyncPutResult, SyncError> {
+        match self.get(key).await {
+            Ok(Some(object)) if object.bytes == expected_bytes => {
+                if is_conditional_create {
+                    Ok(SyncPutResult::AlreadyExists {
+                        etag: object.metadata.etag,
+                    })
+                } else {
+                    Ok(SyncPutResult::Created {
+                        etag: object.metadata.etag,
+                    })
+                }
+            }
+            Ok(Some(_)) => Err(store_error(format!(
+                "S3 PUT response was lost and the stored object differs: {put_error}"
+            ))),
+            Ok(None) => Err(put_error),
+            Err(_) => Err(put_error),
+        }
     }
 }
 

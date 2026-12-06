@@ -56,6 +56,8 @@ struct MemoryStore {
     compare_calls: AtomicUsize,
     fail_compare_call: Mutex<Option<usize>>,
     fail_list: AtomicBool,
+    fail_get: AtomicBool,
+    get_call_count: AtomicUsize,
 }
 
 impl MemoryStore {
@@ -65,6 +67,14 @@ impl MemoryStore {
 
     fn set_fail_list(&self, fail: bool) {
         self.fail_list.store(fail, Ordering::SeqCst);
+    }
+
+    fn set_fail_get(&self, fail: bool) {
+        self.fail_get.store(fail, Ordering::SeqCst);
+    }
+
+    fn get_call_count(&self) -> usize {
+        self.get_call_count.load(Ordering::SeqCst)
     }
 }
 
@@ -104,6 +114,10 @@ impl SyncObjectStore for MemoryStore {
     }
 
     async fn get(&self, key: &SyncObjectKey) -> Result<Option<SyncObject>, SyncError> {
+        self.get_call_count.fetch_add(1, Ordering::SeqCst);
+        if self.fail_get.load(Ordering::SeqCst) {
+            return Err(SyncError::ObjectStore("simulated get failure".to_string()));
+        }
         Ok(self
             .objects
             .lock()
@@ -1335,12 +1349,21 @@ async fn pairing_info_extracts_s3_provider_fields() {
 struct MemoryCredentialPort {
     records: Mutex<BTreeMap<String, LocalCredentialRecord>>,
     ignore_categories: Mutex<BTreeSet<CredentialCategory>>,
+    single_slot_categories: Mutex<BTreeSet<CredentialCategory>>,
     fail_list: Mutex<bool>,
     fail_upsert: Mutex<bool>,
 }
 
 #[async_trait]
 impl SyncCredentialStorePort for MemoryCredentialPort {
+    fn supports_multiple_credentials_per_category(&self, category: CredentialCategory) -> bool {
+        !self
+            .single_slot_categories
+            .lock()
+            .unwrap()
+            .contains(&category)
+    }
+
     async fn list_local_credentials(&self) -> Result<Vec<LocalCredentialRecord>, SyncError> {
         if *self.fail_list.lock().unwrap() {
             return Err(SyncError::LocalRepository(
@@ -2128,4 +2151,176 @@ async fn master_password_pairing_verifies_vault_password_and_preserves_whitespac
         app_b.status().await.unwrap().vault_id.as_deref(),
         Some("vault-pairing-pw")
     );
+}
+
+#[tokio::test]
+async fn status_does_not_hit_network_or_report_locked_when_offline() {
+    let store = Arc::new(MemoryStore::default());
+    let config = Arc::new(MemoryConfigStore::default());
+    let secrets = Arc::new(MemorySecretStore::default());
+    let factory = Arc::new(sqlite_sync_repository_factory(Arc::new(
+        Database::open_in_memory().unwrap(),
+    )));
+    let providers = SyncProviderRegistry::new([Arc::new(TestProviderFactory {
+        store: store.clone(),
+    }) as Arc<dyn SyncProviderFactory>]);
+
+    let app = SyncApplication::new(
+        config.clone(),
+        factory.clone(),
+        providers.clone(),
+        secrets.clone(),
+        Arc::new(FixedEnvironment::new(["vault-offline", "dev-a"])),
+    );
+    app.create(
+        SyncProviderInput {
+            provider_id: "test".to_string(),
+            configuration: serde_json::json!({
+                "account": "alice",
+                "password": "provider-secret"
+            }),
+        },
+        SyncPresetV1::Standard,
+        TEST_MASTER_PASSWORD,
+        false,
+    )
+    .await
+    .unwrap();
+
+    // Simulate restart while offline (`get` fails).
+    store.set_fail_get(true);
+    let gets_before = store.get_call_count();
+    let restarted = SyncApplication::new(
+        config,
+        factory,
+        providers,
+        secrets,
+        Arc::new(FixedEnvironment::new([])),
+    );
+    let status = restarted.status().await.unwrap();
+    assert_eq!(status.state, SyncLifecycleState::Idle);
+    assert_eq!(
+        store.get_call_count(),
+        gets_before,
+        "status() must not issue remote GET requests"
+    );
+
+    // Running sync while offline records a retryable Error instead of reporting Locked.
+    let err = restarted
+        .run_with_trigger(sona_core::sync::SyncActivityTrigger::Auto)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        SyncApplicationError::Sync(SyncError::ObjectStore(_))
+    ));
+    let error_status = restarted.status().await.unwrap();
+    assert_eq!(error_status.state, SyncLifecycleState::Error);
+    assert!(error_status.last_error.unwrap().retryable);
+}
+
+#[tokio::test]
+async fn single_slot_credential_switch_does_not_delete_displaced_provider_from_vault() {
+    let store = Arc::new(MemoryStore::default());
+    let cred_desktop = Arc::new(MemoryCredentialPort::default());
+    cred_desktop.records.lock().unwrap().insert(
+        "llm_provider::openai".to_string(),
+        LocalCredentialRecord {
+            entity_id: "llm_provider::openai".to_string(),
+            payload: SyncedCredentialPayload {
+                category: CredentialCategory::LlmProvider,
+                target_id: "openai".to_string(),
+                fields: BTreeMap::from([("apiKey".to_string(), "sk-openai".to_string())]),
+                updated_at_ms: 1_000,
+            },
+        },
+    );
+    let provider_input = SyncProviderInput {
+        provider_id: "test".to_string(),
+        configuration: serde_json::json!({
+            "account": "alice",
+            "password": "provider-secret"
+        }),
+    };
+
+    let desktop = SyncApplication::new(
+        Arc::new(MemoryConfigStore::default()),
+        Arc::new(sqlite_sync_repository_factory(Arc::new(
+            Database::open_in_memory().unwrap(),
+        ))),
+        SyncProviderRegistry::new([Arc::new(TestProviderFactory {
+            store: store.clone(),
+        }) as Arc<dyn SyncProviderFactory>]),
+        Arc::new(MemorySecretStore::default()),
+        Arc::new(FixedEnvironment::new(["vault-creds", "dev-desktop"])),
+    )
+    .with_credential_store(cred_desktop.clone());
+
+    desktop
+        .create(
+            provider_input.clone(),
+            SyncPresetV1::Standard,
+            TEST_MASTER_PASSWORD,
+            false,
+        )
+        .await
+        .unwrap();
+
+    // Android joins and materializes openai into its single LLM slot.
+    let cred_android = Arc::new(MemoryCredentialPort::default());
+    cred_android
+        .single_slot_categories
+        .lock()
+        .unwrap()
+        .insert(CredentialCategory::LlmProvider);
+    let android = SyncApplication::new(
+        Arc::new(MemoryConfigStore::default()),
+        Arc::new(sqlite_sync_repository_factory(Arc::new(
+            Database::open_in_memory().unwrap(),
+        ))),
+        SyncProviderRegistry::new([Arc::new(TestProviderFactory {
+            store: store.clone(),
+        }) as Arc<dyn SyncProviderFactory>]),
+        Arc::new(MemorySecretStore::default()),
+        Arc::new(FixedEnvironment::new(["dev-android"])),
+    )
+    .with_credential_store(cred_android.clone());
+    android
+        .join(provider_input, "vault-creds", TEST_MASTER_PASSWORD)
+        .await
+        .unwrap();
+    assert!(
+        cred_android
+            .records
+            .lock()
+            .unwrap()
+            .contains_key("llm_provider::openai")
+    );
+
+    // User switches Android's single LLM slot from openai to anthropic.
+    {
+        let mut recs = cred_android.records.lock().unwrap();
+        recs.remove("llm_provider::openai");
+        recs.insert(
+            "llm_provider::anthropic".to_string(),
+            LocalCredentialRecord {
+                entity_id: "llm_provider::anthropic".to_string(),
+                payload: SyncedCredentialPayload {
+                    category: CredentialCategory::LlmProvider,
+                    target_id: "anthropic".to_string(),
+                    fields: BTreeMap::from([("apiKey".to_string(), "sk-ant".to_string())]),
+                    updated_at_ms: 2_000,
+                },
+            },
+        );
+    }
+    android.run().await.unwrap();
+    desktop.run().await.unwrap();
+
+    let desktop_recs = cred_desktop.records.lock().unwrap();
+    assert!(
+        desktop_recs.contains_key("llm_provider::openai"),
+        "desktop must retain openai when Android switches its single active LLM provider"
+    );
+    assert!(desktop_recs.contains_key("llm_provider::anthropic"));
 }

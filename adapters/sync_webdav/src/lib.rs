@@ -172,6 +172,8 @@ impl WebDavObjectStore {
     fn build_client(server_url: &Url, root_url: &Url) -> Result<Client, SyncError> {
         let builder = Client::builder()
             .user_agent("Sona/1.0")
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(60))
             .https_only(server_url.scheme() == "https")
             .redirect(webdav_redirect_policy(server_url.clone(), root_url.clone()));
         let proxy_cfg = sona_core::network::global_network_proxy_config();
@@ -465,44 +467,62 @@ impl WebDavObjectStore {
         let mut queue = VecDeque::from([start_url.clone()]);
         let mut visited = BTreeSet::new();
         let mut objects = Vec::new();
-        while let Some(collection_url) = queue.pop_front() {
-            if !visited.insert(collection_url.to_string()) {
-                continue;
-            }
-            let response = self.propfind(collection_url.clone(), "1").await?;
-            if response.status() == StatusCode::NOT_FOUND {
-                if collection_url == start_url {
-                    return Ok(Vec::new());
+        while !queue.is_empty() {
+            let mut batch = Vec::new();
+            while batch.len() < 4
+                && let Some(collection_url) = queue.pop_front()
+            {
+                if visited.insert(collection_url.to_string()) {
+                    batch.push(collection_url);
                 }
+            }
+            if batch.is_empty() {
                 continue;
             }
-            if !matches!(response.status(), StatusCode::OK | StatusCode::MULTI_STATUS) {
-                return Err(store_error(format!(
-                    "WebDAV listing failed with status {}.",
-                    response.status()
-                )));
-            }
-            self.mark_known_collection(&collection_url);
-            let body = response.text().await.map_err(|error| {
-                store_error(format!("Failed to read WebDAV listing response: {error}"))
-            })?;
-            for entry in parse_propfind_objects(&body, &self.root_url)? {
-                if !entry.relative_path.starts_with(prefix.as_str()) {
+            let responses = futures_util::future::join_all(batch.into_iter().map(
+                |collection_url| async move {
+                    let response = self.propfind(collection_url.clone(), "1").await?;
+                    Ok::<_, SyncError>((collection_url, response))
+                },
+            ))
+            .await;
+
+            for item in responses {
+                let (collection_url, response) = item?;
+                if response.status() == StatusCode::NOT_FOUND {
+                    if collection_url == start_url {
+                        return Ok(Vec::new());
+                    }
                     continue;
                 }
-                if entry.is_collection {
-                    let key = SyncObjectKey::parse(entry.relative_path)?;
-                    let mut url = build_object_url(&self.root_url, &key)?;
-                    ensure_trailing_slash(&mut url);
-                    self.mark_known_collection(&url);
-                    queue.push_back(url);
-                } else {
-                    objects.push(SyncObjectMetadata {
-                        key: SyncObjectKey::parse(entry.relative_path)?,
-                        etag: entry.etag,
-                        size: entry.size,
-                        modified_at: entry.modified_at,
-                    });
+                if !matches!(response.status(), StatusCode::OK | StatusCode::MULTI_STATUS) {
+                    return Err(store_error(format!(
+                        "WebDAV listing failed with status {}.",
+                        response.status()
+                    )));
+                }
+                self.mark_known_collection(&collection_url);
+                let body = response.text().await.map_err(|error| {
+                    store_error(format!("Failed to read WebDAV listing response: {error}"))
+                })?;
+                for entry in parse_propfind_objects(&body, &self.root_url)? {
+                    if !entry.relative_path.starts_with(prefix.as_str()) {
+                        continue;
+                    }
+                    if entry.is_collection {
+                        let key = SyncObjectKey::parse(entry.relative_path)?;
+                        let mut url = build_object_url(&self.root_url, &key)?;
+                        ensure_trailing_slash(&mut url);
+                        self.mark_known_collection(&url);
+                        queue.push_back(url);
+                    } else {
+                        objects.push(SyncObjectMetadata {
+                            key: SyncObjectKey::parse(entry.relative_path)?,
+                            etag: entry.etag,
+                            size: entry.size,
+                            modified_at: entry.modified_at,
+                        });
+                    }
                 }
             }
         }
@@ -784,6 +804,14 @@ impl WebDavObjectStore {
                 let etag = response_header(&response, ETAG);
                 if etag.is_some() {
                     return Ok(SyncPutResult::Created { etag });
+                }
+                if let Some(metadata) = self.propfind_object_metadata(key).await?
+                    && metadata.etag.is_some()
+                    && (metadata.size == 0 || metadata.size == bytes.len() as u64)
+                {
+                    return Ok(SyncPutResult::Created {
+                        etag: metadata.etag,
+                    });
                 }
                 let stored = self
                     .get(key)

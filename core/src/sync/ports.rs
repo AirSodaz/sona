@@ -144,6 +144,12 @@ pub struct StoredCredentialEnvelope {
 
 #[async_trait]
 pub trait SyncCredentialStorePort: Send + Sync {
+    fn supports_multiple_credentials_per_category(
+        &self,
+        _category: super::CredentialCategory,
+    ) -> bool {
+        true
+    }
     async fn list_local_credentials(&self) -> Result<Vec<LocalCredentialRecord>, SyncError>;
     /// Applies a decrypted remote credential record to the local domain store.
     ///
@@ -219,6 +225,10 @@ pub trait SyncLocalRepository: Send + Sync {
     ) -> Result<(), SyncError>;
 
     fn mark_credential_envelopes_applied(&self, _entity_ids: &[String]) -> Result<(), SyncError> {
+        Ok(())
+    }
+
+    fn mark_credential_envelopes_unapplied(&self, _entity_ids: &[String]) -> Result<(), SyncError> {
         Ok(())
     }
 }

@@ -387,6 +387,81 @@ async fn s3_get_rejects_oversized_objects_and_precondition_xml_distinguishes_cas
     assert!(matches!(cas_res, SyncPutResult::Conflict { .. }));
 }
 
+#[tokio::test]
+async fn s3_retries_on_429_and_recovers_ambiguous_put_and_gates_oss_header() {
+    let attempt = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen_oss_header = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stored: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
+
+    let attempt_clone = Arc::clone(&attempt);
+    let seen_oss_clone = Arc::clone(&seen_oss_header);
+    let stored_clone = Arc::clone(&stored);
+
+    let app = Router::new().fallback(any(move |req: Request| {
+        let attempt = Arc::clone(&attempt_clone);
+        let seen_oss = Arc::clone(&seen_oss_clone);
+        let stored = Arc::clone(&stored_clone);
+        async move {
+            if req.headers().contains_key("x-oss-forbid-overwrite") {
+                seen_oss.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            if req.method() == axum::http::Method::PUT {
+                let n = attempt.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let body = axum::body::to_bytes(req.into_body(), 1024 * 1024)
+                    .await
+                    .unwrap()
+                    .to_vec();
+                if n == 0 {
+                    return (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        [("Retry-After", "1")],
+                        "rate limited",
+                    )
+                        .into_response();
+                }
+                *stored.lock().await = Some(body);
+                return (StatusCode::OK, [("etag", "\"etag-retry\"")], "").into_response();
+            }
+            StatusCode::NOT_FOUND.into_response()
+        }
+    }));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let store = S3ObjectStore::new(S3ObjectStoreConfig {
+        endpoint: format!("http://127.0.0.1:{port}"),
+        region: "us-east-1".to_string(),
+        bucket: "test-bucket".to_string(),
+        remote_root: "sona@team+1".to_string(),
+        access_key_id: "AKIAIOSFODNN7EXAMPLE".to_string(),
+        secret_access_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".to_string(),
+        session_token: None,
+        force_path_style: true,
+    })
+    .unwrap();
+
+    let key = SyncObjectKey::parse("vaults/v1/retry.sync").unwrap();
+    let put = store
+        .put_if_absent(&key, b"payload".to_vec())
+        .await
+        .unwrap();
+    assert_eq!(
+        put,
+        SyncPutResult::Created {
+            etag: Some("etag-retry".to_string())
+        }
+    );
+    assert_eq!(attempt.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert!(
+        !seen_oss_header.load(std::sync::atomic::Ordering::SeqCst),
+        "non-OSS S3 endpoints must not receive x-oss-forbid-overwrite"
+    );
+}
+
 fn md5_or_simple(bytes: &[u8]) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();

@@ -79,7 +79,13 @@ export class SyncRuntimeService {
           requestForegroundSync();
         }
       };
-      const handleOnline = () => this.requestSync(0, 'auto');
+      const handleOnline = () => {
+        void this.refreshStatus().then((snapshot) => {
+          if (snapshot && this.isAutoSyncEnabled()) {
+            this.requestSync(0, 'auto');
+          }
+        });
+      };
       window.addEventListener('focus', requestForegroundSync);
       window.addEventListener('online', handleOnline);
       document.addEventListener('visibilitychange', requestVisibleSync);

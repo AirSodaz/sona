@@ -1915,3 +1915,200 @@ fn enabling_additional_config_subscopes_later_seeds_missing_baselines_without_cl
     let saved_json: serde_json::Value = serde_json::from_str(&saved.base_config_json).unwrap();
     assert_eq!(saved_json["language"], "ja");
 }
+
+#[test]
+fn checkpoint_and_remote_apply_respect_foreign_key_parent_child_ordering() {
+    let db_a = Arc::new(Database::open_in_memory().unwrap());
+    let config_a = sona_sqlite::SqliteConfigStore::new(Arc::clone(&db_a));
+    use sona_core::config::{
+        AppConfigLibrary, AppConfigStartupProjection, AppConfigStore, AppConfigStoredState,
+        HotwordRuleRecord, HotwordSetRecord,
+    };
+    let project_a = seed_project(
+        Arc::clone(&db_a),
+        &LegacyBackupProjectRecord {
+            id: "proj-fk".to_string(),
+            name: "Project FK".to_string(),
+            description: String::new(),
+            icon: "folder".to_string(),
+            color: "#111".to_string(),
+            sort_order: 0,
+            created_at: 1_000,
+            updated_at: 1_000,
+        },
+    );
+    let _ = project_a;
+    AppConfigStore::replace_state(
+        &config_a,
+        AppConfigStoredState {
+            base_config_json: "{}".to_string(),
+            library: AppConfigLibrary {
+                hotword_sets: vec![HotwordSetRecord {
+                    id: "hw-set-1".to_string(),
+                    name: "Domain".to_string(),
+                    enabled: true,
+                    rules: vec![HotwordRuleRecord {
+                        id: "hw-rule-1".to_string(),
+                        text: "Sona".to_string(),
+                    }],
+                }],
+                ..AppConfigLibrary::default()
+            },
+            config_version: 10,
+            updated_at: 1_000,
+            startup_projection: AppConfigStartupProjection {
+                http_server_enabled: false,
+                host: "127.0.0.1".into(),
+                port: 18080,
+                api_key: String::new(),
+                max_concurrent: 2,
+                max_queue_size: 16,
+                max_upload_size_mb: 64,
+                job_ttl_minutes: 10,
+                max_streaming: 4,
+                ip_whitelist: String::new(),
+                gpu_acceleration: "auto".into(),
+            },
+        },
+    )
+    .unwrap();
+
+    db_a.with_rw_transaction(|tx| {
+        tx.execute(
+            "INSERT INTO history_items (id, timestamp, title, preview_text, project_id, status)
+             VALUES ('hist-fk', 100, 'Title', 'Preview', 'proj-fk', 'complete')",
+            [],
+        )?;
+        tx.execute(
+            "INSERT INTO history_transcripts (history_id, segments)
+             VALUES ('hist-fk', '[{\"text\":\"Hello FTS world\",\"start\":0,\"end\":1}]')",
+            [],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    let sync_a = SqliteSyncRepository::initialize(
+        Arc::clone(&db_a),
+        "vault-fk",
+        "device-a",
+        SyncPresetV1::Full,
+    )
+    .unwrap();
+    let checkpoint_ops = sync_a.load_checkpoint_operations().unwrap();
+    // Ensure parents precede children in checkpoint output even though alphabetically
+    // "history_item" < "project" and "vocabulary_rule" < "vocabulary_set".
+    let pos_proj = checkpoint_ops
+        .iter()
+        .position(|op| op.entity.kind == SyncEntityKind::Project)
+        .unwrap();
+    let pos_hist = checkpoint_ops
+        .iter()
+        .position(|op| op.entity.kind == SyncEntityKind::HistoryItem)
+        .unwrap();
+    let pos_vset = checkpoint_ops
+        .iter()
+        .position(|op| op.entity.kind == SyncEntityKind::VocabularySet)
+        .unwrap();
+    let pos_vrule = checkpoint_ops
+        .iter()
+        .position(|op| op.entity.kind == SyncEntityKind::VocabularyRule)
+        .unwrap();
+    assert!(pos_proj < pos_hist);
+    assert!(pos_vset < pos_vrule);
+
+    // Apply reversed checkpoint order on device B (with foreign_keys=ON) and verify FTS + FK succeed.
+    let db_b = Arc::new(Database::open_in_memory().unwrap());
+    let sync_b = SqliteSyncRepository::initialize(
+        Arc::clone(&db_b),
+        "vault-fk",
+        "device-b",
+        SyncPresetV1::Full,
+    )
+    .unwrap();
+    let mut reversed_ops = checkpoint_ops;
+    reversed_ops.reverse();
+    for op in &mut reversed_ops {
+        op.source_sequence = 1;
+    }
+    sync_b
+        .apply_remote_segment(&SyncRemoteSegment {
+            device_id: "device-a".to_string(),
+            sequence: 1,
+            cipher_hash: "hash-fk-1".to_string(),
+            operations: reversed_ops,
+        })
+        .unwrap();
+
+    let (project_id, search_content, rule_text): (Option<String>, String, String) = db_b
+        .with_connection(|conn| {
+            let (project_id, search_content) = conn.query_row(
+                "SELECT project_id, search_content FROM history_items WHERE id = 'hist-fk'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            let rule_text = conn.query_row(
+                "SELECT text FROM vocabulary_rules WHERE id = 'hw-rule-1'",
+                [],
+                |row| row.get(0),
+            )?;
+            Ok((project_id, search_content, rule_text))
+        })
+        .unwrap();
+    assert_eq!(project_id.as_deref(), Some("proj-fk"));
+    assert_eq!(search_content, "Hello FTS world");
+    assert_eq!(rule_text, "Sona");
+}
+
+#[test]
+fn unchanged_config_save_does_not_requeue_unchanged_fields() {
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let config_repo = SqliteAppConfigAdapter::new(Arc::clone(&db), Arc::new(FixedClock));
+    config_repo
+        .save_config(&json!({
+            "language": "en",
+            "maxConcurrent": 2
+        }))
+        .unwrap();
+    let sync = SqliteSyncRepository::initialize(
+        Arc::clone(&db),
+        "vault-a",
+        "device-a",
+        SyncPresetV1::Standard,
+    )
+    .unwrap();
+    let initial_pending = sync
+        .load_pending_operations(SyncPresetV1::Standard, 256, usize::MAX)
+        .unwrap();
+    let seq = 1;
+    let cipher_hash = "h1".to_string();
+    let published_ops: Vec<SyncOperation> = initial_pending
+        .into_iter()
+        .map(|mut op| {
+            op.source_sequence = seq;
+            op
+        })
+        .collect();
+    sync.mark_segment_published(&SyncPublishedSegment {
+        sequence: seq,
+        cipher_hash,
+        operations: published_ops,
+        encrypted_bytes: 128,
+    })
+    .unwrap();
+    assert_eq!(sync.pending_operation_count().unwrap(), 0);
+
+    // Saving config with only language changed must ONLY enqueue app-config::language.
+    config_repo
+        .save_config(&json!({
+            "language": "zh",
+            "maxConcurrent": 2
+        }))
+        .unwrap();
+    let after_lang = sync
+        .load_pending_operations(SyncPresetV1::Standard, 256, usize::MAX)
+        .unwrap();
+    assert_eq!(after_lang.len(), 1);
+    assert_eq!(after_lang[0].entity.id, "app-config::language");
+    assert_eq!(sync.pending_operation_count().unwrap(), 1);
+}
