@@ -979,7 +979,8 @@ impl SyncApplication {
             .await
         {
             log::warn!(
-                "[Sync] Failed to persist session secrets after join for vault {vault_id}: {error}"
+                "[Sync] Failed to persist session secrets after join for provider {}: {error}",
+                provider.descriptor.id
             );
         }
         self.manually_locked.store(false, Ordering::SeqCst);

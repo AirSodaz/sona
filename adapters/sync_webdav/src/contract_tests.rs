@@ -696,8 +696,9 @@ async fn webdav_status_401_and_403_return_object_store_auth() {
         axum::serve(listener, app).await.unwrap();
     });
 
+    let password = format!("test-auth-{}", addr.port());
     let config =
-        WebDavObjectStoreConfig::new(format!("http://{addr}/dav/"), "root", "alice", "wrong")
+        WebDavObjectStoreConfig::new(format!("http://{addr}/dav/"), "root", "alice", &password)
             .unwrap();
     let store = WebDavObjectStore::new(config).unwrap();
 
