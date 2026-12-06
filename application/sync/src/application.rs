@@ -15,9 +15,9 @@ use sona_core::sync::{
     SYNC_PROTOCOL_VERSION, SyncActivityEntry, SyncActivityOutcome, SyncActivityTrigger,
     SyncConflictDetail, SyncConflictResolution, SyncConflictSummary, SyncCredentialScopes,
     SyncCredentialStorePort, SyncDevicePlatform, SyncDeviceRecord, SyncError, SyncErrorSnapshot,
-    SyncLifecycleState, SyncLocalRepository, SyncObjectPrefix, SyncObjectStore, SyncPresetV1,
-    SyncPutResult, SyncRepositoryFactory, SyncRunResult, SyncScopeConfig, SyncSecretStore,
-    SyncStatusSnapshot,
+    SyncLifecycleState, SyncLocalRepository, SyncObject, SyncObjectPrefix, SyncObjectStore,
+    SyncPresetV1, SyncPutResult, SyncRepositoryFactory, SyncRunResult, SyncScopeConfig,
+    SyncSecretStore, SyncStatusSnapshot,
 };
 use tokio::sync::Mutex;
 
@@ -602,6 +602,7 @@ impl SyncApplication {
             device_platform: Some(initial_platform),
             last_profile_sync_at_ms: None,
             activity_logs: Vec::new(),
+            join_diff_pending: false,
         })?;
         self.cache_device_name(&device_id, &initial_device_name);
         if let Err(error) = self
@@ -845,6 +846,7 @@ impl SyncApplication {
             device_platform: Some(initial_platform),
             last_profile_sync_at_ms: None,
             activity_logs: Vec::new(),
+            join_diff_pending: true,
         };
         self.config_store.save(&config)?;
         self.cache_device_name(&device_id, &initial_device_name);
@@ -876,10 +878,10 @@ impl SyncApplication {
                 Ok(result) => result,
                 Err(error) => {
                     return self
-                        .record_sync_failure_and_save(
+                        .handle_join_stage_failure(
                             &mut config,
+                            repository.as_ref(),
                             started_ms,
-                            SyncActivityTrigger::InitialJoin,
                             error.into(),
                         )
                         .await;
@@ -898,12 +900,7 @@ impl SyncApplication {
             .await
         {
             return self
-                .record_sync_failure_and_save(
-                    &mut config,
-                    started_ms,
-                    SyncActivityTrigger::InitialJoin,
-                    error,
-                )
+                .handle_join_stage_failure(&mut config, repository.as_ref(), started_ms, error)
                 .await;
         }
 
@@ -912,17 +909,22 @@ impl SyncApplication {
             .seed_local_diff_after_join(&scope)
         {
             return self
-                .record_sync_failure_and_save(
+                .handle_join_stage_failure(
                     &mut config,
+                    repository.as_ref(),
                     started_ms,
-                    SyncActivityTrigger::InitialJoin,
                     error.into(),
                 )
                 .await;
         }
+        config.join_diff_pending = false;
+        self.config_store.save(&config)?;
 
         let push_result = self
-            .run_with_lifecycle_held(SyncActivityTrigger::InitialJoin)
+            .run_with_lifecycle_held_with_initial_pull(
+                SyncActivityTrigger::InitialJoin,
+                Some(pull_result.clone()),
+            )
             .await?;
 
         Ok(SyncRunResult {
@@ -937,6 +939,34 @@ impl SyncApplication {
             published_operation_count: push_result.published_operation_count,
             checkpoint_published: push_result.checkpoint_published,
         })
+    }
+
+    async fn handle_join_stage_failure(
+        &self,
+        config: &mut SyncApplicationConfig,
+        repository: &dyn sona_core::sync::SyncApplicationRepository,
+        started_ms: u64,
+        error: SyncApplicationError,
+    ) -> Result<SyncRunResult, SyncApplicationError> {
+        let no_remote_cursors = repository
+            .runtime_repository()
+            .load_runtime_state()
+            .is_ok_and(|state| state.remote_cursors.is_empty());
+        if no_remote_cursors {
+            let _ = self.delete_session_secrets(config).await;
+            let _ = self.config_store.delete();
+            let _ = repository.disconnect();
+            *self.session.lock().await = None;
+            return Err(error);
+        }
+        config.join_diff_pending = true;
+        self.record_sync_failure_and_save(
+            config,
+            started_ms,
+            SyncActivityTrigger::InitialJoin,
+            error,
+        )
+        .await
     }
 
     pub async fn unlock_with_password(
@@ -1079,6 +1109,15 @@ impl SyncApplication {
         &self,
         trigger: SyncActivityTrigger,
     ) -> Result<SyncRunResult, SyncApplicationError> {
+        self.run_with_lifecycle_held_with_initial_pull(trigger, None)
+            .await
+    }
+
+    async fn run_with_lifecycle_held_with_initial_pull(
+        &self,
+        trigger: SyncActivityTrigger,
+        initial_pull: Option<SyncRunResult>,
+    ) -> Result<SyncRunResult, SyncApplicationError> {
         let mut config = self.config_store.load()?.ok_or_else(not_configured)?;
         let repository = self.repository()?.ok_or_else(local_state_missing)?;
         if repository.is_paused()? {
@@ -1115,7 +1154,7 @@ impl SyncApplication {
         let effective_scope = config
             .scope
             .unwrap_or_else(|| SyncScopeConfig::from_preset(config.preset));
-        match check_remote_device_revoked(
+        let prefetched_local_head = match check_remote_device_revoked(
             store.as_ref(),
             &vault_key,
             &config.vault_id,
@@ -1123,7 +1162,7 @@ impl SyncApplication {
         )
         .await
         {
-            Ok(true) => {
+            Ok((true, _)) => {
                 *self.session.lock().await = None;
                 self.manually_locked.store(true, Ordering::SeqCst);
                 let _ = self
@@ -1147,7 +1186,34 @@ impl SyncApplication {
                     .record_sync_failure_and_save(&mut config, started_ms, trigger, error.into())
                     .await;
             }
-            Ok(false) => {}
+            Ok((false, head_obj)) => head_obj,
+        };
+        if config.join_diff_pending {
+            if let Some(cred_store) = self.credential_store.as_ref()
+                && effective_scope.credentials.any_enabled()
+                && let Err(error) = reconcile_unapplied_remote_credentials(
+                    repository.runtime_repository(),
+                    cred_store.as_ref(),
+                    &vault_key,
+                    &config.vault_id,
+                    &effective_scope.credentials,
+                )
+                .await
+            {
+                return self
+                    .record_sync_failure_and_save(&mut config, started_ms, trigger, error)
+                    .await;
+            }
+            if let Err(error) = repository
+                .runtime_repository()
+                .seed_local_diff_after_join(&effective_scope)
+            {
+                return self
+                    .record_sync_failure_and_save(&mut config, started_ms, trigger, error.into())
+                    .await;
+            }
+            config.join_diff_pending = false;
+            self.config_store.save(&config)?;
         }
         let pre_sync_local_credentials = if let Some(cred_store) = self.credential_store.as_ref()
             && effective_scope.credentials.any_enabled()
@@ -1172,13 +1238,14 @@ impl SyncApplication {
         } else {
             None
         };
-        let result = run_sync_cycle(
+        let result = run_sync_cycle_with_prefetched_head(
             repository.runtime_repository(),
             store.as_ref(),
             &vault_key,
             &mut config.retry,
             started_ms,
             self.environment.jitter(),
+            Some(prefetched_local_head),
         )
         .await;
         let finished_ms = self.environment.now_ms();
@@ -1220,7 +1287,17 @@ impl SyncApplication {
                         config.last_profile_sync_at_ms = Some(finished_ms);
                     }
                 }
-                let outcome = if run_result.conflict_count > 0 {
+                let pulled_count = run_result.pulled_segment_count
+                    + initial_pull
+                        .as_ref()
+                        .map_or(0, |pull| pull.pulled_segment_count);
+                let applied_count = run_result.applied_operation_count
+                    + initial_pull
+                        .as_ref()
+                        .map_or(0, |pull| pull.applied_operation_count);
+                let conflict_count = run_result.conflict_count
+                    + initial_pull.as_ref().map_or(0, |pull| pull.conflict_count);
+                let outcome = if conflict_count > 0 {
                     SyncActivityOutcome::Partial
                 } else {
                     SyncActivityOutcome::Success
@@ -1232,11 +1309,11 @@ impl SyncApplication {
                         timestamp_ms: finished_ms,
                         trigger,
                         outcome,
-                        pulled_count: run_result.pulled_segment_count,
+                        pulled_count,
                         pushed_count: run_result.pushed_segment_count,
-                        applied_count: run_result.applied_operation_count,
+                        applied_count,
                         published_count: run_result.published_operation_count,
-                        conflict_count: run_result.conflict_count,
+                        conflict_count,
                         duration_ms,
                         error_code: None,
                         error_message: None,
@@ -1268,26 +1345,23 @@ impl SyncApplication {
             )
         };
         let subkey = derive_device_registry_subkey(&vault_key, &config.vault_id)?;
-        let prefix = SyncObjectPrefix::parse(format!("sona-sync/v2/{}/devices", config.vault_id))?;
+        let prefix_str = format!("sona-sync/v2/{}/devices", config.vault_id);
+        let prefix = SyncObjectPrefix::parse(prefix_str.clone())?;
         let mut device_ids = BTreeSet::new();
         device_ids.insert(config.device_id.clone());
-        let mut continuation = None;
-        loop {
-            let page = store.list(&prefix, continuation.as_deref()).await?;
-            for object in page.objects {
-                let parts: Vec<&str> = object.key.as_str().split('/').collect();
-                if parts.len() >= 6
-                    && parts[0] == "sona-sync"
-                    && parts[2] == config.vault_id
-                    && parts[3] == "devices"
-                    && !parts[4].is_empty()
-                {
-                    device_ids.insert(parts[4].to_string());
-                }
-            }
-            continuation = page.continuation;
-            if continuation.is_none() {
-                break;
+        let child_list = store.list_child_prefixes(&prefix).await?;
+        for child in child_list.prefixes {
+            let trimmed = child.trim().trim_matches('/');
+            let device_id = trimmed
+                .strip_prefix(&prefix_str)
+                .map(|rest| rest.trim_start_matches('/'))
+                .unwrap_or(trimmed);
+            if !device_id.is_empty()
+                && !device_id.contains('/')
+                && device_id != "."
+                && device_id != ".."
+            {
+                device_ids.insert(device_id.to_string());
             }
         }
 
@@ -2027,6 +2101,7 @@ pub struct SyncApplicationConfig {
     pub device_platform: Option<SyncDevicePlatform>,
     pub last_profile_sync_at_ms: Option<u64>,
     pub activity_logs: Vec<SyncActivityEntry>,
+    pub join_diff_pending: bool,
 }
 
 pub trait SyncConfigStore: Send + Sync {
@@ -2096,6 +2171,10 @@ impl SyncConfigStore for JsonFileSyncConfigStore {
             .transpose()
             .map_err(config_error)?
             .unwrap_or_default();
+        let join_diff_pending = object
+            .get("joinDiffPending")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         Ok(Some(SyncApplicationConfig {
             provider_id,
             vault_id: required_config_string(object, "vaultId")?,
@@ -2108,6 +2187,7 @@ impl SyncConfigStore for JsonFileSyncConfigStore {
             device_platform,
             last_profile_sync_at_ms,
             activity_logs,
+            join_diff_pending,
         }))
     }
 
@@ -2152,6 +2232,9 @@ impl SyncConfigStore for JsonFileSyncConfigStore {
                 "activityLogs".to_string(),
                 serde_json::to_value(&config.activity_logs).map_err(config_error)?,
             );
+        }
+        if config.join_diff_pending {
+            object.insert("joinDiffPending".to_string(), Value::Bool(true));
         }
         object.insert(
             config.provider_id.clone(),
@@ -2278,7 +2361,7 @@ async fn upsert_remote_device_profile(
     let key = device_profile_object_key(vault_id, &payload.device_id)?;
     let bytes = Bytes::from(seal_device_profile(&subkey, vault_id, payload)?);
 
-    for _ in 0..2 {
+    for _ in 0..3 {
         let existing_obj = store.get(&key).await?;
         let current_etag = if let Some(existing) = existing_obj {
             if !allow_unrevoke
@@ -2308,7 +2391,9 @@ async fn upsert_remote_device_profile(
             SyncPutResult::AlreadyExists { .. } | SyncPutResult::Conflict { .. } => continue,
         }
     }
-    Ok(())
+    Err(SyncApplicationError::Sync(SyncError::TransientConflict(
+        "Remote device profile changed concurrently; retry later.".to_string(),
+    )))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2572,23 +2657,24 @@ async fn check_remote_device_revoked(
     vault_key: &[u8],
     vault_id: &str,
     device_id: &str,
-) -> Result<bool, SyncError> {
+) -> Result<(bool, Option<SyncObject>), SyncError> {
     let subkey = derive_device_registry_subkey(vault_key, vault_id)?;
     let profile_key = device_profile_object_key(vault_id, device_id)?;
     if let Some(object) = store.get(&profile_key).await?
         && let Ok(profile) = open_device_profile(&subkey, vault_id, device_id, &object.bytes)
         && profile.revoked_at_ms.is_some()
     {
-        return Ok(true);
+        return Ok((true, None));
     }
     let head_key = device_head_object_key(vault_id, device_id)?;
-    if let Some(object) = store.get(&head_key).await?
+    let head_obj = store.get(&head_key).await?;
+    if let Some(object) = head_obj.as_ref()
         && let Ok(head) = open_device_head(&subkey, vault_id, device_id, &object.bytes)
         && head.revoked_at_ms.is_some()
     {
-        return Ok(true);
+        return Ok((true, head_obj));
     }
-    Ok(false)
+    Ok((false, head_obj))
 }
 
 async fn update_remote_device_head_revocation(
@@ -2601,7 +2687,7 @@ async fn update_remote_device_head_revocation(
 ) -> Result<(), SyncApplicationError> {
     let subkey = derive_device_registry_subkey(vault_key, vault_id)?;
     let key = device_head_object_key(vault_id, device_id)?;
-    for _ in 0..2 {
+    for _ in 0..3 {
         let existing = store.get(&key).await?;
         let (mut head, current_etag) = if let Some(obj) = existing {
             let decoded = open_device_head(&subkey, vault_id, device_id, &obj.bytes)
@@ -2645,7 +2731,10 @@ async fn update_remote_device_head_revocation(
             SyncPutResult::AlreadyExists { .. } | SyncPutResult::Conflict { .. } => continue,
         }
     }
-    Ok(())
+    Err(SyncApplicationError::Sync(SyncError::TransientConflict(
+        "Remote device head changed concurrently while updating revocation; retry later."
+            .to_string(),
+    )))
 }
 
 fn sync_application_error_code(error: &SyncApplicationError) -> &'static str {
@@ -2663,6 +2752,8 @@ pub fn sync_error_code(error: &SyncError) -> &'static str {
         SyncError::InvalidOperation(_) => "invalid_operation",
         SyncError::InvalidObjectKey(_) => "invalid_object_key",
         SyncError::ObjectStore(_) => "provider_error",
+        SyncError::ObjectStoreAuth(_) => "provider_auth_error",
+        SyncError::TransientConflict(_) => "transient_conflict",
         SyncError::LocalRepository(_) => "local_repository_error",
         SyncError::SecretStore(_) => "secret_store_error",
         SyncError::Protocol(_) => "protocol_error",
@@ -2672,7 +2763,10 @@ pub fn sync_error_code(error: &SyncError) -> &'static str {
 }
 
 pub fn is_retryable_sync_error(error: &SyncError) -> bool {
-    matches!(error, SyncError::ObjectStore(_))
+    matches!(
+        error,
+        SyncError::ObjectStore(_) | SyncError::TransientConflict(_)
+    )
 }
 
 pub fn apply_sync_run_result(
@@ -2717,9 +2811,21 @@ pub async fn run_sync_cycle(
     now_ms: u64,
     jitter: u32,
 ) -> Result<SyncRunResult, SyncError> {
+    run_sync_cycle_with_prefetched_head(local, remote, vault_key, retry, now_ms, jitter, None).await
+}
+
+async fn run_sync_cycle_with_prefetched_head(
+    local: &dyn SyncLocalRepository,
+    remote: &dyn SyncObjectStore,
+    vault_key: &[u8],
+    retry: &mut SyncRetryState,
+    now_ms: u64,
+    jitter: u32,
+    prefetched_local_head: Option<Option<SyncObject>>,
+) -> Result<SyncRunResult, SyncError> {
     log::info!("[Sync] Starting sync cycle (now_ms={now_ms})");
     let result = SyncRuntime::new(local, remote, vault_key)
-        .run_at(now_ms)
+        .run_with_prefetched_local_head_at(now_ms, prefetched_local_head)
         .await;
     match &result {
         Ok(res) => {

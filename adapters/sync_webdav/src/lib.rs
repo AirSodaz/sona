@@ -11,9 +11,9 @@ use sona_core::sync::{
     SyncObjectStoreCapabilities, SyncProviderDescriptor, SyncPutResult,
 };
 use sona_sync::{SyncProvider, SyncProviderFactory};
-use std::collections::{BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use url::Url;
 
 const PROPFIND_BODY: &str = r#"<?xml version="1.0" encoding="utf-8"?>
@@ -26,8 +26,19 @@ const PROPFIND_BODY: &str = r#"<?xml version="1.0" encoding="utf-8"?>
   </prop>
 </propfind>"#;
 const LIST_PAGE_SIZE: usize = 1_000;
+const LIST_CACHE_TTL: Duration = Duration::from_secs(60);
+const MAX_LIST_CACHE_ENTRIES: usize = 8;
 const MAX_OBJECT_BYTES: usize = 72 * 1024 * 1024;
 const MAX_RATE_LIMIT_RETRIES: usize = 2;
+
+#[derive(Clone)]
+struct CachedListSnapshot {
+    prefix: String,
+    objects: Vec<SyncObjectMetadata>,
+    next_offset: usize,
+    server_time_ms: Option<u64>,
+    created_at: Instant,
+}
 
 fn retry_delay(response: &reqwest::Response, attempt: usize) -> Duration {
     if let Some(header_value) = response.headers().get("Retry-After")
@@ -166,6 +177,7 @@ pub struct WebDavObjectStore {
     server_url: Url,
     root_url: Url,
     known_collections: Arc<RwLock<HashSet<String>>>,
+    list_cache: Arc<parking_lot::Mutex<HashMap<String, CachedListSnapshot>>>,
 }
 
 impl WebDavObjectStore {
@@ -227,6 +239,7 @@ impl WebDavObjectStore {
             server_url,
             root_url,
             known_collections: Arc::new(RwLock::new(HashSet::new())),
+            list_cache: Arc::new(parking_lot::Mutex::new(HashMap::new())),
         })
     }
 
@@ -306,7 +319,7 @@ impl WebDavObjectStore {
                     "[SyncWebDAV] Authentication failed at {endpoint_str}: HTTP {}",
                     response.status()
                 );
-                Err(store_error(format!(
+                Err(auth_error(format!(
                     "WebDAV authentication failed with status {}.",
                     response.status()
                 )))
@@ -386,9 +399,7 @@ impl WebDavObjectStore {
                 }
                 status => {
                     self.evict_known_collection_and_ancestors(&current);
-                    return Err(store_error(format!(
-                        "WebDAV MKCOL failed with status {status}."
-                    )));
+                    return Err(webdav_status_error("MKCOL", status));
                 }
             }
         }
@@ -422,10 +433,10 @@ impl WebDavObjectStore {
             return Ok(None);
         }
         if !matches!(response.status(), StatusCode::OK | StatusCode::MULTI_STATUS) {
-            return Err(store_error(format!(
-                "WebDAV object metadata lookup failed with status {}.",
-                response.status()
-            )));
+            return Err(webdav_status_error(
+                "object metadata lookup",
+                response.status(),
+            ));
         }
         let body = response.text().await.map_err(|error| {
             store_error(format!("Failed to read WebDAV metadata response: {error}"))
@@ -500,10 +511,7 @@ impl WebDavObjectStore {
                     continue;
                 }
                 if !matches!(response.status(), StatusCode::OK | StatusCode::MULTI_STATUS) {
-                    return Err(store_error(format!(
-                        "WebDAV listing failed with status {}.",
-                        response.status()
-                    )));
+                    return Err(webdav_status_error("listing", response.status()));
                 }
                 self.mark_known_collection(&collection_url);
                 let body = response.text().await.map_err(|error| {
@@ -622,20 +630,81 @@ impl SyncObjectStore for WebDavObjectStore {
         prefix: &SyncObjectPrefix,
         continuation: Option<&str>,
     ) -> Result<SyncListPage, SyncError> {
-        let (objects, server_time_ms) = self.list_all(prefix).await?;
-        let offset = match continuation {
-            Some(value) => value
-                .parse::<usize>()
-                .map_err(|_| store_error("WebDAV continuation token is invalid."))?,
-            None => 0,
-        };
-        if offset > objects.len() {
-            return Err(store_error("WebDAV continuation token is out of range."));
+        if let Some(token) = continuation {
+            let mut cache = self.list_cache.lock();
+            let now = Instant::now();
+            cache.retain(|_, entry| now.duration_since(entry.created_at) < LIST_CACHE_TTL);
+            let Some(mut snapshot) = cache.remove(token) else {
+                return Err(store_error(
+                    "WebDAV continuation token is invalid or expired.",
+                ));
+            };
+            if snapshot.prefix != prefix.as_str() {
+                return Err(store_error(
+                    "WebDAV continuation token does not match the requested prefix.",
+                ));
+            }
+            let start = snapshot.next_offset;
+            if start >= snapshot.objects.len() {
+                return Ok(SyncListPage {
+                    objects: Vec::new(),
+                    continuation: None,
+                    server_time_ms: snapshot.server_time_ms,
+                });
+            }
+            let end = start
+                .saturating_add(LIST_PAGE_SIZE)
+                .min(snapshot.objects.len());
+            let page_objects = snapshot.objects[start..end].to_vec();
+            let next_token = if end < snapshot.objects.len() {
+                snapshot.next_offset = end;
+                let next_id = token.to_string();
+                cache.insert(next_id.clone(), snapshot);
+                Some(next_id)
+            } else {
+                None
+            };
+            return Ok(SyncListPage {
+                objects: page_objects,
+                continuation: next_token,
+                server_time_ms: None,
+            });
         }
-        let end = offset.saturating_add(LIST_PAGE_SIZE).min(objects.len());
+
+        let (objects, server_time_ms) = self.list_all(prefix).await?;
+        if objects.len() <= LIST_PAGE_SIZE {
+            return Ok(SyncListPage {
+                objects,
+                continuation: None,
+                server_time_ms,
+            });
+        }
+        let page_objects = objects[..LIST_PAGE_SIZE].to_vec();
+        let token = uuid::Uuid::new_v4().to_string();
+        let mut cache = self.list_cache.lock();
+        let now = Instant::now();
+        cache.retain(|_, entry| now.duration_since(entry.created_at) < LIST_CACHE_TTL);
+        if cache.len() >= MAX_LIST_CACHE_ENTRIES
+            && let Some(oldest_key) = cache
+                .iter()
+                .min_by_key(|(_, entry)| entry.created_at)
+                .map(|(k, _)| k.clone())
+        {
+            cache.remove(&oldest_key);
+        }
+        cache.insert(
+            token.clone(),
+            CachedListSnapshot {
+                prefix: prefix.as_str().to_string(),
+                objects,
+                next_offset: LIST_PAGE_SIZE,
+                server_time_ms,
+                created_at: now,
+            },
+        );
         Ok(SyncListPage {
-            objects: objects[offset..end].to_vec(),
-            continuation: (end < objects.len()).then(|| end.to_string()),
+            objects: page_objects,
+            continuation: Some(token),
             server_time_ms,
         })
     }
@@ -660,10 +729,7 @@ impl SyncObjectStore for WebDavObjectStore {
             });
         }
         if !matches!(response.status(), StatusCode::OK | StatusCode::MULTI_STATUS) {
-            return Err(store_error(format!(
-                "WebDAV shallow listing failed with status {}.",
-                response.status()
-            )));
+            return Err(webdav_status_error("shallow listing", response.status()));
         }
         self.mark_known_collection(&start_url);
         let body = response.text().await.map_err(|error| {
@@ -733,10 +799,7 @@ impl SyncObjectStore for WebDavObjectStore {
             return self.propfind_object_metadata(key).await;
         }
         if !response.status().is_success() {
-            return Err(store_error(format!(
-                "WebDAV HEAD failed with status {}.",
-                response.status()
-            )));
+            return Err(webdav_status_error("HEAD", response.status()));
         }
         let mut etag = response_header(&response, ETAG);
         let mut size = response.content_length().unwrap_or(0);
@@ -792,10 +855,7 @@ impl SyncObjectStore for WebDavObjectStore {
             return Ok(None);
         }
         if !response.status().is_success() {
-            return Err(store_error(format!(
-                "WebDAV GET failed with status {}.",
-                response.status()
-            )));
+            return Err(webdav_status_error("GET", response.status()));
         }
         if response
             .content_length()
@@ -896,9 +956,7 @@ impl SyncObjectStore for WebDavObjectStore {
             StatusCode::PRECONDITION_FAILED => Ok(SyncDeleteResult::Conflict {
                 current_etag: response_header(&response, ETAG),
             }),
-            status => Err(store_error(format!(
-                "WebDAV DELETE failed with status {status}."
-            ))),
+            status => Err(webdav_status_error("DELETE", status)),
         }
     }
 }
@@ -993,9 +1051,7 @@ impl WebDavObjectStore {
                     "WebDAV PUT failed with status {status}."
                 )))
             }
-            status => Err(store_error(format!(
-                "WebDAV PUT failed with status {status}."
-            ))),
+            status => Err(webdav_status_error("PUT", status)),
         }
     }
 
@@ -1003,7 +1059,7 @@ impl WebDavObjectStore {
         &self,
         key: &SyncObjectKey,
         expected_bytes: &[u8],
-        is_conditional_create: bool,
+        _is_conditional_create: bool,
         put_error: reqwest::Error,
     ) -> Result<SyncPutResult, SyncError> {
         const LIGHTWEIGHT_HEAD_RECOVERY_THRESHOLD_BYTES: usize = 1024 * 1024;
@@ -1013,27 +1069,15 @@ impl WebDavObjectStore {
             && metadata.size == expected_bytes.len() as u64
             && metadata.etag.is_some()
         {
-            return if is_conditional_create {
-                Ok(SyncPutResult::AlreadyExists {
-                    etag: metadata.etag,
-                })
-            } else {
-                Ok(SyncPutResult::Created {
-                    etag: metadata.etag,
-                })
-            };
+            return Ok(SyncPutResult::Created {
+                etag: metadata.etag,
+            });
         }
         match self.get(key).await {
             Ok(Some(object)) if object.bytes.as_ref() == expected_bytes => {
-                if is_conditional_create {
-                    Ok(SyncPutResult::AlreadyExists {
-                        etag: object.metadata.etag,
-                    })
-                } else {
-                    Ok(SyncPutResult::Created {
-                        etag: object.metadata.etag,
-                    })
-                }
+                Ok(SyncPutResult::Created {
+                    etag: object.metadata.etag,
+                })
             }
             Ok(Some(_)) => Err(store_error(format!(
                 "WebDAV PUT response was lost and the stored object differs: {put_error}"
@@ -1312,6 +1356,20 @@ fn parse_server_date_ms(response: &reqwest::Response) -> Option<u64> {
 fn is_content_addressed_sync_object(key: &SyncObjectKey) -> bool {
     let s = key.as_str();
     s.ends_with(".sync") && (s.contains("/segments/") || s.contains("/checkpoints/"))
+}
+
+fn auth_error(message: impl Into<String>) -> SyncError {
+    SyncError::ObjectStoreAuth(message.into())
+}
+
+fn webdav_status_error(operation: &str, status: StatusCode) -> SyncError {
+    if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+        auth_error(format!(
+            "WebDAV {operation} authentication failed with status {status}."
+        ))
+    } else {
+        store_error(format!("WebDAV {operation} failed with status {status}."))
+    }
 }
 
 fn store_error(message: impl Into<String>) -> SyncError {

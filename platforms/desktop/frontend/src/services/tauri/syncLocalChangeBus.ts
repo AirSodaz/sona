@@ -39,6 +39,8 @@ const SYNC_RELEVANT_MUTATIONS: Record<string, true> = {
   sync_resolve_conflict: true,
 };
 
+const remoteAppliedListeners = new Set<SyncLocalChangeListener>();
+
 export function notifySyncLocalChangeForCommand(command: string): void {
   if (SYNC_RELEVANT_MUTATIONS[command] !== true) {
     return;
@@ -51,4 +53,15 @@ export function notifySyncLocalChangeForCommand(command: string): void {
 export function subscribeToSyncLocalChanges(listener: SyncLocalChangeListener): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
+}
+
+export function notifyRemoteSyncApplied(): void {
+  remoteAppliedListeners.forEach((listener) => {
+    listener();
+  });
+}
+
+export function subscribeToRemoteSyncApplied(listener: SyncLocalChangeListener): () => void {
+  remoteAppliedListeners.add(listener);
+  return () => remoteAppliedListeners.delete(listener);
 }

@@ -486,3 +486,144 @@ fn md5_or_simple(bytes: &[u8]) -> u64 {
     bytes.hash(&mut hasher);
     hasher.finish()
 }
+
+#[tokio::test]
+async fn s3_status_401_and_403_return_object_store_auth() {
+    let app = Router::new().fallback(any(|req: Request| async move {
+        if req.method() == axum::http::Method::PUT {
+            return (
+                StatusCode::FORBIDDEN,
+                r#"<Error><Code>AccessDenied</Code><Message>Denied</Message></Error>"#,
+            )
+                .into_response();
+        }
+        (StatusCode::UNAUTHORIZED, "unauthorized").into_response()
+    }));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let store = S3ObjectStore::new(S3ObjectStoreConfig {
+        endpoint: format!("http://127.0.0.1:{port}"),
+        region: "us-east-1".to_string(),
+        bucket: "test-bucket".to_string(),
+        remote_root: "sona/sync".to_string(),
+        access_key_id: "AKIAIOSFODNN7EXAMPLE".to_string(),
+        secret_access_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".to_string(),
+        session_token: None,
+        force_path_style: true,
+    })
+    .unwrap();
+
+    let key = SyncObjectKey::parse("vaults/v1/auth-check.sync").unwrap();
+    let get_err = store.get(&key).await.unwrap_err();
+    assert!(
+        matches!(get_err, sona_core::sync::SyncError::ObjectStoreAuth(_)),
+        "expected ObjectStoreAuth for 401, got: {get_err:?}"
+    );
+
+    let put_err = store
+        .put_if_absent(&key, sona_core::sync::Bytes::from_static(b"data"))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(put_err, sona_core::sync::SyncError::ObjectStoreAuth(_)),
+        "expected ObjectStoreAuth for 403 AccessDenied, got: {put_err:?}"
+    );
+}
+
+#[tokio::test]
+async fn s3_put_if_absent_recovers_ambiguous_transport_error_as_created() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let stored: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
+    let stored_clone = Arc::clone(&stored);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let stored = Arc::clone(&stored_clone);
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let header_end = loop {
+                    let Ok(n) = stream.read(&mut tmp).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break pos + 4;
+                    }
+                };
+                let headers_str = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+                let first_line = headers_str.lines().next().unwrap_or("").to_string();
+                let content_length = headers_str
+                    .lines()
+                    .find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                while buf.len() < header_end + content_length {
+                    let Ok(n) = stream.read(&mut tmp).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                }
+                if first_line.starts_with("PUT ") {
+                    let body = buf[header_end..header_end + content_length].to_vec();
+                    *stored.lock().await = Some(body);
+                    // Drop TCP stream without writing HTTP response -> triggers recover_ambiguous_put.
+                    return;
+                }
+                if first_line.starts_with("GET ") {
+                    let body = stored.lock().await.clone().unwrap_or_default();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nETag: \"etag-recovered\"\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.write_all(&body).await;
+                    let _ = stream.shutdown().await;
+                }
+            });
+        }
+    });
+
+    let store = S3ObjectStore::new(S3ObjectStoreConfig {
+        endpoint: format!("http://127.0.0.1:{port}"),
+        region: "us-east-1".to_string(),
+        bucket: "test-bucket".to_string(),
+        remote_root: "sona/sync".to_string(),
+        access_key_id: "AKIAIOSFODNN7EXAMPLE".to_string(),
+        secret_access_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".to_string(),
+        session_token: None,
+        force_path_style: true,
+    })
+    .unwrap();
+
+    let key = SyncObjectKey::parse("vaults/v1/ambiguous.sync").unwrap();
+    let payload = sona_core::sync::Bytes::from_static(b"ambiguous-put-payload");
+    let put = store.put_if_absent(&key, payload).await.unwrap();
+    assert_eq!(
+        put,
+        SyncPutResult::Created {
+            etag: Some("etag-recovered".to_string())
+        }
+    );
+}

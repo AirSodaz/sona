@@ -142,6 +142,7 @@ fn apply_backup_restore(
 ) -> Result<(), DatabaseError> {
     tx.execute("DELETE FROM sync_outbox", [])?;
     tx.execute("DELETE FROM sync_entity_versions", [])?;
+    tx.execute("DELETE FROM sync_delete_snapshots", [])?;
     tx.execute("DELETE FROM sync_conflicts", [])?;
     tx.execute("DELETE FROM sync_device_cursors", [])?;
     delete_automation_in_transaction(tx)?;

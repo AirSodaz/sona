@@ -220,6 +220,7 @@ fn schema_v3_creates_all_sync_tables() {
         tables,
         vec![
             "sync_conflicts",
+            "sync_delete_snapshots",
             "sync_device_cursors",
             "sync_entity_versions",
             "sync_outbox",
@@ -2749,4 +2750,276 @@ fn prune_expired_tombstones_respects_cutoff_and_active_peer_cursors() {
         .unwrap();
     assert_eq!(pruned_covered, 1);
     assert!(sync.load_checkpoint_operations().unwrap().is_empty());
+}
+
+#[test]
+fn local_unpublished_winner_keeps_published_zero_and_returns_zero_applied_count() {
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let sync = SqliteSyncRepository::initialize(
+        Arc::clone(&db),
+        "vault-a",
+        "device-a",
+        SyncPresetV1::Standard,
+    )
+    .unwrap();
+    let adapter = SqliteProjectAdapter::new(
+        Arc::clone(&db),
+        Arc::new(FixedProjectId("proj-unpub-win".to_string())),
+        Arc::new(FixedClock),
+    );
+    adapter
+        .create_project(ProjectCreateInput {
+            name: "Local Winner".to_string(),
+            description: None,
+            icon: None,
+            color: None,
+            pipeline: None,
+        })
+        .unwrap();
+
+    // Remote operation has an older clock (200 < 5_000) so local unpublished SetField wins.
+    let older_remote = field_operation(
+        "op-old-remote",
+        "device-b",
+        1,
+        SyncEntityKind::Project,
+        "proj-unpub-win",
+        "name",
+        json!("Stale Remote"),
+    );
+    let applied = sync
+        .apply_remote_segment(&SyncRemoteSegment {
+            device_id: "device-b".to_string(),
+            sequence: 1,
+            cipher_hash: "hash-old-remote".to_string(),
+            operations: vec![older_remote],
+        })
+        .unwrap();
+
+    assert_eq!(applied.applied_operation_count, 0);
+    assert!(
+        sync.load_checkpoint_operations().unwrap().is_empty(),
+        "winning local unpublished operation must keep published = 0 out of checkpoints"
+    );
+    assert_eq!(adapter.list_projects().unwrap()[0].name, "Local Winner");
+}
+
+#[test]
+fn load_credential_envelopes_ignores_legacy_fields_after_envelope() {
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let scope = SyncScopeConfig::from_preset(SyncPresetV1::Full);
+    let sync = RealSqliteSyncRepository::initialize_with_scope(
+        Arc::clone(&db),
+        Arc::new(FixedClock),
+        "vault-a",
+        "device-a",
+        SyncPresetV1::Full,
+        &scope,
+    )
+    .unwrap();
+
+    let remote_env = field_operation(
+        "op-cred-env",
+        "device-b",
+        1,
+        SyncEntityKind::CredentialProfile,
+        "llm_provider::openai",
+        "envelope",
+        json!("cipher-v3"),
+    );
+    sync.apply_remote_segment(&SyncRemoteSegment {
+        device_id: "device-b".to_string(),
+        sequence: 1,
+        cipher_hash: "hash-cred-env".to_string(),
+        operations: vec![remote_env],
+    })
+    .unwrap();
+
+    // Inject a legacy field sorting lexicographically after "envelope" with applied_to_domain = 1.
+    let legacy_op = serde_json::to_string(&field_operation(
+        "op-legacy-provider",
+        "device-b",
+        1,
+        SyncEntityKind::CredentialProfile,
+        "llm_provider::openai",
+        "providerId",
+        json!("openai"),
+    ))
+    .unwrap();
+    db.with_rw_transaction(|transaction| {
+        transaction.execute(
+            "INSERT INTO sync_entity_versions (
+                entity_kind, entity_id, field_name, operation_json, applied_to_domain, published
+            ) VALUES (
+                'credential_profile', 'llm_provider::openai', 'providerId', ?1, 1, 1
+            )",
+            [legacy_op],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    let envelopes = sync.load_credential_envelopes().unwrap();
+    assert_eq!(envelopes.len(), 1);
+    assert_eq!(envelopes[0].entity_id, "llm_provider::openai");
+    assert_eq!(envelopes[0].envelope.as_deref(), Some("cipher-v3"));
+    assert!(
+        !envelopes[0].applied_to_domain,
+        "legacy fields sorted after 'envelope' must not overwrite applied_to_domain"
+    );
+}
+
+#[test]
+fn delete_vs_write_on_transcript_restores_deleted_parent_history_item_on_use_conflicting() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = Arc::new(Database::open(temp.path()).unwrap());
+    let sync = SqliteSyncRepository::initialize(
+        Arc::clone(&db),
+        "vault-a",
+        "device-a",
+        SyncPresetV1::Content,
+    )
+    .unwrap();
+
+    db.with_rw_transaction(|transaction| {
+        transaction.execute(
+            "INSERT INTO history_items (id, timestamp, audio_path, title)
+             VALUES ('history-del', 1, 'private.wav', 'Initial Title')",
+            [],
+        )?;
+        let ts_op = field_operation(
+            "op-hist-ts",
+            "device-a",
+            1,
+            SyncEntityKind::HistoryItem,
+            "history-del",
+            "timestamp",
+            json!(1),
+        );
+        let title_op = field_operation(
+            "op-hist-title",
+            "device-a",
+            1,
+            SyncEntityKind::HistoryItem,
+            "history-del",
+            "title",
+            json!("Initial Title"),
+        );
+        record_sync_operation_in_transaction(transaction, &ts_op)?;
+        record_sync_operation_in_transaction(transaction, &title_op)?;
+        Ok(())
+    })
+    .unwrap();
+
+    let history = SqliteHistoryStore::with_environment(
+        temp.path().to_path_buf(),
+        Arc::clone(&db),
+        Arc::new(FixedClock),
+        Arc::new(FixedHistoryIds),
+    );
+    let initial_doc: Vec<sona_core::transcription::transcript::TranscriptSegment> =
+        serde_json::from_value(json!([{
+            "id": "seg-1",
+            "text": "initial transcript",
+            "start": 0.0,
+            "end": 1.0,
+            "isFinal": true
+        }]))
+        .unwrap();
+    HistoryMutationRepository::update_transcript(
+        &history,
+        HistoryUpdateTranscriptRequest {
+            history_id: "history-del".to_string(),
+            segments: initial_doc,
+        },
+    )
+    .unwrap();
+
+    // Locally delete both HistoryTranscript and parent HistoryItem at clock 8_000.
+    db.with_rw_transaction(|transaction| {
+        let mut del_transcript = delete_operation(
+            "op-del-transcript",
+            "device-a",
+            2,
+            SyncEntityKind::HistoryTranscript,
+            "history-del",
+        );
+        del_transcript.version.clock.physical_ms = 8_000;
+        let mut del_item = delete_operation(
+            "op-del-item",
+            "device-a",
+            2,
+            SyncEntityKind::HistoryItem,
+            "history-del",
+        );
+        del_item.version.clock.physical_ms = 8_000;
+        record_sync_operation_in_transaction(transaction, &del_transcript)?;
+        record_sync_operation_in_transaction(transaction, &del_item)?;
+        transaction.execute(
+            "DELETE FROM history_transcripts WHERE history_id = 'history-del'",
+            [],
+        )?;
+        transaction.execute("DELETE FROM history_items WHERE id = 'history-del'", [])?;
+        Ok(())
+    })
+    .unwrap();
+
+    // Concurrent remote transcript edit at clock 7_000 loses to local tombstone (8_000), recording DeleteVsWrite.
+    let remote_doc = json!([{
+        "id": "seg-1",
+        "text": "remote edited transcript",
+        "start": 0.0,
+        "end": 1.5,
+        "isFinal": true
+    }]);
+    let mut remote_write = field_operation(
+        "op-remote-transcript",
+        "device-b",
+        1,
+        SyncEntityKind::HistoryTranscript,
+        "history-del",
+        "document",
+        remote_doc,
+    );
+    remote_write.version.clock.physical_ms = 7_000;
+
+    let applied = sync
+        .apply_remote_segment(&SyncRemoteSegment {
+            device_id: "device-b".to_string(),
+            sequence: 1,
+            cipher_hash: "hash-remote-transcript".to_string(),
+            operations: vec![remote_write],
+        })
+        .unwrap();
+    assert_eq!(applied.conflict_count, 1);
+
+    let conflicts = sync.list_conflict_summaries().unwrap();
+    sync.resolve_conflict(
+        &conflicts[0].conflict_id,
+        SyncConflictResolution::UseConflicting,
+        10_000,
+    )
+    .unwrap();
+
+    let (restored_title, restored_segments) = db
+        .with_connection(|connection| {
+            let title: String = connection
+                .query_row(
+                    "SELECT title FROM history_items WHERE id = 'history-del'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(DatabaseError::QueryError)?;
+            let segments: String = connection
+                .query_row(
+                    "SELECT segments FROM history_transcripts WHERE history_id = 'history-del'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(DatabaseError::QueryError)?;
+            Ok((title, segments))
+        })
+        .unwrap();
+    assert_eq!(restored_title, "Initial Title");
+    assert!(restored_segments.contains("remote edited transcript"));
 }

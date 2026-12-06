@@ -10,7 +10,7 @@ import type { AppConfig } from '../types/config';
 import type { SyncActivityTrigger, SyncRunResult, SyncStatusSnapshot } from '../types/sync';
 import { logger } from '../utils/logger';
 import { STORE_KEY_CONFIG, settingsStore } from './storageService';
-import { subscribeToSyncLocalChanges } from './syncLocalChangeBus';
+import { notifyRemoteSyncApplied, subscribeToSyncLocalChanges } from './syncLocalChangeBus';
 import { getSyncStatus, runSyncNow } from './syncOperations';
 import { TauriEvent } from './tauri/events';
 import { listen } from './tauri/platform/events';
@@ -34,6 +34,7 @@ export class SyncRuntimeService {
   private started = false;
   private running = false;
   private queued = false;
+  private activeRunPromise: Promise<void> | null = null;
   private pendingTrigger: SyncActivityTrigger = 'auto';
   private lastSyncAtMs = 0;
   private syncTimer: ReturnType<typeof setTimeout> | null = null;
@@ -146,6 +147,7 @@ export class SyncRuntimeService {
     this.started = false;
     this.running = false;
     this.queued = false;
+    this.activeRunPromise = null;
     this.lastSyncAtMs = 0;
   }
 
@@ -208,6 +210,55 @@ export class SyncRuntimeService {
     }, delayMs);
   }
 
+  async runNowManual(): Promise<SyncRunResult> {
+    if (this.syncTimer) {
+      clearTimeout(this.syncTimer);
+      this.syncTimer = null;
+    }
+    while (this.activeRunPromise) {
+      await this.activeRunPromise.catch(() => undefined);
+    }
+    const previousSnapshot = useSyncStatusStore.getState().snapshot;
+    this.running = true;
+    this.queued = false;
+    if (previousSnapshot.state !== 'disabled') {
+      useSyncStatusStore.getState().setSnapshot({ ...previousSnapshot, state: 'syncing' });
+    }
+    const runPromise = (async () => {
+      try {
+        const result = this.ports?.runSyncNow
+          ? await this.ports.runSyncNow('manual')
+          : this.ports?.transport
+            ? await this.ports.transport.invoke<SyncRunResult>(TauriCommand.sync.runNow, {
+                trigger: 'manual',
+              })
+            : await runSyncNow('manual');
+        this.lastSyncAtMs = Date.now();
+        useSyncStatusStore.getState().setLastRunResult(result);
+        await this.notifySyncResultApplied(result);
+        return result;
+      } finally {
+        this.running = false;
+        this.activeRunPromise = null;
+        const refreshed = await this.refreshStatus();
+        if (refreshed?.lastSuccessAtMs) {
+          this.lastSyncAtMs = Math.max(this.lastSyncAtMs, refreshed.lastSuccessAtMs);
+        }
+        if (
+          (this.queued || (refreshed?.pendingOperationCount ?? 0) > 0) &&
+          this.isAutoSyncEnabled()
+        ) {
+          this.requestSync(LOCAL_CHANGE_DEBOUNCE_MS, 'auto');
+        }
+      }
+    })();
+    this.activeRunPromise = runPromise.then(
+      () => undefined,
+      () => undefined
+    );
+    return runPromise;
+  }
+
   private async runScheduledSync(): Promise<void> {
     if (this.running || this.isBusinessBusy() || !this.isOnline()) {
       this.queued = true;
@@ -226,30 +277,37 @@ export class SyncRuntimeService {
     this.queued = false;
     const trigger = this.pendingTrigger;
     useSyncStatusStore.getState().setSnapshot({ ...snapshot, state: 'syncing' });
-    try {
-      const result = this.ports?.runSyncNow
-        ? await this.ports.runSyncNow(trigger)
-        : this.ports?.transport
-          ? await this.ports.transport.invoke<SyncRunResult>(TauriCommand.sync.runNow, { trigger })
-          : await runSyncNow(trigger);
-      this.lastSyncAtMs = Date.now();
-      useSyncStatusStore.getState().setLastRunResult(result);
-      await this.notifySyncResultApplied(result);
-    } catch (error) {
-      logger.warn('[Sync] Scheduled run failed:', error);
-    } finally {
-      this.running = false;
-      const refreshed = await this.refreshStatus();
-      if (refreshed?.lastSuccessAtMs) {
-        this.lastSyncAtMs = Math.max(this.lastSyncAtMs, refreshed.lastSuccessAtMs);
+    const runPromise = (async () => {
+      try {
+        const result = this.ports?.runSyncNow
+          ? await this.ports.runSyncNow(trigger)
+          : this.ports?.transport
+            ? await this.ports.transport.invoke<SyncRunResult>(TauriCommand.sync.runNow, {
+                trigger,
+              })
+            : await runSyncNow(trigger);
+        this.lastSyncAtMs = Date.now();
+        useSyncStatusStore.getState().setLastRunResult(result);
+        await this.notifySyncResultApplied(result);
+      } catch (error) {
+        logger.warn('[Sync] Scheduled run failed:', error);
+      } finally {
+        this.running = false;
+        this.activeRunPromise = null;
+        const refreshed = await this.refreshStatus();
+        if (refreshed?.lastSuccessAtMs) {
+          this.lastSyncAtMs = Math.max(this.lastSyncAtMs, refreshed.lastSuccessAtMs);
+        }
+        if (
+          (this.queued || (refreshed?.pendingOperationCount ?? 0) > 0) &&
+          this.isAutoSyncEnabled()
+        ) {
+          this.requestSync(LOCAL_CHANGE_DEBOUNCE_MS, 'auto');
+        }
       }
-      if (
-        (this.queued || (refreshed?.pendingOperationCount ?? 0) > 0) &&
-        this.isAutoSyncEnabled()
-      ) {
-        this.requestSync(LOCAL_CHANGE_DEBOUNCE_MS, 'auto');
-      }
-    }
+    })();
+    this.activeRunPromise = runPromise;
+    await runPromise;
   }
 
   private checkPeriodicSync(): void {
@@ -340,6 +398,7 @@ export class SyncRuntimeService {
       return;
     }
     await this.reloadLocalDataAfterRemoteSync();
+    notifyRemoteSyncApplied();
   }
 
   private async reloadLocalDataAfterRemoteSync(): Promise<void> {

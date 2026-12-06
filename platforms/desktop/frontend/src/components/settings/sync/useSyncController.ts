@@ -20,7 +20,6 @@ import {
   previewSyncJoin,
   removeSyncDevice,
   renameCurrentSyncDevice,
-  runSyncNow,
   setSyncPaused,
   testSyncProvider,
   unlockSyncVault,
@@ -222,10 +221,7 @@ export function useSyncController(options: UseSyncControllerOptions = {}) {
 
   const handleRunNow = (): Promise<void> =>
     runAction('run', async () => {
-      const result = await runSyncNow('manual');
-      setLastRunResult(result);
-      await syncRuntimeService.notifySyncResultApplied(result);
-      await syncRuntimeService.refreshStatus();
+      await syncRuntimeService.runNowManual();
       await refreshActivityLogs();
     });
 

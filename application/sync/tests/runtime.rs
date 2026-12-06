@@ -769,3 +769,287 @@ async fn head_sync_skips_redundant_device_listing_for_idle_peers() {
         "Idle peer discovery must only issue 1 prefix scan when remote head.sync shows no new data"
     );
 }
+
+#[tokio::test]
+async fn head_sync_self_heals_when_stale_after_prior_head_write_failure() {
+    let created = test_created_vault();
+    let store = MemoryStore::default();
+    let repo_a = FakeLocalRepository::new(
+        "device-a",
+        vec![operation_with("op-1", "device-a", 1, "v1")],
+    );
+    SyncRuntime::new(&repo_a, &store, &created.vault_key)
+        .run_at(1_000)
+        .await
+        .unwrap();
+
+    let (head_key, stale_head) = store
+        .objects
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(key, _)| key.ends_with("/devices/device-a/head.sync"))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .unwrap();
+
+    // device-b observes seq=1 first so its cursor is at 1.
+    let repo_b = FakeLocalRepository::new("device-b", Vec::new());
+    SyncRuntime::new(&repo_b, &store, &created.vault_key)
+        .run_at(1_500)
+        .await
+        .unwrap();
+    assert_eq!(repo_b.applied_operations().len(), 1);
+
+    repo_a.add_pending(operation_with("op-2", "device-a", 2, "v2"));
+    SyncRuntime::new(&repo_a, &store, &created.vault_key)
+        .run_at(2_000)
+        .await
+        .unwrap();
+
+    // Simulate a previous cycle where segment 2 succeeded locally & remotely, but head.sync stayed at seq 1.
+    store
+        .objects
+        .lock()
+        .unwrap()
+        .insert(head_key.to_string(), stale_head.clone());
+
+    // Because head.sync still claims seq=1, device-b skips device-a and stays at 1 op.
+    SyncRuntime::new(&repo_b, &store, &created.vault_key)
+        .run_at(2_500)
+        .await
+        .unwrap();
+    assert_eq!(repo_b.applied_operations().len(), 1);
+
+    // Next cycle on device-a has 0 pending ops (state_changed == false), yet must heal stale head.sync.
+    SyncRuntime::new(&repo_a, &store, &created.vault_key)
+        .run_at(3_000)
+        .await
+        .unwrap();
+
+    let healed_head = store
+        .objects
+        .lock()
+        .unwrap()
+        .get(&head_key)
+        .unwrap()
+        .clone();
+    assert_ne!(healed_head.1, stale_head.1);
+
+    // Now device-b sees updated head.sync (seq=2) and pulls op-2.
+    SyncRuntime::new(&repo_b, &store, &created.vault_key)
+        .run_at(4_000)
+        .await
+        .unwrap();
+    let applied_ids = repo_b
+        .applied_operations()
+        .into_iter()
+        .map(|op| op.operation_id)
+        .collect::<Vec<_>>();
+    assert_eq!(applied_ids, vec!["op-1", "op-2"]);
+}
+
+#[tokio::test]
+async fn find_existing_segment_recovers_after_crash_even_with_newer_local_edits() {
+    let created = test_created_vault();
+    let store = MemoryStore::default();
+    let op1 = operation_with("op-1", "device-a", 1, "first");
+    let op2 = operation_with("op-2", "device-a", 2, "second");
+
+    // Simulate seq=1 uploaded remotely just before a local crash (before mark_segment_published committed).
+    let pre_crash_repo = FakeLocalRepository::new("device-a", vec![op1.clone()]);
+    SyncRuntime::new(&pre_crash_repo, &store, &created.vault_key)
+        .run_at(1_000)
+        .await
+        .unwrap();
+
+    // After restart, device-a still has next_sequence=1, op1 still in outbox, PLUS a newer edit op2.
+    let recovered_repo = FakeLocalRepository::new("device-a", vec![op1, op2]);
+    let summary = SyncRuntime::new(&recovered_repo, &store, &created.vault_key)
+        .run_at(2_000)
+        .await
+        .unwrap();
+
+    assert_eq!(summary.published_operation_count, 2);
+    assert_eq!(
+        recovered_repo.load_runtime_state().unwrap().next_sequence,
+        3
+    );
+    assert!(
+        recovered_repo
+            .load_pending_operations(SyncPresetV1::Standard, 256, usize::MAX)
+            .unwrap()
+            .is_empty()
+    );
+
+    let repo_b = FakeLocalRepository::new("device-b", Vec::new());
+    SyncRuntime::new(&repo_b, &store, &created.vault_key)
+        .run_at(3_000)
+        .await
+        .unwrap();
+    let applied_ids = repo_b
+        .applied_operations()
+        .into_iter()
+        .map(|op| op.operation_id)
+        .collect::<Vec<_>>();
+    assert_eq!(applied_ids, vec!["op-1", "op-2"]);
+}
+
+#[tokio::test]
+async fn pull_remote_segments_chunks_more_than_64_segments() {
+    let created = test_created_vault();
+    let store = MemoryStore::default();
+    let repo_b = FakeLocalRepository::new("device-b", Vec::new());
+
+    for seq in 1..=70u64 {
+        repo_b.add_pending(operation_with(
+            &format!("op-{seq}"),
+            "device-b",
+            seq,
+            &format!("value-{seq}"),
+        ));
+        SyncRuntime::new(&repo_b, &store, &created.vault_key)
+            .run_at(1_000 + seq * 10)
+            .await
+            .unwrap();
+    }
+
+    let repo_a = FakeLocalRepository::new("device-a", Vec::new());
+    let summary = SyncRuntime::new(&repo_a, &store, &created.vault_key)
+        .run_at(10_000)
+        .await
+        .unwrap();
+
+    assert_eq!(summary.pulled_segment_count, 70);
+    assert_eq!(repo_a.applied_operations().len(), 70);
+    assert_eq!(
+        repo_a
+            .load_runtime_state()
+            .unwrap()
+            .remote_cursors
+            .get("device-b")
+            .map(|cursor| cursor.sequence),
+        Some(70)
+    );
+}
+
+#[tokio::test]
+async fn publish_checkpoint_rejects_objects_exceeding_max_remote_object_bytes() {
+    let created = test_created_vault();
+    let store = MemoryStore::default();
+    let repo_a = FakeLocalRepository::new("device-a", Vec::new());
+    {
+        let mut inner = repo_a.inner.lock().unwrap();
+        inner.runtime.next_sequence = 4;
+        inner.runtime.previous_cipher_hash = Some("hash-3".to_string());
+    }
+    repo_a.require_checkpoint();
+
+    // Generate incompressible base64 strings (~38 MiB each * 3 = ~114 MiB JSON -> >72 MiB compressed).
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    for idx in 0..3u64 {
+        let mut raw = vec![0u8; 38 * 1024 * 1024];
+        let mut state: u64 =
+            0x9e37_79b9_7f4a_7c15u64 ^ (idx + 1).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        for byte in &mut raw {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            *byte = ALPHABET[(state as usize) & 63];
+        }
+        let text = String::from_utf8(raw).unwrap();
+        let mut op = operation_with(&format!("big-op-{idx}"), "device-a", idx + 1, "");
+        op.kind = SyncOperationKind::SetField {
+            field: "name".to_string(),
+            value: json!(text),
+        };
+        repo_a.inner.lock().unwrap().checkpoint_operations.push(op);
+    }
+
+    let err = SyncRuntime::new(&repo_a, &store, &created.vault_key)
+        .run_at(2_000)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, SyncError::Protocol(_) | SyncError::Crypto(_)),
+        "expected oversized checkpoint rejection, got: {err:?}"
+    );
+    assert_eq!(store.object_count(), 0);
+}
+
+struct DisappearingSegmentStore {
+    inner: MemoryStore,
+}
+
+#[async_trait]
+impl SyncObjectStore for DisappearingSegmentStore {
+    async fn probe(&self) -> Result<SyncObjectStoreCapabilities, SyncError> {
+        self.inner.probe().await
+    }
+
+    async fn list(
+        &self,
+        prefix: &SyncObjectPrefix,
+        continuation: Option<&str>,
+    ) -> Result<SyncListPage, SyncError> {
+        self.inner.list(prefix, continuation).await
+    }
+
+    async fn list_child_prefixes(
+        &self,
+        prefix: &SyncObjectPrefix,
+    ) -> Result<sona_core::sync::SyncChildPrefixList, SyncError> {
+        self.inner.list_child_prefixes(prefix).await
+    }
+
+    async fn get(&self, key: &SyncObjectKey) -> Result<Option<SyncObject>, SyncError> {
+        if key.as_str().contains("/segments/") {
+            return Ok(None);
+        }
+        self.inner.get(key).await
+    }
+
+    async fn put_if_absent(
+        &self,
+        key: &SyncObjectKey,
+        bytes: Bytes,
+    ) -> Result<SyncPutResult, SyncError> {
+        self.inner.put_if_absent(key, bytes).await
+    }
+
+    async fn compare_and_swap(
+        &self,
+        key: &SyncObjectKey,
+        expected_etag: Option<&str>,
+        bytes: Bytes,
+    ) -> Result<SyncPutResult, SyncError> {
+        self.inner.compare_and_swap(key, expected_etag, bytes).await
+    }
+
+    async fn delete(
+        &self,
+        key: &SyncObjectKey,
+        expected_etag: Option<&str>,
+    ) -> Result<SyncDeleteResult, SyncError> {
+        self.inner.delete(key, expected_etag).await
+    }
+}
+
+#[tokio::test]
+async fn pull_remote_segments_returns_transient_conflict_when_segment_disappears() {
+    let created = test_created_vault();
+    let store = MemoryStore::default();
+    let repo_b =
+        FakeLocalRepository::new("device-b", vec![operation_with("op-1", "device-b", 1, "b")]);
+    SyncRuntime::new(&repo_b, &store, &created.vault_key)
+        .run_at(1_000)
+        .await
+        .unwrap();
+
+    let disappearing_store = DisappearingSegmentStore { inner: store };
+    let repo_a = FakeLocalRepository::new("device-a", Vec::new());
+    let err = SyncRuntime::new(&repo_a, &disappearing_store, &created.vault_key)
+        .run_at(2_000)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, SyncError::TransientConflict(_)));
+}

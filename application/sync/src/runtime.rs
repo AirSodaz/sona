@@ -5,7 +5,7 @@ use futures_util::stream::{self, StreamExt};
 use sha2::{Digest, Sha256};
 use sona_core::sync::{
     MAX_SYNC_CLOCK_SKEW_MS, SyncCausalContext, SyncDeleteResult, SyncDeviceCursor, SyncError,
-    SyncLocalRepository, SyncLocalRuntimeState, SyncObjectKey, SyncObjectMetadata,
+    SyncLocalRepository, SyncLocalRuntimeState, SyncObject, SyncObjectKey, SyncObjectMetadata,
     SyncObjectPrefix, SyncObjectStore, SyncPublishedCheckpoint, SyncPublishedSegment,
     SyncPutResult, SyncRemoteSegment, SyncRunResult,
 };
@@ -23,6 +23,8 @@ use crate::{
 const SEGMENT_RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
 const TOMBSTONE_RETENTION_MS: u64 = 90 * 24 * 60 * 60 * 1_000;
 const MAX_SEGMENTS_PER_RUN: usize = 64;
+const MAX_PULL_SEGMENTS_PER_BATCH: usize = 64;
+const MAX_REMOTE_OBJECT_BYTES: usize = 72 * 1024 * 1024;
 
 /// Downloads and validates the remote state needed to preview joining a vault.
 /// The returned batches are not applied to a local repository.
@@ -202,16 +204,31 @@ impl<'a> SyncRuntime<'a> {
     }
 
     pub async fn run_at(&self, now_ms: u64) -> Result<SyncRunResult, SyncError> {
-        self.run_internal(now_ms, false).await
+        self.run_internal(now_ms, false, None).await
+    }
+
+    /// Runs a sync cycle reusing an already-fetched local `head.sync` object (e.g. from revocation check).
+    pub async fn run_with_prefetched_local_head_at(
+        &self,
+        now_ms: u64,
+        prefetched_local_head: Option<Option<SyncObject>>,
+    ) -> Result<SyncRunResult, SyncError> {
+        self.run_internal(now_ms, false, prefetched_local_head)
+            .await
     }
 
     /// Pulls and applies remote checkpoints and segments without pushing local
     /// operations, checkpoints, or device head metadata.
     pub async fn run_pull_only_at(&self, now_ms: u64) -> Result<SyncRunResult, SyncError> {
-        self.run_internal(now_ms, true).await
+        self.run_internal(now_ms, true, None).await
     }
 
-    async fn run_internal(&self, now_ms: u64, pull_only: bool) -> Result<SyncRunResult, SyncError> {
+    async fn run_internal(
+        &self,
+        now_ms: u64,
+        pull_only: bool,
+        prefetched_local_head: Option<Option<SyncObject>>,
+    ) -> Result<SyncRunResult, SyncError> {
         let mut state = self.local.load_runtime_state()?;
         validate_runtime_state(&state)?;
         let mut result = SyncRunResult::default();
@@ -247,8 +264,14 @@ impl<'a> SyncRuntime<'a> {
             self.collect_garbage(&state, now_ms).await?;
         }
 
-        self.publish_local_head_if_needed(&state, &discovery, now_ms, &result)
-            .await?;
+        self.publish_local_head_if_needed(
+            &state,
+            &discovery,
+            prefetched_local_head,
+            now_ms,
+            &result,
+        )
+        .await?;
 
         Ok(result)
     }
@@ -411,10 +434,9 @@ impl<'a> SyncRuntime<'a> {
         }
 
         for (device_id, (parsed, key)) in latest_by_device {
-            let object =
-                self.remote.get(&key).await?.ok_or_else(|| {
-                    protocol_error(format!("Remote checkpoint disappeared: {key}."))
-                })?;
+            let object = self.remote.get(&key).await?.ok_or_else(|| {
+                transient_conflict(format!("Remote checkpoint disappeared: {key}."))
+            })?;
             let actual_hash = cipher_hash(&object.bytes);
             if actual_hash != parsed.cipher_hash {
                 return Err(protocol_error(format!(
@@ -516,61 +538,61 @@ impl<'a> SyncRuntime<'a> {
             return Ok(());
         }
 
-        let fetched = stream::iter(to_fetch.into_iter().map(|(parsed, key)| async move {
-            let object = self
-                .remote
-                .get(&key)
-                .await?
-                .ok_or_else(|| protocol_error(format!("Remote segment disappeared: {key}.")))?;
-            Ok::<_, SyncError>((parsed, key, object))
-        }))
-        .buffered(4)
-        .collect::<Vec<_>>()
-        .await;
+        for batch in to_fetch.chunks(MAX_PULL_SEGMENTS_PER_BATCH) {
+            let fetched = stream::iter(batch.iter().cloned().map(|(parsed, key)| async move {
+                let object = self.remote.get(&key).await?.ok_or_else(|| {
+                    transient_conflict(format!("Remote segment disappeared: {key}."))
+                })?;
+                Ok::<_, SyncError>((parsed, key, object))
+            }))
+            .buffered(4)
+            .collect::<Vec<_>>()
+            .await;
 
-        let mut next_cursors = state.remote_cursors.clone();
-        let mut validated_segments = Vec::with_capacity(fetched.len());
-        for item in fetched {
-            let (parsed, key, object) = item?;
-            let cursor = next_cursors
-                .get(&parsed.device_id)
-                .cloned()
-                .unwrap_or_default();
-            let actual_hash = cipher_hash(&object.bytes);
-            if actual_hash != parsed.cipher_hash {
-                return Err(protocol_error(format!(
-                    "Remote segment cipher hash does not match its key: {key}."
-                )));
-            }
-            let aad_key =
-                segment_aad_key_parts(&state.vault_id, &parsed.device_id, parsed.sequence)?;
-            let segment: SyncSegmentV1 =
-                open_json(self.vault_key, aad_key.as_str().as_bytes(), &object.bytes)?;
-            segment.validate()?;
-            validate_remote_segment(&segment, &parsed, &cursor, &state.vault_id)?;
-            next_cursors.insert(
-                parsed.device_id.clone(),
-                SyncDeviceCursor {
+            let mut next_cursors = state.remote_cursors.clone();
+            let mut validated_segments = Vec::with_capacity(fetched.len());
+            for item in fetched {
+                let (parsed, key, object) = item?;
+                let cursor = next_cursors
+                    .get(&parsed.device_id)
+                    .cloned()
+                    .unwrap_or_default();
+                let actual_hash = cipher_hash(&object.bytes);
+                if actual_hash != parsed.cipher_hash {
+                    return Err(protocol_error(format!(
+                        "Remote segment cipher hash does not match its key: {key}."
+                    )));
+                }
+                let aad_key =
+                    segment_aad_key_parts(&state.vault_id, &parsed.device_id, parsed.sequence)?;
+                let segment: SyncSegmentV1 =
+                    open_json(self.vault_key, aad_key.as_str().as_bytes(), &object.bytes)?;
+                segment.validate()?;
+                validate_remote_segment(&segment, &parsed, &cursor, &state.vault_id)?;
+                next_cursors.insert(
+                    parsed.device_id.clone(),
+                    SyncDeviceCursor {
+                        sequence: parsed.sequence,
+                        cipher_hash: parsed.cipher_hash.clone(),
+                    },
+                );
+                validated_segments.push(SyncRemoteSegment {
+                    device_id: parsed.device_id,
                     sequence: parsed.sequence,
-                    cipher_hash: parsed.cipher_hash.clone(),
-                },
-            );
-            validated_segments.push(SyncRemoteSegment {
-                device_id: parsed.device_id,
-                sequence: parsed.sequence,
-                cipher_hash: parsed.cipher_hash,
-                operations: segment.operations,
-            });
-        }
+                    cipher_hash: parsed.cipher_hash,
+                    operations: segment.operations,
+                });
+            }
 
-        let pulled_count = validated_segments.len() as u64;
-        let applied = self
-            .local
-            .apply_remote_segments_batch(&state.scope, &validated_segments)?;
-        state.remote_cursors = next_cursors;
-        result.pulled_segment_count += pulled_count;
-        result.applied_operation_count += applied.applied_operation_count;
-        result.conflict_count += applied.conflict_count;
+            let pulled_count = validated_segments.len() as u64;
+            let applied = self
+                .local
+                .apply_remote_segments_batch(&state.scope, &validated_segments)?;
+            state.remote_cursors = next_cursors;
+            result.pulled_segment_count += pulled_count;
+            result.applied_operation_count += applied.applied_operation_count;
+            result.conflict_count += applied.conflict_count;
+        }
 
         Ok(())
     }
@@ -640,10 +662,10 @@ impl<'a> SyncRuntime<'a> {
         let local_objects = self
             .ensure_local_device_objects(state, local_device_listed, local_device_objects, now_ms)
             .await?;
-        if let Some((hash, encrypted_bytes)) =
-            self.find_existing_segment(&segment, local_objects).await?
+        if let Some((existing, hash, encrypted_bytes)) =
+            self.find_existing_segment(state, local_objects).await?
         {
-            self.finish_segment_publish(segment, hash, encrypted_bytes, state, result)?;
+            self.finish_segment_publish(existing, hash, encrypted_bytes, state, result)?;
             return Ok(true);
         }
 
@@ -687,43 +709,50 @@ impl<'a> SyncRuntime<'a> {
 
     async fn find_existing_segment(
         &self,
-        intended: &SyncSegmentV1,
+        state: &SyncLocalRuntimeState,
         device_objects: &[SyncObjectMetadata],
-    ) -> Result<Option<(String, u64)>, SyncError> {
+    ) -> Result<Option<(SyncSegmentV1, String, u64)>, SyncError> {
         let mut candidates = Vec::new();
         for metadata in device_objects {
-            let Some(parsed) = parse_segment_key(&metadata.key, &intended.vault_id)? else {
+            let Some(parsed) = parse_segment_key(&metadata.key, &state.vault_id)? else {
                 continue;
             };
-            if parsed.device_id == intended.device_id && parsed.sequence == intended.sequence {
+            if parsed.device_id == state.device_id && parsed.sequence == state.next_sequence {
                 candidates.push((parsed, metadata.key.clone()));
             }
         }
         candidates.sort_by(|(left, _), (right, _)| left.cipher_hash.cmp(&right.cipher_hash));
 
         if let Some((parsed, key)) = candidates.into_iter().next() {
-            let object = self
-                .remote
-                .get(&key)
-                .await?
-                .ok_or_else(|| protocol_error(format!("Remote segment disappeared: {key}.")))?;
+            let object =
+                self.remote.get(&key).await?.ok_or_else(|| {
+                    transient_conflict(format!("Remote segment disappeared: {key}."))
+                })?;
             if cipher_hash(&object.bytes) != parsed.cipher_hash {
                 return Err(protocol_error(format!(
                     "Remote segment cipher hash does not match its key: {key}."
                 )));
             }
             let aad_key =
-                segment_aad_key_parts(&intended.vault_id, &intended.device_id, intended.sequence)?;
+                segment_aad_key_parts(&state.vault_id, &state.device_id, state.next_sequence)?;
             let existing: SyncSegmentV1 =
                 open_json(self.vault_key, aad_key.as_str().as_bytes(), &object.bytes)?;
             existing.validate()?;
-            if !same_segment_payload(&existing, intended) {
+            if existing.vault_id != state.vault_id
+                || existing.device_id != state.device_id
+                || existing.sequence != state.next_sequence
+                || existing.previous_cipher_hash != state.previous_cipher_hash
+            {
                 return Err(protocol_error(format!(
-                    "Remote device sequence {} already contains different operations.",
-                    intended.sequence
+                    "Remote device sequence {} metadata does not match local chain.",
+                    state.next_sequence
                 )));
             }
-            return Ok(Some((parsed.cipher_hash, object.bytes.len() as u64)));
+            return Ok(Some((
+                existing,
+                parsed.cipher_hash,
+                object.bytes.len() as u64,
+            )));
         }
         Ok(None)
     }
@@ -830,6 +859,13 @@ impl<'a> SyncRuntime<'a> {
             &checkpoint,
             MAX_CHECKPOINT_PLAINTEXT_BYTES,
         )?);
+        if sealed.len() > MAX_REMOTE_OBJECT_BYTES {
+            return Err(protocol_error(format!(
+                "Encrypted checkpoint size {} exceeds maximum remote object limit {}.",
+                sealed.len(),
+                MAX_REMOTE_OBJECT_BYTES
+            )));
+        }
         let hash = cipher_hash(&sealed);
         let key = checkpoint_object_key(
             &checkpoint.vault_id,
@@ -944,23 +980,29 @@ impl<'a> SyncRuntime<'a> {
         &self,
         state: &SyncLocalRuntimeState,
         discovery: &RemoteDiscovery,
+        prefetched_local_head: Option<Option<SyncObject>>,
         now_ms: u64,
         result: &SyncRunResult,
     ) -> Result<(), SyncError> {
         let head_key = device_head_object_key(&state.vault_id, &state.device_id)?;
         let registry_subkey = derive_device_registry_subkey(self.vault_key, &state.vault_id)?;
-        let existing_head = if discovery.local_device_listed {
-            self.remote.get(&head_key).await?
-        } else {
-            None
+        let existing_head = match prefetched_local_head {
+            Some(prefetched) => prefetched,
+            None if discovery.local_device_listed => self.remote.get(&head_key).await?,
+            None => None,
         };
-        let state_changed = result.pushed_segment_count > 0
-            || result.checkpoint_published
-            || result.pulled_segment_count > 0
-            || result.pulled_checkpoint_count > 0;
-        if existing_head.is_some() && !state_changed {
-            return Ok(());
-        }
+
+        let latest_segment_sequence = state.next_sequence.checked_sub(1).filter(|seq| *seq > 0);
+        let latest_checkpoint_sequence = if result.checkpoint_published {
+            latest_segment_sequence
+        } else {
+            state.last_checkpoint_sequence
+        };
+        let observed_sequences: BTreeMap<String, u64> = state
+            .remote_cursors
+            .iter()
+            .map(|(device_id, cursor)| (device_id.clone(), cursor.sequence))
+            .collect();
 
         let (had_head, existing_etag) = if let Some(object) = existing_head {
             let decoded = open_device_head(
@@ -974,6 +1016,12 @@ impl<'a> SyncRuntime<'a> {
                     "This device has been revoked from the sync vault.",
                 ));
             }
+            let head_in_sync = decoded.latest_segment_sequence == latest_segment_sequence
+                && decoded.latest_checkpoint_sequence == latest_checkpoint_sequence
+                && decoded.observed_sequences == observed_sequences;
+            if head_in_sync {
+                return Ok(());
+            }
             (true, object.metadata.etag)
         } else {
             (false, None)
@@ -984,17 +1032,6 @@ impl<'a> SyncRuntime<'a> {
             return Ok(());
         }
 
-        let latest_segment_sequence = state.next_sequence.checked_sub(1).filter(|seq| *seq > 0);
-        let latest_checkpoint_sequence = if result.checkpoint_published {
-            latest_segment_sequence
-        } else {
-            state.last_checkpoint_sequence
-        };
-        let observed_sequences = state
-            .remote_cursors
-            .iter()
-            .map(|(device_id, cursor)| (device_id.clone(), cursor.sequence))
-            .collect();
         let head = DeviceHeadV1 {
             device_id: state.device_id.clone(),
             latest_segment_sequence,
@@ -1015,7 +1052,7 @@ impl<'a> SyncRuntime<'a> {
         match outcome {
             SyncPutResult::Created { .. } => Ok(()),
             SyncPutResult::AlreadyExists { .. } | SyncPutResult::Conflict { .. } => Err(
-                protocol_error("Remote device head changed concurrently; retry sync."),
+                transient_conflict("Remote device head changed concurrently; retry sync."),
             ),
         }
     }
@@ -1037,10 +1074,9 @@ impl<'a> SyncRuntime<'a> {
         candidates.sort_by(|(left, _), (right, _)| left.cipher_hash.cmp(&right.cipher_hash));
 
         if let Some((parsed, key)) = candidates.into_iter().next() {
-            let object =
-                self.remote.get(&key).await?.ok_or_else(|| {
-                    protocol_error(format!("Remote checkpoint disappeared: {key}."))
-                })?;
+            let object = self.remote.get(&key).await?.ok_or_else(|| {
+                transient_conflict(format!("Remote checkpoint disappeared: {key}."))
+            })?;
             if cipher_hash(&object.bytes) != parsed.cipher_hash {
                 return Err(protocol_error(format!(
                     "Remote checkpoint cipher hash does not match its key: {key}."
@@ -1058,9 +1094,13 @@ impl<'a> SyncRuntime<'a> {
                 MAX_CHECKPOINT_PLAINTEXT_BYTES,
             )?;
             existing.validate()?;
-            if !same_checkpoint_payload(&existing, intended) {
+            if existing.vault_id != intended.vault_id
+                || existing.device_id != intended.device_id
+                || existing.sequence != intended.sequence
+                || existing.covered_segment_cipher_hash != intended.covered_segment_cipher_hash
+            {
                 return Err(protocol_error(format!(
-                    "Remote checkpoint sequence {} contains a different snapshot.",
+                    "Remote checkpoint sequence {} contains incompatible metadata.",
                     intended.sequence
                 )));
             }
@@ -1406,25 +1446,6 @@ fn validate_remote_checkpoint(
     Ok(())
 }
 
-fn same_segment_payload(left: &SyncSegmentV1, right: &SyncSegmentV1) -> bool {
-    left.protocol_version == right.protocol_version
-        && left.vault_id == right.vault_id
-        && left.device_id == right.device_id
-        && left.sequence == right.sequence
-        && left.previous_cipher_hash == right.previous_cipher_hash
-        && left.operations == right.operations
-}
-
-fn same_checkpoint_payload(left: &SyncCheckpointV1, right: &SyncCheckpointV1) -> bool {
-    left.protocol_version == right.protocol_version
-        && left.vault_id == right.vault_id
-        && left.device_id == right.device_id
-        && left.sequence == right.sequence
-        && left.covered_segment_cipher_hash == right.covered_segment_cipher_hash
-        && left.causal_context == right.causal_context
-        && left.operations == right.operations
-}
-
 fn validate_runtime_state(state: &SyncLocalRuntimeState) -> Result<(), SyncError> {
     if state.vault_id.trim().is_empty() || state.device_id.trim().is_empty() {
         return Err(protocol_error(
@@ -1491,4 +1512,8 @@ fn cipher_hash(bytes: &[u8]) -> String {
 
 fn protocol_error(message: impl Into<String>) -> SyncError {
     SyncError::Protocol(message.into())
+}
+
+fn transient_conflict(message: impl Into<String>) -> SyncError {
+    SyncError::TransientConflict(message.into())
 }

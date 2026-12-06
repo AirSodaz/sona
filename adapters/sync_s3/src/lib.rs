@@ -595,15 +595,7 @@ impl SyncObjectStore for S3ObjectStore {
             .map_err(|e| store_error(format!("Failed to read S3 list response: {e}")))?;
 
         if !status.is_success() {
-            if let Ok(err) = parse_error_response(&body_text) {
-                return Err(store_error(format!(
-                    "S3 ListObjects failed: {} - {}",
-                    err.code, err.message
-                )));
-            }
-            return Err(store_error(format!(
-                "S3 ListObjects failed with status {status}: {body_text}"
-            )));
+            return Err(s3_status_error("ListObjects", status, &body_text));
         }
 
         let output = parse_list_objects_v2_response(&body_text, &self.config.remote_root)?;
@@ -674,15 +666,7 @@ impl SyncObjectStore for S3ObjectStore {
                 .await
                 .map_err(|e| store_error(format!("Failed to read S3 list response: {e}")))?;
             if !status.is_success() {
-                if let Ok(err) = parse_error_response(&body_text) {
-                    return Err(store_error(format!(
-                        "S3 ListObjects failed: {} - {}",
-                        err.code, err.message
-                    )));
-                }
-                return Err(store_error(format!(
-                    "S3 ListObjects failed with status {status}: {body_text}"
-                )));
+                return Err(s3_status_error("ListObjects", status, &body_text));
             }
             let output = parse_list_objects_v2_response(&body_text, &self.config.remote_root)?;
             for cp in output.common_prefixes {
@@ -725,9 +709,7 @@ impl SyncObjectStore for S3ObjectStore {
             return Ok(None);
         }
         if !status.is_success() {
-            return Err(store_error(format!(
-                "S3 HeadObject failed with status {status}"
-            )));
+            return Err(s3_status_error("HeadObject", status, ""));
         }
         let etag = resp
             .headers()
@@ -761,18 +743,12 @@ impl SyncObjectStore for S3ObjectStore {
 
         if !status.is_success() {
             let body_text = resp.text().await.unwrap_or_default();
-            if let Ok(err) = parse_error_response(&body_text) {
-                if err.code == "NoSuchKey" {
-                    return Ok(None);
-                }
-                return Err(store_error(format!(
-                    "S3 GetObject failed: {} - {}",
-                    err.code, err.message
-                )));
+            if let Ok(err) = parse_error_response(&body_text)
+                && err.code == "NoSuchKey"
+            {
+                return Ok(None);
             }
-            return Err(store_error(format!(
-                "S3 GetObject failed with status {status}"
-            )));
+            return Err(s3_status_error("GetObject", status, &body_text));
         }
 
         let etag = resp
@@ -912,15 +888,9 @@ impl SyncObjectStore for S3ObjectStore {
             if err.code == "PreconditionFailed" {
                 return Ok(SyncDeleteResult::Conflict { current_etag: None });
             }
-            return Err(store_error(format!(
-                "S3 DeleteObject failed: {} - {}",
-                err.code, err.message
-            )));
         }
 
-        Err(store_error(format!(
-            "S3 DeleteObject failed with status {status}: {body_text}"
-        )))
+        Err(s3_status_error("DeleteObject", status, &body_text))
     }
 }
 
@@ -1004,22 +974,16 @@ impl S3ObjectStore {
             if err.code == "FileAlreadyExists" || err.code == "ObjectAlreadyExists" {
                 return Ok(SyncPutResult::AlreadyExists { etag: None });
             }
-            return Err(store_error(format!(
-                "S3 PutObject failed: {} - {}",
-                err.code, err.message
-            )));
         }
 
-        Err(store_error(format!(
-            "S3 PutObject failed with status {status}: {body_text}"
-        )))
+        Err(s3_status_error("PutObject", status, &body_text))
     }
 
     async fn recover_ambiguous_put(
         &self,
         key: &SyncObjectKey,
         expected_bytes: &[u8],
-        is_conditional_create: bool,
+        _is_conditional_create: bool,
         put_error: SyncError,
     ) -> Result<SyncPutResult, SyncError> {
         const LIGHTWEIGHT_HEAD_RECOVERY_THRESHOLD_BYTES: usize = 1024 * 1024;
@@ -1029,27 +993,15 @@ impl S3ObjectStore {
             && metadata.size == expected_bytes.len() as u64
             && metadata.etag.is_some()
         {
-            return if is_conditional_create {
-                Ok(SyncPutResult::AlreadyExists {
-                    etag: metadata.etag,
-                })
-            } else {
-                Ok(SyncPutResult::Created {
-                    etag: metadata.etag,
-                })
-            };
+            return Ok(SyncPutResult::Created {
+                etag: metadata.etag,
+            });
         }
         match self.get(key).await {
             Ok(Some(object)) if object.bytes.as_ref() == expected_bytes => {
-                if is_conditional_create {
-                    Ok(SyncPutResult::AlreadyExists {
-                        etag: object.metadata.etag,
-                    })
-                } else {
-                    Ok(SyncPutResult::Created {
-                        etag: object.metadata.etag,
-                    })
-                }
+                Ok(SyncPutResult::Created {
+                    etag: object.metadata.etag,
+                })
             }
             Ok(Some(_)) => Err(store_error(format!(
                 "S3 PUT response was lost and the stored object differs: {put_error}"
@@ -1072,6 +1024,38 @@ fn parse_server_date_ms(response: &Response) -> Option<u64> {
 fn is_content_addressed_sync_object(key: &SyncObjectKey) -> bool {
     let s = key.as_str();
     s.ends_with(".sync") && (s.contains("/segments/") || s.contains("/checkpoints/"))
+}
+
+fn is_s3_auth_error_code(code: &str) -> bool {
+    matches!(
+        code,
+        "InvalidAccessKeyId"
+            | "SignatureDoesNotMatch"
+            | "AccessDenied"
+            | "InvalidToken"
+            | "ExpiredToken"
+    )
+}
+
+fn s3_status_error(operation: &str, status: StatusCode, body_text: &str) -> SyncError {
+    let is_http_auth = status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN;
+    if let Ok(err) = parse_error_response(body_text) {
+        let message = format!("S3 {operation} failed: {} - {}", err.code, err.message);
+        if is_http_auth || is_s3_auth_error_code(&err.code) {
+            return SyncError::ObjectStoreAuth(message);
+        }
+        return store_error(message);
+    }
+    let message = if body_text.is_empty() {
+        format!("S3 {operation} failed with status {status}")
+    } else {
+        format!("S3 {operation} failed with status {status}: {body_text}")
+    };
+    if is_http_auth {
+        SyncError::ObjectStoreAuth(message)
+    } else {
+        store_error(message)
+    }
 }
 
 fn store_error(message: impl Into<String>) -> SyncError {

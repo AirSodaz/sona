@@ -12,7 +12,7 @@ import {
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { syncRuntimeService } from '../services/syncRuntimeService';
-import { runSyncNow, setSyncPaused } from '../services/tauri/sync';
+import { setSyncPaused } from '../services/tauri/sync';
 import { useUIConfig } from '../stores/configStore';
 import { useSyncStatusStore } from '../stores/syncStatusStore';
 import { matchedScopeTemplate, resolveScopeFromStatus } from './settings/sync/syncScope';
@@ -54,7 +54,6 @@ export function SyncHeaderPill({
   const isLoaded = useSyncStatusStore((state) => state.isLoaded);
   const lastRunResult = useSyncStatusStore((state) => state.lastRunResult);
   const setStatus = useSyncStatusStore((state) => state.setSnapshot);
-  const setLastRunResult = useSyncStatusStore((state) => state.setLastRunResult);
 
   const [isOpen, setIsOpen] = React.useState(false);
   const [isActionBusy, setIsActionBusy] = React.useState(false);
@@ -90,10 +89,7 @@ export function SyncHeaderPill({
   const handleRunNow = async () => {
     setIsActionBusy(true);
     try {
-      const result = await runSyncNow('manual');
-      setLastRunResult(result);
-      await syncRuntimeService.notifySyncResultApplied?.(result);
-      await syncRuntimeService.refreshStatus();
+      await syncRuntimeService.runNowManual();
     } catch {
       // Error is caught and surfaced in status store
     } finally {

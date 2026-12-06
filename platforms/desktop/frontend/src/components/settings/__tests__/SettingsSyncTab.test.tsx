@@ -60,6 +60,7 @@ vi.mock('../../../services/syncRuntimeService', () => ({
     refreshStatus: vi.fn().mockResolvedValue(null),
     notifySyncResultApplied: vi.fn().mockResolvedValue(undefined),
     requestSync: vi.fn(),
+    runNowManual: (...args: unknown[]) => testContext.runSyncNow(...args),
   },
 }));
 

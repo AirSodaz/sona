@@ -2,7 +2,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useSyncStatusStore } from '../../stores/syncStatusStore';
 import type { SyncStatusSnapshot } from '../../types/sync';
 import { syncRuntimeService } from '../syncRuntimeService';
-import { notifySyncLocalChangeForCommand } from '../tauri/syncLocalChangeBus';
+import {
+  notifySyncLocalChangeForCommand,
+  subscribeToRemoteSyncApplied,
+} from '../tauri/syncLocalChangeBus';
 
 const testContext = vi.hoisted(() => {
   const transcriptListeners = new Set<(state: any, previous: any) => void>();
@@ -282,5 +285,63 @@ describe('syncRuntimeService', () => {
     syncRuntimeService.requestSync(0, 'manual');
     await vi.advanceTimersByTimeAsync(0);
     expect(testContext.runNow).not.toHaveBeenCalled();
+  });
+
+  it('serializes runNowManual behind an in-flight scheduled sync without throwing already-running', async () => {
+    let resolveFirstRun!: (value: unknown) => void;
+    const firstRunDeferred = new Promise((resolve) => {
+      resolveFirstRun = resolve;
+    });
+    const manualResult = {
+      pulledSegmentCount: 1,
+      pulledCheckpointCount: 0,
+      pushedSegmentCount: 0,
+      appliedOperationCount: 2,
+      publishedOperationCount: 0,
+      conflictCount: 0,
+      checkpointPublished: false,
+      triggeredAtMs: 2_000,
+    };
+
+    syncRuntimeService.init();
+    await flushStartup();
+    testContext.runNow.mockClear();
+
+    testContext.runNow
+      .mockImplementationOnce(() => firstRunDeferred)
+      .mockResolvedValueOnce(manualResult);
+
+    // Start an in-flight scheduled run.
+    notifySyncLocalChangeForCommand('project_update');
+    await vi.advanceTimersByTimeAsync(5_000);
+    await Promise.resolve();
+    expect(testContext.runNow).toHaveBeenCalledTimes(1);
+
+    // Clicking "Sync Now" while scheduled sync is running waits and chains manual run cleanly.
+    let remoteCount = 0;
+    const unsubscribe = subscribeToRemoteSyncApplied(() => {
+      remoteCount += 1;
+    });
+
+    const manualPromise = syncRuntimeService.runNowManual();
+    await Promise.resolve();
+    expect(testContext.runNow).toHaveBeenCalledTimes(1);
+
+    resolveFirstRun({
+      pulledSegmentCount: 0,
+      pulledCheckpointCount: 0,
+      pushedSegmentCount: 1,
+      appliedOperationCount: 0,
+      publishedOperationCount: 1,
+      conflictCount: 0,
+      checkpointPublished: false,
+      triggeredAtMs: 1_500,
+    });
+
+    const resolved = await manualPromise;
+    expect(resolved).toEqual(manualResult);
+    expect(testContext.runNow).toHaveBeenCalledTimes(2);
+    expect(remoteCount).toBe(1);
+    unsubscribe();
   });
 });

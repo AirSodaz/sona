@@ -1,7 +1,7 @@
 use super::{Database, DatabaseError};
 use rusqlite::OptionalExtension;
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 16;
+pub const CURRENT_SCHEMA_VERSION: i64 = 17;
 const MIN_SUPPORTED_SCHEMA_VERSION: i64 = 11;
 
 /// Initializes a new database at the current schema baseline or upgrades supported legacy databases.
@@ -50,6 +50,10 @@ pub fn run_migrations(db: &Database) -> Result<(), DatabaseError> {
             if applied_version < 16 {
                 migrate_v16(tx)?;
                 tx.execute("INSERT INTO schema_version (version) VALUES (?1)", [16])?;
+            }
+            if applied_version < 17 {
+                migrate_v17(tx)?;
+                tx.execute("INSERT INTO schema_version (version) VALUES (?1)", [17])?;
             }
         }
         Ok(())
@@ -104,7 +108,20 @@ fn initialize_current_schema(tx: &rusqlite::Transaction) -> Result<(), rusqlite:
     migrate_v13(tx)?;
     migrate_v14(tx)?;
     migrate_v15(tx)?;
-    migrate_v16(tx)
+    migrate_v16(tx)?;
+    migrate_v17(tx)
+}
+
+fn migrate_v17(tx: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS sync_delete_snapshots (
+            entity_kind TEXT NOT NULL,
+            entity_id TEXT NOT NULL,
+            snapshot_json TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            PRIMARY KEY (entity_kind, entity_id)
+        );",
+    )
 }
 
 fn migrate_v16(tx: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {

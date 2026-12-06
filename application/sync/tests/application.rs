@@ -843,12 +843,14 @@ async fn application_owns_join_unlock_pause_and_disconnect_lifecycle() {
         .unwrap();
     assert_eq!(preview.remote_operation_count, 0);
 
-    store.set_fail_list(true);
-    let join_error = joining
+    joining
         .join(provider_input(), "vault-shared", "old-password")
         .await
-        .unwrap_err();
-    assert!(matches!(join_error, SyncApplicationError::Sync(_)));
+        .unwrap();
+
+    store.set_fail_list(true);
+    let run_error = joining.run().await.unwrap_err();
+    assert!(matches!(run_error, SyncApplicationError::Sync(_)));
     assert_eq!(
         joining.status().await.unwrap().state,
         SyncLifecycleState::Error
@@ -2407,4 +2409,353 @@ async fn pull_first_join_prefers_remote_defaults_and_preserves_distinct_local_it
             .and_then(|v| v.get("language").cloned()),
         Some(serde_json::json!("en-US"))
     );
+}
+
+struct SpyObjectStore {
+    inner: Arc<MemoryStore>,
+    list_calls: AtomicUsize,
+    child_prefix_calls: AtomicUsize,
+    force_cas_conflict: AtomicBool,
+}
+
+impl SpyObjectStore {
+    fn new(inner: Arc<MemoryStore>) -> Self {
+        Self {
+            inner,
+            list_calls: AtomicUsize::new(0),
+            child_prefix_calls: AtomicUsize::new(0),
+            force_cas_conflict: AtomicBool::new(false),
+        }
+    }
+}
+
+#[async_trait]
+impl SyncObjectStore for SpyObjectStore {
+    async fn probe(&self) -> Result<sona_core::sync::SyncObjectStoreCapabilities, SyncError> {
+        self.inner.probe().await
+    }
+
+    async fn list(
+        &self,
+        prefix: &SyncObjectPrefix,
+        continuation: Option<&str>,
+    ) -> Result<SyncListPage, SyncError> {
+        self.list_calls.fetch_add(1, Ordering::SeqCst);
+        self.inner.list(prefix, continuation).await
+    }
+
+    async fn list_child_prefixes(
+        &self,
+        prefix: &SyncObjectPrefix,
+    ) -> Result<sona_core::sync::SyncChildPrefixList, SyncError> {
+        self.child_prefix_calls.fetch_add(1, Ordering::SeqCst);
+        self.inner.list_child_prefixes(prefix).await
+    }
+
+    async fn get(&self, key: &SyncObjectKey) -> Result<Option<SyncObject>, SyncError> {
+        self.inner.get(key).await
+    }
+
+    async fn put_if_absent(
+        &self,
+        key: &SyncObjectKey,
+        bytes: sona_core::sync::Bytes,
+    ) -> Result<SyncPutResult, SyncError> {
+        self.inner.put_if_absent(key, bytes).await
+    }
+
+    async fn compare_and_swap(
+        &self,
+        key: &SyncObjectKey,
+        expected_etag: Option<&str>,
+        bytes: sona_core::sync::Bytes,
+    ) -> Result<SyncPutResult, SyncError> {
+        if self.force_cas_conflict.load(Ordering::SeqCst) {
+            return Ok(SyncPutResult::Conflict {
+                current_etag: Some("etag-forced-conflict".to_string()),
+            });
+        }
+        self.inner.compare_and_swap(key, expected_etag, bytes).await
+    }
+
+    async fn delete(
+        &self,
+        key: &SyncObjectKey,
+        expected_etag: Option<&str>,
+    ) -> Result<SyncDeleteResult, SyncError> {
+        self.inner.delete(key, expected_etag).await
+    }
+}
+
+#[tokio::test]
+async fn join_rolls_back_state_when_no_remote_cursors_were_committed_and_allows_retry() {
+    let store = Arc::new(MemoryStore::default());
+    let providers = SyncProviderRegistry::new([Arc::new(TestProviderFactory {
+        store: store.clone(),
+    }) as Arc<dyn SyncProviderFactory>]);
+    let source = SyncApplication::new(
+        Arc::new(MemoryConfigStore::default()),
+        Arc::new(sqlite_sync_repository_factory(Arc::new(
+            Database::open_in_memory().unwrap(),
+        ))),
+        providers.clone(),
+        Arc::new(MemorySecretStore::default()),
+        Arc::new(FixedEnvironment::new(["vault-rollback", "dev-source"])),
+    );
+    let provider_input = SyncProviderInput {
+        provider_id: "test".to_string(),
+        configuration: serde_json::json!({
+            "account": "alice",
+            "password": "provider-secret"
+        }),
+    };
+    source
+        .create(
+            provider_input.clone(),
+            SyncPresetV1::Standard,
+            TEST_MASTER_PASSWORD,
+            false,
+        )
+        .await
+        .unwrap();
+
+    let join_config = Arc::new(MemoryConfigStore::default());
+    let join_repo_factory = Arc::new(sqlite_sync_repository_factory(Arc::new(
+        Database::open_in_memory().unwrap(),
+    )));
+    let join_secrets = Arc::new(MemorySecretStore::default());
+    let joining = SyncApplication::new(
+        join_config.clone(),
+        join_repo_factory.clone(),
+        providers,
+        join_secrets.clone(),
+        Arc::new(FixedEnvironment::new(["dev-join-1", "dev-join-2"])),
+    );
+
+    store.set_fail_list(true);
+    let err = joining
+        .join(
+            provider_input.clone(),
+            "vault-rollback",
+            TEST_MASTER_PASSWORD,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, SyncApplicationError::Sync(_)));
+
+    // Zero remote cursors were committed -> clean rollback so user can retry join directly.
+    assert_eq!(
+        joining.status().await.unwrap().state,
+        sona_core::sync::SyncLifecycleState::Disabled
+    );
+    assert!(join_config.load().unwrap().is_none());
+    assert!(join_repo_factory.open().unwrap().is_none());
+    assert!(join_secrets.0.lock().unwrap().is_empty());
+
+    store.set_fail_list(false);
+    joining
+        .join(provider_input, "vault-rollback", TEST_MASTER_PASSWORD)
+        .await
+        .unwrap();
+    assert_eq!(
+        joining.status().await.unwrap().state,
+        sona_core::sync::SyncLifecycleState::Idle
+    );
+}
+
+#[tokio::test]
+async fn join_persists_join_diff_pending_after_partial_pull_and_completes_on_next_sync() {
+    let store = Arc::new(MemoryStore::default());
+    let cred_source = Arc::new(MemoryCredentialPort::default());
+    cred_source.records.lock().unwrap().insert(
+        "llm_provider::openai".to_string(),
+        LocalCredentialRecord {
+            entity_id: "llm_provider::openai".to_string(),
+            payload: SyncedCredentialPayload {
+                category: CredentialCategory::LlmProvider,
+                target_id: "openai".to_string(),
+                fields: BTreeMap::from([("apiKey".to_string(), "sk-source".to_string())]),
+                updated_at_ms: 1_000,
+            },
+        },
+    );
+    let provider_input = SyncProviderInput {
+        provider_id: "test".to_string(),
+        configuration: serde_json::json!({
+            "account": "alice",
+            "password": "provider-secret"
+        }),
+    };
+    let providers = SyncProviderRegistry::new([Arc::new(TestProviderFactory {
+        store: store.clone(),
+    }) as Arc<dyn SyncProviderFactory>]);
+    let source = SyncApplication::new(
+        Arc::new(MemoryConfigStore::default()),
+        Arc::new(sqlite_sync_repository_factory(Arc::new(
+            Database::open_in_memory().unwrap(),
+        ))),
+        providers.clone(),
+        Arc::new(MemorySecretStore::default()),
+        Arc::new(FixedEnvironment::new(["vault-partial", "dev-source"])),
+    )
+    .with_credential_store(cred_source.clone());
+
+    source
+        .create(
+            provider_input.clone(),
+            SyncPresetV1::Full,
+            TEST_MASTER_PASSWORD,
+            false,
+        )
+        .await
+        .unwrap();
+
+    let cred_joining = Arc::new(MemoryCredentialPort::default());
+    *cred_joining.fail_upsert.lock().unwrap() = true;
+    let join_config = Arc::new(MemoryConfigStore::default());
+    let joining = SyncApplication::new(
+        join_config.clone(),
+        Arc::new(sqlite_sync_repository_factory(Arc::new(
+            Database::open_in_memory().unwrap(),
+        ))),
+        providers,
+        Arc::new(MemorySecretStore::default()),
+        Arc::new(FixedEnvironment::new(["dev-joining"])),
+    )
+    .with_credential_store(cred_joining.clone());
+
+    // Pull commits source cursor and remote credential envelope, then credential application fails.
+    let err = joining
+        .join(provider_input, "vault-partial", TEST_MASTER_PASSWORD)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, SyncApplicationError::Sync(_)));
+    assert!(join_config.load().unwrap().unwrap().join_diff_pending);
+    assert_eq!(
+        joining.status().await.unwrap().state,
+        sona_core::sync::SyncLifecycleState::Error
+    );
+
+    // Recover failure, add distinct local credential, and run next sync cycle.
+    *cred_joining.fail_upsert.lock().unwrap() = false;
+    cred_joining.records.lock().unwrap().insert(
+        "llm_provider::anthropic".to_string(),
+        LocalCredentialRecord {
+            entity_id: "llm_provider::anthropic".to_string(),
+            payload: SyncedCredentialPayload {
+                category: CredentialCategory::LlmProvider,
+                target_id: "anthropic".to_string(),
+                fields: BTreeMap::from([("apiKey".to_string(), "sk-local".to_string())]),
+                updated_at_ms: 2_000,
+            },
+        },
+    );
+
+    joining.run().await.unwrap();
+    assert!(!join_config.load().unwrap().unwrap().join_diff_pending);
+    assert!(
+        cred_joining
+            .records
+            .lock()
+            .unwrap()
+            .contains_key("llm_provider::openai")
+    );
+
+    source.run().await.unwrap();
+    assert!(
+        cred_source
+            .records
+            .lock()
+            .unwrap()
+            .contains_key("llm_provider::anthropic")
+    );
+}
+
+#[tokio::test]
+async fn list_devices_uses_shallow_list_child_prefixes_and_remove_device_fails_on_cas_exhaustion() {
+    let raw_store = Arc::new(MemoryStore::default());
+    let spy_a = Arc::new(SpyObjectStore::new(Arc::clone(&raw_store)));
+    let spy_b = Arc::new(SpyObjectStore::new(Arc::clone(&raw_store)));
+
+    let provider_input = SyncProviderInput {
+        provider_id: "test".to_string(),
+        configuration: serde_json::json!({
+            "account": "alice",
+            "password": "provider-secret"
+        }),
+    };
+    let app_a = SyncApplication::new(
+        Arc::new(MemoryConfigStore::default()),
+        Arc::new(sqlite_sync_repository_factory(Arc::new(
+            Database::open_in_memory().unwrap(),
+        ))),
+        SyncProviderRegistry::new([Arc::new(TestProviderFactory {
+            store: spy_a.clone(),
+        }) as Arc<dyn SyncProviderFactory>]),
+        Arc::new(MemorySecretStore::default()),
+        Arc::new(FixedEnvironment::new(["vault-devices", "dev-a"])),
+    );
+    app_a
+        .create(
+            provider_input.clone(),
+            SyncPresetV1::Standard,
+            TEST_MASTER_PASSWORD,
+            false,
+        )
+        .await
+        .unwrap();
+
+    let app_b = SyncApplication::new(
+        Arc::new(MemoryConfigStore::default()),
+        Arc::new(sqlite_sync_repository_factory(Arc::new(
+            Database::open_in_memory().unwrap(),
+        ))),
+        SyncProviderRegistry::new([
+            Arc::new(TestProviderFactory { store: spy_b }) as Arc<dyn SyncProviderFactory>
+        ]),
+        Arc::new(MemorySecretStore::default()),
+        Arc::new(FixedEnvironment::new(["dev-b"])),
+    );
+    app_b
+        .join(provider_input, "vault-devices", TEST_MASTER_PASSWORD)
+        .await
+        .unwrap();
+
+    let list_before = spy_a.list_calls.load(Ordering::SeqCst);
+    let prefix_before = spy_a.child_prefix_calls.load(Ordering::SeqCst);
+    let devices = app_a.list_devices().await.unwrap();
+    assert_eq!(devices.len(), 2);
+    assert_eq!(
+        spy_a.list_calls.load(Ordering::SeqCst),
+        list_before,
+        "list_devices must not recursively call store.list"
+    );
+    assert_eq!(
+        spy_a.child_prefix_calls.load(Ordering::SeqCst),
+        prefix_before + 1
+    );
+
+    spy_a.force_cas_conflict.store(true, Ordering::SeqCst);
+    let remove_err = app_a.remove_device("dev-b").await.unwrap_err();
+    assert!(
+        matches!(
+            remove_err,
+            SyncApplicationError::Sync(SyncError::TransientConflict(_))
+        ),
+        "expected TransientConflict after CAS retries exhaust, got: {remove_err:?}"
+    );
+}
+
+#[test]
+fn sync_error_classification_distinguishes_auth_and_transient_conflict() {
+    let auth_err = SyncError::ObjectStoreAuth("401 Unauthorized".to_string());
+    assert_eq!(sona_sync::sync_error_code(&auth_err), "provider_auth_error");
+    assert!(!sona_sync::is_retryable_sync_error(&auth_err));
+
+    let conflict_err = SyncError::TransientConflict("CAS race".to_string());
+    assert_eq!(
+        sona_sync::sync_error_code(&conflict_err),
+        "transient_conflict"
+    );
+    assert!(sona_sync::is_retryable_sync_error(&conflict_err));
 }

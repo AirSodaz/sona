@@ -454,7 +454,16 @@ impl SqliteSyncRepository {
                                 conflict.loser.entity.id.clone(),
                                 operation_field(&conflict.loser.kind).to_string(),
                             );
-                            if !ops.iter().any(|op| {
+                            if matches!(conflict.loser.kind, SyncOperationKind::SetField { .. }) {
+                                ops.retain(|op| {
+                                    (
+                                        op.entity.kind,
+                                        op.entity.id.clone(),
+                                        operation_field(&op.kind).to_string(),
+                                    ) != loser_key
+                                });
+                                ops.push(conflict.loser.clone());
+                            } else if !ops.iter().any(|op| {
                                 (
                                     op.entity.kind,
                                     op.entity.id.clone(),
@@ -706,17 +715,18 @@ impl SqliteSyncRepository {
                             applied_to_domain,
                         }
                     });
-                    entry.applied_to_domain = applied_to_domain;
                     match &op.kind {
                         SyncOperationKind::DeleteEntity => {
                             entry.deleted = true;
                             entry.envelope = None;
+                            entry.applied_to_domain = applied_to_domain;
                         }
                         SyncOperationKind::SetField { field, value }
                             if field == "envelope" && field_name == "envelope" =>
                         {
                             entry.envelope = value.as_str().map(str::to_string);
                             entry.deleted = false;
+                            entry.applied_to_domain = applied_to_domain;
                         }
                         _ => {}
                     }
@@ -873,6 +883,7 @@ impl SqliteSyncRepository {
             .with_rw_transaction(|transaction| {
                 transaction.execute("DELETE FROM sync_conflicts", [])?;
                 transaction.execute("DELETE FROM sync_entity_versions", [])?;
+                transaction.execute("DELETE FROM sync_delete_snapshots", [])?;
                 transaction.execute("DELETE FROM sync_outbox", [])?;
                 transaction.execute("DELETE FROM sync_device_cursors", [])?;
                 transaction.execute("DELETE FROM sync_state", [])?;
@@ -1127,6 +1138,11 @@ fn prune_expired_tombstones_in_transaction(
             "DELETE FROM sync_entity_versions
              WHERE entity_kind = ?1 AND entity_id = ?2 AND field_name = ?3",
             params![entity_kind, entity_id, DELETE_FIELD],
+        )?;
+        transaction.execute(
+            "DELETE FROM sync_delete_snapshots
+             WHERE entity_kind = ?1 AND entity_id = ?2",
+            params![entity_kind, entity_id],
         )?;
         pruned = pruned.saturating_add(1);
     }
@@ -1675,6 +1691,12 @@ fn record_sync_operation_with_force_publish_in_transaction(
     let operation_json = serde_json::to_string(&operation)?;
     match &operation.kind {
         SyncOperationKind::DeleteEntity => {
+            save_delete_snapshot_from_entity_versions(
+                transaction,
+                &entity_kind,
+                &operation.entity.id,
+                operation.version.clock.physical_ms,
+            )?;
             transaction.execute(
                 "DELETE FROM sync_outbox
                  WHERE entity_kind = ?1 AND entity_id = ?2",
@@ -1696,6 +1718,11 @@ fn record_sync_operation_with_force_publish_in_transaction(
                 "DELETE FROM sync_entity_versions
                  WHERE entity_kind = ?1 AND entity_id = ?2 AND field_name = ?3",
                 params![entity_kind, operation.entity.id, DELETE_FIELD],
+            )?;
+            transaction.execute(
+                "DELETE FROM sync_delete_snapshots
+                 WHERE entity_kind = ?1 AND entity_id = ?2",
+                params![entity_kind, operation.entity.id],
             )?;
         }
     }
@@ -2474,14 +2501,14 @@ fn apply_remote_segment_in_transaction(
         };
 
         let entity_kind = entity_kind_json(operation.entity.kind)?;
-        apply_merged_remote_operation(
+        let domain_changed = apply_merged_remote_operation(
             transaction,
             &operation,
             &entity_kind,
             apply_to_domain,
             &mut result,
         )?;
-        if apply_to_domain {
+        if domain_changed {
             result.applied_operation_count += 1;
         }
     }
@@ -2558,25 +2585,40 @@ fn apply_merged_remote_operation(
     entity_kind: &str,
     apply_to_domain: bool,
     result: &mut SyncRemoteApplyResult,
-) -> Result<(), DatabaseError> {
+) -> Result<bool, DatabaseError> {
     match &operation.kind {
         SyncOperationKind::SetField { field, .. } => {
             let mut resurrecting = false;
             if let Some(tombstone) =
                 load_entity_version(transaction, entity_kind, &operation.entity.id, DELETE_FIELD)?
             {
-                let outcome = merge_operations(&tombstone, operation)
+                let mut outcome = merge_operations(&tombstone, operation)
                     .map_err(|error| DatabaseError::Internal(error.to_string()))?;
+                if outcome.winner != *operation {
+                    if apply_to_domain {
+                        if let Some(conflict) = outcome.conflict.as_mut() {
+                            conflict.entity_snapshot = load_delete_snapshot_with_parent(
+                                transaction,
+                                operation.entity.kind,
+                                &operation.entity.id,
+                            )?;
+                        }
+                        persist_merge_conflict(transaction, outcome.conflict.as_ref(), result)?;
+                    }
+                    return Ok(false);
+                }
                 if apply_to_domain {
                     persist_merge_conflict(transaction, outcome.conflict.as_ref(), result)?;
-                }
-                if outcome.winner != *operation {
-                    return Ok(());
                 }
                 transaction.execute(
                     "DELETE FROM sync_entity_versions
                      WHERE entity_kind = ?1 AND entity_id = ?2 AND field_name = ?3",
                     params![entity_kind, operation.entity.id, DELETE_FIELD],
+                )?;
+                transaction.execute(
+                    "DELETE FROM sync_delete_snapshots
+                     WHERE entity_kind = ?1 AND entity_id = ?2",
+                    params![entity_kind, operation.entity.id],
                 )?;
                 transaction.execute(
                     "DELETE FROM sync_outbox
@@ -2586,21 +2628,35 @@ fn apply_merged_remote_operation(
                 resurrecting = true;
             }
 
-            let current =
-                load_entity_version(transaction, entity_kind, &operation.entity.id, field)?;
+            let current = load_entity_version_with_published(
+                transaction,
+                entity_kind,
+                &operation.entity.id,
+                field,
+            )?;
             let mut defeated_local_operation_id = None;
-            let winner = if let Some(current) = current {
-                let outcome = merge_operations(&current, operation)
+            let (winner, winner_published) = if let Some((current_op, current_published)) = current
+            {
+                let outcome = merge_operations(&current_op, operation)
                     .map_err(|error| DatabaseError::Internal(error.to_string()))?;
                 if apply_to_domain {
                     persist_merge_conflict(transaction, outcome.conflict.as_ref(), result)?;
                 }
-                if outcome.winner == *operation && current.operation_id != operation.operation_id {
-                    defeated_local_operation_id = Some(current.operation_id);
+                if outcome.winner == *operation && current_op.operation_id != operation.operation_id
+                {
+                    defeated_local_operation_id = Some(current_op.operation_id);
                 }
-                outcome.winner
+                let is_remote_winner = outcome.winner == *operation;
+                (
+                    outcome.winner,
+                    if is_remote_winner {
+                        true
+                    } else {
+                        current_published
+                    },
+                )
             } else {
-                operation.clone()
+                (operation.clone(), true)
             };
             if let Some(defeated_id) = defeated_local_operation_id {
                 transaction.execute(
@@ -2608,7 +2664,8 @@ fn apply_merged_remote_operation(
                     [defeated_id],
                 )?;
             }
-            let applied_domain = if apply_to_domain && (resurrecting || winner == *operation) {
+            let winner_is_incoming = resurrecting || winner == *operation;
+            let applied_domain = if apply_to_domain && winner_is_incoming {
                 apply_domain_operation(transaction, &winner)?
             } else {
                 apply_to_domain
@@ -2621,7 +2678,9 @@ fn apply_merged_remote_operation(
                 field,
                 &winner,
                 row_applied_to_domain,
-            )
+                winner_published,
+            )?;
+            Ok(apply_to_domain && winner_is_incoming && applied_domain)
         }
         SyncOperationKind::DeleteEntity => {
             let mut statement = transaction.prepare_cached(
@@ -2663,7 +2722,16 @@ fn apply_merged_remote_operation(
                 }
             }
             if !delete_wins {
-                return Ok(());
+                return Ok(false);
+            }
+            if !snapshot_ops.is_empty() {
+                save_delete_snapshot_ops(
+                    transaction,
+                    entity_kind,
+                    &operation.entity.id,
+                    &snapshot_ops,
+                    operation.version.clock.physical_ms,
+                )?;
             }
             if let Some(conflict) = representative_conflict.as_mut() {
                 conflict.entity_snapshot = snapshot_ops;
@@ -2693,7 +2761,9 @@ fn apply_merged_remote_operation(
                 DELETE_FIELD,
                 operation,
                 row_applied_to_domain,
-            )
+                true,
+            )?;
+            Ok(apply_to_domain)
         }
     }
 }
@@ -2704,19 +2774,163 @@ fn load_entity_version(
     entity_id: &str,
     field_name: &str,
 ) -> Result<Option<SyncOperation>, DatabaseError> {
-    let json = transaction
+    Ok(
+        load_entity_version_with_published(transaction, entity_kind, entity_id, field_name)?
+            .map(|(op, _)| op),
+    )
+}
+
+fn load_entity_version_with_published(
+    transaction: &Transaction<'_>,
+    entity_kind: &str,
+    entity_id: &str,
+    field_name: &str,
+) -> Result<Option<(SyncOperation, bool)>, DatabaseError> {
+    let row = transaction
         .query_row(
-            "SELECT operation_json
+            "SELECT operation_json, published
              FROM sync_entity_versions
              WHERE entity_kind = ?1 AND entity_id = ?2 AND field_name = ?3",
             params![entity_kind, entity_id, field_name],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? != 0)),
+        )
+        .optional()?;
+    match row {
+        Some((json, published)) => {
+            let op: SyncOperation = serde_json::from_str(&json)?;
+            Ok(Some((op, published)))
+        }
+        None => Ok(None),
+    }
+}
+
+fn load_entity_set_field_operations(
+    transaction: &Transaction<'_>,
+    entity_kind: &str,
+    entity_id: &str,
+) -> Result<Vec<SyncOperation>, DatabaseError> {
+    let mut statement = transaction.prepare_cached(
+        "SELECT operation_json
+         FROM sync_entity_versions
+         WHERE entity_kind = ?1 AND entity_id = ?2 AND field_name != ?3
+         ORDER BY field_name",
+    )?;
+    let rows = statement
+        .query_map(params![entity_kind, entity_id, DELETE_FIELD], |row| {
+            row.get::<_, String>(0)
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    rows.into_iter()
+        .map(|json| serde_json::from_str(&json).map_err(DatabaseError::SerializationError))
+        .collect()
+}
+
+fn save_delete_snapshot_from_entity_versions(
+    transaction: &Transaction<'_>,
+    entity_kind: &str,
+    entity_id: &str,
+    created_at_ms: u64,
+) -> Result<(), DatabaseError> {
+    let ops = load_entity_set_field_operations(transaction, entity_kind, entity_id)?;
+    if ops.is_empty() {
+        return Ok(());
+    }
+    save_delete_snapshot_ops(transaction, entity_kind, entity_id, &ops, created_at_ms)
+}
+
+fn save_delete_snapshot_ops(
+    transaction: &Transaction<'_>,
+    entity_kind: &str,
+    entity_id: &str,
+    ops: &[SyncOperation],
+    created_at_ms: u64,
+) -> Result<(), DatabaseError> {
+    let snapshot_json = serde_json::to_string(ops)?;
+    transaction.execute(
+        "INSERT INTO sync_delete_snapshots (entity_kind, entity_id, snapshot_json, created_at)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(entity_kind, entity_id) DO UPDATE SET
+            snapshot_json = excluded.snapshot_json,
+            created_at = excluded.created_at",
+        params![
+            entity_kind,
+            entity_id,
+            snapshot_json,
+            u64_to_i64(created_at_ms, "delete snapshot time")?,
+        ],
+    )?;
+    Ok(())
+}
+
+fn load_delete_snapshot_ops(
+    transaction: &Transaction<'_>,
+    kind: SyncEntityKind,
+    entity_id: &str,
+) -> Result<Vec<SyncOperation>, DatabaseError> {
+    let entity_kind = entity_kind_json(kind)?;
+    let raw = transaction
+        .query_row(
+            "SELECT snapshot_json
+             FROM sync_delete_snapshots
+             WHERE entity_kind = ?1 AND entity_id = ?2",
+            params![entity_kind, entity_id],
             |row| row.get::<_, String>(0),
         )
         .optional()?;
-    json.as_deref()
-        .map(serde_json::from_str)
-        .transpose()
-        .map_err(DatabaseError::SerializationError)
+    match raw {
+        Some(json) => serde_json::from_str(&json).map_err(DatabaseError::SerializationError),
+        None => Ok(Vec::new()),
+    }
+}
+
+fn load_delete_snapshot_with_parent(
+    transaction: &Transaction<'_>,
+    kind: SyncEntityKind,
+    entity_id: &str,
+) -> Result<Vec<SyncOperation>, DatabaseError> {
+    let mut ops = load_delete_snapshot_ops(transaction, kind, entity_id)?;
+    match kind {
+        SyncEntityKind::HistoryTranscript | SyncEntityKind::HistorySummary => {
+            if !parent_history_item_exists(transaction, entity_id)? {
+                ops.extend(load_delete_snapshot_ops(
+                    transaction,
+                    SyncEntityKind::HistoryItem,
+                    entity_id,
+                )?);
+            }
+        }
+        SyncEntityKind::TranscriptSnapshot => {
+            if let Ok((history_id, _)) = split_entity_id(entity_id, "transcript snapshot")
+                && !parent_history_item_exists(transaction, history_id)?
+            {
+                ops.extend(load_delete_snapshot_ops(
+                    transaction,
+                    SyncEntityKind::HistoryItem,
+                    history_id,
+                )?);
+            }
+        }
+        SyncEntityKind::VocabularyRule => {
+            if let Ok((set_kind, rest)) = split_entity_id(entity_id, "vocabulary rule")
+                && let Ok((set_id, _)) = split_entity_id(rest, "vocabulary rule")
+            {
+                let set_exists: bool = transaction.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM vocabulary_sets WHERE kind = ?1 AND id = ?2)",
+                    params![set_kind, set_id],
+                    |row| row.get(0),
+                )?;
+                if !set_exists {
+                    ops.extend(load_delete_snapshot_ops(
+                        transaction,
+                        SyncEntityKind::VocabularySet,
+                        &format!("{set_kind}::{set_id}"),
+                    )?);
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(ops)
 }
 
 fn upsert_entity_version(
@@ -2725,21 +2939,23 @@ fn upsert_entity_version(
     field_name: &str,
     operation: &SyncOperation,
     applied_to_domain: bool,
+    published: bool,
 ) -> Result<(), DatabaseError> {
     transaction.execute(
         "INSERT INTO sync_entity_versions (
             entity_kind, entity_id, field_name, operation_json, applied_to_domain, published
-         ) VALUES (?1, ?2, ?3, ?4, ?5, 1)
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT(entity_kind, entity_id, field_name) DO UPDATE SET
             operation_json = excluded.operation_json,
             applied_to_domain = excluded.applied_to_domain,
-            published = 1",
+            published = excluded.published",
         params![
             entity_kind,
             operation.entity.id,
             field_name,
             serde_json::to_string(operation)?,
             i64::from(applied_to_domain),
+            i64::from(published),
         ],
     )?;
     Ok(())
