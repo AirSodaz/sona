@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+pub use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -20,7 +21,31 @@ pub struct SyncObjectMetadata {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SyncObject {
     pub metadata: SyncObjectMetadata,
-    pub bytes: Vec<u8>,
+    pub bytes: Bytes,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SyncConditionalGetResult {
+    NotModified,
+    NotFound,
+    Found(SyncObject),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SyncProviderRateLimitHint {
+    pub min_poll_interval_ms: u64,
+    pub recommended_poll_interval_ms: u64,
+    pub max_concurrent_requests: usize,
+}
+
+impl Default for SyncProviderRateLimitHint {
+    fn default() -> Self {
+        Self {
+            min_poll_interval_ms: 30_000,
+            recommended_poll_interval_ms: 60_000,
+            max_concurrent_requests: 4,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -34,6 +59,13 @@ pub struct SyncObjectStoreCapabilities {
 pub struct SyncListPage {
     pub objects: Vec<SyncObjectMetadata>,
     pub continuation: Option<String>,
+    pub server_time_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SyncChildPrefixList {
+    pub prefixes: Vec<String>,
+    pub server_time_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,6 +100,7 @@ pub struct SyncLocalRuntimeState {
     pub operations_since_checkpoint: u64,
     pub bytes_since_checkpoint: u64,
     pub checkpoint_required: bool,
+    pub last_checkpoint_sequence: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -108,17 +141,80 @@ pub trait SyncObjectStore: Send + Sync {
         prefix: &SyncObjectPrefix,
         continuation: Option<&str>,
     ) -> Result<SyncListPage, SyncError>;
+    async fn list_child_prefixes(
+        &self,
+        prefix: &SyncObjectPrefix,
+    ) -> Result<SyncChildPrefixList, SyncError> {
+        let prefix_str = prefix.as_str().trim_end_matches('/');
+        let mut children = std::collections::BTreeSet::new();
+        let mut continuation = None;
+        let mut server_time_ms = None;
+        loop {
+            let page = self.list(prefix, continuation.as_deref()).await?;
+            if server_time_ms.is_none() {
+                server_time_ms = page.server_time_ms;
+            }
+            for obj in page.objects {
+                let key = obj.key.as_str();
+                let rest = if prefix_str.is_empty() {
+                    key
+                } else if let Some(stripped) = key
+                    .strip_prefix(prefix_str)
+                    .and_then(|s| s.strip_prefix('/'))
+                {
+                    stripped
+                } else {
+                    continue;
+                };
+                if let Some((child, _)) = rest.split_once('/')
+                    && !child.is_empty()
+                {
+                    children.insert(child.to_string());
+                }
+            }
+            match page.continuation {
+                Some(next) if !next.is_empty() => continuation = Some(next),
+                _ => break,
+            }
+        }
+        Ok(SyncChildPrefixList {
+            prefixes: children.into_iter().collect(),
+            server_time_ms,
+        })
+    }
+    async fn head(&self, key: &SyncObjectKey) -> Result<Option<SyncObjectMetadata>, SyncError> {
+        Ok(self.get(key).await?.map(|obj| obj.metadata))
+    }
     async fn get(&self, key: &SyncObjectKey) -> Result<Option<SyncObject>, SyncError>;
+    async fn get_if_modified(
+        &self,
+        key: &SyncObjectKey,
+        if_none_match: Option<&str>,
+    ) -> Result<SyncConditionalGetResult, SyncError> {
+        if let Some(expected_etag) = if_none_match
+            && let Some(meta) = self.head(key).await?
+            && meta.etag.as_deref() == Some(expected_etag)
+        {
+            return Ok(SyncConditionalGetResult::NotModified);
+        }
+        match self.get(key).await? {
+            Some(object) => Ok(SyncConditionalGetResult::Found(object)),
+            None => Ok(SyncConditionalGetResult::NotFound),
+        }
+    }
+    fn rate_limit_hint(&self) -> SyncProviderRateLimitHint {
+        SyncProviderRateLimitHint::default()
+    }
     async fn put_if_absent(
         &self,
         key: &SyncObjectKey,
-        bytes: Vec<u8>,
+        bytes: Bytes,
     ) -> Result<SyncPutResult, SyncError>;
     async fn compare_and_swap(
         &self,
         key: &SyncObjectKey,
         expected_etag: Option<&str>,
-        bytes: Vec<u8>,
+        bytes: Bytes,
     ) -> Result<SyncPutResult, SyncError>;
     async fn delete(
         &self,
@@ -144,6 +240,12 @@ pub struct StoredCredentialEnvelope {
 
 #[async_trait]
 pub trait SyncCredentialStorePort: Send + Sync {
+    fn supports_multiple_credentials_per_category(
+        &self,
+        _category: super::CredentialCategory,
+    ) -> bool {
+        true
+    }
     async fn list_local_credentials(&self) -> Result<Vec<LocalCredentialRecord>, SyncError>;
     /// Applies a decrypted remote credential record to the local domain store.
     ///
@@ -199,6 +301,32 @@ pub trait SyncLocalRepository: Send + Sync {
         self.apply_remote_segment(segment)
     }
 
+    fn apply_remote_segments_batch(
+        &self,
+        scope: &SyncScopeConfig,
+        segments: &[SyncRemoteSegment],
+    ) -> Result<SyncRemoteApplyResult, SyncError> {
+        let mut total = SyncRemoteApplyResult::default();
+        for segment in segments {
+            let applied = self.apply_remote_segment_with_scope(scope, segment)?;
+            total.applied_operation_count += applied.applied_operation_count;
+            total.conflict_count += applied.conflict_count;
+        }
+        Ok(total)
+    }
+
+    fn seed_local_diff_after_join(&self, _scope: &SyncScopeConfig) -> Result<u64, SyncError> {
+        Ok(0)
+    }
+
+    fn prune_expired_tombstones(
+        &self,
+        _cutoff_ms: u64,
+        _active_device_cursors: &BTreeMap<String, u64>,
+    ) -> Result<u64, SyncError> {
+        Ok(0)
+    }
+
     fn validate_preset_change(
         &self,
         preset: SyncPresetV1,
@@ -219,6 +347,10 @@ pub trait SyncLocalRepository: Send + Sync {
     ) -> Result<(), SyncError>;
 
     fn mark_credential_envelopes_applied(&self, _entity_ids: &[String]) -> Result<(), SyncError> {
+        Ok(())
+    }
+
+    fn mark_credential_envelopes_unapplied(&self, _entity_ids: &[String]) -> Result<(), SyncError> {
         Ok(())
     }
 }
@@ -268,6 +400,15 @@ pub trait SyncRepositoryFactory: Send + Sync {
         let repository = self.initialize(vault_id, device_id, preset)?;
         repository.runtime_repository().update_scope(scope)?;
         Ok(repository)
+    }
+
+    fn initialize_for_join_with_scope(
+        &self,
+        vault_id: &str,
+        device_id: &str,
+        scope: &SyncScopeConfig,
+    ) -> Result<Arc<dyn SyncApplicationRepository>, SyncError> {
+        self.initialize_with_scope(vault_id, device_id, scope)
     }
 
     fn preview(

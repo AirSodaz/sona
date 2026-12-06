@@ -1,16 +1,20 @@
 import { type ITransport, TauriCommand } from '../platform';
+import { useAutomationStore } from '../stores/automationStore';
 import { useBatchQueueStore } from '../stores/batchQueueStore';
 import { useConfigStore } from '../stores/configStore';
 import { useHistoryStore } from '../stores/historyStore';
 import { useProjectStore } from '../stores/projectStore';
 import { useSyncStatusStore } from '../stores/syncStatusStore';
 import { useTranscriptRuntimeStore } from '../stores/transcriptRuntimeStore';
+import { useTranscriptSessionStore } from '../stores/transcriptSessionStore';
 import type { AppConfig } from '../types/config';
 import type { SyncActivityTrigger, SyncRunResult, SyncStatusSnapshot } from '../types/sync';
 import { logger } from '../utils/logger';
 import { STORE_KEY_CONFIG, settingsStore } from './storageService';
-import { subscribeToSyncLocalChanges } from './syncLocalChangeBus';
+import { notifyRemoteSyncApplied, subscribeToSyncLocalChanges } from './syncLocalChangeBus';
 import { getSyncStatus, runSyncNow } from './syncOperations';
+import { TauriEvent } from './tauri/events';
+import { listen } from './tauri/platform/events';
 
 export interface SyncRuntimeServicePorts {
   getSyncStatus?: () => Promise<SyncStatusSnapshot>;
@@ -20,10 +24,10 @@ export interface SyncRuntimeServicePorts {
   transport?: ITransport;
 }
 
-export const LOCAL_CHANGE_DEBOUNCE_MS = 5_000;
+export const LOCAL_CHANGE_DEBOUNCE_MS = 2_500;
 export const PERIODIC_SYNC_INTERVAL_ACTIVE_MS = 5 * 60 * 1_000;
 export const PERIODIC_SYNC_INTERVAL_BACKGROUND_MS = 15 * 60 * 1_000;
-export const MIN_FOREGROUND_SYNC_INTERVAL_MS = 60_000;
+export const MIN_FOREGROUND_SYNC_INTERVAL_MS = 15_000;
 export const HEARTBEAT_INTERVAL_MS = 10_000;
 
 export class SyncRuntimeService {
@@ -31,6 +35,7 @@ export class SyncRuntimeService {
   private started = false;
   private running = false;
   private queued = false;
+  private activeRunPromise: Promise<void> | null = null;
   private pendingTrigger: SyncActivityTrigger = 'auto';
   private lastSyncAtMs = 0;
   private syncTimer: ReturnType<typeof setTimeout> | null = null;
@@ -51,6 +56,11 @@ export class SyncRuntimeService {
           this.flushQueuedSync();
         }
       }),
+      useTranscriptSessionStore.subscribe((state, previous) => {
+        if (previous.editingSegmentId !== null && state.editingSegmentId === null) {
+          this.flushQueuedSync();
+        }
+      }),
       useBatchQueueStore.subscribe((state, previous) => {
         if (this.isQueueBusy(previous) && !this.isQueueBusy(state)) {
           this.flushQueuedSync();
@@ -68,9 +78,35 @@ export class SyncRuntimeService {
       })
     );
 
+    if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+      let disposed = false;
+      let resolvedUnlisten: (() => void) | null = null;
+      this.unsubscribers.push(() => {
+        disposed = true;
+        resolvedUnlisten?.();
+      });
+      void listen(TauriEvent.sync.localChange, () => {
+        this.requestSync(LOCAL_CHANGE_DEBOUNCE_MS, 'local_change');
+      })
+        .then((unlisten) => {
+          if (disposed) {
+            unlisten();
+          } else {
+            resolvedUnlisten = unlisten;
+          }
+        })
+        .catch(() => {
+          // Ignore when Tauri event runtime is unavailable.
+        });
+    }
+
     if (typeof window !== 'undefined') {
       const requestForegroundSync = () => {
-        if (Date.now() - this.lastSyncAtMs >= MIN_FOREGROUND_SYNC_INTERVAL_MS) {
+        const minForegroundMs = Math.max(
+          MIN_FOREGROUND_SYNC_INTERVAL_MS,
+          useSyncStatusStore.getState().snapshot.recommendedPollIntervalMs ?? 0
+        );
+        if (Date.now() - this.lastSyncAtMs >= minForegroundMs) {
           this.requestSync(0, 'foreground');
         }
       };
@@ -79,7 +115,13 @@ export class SyncRuntimeService {
           requestForegroundSync();
         }
       };
-      const handleOnline = () => this.requestSync(0, 'auto');
+      const handleOnline = () => {
+        void this.refreshStatus().then((snapshot) => {
+          if (snapshot && this.isAutoSyncEnabled()) {
+            this.requestSync(0, 'auto');
+          }
+        });
+      };
       window.addEventListener('focus', requestForegroundSync);
       window.addEventListener('online', handleOnline);
       document.addEventListener('visibilitychange', requestVisibleSync);
@@ -115,6 +157,7 @@ export class SyncRuntimeService {
     this.started = false;
     this.running = false;
     this.queued = false;
+    this.activeRunPromise = null;
     this.lastSyncAtMs = 0;
   }
 
@@ -129,7 +172,9 @@ export class SyncRuntimeService {
       if (snapshot.lastSuccessAtMs && this.lastSyncAtMs === 0) {
         this.lastSyncAtMs = snapshot.lastSuccessAtMs;
       }
-      this.scheduleRetry(snapshot);
+      if (this.isAutoSyncEnabled()) {
+        this.scheduleRetry(snapshot);
+      }
       return snapshot;
     } catch (error) {
       logger.warn('[Sync] Failed to load status:', error);
@@ -142,8 +187,10 @@ export class SyncRuntimeService {
     if (trigger !== 'manual' && !this.isAutoSyncEnabled()) {
       return;
     }
+    if (!this.queued || this.pendingTrigger !== 'manual' || trigger === 'manual') {
+      this.pendingTrigger = trigger;
+    }
     this.queued = true;
-    this.pendingTrigger = trigger;
     if (this.isBusinessBusy() || !this.isOnline()) {
       return;
     }
@@ -151,13 +198,18 @@ export class SyncRuntimeService {
     if (
       snapshot.state === 'disabled' ||
       snapshot.state === 'locked' ||
-      snapshot.state === 'paused'
+      snapshot.state === 'paused' ||
+      (snapshot.state === 'error' &&
+        snapshot.lastError &&
+        !snapshot.lastError.retryable &&
+        trigger !== 'manual')
     ) {
       return;
     }
-    const retryDelay = snapshot.nextRetryAtMs
-      ? Math.max(0, snapshot.nextRetryAtMs - Date.now())
-      : 0;
+    const retryDelay =
+      trigger !== 'manual' && snapshot.nextRetryAtMs
+        ? Math.max(0, snapshot.nextRetryAtMs - Date.now())
+        : 0;
     this.armSyncTimer(Math.max(delayMs, retryDelay));
   }
   private armSyncTimer(delayMs: number): void {
@@ -171,48 +223,108 @@ export class SyncRuntimeService {
     }, delayMs);
   }
 
+  async runNowManual(): Promise<SyncRunResult> {
+    if (this.syncTimer) {
+      clearTimeout(this.syncTimer);
+      this.syncTimer = null;
+    }
+    while (this.activeRunPromise) {
+      await this.activeRunPromise.catch(() => undefined);
+    }
+    const previousSnapshot = useSyncStatusStore.getState().snapshot;
+    this.running = true;
+    this.queued = false;
+    if (previousSnapshot.state !== 'disabled') {
+      useSyncStatusStore.getState().setSnapshot({ ...previousSnapshot, state: 'syncing' });
+    }
+    const runPromise = (async () => {
+      try {
+        const result = this.ports?.runSyncNow
+          ? await this.ports.runSyncNow('manual')
+          : this.ports?.transport
+            ? await this.ports.transport.invoke<SyncRunResult>(TauriCommand.sync.runNow, {
+                trigger: 'manual',
+              })
+            : await runSyncNow('manual');
+        this.lastSyncAtMs = Date.now();
+        useSyncStatusStore.getState().setLastRunResult(result);
+        await this.notifySyncResultApplied(result);
+        return result;
+      } finally {
+        this.running = false;
+        this.activeRunPromise = null;
+        const refreshed = await this.refreshStatus();
+        if (refreshed?.lastSuccessAtMs) {
+          this.lastSyncAtMs = Math.max(this.lastSyncAtMs, refreshed.lastSuccessAtMs);
+        }
+        if (
+          (this.queued || (refreshed?.pendingOperationCount ?? 0) > 0) &&
+          this.isAutoSyncEnabled()
+        ) {
+          this.requestSync(LOCAL_CHANGE_DEBOUNCE_MS, 'auto');
+        }
+      }
+    })();
+    this.activeRunPromise = runPromise.then(
+      () => undefined,
+      () => undefined
+    );
+    return runPromise;
+  }
+
   private async runScheduledSync(): Promise<void> {
+    if (this.pendingTrigger !== 'manual' && !this.isAutoSyncEnabled()) {
+      this.queued = false;
+      return;
+    }
     if (this.running || this.isBusinessBusy() || !this.isOnline()) {
       this.queued = true;
       return;
     }
     const snapshot = await this.refreshStatus();
-    if (!snapshot || !this.canRun(snapshot)) {
+    const trigger = this.pendingTrigger;
+    if (!snapshot || !this.canRun(snapshot, trigger)) {
       return;
     }
-    if (snapshot.nextRetryAtMs && snapshot.nextRetryAtMs > Date.now()) {
+    if (trigger !== 'manual' && snapshot.nextRetryAtMs && snapshot.nextRetryAtMs > Date.now()) {
       this.armSyncTimer(snapshot.nextRetryAtMs - Date.now());
       return;
     }
 
     this.running = true;
     this.queued = false;
-    const trigger = this.pendingTrigger;
     useSyncStatusStore.getState().setSnapshot({ ...snapshot, state: 'syncing' });
-    try {
-      const result = this.ports?.runSyncNow
-        ? await this.ports.runSyncNow(trigger)
-        : this.ports?.transport
-          ? await this.ports.transport.invoke<SyncRunResult>(TauriCommand.sync.runNow, { trigger })
-          : await runSyncNow(trigger);
-      this.lastSyncAtMs = Date.now();
-      useSyncStatusStore.getState().setLastRunResult(result);
-      await this.notifySyncResultApplied(result);
-    } catch (error) {
-      logger.warn('[Sync] Scheduled run failed:', error);
-    } finally {
-      this.running = false;
-      const refreshed = await this.refreshStatus();
-      if (refreshed?.lastSuccessAtMs) {
-        this.lastSyncAtMs = Math.max(this.lastSyncAtMs, refreshed.lastSuccessAtMs);
+    const runPromise = (async () => {
+      try {
+        const result = this.ports?.runSyncNow
+          ? await this.ports.runSyncNow(trigger)
+          : this.ports?.transport
+            ? await this.ports.transport.invoke<SyncRunResult>(TauriCommand.sync.runNow, {
+                trigger,
+              })
+            : await runSyncNow(trigger);
+        this.lastSyncAtMs = Date.now();
+        useSyncStatusStore.getState().setLastRunResult(result);
+        await this.notifySyncResultApplied(result);
+      } catch (error) {
+        logger.warn('[Sync] Scheduled run failed:', error);
+      } finally {
+        this.running = false;
+        this.activeRunPromise = null;
+        const refreshed = await this.refreshStatus();
+        if (refreshed?.lastSuccessAtMs) {
+          this.lastSyncAtMs = Math.max(this.lastSyncAtMs, refreshed.lastSuccessAtMs);
+        }
+        if (
+          (this.queued || (refreshed?.pendingOperationCount ?? 0) > 0) &&
+          this.isAutoSyncEnabled()
+        ) {
+          this.requestSync(LOCAL_CHANGE_DEBOUNCE_MS, 'auto');
+        }
       }
-      if (
-        (this.queued || (refreshed?.pendingOperationCount ?? 0) > 0) &&
-        this.isAutoSyncEnabled()
-      ) {
-        this.requestSync(LOCAL_CHANGE_DEBOUNCE_MS, 'auto');
-      }
-    }
+    })();
+    this.activeRunPromise = runPromise;
+    await runPromise;
   }
 
   private checkPeriodicSync(): void {
@@ -247,7 +359,10 @@ export class SyncRuntimeService {
 
     // Periodic pull: check if interval has elapsed since last sync
     const configuredMinutes = useConfigStore.getState().config.syncIntervalMinutes ?? 5;
-    const activeMs = Math.max(1, configuredMinutes) * 60_000;
+    const activeMs = Math.max(
+      Math.max(1, configuredMinutes) * 60_000,
+      snapshot.recommendedPollIntervalMs ?? 0
+    );
     const backgroundMs = Math.max(activeMs * 3, PERIODIC_SYNC_INTERVAL_BACKGROUND_MS);
     const interval = this.isDocumentVisible() ? activeMs : backgroundMs;
 
@@ -275,16 +390,18 @@ export class SyncRuntimeService {
     }
   }
 
-  private canRun(snapshot: SyncStatusSnapshot): boolean {
+  private canRun(snapshot: SyncStatusSnapshot, trigger: SyncActivityTrigger = 'auto'): boolean {
     return (
       snapshot.state === 'idle' ||
-      (snapshot.state === 'error' && Boolean(snapshot.lastError?.retryable))
+      (snapshot.state === 'error' &&
+        (Boolean(snapshot.lastError?.retryable) || trigger === 'manual'))
     );
   }
 
   private isBusinessBusy(): boolean {
     return (
       useTranscriptRuntimeStore.getState().isRecording ||
+      Boolean(useTranscriptSessionStore.getState().editingSegmentId) ||
       this.isQueueBusy(useBatchQueueStore.getState())
     );
   }
@@ -303,6 +420,7 @@ export class SyncRuntimeService {
       return;
     }
     await this.reloadLocalDataAfterRemoteSync();
+    notifyRemoteSyncApplied();
   }
 
   private async reloadLocalDataAfterRemoteSync(): Promise<void> {
@@ -326,6 +444,14 @@ export class SyncRuntimeService {
       ]);
     } catch (error) {
       logger.warn('[Sync] Failed to reload library stores after sync:', error);
+    }
+    try {
+      const automationStore = useAutomationStore.getState();
+      if (automationStore.isLoaded) {
+        await automationStore.loadAndStart();
+      }
+    } catch (error) {
+      logger.warn('[Sync] Failed to reload automation rules after sync:', error);
     }
   }
 

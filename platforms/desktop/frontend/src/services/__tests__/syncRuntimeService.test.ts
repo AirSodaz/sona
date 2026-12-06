@@ -1,8 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { useConfigStore } from '../../stores/configStore';
 import { useSyncStatusStore } from '../../stores/syncStatusStore';
 import type { SyncStatusSnapshot } from '../../types/sync';
 import { syncRuntimeService } from '../syncRuntimeService';
-import { notifySyncLocalChangeForCommand } from '../tauri/syncLocalChangeBus';
+import {
+  notifySyncLocalChangeForCommand,
+  subscribeToRemoteSyncApplied,
+} from '../tauri/syncLocalChangeBus';
 
 const testContext = vi.hoisted(() => {
   const transcriptListeners = new Set<(state: any, previous: any) => void>();
@@ -111,6 +115,9 @@ describe('syncRuntimeService', () => {
       isLoaded: false,
       lastRunResult: null,
     });
+    useConfigStore.setState((state) => ({
+      config: { ...state.config, syncAutoEnabled: true },
+    }));
   });
 
   it('loads the real status and runs once at startup', async () => {
@@ -121,17 +128,17 @@ describe('syncRuntimeService', () => {
     expect(testContext.runNow).toHaveBeenCalledTimes(1);
   });
 
-  it('debounces local mutations for five seconds', async () => {
+  it('debounces local mutations for 2.5 seconds', async () => {
     syncRuntimeService.init();
     await flushStartup();
     testContext.runNow.mockClear();
 
     notifySyncLocalChangeForCommand('history_update_transcript');
-    await vi.advanceTimersByTimeAsync(4_999);
+    await vi.advanceTimersByTimeAsync(2_499);
     expect(testContext.runNow).not.toHaveBeenCalled();
 
     notifySyncLocalChangeForCommand('history_update_transcript');
-    await vi.advanceTimersByTimeAsync(4_999);
+    await vi.advanceTimersByTimeAsync(2_499);
     expect(testContext.runNow).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(testContext.runNow).toHaveBeenCalledTimes(1);
@@ -144,7 +151,7 @@ describe('syncRuntimeService', () => {
     expect(testContext.runNow).not.toHaveBeenCalled();
 
     notifySyncLocalChangeForCommand('project_update');
-    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.advanceTimersByTimeAsync(2_500);
     expect(testContext.runNow).not.toHaveBeenCalled();
 
     testContext.setRecording(false);
@@ -176,14 +183,14 @@ describe('syncRuntimeService', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(testContext.runNow).not.toHaveBeenCalled();
 
-    // Focus after 30 seconds (< 60s) -> still throttled
-    await vi.advanceTimersByTimeAsync(30_000);
+    // Focus after 10 seconds (< 15s) -> still throttled
+    await vi.advanceTimersByTimeAsync(10_000);
     window.dispatchEvent(new Event('focus'));
     await vi.advanceTimersByTimeAsync(0);
     expect(testContext.runNow).not.toHaveBeenCalled();
 
-    // Focus after 61 seconds (> 60s) -> triggers immediate sync
-    await vi.advanceTimersByTimeAsync(31_000);
+    // Focus after 16 seconds (> 15s) -> triggers immediate sync
+    await vi.advanceTimersByTimeAsync(6_000);
     window.dispatchEvent(new Event('focus'));
     await vi.advanceTimersByTimeAsync(0);
     expect(testContext.runNow).toHaveBeenCalledTimes(1);
@@ -260,5 +267,134 @@ describe('syncRuntimeService', () => {
     await flushStartup();
     expect(reloadLocalData).toHaveBeenCalledTimes(1);
     service.dispose();
+  });
+
+  it('does not schedule automatic sync on non-retryable error state', async () => {
+    const nonRetryableErrorStatus: SyncStatusSnapshot = {
+      ...IDLE_STATUS,
+      state: 'error',
+      lastError: { code: 'protocol_error', message: 'clock skew', retryable: false },
+      nextRetryAtMs: undefined,
+    };
+    testContext.getStatus.mockResolvedValue(nonRetryableErrorStatus);
+    syncRuntimeService.init();
+    await flushStartup();
+    testContext.runNow.mockClear();
+
+    notifySyncLocalChangeForCommand('project_update');
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(testContext.runNow).not.toHaveBeenCalled();
+
+    // Explicit manual sync is still permitted when user requests it.
+    syncRuntimeService.requestSync(0, 'manual');
+    await vi.advanceTimersByTimeAsync(0);
+    await Promise.resolve();
+    expect(testContext.runNow).toHaveBeenCalledTimes(1);
+    expect(testContext.runNow).toHaveBeenCalledWith('manual');
+  });
+
+  it('serializes runNowManual behind an in-flight scheduled sync without throwing already-running', async () => {
+    let resolveFirstRun!: (value: unknown) => void;
+    const firstRunDeferred = new Promise((resolve) => {
+      resolveFirstRun = resolve;
+    });
+    const manualResult = {
+      pulledSegmentCount: 1,
+      pulledCheckpointCount: 0,
+      pushedSegmentCount: 0,
+      appliedOperationCount: 2,
+      publishedOperationCount: 0,
+      conflictCount: 0,
+      checkpointPublished: false,
+      triggeredAtMs: 2_000,
+    };
+
+    syncRuntimeService.init();
+    await flushStartup();
+    testContext.runNow.mockClear();
+
+    testContext.runNow
+      .mockImplementationOnce(() => firstRunDeferred)
+      .mockResolvedValueOnce(manualResult);
+
+    // Start an in-flight scheduled run.
+    notifySyncLocalChangeForCommand('project_update');
+    await vi.advanceTimersByTimeAsync(5_000);
+    await Promise.resolve();
+    expect(testContext.runNow).toHaveBeenCalledTimes(1);
+
+    // Clicking "Sync Now" while scheduled sync is running waits and chains manual run cleanly.
+    let remoteCount = 0;
+    const unsubscribe = subscribeToRemoteSyncApplied(() => {
+      remoteCount += 1;
+    });
+
+    const manualPromise = syncRuntimeService.runNowManual();
+    await Promise.resolve();
+    expect(testContext.runNow).toHaveBeenCalledTimes(1);
+
+    resolveFirstRun({
+      pulledSegmentCount: 0,
+      pulledCheckpointCount: 0,
+      pushedSegmentCount: 1,
+      appliedOperationCount: 0,
+      publishedOperationCount: 1,
+      conflictCount: 0,
+      checkpointPublished: false,
+      triggeredAtMs: 1_500,
+    });
+
+    const resolved = await manualPromise;
+    expect(resolved).toEqual(manualResult);
+    expect(testContext.runNow).toHaveBeenCalledTimes(2);
+    expect(remoteCount).toBe(1);
+    unsubscribe();
+  });
+
+  it('respects provider recommendedPollIntervalMs for foreground focus throttling', async () => {
+    testContext.getStatus.mockResolvedValue({
+      ...IDLE_STATUS,
+      recommendedPollIntervalMs: 300_000,
+    });
+    syncRuntimeService.init();
+    await flushStartup();
+    testContext.runNow.mockClear();
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    window.dispatchEvent(new Event('focus'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(testContext.runNow).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(241_000);
+    window.dispatchEvent(new Event('focus'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(testContext.runNow).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not schedule or execute background retries when syncAutoEnabled is false', async () => {
+    useConfigStore.setState((state) => ({
+      config: { ...state.config, syncAutoEnabled: false },
+    }));
+    const retryableErrorStatus: SyncStatusSnapshot = {
+      ...IDLE_STATUS,
+      state: 'error',
+      lastError: { code: 'network', message: 'offline', retryable: true },
+      nextRetryAtMs: Date.now() + 10_000,
+    };
+    testContext.getStatus.mockResolvedValue(retryableErrorStatus);
+    syncRuntimeService.init();
+    await flushStartup();
+    testContext.runNow.mockClear();
+
+    // Advance well past nextRetryAtMs -> background retry must NOT fire.
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(testContext.runNow).not.toHaveBeenCalled();
+
+    // Even after a manual sync leaves a retryable error snapshot, no background retry is armed.
+    testContext.runNow.mockRejectedValueOnce(new Error('network error'));
+    await expect(syncRuntimeService.runNowManual()).rejects.toThrow('network error');
+    testContext.runNow.mockClear();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(testContext.runNow).not.toHaveBeenCalled();
   });
 });

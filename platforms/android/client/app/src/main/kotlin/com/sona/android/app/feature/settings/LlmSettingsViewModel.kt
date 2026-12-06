@@ -72,11 +72,26 @@ class LlmSettingsViewModel(private val repository: LlmConfigurationPort) : ViewM
                     configured = initialConfig.configured,
                 )
             }
-            mutableState.update { it.copy(hasApiKey = !repository.loadApiKey().isNullOrBlank()) }
+            mutableState.update {
+                it.copy(hasApiKey = !repository.loadApiKey(initialConfig.providerId).isNullOrBlank())
+            }
+            viewModelScope.launch {
+                repository.credentialChanges.drop(1).collect {
+                    val activeProviderId = mutableState.value.providerId
+                    val hasStoredKey = !repository.loadApiKey(activeProviderId).isNullOrBlank()
+                    mutableState.update { current ->
+                        if (current.providerId == activeProviderId) {
+                            current.copy(hasApiKey = hasStoredKey)
+                        } else {
+                            current
+                        }
+                    }
+                }
+            }
             repository.configuration.drop(1).collect { config ->
                 val provider = providers.firstOrNull { it.id == config.providerId }
                 val strategy = config.strategy.ifBlank { provider?.strategy ?: "OPEN_AI_COMPATIBLE" }
-                val storedKeyPresent = !repository.loadApiKey().isNullOrBlank()
+                val storedKeyPresent = !repository.loadApiKey(config.providerId).isNullOrBlank()
                 mutableState.update {
                     it.copy(
                         providerId = config.providerId,
@@ -85,7 +100,7 @@ class LlmSettingsViewModel(private val repository: LlmConfigurationPort) : ViewM
                         baseUrl = config.baseUrl,
                         apiPath = config.apiPath ?: provider?.apiPath.orEmpty(),
                         apiVersion = config.apiVersion ?: provider?.apiVersion.orEmpty(),
-                        hasApiKey = storedKeyPresent || (config.configured && config.requiresApiKey()),
+                        hasApiKey = storedKeyPresent,
                         configured = config.configured,
                     )
                 }
@@ -93,16 +108,25 @@ class LlmSettingsViewModel(private val repository: LlmConfigurationPort) : ViewM
         }
     }
 
-    fun provider(value: String) = mutableState.update {
-        val provider = it.providers.firstOrNull { candidate -> candidate.id == value }
-        it.copy(
-            providerId = value,
-            strategy = provider?.strategy ?: it.strategy,
-            baseUrl = provider?.apiHost?.ifBlank { it.baseUrl } ?: it.baseUrl,
-            apiPath = provider?.apiPath ?: it.apiPath,
-            apiVersion = provider?.apiVersion ?: it.apiVersion,
-            saved = false,
-        )
+    fun provider(value: String) {
+        mutableState.update {
+            val provider = it.providers.firstOrNull { candidate -> candidate.id == value }
+            it.copy(
+                providerId = value,
+                strategy = provider?.strategy ?: it.strategy,
+                baseUrl = provider?.apiHost?.ifBlank { it.baseUrl } ?: it.baseUrl,
+                apiPath = provider?.apiPath ?: it.apiPath,
+                apiVersion = provider?.apiVersion ?: it.apiVersion,
+                hasApiKey = false,
+                saved = false,
+            )
+        }
+        viewModelScope.launch {
+            val hasStoredKey = !repository.loadApiKey(value).isNullOrBlank()
+            mutableState.update {
+                if (it.providerId == value) it.copy(hasApiKey = hasStoredKey) else it
+            }
+        }
     }
     fun model(value: String) = mutableState.update { it.copy(model = value, saved = false) }
     fun baseUrl(value: String) = mutableState.update { it.copy(baseUrl = value, saved = false) }
@@ -135,7 +159,7 @@ class LlmSettingsViewModel(private val repository: LlmConfigurationPort) : ViewM
             try {
                 val resolvedKey = when {
                     effectiveKey.isNotBlank() -> effectiveKey
-                    current.hasApiKey -> repository.loadApiKey().orEmpty()
+                    current.hasApiKey -> repository.loadApiKey(current.providerId).orEmpty()
                     else -> ""
                 }
                 repository.save(candidateConfig, resolvedKey)

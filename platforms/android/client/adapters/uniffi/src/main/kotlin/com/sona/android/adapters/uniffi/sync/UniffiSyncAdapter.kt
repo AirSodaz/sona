@@ -87,6 +87,8 @@ import uniffi.sona_uniffi_bind.syncUnlockV1
 import uniffi.sona_uniffi_bind.syncUnlockWithRecoveryV1
 import uniffi.sona_uniffi_bind.syncUpdateProviderConfigV1
 import uniffi.sona_uniffi_bind.syncUpdateScopeV1
+import uniffi.sona_uniffi_bind.syncUpgradeCurrentVaultV1
+import uniffi.sona_uniffi_bind.syncUpgradeLockedVaultV1
 import uniffi.sona_uniffi_bind.syncUpgradeRemoteVaultV1
 
 class UniffiSyncAdapter(
@@ -224,7 +226,9 @@ class UniffiSyncAdapter(
         val result = withContext(ioDispatcher) {
             syncRunWithTriggerV1(appDataDir, trigger.toFfi()).toApplication()
         }
-        onSyncDataChanged()
+        if (result.appliedOperationCount > 0 || result.conflictCount > 0) {
+            onSyncDataChanged()
+        }
         return result
     }
 
@@ -306,6 +310,26 @@ class UniffiSyncAdapter(
     ): SyncPreset = withContext(ioDispatcher) {
         joinRequest(provider, vaultId, masterPassword, scope) { request ->
             SyncPreset.valueOf(syncUpgradeRemoteVaultV1(appDataDir, request).name)
+        }
+    }
+
+    override suspend fun upgradeCurrentVault(
+        masterPassword: String,
+    ): SyncStatus = withContext(ioDispatcher) {
+        val secret = FfiSecret(masterPassword)
+        try {
+            syncUpgradeCurrentVaultV1(appDataDir, secret).toApplication()
+        } finally {
+            secret.destroy()
+        }
+    }
+
+    override suspend fun upgradeCurrentVault(
+        providerPassword: String,
+        masterPasswordOrRecoveryKey: String,
+    ): SyncStatus = withContext(ioDispatcher) {
+        unlockRequest(providerPassword, masterPasswordOrRecoveryKey, null) { request ->
+            syncUpgradeLockedVaultV1(appDataDir, request).toApplication()
         }
     }
 
@@ -462,6 +486,7 @@ internal fun SyncScopeConfig.toFfi() = FfiSyncScopeConfigV1(
     speakerProfiles = speakerProfiles,
     generalSettings = generalSettings,
     aiAndAsrConfigs = aiAndAsrConfigs,
+    syncActiveEngineSelections = syncActiveEngineSelections,
     automationRules = automationRules,
     mediaServers = mediaServers,
     credentials = FfiSyncCredentialScopesV1(
@@ -479,6 +504,7 @@ internal fun FfiSyncScopeConfigV1.toApplication() = SyncScopeConfig(
     speakerProfiles = speakerProfiles,
     generalSettings = generalSettings,
     aiAndAsrConfigs = aiAndAsrConfigs,
+    syncActiveEngineSelections = syncActiveEngineSelections,
     automationRules = automationRules,
     mediaServers = mediaServers,
     credentials = SyncCredentialScopes(
@@ -516,6 +542,9 @@ internal fun FfiSyncStatusSnapshotV1.toApplication() = SyncStatus(
     nextRetryAtEpochMillis = nextRetryAtMs?.toLongChecked("Next retry timestamp"),
     lastError = lastError?.let { SyncError(it.code, it.message, it.retryable) },
     scope = scope?.toApplication(),
+    protocolVersion = protocolVersion?.toLongChecked("Vault protocol version"),
+    upgradeAvailable = upgradeAvailable,
+    recommendedPollIntervalMs = recommendedPollIntervalMs?.toLongChecked("Recommended poll interval"),
 )
 
 internal fun FfiSyncRunResultV1.toApplication() = SyncRunResult(

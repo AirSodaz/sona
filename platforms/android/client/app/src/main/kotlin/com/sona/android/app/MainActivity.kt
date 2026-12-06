@@ -13,11 +13,17 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.core.os.LocaleListCompat
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import com.sona.android.adapters.android.audio.EXTRA_AUDIO_IMPORT_HISTORY_ID
 import com.sona.android.app.composition.SonaAppContainer
@@ -34,6 +40,7 @@ import com.sona.android.app.feature.settings.SyncSettingsViewModel
 import com.sona.android.app.feature.settings.LlmSettingsViewModel
 import com.sona.android.app.feature.settings.GeneralDiagnosticsViewModel
 import com.sona.android.app.navigation.SonaApp
+import com.sona.android.app.navigation.isCaptureActive
 import com.sona.android.app.notification.AndroidAppUpdateNotificationManager
 import com.sona.android.app.notification.SonaNotificationChannels
 import com.sona.android.app.ui.theme.resolveDarkTheme
@@ -193,9 +200,37 @@ class MainActivity : AppCompatActivity() {
                 syncSettingsViewModel.refresh()
                 aboutSettingsViewModel.checkOnStartupIfEnabled()
             }
+            LaunchedEffect(container.syncDataChangedEvents) {
+                container.syncDataChangedEvents.collect {
+                    libraryViewModel.refreshSilently()
+                    syncSettingsViewModel.refreshStatusSilently()
+                }
+            }
+            val activityLifecycleOwner = LocalLifecycleOwner.current
+            val currentSyncState by rememberUpdatedState(syncState)
+            val currentCanPoll by rememberUpdatedState(!recordingState.isCaptureActive() && !libraryState.editor.active)
+            LaunchedEffect(activityLifecycleOwner) {
+                activityLifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    while (isActive) {
+                        val pollIntervalMs = (currentSyncState.status.recommendedPollIntervalMs ?: 45_000L)
+                            .coerceAtLeast(45_000L)
+                        delay(pollIntervalMs)
+                        syncSettingsViewModel.pollForegroundIfIdle(canPoll = currentCanPoll)
+                    }
+                }
+            }
             LaunchedEffect(recordingState) {
                 if (recordingState is LiveRecordingState.Completed) {
                     libraryViewModel.refresh()
+                    if (syncState.syncPolicy.autoSyncEnabled &&
+                        syncState.status.state !in setOf(
+                            SyncLifecycleState.DISABLED,
+                            SyncLifecycleState.LOCKED,
+                            SyncLifecycleState.PAUSED,
+                        )
+                    ) {
+                        container.syncWork.scheduleAfterLocalChange()
+                    }
                 }
             }
             SonaApp(
@@ -353,7 +388,6 @@ class MainActivity : AppCompatActivity() {
                 onCreateSyncWithVaultId = syncSettingsViewModel::create,
                 onApplySyncPairingToken = syncSettingsViewModel::applyPairingToken,
                 onClearSyncPairingNotice = syncSettingsViewModel::clearPairingNotice,
-                onGetSyncPairingToken = syncSettingsViewModel::getPairingToken,
                 onClearSyncTestStatus = syncSettingsViewModel::clearTestStatus,
                 onClearSyncPasswordChangedSuccess = syncSettingsViewModel::clearPasswordChangedSuccess,
                 onCreateSyncWithScope = syncSettingsViewModel::create,
@@ -375,6 +409,8 @@ class MainActivity : AppCompatActivity() {
                     onRemoveDevice = syncSettingsViewModel::removeDevice,
                     onResolveAllConflicts = syncSettingsViewModel::resolveAllConflicts,
                     onClearProviderUpdatedNotice = syncSettingsViewModel::clearProviderUpdatedNotice,
+                    onUpgradeCurrentVault = syncSettingsViewModel::upgradeCurrentVault,
+                    onUpgradeLockedVault = syncSettingsViewModel::upgradeLockedVault,
                 ),
             )
         }

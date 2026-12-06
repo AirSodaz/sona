@@ -149,6 +149,8 @@ export function normalizeSyncScope(scope?: PartialSyncScopeInput | null): SyncSc
     speakerProfiles: scope.speakerProfiles ?? base.speakerProfiles,
     generalSettings: scope.generalSettings ?? base.generalSettings,
     aiAndAsrConfigs: scope.aiAndAsrConfigs ?? base.aiAndAsrConfigs,
+    syncActiveEngineSelections:
+      scope.syncActiveEngineSelections ?? base.syncActiveEngineSelections ?? false,
     automationRules: scope.automationRules ?? base.automationRules,
     mediaServers: scope.mediaServers ?? base.mediaServers,
     credentials: {
@@ -175,6 +177,7 @@ export function isSyncScopeEqual(a: SyncScopeConfig, b: SyncScopeConfig): boolea
     a.speakerProfiles === b.speakerProfiles &&
     a.generalSettings === b.generalSettings &&
     a.aiAndAsrConfigs === b.aiAndAsrConfigs &&
+    Boolean(a.syncActiveEngineSelections) === Boolean(b.syncActiveEngineSelections) &&
     a.automationRules === b.automationRules &&
     a.mediaServers === b.mediaServers &&
     a.credentials.llmProviders === b.credentials.llmProviders &&

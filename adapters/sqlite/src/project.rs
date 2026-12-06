@@ -17,7 +17,8 @@ use sona_core::sync::SyncEntityKind;
 use std::sync::Arc;
 
 use crate::sync_repository::{
-    record_local_delete_in_transaction, record_local_field_change_in_transaction,
+    record_local_delete_in_transaction, record_local_field_change_if_changed_in_transaction,
+    record_local_field_change_in_transaction,
 };
 
 pub const ACTIVE_PROJECT_SETTINGS_KEY: &str = "sona-active-project-id";
@@ -135,7 +136,7 @@ where
                                 "INSERT INTO project_pipelines (project_id, pipeline_json, updated_at) VALUES (?1, ?2, ?3) ON CONFLICT(project_id) DO UPDATE SET pipeline_json = excluded.pipeline_json, updated_at = excluded.updated_at",
                                 rusqlite::params![project.id, payload, project.updated_at as i64],
                             )?;
-                            record_local_field_change_in_transaction(
+                            record_local_field_change_if_changed_in_transaction(
                                 tx,
                                 SyncEntityKind::Project,
                                 &project.id,
@@ -595,7 +596,7 @@ pub(crate) fn record_project_sync_fields(
         fields.push(("sortOrder", serde_json::json!(sort_order)));
     }
     for (field, value) in fields {
-        record_local_field_change_in_transaction(
+        record_local_field_change_if_changed_in_transaction(
             tx,
             SyncEntityKind::Project,
             &project.id,
@@ -954,7 +955,7 @@ where
                     }
                     drop(stmt);
                     for (sort_order, project_id) in project_ids.iter().enumerate() {
-                        record_local_field_change_in_transaction(
+                        record_local_field_change_if_changed_in_transaction(
                             tx,
                             SyncEntityKind::Project,
                             project_id,

@@ -1,18 +1,30 @@
 package com.sona.android.app.feature.settings.sync
 
+import android.Manifest
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.ImageDecoder
 import android.os.Build
+import android.view.ViewGroup
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageProxy
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.core.content.ContextCompat
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.set
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import java.util.concurrent.Executors
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,7 +33,9 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -83,11 +97,14 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
 import com.google.zxing.EncodeHintType
 import com.google.zxing.MultiFormatReader
+import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.RGBLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeWriter
@@ -105,8 +122,6 @@ import com.sona.android.application.sync.SyncProviderConfig
 import com.sona.android.application.sync.SyncUrlValidationError
 import com.sona.android.application.sync.WebDavSyncProvider
 import com.sona.android.application.sync.decodeSyncPairingToken
-import com.sona.android.application.sync.encodeS3SyncPairingToken
-import com.sona.android.application.sync.encodeSyncPairingToken
 import com.sona.android.application.sync.isEncryptedPairingToken
 import com.sona.android.application.sync.validateSyncServerUrl
 
@@ -131,9 +146,12 @@ internal fun ImportPairingCodeDialog(
     val invalidTokenMessage = stringResource(R.string.sync_invalid_pairing_token)
     val qrEmptyMessage = stringResource(R.string.sync_qr_decode_empty)
     val qrFailedMessage = stringResource(R.string.sync_qr_decode_failed)
+    val cameraPermissionDeniedMessage = stringResource(R.string.sync_camera_permission_denied)
     val isEncryptedV3 = remember(pairingTokenInput) { isEncryptedPairingToken(pairingTokenInput) }
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
+
+    var showLiveQrScanner by remember { mutableStateOf(false) }
 
     val qrImageLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent(),
@@ -163,16 +181,20 @@ internal fun ImportPairingCodeDialog(
         )
     }
 
-    val qrCameraLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.TakePicturePreview(),
-    ) { bitmap ->
-        if (bitmap == null) return@rememberLauncherForActivityResult
-        val text = decodeQrCodeFromBitmap(bitmap)
-        if (text.isNullOrBlank()) {
-            pairingTokenError = qrEmptyMessage
+    var hasCameraPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                PackageManager.PERMISSION_GRANTED,
+        )
+    }
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        hasCameraPermission = granted
+        if (granted) {
+            showLiveQrScanner = true
         } else {
-            pairingTokenInput = text.trim()
-            pairingTokenError = null
+            pairingTokenError = cameraPermissionDeniedMessage
         }
     }
 
@@ -264,7 +286,13 @@ internal fun ImportPairingCodeDialog(
                         Text(stringResource(R.string.sync_import_qr_image))
                     }
                     OutlinedButton(
-                        onClick = { qrCameraLauncher.launch(null) },
+                        onClick = {
+                            if (hasCameraPermission) {
+                                showLiveQrScanner = true
+                            } else {
+                                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                            }
+                        },
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                     ) {
                         Icon(Icons.Rounded.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -344,6 +372,172 @@ internal fun ImportPairingCodeDialog(
             }
         },
     )
+
+    if (showLiveQrScanner) {
+        SyncLiveQrScannerDialog(
+            onScanned = { decoded: String ->
+                pairingTokenInput = decoded.trim()
+                pairingTokenError = null
+                showLiveQrScanner = false
+            },
+            onDismiss = { showLiveQrScanner = false },
+        )
+    }
+}
+
+@Composable
+private fun SyncLiveQrScannerDialog(
+    onScanned: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
+    val reader = remember {
+        MultiFormatReader().apply {
+            setHints(
+                mapOf(
+                    DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
+                    DecodeHintType.TRY_HARDER to true,
+                ),
+            )
+        }
+    }
+    var scanHandled by remember { mutableStateOf(false) }
+    var disposed by remember { mutableStateOf(false) }
+    var activeCameraProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose {
+            disposed = true
+            runCatching { activeCameraProvider?.unbindAll() }
+            cameraExecutor.shutdown()
+        }
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 6.dp,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    text = stringResource(R.string.sync_scan_qr_camera),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = stringResource(R.string.sync_scan_qr_live_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(280.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                ) {
+                    AndroidView(
+                        factory = { ctx ->
+                            val previewView = PreviewView(ctx).apply {
+                                layoutParams = ViewGroup.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                )
+                                scaleType = PreviewView.ScaleType.FILL_CENTER
+                            }
+                            val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
+                            cameraProviderFuture.addListener(
+                                {
+                                    if (disposed) return@addListener
+                                    val cameraProvider = runCatching { cameraProviderFuture.get() }.getOrNull()
+                                        ?: return@addListener
+                                    activeCameraProvider = cameraProvider
+                                    val preview = Preview.Builder().build().also {
+                                        it.surfaceProvider = previewView.surfaceProvider
+                                    }
+                                    val analysis = ImageAnalysis.Builder()
+                                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                                        .build()
+                                    analysis.setAnalyzer(cameraExecutor) { imageProxy ->
+                                        if (!scanHandled) {
+                                            val decoded = decodeQrFromImageProxy(imageProxy, reader)
+                                            if (!decoded.isNullOrBlank()) {
+                                                scanHandled = true
+                                                ContextCompat.getMainExecutor(ctx).execute {
+                                                    onScanned(decoded)
+                                                }
+                                            }
+                                        }
+                                        imageProxy.close()
+                                    }
+                                    runCatching {
+                                        cameraProvider.unbindAll()
+                                        cameraProvider.bindToLifecycle(
+                                            lifecycleOwner,
+                                            CameraSelector.DEFAULT_BACK_CAMERA,
+                                            preview,
+                                            analysis,
+                                        )
+                                    }
+                                },
+                                ContextCompat.getMainExecutor(ctx),
+                            )
+                            previewView
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun decodeQrFromImageProxy(
+    imageProxy: ImageProxy,
+    reader: MultiFormatReader,
+): String? {
+    val plane = imageProxy.planes.firstOrNull() ?: return null
+    val buffer = plane.buffer
+    val data = ByteArray(buffer.remaining())
+    buffer.get(data)
+    val rowStride = plane.rowStride
+    val width = imageProxy.width
+    val height = imageProxy.height
+    val yData = if (rowStride == width) {
+        data
+    } else {
+        ByteArray(width * height).also { compact ->
+            for (row in 0 until height) {
+                val srcOffset = row * rowStride
+                if (srcOffset + width <= data.size) {
+                    System.arraycopy(data, srcOffset, compact, row * width, width)
+                }
+            }
+        }
+    }
+    val source = PlanarYUVLuminanceSource(yData, width, height, 0, 0, width, height, false)
+    val binaryBitmap = BinaryBitmap(HybridBinarizer(source))
+    return runCatching {
+        reader.decodeWithState(binaryBitmap).text
+    }.also {
+        reader.reset()
+    }.getOrNull()
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -351,7 +545,6 @@ internal fun ImportPairingCodeDialog(
 internal fun PairNewDeviceDialog(
     pairingInfo: SyncPairingInfo?,
     vaultId: String?,
-    onGetPairingToken: ((Boolean, String) -> String?)?,
     pairingBundle: PairingBundle? = null,
     busy: Boolean = false,
     onCreatePairingBundle: ((PairingSecretMode, Boolean, String?) -> Unit)? = null,
@@ -367,36 +560,7 @@ internal fun PairNewDeviceDialog(
     var masterPasswordInput by remember { mutableStateOf("") }
     var copiedNotice by remember { mutableStateOf(false) }
 
-    val legacyToken = remember(pairingInfo, vaultId) {
-        onGetPairingToken?.invoke(false, "") ?: pairingInfo?.let { info ->
-            if (info.providerId == "s3" || info.endpoint != null) {
-                val ep = info.endpoint
-                val bucket = info.bucket
-                val ak = info.accessKeyId
-                if (ep != null && bucket != null && ak != null) {
-                    encodeS3SyncPairingToken(
-                        endpoint = ep,
-                        region = info.region ?: "us-east-1",
-                        bucket = bucket,
-                        remoteRoot = info.remoteRoot ?: "sona",
-                        accessKeyId = ak,
-                        vaultId = info.vaultId,
-                        forcePathStyle = info.forcePathStyle ?: false,
-                    )
-                } else null
-            } else {
-                info.serverUrl?.let { s ->
-                    encodeSyncPairingToken(
-                        serverUrl = s,
-                        remoteRoot = info.remoteRoot ?: "Sona",
-                        username = info.username ?: "",
-                        vaultId = info.vaultId,
-                    )
-                }
-            }
-        }.orEmpty()
-    }
-    val displayedToken = pairingBundle?.token ?: if (onCreatePairingBundle == null) legacyToken else ""
+    val displayedToken = pairingBundle?.token.orEmpty()
     val qrBitmap = remember(displayedToken) { generateQrImageBitmap(displayedToken) }
 
     val closeDialog = {

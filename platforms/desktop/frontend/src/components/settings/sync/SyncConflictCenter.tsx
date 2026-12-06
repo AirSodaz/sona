@@ -65,6 +65,7 @@ function EntityKindIcon({ kind }: { kind: SyncEntityKind }): React.JSX.Element {
   switch (kind) {
     case 'history_item':
     case 'history_transcript':
+    case 'transcript_segment':
     case 'transcript_snapshot':
       return <FileText size={15} />;
     case 'history_summary':
@@ -165,6 +166,8 @@ export function SyncConflictCenter({
   const [isOpen, setIsOpen] = React.useState(false);
   const [summaries, setSummaries] = React.useState<SyncConflictSummary[]>([]);
   const [detail, setDetail] = React.useState<SyncConflictDetail | null>(null);
+  const detailRef = React.useRef<SyncConflictDetail | null>(null);
+  detailRef.current = detail;
   const [diffRows, setDiffRows] = React.useState<TranscriptDiffRow[]>([]);
   const [loading, setLoading] = React.useState(false);
   const [resolving, setResolving] = React.useState(false);
@@ -218,13 +221,13 @@ export function SyncConflictCenter({
     }
     const timer = setTimeout(() => {
       void loadSummaries().then((next) => {
-        if (next.length > 0 && !detail) {
+        if (next.length > 0 && !detailRef.current) {
           void openDetail(next[0]);
         }
       });
     }, 0);
     return () => clearTimeout(timer);
-  }, [isOpen, conflictCount, loadSummaries, openDetail, detail]);
+  }, [isOpen, conflictCount, loadSummaries, openDetail]);
 
   React.useEffect(() => {
     if (!detail) {
@@ -280,11 +283,12 @@ export function SyncConflictCenter({
     const confirmed = await confirm(
       resolution === 'keep_current'
         ? t('settings.sync.resolve_all_current_confirm', {
-            defaultValue: 'Keep local device versions for all {{count}} unresolved conflicts?',
+            defaultValue: 'Keep the active winning version for all {{count}} unresolved conflicts?',
             count: summaries.length,
           })
         : t('settings.sync.resolve_all_remote_confirm', {
-            defaultValue: 'Use remote conflict versions for all {{count}} unresolved conflicts?',
+            defaultValue:
+              'Switch to the overwritten conflicting version for all {{count}} unresolved conflicts?',
             count: summaries.length,
           }),
       {
@@ -362,7 +366,7 @@ export function SyncConflictCenter({
                     disabled={resolving}
                     onClick={() => void resolveAll('keep_current')}
                   >
-                    {t('settings.sync.keep_all_current', { defaultValue: 'Keep all local' })}
+                    {t('settings.sync.keep_all_current', { defaultValue: 'Keep all winning' })}
                   </Button>
                   <Button
                     tier="secondary"
@@ -370,7 +374,7 @@ export function SyncConflictCenter({
                     disabled={resolving}
                     onClick={() => void resolveAll('use_conflicting')}
                   >
-                    {t('settings.sync.use_all_remote', { defaultValue: 'Use all remote' })}
+                    {t('settings.sync.use_all_remote', { defaultValue: 'Use all conflicting' })}
                   </Button>
                 </div>
               </div>
@@ -443,17 +447,17 @@ export function SyncConflictCenter({
                       </div>
                     ) : (
                       <div className="sync-conflict-columns-grid">
-                        {/* Left: Local / Current version */}
+                        {/* Left: Active / Winning version currently stored */}
                         <div className="sync-conflict-version-col is-local">
                           <div className="sync-conflict-col-header">
                             <Laptop size={14} />
                             <span>
                               {detail.currentDeviceName
                                 ? `${t('settings.sync.current_value', {
-                                    defaultValue: 'Current device version',
+                                    defaultValue: 'Winning version',
                                   })} (${detail.currentDeviceName})`
                                 : t('settings.sync.current_value', {
-                                    defaultValue: 'Current device version',
+                                    defaultValue: 'Winning version',
                                   })}
                             </span>
                           </div>
@@ -462,17 +466,17 @@ export function SyncConflictCenter({
                           </div>
                         </div>
 
-                        {/* Right: Remote / Conflicting version */}
+                        {/* Right: Displaced / Overwritten conflicting version */}
                         <div className="sync-conflict-version-col is-remote">
                           <div className="sync-conflict-col-header">
                             <HardDrive size={14} />
                             <span>
                               {detail.conflictingDeviceName
                                 ? `${t('settings.sync.conflicting_value', {
-                                    defaultValue: 'Remote conflict version',
+                                    defaultValue: 'Conflicting version',
                                   })} (${detail.conflictingDeviceName})`
                                 : t('settings.sync.conflicting_value', {
-                                    defaultValue: 'Remote conflict version',
+                                    defaultValue: 'Conflicting version',
                                   })}
                             </span>
                           </div>
@@ -491,7 +495,11 @@ export function SyncConflictCenter({
                         disabled={resolving}
                         onClick={() => void resolve('keep_current')}
                       >
-                        {t('settings.sync.keep_current', { defaultValue: 'Keep current version' })}
+                        {detail.currentDeviceName
+                          ? `${t('settings.sync.keep_current', { defaultValue: 'Keep winning version' })} (${detail.currentDeviceName})`
+                          : t('settings.sync.keep_current', {
+                              defaultValue: 'Keep winning version',
+                            })}
                       </Button>
                       <Button
                         tier="secondary"
@@ -499,9 +507,15 @@ export function SyncConflictCenter({
                         disabled={resolving}
                         onClick={() => void resolve('use_conflicting')}
                       >
-                        {t('settings.sync.use_conflicting', { defaultValue: 'Use remote version' })}
+                        {detail.conflictingDeviceName
+                          ? `${t('settings.sync.use_conflicting', { defaultValue: 'Use conflicting version' })} (${detail.conflictingDeviceName})`
+                          : t('settings.sync.use_conflicting', {
+                              defaultValue: 'Use conflicting version',
+                            })}
                       </Button>
-                      {detail.summary.entity.kind === 'history_transcript' && (
+                      {((detail.summary.entity.kind === 'history_transcript' &&
+                        detail.summary.field !== 'segmentOrder') ||
+                        detail.summary.entity.kind === 'transcript_segment') && (
                         <Button
                           tier="secondary"
                           leftIcon={<Copy size={16} />}

@@ -2,6 +2,7 @@ package com.sona.android.application.llm
 
 import com.sona.android.application.recording.TranscriptSegment
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 
 data class LlmProvider(
     val id: String,
@@ -67,8 +68,13 @@ data class LlmSummary(val templateId: String, val content: String, val generated
 interface LlmConfigurationPort {
     val providers: Flow<List<LlmProvider>>
     val configuration: Flow<LlmConfig>
+    val credentialChanges: Flow<Long> get() = emptyFlow()
     suspend fun save(config: LlmConfig, apiKey: String)
     suspend fun loadApiKey(): String?
+    suspend fun loadApiKey(providerId: String): String?
+    suspend fun listConfiguredProviderIds(): Set<String>
+    suspend fun saveProviderApiKey(providerId: String, apiKey: String)
+    suspend fun clearProviderApiKey(providerId: String)
     suspend fun clear()
 }
 

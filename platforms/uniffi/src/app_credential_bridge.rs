@@ -48,6 +48,14 @@ impl HostAppCredentialStore {
 
 #[async_trait]
 impl SyncCredentialStorePort for HostAppCredentialStore {
+    fn supports_multiple_credentials_per_category(
+        &self,
+        category: sona_core::sync::CredentialCategory,
+    ) -> bool {
+        let _ = category;
+        true
+    }
+
     async fn list_local_credentials(&self) -> Result<Vec<LocalCredentialRecord>, SyncError> {
         let Some(callback) = self.registered() else {
             return Ok(Vec::new());

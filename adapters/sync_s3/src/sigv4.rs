@@ -148,7 +148,7 @@ fn derive_signing_key(secret_key: &str, date_stamp: &str, region: &str, service:
     hmac_sha256(&k_service, b"aws4_request")
 }
 
-fn canonical_uri(path: &str) -> String {
+pub(crate) fn canonical_uri(path: &str) -> String {
     if path.is_empty() {
         return "/".to_string();
     }

@@ -20,13 +20,13 @@ import {
   previewSyncJoin,
   removeSyncDevice,
   renameCurrentSyncDevice,
-  runSyncNow,
   setSyncPaused,
   testSyncProvider,
   unlockSyncVault,
   unlockSyncVaultWithRecovery,
   updateSyncProviderConfig,
   updateSyncScope,
+  upgradeCurrentSyncVault,
   upgradeRemoteSyncVault,
 } from '../../../services/tauri/sync';
 import { useDialogStore } from '../../../stores/dialogStore';
@@ -63,7 +63,9 @@ function isV2UpgradeRequiredError(error: unknown): boolean {
   return (
     message.includes('vault version 2') ||
     message.includes('protocol version 2') ||
-    message.includes('upgrade remote vault')
+    message.includes('legacy protocol version') ||
+    message.includes('upgrade remote vault') ||
+    message.includes('must be upgraded to version')
   );
 }
 
@@ -176,11 +178,27 @@ export function useSyncController(options: UseSyncControllerOptions = {}) {
       const preset = await upgradeRemoteSyncVault(request);
       await alert(
         t('settings.sync.vault_upgraded', {
-          defaultValue: 'Remote vault upgraded to protocol v3 cleanly.',
+          defaultValue: 'Remote vault upgraded to the latest sync protocol cleanly.',
         }),
         { variant: 'success' }
       );
       return preset;
+    });
+
+  const handleUpgradeCurrentVault = (
+    masterPassword: string,
+    providerPassword?: string
+  ): Promise<void> =>
+    runAction('upgrade_vault', async () => {
+      setStatus(await upgradeCurrentSyncVault(masterPassword, providerPassword));
+      await syncRuntimeService.refreshStatus();
+      await alert(
+        t('settings.sync.vault_upgraded', {
+          defaultValue: 'Remote vault upgraded to the latest sync protocol cleanly.',
+        }),
+        { variant: 'success' }
+      );
+      syncRuntimeService.requestSync(0, 'manual');
     });
 
   const handleCreatePairingBundle = (
@@ -190,14 +208,24 @@ export function useSyncController(options: UseSyncControllerOptions = {}) {
 
   const handleUnlock = (request: SyncUnlockRequest): Promise<void> =>
     runAction('unlock', async () => {
-      setStatus(await unlockSyncVault(request));
-      syncRuntimeService.requestSync(0);
+      try {
+        setStatus(await unlockSyncVault(request));
+        syncRuntimeService.requestSync(0);
+      } catch (error) {
+        await syncRuntimeService.refreshStatus();
+        throw error;
+      }
     });
 
   const handleUnlockWithRecovery = (request: SyncUnlockRecoveryRequest): Promise<void> =>
     runAction('unlock', async () => {
-      setStatus(await unlockSyncVaultWithRecovery(request));
-      syncRuntimeService.requestSync(0);
+      try {
+        setStatus(await unlockSyncVaultWithRecovery(request));
+        syncRuntimeService.requestSync(0);
+      } catch (error) {
+        await syncRuntimeService.refreshStatus();
+        throw error;
+      }
     });
 
   const refreshActivityLogs = React.useCallback(async () => {
@@ -222,10 +250,7 @@ export function useSyncController(options: UseSyncControllerOptions = {}) {
 
   const handleRunNow = (): Promise<void> =>
     runAction('run', async () => {
-      const result = await runSyncNow('manual');
-      setLastRunResult(result);
-      await syncRuntimeService.notifySyncResultApplied(result);
-      await syncRuntimeService.refreshStatus();
+      await syncRuntimeService.runNowManual();
       await refreshActivityLogs();
     });
 
@@ -396,6 +421,7 @@ export function useSyncController(options: UseSyncControllerOptions = {}) {
     handleJoin,
     handleJoinWithPairingToken,
     handleUpgradeRemoteVault,
+    handleUpgradeCurrentVault,
     handleCreatePairingBundle,
     handleUnlock,
     handleUnlockWithRecovery,

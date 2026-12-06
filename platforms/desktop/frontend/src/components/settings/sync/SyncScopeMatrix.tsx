@@ -145,24 +145,53 @@ export function SyncScopeMatrix({
 
       <div className="sync-scope-grid">
         {SYNC_MODULES.map((mod) => (
-          <div key={mod.key} className="sync-scope-toggle-row">
-            <div className="sync-scope-toggle-meta">
-              <span className="sync-scope-toggle-title">
-                {t(mod.labelKey, { defaultValue: mod.defaultLabel })}
-              </span>
-              {!compact && (
-                <span className="sync-scope-toggle-desc">
-                  {t(mod.descKey, { defaultValue: mod.defaultDesc })}
+          <React.Fragment key={mod.key}>
+            <div className="sync-scope-toggle-row">
+              <div className="sync-scope-toggle-meta">
+                <span className="sync-scope-toggle-title">
+                  {t(mod.labelKey, { defaultValue: mod.defaultLabel })}
                 </span>
-              )}
+                {!compact && (
+                  <span className="sync-scope-toggle-desc">
+                    {t(mod.descKey, { defaultValue: mod.defaultDesc })}
+                  </span>
+                )}
+              </div>
+              <Switch
+                id={`sync-scope-module-${mod.key}`}
+                checked={Boolean(value[mod.key])}
+                disabled={disabled}
+                onChange={(checked) => toggleModule(mod.key, checked)}
+              />
             </div>
-            <Switch
-              id={`sync-scope-module-${mod.key}`}
-              checked={Boolean(value[mod.key])}
-              disabled={disabled}
-              onChange={(checked) => toggleModule(mod.key, checked)}
-            />
-          </div>
+            {mod.key === 'aiAndAsrConfigs' && Boolean(value.aiAndAsrConfigs) && (
+              <div className="sync-scope-toggle-row" style={{ paddingLeft: 20 }}>
+                <div className="sync-scope-toggle-meta">
+                  <span className="sync-scope-toggle-title">
+                    {t('settings.sync.scope_sync_active_engine_selections', {
+                      defaultValue: 'Sync active engine & hardware selection',
+                    })}
+                  </span>
+                  {!compact && (
+                    <span className="sync-scope-toggle-desc">
+                      {t('settings.sync.scope_sync_active_engine_selections_desc', {
+                        defaultValue:
+                          'Off by default so desktop GPU/local models stay independent from mobile. Providers & keys still sync.',
+                      })}
+                    </span>
+                  )}
+                </div>
+                <Switch
+                  id="sync-scope-module-syncActiveEngineSelections"
+                  checked={Boolean(value.syncActiveEngineSelections)}
+                  disabled={disabled}
+                  onChange={(checked) =>
+                    onChange({ ...value, syncActiveEngineSelections: checked })
+                  }
+                />
+              </div>
+            )}
+          </React.Fragment>
         ))}
       </div>
 

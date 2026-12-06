@@ -141,6 +141,8 @@ import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
 import com.sona.android.app.feature.recording.formatRecordingTimer
 import com.sona.android.app.feature.settings.RecognitionSettingsUiState
+import com.sona.android.app.feature.settings.SyncSettingsUiState
+import com.sona.android.app.feature.settings.sync.SyncTopBarPill
 import com.sona.android.app.navigation.SonaNavMotion
 import com.sona.android.app.ui.component.SonaCollapsibleTopAppBar
 import com.sona.android.application.library.HistoryDateFilter
@@ -198,6 +200,9 @@ internal fun LibraryScreen(
     startupUpdateReadyToInstall: Boolean = false,
     onOpenAppUpdate: () -> Unit = {},
     onDismissAppUpdate: () -> Unit = {},
+    syncState: SyncSettingsUiState? = null,
+    onRunSync: () -> Unit = {},
+    onOpenSyncSettings: () -> Unit = {},
     isTabActive: Boolean = true,
     extraBottomPadding: Dp = 0.dp,
 ) {
@@ -449,6 +454,15 @@ internal fun LibraryScreen(
                     SonaCollapsibleTopAppBar(
                         title = stringResource(R.string.destination_library),
                         scrollBehavior = scrollBehavior,
+                        actions = {
+                            if (syncState != null) {
+                                SyncTopBarPill(
+                                    syncState = syncState,
+                                    onRunNow = onRunSync,
+                                    onOpenSyncSettings = onOpenSyncSettings,
+                                )
+                            }
+                        },
                     )
                     Box(
                         modifier = Modifier

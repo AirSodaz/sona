@@ -53,6 +53,7 @@ internal fun SyncLockedSection(
     onUnlock: (String, String) -> Unit,
     onUnlockWithRecovery: (String, String) -> Unit,
     onRequestDisconnect: () -> Unit,
+    onUpgradeVault: (String, String) -> Unit = { _, _ -> },
 ) {
     var unlockMethod by remember { mutableStateOf("password") }
     var providerSecret by remember { mutableStateOf("") }
@@ -67,10 +68,12 @@ internal fun SyncLockedSection(
     val needsManualProviderSecret = !state.hasSavedProviderCredential || manualProviderSecret
     val canUnlock = !state.busy &&
         (!needsManualProviderSecret || providerSecret.isNotBlank()) &&
-        masterOrRecovery.isNotBlank()
+        masterOrRecovery.isNotEmpty()
     val submitUnlock = {
         val effectiveProviderSecret = if (needsManualProviderSecret) providerSecret else ""
-        if (unlockMethod == "recovery") {
+        if (state.status.upgradeAvailable) {
+            onUpgradeVault(effectiveProviderSecret, masterOrRecovery)
+        } else if (unlockMethod == "recovery") {
             onUnlockWithRecovery(effectiveProviderSecret, masterOrRecovery)
         } else {
             onUnlock(effectiveProviderSecret, masterOrRecovery)
@@ -127,6 +130,34 @@ internal fun SyncLockedSection(
                             style = MaterialTheme.typography.bodySmall,
                             fontFamily = FontFamily.Monospace,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
+            if (state.status.upgradeAvailable) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.sync_v4_upgrade_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                        Text(
+                            text = stringResource(
+                                R.string.sync_v4_upgrade_desc,
+                                state.status.protocolVersion ?: 3,
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
                         )
                     }
                 }
@@ -237,7 +268,7 @@ internal fun SyncLockedSection(
                     enabled = canUnlock,
                     modifier = Modifier.weight(1f),
                 ) {
-                    if (state.busy && state.busyAction in setOf("unlock", "unlockWithRecovery")) {
+                    if (state.busy && state.busyAction in setOf("unlock", "unlockWithRecovery", "upgrade_current_vault")) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(16.dp),
                             strokeWidth = 2.dp,
@@ -246,7 +277,13 @@ internal fun SyncLockedSection(
                         Spacer(modifier = Modifier.width(8.dp))
                     }
                     Text(
-                        text = stringResource(R.string.sync_unlock),
+                        text = stringResource(
+                            if (state.status.upgradeAvailable) {
+                                R.string.sync_v4_upgrade_action
+                            } else {
+                                R.string.sync_unlock
+                            },
+                        ),
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,

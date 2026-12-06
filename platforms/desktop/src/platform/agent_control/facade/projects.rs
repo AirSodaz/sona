@@ -28,7 +28,11 @@ pub async fn create_project(
         color: req.color,
         pipeline: None,
     };
-    services.projects.create(input).await
+    let created = services.projects.create(input).await?;
+    let _ = services
+        .emitter
+        .emit("sync:local-change", serde_json::json!({}));
+    Ok(created)
 }
 
 pub async fn update_project(
@@ -43,7 +47,13 @@ pub async fn update_project(
         color: req.color,
         pipeline: None,
     };
-    services.projects.update(project_id, input).await
+    let updated = services.projects.update(project_id, input).await?;
+    if updated.is_some() {
+        let _ = services
+            .emitter
+            .emit("sync:local-change", serde_json::json!({}));
+    }
+    Ok(updated)
 }
 
 pub async fn delete_project(
@@ -67,5 +77,8 @@ pub async fn delete_project(
             .to_string(),
         )
         .await?;
+    let _ = services
+        .emitter
+        .emit("sync:local-change", serde_json::json!({}));
     Ok(true)
 }

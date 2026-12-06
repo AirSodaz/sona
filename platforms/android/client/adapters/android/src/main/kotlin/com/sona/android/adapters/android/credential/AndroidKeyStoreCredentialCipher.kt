@@ -69,6 +69,16 @@ internal data class AndroidKeyStoreCredentialPolicy(
             aadValue = "sona/android/llm-credential/v1".encodeToByteArray(),
         )
 
+        fun llmProvider(slotStorageId: String): AndroidKeyStoreCredentialPolicy {
+            require(slotStorageId.matches(SAFE_STORAGE_ID)) {
+                "LLM credential provider storage ID is invalid."
+            }
+            return production.copy(
+                alias = "sona.llm_credential.$slotStorageId.aes_gcm.v1",
+                aadValue = "sona/android/llm-credential/v1/$slotStorageId".encodeToByteArray(),
+            )
+        }
+
         private val SAFE_STORAGE_ID = Regex("[a-z0-9]+(?:-[a-z0-9]+)*")
     }
 }

@@ -1,6 +1,5 @@
 import jsQR from 'jsqr';
 import QRCode from 'qrcode';
-import type { S3ObjectStoreConfig, WebDavObjectStoreConfig } from '../../../types/sync';
 
 export function isEncryptedPairingToken(token: string): boolean {
   return token.trim().toLowerCase().startsWith('sonasync://v3');
@@ -102,60 +101,6 @@ export function isWebDavPairingPayload(
   payload: SyncPairingPayload
 ): payload is WebDavSyncPairingPayload {
   return payload.providerId === 'webdav';
-}
-
-export function encodeSyncPairingToken(
-  provider: WebDavObjectStoreConfig,
-  vaultId: string,
-  includeProviderPassword = true
-): string {
-  const payload: WebDavSyncPairingPayload = {
-    v: 1,
-    providerId: 'webdav',
-    serverUrl: provider.serverUrl.trim(),
-    remoteRoot: provider.remoteRoot.trim(),
-    username: provider.username.trim(),
-    vaultId: vaultId.trim(),
-    ...(includeProviderPassword && provider.password
-      ? { providerPassword: provider.password }
-      : { providerPassword: '' }),
-  };
-
-  return encodeTokenObject(payload, 'v1');
-}
-
-export function encodeS3SyncPairingToken(
-  provider: S3ObjectStoreConfig,
-  vaultId: string,
-  includeSecretAccessKey = true
-): string {
-  const payload: S3SyncPairingPayload = {
-    v: 2,
-    providerId: 's3',
-    endpoint: provider.endpoint.trim(),
-    region: provider.region.trim(),
-    bucket: provider.bucket.trim(),
-    remoteRoot: provider.remoteRoot.trim(),
-    accessKeyId: provider.accessKeyId.trim(),
-    vaultId: vaultId.trim(),
-    forcePathStyle: provider.forcePathStyle,
-    ...(includeSecretAccessKey && provider.secretAccessKey
-      ? { secretAccessKey: provider.secretAccessKey }
-      : { secretAccessKey: '' }),
-  };
-
-  return encodeTokenObject(payload, 'v2');
-}
-
-function encodeTokenObject(payload: unknown, protocolVersion: string): string {
-  const json = JSON.stringify(payload);
-  const bytes = new TextEncoder().encode(json);
-  let binary = '';
-  for (let i = 0; i < bytes.byteLength; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  const base64 = btoa(binary);
-  return `sonasync://${protocolVersion}?data=${encodeURIComponent(base64)}`;
 }
 
 export function decodeSyncPairingToken(token: string): SyncPairingPayload | null {

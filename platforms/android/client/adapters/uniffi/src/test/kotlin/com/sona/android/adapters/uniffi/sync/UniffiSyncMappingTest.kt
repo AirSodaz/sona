@@ -100,6 +100,7 @@ class UniffiSyncMappingTest {
                 speakerProfiles = true,
                 generalSettings = true,
                 aiAndAsrConfigs = true,
+                syncActiveEngineSelections = false,
                 automationRules = false,
                 mediaServers = false,
                 credentials = FfiSyncCredentialScopesV1(
@@ -114,9 +115,13 @@ class UniffiSyncMappingTest {
             conflictCount = 3uL,
             nextRetryAtMs = 200uL,
             lastError = FfiSyncErrorSnapshotV1("timeout", "Timed out", true),
+            protocolVersion = 4uL,
+            upgradeAvailable = false,
+            recommendedPollIntervalMs = 300_000uL,
         ).toApplication()
 
         assertEquals(SyncLifecycleState.ERROR, mapped.state)
+        assertEquals(300_000L, mapped.recommendedPollIntervalMs)
         assertEquals(2, mapped.pendingOperationCount)
         assertTrue(mapped.lastError?.retryable == true)
         assertEquals(true, mapped.scope?.credentials?.llmProviders)
@@ -132,6 +137,7 @@ class UniffiSyncMappingTest {
             speakerProfiles = false,
             generalSettings = true,
             aiAndAsrConfigs = true,
+            syncActiveEngineSelections = false,
             automationRules = false,
             mediaServers = false,
             credentials = SyncCredentialScopes(

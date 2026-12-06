@@ -21,6 +21,7 @@ vi.mock('../../services/syncRuntimeService', () => ({
     refreshStatus: (...args: unknown[]) => testContext.refreshStatus(...args),
     notifySyncResultApplied: vi.fn().mockResolvedValue(undefined),
     requestSync: vi.fn(),
+    runNowManual: (...args: unknown[]) => testContext.runSyncNow(...args),
   },
 }));
 
@@ -181,6 +182,7 @@ describe('SyncHeaderPill', () => {
         speakerProfiles: true,
         generalSettings: true,
         aiAndAsrConfigs: true,
+        syncActiveEngineSelections: false,
         automationRules: false,
         mediaServers: false,
         credentials: {

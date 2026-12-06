@@ -221,6 +221,17 @@ internal fun SyncScopeMatrix(
                 enabled = enabled,
                 onCheckedChange = { onChange(value.copy(aiAndAsrConfigs = it)) },
             )
+            if (value.aiAndAsrConfigs) {
+                Column(modifier = Modifier.padding(start = 16.dp)) {
+                    SyncScopeSwitchRow(
+                        title = stringResource(R.string.sync_scope_sync_active_engine_selections),
+                        description = stringResource(R.string.sync_scope_sync_active_engine_selections_desc),
+                        checked = value.syncActiveEngineSelections,
+                        enabled = enabled,
+                        onCheckedChange = { onChange(value.copy(syncActiveEngineSelections = it)) },
+                    )
+                }
+            }
             SyncScopeSwitchRow(
                 title = stringResource(R.string.sync_scope_module_automation),
                 description = stringResource(R.string.sync_scope_module_automation_desc),

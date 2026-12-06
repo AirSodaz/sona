@@ -2,6 +2,9 @@ package com.sona.android.app.feature.settings.sync
 
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -126,6 +129,7 @@ internal fun SyncConnectedSection(
     onLoadConflict: (String) -> Unit,
     onResolveConflict: (String, SyncConflictResolution) -> Unit,
     onResolveAllConflicts: (SyncConflictResolution) -> Unit = {},
+    onUpgradeCurrentVault: (String) -> Unit = {},
     onRequestDisconnect: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -146,6 +150,9 @@ internal fun SyncConnectedSection(
     }
     var devicesActivityExpanded by rememberSaveable { mutableStateOf(false) }
     var showEditStorageDialog by remember { mutableStateOf(false) }
+    var showUpgradeVaultDialog by remember { mutableStateOf(false) }
+    var upgradeSecretMode by rememberSaveable { mutableStateOf("password") }
+    var upgradePasswordInput by remember { mutableStateOf("") }
     var showRenameDeviceDialog by remember { mutableStateOf(false) }
     var deviceToRevoke by remember { mutableStateOf<SyncDeviceRecord?>(null) }
     var isRecoveryKeyRevealed by remember { mutableStateOf(false) }
@@ -359,7 +366,8 @@ internal fun SyncConnectedSection(
 
             state.status.lastError?.let { lastErr ->
                 val msg = lastErr.message
-                val isAuthErr = lastErr.code.contains("auth", ignoreCase = true) ||
+                val isAuthErr = lastErr.code.equals("provider_auth_error", ignoreCase = true) ||
+                    lastErr.code.contains("auth", ignoreCase = true) ||
                     lastErr.code.contains("unauthorized", ignoreCase = true) ||
                     msg.contains("401", ignoreCase = true) ||
                     msg.contains("403", ignoreCase = true) ||
@@ -396,7 +404,13 @@ internal fun SyncConnectedSection(
                                     color = MaterialTheme.colorScheme.error,
                                 )
                                 Text(
-                                    text = lastErr.message,
+                                    text = if (isAuthErr) {
+                                        stringResource(R.string.sync_auth_error_repair_hint)
+                                    } else if (lastErr.code.equals("rate_limited", ignoreCase = true)) {
+                                        stringResource(R.string.sync_rate_limit_hint)
+                                    } else {
+                                        lastErr.message
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onErrorContainer,
                                 )
@@ -409,6 +423,43 @@ internal fun SyncConnectedSection(
                             ) {
                                 Text(stringResource(R.string.sync_update_credentials_cta))
                             }
+                        }
+                    }
+                }
+            }
+
+            if (state.status.upgradeAvailable) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.sync_v4_upgrade_title),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                        Text(
+                            text = stringResource(
+                                R.string.sync_v4_upgrade_desc,
+                                (state.status.protocolVersion ?: 3L).toInt(),
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                        FilledTonalButton(
+                            onClick = {
+                                upgradePasswordInput = ""
+                                showUpgradeVaultDialog = true
+                            },
+                            enabled = !state.busy && !isSyncing,
+                        ) {
+                            Text(stringResource(R.string.sync_v4_upgrade_action))
                         }
                     }
                 }
@@ -595,6 +646,52 @@ internal fun SyncConnectedSection(
                         )
                     },
                 )
+
+                val powerManager = remember(context) {
+                    context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                }
+                val isIgnoringBatteryOpt = remember(context, powerManager) {
+                    powerManager?.isIgnoringBatteryOptimizations(context.packageName) ?: true
+                }
+                if (!isIgnoringBatteryOpt) {
+                    TwoLineItemDivider(startIndent = 18.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.sync_battery_optimization_title),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                text = stringResource(R.string.sync_battery_optimization_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                    )
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Text(stringResource(R.string.sync_battery_optimization_action))
+                        }
+                    }
+                }
             }
         }
     }
@@ -1153,6 +1250,70 @@ internal fun SyncConnectedSection(
             },
             dismissButton = {
                 TextButton(onClick = { showRenameDeviceDialog = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
+        )
+    }
+
+    if (showUpgradeVaultDialog) {
+        AlertDialog(
+            onDismissRequest = { showUpgradeVaultDialog = false },
+            title = { Text(stringResource(R.string.sync_v4_upgrade_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = stringResource(R.string.sync_v4_upgrade_confirm_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        SegmentedButton(
+                            selected = upgradeSecretMode == "password",
+                            onClick = { upgradeSecretMode = "password" },
+                            enabled = !state.busy,
+                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                            contentPadding = SyncSegmentedButtonContentPadding,
+                            icon = {},
+                        ) {
+                            SyncSegmentedButtonLabel(stringResource(R.string.sync_use_master_password))
+                        }
+                        SegmentedButton(
+                            selected = upgradeSecretMode == "recovery",
+                            onClick = { upgradeSecretMode = "recovery" },
+                            enabled = !state.busy,
+                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                            contentPadding = SyncSegmentedButtonContentPadding,
+                            icon = {},
+                        ) {
+                            SyncSegmentedButtonLabel(stringResource(R.string.sync_recovery_key))
+                        }
+                    }
+                    SecretField(
+                        value = upgradePasswordInput,
+                        onChange = { upgradePasswordInput = it },
+                        labelRes = if (upgradeSecretMode == "recovery") R.string.sync_recovery_key else R.string.sync_master_password,
+                        enabled = !state.busy,
+                        monospace = upgradeSecretMode == "recovery",
+                        imeAction = ImeAction.Done,
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (upgradePasswordInput.isNotEmpty()) {
+                            val pwd = upgradePasswordInput
+                            showUpgradeVaultDialog = false
+                            onUpgradeCurrentVault(pwd)
+                        }
+                    },
+                    enabled = upgradePasswordInput.isNotEmpty() && !state.busy,
+                ) {
+                    Text(stringResource(R.string.sync_v4_upgrade_action))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showUpgradeVaultDialog = false }) {
                     Text(stringResource(R.string.action_cancel))
                 }
             },

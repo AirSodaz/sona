@@ -699,4 +699,86 @@ describe('SyncConnectedPanel', () => {
     expect(scopeCard).toBeDefined();
     expect(scopeCard?.querySelector('.sync-metric-value')?.textContent).toBe('standard');
   });
+
+  it('renders v4 upgrade banner with info styling and opens Modal dialog', async () => {
+    const onUpgradeCurrentVault = vi.fn().mockResolvedValue(undefined);
+    const { container } = render(
+      <SyncConnectedPanel
+        busyAction={null}
+        recoveryKey={null}
+        status={{ ...mockStatus, protocolVersion: 3, upgradeAvailable: true }}
+        onChangeMasterPassword={onChangeMasterPassword}
+        onChangePreset={onChangePreset}
+        onCopyRecoveryKey={onCopyRecoveryKey}
+        onDisconnect={onDisconnect}
+        onExportRecoveryKey={onExportRecoveryKey}
+        onGenerateRecoveryKey={onGenerateRecoveryKey}
+        onLock={onLock}
+        onRunNow={onRunNow}
+        onSetPaused={onSetPaused}
+        onUnlock={onUnlock}
+        onUnlockWithRecovery={onUnlockWithRecovery}
+        onDeleteRecoveryKey={onDeleteRecoveryKey}
+        onUpgradeCurrentVault={onUpgradeCurrentVault}
+      />
+    );
+
+    const banner = container.querySelector('.sync-banner-box.is-info[role="status"]');
+    expect(banner).not.toBeNull();
+    expect(container.querySelector('.sync-error-banner[role="status"]')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Upgrade Vault' }));
+    const dialog = screen.getByRole('dialog');
+    expect(dialog).toBeDefined();
+
+    const input = screen.getByPlaceholderText('Master Password or Recovery Key');
+    fireEvent.change(input, { target: { value: 'my-secret' } });
+    const buttons = screen.getAllByRole('button', { name: 'Upgrade Vault' });
+    fireEvent.click(buttons[buttons.length - 1]);
+
+    await waitFor(() => {
+      expect(onUpgradeCurrentVault).toHaveBeenCalledWith('my-secret');
+    });
+  });
+
+  it('allows upgrading and unlocking directly from locked v3 state while preserving whitespace', async () => {
+    const onUpgradeCurrentVault = vi.fn().mockResolvedValue(undefined);
+    const { container } = render(
+      <SyncConnectedPanel
+        busyAction={null}
+        recoveryKey={null}
+        status={{
+          ...mockStatus,
+          state: 'locked',
+          protocolVersion: 3,
+          upgradeAvailable: true,
+        }}
+        hasSavedProviderCredential={() => Promise.resolve(true)}
+        onChangeMasterPassword={onChangeMasterPassword}
+        onChangePreset={onChangePreset}
+        onCopyRecoveryKey={onCopyRecoveryKey}
+        onDisconnect={onDisconnect}
+        onExportRecoveryKey={onExportRecoveryKey}
+        onGenerateRecoveryKey={onGenerateRecoveryKey}
+        onLock={onLock}
+        onRunNow={onRunNow}
+        onSetPaused={onSetPaused}
+        onUnlock={onUnlock}
+        onUnlockWithRecovery={onUnlockWithRecovery}
+        onUpgradeCurrentVault={onUpgradeCurrentVault}
+      />
+    );
+
+    await waitFor(() => {
+      expect(container.querySelector('.sync-banner-box.is-info[role="status"]')).not.toBeNull();
+    });
+
+    const masterPasswordInput = screen.getByLabelText('Master password');
+    fireEvent.change(masterPasswordInput, { target: { value: '  spaced-secret  ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Upgrade to v4 & Unlock' }));
+
+    await waitFor(() => {
+      expect(onUpgradeCurrentVault).toHaveBeenCalledWith('  spaced-secret  ', undefined);
+    });
+  });
 });

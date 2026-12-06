@@ -135,6 +135,9 @@ impl TestServer {
             known_collections: std::sync::Arc::new(parking_lot::RwLock::new(
                 std::collections::HashSet::new(),
             )),
+            list_cache: std::sync::Arc::new(parking_lot::Mutex::new(
+                std::collections::HashMap::new(),
+            )),
         }
     }
 }
@@ -365,28 +368,34 @@ async fn object_store_contract_maps_webdav_methods_and_conditions() {
     assert!(capabilities.delete);
 
     let key = SyncObjectKey::parse("sona-sync/v1/vault-a/vault.json").unwrap();
-    let created = store.put_if_absent(&key, b"first".to_vec()).await.unwrap();
+    let created = store
+        .put_if_absent(&key, Bytes::from_static(b"first"))
+        .await
+        .unwrap();
     let first_etag = match created {
         SyncPutResult::Created { etag: Some(etag) } => etag,
         other => panic!("unexpected create result: {other:?}"),
     };
     assert!(matches!(
         store
-            .put_if_absent(&key, b"ignored".to_vec())
+            .put_if_absent(&key, Bytes::from_static(b"ignored"))
             .await
             .unwrap(),
         SyncPutResult::AlreadyExists { .. }
     ));
-    assert_eq!(store.get(&key).await.unwrap().unwrap().bytes, b"first");
+    assert_eq!(
+        store.get(&key).await.unwrap().unwrap().bytes.as_ref(),
+        b"first"
+    );
     assert!(matches!(
         store
-            .compare_and_swap(&key, Some("\"wrong\""), b"second".to_vec())
+            .compare_and_swap(&key, Some("\"wrong\""), Bytes::from_static(b"second"))
             .await
             .unwrap(),
         SyncPutResult::Conflict { .. }
     ));
     let second_etag = match store
-        .compare_and_swap(&key, Some(&first_etag), b"second".to_vec())
+        .compare_and_swap(&key, Some(&first_etag), Bytes::from_static(b"second"))
         .await
         .unwrap()
     {
@@ -449,12 +458,15 @@ async fn ambiguous_put_timeout_is_recovered_by_reading_identical_bytes() {
     let key = SyncObjectKey::parse("sona-sync/v1/vault-a/ambiguous.sync").unwrap();
 
     let result = store
-        .put_if_absent(&key, b"ciphertext".to_vec())
+        .put_if_absent(&key, Bytes::from_static(b"ciphertext"))
         .await
         .unwrap();
 
-    assert!(matches!(result, SyncPutResult::AlreadyExists { .. }));
-    assert_eq!(store.get(&key).await.unwrap().unwrap().bytes, b"ciphertext");
+    assert!(matches!(result, SyncPutResult::Created { .. }));
+    assert_eq!(
+        store.get(&key).await.unwrap().unwrap().bytes.as_ref(),
+        b"ciphertext"
+    );
 }
 
 #[tokio::test]
@@ -488,12 +500,12 @@ async fn local_http_webdav_store_executes_probe_and_operations() {
 
     let key = SyncObjectKey::parse("devices/test/segment.sync").unwrap();
     store
-        .put_if_absent(&key, b"local-http-data".to_vec())
+        .put_if_absent(&key, Bytes::from_static(b"local-http-data"))
         .await
         .unwrap();
 
     let retrieved = store.get(&key).await.unwrap().unwrap();
-    assert_eq!(retrieved.bytes, b"local-http-data");
+    assert_eq!(retrieved.bytes.as_ref(), b"local-http-data");
 }
 
 #[tokio::test]
@@ -519,7 +531,10 @@ async fn known_collections_cache_avoids_repeated_probing_on_puts() {
     let key1 = SyncObjectKey::parse("sona-sync/v1/vault-a/file1.sync").unwrap();
     let key2 = SyncObjectKey::parse("sona-sync/v1/vault-a/file2.sync").unwrap();
 
-    store.put_if_absent(&key1, b"first".to_vec()).await.unwrap();
+    store
+        .put_if_absent(&key1, Bytes::from_static(b"first"))
+        .await
+        .unwrap();
     let propfinds_after_first = server
         .state
         .0
@@ -531,7 +546,7 @@ async fn known_collections_cache_avoids_repeated_probing_on_puts() {
         .count();
 
     store
-        .put_if_absent(&key2, b"second".to_vec())
+        .put_if_absent(&key2, Bytes::from_static(b"second"))
         .await
         .unwrap();
     let propfinds_after_second = server
@@ -560,11 +575,14 @@ async fn listing_nonexistent_collection_does_not_poison_known_cache() {
     assert!(listed.objects.is_empty());
 
     let key = SyncObjectKey::parse("sona-sync/v1/vault-ghost/file.sync").unwrap();
-    let res = store.put_if_absent(&key, b"data".to_vec()).await.unwrap();
+    let res = store
+        .put_if_absent(&key, Bytes::from_static(b"data"))
+        .await
+        .unwrap();
     assert!(matches!(res, SyncPutResult::Created { .. }));
 
     let retrieved = store.get(&key).await.unwrap().unwrap();
-    assert_eq!(retrieved.bytes, b"data");
+    assert_eq!(retrieved.bytes.as_ref(), b"data");
 }
 
 #[tokio::test]
@@ -600,4 +618,101 @@ async fn evict_known_collection_and_ancestors_terminates_on_trailing_slash_urls(
     store.mark_known_collection(&origin_root);
     store.evict_known_collection_and_ancestors(&origin_root);
     assert!(!store.is_known_collection(&origin_root));
+}
+
+#[tokio::test]
+async fn webdav_multi_page_list_issues_only_one_propfind() {
+    let server = TestServer::start().await;
+    let store = server.store(Duration::from_secs(2));
+
+    let seed_key = SyncObjectKey::parse("sona-sync/v1/vault-many/item-0000.sync").unwrap();
+    store
+        .put_if_absent(&seed_key, Bytes::from_static(b"0"))
+        .await
+        .unwrap();
+
+    {
+        let mut data = server.state.0.lock().unwrap();
+        let sample_path = data.objects.keys().next().unwrap().clone();
+        let parent_dir = sample_path.rsplit_once('/').unwrap().0.to_string();
+        for idx in 1..=1_004usize {
+            data.objects.insert(
+                format!("{parent_dir}/item-{idx:04}.sync"),
+                (vec![1], format!("\"etag-{idx}\"")),
+            );
+        }
+        data.requests.clear();
+    }
+
+    let prefix = sona_core::sync::SyncObjectPrefix::parse("sona-sync/v1/vault-many").unwrap();
+    let page1 = store.list(&prefix, None).await.unwrap();
+    assert_eq!(page1.objects.len(), 1_000);
+    assert!(page1.continuation.is_some());
+
+    let propfinds_after_page1 = server
+        .state
+        .0
+        .lock()
+        .unwrap()
+        .requests
+        .iter()
+        .filter(|req| req.method == "PROPFIND")
+        .count();
+    assert_eq!(propfinds_after_page1, 1);
+
+    let page2 = store
+        .list(&prefix, page1.continuation.as_deref())
+        .await
+        .unwrap();
+    assert_eq!(page2.objects.len(), 5);
+    assert!(page2.continuation.is_none());
+
+    let propfinds_after_page2 = server
+        .state
+        .0
+        .lock()
+        .unwrap()
+        .requests
+        .iter()
+        .filter(|req| req.method == "PROPFIND")
+        .count();
+    assert_eq!(
+        propfinds_after_page2, propfinds_after_page1,
+        "Subsequent page reads must reuse cached snapshot without extra PROPFIND calls"
+    );
+}
+
+#[tokio::test]
+async fn webdav_status_401_and_403_return_object_store_auth() {
+    let app = Router::new().fallback(|req: axum::http::Request<Body>| async move {
+        if req.method() == "GET" {
+            return response(StatusCode::UNAUTHORIZED, &[], Body::empty(), None);
+        }
+        response(StatusCode::FORBIDDEN, &[], Body::empty(), None)
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let password = format!("test-auth-{}", addr.port());
+    let config =
+        WebDavObjectStoreConfig::new(format!("http://{addr}/dav/"), "root", "alice", &password)
+            .unwrap();
+    let store = WebDavObjectStore::new(config).unwrap();
+
+    let key = SyncObjectKey::parse("sona-sync/v1/vault-auth/file.sync").unwrap();
+    let get_err = store.get(&key).await.unwrap_err();
+    assert!(
+        matches!(get_err, sona_core::sync::SyncError::ObjectStoreAuth(_)),
+        "expected ObjectStoreAuth on 401, got: {get_err:?}"
+    );
+
+    let prefix = sona_core::sync::SyncObjectPrefix::parse("sona-sync/v1/vault-auth").unwrap();
+    let list_err = store.list(&prefix, None).await.unwrap_err();
+    assert!(
+        matches!(list_err, sona_core::sync::SyncError::ObjectStoreAuth(_)),
+        "expected ObjectStoreAuth on 403 PROPFIND, got: {list_err:?}"
+    );
 }

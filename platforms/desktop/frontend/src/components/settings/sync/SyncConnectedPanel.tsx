@@ -73,11 +73,7 @@ import {
   type WellKnownSyncProviderId,
 } from './SyncProviderPresets';
 import { SyncScopeMatrix } from './SyncScopeMatrix';
-import {
-  encodeS3SyncPairingToken,
-  encodeSyncPairingToken,
-  generatePairingQrDataUrl,
-} from './syncPairing';
+import { generatePairingQrDataUrl } from './syncPairing';
 import { isPresetShrink } from './syncPreset';
 import { isSyncScopeEqual, matchedScopeTemplate, resolveScopeFromStatus } from './syncScope';
 
@@ -99,6 +95,7 @@ interface SyncConnectedPanelProps {
   onChangeMasterPassword: (currentPassword: string, nextPassword: string) => Promise<void>;
   onChangePreset: (preset: SyncPresetV1) => Promise<void>;
   onUpdateScope?: (scope: SyncScopeConfig) => Promise<void>;
+  onUpgradeCurrentVault?: (masterPassword: string, providerPassword?: string) => Promise<void>;
   onUpdateProviderConfig?: (provider: AnySyncProviderConfig) => Promise<void>;
   onRefreshDevices?: () => Promise<void>;
   onRefreshActivityLogs?: () => Promise<void>;
@@ -148,6 +145,7 @@ function formatFriendlyTime(
 
 function isAuthSyncError(error: { code: string; message: string } | null | undefined): boolean {
   if (!error) return false;
+  if (error.code === 'provider_auth_error') return true;
   const msg = error.message.toLowerCase();
   return (
     msg.includes('401') ||
@@ -189,6 +187,7 @@ export function SyncConnectedPanel({
   onChangeMasterPassword,
   onChangePreset,
   onUpdateScope,
+  onUpgradeCurrentVault,
   onUpdateProviderConfig,
   onRefreshDevices,
   onRefreshActivityLogs,
@@ -281,6 +280,8 @@ export function SyncConnectedPanel({
   const [pairingSecretMode, setPairingSecretMode] = React.useState<PairingSecretMode>('pin');
   const [pairingIncludeSecret, setPairingIncludeSecret] = React.useState(true);
   const [pairingMasterPassword, setPairingMasterPassword] = React.useState('');
+  const [showUpgradeModal, setShowUpgradeModal] = React.useState(false);
+  const [upgradePassword, setUpgradePassword] = React.useState('');
   const [generatedBundle, setGeneratedBundle] = React.useState<PairingBundle | null>(null);
   const [pairingQrDataUrl, setPairingQrDataUrl] = React.useState<string | null>(null);
   const [copiedToken, setCopiedToken] = React.useState(false);
@@ -583,38 +584,7 @@ export function SyncConnectedPanel({
     t
   );
 
-  const pairingToken = React.useMemo(() => {
-    if (!status.vaultId) return '';
-    if (isS3Provider) {
-      return encodeS3SyncPairingToken(
-        {
-          endpoint: pairingInfo?.endpoint || '',
-          region: pairingInfo?.region || 'us-east-1',
-          bucket: pairingInfo?.bucket || '',
-          remoteRoot: pairingInfo?.remoteRoot || 'sona',
-          accessKeyId: pairingInfo?.accessKeyId || '',
-          secretAccessKey: '',
-          forcePathStyle: pairingInfo?.forcePathStyle ?? false,
-        },
-        status.vaultId,
-        false
-      );
-    }
-    return encodeSyncPairingToken(
-      {
-        serverUrl: pairingInfo?.serverUrl || '',
-        remoteRoot: pairingInfo?.remoteRoot || 'Sona',
-        username: pairingInfo?.username || '',
-        password: '',
-      },
-      status.vaultId,
-      false
-    );
-  }, [status.vaultId, isS3Provider, pairingInfo]);
-
-  const displayedPairingToken = onCreatePairingBundle
-    ? (generatedBundle?.token ?? '')
-    : pairingToken;
+  const displayedPairingToken = generatedBundle?.token ?? '';
 
   const handleCopyPairingToken = async () => {
     if (displayedPairingToken && navigator.clipboard?.writeText) {
@@ -677,6 +647,11 @@ export function SyncConnectedPanel({
         className="sync-form sync-unlock-form"
         onSubmit={(event) => {
           event.preventDefault();
+          if (status.upgradeAvailable && onUpgradeCurrentVault) {
+            const secret = unlockMode === 'password' ? masterPassword : recoveryInput;
+            void onUpgradeCurrentVault(secret, effectiveProviderPassword || undefined);
+            return;
+          }
           if (unlockMode === 'password') {
             void onUnlock({ providerPassword: effectiveProviderPassword, masterPassword });
           } else {
@@ -702,6 +677,30 @@ export function SyncConnectedPanel({
             </span>
           </div>
         </div>
+
+        {status.upgradeAvailable && onUpgradeCurrentVault && (
+          <div
+            className="sync-banner-box is-info"
+            role="status"
+            style={{ flexDirection: 'column', alignItems: 'stretch', gap: '6px' }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <AlertCircle size={15} />
+              <strong>
+                {t('settings.sync.v4_upgrade_title', {
+                  defaultValue: 'Vault Upgrade Available (v4)',
+                })}
+              </strong>
+            </div>
+            <span>
+              {t('settings.sync.locked_v4_upgrade_desc', {
+                defaultValue:
+                  'This vault uses legacy protocol v{{version}}. Enter your credentials below to upgrade to v4 and unlock sync.',
+                version: status.protocolVersion ?? 3,
+              })}
+            </span>
+          </div>
+        )}
 
         <SegmentedSubTabs<'password' | 'recovery'>
           size="sm"
@@ -823,13 +822,19 @@ export function SyncConnectedPanel({
           <Button
             type="submit"
             tier="primary"
-            loading={busyAction === 'unlock'}
+            loading={busyAction === 'unlock' || busyAction === 'upgrade_vault'}
             leftIcon={<KeyRound size={16} />}
             disabled={isBusy || !canUnlock}
           >
-            {busyAction === 'unlock'
-              ? t('settings.sync.unlocking', { defaultValue: 'Unlocking...' })
-              : t('settings.sync.unlock_action', { defaultValue: 'Unlock' })}
+            {status.upgradeAvailable && onUpgradeCurrentVault
+              ? busyAction === 'upgrade_vault'
+                ? t('settings.sync.upgrading', { defaultValue: 'Upgrading...' })
+                : t('settings.sync.v4_upgrade_and_unlock_action', {
+                    defaultValue: 'Upgrade to v4 & Unlock',
+                  })
+              : busyAction === 'unlock'
+                ? t('settings.sync.unlocking', { defaultValue: 'Unlocking...' })
+                : t('settings.sync.unlock_action', { defaultValue: 'Unlock' })}
           </Button>
         </div>
       </form>
@@ -1079,9 +1084,110 @@ export function SyncConnectedPanel({
                 </Button>
               )}
             </div>
-            <span>{status.lastError.message}</span>
+            <span>
+              {isAuthSyncError(status.lastError)
+                ? t('settings.sync.auth_error_repair_hint', {
+                    defaultValue:
+                      'Cloud storage rejected the current credentials (401/403). Update your storage password/key or re-pair from an up-to-date device.',
+                  })
+                : status.lastError.code === 'rate_limited'
+                  ? t('settings.sync.rate_limit_hint', {
+                      defaultValue:
+                        'Cloud provider rate limit reached. Sync will resume automatically at the next scheduled retry ({{retry}}).',
+                      retry: retryLabel,
+                    })
+                  : status.lastError.message}
+            </span>
           </div>
         )}
+
+        {/* Protocol v2/v3 -> v4 Upgrade Prompt */}
+        {status.upgradeAvailable && onUpgradeCurrentVault && (
+          <div
+            className="sync-banner-box is-info"
+            role="status"
+            style={{ flexDirection: 'column', alignItems: 'stretch', gap: '8px' }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <AlertCircle size={15} />
+              <strong>
+                {t('settings.sync.v4_upgrade_title', {
+                  defaultValue: 'Vault Upgrade Available (v4)',
+                })}
+              </strong>
+              <Button
+                tier="secondary"
+                size="sm"
+                onClick={() => {
+                  setUpgradePassword('');
+                  setShowUpgradeModal(true);
+                }}
+                disabled={isBusy}
+                style={{ marginLeft: 'auto' }}
+              >
+                {t('settings.sync.v4_upgrade_action', {
+                  defaultValue: 'Upgrade Vault',
+                })}
+              </Button>
+            </div>
+            <span>
+              {t('settings.sync.v4_upgrade_desc', {
+                defaultValue:
+                  'This vault uses legacy protocol v{{version}}. Upgrade to v4 for single-request ETag polling and segment-level transcript sync.',
+                version: status.protocolVersion ?? 3,
+              })}
+            </span>
+          </div>
+        )}
+
+        <Modal
+          isOpen={Boolean(showUpgradeModal && onUpgradeCurrentVault)}
+          onClose={() => {
+            if (!isBusy) setShowUpgradeModal(false);
+          }}
+          title={t('settings.sync.v4_upgrade_title', {
+            defaultValue: 'Vault Upgrade Available (v4)',
+          })}
+          size="sm"
+          footer={
+            <>
+              <Button tier="ghost" onClick={() => setShowUpgradeModal(false)} disabled={isBusy}>
+                {t('common.cancel', { defaultValue: 'Cancel' })}
+              </Button>
+              <Button
+                tier="primary"
+                disabled={upgradePassword.length === 0 || isBusy}
+                onClick={() => {
+                  const pwd = upgradePassword;
+                  setShowUpgradeModal(false);
+                  if (onUpgradeCurrentVault) {
+                    void onUpgradeCurrentVault(pwd);
+                  }
+                }}
+              >
+                {t('settings.sync.v4_upgrade_action', {
+                  defaultValue: 'Upgrade Vault',
+                })}
+              </Button>
+            </>
+          }
+        >
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <p style={{ margin: 0, fontSize: '0.88rem', lineHeight: 1.5 }}>
+              {t('settings.sync.v4_upgrade_confirm_desc', {
+                defaultValue:
+                  'Enter your Master Password or Recovery Key to upgrade the vault header to v4. Existing data stays intact.',
+              })}
+            </p>
+            <PasswordInput
+              value={upgradePassword}
+              onChange={(e) => setUpgradePassword(e.target.value)}
+              placeholder={t('settings.sync.master_password_placeholder', {
+                defaultValue: 'Master Password or Recovery Key',
+              })}
+            />
+          </div>
+        </Modal>
       </div>
 
       {/* Section: Storage & Sync Policy */}

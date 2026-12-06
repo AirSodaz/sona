@@ -261,7 +261,6 @@ internal fun SonaApp(
     onCreateSyncWithVaultId: ((SyncProviderConfig, SyncPreset, String, String?, Boolean) -> Unit)? = null,
     onApplySyncPairingToken: ((String) -> SyncPairingPayload?)? = null,
     onClearSyncPairingNotice: (() -> Unit)? = null,
-    onGetSyncPairingToken: ((Boolean, String) -> String?)? = null,
     onClearSyncTestStatus: () -> Unit = {},
     onClearSyncPasswordChangedSuccess: () -> Unit = {},
     onCreateSyncWithScope: ((SyncProviderConfig, SyncPreset, String, String?, Boolean, SyncScopeConfig?) -> Unit)? = null,
@@ -780,7 +779,6 @@ internal fun SonaApp(
                                 onCreateSyncWithVaultId = onCreateSyncWithVaultId,
                                 onApplySyncPairingToken = onApplySyncPairingToken,
                                 onClearSyncPairingNotice = onClearSyncPairingNotice,
-                                onGetSyncPairingToken = onGetSyncPairingToken,
                                 onClearSyncTestStatus = onClearSyncTestStatus,
                                 onClearSyncPasswordChangedSuccess = onClearSyncPasswordChangedSuccess,
                                 onCreateSyncWithScope = onCreateSyncWithScope,
@@ -971,6 +969,11 @@ internal fun SonaApp(
                                                     navigateToSettingsSection(SettingsSection.ABOUT, false)
                                                 },
                                                 onDismissAppUpdate = onDismissStartupUpdateBanner,
+                                                syncState = syncState,
+                                                onRunSync = onRunSync,
+                                                onOpenSyncSettings = {
+                                                    navigateToSettingsSection(SettingsSection.SYNC, false)
+                                                },
                                                 isTabActive = isAtRootShell && activeRootTab == SonaDestination.LIBRARY,
                                                 extraBottomPadding = bottomOverlayPadding,
                                             )

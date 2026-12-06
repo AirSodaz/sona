@@ -15,8 +15,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use sona_core::sync::{
-    SYNC_LEGACY_PROTOCOL_VERSION_V2, SYNC_PROTOCOL_VERSION, SyncDevicePlatform, SyncError,
-    SyncPresetV1, SyncedCredentialPayload,
+    SYNC_LEGACY_PROTOCOL_VERSION_V2, SYNC_LEGACY_PROTOCOL_VERSION_V3, SYNC_PROTOCOL_VERSION,
+    SyncDevicePlatform, SyncError, SyncPresetV1, SyncedCredentialPayload,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -177,10 +177,19 @@ pub fn seal_json<T: Serialize>(
     aad: &[u8],
     value: &T,
 ) -> Result<Vec<u8>, SyncError> {
+    seal_json_with_limit(vault_key, aad, value, MAX_SINGLE_OPERATION_BYTES)
+}
+
+pub fn seal_json_with_limit<T: Serialize>(
+    vault_key: &[u8],
+    aad: &[u8],
+    value: &T,
+    max_plaintext_bytes: usize,
+) -> Result<Vec<u8>, SyncError> {
     require_vault_key(vault_key)?;
     let json = serde_json::to_vec(value)
         .map_err(|error| crypto_error(format!("Sync JSON serialization failed: {error}")))?;
-    if json.len() > MAX_SINGLE_OPERATION_BYTES {
+    if json.len() > max_plaintext_bytes {
         return Err(crypto_error("Sync plaintext exceeds the supported limit."));
     }
     let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
@@ -190,6 +199,11 @@ pub fn seal_json<T: Serialize>(
     let compressed = encoder
         .finish()
         .map_err(|error| crypto_error(format!("Sync compression failed: {error}")))?;
+    if compressed.len() > MAX_SINGLE_OPERATION_BYTES {
+        return Err(crypto_error(
+            "Sync compressed payload exceeds the supported limit.",
+        ));
+    }
     let nonce = generate_random_bytes::<NONCE_BYTES>();
     let cipher = XChaCha20Poly1305::new_from_slice(vault_key)
         .map_err(|_| crypto_error("Vault key has an invalid size."))?;
@@ -214,6 +228,15 @@ pub fn open_json<T: DeserializeOwned>(
     aad: &[u8],
     envelope: &[u8],
 ) -> Result<T, SyncError> {
+    open_json_with_limit(vault_key, aad, envelope, MAX_SINGLE_OPERATION_BYTES)
+}
+
+pub fn open_json_with_limit<T: DeserializeOwned>(
+    vault_key: &[u8],
+    aad: &[u8],
+    envelope: &[u8],
+    max_plaintext_bytes: usize,
+) -> Result<T, SyncError> {
     require_vault_key(vault_key)?;
     let header_len = ENVELOPE_MAGIC.len() + NONCE_BYTES;
     if envelope.len() <= header_len || &envelope[..ENVELOPE_MAGIC.len()] != ENVELOPE_MAGIC {
@@ -237,10 +260,10 @@ pub fn open_json<T: DeserializeOwned>(
     let mut json = Vec::new();
     decoder
         .by_ref()
-        .take((MAX_SINGLE_OPERATION_BYTES + 1) as u64)
+        .take((max_plaintext_bytes + 1) as u64)
         .read_to_end(&mut json)
         .map_err(|error| crypto_error(format!("Sync decompression failed: {error}")))?;
-    if json.len() > MAX_SINGLE_OPERATION_BYTES {
+    if json.len() > max_plaintext_bytes {
         return Err(crypto_error(
             "Sync decompressed plaintext exceeds the supported limit.",
         ));
@@ -444,6 +467,8 @@ pub fn open_credential_envelope(
 }
 
 const DEVICE_PROFILE_MAGIC: &[u8] = b"SONADEV1";
+const DEVICE_HEAD_MAGIC: &[u8] = b"SONAHDV1";
+const VAULT_MANIFEST_MAGIC: &[u8] = b"SONAMFV1";
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -456,6 +481,42 @@ pub struct DeviceProfilePayloadV1 {
     pub app_version: Option<String>,
     #[serde(default)]
     pub revoked_at_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceHeadV1 {
+    pub device_id: String,
+    #[serde(default)]
+    pub latest_segment_sequence: Option<u64>,
+    #[serde(default)]
+    pub latest_checkpoint_sequence: Option<u64>,
+    pub updated_at_ms: u64,
+    #[serde(default)]
+    pub revoked_at_ms: Option<u64>,
+    #[serde(default)]
+    pub observed_sequences: std::collections::BTreeMap<String, u64>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultManifestEntryV1 {
+    #[serde(default)]
+    pub latest_segment_sequence: Option<u64>,
+    #[serde(default)]
+    pub latest_checkpoint_sequence: Option<u64>,
+    pub updated_at_ms: u64,
+    #[serde(default)]
+    pub revoked_at_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultManifestV1 {
+    pub vault_id: String,
+    pub updated_at_ms: u64,
+    #[serde(default)]
+    pub devices: std::collections::BTreeMap<String, VaultManifestEntryV1>,
 }
 
 pub fn derive_device_registry_subkey(
@@ -475,6 +536,62 @@ fn device_profile_aad(vault_id: &str, device_id: &str) -> Vec<u8> {
     format!("device-profile:{vault_id}:{device_id}").into_bytes()
 }
 
+fn device_head_aad(vault_id: &str, device_id: &str) -> Vec<u8> {
+    format!("device-head:{vault_id}:{device_id}").into_bytes()
+}
+
+fn seal_registry_envelope<T: Serialize>(
+    subkey: &[u8; VAULT_KEY_BYTES],
+    magic: &[u8],
+    aad: &[u8],
+    payload: &T,
+    label: &str,
+) -> Result<Vec<u8>, SyncError> {
+    let json = serde_json::to_vec(payload)
+        .map_err(|error| crypto_error(format!("{label} JSON encoding failed: {error}")))?;
+    let nonce = generate_random_bytes::<NONCE_BYTES>();
+    let cipher = XChaCha20Poly1305::new_from_slice(subkey)
+        .map_err(|_| crypto_error("Device registry subkey has an invalid size."))?;
+    let ciphertext = cipher
+        .encrypt(&XNonce::from(nonce), Payload { msg: &json, aad })
+        .map_err(|_| crypto_error(format!("{label} encryption failed.")))?;
+    let mut packed = Vec::with_capacity(magic.len() + NONCE_BYTES + ciphertext.len());
+    packed.extend_from_slice(magic);
+    packed.extend_from_slice(&nonce);
+    packed.extend_from_slice(&ciphertext);
+    Ok(packed)
+}
+
+fn open_registry_envelope<T: serde::de::DeserializeOwned>(
+    subkey: &[u8; VAULT_KEY_BYTES],
+    magic: &[u8],
+    aad: &[u8],
+    bytes: &[u8],
+    label: &str,
+) -> Result<T, SyncError> {
+    let payload_bytes = bytes
+        .strip_prefix(magic)
+        .ok_or_else(|| crypto_error(format!("{label} magic header is invalid.")))?;
+    if payload_bytes.len() <= NONCE_BYTES {
+        return Err(crypto_error(format!("{label} envelope is truncated.")));
+    }
+    let (nonce, ciphertext) = payload_bytes.split_at(NONCE_BYTES);
+    let cipher = XChaCha20Poly1305::new_from_slice(subkey)
+        .map_err(|_| crypto_error("Device registry subkey has an invalid size."))?;
+    let plaintext = cipher
+        .decrypt(
+            <&XNonce>::try_from(nonce)
+                .map_err(|_| crypto_error(format!("{label} nonce has an invalid size.")))?,
+            Payload {
+                msg: ciphertext,
+                aad,
+            },
+        )
+        .map_err(|_| crypto_error(format!("{label} authentication failed.")))?;
+    serde_json::from_slice(&plaintext)
+        .map_err(|error| crypto_error(format!("{label} JSON decoding failed: {error}")))
+}
+
 pub fn seal_device_profile(
     subkey: &[u8; VAULT_KEY_BYTES],
     vault_id: &str,
@@ -482,27 +599,14 @@ pub fn seal_device_profile(
 ) -> Result<Vec<u8>, SyncError> {
     require_identifier(vault_id, "vault ID")?;
     require_identifier(&payload.device_id, "device ID")?;
-    let json = serde_json::to_vec(payload)
-        .map_err(|error| crypto_error(format!("Device profile JSON encoding failed: {error}")))?;
-    let nonce = generate_random_bytes::<NONCE_BYTES>();
-    let cipher = XChaCha20Poly1305::new_from_slice(subkey)
-        .map_err(|_| crypto_error("Device registry subkey has an invalid size."))?;
     let aad = device_profile_aad(vault_id, &payload.device_id);
-    let ciphertext = cipher
-        .encrypt(
-            &XNonce::from(nonce),
-            Payload {
-                msg: &json,
-                aad: &aad,
-            },
-        )
-        .map_err(|_| crypto_error("Device profile encryption failed."))?;
-    let mut packed =
-        Vec::with_capacity(DEVICE_PROFILE_MAGIC.len() + NONCE_BYTES + ciphertext.len());
-    packed.extend_from_slice(DEVICE_PROFILE_MAGIC);
-    packed.extend_from_slice(&nonce);
-    packed.extend_from_slice(&ciphertext);
-    Ok(packed)
+    seal_registry_envelope(
+        subkey,
+        DEVICE_PROFILE_MAGIC,
+        &aad,
+        payload,
+        "Device profile",
+    )
 }
 
 pub fn open_device_profile(
@@ -511,28 +615,59 @@ pub fn open_device_profile(
     device_id: &str,
     bytes: &[u8],
 ) -> Result<DeviceProfilePayloadV1, SyncError> {
-    let payload_bytes = bytes
-        .strip_prefix(DEVICE_PROFILE_MAGIC)
-        .ok_or_else(|| crypto_error("Device profile magic header is invalid."))?;
-    if payload_bytes.len() <= NONCE_BYTES {
-        return Err(crypto_error("Device profile envelope is truncated."));
-    }
-    let (nonce, ciphertext) = payload_bytes.split_at(NONCE_BYTES);
-    let cipher = XChaCha20Poly1305::new_from_slice(subkey)
-        .map_err(|_| crypto_error("Device registry subkey has an invalid size."))?;
     let aad = device_profile_aad(vault_id, device_id);
-    let plaintext = cipher
-        .decrypt(
-            <&XNonce>::try_from(nonce)
-                .map_err(|_| crypto_error("Device profile nonce has an invalid size."))?,
-            Payload {
-                msg: ciphertext,
-                aad: &aad,
-            },
-        )
-        .map_err(|_| crypto_error("Device profile authentication failed."))?;
-    serde_json::from_slice(&plaintext)
-        .map_err(|error| crypto_error(format!("Device profile JSON decoding failed: {error}")))
+    open_registry_envelope(subkey, DEVICE_PROFILE_MAGIC, &aad, bytes, "Device profile")
+}
+
+fn vault_manifest_aad(vault_id: &str) -> Vec<u8> {
+    format!("vault-manifest:{vault_id}").into_bytes()
+}
+
+pub fn seal_vault_manifest(
+    subkey: &[u8; VAULT_KEY_BYTES],
+    vault_id: &str,
+    payload: &VaultManifestV1,
+) -> Result<Vec<u8>, SyncError> {
+    require_identifier(vault_id, "vault ID")?;
+    let aad = vault_manifest_aad(vault_id);
+    seal_registry_envelope(
+        subkey,
+        VAULT_MANIFEST_MAGIC,
+        &aad,
+        payload,
+        "Vault manifest",
+    )
+}
+
+pub fn open_vault_manifest(
+    subkey: &[u8; VAULT_KEY_BYTES],
+    vault_id: &str,
+    bytes: &[u8],
+) -> Result<VaultManifestV1, SyncError> {
+    require_identifier(vault_id, "vault ID")?;
+    let aad = vault_manifest_aad(vault_id);
+    open_registry_envelope(subkey, VAULT_MANIFEST_MAGIC, &aad, bytes, "Vault manifest")
+}
+
+pub fn seal_device_head(
+    subkey: &[u8; VAULT_KEY_BYTES],
+    vault_id: &str,
+    payload: &DeviceHeadV1,
+) -> Result<Vec<u8>, SyncError> {
+    require_identifier(vault_id, "vault ID")?;
+    require_identifier(&payload.device_id, "device ID")?;
+    let aad = device_head_aad(vault_id, &payload.device_id);
+    seal_registry_envelope(subkey, DEVICE_HEAD_MAGIC, &aad, payload, "Device head")
+}
+
+pub fn open_device_head(
+    subkey: &[u8; VAULT_KEY_BYTES],
+    vault_id: &str,
+    device_id: &str,
+    bytes: &[u8],
+) -> Result<DeviceHeadV1, SyncError> {
+    let aad = device_head_aad(vault_id, device_id);
+    open_registry_envelope(subkey, DEVICE_HEAD_MAGIC, &aad, bytes, "Device head")
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -669,6 +804,7 @@ fn credential_envelope_aad(entity_id: &str) -> Vec<u8> {
 
 fn validate_header(header: &VaultHeaderV1) -> Result<(), SyncError> {
     if header.protocol_version != SYNC_PROTOCOL_VERSION
+        && header.protocol_version != SYNC_LEGACY_PROTOCOL_VERSION_V3
         && header.protocol_version != SYNC_LEGACY_PROTOCOL_VERSION_V2
     {
         return Err(SyncError::Protocol(format!(

@@ -1,7 +1,8 @@
 use async_trait::async_trait;
 use sona_core::sync::{
-    SyncDeleteResult, SyncError, SyncListPage, SyncObject, SyncObjectKey, SyncObjectMetadata,
-    SyncObjectPrefix, SyncObjectStore, SyncObjectStoreCapabilities, SyncPutResult,
+    Bytes, SyncDeleteResult, SyncError, SyncListPage, SyncObject, SyncObjectKey,
+    SyncObjectMetadata, SyncObjectPrefix, SyncObjectStore, SyncObjectStoreCapabilities,
+    SyncPutResult,
 };
 use sona_sync::{LegacyRemoteBackupService, legacy_provider_credential_key};
 
@@ -26,20 +27,21 @@ impl SyncObjectStore for LegacyStore {
                 metadata("nested/sona-backup-2026-02-01.tar.bz2", 20),
             ],
             continuation: None,
+            server_time_ms: None,
         })
     }
 
     async fn get(&self, key: &SyncObjectKey) -> Result<Option<SyncObject>, SyncError> {
         Ok(Some(SyncObject {
             metadata: metadata(key.as_str(), 3),
-            bytes: vec![1, 2, 3],
+            bytes: Bytes::from_static(&[1, 2, 3]),
         }))
     }
 
     async fn put_if_absent(
         &self,
         _key: &SyncObjectKey,
-        _bytes: Vec<u8>,
+        _bytes: Bytes,
     ) -> Result<SyncPutResult, SyncError> {
         unreachable!()
     }
@@ -48,7 +50,7 @@ impl SyncObjectStore for LegacyStore {
         &self,
         _key: &SyncObjectKey,
         _expected_etag: Option<&str>,
-        _bytes: Vec<u8>,
+        _bytes: Bytes,
     ) -> Result<SyncPutResult, SyncError> {
         unreachable!()
     }

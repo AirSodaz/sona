@@ -118,6 +118,7 @@ pub fn get_handlers() -> impl Fn(tauri::ipc::Invoke) -> bool {
         crate::commands::sync::sync_join_with_pairing_token,
         crate::commands::sync::sync_update_scope,
         crate::commands::sync::sync_upgrade_remote_vault,
+        crate::commands::sync::sync_upgrade_current_vault,
         crate::commands::sync::sync_change_master_password,
         crate::commands::sync::sync_generate_recovery_key,
         crate::commands::sync::sync_list_conflicts,

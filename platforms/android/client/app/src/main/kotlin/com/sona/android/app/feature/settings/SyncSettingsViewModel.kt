@@ -8,6 +8,7 @@ import com.sona.android.application.sync.DiscoveredVaultSummary
 import com.sona.android.application.sync.PairingBundle
 import com.sona.android.application.sync.PairingSecretMode
 import com.sona.android.application.sync.SyncActivityEntry
+import com.sona.android.application.sync.SyncActivityTrigger
 import com.sona.android.application.sync.SyncConflict
 import com.sona.android.application.sync.SyncConflictDetail
 import com.sona.android.application.sync.SyncConflictResolution
@@ -26,8 +27,7 @@ import com.sona.android.application.sync.SyncSchedulerPort
 import com.sona.android.application.sync.SyncScopeConfig
 import com.sona.android.application.sync.SyncStatus
 import com.sona.android.application.sync.decodeSyncPairingToken
-import com.sona.android.application.sync.encodeS3SyncPairingToken
-import com.sona.android.application.sync.encodeSyncPairingToken
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -78,6 +78,7 @@ class SyncSettingsViewModel(
     private val policyPort: SyncPolicyPort? = null,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(SyncSettingsUiState())
+    private val foregroundPollInFlight = AtomicBoolean(false)
     val state: StateFlow<SyncSettingsUiState> = mutableState.asStateFlow()
 
     init {
@@ -168,7 +169,7 @@ class SyncSettingsViewModel(
                 testFailed = false,
             )
         }
-        refreshDevicesAndLogs(result.status.state)
+        refreshDevicesAndLogs(result.status.state, includeDevices = false)
     }
 
     fun acknowledgeRecoveryBackup() = mutableState.update {
@@ -217,35 +218,6 @@ class SyncSettingsViewModel(
 
     fun clearPairingNotice() = mutableState.update {
         it.copy(pairingSuccessNotice = null, pairingImportedVaultId = null)
-    }
-
-    fun getPairingToken(includePassword: Boolean = false, password: String = ""): String? {
-        val info = mutableState.value.pairingInfo ?: return null
-        if (info.providerId == "s3" || info.endpoint != null) {
-            val endpoint = info.endpoint ?: return null
-            val bucket = info.bucket ?: return null
-            val accessKeyId = info.accessKeyId ?: return null
-            return encodeS3SyncPairingToken(
-                endpoint = endpoint,
-                region = info.region ?: "us-east-1",
-                bucket = bucket,
-                remoteRoot = info.remoteRoot ?: "sona",
-                accessKeyId = accessKeyId,
-                vaultId = info.vaultId,
-                secretAccessKey = if (includePassword && password.isNotEmpty()) password else null,
-                forcePathStyle = info.forcePathStyle ?: false,
-            )
-        }
-        val serverUrl = info.serverUrl ?: return null
-        val remoteRoot = info.remoteRoot ?: "Sona"
-        val username = info.username ?: ""
-        return encodeSyncPairingToken(
-            serverUrl = serverUrl,
-            remoteRoot = remoteRoot,
-            username = username,
-            vaultId = info.vaultId,
-            providerPassword = if (includePassword && password.isNotEmpty()) password else null,
-        )
     }
 
     fun clearJoinPreview() = mutableState.update { it.copy(joinPreview = null) }
@@ -328,7 +300,7 @@ class SyncSettingsViewModel(
         } else {
             sync.join(provider, vaultId, password)
         }
-        scheduler.schedulePeriodic()
+        scheduler.schedulePeriodic(mutableState.value.syncPolicy)
         mutableState.update {
             it.copy(
                 upgradeRequiredVaultId = null,
@@ -344,23 +316,52 @@ class SyncSettingsViewModel(
         it.copy(upgradeRequiredVaultId = null, vaultUpgradedNotice = false)
     }
 
-    fun unlock(providerPassword: String, masterPassword: String) = launchAction("unlock") {
-        val status = sync.unlock(providerPassword, masterPassword)
-        val pairing = sync.getPairingInfo()
-        val savedCred = runCatching { sync.hasSavedProviderCredential() }.getOrDefault(false)
+    fun upgradeCurrentVault(password: String) = launchAction("upgrade_current_vault") {
+        val next = sync.upgradeCurrentVault(password)
+        val policy = mutableState.value.syncPolicy
+        scheduler.schedulePeriodic(policy)
+        scheduler.scheduleImmediate(policy)
         mutableState.update {
             it.copy(
-                status = status,
-                pairingInfo = pairing,
-                hasSavedProviderCredential = savedCred,
+                status = next,
+                vaultUpgradedNotice = true,
             )
         }
-        scheduler.schedulePeriodic(mutableState.value.syncPolicy)
-        scheduler.scheduleImmediate()
+        refreshState()
+    }
+
+    fun upgradeLockedVault(providerPassword: String, passwordOrRecoveryKey: String) =
+        launchAction("upgrade_current_vault") {
+            val next = sync.upgradeCurrentVault(providerPassword, passwordOrRecoveryKey)
+            val policy = mutableState.value.syncPolicy
+            scheduler.schedulePeriodic(policy)
+            scheduler.scheduleImmediate(policy)
+            mutableState.update {
+                it.copy(
+                    status = next,
+                    vaultUpgradedNotice = true,
+                )
+            }
+            refreshState()
+        }
+
+    fun unlock(providerPassword: String, masterPassword: String) = launchAction("unlock") {
+        completeUnlock { sync.unlock(providerPassword, masterPassword) }
     }
 
     fun unlockWithRecovery(providerPassword: String, recoveryKey: String) = launchAction("unlockWithRecovery") {
-        val status = sync.unlockWithRecovery(providerPassword, recoveryKey)
+        completeUnlock { sync.unlockWithRecovery(providerPassword, recoveryKey) }
+    }
+
+    private suspend fun completeUnlock(runUnlock: suspend () -> SyncStatus) {
+        val status = try {
+            runUnlock()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            runCatching { refreshState() }
+            throw error
+        }
         val pairing = sync.getPairingInfo()
         val savedCred = runCatching { sync.hasSavedProviderCredential() }.getOrDefault(false)
         mutableState.update {
@@ -371,18 +372,57 @@ class SyncSettingsViewModel(
             )
         }
         scheduler.schedulePeriodic(mutableState.value.syncPolicy)
-        scheduler.scheduleImmediate()
+        scheduler.scheduleImmediate(mutableState.value.syncPolicy)
+    }
+
+    fun refreshStatusSilently() {
+        if (mutableState.value.busy) return
+        viewModelScope.launch {
+            runCatching { refreshState() }
+        }
+    }
+
+    fun pollForegroundIfIdle(canPoll: Boolean = true) {
+        if (!canPoll) return
+        val current = mutableState.value
+        if (current.busy || !current.syncPolicy.autoSyncEnabled) return
+        if (current.status.state != SyncLifecycleState.IDLE) return
+        if (!foregroundPollInFlight.compareAndSet(false, true)) return
+        viewModelScope.launch {
+            try {
+                val result = runCatching {
+                    sync.runWithTrigger(SyncActivityTrigger.FOREGROUND)
+                }.getOrNull()
+                if (result != null) {
+                    mutableState.update { it.copy(lastRunResult = result) }
+                    if (
+                        result.appliedOperationCount > 0 ||
+                        result.conflictCount > 0 ||
+                        result.pushedSegmentCount > 0 ||
+                        result.publishedOperationCount > 0 ||
+                        current.status.pendingOperationCount > 0 ||
+                        current.status.lastError != null
+                    ) {
+                        runCatching { refreshState() }
+                    }
+                } else {
+                    runCatching { refreshState() }
+                }
+            } finally {
+                foregroundPollInFlight.set(false)
+            }
+        }
     }
 
     fun runNow() = launchAction("run") {
-        scheduler.scheduleImmediate()
+        scheduler.scheduleImmediate(mutableState.value.syncPolicy)
         refreshState()
     }
 
     fun setPaused(paused: Boolean) = launchAction(if (paused) "pause" else "resume") {
         val status = sync.setPaused(paused)
         mutableState.update { it.copy(status = status) }
-        if (paused) scheduler.cancelAll() else scheduler.schedulePeriodic()
+        if (paused) scheduler.cancelAll() else scheduler.schedulePeriodic(mutableState.value.syncPolicy)
     }
 
     fun lock() = launchAction("lock") {
@@ -526,9 +566,12 @@ class SyncSettingsViewModel(
         mutableState.update { it.copy(conflictDetail = sync.conflictDetail(id)) }
     }
 
-    private suspend fun refreshDevicesAndLogs(state: SyncLifecycleState) {
+    private suspend fun refreshDevicesAndLogs(
+        state: SyncLifecycleState,
+        includeDevices: Boolean = false,
+    ) {
         if (state in setOf(SyncLifecycleState.DISABLED, SyncLifecycleState.LOCKED)) return
-        val devices = runCatching { sync.listDevices() }.getOrNull()
+        val devices = if (includeDevices) runCatching { sync.listDevices() }.getOrNull() else null
         val logs = runCatching { sync.listActivityLogs(50) }.getOrNull()
         mutableState.update {
             it.copy(
@@ -538,7 +581,7 @@ class SyncSettingsViewModel(
         }
     }
 
-    private suspend fun refreshState() {
+    private suspend fun refreshState(includeDevices: Boolean = false) {
         val status = sync.status()
         val pairing = if (status.state != SyncLifecycleState.DISABLED) sync.getPairingInfo() else null
         val savedCred = if (status.state != SyncLifecycleState.DISABLED) {
@@ -563,7 +606,7 @@ class SyncSettingsViewModel(
                 hasSavedProviderCredential = savedCred,
             )
         }
-        refreshDevicesAndLogs(status.state)
+        refreshDevicesAndLogs(status.state, includeDevices = includeDevices)
     }
 
     private fun launchAction(
@@ -595,7 +638,11 @@ class SyncSettingsViewModel(
                     msg.contains("VaultUpgradeRequired") ||
                         msg.contains("protocol v2", ignoreCase = true) ||
                         msg.contains("protocol version 2", ignoreCase = true) ||
-                        msg.contains("vault version 2", ignoreCase = true)
+                        msg.contains("vault version 2", ignoreCase = true) ||
+                        msg.contains("protocol v3", ignoreCase = true) ||
+                        msg.contains("protocol version 3", ignoreCase = true) ||
+                        msg.contains("vault version 3", ignoreCase = true) ||
+                        msg.contains("legacy protocol version", ignoreCase = true)
                     )
                 mutableState.update {
                     it.copy(
