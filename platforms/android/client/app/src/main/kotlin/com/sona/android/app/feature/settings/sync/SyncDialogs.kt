@@ -404,9 +404,13 @@ private fun SyncLiveQrScannerDialog(
         }
     }
     var scanHandled by remember { mutableStateOf(false) }
+    var disposed by remember { mutableStateOf(false) }
+    var activeCameraProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
 
     androidx.compose.runtime.DisposableEffect(Unit) {
         onDispose {
+            disposed = true
+            runCatching { activeCameraProvider?.unbindAll() }
             cameraExecutor.shutdown()
         }
     }
@@ -452,8 +456,10 @@ private fun SyncLiveQrScannerDialog(
                             val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
                             cameraProviderFuture.addListener(
                                 {
+                                    if (disposed) return@addListener
                                     val cameraProvider = runCatching { cameraProviderFuture.get() }.getOrNull()
                                         ?: return@addListener
+                                    activeCameraProvider = cameraProvider
                                     val preview = Preview.Builder().build().also {
                                         it.surfaceProvider = previewView.surfaceProvider
                                     }

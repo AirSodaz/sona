@@ -204,6 +204,8 @@ internal fun SyncTopBarPill(
                             Text(
                                 text = if (isAuthErr) {
                                     stringResource(R.string.sync_auth_error_repair_hint)
+                                } else if (lastErr.code.equals("rate_limited", ignoreCase = true)) {
+                                    stringResource(R.string.sync_rate_limit_hint)
                                 } else {
                                     lastErr.message
                                 },

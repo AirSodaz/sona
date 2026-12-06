@@ -1621,6 +1621,46 @@ fn resolve_conflict_entity_title(
     })
 }
 
+fn insert_and_record_conflict_snapshot(
+    transaction: &Transaction<'_>,
+    history_id: &str,
+    segments_value: &Value,
+    created_at_ms: u64,
+) -> Result<(), DatabaseError> {
+    let snapshot_id = format!("sync-conflict-{}", uuid::Uuid::new_v4());
+    let segments = serde_json::to_string(segments_value)?;
+    let segment_count = segments_value.as_array().map_or(0, Vec::len);
+    transaction.execute(
+        "INSERT INTO transcript_snapshots
+         (id, history_id, reason, created_at, segment_count, segments)
+         VALUES (?1, ?2, 'sync_conflict', ?3, ?4, ?5)",
+        params![
+            snapshot_id,
+            history_id,
+            u64_to_i64(created_at_ms, "conflict snapshot creation time")?,
+            usize_to_i64(segment_count, "conflict snapshot segment count")?,
+            segments,
+        ],
+    )?;
+    let entity_id = format!("{history_id}::{snapshot_id}");
+    for (field, value) in [
+        ("document", segments_value.clone()),
+        ("reason", Value::String("sync_conflict".to_string())),
+        ("createdAt", serde_json::json!(created_at_ms)),
+        ("segmentCount", serde_json::json!(segment_count)),
+    ] {
+        record_local_field_change_in_transaction(
+            transaction,
+            SyncEntityKind::TranscriptSnapshot,
+            &entity_id,
+            field,
+            value,
+            created_at_ms,
+        )?;
+    }
+    Ok(())
+}
+
 fn preserve_conflicting_transcript_snapshot(
     transaction: &Transaction<'_>,
     conflict: &SyncConflict,
@@ -1659,21 +1699,12 @@ fn preserve_conflicting_transcript_snapshot(
             apply_segment_field_to_json(&mut seg, field, value);
             segments.push(seg);
         }
-        let snapshot_id = format!("sync-conflict-{}", uuid::Uuid::new_v4());
-        let encoded = serde_json::to_string(&segments)?;
-        transaction.execute(
-            "INSERT INTO transcript_snapshots
-             (id, history_id, reason, created_at, segment_count, segments)
-             VALUES (?1, ?2, 'sync_conflict', ?3, ?4, ?5)",
-            params![
-                snapshot_id,
-                history_id,
-                u64_to_i64(created_at_ms, "conflict snapshot creation time")?,
-                usize_to_i64(segments.len(), "conflict snapshot segment count")?,
-                encoded,
-            ],
-        )?;
-        return Ok(());
+        return insert_and_record_conflict_snapshot(
+            transaction,
+            history_id,
+            &Value::Array(segments),
+            created_at_ms,
+        );
     }
     if conflict.loser.entity.kind != SyncEntityKind::HistoryTranscript {
         return Err(DatabaseError::Internal(
@@ -1685,43 +1716,45 @@ fn preserve_conflicting_transcript_snapshot(
             "Keep-both transcript resolution requires a document version.".to_string(),
         ));
     };
+    if field == "segmentOrder" {
+        let Some(order_ids) = value.as_array().map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        }) else {
+            return Err(DatabaseError::Internal(
+                "Keep-both segmentOrder resolution requires an array of segment IDs.".to_string(),
+            ));
+        };
+        let raw_segments: String = transaction
+            .query_row(
+                "SELECT segments FROM history_transcripts WHERE history_id = ?1",
+                [&conflict.loser.entity.id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or_else(|| "[]".to_string());
+        let segments: Vec<Value> = serde_json::from_str(&raw_segments).unwrap_or_default();
+        let reordered = reorder_transcript_json_segments(segments, &order_ids);
+        return insert_and_record_conflict_snapshot(
+            transaction,
+            &conflict.loser.entity.id,
+            &Value::Array(reordered),
+            created_at_ms,
+        );
+    }
     if field != "document" {
         return Err(DatabaseError::Internal(
             "Keep-both transcript resolution requires a document field.".to_string(),
         ));
     }
-    let snapshot_id = format!("sync-conflict-{}", uuid::Uuid::new_v4());
-    let segments = serde_json::to_string(value)?;
-    let segment_count = value.as_array().map_or(0, Vec::len);
-    transaction.execute(
-        "INSERT INTO transcript_snapshots
-         (id, history_id, reason, created_at, segment_count, segments)
-         VALUES (?1, ?2, 'sync_conflict', ?3, ?4, ?5)",
-        params![
-            snapshot_id,
-            conflict.loser.entity.id,
-            u64_to_i64(created_at_ms, "conflict snapshot time")?,
-            usize_to_i64(segment_count, "conflict snapshot segment count")?,
-            segments,
-        ],
-    )?;
-    let entity_id = format!("{}::{snapshot_id}", conflict.loser.entity.id);
-    for (field, value) in [
-        ("document", value.clone()),
-        ("reason", Value::String("sync_conflict".to_string())),
-        ("createdAt", serde_json::json!(created_at_ms)),
-        ("segmentCount", serde_json::json!(segment_count)),
-    ] {
-        record_local_field_change_in_transaction(
-            transaction,
-            SyncEntityKind::TranscriptSnapshot,
-            &entity_id,
-            field,
-            value,
-            created_at_ms,
-        )?;
-    }
-    Ok(())
+    insert_and_record_conflict_snapshot(
+        transaction,
+        &conflict.loser.entity.id,
+        value,
+        created_at_ms,
+    )
 }
 
 pub fn record_sync_operation_in_transaction(
@@ -3911,7 +3944,8 @@ fn apply_app_config_field(
                 strip_engine_selection_keys(setting_key, value)
             };
             let merged_value = if let Some(existing) = object.get(setting_key) {
-                merge_preserving_local_credentials(existing, &incoming)
+                let base = merge_preserving_local_credentials(existing, &incoming);
+                preserve_local_localhost_providers(existing, &base)
             } else {
                 incoming
             };
@@ -3926,7 +3960,8 @@ fn apply_app_config_field(
             }
             if let Some(asr_map) = asr_entry.as_object_mut() {
                 let merged_providers = if let Some(existing) = asr_map.get("providers") {
-                    merge_preserving_local_credentials(existing, value)
+                    let base = merge_preserving_local_credentials(existing, value);
+                    preserve_local_localhost_providers(existing, &base)
                 } else {
                     value.clone()
                 };
@@ -3934,6 +3969,9 @@ fn apply_app_config_field(
             }
         }
         "asr.selections" => {
+            if !sync_active_selections {
+                return Ok(());
+            }
             let asr_entry = object
                 .entry("asr".to_string())
                 .or_insert_with(|| Value::Object(serde_json::Map::new()));
@@ -3954,16 +3992,25 @@ fn apply_app_config_field(
             if let (Some(llm_map), Some(incoming_map)) =
                 (llm_entry.as_object_mut(), value.as_object())
             {
+                let existing_providers_snapshot = llm_map.get("providers").cloned();
                 for key in ["providers", "customProviders", "models", "modelOrder"] {
                     let Some(incoming_val) = incoming_map.get(key) else {
                         continue;
                     };
                     let merged_val = if let Some(existing_val) = llm_map.get(key) {
                         let base = merge_preserving_local_credentials(existing_val, incoming_val);
-                        if key == "customProviders" {
-                            preserve_local_localhost_custom_providers(existing_val, &base)
-                        } else {
-                            base
+                        match key {
+                            "providers" => preserve_local_localhost_providers(existing_val, &base),
+                            "customProviders" => {
+                                let with_inline =
+                                    preserve_local_localhost_providers(existing_val, &base);
+                                preserve_local_localhost_custom_provider_entries(
+                                    existing_val,
+                                    &with_inline,
+                                    existing_providers_snapshot.as_ref(),
+                                )
+                            }
+                            _ => base,
                         }
                     } else {
                         incoming_val.clone()
@@ -3973,6 +4020,9 @@ fn apply_app_config_field(
             }
         }
         "llm.activeSelection" => {
+            if !sync_active_selections {
+                return Ok(());
+            }
             let llm_entry = object
                 .entry("llmSettings".to_string())
                 .or_insert_with(|| Value::Object(serde_json::Map::new()));
@@ -4520,31 +4570,74 @@ fn is_localhost_endpoint_str(s: &str) -> bool {
         || lower.contains("://0.0.0.0")
 }
 
-fn preserve_local_localhost_custom_providers(existing: &Value, merged: &Value) -> Value {
-    let (Some(existing_arr), Some(merged_arr)) = (existing.as_array(), merged.as_array()) else {
-        return merged.clone();
-    };
-    let mut out = merged_arr.clone();
-    for item in existing_arr {
-        let Some(obj) = item.as_object() else {
-            continue;
-        };
-        let is_localhost = ["baseUrl", "apiHost", "endpoint", "url"]
+fn has_localhost_endpoint_value(value: &Value) -> bool {
+    value.as_object().is_some_and(|obj| {
+        ["baseUrl", "apiHost", "endpoint", "url"]
             .iter()
             .filter_map(|k| obj.get(*k).and_then(Value::as_str))
-            .any(is_localhost_endpoint_str);
-        if !is_localhost {
-            continue;
+            .any(is_localhost_endpoint_str)
+    })
+}
+
+fn preserve_local_localhost_providers(existing: &Value, merged: &Value) -> Value {
+    match (existing, merged) {
+        (Value::Object(existing_map), Value::Object(merged_map)) => {
+            let mut out = merged_map.clone();
+            for (key, existing_val) in existing_map {
+                if let Some(merged_val) = out.get(key).cloned() {
+                    out.insert(
+                        key.clone(),
+                        preserve_local_localhost_providers(existing_val, &merged_val),
+                    );
+                } else if has_localhost_endpoint_value(existing_val) {
+                    out.insert(key.clone(), existing_val.clone());
+                }
+            }
+            Value::Object(out)
         }
-        let id = obj.get("id").and_then(Value::as_str);
-        if id.is_none_or(|id_str| {
-            !out.iter()
-                .any(|m| m.get("id").and_then(Value::as_str) == Some(id_str))
-        }) {
-            out.push(item.clone());
+        (Value::Array(existing_arr), Value::Array(merged_arr)) => {
+            let mut out = merged_arr.clone();
+            for item in existing_arr {
+                if !has_localhost_endpoint_value(item) {
+                    continue;
+                }
+                let id = item.get("id").and_then(Value::as_str);
+                if id.is_none_or(|id_str| {
+                    !out.iter()
+                        .any(|m| m.get("id").and_then(Value::as_str) == Some(id_str))
+                }) {
+                    out.push(item.clone());
+                }
+            }
+            Value::Array(out)
+        }
+        _ => merged.clone(),
+    }
+}
+
+fn preserve_local_localhost_custom_provider_entries(
+    existing_custom: &Value,
+    merged_custom: &Value,
+    existing_providers: Option<&Value>,
+) -> Value {
+    let (Some(existing_map), Some(merged_map), Some(providers_map)) = (
+        existing_custom.as_object(),
+        merged_custom.as_object(),
+        existing_providers.and_then(Value::as_object),
+    ) else {
+        return merged_custom.clone();
+    };
+    let mut out = merged_map.clone();
+    for (id, entry) in existing_map {
+        if !out.contains_key(id)
+            && providers_map
+                .get(id)
+                .is_some_and(has_localhost_endpoint_value)
+        {
+            out.insert(id.clone(), entry.clone());
         }
     }
-    Value::Array(out)
+    Value::Object(out)
 }
 
 fn reorder_transcript_json_segments(mut segments: Vec<Value>, order_ids: &[String]) -> Vec<Value> {
@@ -4780,6 +4873,19 @@ pub(crate) fn record_transcript_segments_sync_in_transaction(
             ("speakerAttribution", speaker_attribution),
             ("timing", timing),
         ] {
+            let is_optional_nullable =
+                matches!(field, "translation" | "speaker" | "speakerAttribution");
+            if is_optional_nullable
+                && value.is_null()
+                && !has_entity_field_or_delete_version(
+                    transaction,
+                    SyncEntityKind::TranscriptSegment,
+                    &entity_id,
+                    field,
+                )?
+            {
+                continue;
+            }
             if let Some(prev) = prev_scope {
                 record_local_field_change_if_absent_for_scope_expand(
                     transaction,

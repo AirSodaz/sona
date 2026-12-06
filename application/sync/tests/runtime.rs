@@ -194,6 +194,7 @@ struct FakeLocalState {
     checkpoint_operations: Vec<SyncOperation>,
     published_checkpoints: Vec<SyncPublishedCheckpoint>,
     applied: Vec<SyncOperation>,
+    last_pruned_observed: Option<BTreeMap<String, u64>>,
 }
 
 impl FakeLocalRepository {
@@ -217,6 +218,7 @@ impl FakeLocalRepository {
                 pending,
                 published_checkpoints: Vec::new(),
                 applied: Vec::new(),
+                last_pruned_observed: None,
             }),
         }
     }
@@ -243,6 +245,10 @@ impl FakeLocalRepository {
         let mut inner = self.inner.lock().unwrap();
         inner.pending.push(operation.clone());
         inner.checkpoint_operations.push(operation);
+    }
+
+    fn last_pruned_observed(&self) -> Option<BTreeMap<String, u64>> {
+        self.inner.lock().unwrap().last_pruned_observed.clone()
     }
 }
 
@@ -358,6 +364,15 @@ impl SyncLocalRepository for FakeLocalRepository {
         _now_ms: u64,
     ) -> Result<(), SyncError> {
         Ok(())
+    }
+
+    fn prune_expired_tombstones(
+        &self,
+        _cutoff_ms: u64,
+        active_device_cursors: &BTreeMap<String, u64>,
+    ) -> Result<u64, SyncError> {
+        self.inner.lock().unwrap().last_pruned_observed = Some(active_device_cursors.clone());
+        Ok(0)
     }
 }
 
@@ -1052,4 +1067,48 @@ async fn pull_remote_segments_returns_transient_conflict_when_segment_disappears
         .await
         .unwrap_err();
     assert!(matches!(err, SyncError::TransientConflict(_)));
+}
+
+#[tokio::test]
+async fn manifest_fast_path_checkpoint_fetches_peer_heads_before_pruning_tombstones() {
+    let created = test_created_vault();
+    let store = MemoryStore::default();
+    let repo_a = FakeLocalRepository::new("device-a", vec![operation()]);
+    let repo_b = FakeLocalRepository::new("device-b", Vec::new());
+
+    // Initial v4 sync from device-a and device-b to populate manifest.sync.
+    let (_, manifest_a) = SyncRuntime::new(&repo_a, &store, created.vault_key.as_slice())
+        .run_with_manifest_at(100, None, None, true)
+        .await
+        .unwrap();
+    let _ = SyncRuntime::new(&repo_b, &store, created.vault_key.as_slice())
+        .run_with_manifest_at(200, None, None, true)
+        .await
+        .unwrap();
+
+    // Sync device-a once more so its cached manifest lists device-b and has no remote changes.
+    let (_, manifest_a) = SyncRuntime::new(&repo_a, &store, created.vault_key.as_slice())
+        .run_with_manifest_at(300, None, manifest_a, true)
+        .await
+        .unwrap();
+
+    // Trigger checkpoint threshold (1000 ops) on device-a via a newly queued local operation AFTER
+    // fast-path discovery check (`operations_since_checkpoint` starts at 999).
+    repo_a.set_checkpoint_progress(999, 0);
+    repo_a.add_pending(operation_with("op-a-2", "device-a", 0, "Updated"));
+
+    let far_future_ms = 100 * 24 * 60 * 60 * 1_000;
+    let (res, _) = SyncRuntime::new(&repo_a, &store, created.vault_key.as_slice())
+        .run_with_manifest_at(far_future_ms, None, manifest_a, true)
+        .await
+        .unwrap();
+    assert!(res.checkpoint_published);
+
+    let observed = repo_a
+        .last_pruned_observed()
+        .expect("checkpoint should invoke tombstone pruning");
+    assert!(
+        observed.contains_key("device-a") && observed.contains_key("device-b"),
+        "manifest fast-path must still populate peer head observations before pruning: {observed:?}"
+    );
 }

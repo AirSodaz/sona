@@ -513,7 +513,8 @@ export function SyncConflictCenter({
                               defaultValue: 'Use conflicting version',
                             })}
                       </Button>
-                      {(detail.summary.entity.kind === 'history_transcript' ||
+                      {((detail.summary.entity.kind === 'history_transcript' &&
+                        detail.summary.field !== 'segmentOrder') ||
                         detail.summary.entity.kind === 'transcript_segment') && (
                         <Button
                           tier="secondary"

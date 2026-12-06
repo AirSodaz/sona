@@ -102,7 +102,11 @@ export class SyncRuntimeService {
 
     if (typeof window !== 'undefined') {
       const requestForegroundSync = () => {
-        if (Date.now() - this.lastSyncAtMs >= MIN_FOREGROUND_SYNC_INTERVAL_MS) {
+        const minForegroundMs = Math.max(
+          MIN_FOREGROUND_SYNC_INTERVAL_MS,
+          useSyncStatusStore.getState().snapshot.recommendedPollIntervalMs ?? 0
+        );
+        if (Date.now() - this.lastSyncAtMs >= minForegroundMs) {
           this.requestSync(0, 'foreground');
         }
       };
@@ -349,7 +353,10 @@ export class SyncRuntimeService {
 
     // Periodic pull: check if interval has elapsed since last sync
     const configuredMinutes = useConfigStore.getState().config.syncIntervalMinutes ?? 5;
-    const activeMs = Math.max(1, configuredMinutes) * 60_000;
+    const activeMs = Math.max(
+      Math.max(1, configuredMinutes) * 60_000,
+      snapshot.recommendedPollIntervalMs ?? 0
+    );
     const backgroundMs = Math.max(activeMs * 3, PERIODIC_SYNC_INTERVAL_BACKGROUND_MS);
     const interval = this.isDocumentVisible() ? activeMs : backgroundMs;
 

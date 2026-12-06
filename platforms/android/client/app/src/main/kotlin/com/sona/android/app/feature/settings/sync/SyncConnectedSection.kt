@@ -1265,12 +1265,12 @@ internal fun SyncConnectedSection(
                         text = stringResource(R.string.sync_v4_upgrade_confirm_desc),
                         style = MaterialTheme.typography.bodySmall,
                     )
-                    OutlinedTextField(
+                    SecretField(
                         value = upgradePasswordInput,
-                        onValueChange = { upgradePasswordInput = it },
-                        label = { Text(stringResource(R.string.sync_master_password)) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
+                        onChange = { upgradePasswordInput = it },
+                        labelRes = R.string.sync_master_password,
+                        enabled = !state.busy,
+                        imeAction = ImeAction.Done,
                     )
                 }
             },

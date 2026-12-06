@@ -397,9 +397,9 @@ impl WebDavObjectStore {
                 | StatusCode::METHOD_NOT_ALLOWED => {
                     self.mark_known_collection(&current);
                 }
-                status => {
+                _ => {
                     self.evict_known_collection_and_ancestors(&current);
-                    return Err(webdav_status_error("MKCOL", status));
+                    return Err(webdav_response_error("MKCOL", &response));
                 }
             }
         }
@@ -433,10 +433,7 @@ impl WebDavObjectStore {
             return Ok(None);
         }
         if !matches!(response.status(), StatusCode::OK | StatusCode::MULTI_STATUS) {
-            return Err(webdav_status_error(
-                "object metadata lookup",
-                response.status(),
-            ));
+            return Err(webdav_response_error("object metadata lookup", &response));
         }
         let body = response.text().await.map_err(|error| {
             store_error(format!("Failed to read WebDAV metadata response: {error}"))
@@ -511,7 +508,7 @@ impl WebDavObjectStore {
                     continue;
                 }
                 if !matches!(response.status(), StatusCode::OK | StatusCode::MULTI_STATUS) {
-                    return Err(webdav_status_error("listing", response.status()));
+                    return Err(webdav_response_error("listing", &response));
                 }
                 self.mark_known_collection(&collection_url);
                 let body = response.text().await.map_err(|error| {
@@ -729,7 +726,7 @@ impl SyncObjectStore for WebDavObjectStore {
             });
         }
         if !matches!(response.status(), StatusCode::OK | StatusCode::MULTI_STATUS) {
-            return Err(webdav_status_error("shallow listing", response.status()));
+            return Err(webdav_response_error("shallow listing", &response));
         }
         self.mark_known_collection(&start_url);
         let body = response.text().await.map_err(|error| {
@@ -799,7 +796,7 @@ impl SyncObjectStore for WebDavObjectStore {
             return self.propfind_object_metadata(key).await;
         }
         if !response.status().is_success() {
-            return Err(webdav_status_error("HEAD", response.status()));
+            return Err(webdav_response_error("HEAD", &response));
         }
         let mut etag = response_header(&response, ETAG);
         let mut size = response.content_length().unwrap_or(0);
@@ -841,7 +838,13 @@ impl SyncObjectStore for WebDavObjectStore {
                 .get(url.clone())
                 .basic_auth(&self.config.username, Some(&self.config.password));
             if let Some(expected_etag) = if_none_match {
-                request = request.header(IF_NONE_MATCH, expected_etag);
+                let normalized =
+                    if expected_etag.starts_with('"') || expected_etag.starts_with("W/\"") {
+                        expected_etag.to_string()
+                    } else {
+                        format!("\"{expected_etag}\"")
+                    };
+                request = request.header(IF_NONE_MATCH, normalized);
             }
             let response = request.send().await.map_err(|error| {
                 store_error(format!(
@@ -998,7 +1001,7 @@ impl SyncObjectStore for WebDavObjectStore {
             StatusCode::PRECONDITION_FAILED => Ok(SyncDeleteResult::Conflict {
                 current_etag: response_header(&response, ETAG),
             }),
-            status => Err(webdav_status_error("DELETE", status)),
+            _ => Err(webdav_response_error("DELETE", &response)),
         }
     }
 }
@@ -1093,7 +1096,7 @@ impl WebDavObjectStore {
                     "WebDAV PUT failed with status {status}."
                 )))
             }
-            status => Err(webdav_status_error("PUT", status)),
+            _ => Err(webdav_response_error("PUT", &response)),
         }
     }
 

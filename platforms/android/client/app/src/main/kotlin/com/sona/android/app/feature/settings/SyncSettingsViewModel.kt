@@ -597,7 +597,11 @@ class SyncSettingsViewModel(
                     msg.contains("VaultUpgradeRequired") ||
                         msg.contains("protocol v2", ignoreCase = true) ||
                         msg.contains("protocol version 2", ignoreCase = true) ||
-                        msg.contains("vault version 2", ignoreCase = true)
+                        msg.contains("vault version 2", ignoreCase = true) ||
+                        msg.contains("protocol v3", ignoreCase = true) ||
+                        msg.contains("protocol version 3", ignoreCase = true) ||
+                        msg.contains("vault version 3", ignoreCase = true) ||
+                        msg.contains("legacy protocol version", ignoreCase = true)
                     )
                 mutableState.update {
                     it.copy(

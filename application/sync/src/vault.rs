@@ -273,15 +273,15 @@ async fn replace_remote_header(
     Ok(())
 }
 
-fn unlock_header_version(header: &VaultHeaderV1) -> Result<(), SyncError> {
-    if header.protocol_version == SYNC_PROTOCOL_VERSION
+pub(crate) fn unlock_header_version(header: &VaultHeaderV1) -> Result<(), SyncError> {
+    if header.protocol_version == SYNC_PROTOCOL_VERSION {
+        Ok(())
+    } else if header.protocol_version == SYNC_LEGACY_PROTOCOL_VERSION_V2
         || header.protocol_version == SYNC_LEGACY_PROTOCOL_VERSION_V3
     {
-        Ok(())
-    } else if header.protocol_version == SYNC_LEGACY_PROTOCOL_VERSION_V2 {
         Err(protocol_error(format!(
-            "Sync vault {} uses legacy protocol version 2 and must be upgraded to version {} before resuming sync.",
-            header.vault_id, SYNC_PROTOCOL_VERSION
+            "Sync vault {} uses legacy protocol version {} and must be upgraded to version {} before resuming sync.",
+            header.vault_id, header.protocol_version, SYNC_PROTOCOL_VERSION
         )))
     } else {
         Err(protocol_error(format!(

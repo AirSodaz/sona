@@ -515,9 +515,9 @@
     <string name="sync_pairing_override_secret_label">クラウドストレージパスワード（任意）</string>
     <string name="sync_pairing_join_action">ペアリングコードで参加</string>
     <string name="sync_pairing_v3_security_note">暗号化ペアリングトークン (sonasync://v3) は Argon2id + XChaCha20-Poly1305 でストレージ認証情報と Vault Key を保護します。</string>
-    <string name="sync_v2_upgrade_prompt">リモート Vault「%1$s」は旧プロトコル v2 を使用しています。v3 にアップグレードすると細かな範囲制御と暗号化認証情報の同期が利用できます。</string>
-    <string name="sync_upgrade_v2_to_v3_action">Vault を v3 にアップグレードして参加</string>
-    <string name="sync_vault_upgraded">リモート Vault をプロトコル v3 にアップグレードしました。</string>
+    <string name="sync_v2_upgrade_prompt">リモート Vault「%1$s」は旧プロトコルを使用しています。v4 にアップグレードすると ETag ポーリング、セグメント単位同期、細かな範囲制御が利用できます。</string>
+    <string name="sync_upgrade_v2_to_v3_action">Vault を v4 にアップグレードして参加</string>
+    <string name="sync_vault_upgraded">リモート Vault をプロトコル v4 にアップグレードしました。</string>
     <string name="sync_mode_pair_title">QR / コード</string>
     <string name="sync_mode_pair_hint">他の端末から暗号化ペアリング画像やコードを読み込みます。</string>
     <string name="sync_import_qr_image">QR画像を選択</string>

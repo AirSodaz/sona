@@ -13,6 +13,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -205,10 +206,13 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             val activityLifecycleOwner = LocalLifecycleOwner.current
+            val currentSyncState by rememberUpdatedState(syncState)
             LaunchedEffect(activityLifecycleOwner) {
                 activityLifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                     while (isActive) {
-                        delay(45_000L)
+                        val pollIntervalMs = (currentSyncState.status.recommendedPollIntervalMs ?: 45_000L)
+                            .coerceAtLeast(45_000L)
+                        delay(pollIntervalMs)
                         syncSettingsViewModel.pollForegroundIfIdle()
                     }
                 }

@@ -1066,10 +1066,14 @@ export function SyncConnectedPanel({
           </div>
         )}
 
-        {/* Protocol v3 -> v4 Upgrade Prompt */}
+        {/* Protocol v2/v3 -> v4 Upgrade Prompt */}
         {status.upgradeAvailable && onUpgradeCurrentVault && (
-          <div className="sync-error-banner" role="status">
-            <div className="sync-error-banner-title">
+          <div
+            className="sync-banner-box is-info"
+            role="status"
+            style={{ flexDirection: 'column', alignItems: 'stretch', gap: '8px' }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
               <AlertCircle size={15} />
               <strong>
                 {t('settings.sync.v4_upgrade_title', {
@@ -1101,48 +1105,54 @@ export function SyncConnectedPanel({
           </div>
         )}
 
-        {showUpgradeModal && onUpgradeCurrentVault && (
-          <div className="sync-modal-backdrop" role="dialog" aria-modal="true">
-            <div className="sync-modal-card">
-              <h3>
-                {t('settings.sync.v4_upgrade_title', {
-                  defaultValue: 'Vault Upgrade Available (v4)',
-                })}
-              </h3>
-              <p>
-                {t('settings.sync.v4_upgrade_confirm_desc', {
-                  defaultValue:
-                    'Enter your Master Password or Recovery Key to upgrade the vault header to v4. Existing data stays intact.',
-                })}
-              </p>
-              <PasswordInput
-                value={upgradePassword}
-                onChange={(e) => setUpgradePassword(e.target.value)}
-                placeholder={t('settings.sync.master_password_placeholder', {
-                  defaultValue: 'Master Password or Recovery Key',
-                })}
-              />
-              <div className="sync-modal-actions">
-                <Button tier="ghost" onClick={() => setShowUpgradeModal(false)} disabled={isBusy}>
-                  {t('common.cancel', { defaultValue: 'Cancel' })}
-                </Button>
-                <Button
-                  tier="primary"
-                  disabled={!upgradePassword.trim() || isBusy}
-                  onClick={() => {
-                    const pwd = upgradePassword.trim();
-                    setShowUpgradeModal(false);
+        <Modal
+          isOpen={Boolean(showUpgradeModal && onUpgradeCurrentVault)}
+          onClose={() => {
+            if (!isBusy) setShowUpgradeModal(false);
+          }}
+          title={t('settings.sync.v4_upgrade_title', {
+            defaultValue: 'Vault Upgrade Available (v4)',
+          })}
+          size="sm"
+          footer={
+            <>
+              <Button tier="ghost" onClick={() => setShowUpgradeModal(false)} disabled={isBusy}>
+                {t('common.cancel', { defaultValue: 'Cancel' })}
+              </Button>
+              <Button
+                tier="primary"
+                disabled={!upgradePassword.trim() || isBusy}
+                onClick={() => {
+                  const pwd = upgradePassword.trim();
+                  setShowUpgradeModal(false);
+                  if (onUpgradeCurrentVault) {
                     void onUpgradeCurrentVault(pwd);
-                  }}
-                >
-                  {t('settings.sync.v4_upgrade_action', {
-                    defaultValue: 'Upgrade Vault',
-                  })}
-                </Button>
-              </div>
-            </div>
+                  }
+                }}
+              >
+                {t('settings.sync.v4_upgrade_action', {
+                  defaultValue: 'Upgrade Vault',
+                })}
+              </Button>
+            </>
+          }
+        >
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <p style={{ margin: 0, fontSize: '0.88rem', lineHeight: 1.5 }}>
+              {t('settings.sync.v4_upgrade_confirm_desc', {
+                defaultValue:
+                  'Enter your Master Password or Recovery Key to upgrade the vault header to v4. Existing data stays intact.',
+              })}
+            </p>
+            <PasswordInput
+              value={upgradePassword}
+              onChange={(e) => setUpgradePassword(e.target.value)}
+              placeholder={t('settings.sync.master_password_placeholder', {
+                defaultValue: 'Master Password or Recovery Key',
+              })}
+            />
           </div>
-        )}
+        </Modal>
       </div>
 
       {/* Section: Storage & Sync Policy */}

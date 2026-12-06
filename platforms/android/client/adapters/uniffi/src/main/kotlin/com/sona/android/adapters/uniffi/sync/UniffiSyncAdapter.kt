@@ -532,6 +532,7 @@ internal fun FfiSyncStatusSnapshotV1.toApplication() = SyncStatus(
     scope = scope?.toApplication(),
     protocolVersion = protocolVersion?.toLongChecked("Vault protocol version"),
     upgradeAvailable = upgradeAvailable,
+    recommendedPollIntervalMs = recommendedPollIntervalMs?.toLongChecked("Recommended poll interval"),
 )
 
 internal fun FfiSyncRunResultV1.toApplication() = SyncRunResult(

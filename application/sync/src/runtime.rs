@@ -565,6 +565,7 @@ impl<'a> SyncRuntime<'a> {
             discovery.remote_device_ids.insert(id.clone());
         }
 
+        let max_concurrent = self.remote.rate_limit_hint().max_concurrent_requests.max(1);
         let head_results = stream::iter(remote_ids.into_iter().map(|device_id| {
             let vault_id = state.vault_id.clone();
             async move {
@@ -573,7 +574,7 @@ impl<'a> SyncRuntime<'a> {
                 Ok::<_, SyncError>((device_id, object))
             }
         }))
-        .buffered(4)
+        .buffered(max_concurrent)
         .collect::<Vec<_>>()
         .await;
 
@@ -608,7 +609,7 @@ impl<'a> SyncRuntime<'a> {
                 Ok::<_, SyncError>(objects)
             }
         }))
-        .buffered(4)
+        .buffered(max_concurrent)
         .collect::<Vec<_>>()
         .await;
 
@@ -798,6 +799,7 @@ impl<'a> SyncRuntime<'a> {
             return Ok(());
         }
 
+        let max_concurrent = self.remote.rate_limit_hint().max_concurrent_requests.max(1);
         for batch in to_fetch.chunks(MAX_PULL_SEGMENTS_PER_BATCH) {
             let fetched = stream::iter(batch.iter().cloned().map(|(parsed, key)| async move {
                 let object = self.remote.get(&key).await?.ok_or_else(|| {
@@ -805,7 +807,7 @@ impl<'a> SyncRuntime<'a> {
                 })?;
                 Ok::<_, SyncError>((parsed, key, object))
             }))
-            .buffered(4)
+            .buffered(max_concurrent)
             .collect::<Vec<_>>()
             .await;
 
@@ -1160,7 +1162,35 @@ impl<'a> SyncRuntime<'a> {
             return Ok(());
         }
         let registry_subkey = derive_device_registry_subkey(self.vault_key, &state.vault_id)?;
-        for legacy_id in &discovery.legacy_peers {
+        let mut legacy_peers = discovery.legacy_peers.clone();
+        let mut peer_heads = discovery.peer_heads.clone();
+        if peer_heads.is_empty() && !discovery.remote_device_ids.is_empty() {
+            let max_concurrent = self.remote.rate_limit_hint().max_concurrent_requests.max(1);
+            let head_results = stream::iter(discovery.remote_device_ids.iter().cloned().map(
+                |device_id| {
+                    let vault_id = state.vault_id.clone();
+                    async move {
+                        let key = device_head_object_key(&vault_id, &device_id)?;
+                        let object = self.remote.get(&key).await?;
+                        Ok::<_, SyncError>((device_id, object))
+                    }
+                },
+            ))
+            .buffered(max_concurrent)
+            .collect::<Vec<_>>()
+            .await;
+            for item in head_results {
+                let (device_id, object) = item?;
+                let Some(object) = object else {
+                    legacy_peers.insert(device_id);
+                    continue;
+                };
+                let head =
+                    open_device_head(&registry_subkey, &state.vault_id, &device_id, &object.bytes)?;
+                peer_heads.insert(device_id, head);
+            }
+        }
+        for legacy_id in &legacy_peers {
             let profile_key = device_profile_object_key(&state.vault_id, legacy_id)?;
             let Some(profile_obj) = self.remote.get(&profile_key).await? else {
                 // Unknown peer state without head.sync or profile.sync: never prune tombstones.
@@ -1178,8 +1208,7 @@ impl<'a> SyncRuntime<'a> {
             }
         }
 
-        let active_heads: Vec<(&String, &DeviceHeadV1)> = discovery
-            .peer_heads
+        let active_heads: Vec<(&String, &DeviceHeadV1)> = peer_heads
             .iter()
             .filter(|(_, head)| head.revoked_at_ms.is_none())
             .collect();

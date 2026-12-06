@@ -337,6 +337,12 @@ pub struct SyncStatusSnapshot {
     pub protocol_version: Option<u64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub upgrade_available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        feature = "specta",
+        specta(type = Option<specta_typescript::Number>)
+    )]
+    pub recommended_poll_interval_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]

@@ -3189,19 +3189,26 @@ fn heterogeneous_config_isolates_engine_selections_and_localhost_custom_provider
             "llmSettings": {
                 "activeProvider": "ollama",
                 "providers": {
-                    "openai": { "apiKey": "local-secret", "apiHost": "https://api.openai.com" }
+                    "openai": { "apiKey": "local-secret", "apiHost": "https://api.openai.com" },
+                    "ollama": { "apiHost": "http://localhost:11434" },
+                    "custom-local": { "apiHost": "http://127.0.0.1:8000/v1" }
                 },
-                "customProviders": [
-                    { "id": "local-ollama", "baseUrl": "http://127.0.0.1:11434/v1" },
-                    { "id": "shared-vllm", "baseUrl": "https://llm.team.internal/v1" }
-                ],
+                "customProviders": {
+                    "custom-local": { "id": "custom-local", "name": "Local vLLM" },
+                    "shared-vllm": { "id": "shared-vllm", "name": "Shared vLLM" }
+                },
                 "models": {},
                 "modelOrder": [],
                 "selections": { "summary": { "provider": "ollama" } }
             },
             "asr": {
                 "selections": { "realtime": { "engine": "sherpa-local" } },
-                "providers": { "online": { "deepgram": { "apiKey": "dg-local", "model": "nova-2" } } }
+                "providers": {
+                    "online": {
+                        "deepgram": { "apiKey": "dg-local", "model": "nova-2" },
+                        "local-whisper": { "endpoint": "http://127.0.0.1:8080/asr" }
+                    }
+                }
             }
         }))
         .unwrap();
@@ -3219,9 +3226,12 @@ fn heterogeneous_config_isolates_engine_selections_and_localhost_custom_provider
 
     let serialized = serde_json::to_string(&pending).unwrap();
     assert!(!serialized.contains("127.0.0.1:11434"));
-    assert!(serialized.contains("llm.team.internal"));
+    assert!(!serialized.contains("127.0.0.1:8000"));
+    assert!(!serialized.contains("localhost:11434"));
+    assert!(!serialized.contains("127.0.0.1:8080"));
 
-    // Inbound remote llm.providers should preserve local activeProvider, local secret, and local Ollama.
+    // Inbound remote llm.providers and asr.providers should preserve local activeProvider,
+    // local secret, and local localhost providers in both Object and Array shapes.
     let mut rem_llm_prov = field_operation(
         "op-rem-llm-prov",
         "device-b",
@@ -3231,18 +3241,32 @@ fn heterogeneous_config_isolates_engine_selections_and_localhost_custom_provider
         "value",
         json!({
             "providers": { "openai": { "apiHost": "https://api.openai.com", "model": "gpt-4o" } },
-            "customProviders": [
-                { "id": "shared-vllm", "baseUrl": "https://llm2.team.internal/v1" }
-            ],
+            "customProviders": {
+                "shared-vllm": { "id": "shared-vllm", "name": "Shared vLLM v2" }
+            },
             "models": { "openai": ["gpt-4o"] },
             "modelOrder": ["gpt-4o"]
         }),
     );
     rem_llm_prov.version.clock.physical_ms = 20_000;
+    let mut rem_asr_prov = field_operation(
+        "op-rem-asr-prov",
+        "device-b",
+        2,
+        SyncEntityKind::Setting,
+        "app-config::asr.providers",
+        "value",
+        json!({
+            "online": {
+                "deepgram": { "model": "nova-3" }
+            }
+        }),
+    );
+    rem_asr_prov.version.clock.physical_ms = 20_000;
     let mut rem_llm_sel = field_operation(
         "op-rem-llm-sel",
         "device-b",
-        2,
+        3,
         SyncEntityKind::Setting,
         "app-config::llm.activeSelection",
         "value",
@@ -3255,7 +3279,7 @@ fn heterogeneous_config_isolates_engine_selections_and_localhost_custom_provider
             device_id: "device-b".to_string(),
             sequence: 1,
             cipher_hash: "hash-het".to_string(),
-            operations: vec![rem_llm_prov, rem_llm_sel],
+            operations: vec![rem_llm_prov, rem_asr_prov, rem_llm_sel],
         },
     )
     .unwrap();
@@ -3270,12 +3294,33 @@ fn heterogeneous_config_isolates_engine_selections_and_localhost_custom_provider
         stored["llmSettings"]["providers"]["openai"]["model"],
         "gpt-4o"
     );
-    assert!(
-        stored["llmSettings"]["customProviders"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|p| p["id"] == "local-ollama")
+    assert_eq!(
+        stored["llmSettings"]["providers"]["ollama"]["apiHost"],
+        "http://localhost:11434"
+    );
+    assert_eq!(
+        stored["llmSettings"]["providers"]["custom-local"]["apiHost"],
+        "http://127.0.0.1:8000/v1"
+    );
+    assert_eq!(
+        stored["llmSettings"]["customProviders"]["custom-local"]["name"],
+        "Local vLLM"
+    );
+    assert_eq!(
+        stored["llmSettings"]["customProviders"]["shared-vllm"]["name"],
+        "Shared vLLM v2"
+    );
+    assert_eq!(
+        stored["asr"]["providers"]["online"]["deepgram"]["apiKey"],
+        "dg-local"
+    );
+    assert_eq!(
+        stored["asr"]["providers"]["online"]["deepgram"]["model"],
+        "nova-3"
+    );
+    assert_eq!(
+        stored["asr"]["providers"]["online"]["local-whisper"]["endpoint"],
+        "http://127.0.0.1:8080/asr"
     );
 }
 
@@ -3322,6 +3367,7 @@ fn transcript_segment_orthogonal_and_disjoint_edits_merge_without_conflict() {
     .unwrap();
 
     // Mark baseline as published on device-a so pending ops only reflect our local edit.
+    // Also verify initial baseline skipped null optional fields (2 segs * 2 fields + 1 segmentOrder + history item fields).
     let pending: Vec<SyncOperation> = sync
         .load_pending_operations(SyncPresetV1::Content, 256, usize::MAX)
         .unwrap()
@@ -3331,6 +3377,18 @@ fn transcript_segment_orthogonal_and_disjoint_edits_merge_without_conflict() {
             op
         })
         .collect();
+    assert!(
+        !pending.iter().any(|op| {
+            op.entity.kind == SyncEntityKind::TranscriptSegment
+                && matches!(
+                    &op.kind,
+                    SyncOperationKind::SetField { field, value }
+                        if matches!(field.as_str(), "translation" | "speaker" | "speakerAttribution")
+                            && value.is_null()
+                )
+        }),
+        "initial transcript sync should not emit null ops for unset optional segment fields"
+    );
     sync.mark_segment_published(&SyncPublishedSegment {
         sequence: 1,
         cipher_hash: "h-init".to_string(),
@@ -3439,4 +3497,18 @@ fn transcript_segment_orthogonal_and_disjoint_edits_merge_without_conflict() {
     )
     .unwrap();
     assert_eq!(sync.list_conflict_summaries().unwrap().len(), 0);
+
+    let after_keep_both = sync
+        .load_pending_operations(SyncPresetV1::Content, 256, usize::MAX)
+        .unwrap();
+    assert!(
+        after_keep_both.iter().any(|op| {
+            op.entity.kind == SyncEntityKind::TranscriptSnapshot
+                && op
+                    .entity
+                    .id
+                    .starts_with(&format!("{history_id}::sync-conflict-"))
+        }),
+        "KeepBoth on TranscriptSegment must enqueue TranscriptSnapshot operations for remote sync"
+    );
 }

@@ -147,6 +147,7 @@ data class SyncStatus(
     val scope: SyncScopeConfig? = null,
     val protocolVersion: Long? = null,
     val upgradeAvailable: Boolean = false,
+    val recommendedPollIntervalMs: Long? = null,
 )
 
 data class SyncCreateResult(

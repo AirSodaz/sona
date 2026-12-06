@@ -254,6 +254,7 @@ export const DISABLED_SYNC_STATUS: SyncStatusSnapshot = {
   scope: null,
   protocolVersion: null,
   upgradeAvailable: false,
+  recommendedPollIntervalMs: null,
   lastSuccessAtMs: null,
   pendingOperationCount: 0,
   conflictCount: 0,

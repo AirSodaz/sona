@@ -346,4 +346,24 @@ describe('syncRuntimeService', () => {
     expect(remoteCount).toBe(1);
     unsubscribe();
   });
+
+  it('respects provider recommendedPollIntervalMs for foreground focus throttling', async () => {
+    testContext.getStatus.mockResolvedValue({
+      ...IDLE_STATUS,
+      recommendedPollIntervalMs: 300_000,
+    });
+    syncRuntimeService.init();
+    await flushStartup();
+    testContext.runNow.mockClear();
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    window.dispatchEvent(new Event('focus'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(testContext.runNow).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(241_000);
+    window.dispatchEvent(new Event('focus'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(testContext.runNow).toHaveBeenCalledTimes(1);
+  });
 });

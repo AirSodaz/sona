@@ -223,7 +223,8 @@ internal fun SyncConflictCenterSection(
                                 ) {
                                     Text(stringResource(R.string.sync_use_remote))
                                 }
-                                if (conflict.entityKind.equals("HISTORY_TRANSCRIPT", ignoreCase = true) ||
+                                if ((conflict.entityKind.equals("HISTORY_TRANSCRIPT", ignoreCase = true) &&
+                                        !conflict.field.equals("segmentOrder", ignoreCase = true)) ||
                                     conflict.entityKind.equals("TRANSCRIPT_SEGMENT", ignoreCase = true)
                                 ) {
                                     OutlinedButton(

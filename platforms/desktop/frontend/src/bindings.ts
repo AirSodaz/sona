@@ -3992,6 +3992,7 @@ export type SyncStatusSnapshot_Deserialize = {
 	lastError?: SyncErrorSnapshot | null,
 	protocolVersion?: number | null,
 	upgradeAvailable?: boolean,
+	recommendedPollIntervalMs?: number | null,
 };
 
 export type SyncStatusSnapshot_Serialize = {
@@ -4007,6 +4008,7 @@ export type SyncStatusSnapshot_Serialize = {
 	lastError: SyncErrorSnapshot | null,
 	protocolVersion?: number,
 	upgradeAvailable?: boolean,
+	recommendedPollIntervalMs?: number,
 };
 
 export type SyncVersion = {

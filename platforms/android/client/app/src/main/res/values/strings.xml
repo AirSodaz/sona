@@ -525,9 +525,9 @@
     <string name="sync_pairing_override_secret_label">Cloud Storage Password (Optional)</string>
     <string name="sync_pairing_join_action">Join with Pairing Code</string>
     <string name="sync_pairing_v3_security_note">Encrypted pairing tokens (sonasync://v3) protect your cloud credentials and vault key with Argon2id + XChaCha20-Poly1305.</string>
-    <string name="sync_v2_upgrade_prompt">Remote vault \"%1$s\" uses legacy protocol v2. Upgrade it to v3 to enable granular scopes and encrypted credential sync.</string>
-    <string name="sync_upgrade_v2_to_v3_action">Upgrade Vault to v3 &amp; Join</string>
-    <string name="sync_vault_upgraded">Remote vault upgraded to protocol v3.</string>
+    <string name="sync_v2_upgrade_prompt">Remote vault \"%1$s\" uses a legacy sync protocol. Upgrade it to v4 to enable ETag polling, segment-level sync, and granular scopes.</string>
+    <string name="sync_upgrade_v2_to_v3_action">Upgrade Vault to v4 &amp; Join</string>
+    <string name="sync_vault_upgraded">Remote vault upgraded to protocol v4.</string>
     <string name="sync_mode_pair_title">Pair Code / QR</string>
     <string name="sync_mode_pair_hint">Import an encrypted pairing QR image or pairing code from another device.</string>
     <string name="sync_import_qr_image">Scan QR Image</string>

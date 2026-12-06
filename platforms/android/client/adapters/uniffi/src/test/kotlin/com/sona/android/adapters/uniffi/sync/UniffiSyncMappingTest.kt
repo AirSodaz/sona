@@ -117,9 +117,11 @@ class UniffiSyncMappingTest {
             lastError = FfiSyncErrorSnapshotV1("timeout", "Timed out", true),
             protocolVersion = 4uL,
             upgradeAvailable = false,
+            recommendedPollIntervalMs = 300_000uL,
         ).toApplication()
 
         assertEquals(SyncLifecycleState.ERROR, mapped.state)
+        assertEquals(300_000L, mapped.recommendedPollIntervalMs)
         assertEquals(2, mapped.pendingOperationCount)
         assertTrue(mapped.lastError?.retryable == true)
         assertEquals(true, mapped.scope?.credentials?.llmProviders)

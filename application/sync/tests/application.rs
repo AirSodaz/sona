@@ -326,6 +326,7 @@ fn status_context() -> SyncStatusContext {
         vault_id: "vault-a".to_string(),
         preset: SyncPresetV1::Standard,
         protocol_version: Some(SYNC_PROTOCOL_VERSION),
+        recommended_poll_interval_ms: None,
         paused: false,
         unlocked: true,
         syncing: false,
@@ -2840,9 +2841,9 @@ async fn manifest_etag_short_circuits_idle_poll_and_v3_vault_can_upgrade_to_v4()
     }) as Arc<dyn SyncProviderFactory>]);
     let app_a = SyncApplication::new(
         config_a.clone(),
-        factory_a,
+        factory_a.clone(),
         providers.clone(),
-        secrets_a,
+        secrets_a.clone(),
         Arc::new(FixedEnvironment::new(["device-manifest-1"])),
     );
     let provider_input = SyncProviderInput {
@@ -2875,7 +2876,8 @@ async fn manifest_etag_short_circuits_idle_poll_and_v3_vault_can_upgrade_to_v4()
     assert_eq!(idle, SyncRunResult::default());
     assert_eq!(after - before, 1);
 
-    // Simulate downgrading the remote vault header to v3 (legacy read-compat) and verify upgrade flow.
+    // Downgrading remote vault header to v3 forces upgrade before joining, and blocks existing
+    // sessions on restart until upgraded via upgrade_current_vault.
     let header_key = "sona-sync/v1/vault-manifest/vault.json";
     let v3_header_bytes = {
         let mut objects = store.objects.lock().unwrap();
@@ -2896,22 +2898,53 @@ async fn manifest_etag_short_circuits_idle_poll_and_v3_vault_can_upgrade_to_v4()
         Arc::new(sqlite_sync_repository_factory(Arc::new(
             Database::open_in_memory().unwrap(),
         ))),
-        providers,
+        providers.clone(),
         Arc::new(MemorySecretStore::default()),
         Arc::new(FixedEnvironment::new(["device-manifest-2"])),
     );
-    app_b
-        .join(provider_input, "vault-manifest", TEST_MASTER_PASSWORD)
+    let join_err = app_b
+        .join(
+            provider_input.clone(),
+            "vault-manifest",
+            TEST_MASTER_PASSWORD,
+        )
         .await
-        .unwrap();
-    let v3_status = app_b.status().await.unwrap();
+        .unwrap_err();
+    assert!(
+        join_err
+            .to_string()
+            .contains("legacy protocol version 3 and must be upgraded to version 4")
+    );
+
+    // Simulate an already-connected device restarting against a v3 vault.
+    let app_a_restarted = SyncApplication::new(
+        config_a,
+        factory_a,
+        providers,
+        secrets_a,
+        Arc::new(FixedEnvironment::new(["device-manifest-1"])),
+    );
+    let run_err = app_a_restarted.run().await.unwrap_err();
+    assert!(
+        run_err
+            .to_string()
+            .contains("legacy protocol version 3 and must be upgraded to version 4")
+    );
+    let v3_status = app_a_restarted.status().await.unwrap();
     assert_eq!(v3_status.protocol_version, Some(3));
     assert!(v3_status.upgrade_available);
 
-    let upgraded_status = app_b
+    let upgraded_status = app_a_restarted
         .upgrade_current_vault(TEST_MASTER_PASSWORD)
         .await
         .unwrap();
     assert_eq!(upgraded_status.protocol_version, Some(4));
     assert!(!upgraded_status.upgrade_available);
+    assert!(upgraded_status.last_error.is_none());
+
+    // Now app_b can join the upgraded v4 vault.
+    app_b
+        .join(provider_input, "vault-manifest", TEST_MASTER_PASSWORD)
+        .await
+        .unwrap();
 }

@@ -376,6 +376,9 @@ export function SyncSetupPanel({
       onUpgradeVault &&
       (message.includes('vault version 2') ||
         message.includes('protocol version 2') ||
+        message.includes('vault version 3') ||
+        message.includes('protocol version 3') ||
+        message.includes('legacy protocol version') ||
         message.includes('upgrade remote vault'))
     ) {
       setUpgradeRequiredVaultId(targetVaultId);
@@ -1310,7 +1313,7 @@ export function SyncSetupPanel({
                       <div>
                         {t('settings.sync.v2_upgrade_prompt', {
                           defaultValue:
-                            'Remote vault "{{vaultId}}" uses legacy protocol v2. Upgrade it to v3 to enable granular scopes and encrypted credential sync.',
+                            'Remote vault "{{vaultId}}" uses a legacy sync protocol. Upgrade it to v4 to enable ETag polling, segment-level sync, and granular scopes.',
                           vaultId: upgradeRequiredVaultId,
                         })}
                       </div>
@@ -1322,7 +1325,7 @@ export function SyncSetupPanel({
                         onClick={() => void handleUpgradeAndJoin()}
                       >
                         {t('settings.sync.upgrade_v2_to_v3_action', {
-                          defaultValue: 'Upgrade Vault to v3 & Join',
+                          defaultValue: 'Upgrade Vault to v4 & Join',
                         })}
                       </Button>
                     </div>

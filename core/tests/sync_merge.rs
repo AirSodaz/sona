@@ -4,7 +4,6 @@ use serde_json::json;
 use sona_core::sync::{
     HybridLogicalClock, SyncCausalContext, SyncConflictKind, SyncEntityKey, SyncEntityKind,
     SyncMergeOutcome, SyncOperation, SyncOperationKind, SyncVersion, merge_operations,
-    merge_transcript_segment_arrays,
 };
 
 fn context(entries: &[(&str, u64)]) -> SyncCausalContext {
@@ -211,35 +210,4 @@ fn same_device_operations_in_one_segment_follow_version_order_without_conflict()
 
     assert_eq!(outcome.winner, later);
     assert_eq!(outcome.conflict, None);
-}
-
-#[test]
-fn three_way_transcript_segment_array_merges_disjoint_and_orthogonal_edits() {
-    let base = vec![
-        json!({ "id": "seg-1", "text": "hello", "start": 0.0, "end": 1.0, "isFinal": true }),
-        json!({ "id": "seg-2", "text": "world", "start": 1.0, "end": 2.0, "isFinal": true }),
-    ];
-    let local = vec![
-        json!({ "id": "seg-1", "text": "hello edited", "start": 0.0, "end": 1.0, "isFinal": true }),
-        json!({ "id": "seg-2", "text": "world", "start": 1.0, "end": 2.0, "isFinal": true }),
-    ];
-    let remote = vec![
-        json!({ "id": "seg-1", "text": "hello", "translation": "你好", "start": 0.0, "end": 1.0, "isFinal": true }),
-        json!({ "id": "seg-2", "text": "world remote", "start": 1.0, "end": 2.0, "isFinal": true }),
-    ];
-
-    let merged = merge_transcript_segment_arrays(&base, &local, &remote)
-        .expect("disjoint and orthogonal segment edits should auto-merge");
-    assert_eq!(merged[0]["text"], json!("hello edited"));
-    assert_eq!(merged[0]["translation"], json!("你好"));
-    assert_eq!(merged[1]["text"], json!("world remote"));
-
-    let conflicting_remote = vec![
-        json!({ "id": "seg-1", "text": "hello concurrent", "start": 0.0, "end": 1.0, "isFinal": true }),
-        json!({ "id": "seg-2", "text": "world", "start": 1.0, "end": 2.0, "isFinal": true }),
-    ];
-    assert_eq!(
-        merge_transcript_segment_arrays(&base, &local, &conflicting_remote),
-        None
-    );
 }

@@ -23,6 +23,7 @@ fn status_contract_uses_stable_camel_case_json() {
         last_error: None,
         protocol_version: None,
         upgrade_available: false,
+        recommended_poll_interval_ms: None,
     };
 
     assert_eq!(

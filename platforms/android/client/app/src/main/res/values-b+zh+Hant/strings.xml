@@ -515,9 +515,9 @@
     <string name="sync_pairing_override_secret_label">雲端儲存密碼（選填覆寫）</string>
     <string name="sync_pairing_join_action">使用配對口令加入</string>
     <string name="sync_pairing_v3_security_note">加密配對口令 (sonasync://v3) 以 Argon2id + XChaCha20-Poly1305 保護儲存憑證與 Vault Key。</string>
-    <string name="sync_v2_upgrade_prompt">遠端同步庫「%1$s」仍使用舊版 v2 協定，升級至 v3 後可啟用細粒度自由同步與加密金鑰同步。</string>
-    <string name="sync_upgrade_v2_to_v3_action">升級雲端 Vault 至 v3 並加入</string>
-    <string name="sync_vault_upgraded">已安全將遠端同步庫升級至協定 v3。</string>
+    <string name="sync_v2_upgrade_prompt">遠端同步庫「%1$s」仍使用舊版協定，升級至 v4 後可啟用單請求 ETag 極速輪詢、分段級協同與細粒度同步。</string>
+    <string name="sync_upgrade_v2_to_v3_action">升級雲端 Vault 至 v4 並加入</string>
+    <string name="sync_vault_upgraded">已安全將遠端同步庫升級至協定 v4。</string>
     <string name="sync_mode_pair_title">掃碼 / 配對碼</string>
     <string name="sync_mode_pair_hint">從其他裝置匯入配對 QR 圖片或加密配對口令。</string>
     <string name="sync_import_qr_image">辨識相簿 QR</string>

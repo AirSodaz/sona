@@ -35,7 +35,8 @@ use crate::vault::{
     OpenedRemoteVault, change_remote_master_password, create_remote_vault, load_remote_header_raw,
     open_remote_vault_with_password, open_remote_vault_with_password_or_recovery_key,
     open_remote_vault_with_recovery_key, open_remote_vault_with_vault_key,
-    regenerate_remote_recovery_key, update_remote_vault_preset, upgrade_remote_vault_to_v4,
+    regenerate_remote_recovery_key, unlock_header_version, update_remote_vault_preset,
+    upgrade_remote_vault_to_v4,
 };
 use crate::{SyncBackoffPolicy, SyncRuntime};
 
@@ -355,12 +356,17 @@ impl SyncApplication {
         })?;
         let runtime = repository.runtime_repository().load_runtime_state()?;
         let effective_scope = config.scope.unwrap_or(runtime.scope);
-        let (unlocked, session_protocol_version) = {
+        let (unlocked, session_protocol_version, recommended_poll_interval_ms) = {
             let guard = self.session.lock().await;
             if let Some(session) = guard.as_ref() {
+                let hint = session.provider.store.rate_limit_hint();
                 (
                     true,
                     session.opened.as_ref().map(|o| o.header.protocol_version),
+                    Some(
+                        hint.recommended_poll_interval_ms
+                            .max(hint.min_poll_interval_ms),
+                    ),
                 )
             } else {
                 drop(guard);
@@ -369,7 +375,7 @@ impl SyncApplication {
                 } else {
                     false
                 };
-                (restorable, None)
+                (restorable, None, None)
             }
         };
         let protocol_version = session_protocol_version.or(config.vault_protocol_version);
@@ -379,6 +385,7 @@ impl SyncApplication {
                 vault_id: config.vault_id,
                 preset: runtime.preset,
                 protocol_version,
+                recommended_poll_interval_ms,
                 paused: repository.is_paused()?,
                 unlocked,
                 syncing: self.syncing.load(Ordering::SeqCst),
@@ -452,10 +459,15 @@ impl SyncApplication {
         }
 
         let store_ref = provider.store.as_ref();
+        let max_concurrent = provider
+            .store
+            .rate_limit_hint()
+            .max_concurrent_requests
+            .max(1);
         let headers = stream::iter(vault_ids.into_iter().map(|vault_id| async move {
             load_remote_header_raw(store_ref, &vault_id).await.ok()
         }))
-        .buffered(4)
+        .buffered(max_concurrent)
         .collect::<Vec<_>>()
         .await;
 
@@ -763,6 +775,8 @@ impl SyncApplication {
             upgrade_remote_vault_to_v4(store.as_ref(), &config.vault_id, password_or_recovery_key)
                 .await?;
         config.vault_protocol_version = Some(opened.header.protocol_version);
+        config.retry.last_error = None;
+        config.retry.next_retry_at_ms = None;
         self.config_store.save(&config)?;
         if let Some(session) = self.session.lock().await.as_mut() {
             session.opened = Some(opened);
@@ -777,12 +791,12 @@ impl SyncApplication {
         master_password_for_envelope: Option<&str>,
     ) -> Result<PairingBundle, SyncApplicationError> {
         let _lifecycle = self.lifecycle.lock().await;
-        let config = self.config_store.load()?.ok_or_else(not_configured)?;
+        let mut config = self.config_store.load()?.ok_or_else(not_configured)?;
         if !self.manually_locked.load(Ordering::SeqCst) {
             let _ = self.restore_session(&config).await;
         }
         if mode == PairingSecretMode::MasterPassword {
-            self.ensure_opened_remote_vault(&config).await?;
+            self.ensure_opened_remote_vault(&mut config).await?;
         }
         let session = self.session.lock().await;
         let session = session.as_ref().ok_or_else(locked)?;
@@ -1211,7 +1225,7 @@ impl SyncApplication {
                 .await;
         }
         if !self.manually_locked.load(Ordering::SeqCst)
-            && let Err(error) = self.ensure_opened_remote_vault(&config).await
+            && let Err(error) = self.ensure_opened_remote_vault(&mut config).await
         {
             return self
                 .record_sync_failure_and_save(&mut config, started_ms, trigger, error)
@@ -1496,6 +1510,7 @@ impl SyncApplication {
         let store_ref = store.as_ref();
         let vault_id_ref = &config.vault_id;
         let subkey_ref = &subkey;
+        let max_concurrent = store_ref.rate_limit_hint().max_concurrent_requests.max(1);
         let fetched_profiles = stream::iter(device_ids.into_iter().map(|device_id| async move {
             let key = device_profile_object_key(vault_id_ref, &device_id)?;
             let remote_profile = match store_ref.get(&key).await {
@@ -1506,7 +1521,7 @@ impl SyncApplication {
             };
             Ok::<_, SyncApplicationError>((device_id, remote_profile))
         }))
-        .buffered(4)
+        .buffered(max_concurrent)
         .collect::<Vec<_>>()
         .await;
 
@@ -1780,8 +1795,8 @@ impl SyncApplication {
     ) -> Result<(), SyncApplicationError> {
         let _lifecycle = self.lifecycle.lock().await;
         self.ensure_session_restored_if_unlocked().await;
-        if let Some(config) = self.config_store.load()? {
-            self.ensure_opened_remote_vault(&config).await?;
+        if let Some(mut config) = self.config_store.load()? {
+            self.ensure_opened_remote_vault(&mut config).await?;
         }
         let mut session = self.session.lock().await;
         let session = session.as_mut().ok_or_else(locked)?;
@@ -1799,8 +1814,8 @@ impl SyncApplication {
     pub async fn generate_recovery_key(&self) -> Result<String, SyncApplicationError> {
         let _lifecycle = self.lifecycle.lock().await;
         self.ensure_session_restored_if_unlocked().await;
-        if let Some(config) = self.config_store.load()? {
-            self.ensure_opened_remote_vault(&config).await?;
+        if let Some(mut config) = self.config_store.load()? {
+            self.ensure_opened_remote_vault(&mut config).await?;
         }
         let mut session = self.session.lock().await;
         let session = session.as_mut().ok_or_else(locked)?;
@@ -1819,8 +1834,8 @@ impl SyncApplication {
         log::info!("[Sync] Changing sync preset to {preset:?}");
         self.ensure_session_restored_if_unlocked().await;
         let repository = self.repository()?.ok_or_else(not_configured)?;
-        let initial_config = self.config_store.load()?.ok_or_else(not_configured)?;
-        self.ensure_opened_remote_vault(&initial_config).await?;
+        let mut initial_config = self.config_store.load()?.ok_or_else(not_configured)?;
+        self.ensure_opened_remote_vault(&mut initial_config).await?;
         {
             let mut session = self.session.lock().await;
             let session = session.as_mut().ok_or_else(locked)?;
@@ -2025,7 +2040,7 @@ impl SyncApplication {
 
     async fn ensure_opened_remote_vault(
         &self,
-        config: &SyncApplicationConfig,
+        config: &mut SyncApplicationConfig,
     ) -> Result<(), SyncApplicationError> {
         let (store, vault_key) = {
             let session = self.session.lock().await;
@@ -2040,8 +2055,22 @@ impl SyncApplication {
                 session.vault_key.as_slice().to_vec(),
             )
         };
-        let opened =
-            open_remote_vault_with_vault_key(store.as_ref(), &config.vault_id, &vault_key).await?;
+        if vault_key.len() != 32 {
+            return Err(SyncApplicationError::Sync(SyncError::Crypto(
+                "Stored sync vault key has an invalid length.".to_string(),
+            )));
+        }
+        let (header, etag) = load_remote_header_raw(store.as_ref(), &config.vault_id).await?;
+        if config.vault_protocol_version != Some(header.protocol_version) {
+            config.vault_protocol_version = Some(header.protocol_version);
+            let _ = self.config_store.save(config);
+        }
+        unlock_header_version(&header)?;
+        let opened = OpenedRemoteVault {
+            header,
+            vault_key: zeroize::Zeroizing::new(vault_key),
+            etag,
+        };
         let mut session = self.session.lock().await;
         if let Some(session) = session.as_mut()
             && session.opened.is_none()
@@ -2591,6 +2620,7 @@ pub struct SyncStatusContext {
     pub vault_id: String,
     pub preset: SyncPresetV1,
     pub protocol_version: Option<u64>,
+    pub recommended_poll_interval_ms: Option<u64>,
     pub paused: bool,
     pub unlocked: bool,
     pub syncing: bool,
@@ -2607,6 +2637,7 @@ pub fn disabled_sync_status() -> SyncStatusSnapshot {
         scope: None,
         protocol_version: None,
         upgrade_available: false,
+        recommended_poll_interval_ms: None,
         last_success_at_ms: None,
         pending_operation_count: 0,
         conflict_count: 0,
@@ -2647,6 +2678,7 @@ pub fn build_sync_status_with_scope(
         upgrade_available: context
             .protocol_version
             .is_some_and(|version| version < SYNC_PROTOCOL_VERSION),
+        recommended_poll_interval_ms: context.recommended_poll_interval_ms,
         last_success_at_ms: retry.last_success_at_ms,
         pending_operation_count: context.pending_operation_count,
         conflict_count: context.conflict_count,
