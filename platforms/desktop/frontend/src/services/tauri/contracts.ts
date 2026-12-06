@@ -710,6 +710,10 @@ type ManualTauriCommandContractMap = {
     args: { request: SyncUpgradeVaultTransportRequest };
     result: SyncPresetV1;
   };
+  [TauriCommand.sync.upgradeCurrentVault]: {
+    args: { masterPassword: string; providerPassword?: string };
+    result: SyncStatusSnapshot;
+  };
   [TauriCommand.sync.changeMasterPassword]: {
     args: { request: SyncChangePasswordRequest };
     result: undefined;

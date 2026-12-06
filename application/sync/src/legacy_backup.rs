@@ -73,7 +73,7 @@ impl<'a> LegacyRemoteBackupService<'a> {
         self.store
             .get(key)
             .await?
-            .map(|object| object.bytes)
+            .map(|object| object.bytes.to_vec())
             .ok_or_else(|| SyncError::ObjectStore(format!("Legacy backup does not exist: {key}.")))
     }
 }

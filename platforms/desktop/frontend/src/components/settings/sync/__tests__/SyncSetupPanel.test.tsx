@@ -2,7 +2,15 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 import type { DiscoveredVaultSummary } from '../../../../types/sync';
 import { SyncSetupPanel } from '../SyncSetupPanel';
-import { encodeS3SyncPairingToken, encodeSyncPairingToken } from '../syncPairing';
+
+function makeLegacyToken(payload: unknown, version: 'v1' | 'v2'): string {
+  const bytes = new TextEncoder().encode(JSON.stringify(payload));
+  let binary = '';
+  for (let i = 0; i < bytes.byteLength; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return `sonasync://${version}?data=${encodeURIComponent(btoa(binary))}`;
+}
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -43,23 +51,18 @@ describe('SyncSetupPanel 3-Way Flow', () => {
     });
   });
 
-  function fillCreateFields(password = 'master-password-123') {
+  function fillStorageCredentials() {
     fireEvent.change(screen.getByLabelText(/Server URL/i), {
       target: { value: 'https://dav.example.com/' },
     });
     fireEvent.change(screen.getByLabelText(/Username/i), { target: { value: 'alice' } });
     fireEvent.change(screen.getByLabelText(/^Password$/i), { target: { value: 'secret' } });
-    fireEvent.change(screen.getByLabelText(/^Master password$/i), { target: { value: password } });
-    fireEvent.change(screen.getByLabelText(/^Confirm password$/i), { target: { value: password } });
   }
 
-  function fillJoinFields(password = 'master-password-123') {
-    fireEvent.change(screen.getByLabelText(/Server URL/i), {
-      target: { value: 'https://dav.example.com/' },
-    });
-    fireEvent.change(screen.getByLabelText(/Username/i), { target: { value: 'alice' } });
-    fireEvent.change(screen.getByLabelText(/^Password$/i), { target: { value: 'secret' } });
+  function fillCreateFields(password = 'master-password-123') {
+    fillStorageCredentials();
     fireEvent.change(screen.getByLabelText(/^Master password$/i), { target: { value: password } });
+    fireEvent.change(screen.getByLabelText(/^Confirm password$/i), { target: { value: password } });
   }
 
   it('tests provider connection when clicking Test connection button', async () => {
@@ -73,7 +76,7 @@ describe('SyncSetupPanel 3-Way Flow', () => {
       />
     );
 
-    fillCreateFields();
+    fillStorageCredentials();
     fireEvent.click(screen.getByRole('button', { name: /Test connection/i }));
 
     await waitFor(() => {
@@ -87,7 +90,7 @@ describe('SyncSetupPanel 3-Way Flow', () => {
     });
   });
 
-  it('initializes default vault in create mode when 0 vaults exist on server', async () => {
+  it('auto-resolves to create mode when 0 vaults exist on server', async () => {
     const onDiscoverVaults = vi.fn().mockResolvedValue([]);
 
     render(
@@ -101,12 +104,22 @@ describe('SyncSetupPanel 3-Way Flow', () => {
       />
     );
 
-    fillCreateFields();
-    fireEvent.click(screen.getByRole('button', { name: /Create Vault & Sync/i }));
+    fillStorageCredentials();
+    fireEvent.click(screen.getByRole('button', { name: /Connect & Check Storage/i }));
 
     await waitFor(() => {
       expect(onDiscoverVaults).toHaveBeenCalledTimes(1);
+      expect(screen.getByLabelText(/^Master password$/i)).toBeDefined();
+      expect(screen.getByLabelText(/^Confirm password$/i)).toBeDefined();
     });
+
+    fireEvent.change(screen.getByLabelText(/^Master password$/i), {
+      target: { value: 'master-password-123' },
+    });
+    fireEvent.change(screen.getByLabelText(/^Confirm password$/i), {
+      target: { value: 'master-password-123' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Create Vault & Sync/i }));
 
     await waitFor(() => {
       expect(onCreate).toHaveBeenCalledWith(
@@ -118,7 +131,7 @@ describe('SyncSetupPanel 3-Way Flow', () => {
     });
   });
 
-  it('surfaces discovery error explicitly in join mode without falling back to create', async () => {
+  it('surfaces discovery error explicitly without falling back to create', async () => {
     const onDiscoverVaults = vi.fn().mockRejectedValue(new Error('401 Unauthorized'));
 
     render(
@@ -132,11 +145,8 @@ describe('SyncSetupPanel 3-Way Flow', () => {
       />
     );
 
-    fireEvent.click(screen.getByRole('tab', { name: /Join Existing Vault/i }));
-    expect(screen.queryByLabelText(/^Confirm password$/i)).toBeNull();
-    fillJoinFields();
-
-    fireEvent.click(screen.getByRole('button', { name: /Preview & Join Vault/i }));
+    fillStorageCredentials();
+    fireEvent.click(screen.getByRole('button', { name: /Connect & Check Storage/i }));
 
     await waitFor(() => {
       expect(screen.getByText(/401 Unauthorized/i)).toBeDefined();
@@ -145,7 +155,7 @@ describe('SyncSetupPanel 3-Way Flow', () => {
     expect(onJoin).not.toHaveBeenCalled();
   });
 
-  it('runs pre-join preview and confirms merge when joining existing vault', async () => {
+  it('auto-resolves to join mode, runs pre-join preview, and confirms merge when 1 vault is discovered', async () => {
     const existingVaults: DiscoveredVaultSummary[] = [
       { vaultId: 'existing-vault-abc', preset: 'standard' },
     ];
@@ -162,8 +172,17 @@ describe('SyncSetupPanel 3-Way Flow', () => {
       />
     );
 
-    fireEvent.click(screen.getByRole('tab', { name: /Join Existing Vault/i }));
-    fillJoinFields();
+    fillStorageCredentials();
+    fireEvent.click(screen.getByRole('button', { name: /Connect & Check Storage/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Preview & Join Vault/i })).toBeDefined();
+      expect(screen.queryByLabelText(/^Confirm password$/i)).toBeNull();
+    });
+
+    fireEvent.change(screen.getByLabelText(/^Master password$/i), {
+      target: { value: 'master-password-123' },
+    });
     fireEvent.click(screen.getByRole('button', { name: /Preview & Join Vault/i }));
 
     await waitFor(() => {
@@ -207,9 +226,8 @@ describe('SyncSetupPanel 3-Way Flow', () => {
       />
     );
 
-    fireEvent.click(screen.getByRole('tab', { name: /Join Existing Vault/i }));
-    fillJoinFields();
-    fireEvent.click(screen.getByRole('button', { name: /Preview & Join Vault/i }));
+    fillStorageCredentials();
+    fireEvent.click(screen.getByRole('button', { name: /Connect & Check Storage/i }));
 
     await waitFor(() => {
       expect(screen.getByText(/Existing Sync Vaults Detected/i)).toBeDefined();
@@ -218,6 +236,14 @@ describe('SyncSetupPanel 3-Way Flow', () => {
 
     fireEvent.click(screen.getByText('work-vault'));
     fireEvent.click(screen.getByRole('button', { name: /Confirm/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Preview & Join Vault/i })).toBeDefined();
+    });
+    fireEvent.change(screen.getByLabelText(/^Master password$/i), {
+      target: { value: 'master-password-123' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Preview & Join Vault/i }));
 
     await waitFor(() => {
       expect(onPreviewJoin).toHaveBeenCalledWith(
@@ -248,15 +274,17 @@ describe('SyncSetupPanel 3-Way Flow', () => {
     );
 
     fireEvent.click(screen.getByRole('tab', { name: /Pair via QR \/ Code/i }));
-    const token = encodeSyncPairingToken(
+    const token = makeLegacyToken(
       {
+        v: 1,
+        providerId: 'webdav',
         serverUrl: 'https://dav.paired.com/remote/',
         remoteRoot: 'MySync',
         username: 'paired-user',
-        password: 'paired-password',
+        providerPassword: 'paired-password',
+        vaultId: 'paired-vault-123',
       },
-      'paired-vault-123',
-      true
+      'v1'
     );
 
     const textarea = screen.getByPlaceholderText(/sonasync:\/\/v3\?data=/i);
@@ -283,8 +311,10 @@ describe('SyncSetupPanel 3-Way Flow', () => {
     );
 
     fireEvent.click(screen.getByRole('tab', { name: /Pair via QR \/ Code/i }));
-    const s3Token = encodeS3SyncPairingToken(
+    const s3Token = makeLegacyToken(
       {
+        v: 2,
+        providerId: 's3',
         endpoint: 'https://r2-test.cloudflarestorage.com',
         region: 'auto',
         bucket: 'my-paired-bucket',
@@ -292,9 +322,9 @@ describe('SyncSetupPanel 3-Way Flow', () => {
         accessKeyId: 'AKIA_PAIRED',
         secretAccessKey: 'SECRET_PAIRED',
         forcePathStyle: false,
+        vaultId: 's3-vault-456',
       },
-      's3-vault-456',
-      true
+      'v2'
     );
 
     const textarea = screen.getByPlaceholderText(/sonasync:\/\/v3\?data=/i);
@@ -344,6 +374,11 @@ describe('SyncSetupPanel 3-Way Flow', () => {
       />
     );
 
+    fillStorageCredentials();
+    fireEvent.click(screen.getByRole('button', { name: /Connect & Check Storage/i }));
+    await waitFor(() => {
+      expect(screen.getByLabelText(/^Master password$/i)).toBeDefined();
+    });
     fillCreateFields();
     fireEvent.click(screen.getByRole('button', { name: /^Full/i }));
     fireEvent.click(screen.getByRole('button', { name: /Advanced Settings/i }));
@@ -371,7 +406,7 @@ describe('SyncSetupPanel 3-Way Flow', () => {
       />
     );
 
-    fillCreateFields();
+    fillStorageCredentials();
     fireEvent.change(screen.getByLabelText(/Server URL/i), {
       target: { value: 'http://dav.example.com/' },
     });

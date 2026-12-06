@@ -1,7 +1,7 @@
 use super::{Database, DatabaseError};
 use rusqlite::OptionalExtension;
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 14;
+pub const CURRENT_SCHEMA_VERSION: i64 = 17;
 const MIN_SUPPORTED_SCHEMA_VERSION: i64 = 11;
 
 /// Initializes a new database at the current schema baseline or upgrades supported legacy databases.
@@ -42,6 +42,18 @@ pub fn run_migrations(db: &Database) -> Result<(), DatabaseError> {
             if applied_version < 14 {
                 migrate_v14(tx)?;
                 tx.execute("INSERT INTO schema_version (version) VALUES (?1)", [14])?;
+            }
+            if applied_version < 15 {
+                migrate_v15(tx)?;
+                tx.execute("INSERT INTO schema_version (version) VALUES (?1)", [15])?;
+            }
+            if applied_version < 16 {
+                migrate_v16(tx)?;
+                tx.execute("INSERT INTO schema_version (version) VALUES (?1)", [16])?;
+            }
+            if applied_version < 17 {
+                migrate_v17(tx)?;
+                tx.execute("INSERT INTO schema_version (version) VALUES (?1)", [17])?;
             }
         }
         Ok(())
@@ -94,7 +106,57 @@ fn initialize_current_schema(tx: &rusqlite::Transaction) -> Result<(), rusqlite:
     migrate_v11(tx)?;
     migrate_v12(tx)?;
     migrate_v13(tx)?;
-    migrate_v14(tx)
+    migrate_v14(tx)?;
+    migrate_v15(tx)?;
+    migrate_v16(tx)?;
+    migrate_v17(tx)
+}
+
+fn migrate_v17(tx: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS sync_delete_snapshots (
+            entity_kind TEXT NOT NULL,
+            entity_id TEXT NOT NULL,
+            snapshot_json TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            PRIMARY KEY (entity_kind, entity_id)
+        );",
+    )
+}
+
+fn migrate_v16(tx: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
+    if has_table(tx, "sync_entity_versions")?
+        && !has_column(tx, "sync_entity_versions", "published")?
+    {
+        tx.execute(
+            "ALTER TABLE sync_entity_versions ADD COLUMN published INTEGER NOT NULL DEFAULT 1",
+            [],
+        )?;
+        if has_table(tx, "sync_outbox")? {
+            tx.execute(
+                "UPDATE sync_entity_versions
+                 SET published = 0
+                 WHERE EXISTS (
+                     SELECT 1 FROM sync_outbox o
+                     WHERE o.entity_kind = sync_entity_versions.entity_kind
+                       AND o.entity_id = sync_entity_versions.entity_id
+                       AND o.field_name = sync_entity_versions.field_name
+                 )",
+                [],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn migrate_v15(tx: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
+    if has_table(tx, "sync_outbox")? && !has_column(tx, "sync_outbox", "force_publish")? {
+        tx.execute(
+            "ALTER TABLE sync_outbox ADD COLUMN force_publish INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    Ok(())
 }
 
 fn migrate_v14(tx: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
@@ -1296,7 +1358,7 @@ mod tests {
         // Migrations already ran during open_in_memory. Running again should be a no-op.
         run_migrations(&db).unwrap();
 
-        assert_eq!(schema_versions(&db), vec![14]);
+        assert_eq!(schema_versions(&db), vec![CURRENT_SCHEMA_VERSION]);
     }
 
     #[test]
@@ -1476,8 +1538,12 @@ mod tests {
     #[test]
     fn test_future_schema_version_is_rejected() {
         let db = Database::open_in_memory().unwrap();
+        let future_version = CURRENT_SCHEMA_VERSION + 1;
         db.with_connection(|conn| {
-            conn.execute("INSERT INTO schema_version (version) VALUES (15)", [])?;
+            conn.execute(
+                "INSERT INTO schema_version (version) VALUES (?1)",
+                [future_version],
+            )?;
             Ok(())
         })
         .unwrap();
@@ -1486,11 +1552,14 @@ mod tests {
         assert!(matches!(
             err,
             DatabaseError::UnsupportedSchemaVersion {
-                found: 15,
-                current: 14
-            }
+                found,
+                current
+            } if found == future_version && current == CURRENT_SCHEMA_VERSION
         ));
-        assert_eq!(schema_versions(&db), vec![14, 15]);
+        assert_eq!(
+            schema_versions(&db),
+            vec![CURRENT_SCHEMA_VERSION, future_version]
+        );
     }
 
     #[test]

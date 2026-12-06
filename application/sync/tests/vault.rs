@@ -3,8 +3,9 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use sona_core::sync::{
-    SyncDeleteResult, SyncError, SyncListPage, SyncObject, SyncObjectKey, SyncObjectMetadata,
-    SyncObjectPrefix, SyncObjectStore, SyncObjectStoreCapabilities, SyncPresetV1, SyncPutResult,
+    Bytes, SyncDeleteResult, SyncError, SyncListPage, SyncObject, SyncObjectKey,
+    SyncObjectMetadata, SyncObjectPrefix, SyncObjectStore, SyncObjectStoreCapabilities,
+    SyncPresetV1, SyncPutResult,
 };
 use sona_sync::{
     change_remote_master_password, create_remote_vault, open_remote_vault_with_password,
@@ -50,6 +51,7 @@ impl SyncObjectStore for MemoryStore {
         Ok(SyncListPage {
             objects,
             continuation: None,
+            server_time_ms: None,
         })
     }
 
@@ -66,14 +68,14 @@ impl SyncObjectStore for MemoryStore {
                     size: bytes.len() as u64,
                     modified_at: None,
                 },
-                bytes: bytes.clone(),
+                bytes: Bytes::from(bytes.clone()),
             }))
     }
 
     async fn put_if_absent(
         &self,
         key: &SyncObjectKey,
-        bytes: Vec<u8>,
+        bytes: Bytes,
     ) -> Result<SyncPutResult, SyncError> {
         let mut objects = self.objects.lock().unwrap();
         if let Some((_, etag)) = objects.get(key.as_str()) {
@@ -82,7 +84,7 @@ impl SyncObjectStore for MemoryStore {
             });
         }
         let etag = "etag-1".to_string();
-        objects.insert(key.to_string(), (bytes, etag.clone()));
+        objects.insert(key.to_string(), (bytes.to_vec(), etag.clone()));
         Ok(SyncPutResult::Created { etag: Some(etag) })
     }
 
@@ -90,7 +92,7 @@ impl SyncObjectStore for MemoryStore {
         &self,
         key: &SyncObjectKey,
         expected_etag: Option<&str>,
-        bytes: Vec<u8>,
+        bytes: Bytes,
     ) -> Result<SyncPutResult, SyncError> {
         let mut objects = self.objects.lock().unwrap();
         let Some((_, current_etag)) = objects.get(key.as_str()) else {
@@ -102,7 +104,7 @@ impl SyncObjectStore for MemoryStore {
             });
         }
         let next_etag = format!("etag-{}", current_etag.len() + bytes.len());
-        objects.insert(key.to_string(), (bytes, next_etag.clone()));
+        objects.insert(key.to_string(), (bytes.to_vec(), next_etag.clone()));
         Ok(SyncPutResult::Created {
             etag: Some(next_etag),
         })

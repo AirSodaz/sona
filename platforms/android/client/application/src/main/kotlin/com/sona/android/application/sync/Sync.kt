@@ -67,6 +67,7 @@ data class SyncScopeConfig(
     val speakerProfiles: Boolean = true,
     val generalSettings: Boolean = true,
     val aiAndAsrConfigs: Boolean = true,
+    val syncActiveEngineSelections: Boolean = false,
     val automationRules: Boolean = false,
     val mediaServers: Boolean = false,
     val credentials: SyncCredentialScopes = SyncCredentialScopes.fromPreset(SyncPreset.STANDARD),
@@ -87,6 +88,7 @@ data class SyncScopeConfig(
                 speakerProfiles = false,
                 generalSettings = false,
                 aiAndAsrConfigs = false,
+                syncActiveEngineSelections = false,
                 automationRules = false,
                 mediaServers = false,
                 credentials = SyncCredentialScopes.fromPreset(SyncPreset.CONTENT),
@@ -98,6 +100,7 @@ data class SyncScopeConfig(
                 speakerProfiles = true,
                 generalSettings = true,
                 aiAndAsrConfigs = true,
+                syncActiveEngineSelections = false,
                 automationRules = false,
                 mediaServers = false,
                 credentials = SyncCredentialScopes.fromPreset(SyncPreset.STANDARD),
@@ -109,6 +112,7 @@ data class SyncScopeConfig(
                 speakerProfiles = true,
                 generalSettings = true,
                 aiAndAsrConfigs = true,
+                syncActiveEngineSelections = false,
                 automationRules = true,
                 mediaServers = true,
                 credentials = SyncCredentialScopes.fromPreset(SyncPreset.FULL),
@@ -141,6 +145,9 @@ data class SyncStatus(
     val nextRetryAtEpochMillis: Long?,
     val lastError: SyncError?,
     val scope: SyncScopeConfig? = null,
+    val protocolVersion: Long? = null,
+    val upgradeAvailable: Boolean = false,
+    val recommendedPollIntervalMs: Long? = null,
 )
 
 data class SyncCreateResult(
@@ -489,47 +496,6 @@ fun validateSyncServerUrl(urlString: String): SyncUrlValidationResult {
     }
 }
 
-fun encodeSyncPairingToken(
-    serverUrl: String,
-    remoteRoot: String,
-    username: String,
-    vaultId: String,
-    providerPassword: String? = null,
-): String {
-    val escapedServer = escapeJson(serverUrl.trim())
-    val escapedRoot = escapeJson(remoteRoot.trim())
-    val escapedUser = escapeJson(username.trim())
-    val escapedVault = escapeJson(vaultId.trim())
-    val passwordField = if (!providerPassword.isNullOrEmpty()) {
-        ""","providerPassword":"${escapeJson(providerPassword)}""""
-    } else ""
-    val json = """{"v":1,"providerId":"webdav","serverUrl":"$escapedServer","remoteRoot":"$escapedRoot","username":"$escapedUser","vaultId":"$escapedVault"$passwordField}"""
-    return encodeTokenJson(json, "v1")
-}
-
-fun encodeS3SyncPairingToken(
-    endpoint: String,
-    region: String,
-    bucket: String,
-    remoteRoot: String,
-    accessKeyId: String,
-    vaultId: String,
-    secretAccessKey: String? = null,
-    forcePathStyle: Boolean = false,
-): String {
-    val secretField = if (!secretAccessKey.isNullOrEmpty()) {
-        ""","secretAccessKey":"${escapeJson(secretAccessKey)}""""
-    } else ""
-    val json = """{"v":2,"providerId":"s3","endpoint":"${escapeJson(endpoint.trim())}","region":"${escapeJson(region.trim())}","bucket":"${escapeJson(bucket.trim())}","remoteRoot":"${escapeJson(remoteRoot.trim())}","accessKeyId":"${escapeJson(accessKeyId.trim())}","vaultId":"${escapeJson(vaultId.trim())}","forcePathStyle":$forcePathStyle$secretField}"""
-    return encodeTokenJson(json, "v2")
-}
-
-private fun encodeTokenJson(json: String, protocolVersion: String): String {
-    val base64 = java.util.Base64.getEncoder().encodeToString(json.toByteArray(Charsets.UTF_8))
-    val encodedData = java.net.URLEncoder.encode(base64, "UTF-8")
-    return "sonasync://$protocolVersion?data=$encodedData"
-}
-
 fun isEncryptedPairingToken(token: String): Boolean =
     token.trim().startsWith("sonasync://v3", ignoreCase = true)
 
@@ -596,27 +562,6 @@ fun decodeSyncPairingToken(token: String): SyncPairingPayload? {
         vaultId = vaultId,
         providerPassword = providerPassword,
     )
-}
-
-private fun escapeJson(value: String): String {
-    val sb = StringBuilder(value.length)
-    for (ch in value) {
-        when (ch) {
-            '\\' -> sb.append("\\\\")
-            '"' -> sb.append("\\\"")
-            '\b' -> sb.append("\\b")
-            '\u000C' -> sb.append("\\f")
-            '\n' -> sb.append("\\n")
-            '\r' -> sb.append("\\r")
-            '\t' -> sb.append("\\t")
-            else -> if (ch.code < 0x20) {
-                sb.append(String.format("\\u%04x", ch.code))
-            } else {
-                sb.append(ch)
-            }
-        }
-    }
-    return sb.toString()
 }
 
 private fun extractJsonString(json: String, key: String): String? {
@@ -818,6 +763,13 @@ interface SyncPort {
         masterPassword: String,
         scope: SyncScopeConfig? = null,
     ): SyncPreset = throw UnsupportedOperationException("Vault protocol upgrade is unavailable.")
+    suspend fun upgradeCurrentVault(
+        masterPassword: String,
+    ): SyncStatus = throw UnsupportedOperationException("Vault protocol upgrade is unavailable.")
+    suspend fun upgradeCurrentVault(
+        providerPassword: String,
+        masterPasswordOrRecoveryKey: String,
+    ): SyncStatus = upgradeCurrentVault(masterPasswordOrRecoveryKey)
     suspend fun createPairingBundle(
         mode: PairingSecretMode,
         includeProviderSecret: Boolean,

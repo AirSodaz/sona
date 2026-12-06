@@ -1,8 +1,8 @@
 use rand::TryRng;
 use rand::rngs::SysRng;
 use sona_core::sync::{
-    SYNC_LEGACY_PROTOCOL_VERSION_V2, SYNC_PROTOCOL_VERSION, SyncError, SyncObjectKey,
-    SyncObjectStore, SyncPresetV1, SyncPutResult,
+    SYNC_LEGACY_PROTOCOL_VERSION_V2, SYNC_LEGACY_PROTOCOL_VERSION_V3, SYNC_PROTOCOL_VERSION,
+    SyncError, SyncObjectKey, SyncObjectStore, SyncPresetV1, SyncPutResult,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -41,7 +41,7 @@ pub async fn create_remote_vault(
     let key = vault_header_object_key(vault_id)?;
     let bytes = serde_json::to_vec(&header)
         .map_err(|error| protocol_error(format!("Vault header encoding failed: {error}")))?;
-    let etag = match store.put_if_absent(&key, bytes).await? {
+    let etag = match store.put_if_absent(&key, bytes.into()).await? {
         SyncPutResult::Created { etag } => etag,
         SyncPutResult::AlreadyExists { .. } | SyncPutResult::Conflict { .. } => {
             return Err(protocol_error("Sync vault already exists."));
@@ -57,13 +57,36 @@ pub async fn create_remote_vault(
     })
 }
 
+pub(crate) fn open_remote_vault_with_password_from_raw(
+    header: VaultHeaderV1,
+    etag: Option<String>,
+    master_password: &str,
+) -> Result<OpenedRemoteVault, SyncError> {
+    unlock_header_version(&header)?;
+    let vault_key = unlock_with_master_password(&header, master_password)?;
+    Ok(OpenedRemoteVault {
+        header,
+        vault_key,
+        etag,
+    })
+}
+
 pub async fn open_remote_vault_with_password(
     store: &dyn SyncObjectStore,
     vault_id: &str,
     master_password: &str,
 ) -> Result<OpenedRemoteVault, SyncError> {
-    let (header, etag) = load_remote_header(store, vault_id).await?;
-    let vault_key = unlock_with_master_password(&header, master_password)?;
+    let (header, etag) = load_remote_header_raw(store, vault_id).await?;
+    open_remote_vault_with_password_from_raw(header, etag, master_password)
+}
+
+pub(crate) fn open_remote_vault_with_recovery_key_from_raw(
+    header: VaultHeaderV1,
+    etag: Option<String>,
+    recovery_key: &str,
+) -> Result<OpenedRemoteVault, SyncError> {
+    unlock_header_version(&header)?;
+    let vault_key = unlock_with_recovery_key(&header, recovery_key)?;
     Ok(OpenedRemoteVault {
         header,
         vault_key,
@@ -76,13 +99,8 @@ pub async fn open_remote_vault_with_recovery_key(
     vault_id: &str,
     recovery_key: &str,
 ) -> Result<OpenedRemoteVault, SyncError> {
-    let (header, etag) = load_remote_header(store, vault_id).await?;
-    let vault_key = unlock_with_recovery_key(&header, recovery_key)?;
-    Ok(OpenedRemoteVault {
-        header,
-        vault_key,
-        etag,
-    })
+    let (header, etag) = load_remote_header_raw(store, vault_id).await?;
+    open_remote_vault_with_recovery_key_from_raw(header, etag, recovery_key)
 }
 pub async fn open_remote_vault_with_password_or_recovery_key(
     store: &dyn SyncObjectStore,
@@ -192,7 +210,7 @@ pub async fn load_remote_header_raw(
     Ok((header, object.metadata.etag))
 }
 
-pub async fn upgrade_remote_vault_v2_to_v3(
+pub async fn upgrade_remote_vault_to_v4(
     store: &dyn SyncObjectStore,
     vault_id: &str,
     password_or_recovery_key: &str,
@@ -214,7 +232,9 @@ pub async fn upgrade_remote_vault_v2_to_v3(
             etag,
         });
     }
-    if header.protocol_version != SYNC_LEGACY_PROTOCOL_VERSION_V2 {
+    if header.protocol_version != SYNC_LEGACY_PROTOCOL_VERSION_V2
+        && header.protocol_version != SYNC_LEGACY_PROTOCOL_VERSION_V3
+    {
         return Err(protocol_error(format!(
             "Sync protocol version {} cannot be upgraded by this client (version {}).",
             header.protocol_version, SYNC_PROTOCOL_VERSION
@@ -256,7 +276,7 @@ async fn replace_remote_header(
     let bytes = serde_json::to_vec(&changed)
         .map_err(|error| protocol_error(format!("Vault header encoding failed: {error}")))?;
     let etag = match store
-        .compare_and_swap(&key, opened.etag.as_deref(), bytes)
+        .compare_and_swap(&key, opened.etag.as_deref(), bytes.into())
         .await?
     {
         SyncPutResult::Created { etag } => etag,
@@ -271,13 +291,15 @@ async fn replace_remote_header(
     Ok(())
 }
 
-fn unlock_header_version(header: &VaultHeaderV1) -> Result<(), SyncError> {
+pub(crate) fn unlock_header_version(header: &VaultHeaderV1) -> Result<(), SyncError> {
     if header.protocol_version == SYNC_PROTOCOL_VERSION {
         Ok(())
-    } else if header.protocol_version == SYNC_LEGACY_PROTOCOL_VERSION_V2 {
+    } else if header.protocol_version == SYNC_LEGACY_PROTOCOL_VERSION_V2
+        || header.protocol_version == SYNC_LEGACY_PROTOCOL_VERSION_V3
+    {
         Err(protocol_error(format!(
-            "Sync vault {} uses legacy protocol version 2 and must be upgraded to version {} before resuming sync.",
-            header.vault_id, SYNC_PROTOCOL_VERSION
+            "Sync vault {} uses legacy protocol version {} and must be upgraded to version {} before resuming sync.",
+            header.vault_id, header.protocol_version, SYNC_PROTOCOL_VERSION
         )))
     } else {
         Err(protocol_error(format!(

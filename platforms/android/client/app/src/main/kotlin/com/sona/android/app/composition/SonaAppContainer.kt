@@ -93,6 +93,9 @@ import com.sona.android.application.llm.LlmTaskPort
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.io.File
@@ -157,9 +160,14 @@ class SonaAppContainer(context: Context) {
         generalSettingsRepository,
         onlineAsrCatalogAdapter,
     )
+    private val _syncDataChangedEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val syncDataChangedEvents: SharedFlow<Unit> = _syncDataChangedEvents.asSharedFlow()
     private val sync = UniffiSyncAdapter(
         appDataDir = appDataDir,
-        onSyncDataChanged = onlineAsrConfigAdapter::refreshFromStore,
+        onSyncDataChanged = {
+            onlineAsrConfigAdapter.refreshFromStore()
+            _syncDataChangedEvents.tryEmit(Unit)
+        },
     )
     private val recovery = UniffiRecoveryAdapter(appDataDir)
     private val recoveryCoordinator = RecoveryCoordinator(recovery)

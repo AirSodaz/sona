@@ -199,6 +199,7 @@ export const TauriCommand = {
     joinWithPairingToken: 'sync_join_with_pairing_token',
     updateScope: 'sync_update_scope',
     upgradeRemoteVault: 'sync_upgrade_remote_vault',
+    upgradeCurrentVault: 'sync_upgrade_current_vault',
     changeMasterPassword: 'sync_change_master_password',
     generateRecoveryKey: 'sync_generate_recovery_key',
     listConflicts: 'sync_list_conflicts',

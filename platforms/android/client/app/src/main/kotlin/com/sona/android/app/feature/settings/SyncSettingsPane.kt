@@ -77,6 +77,8 @@ data class SyncExtendedActions(
     val onRemoveDevice: (String) -> Unit = {},
     val onResolveAllConflicts: (SyncConflictResolution) -> Unit = {},
     val onClearProviderUpdatedNotice: () -> Unit = {},
+    val onUpgradeCurrentVault: (String) -> Unit = {},
+    val onUpgradeLockedVault: (String, String) -> Unit = { _, _ -> },
 )
 
 @Composable
@@ -105,7 +107,6 @@ internal fun SyncSettingsPane(
     onCreateWithVaultId: ((SyncProviderConfig, SyncPreset, String, String?, Boolean) -> Unit)? = null,
     onApplyPairingToken: ((String) -> SyncPairingPayload?)? = null,
     onClearPairingNotice: (() -> Unit)? = null,
-    onGetPairingToken: ((Boolean, String) -> String?)? = null,
     onClearTestStatus: () -> Unit = {},
     onClearPasswordChangedSuccess: () -> Unit = {},
     onCreateWithScope: ((SyncProviderConfig, SyncPreset, String, String?, Boolean, SyncScopeConfig?) -> Unit)? = null,
@@ -300,10 +301,17 @@ internal fun SyncSettingsPane(
                                 discoverFn(providerConfig) { vaults ->
                                     when {
                                         vaults.isEmpty() -> {
-                                            externalSetupErrorRes = R.string.sync_no_vaults_found
+                                            setupForm = setupForm.copy(
+                                                resolvedAction = "create",
+                                                vaultId = "",
+                                                unlockMethod = "password",
+                                            )
                                         }
                                         vaults.size == 1 -> {
-                                            setupForm = setupForm.copy(vaultId = vaults.first().vaultId)
+                                            setupForm = setupForm.copy(
+                                                resolvedAction = "join",
+                                                vaultId = vaults.first().vaultId,
+                                            )
                                         }
                                         else -> {
                                             pendingConnectProvider = providerConfig
@@ -322,7 +330,7 @@ internal fun SyncSettingsPane(
                         onClearUpgradePrompt = onClearUpgradePrompt,
                         onSubmitConnect = { providerConfig ->
                             externalSetupErrorRes = null
-                            val isJoinMode = setupForm.setupMode == "join"
+                            val isJoinMode = setupForm.resolvedAction == "join"
                             val trimmedVault = setupForm.vaultId.trim()
                             val triggerPreviewOrJoin: (String) -> Unit = { targetVaultId ->
                                 val previewHandler = extendedActions.onPreviewJoin
@@ -354,41 +362,14 @@ internal fun SyncSettingsPane(
                                 }
                             } else {
                                 // Create New Vault mode
-                                when {
-                                    trimmedVault.isNotEmpty() -> createVaultHelper(
-                                        providerConfig,
-                                        trimmedVault,
-                                        setupForm.selectedPresetScope,
-                                        setupForm.masterPassword,
-                                        setupForm.createRecoveryKey,
-                                        setupForm.scope,
-                                    )
-                                    onDiscoverVaults != null -> {
-                                        onDiscoverVaults(providerConfig) { vaults ->
-                                            if (vaults.isEmpty()) {
-                                                createVaultHelper(
-                                                    providerConfig,
-                                                    "default",
-                                                    setupForm.selectedPresetScope,
-                                                    setupForm.masterPassword,
-                                                    setupForm.createRecoveryKey,
-                                                    setupForm.scope,
-                                                )
-                                            } else {
-                                                pendingConnectProvider = providerConfig
-                                                discoveredVaultsToResolve = vaults
-                                            }
-                                        }
-                                    }
-                                    else -> createVaultHelper(
-                                        providerConfig,
-                                        "default",
-                                        setupForm.selectedPresetScope,
-                                        setupForm.masterPassword,
-                                        setupForm.createRecoveryKey,
-                                        setupForm.scope,
-                                    )
-                                }
+                                createVaultHelper(
+                                    providerConfig,
+                                    trimmedVault.ifEmpty { "default" },
+                                    setupForm.selectedPresetScope,
+                                    setupForm.masterPassword,
+                                    setupForm.createRecoveryKey,
+                                    setupForm.scope,
+                                )
                             }
                         },
                     )
@@ -397,6 +378,7 @@ internal fun SyncSettingsPane(
                         state = state,
                         onUnlock = onUnlock,
                         onUnlockWithRecovery = onUnlockWithRecovery,
+                        onUpgradeVault = extendedActions.onUpgradeLockedVault,
                         onRequestDisconnect = { showDisconnectConfirm = true },
                     )
 
@@ -427,6 +409,7 @@ internal fun SyncSettingsPane(
                         onLoadConflict = onLoadConflict,
                         onResolveConflict = onResolveConflict,
                         onResolveAllConflicts = extendedActions.onResolveAllConflicts,
+                        onUpgradeCurrentVault = extendedActions.onUpgradeCurrentVault,
                         onRequestDisconnect = { showDisconnectConfirm = true },
                     )
                 }
@@ -449,7 +432,8 @@ internal fun SyncSettingsPane(
                 onClearTestStatus()
                 setupForm = when (payload) {
                     is SyncPairingPayload.S3 -> setupForm.copy(
-                        setupMode = "join",
+                        setupMode = "storage",
+                        resolvedAction = "join",
                         protocolType = SyncProtocolType.S3,
                         selectedS3Preset = detectS3ProviderPresetId(payload.endpoint),
                         s3Endpoint = payload.endpoint,
@@ -463,7 +447,8 @@ internal fun SyncSettingsPane(
                     )
 
                     is SyncPairingPayload.WebDav -> setupForm.copy(
-                        setupMode = "join",
+                        setupMode = "storage",
+                        resolvedAction = "join",
                         protocolType = SyncProtocolType.WEBDAV,
                         selectedWebDavPreset = detectProviderPresetId(payload.serverUrl),
                         serverUrl = payload.serverUrl,
@@ -481,7 +466,6 @@ internal fun SyncSettingsPane(
         PairNewDeviceDialog(
             pairingInfo = state.pairingInfo,
             vaultId = state.status.vaultId,
-            onGetPairingToken = onGetPairingToken,
             pairingBundle = state.pairingBundle,
             busy = state.busy,
             onCreatePairingBundle = onCreatePairingBundle,
@@ -494,7 +478,7 @@ internal fun SyncSettingsPane(
         val provider = pendingConnectProvider ?: setupForm.activeProviderConfig()
         MultiVaultSelectionDialog(
             vaults = vaults,
-            allowCreateNew = setupForm.setupMode == "create",
+            allowCreateNew = true,
             onDismiss = {
                 discoveredVaultsToResolve = null
                 pendingConnectProvider = null
@@ -502,20 +486,20 @@ internal fun SyncSettingsPane(
             onCreateNew = {
                 discoveredVaultsToResolve = null
                 pendingConnectProvider = null
-                createVaultHelper(
-                    provider,
-                    null,
-                    setupForm.selectedPresetScope,
-                    setupForm.masterPassword,
-                    setupForm.createRecoveryKey,
-                    setupForm.scope,
+                setupForm = setupForm.copy(
+                    resolvedAction = "create",
+                    vaultId = "",
+                    unlockMethod = "password",
                 )
             },
             onJoinSelected = { selectedVaultId ->
                 discoveredVaultsToResolve = null
                 pendingConnectProvider = null
-                if (setupForm.setupMode == "join") {
-                    setupForm = setupForm.copy(vaultId = selectedVaultId)
+                setupForm = setupForm.copy(
+                    resolvedAction = "join",
+                    vaultId = selectedVaultId,
+                )
+                if (setupForm.masterPassword.isNotBlank()) {
                     val previewHandler = extendedActions.onPreviewJoin
                     if (previewHandler != null) {
                         pendingJoinPreviewTarget = Triple(provider, selectedVaultId, setupForm.scope)
@@ -523,8 +507,6 @@ internal fun SyncSettingsPane(
                     } else {
                         joinVaultHelper(provider, selectedVaultId, setupForm.masterPassword, setupForm.scope)
                     }
-                } else {
-                    joinVaultHelper(provider, selectedVaultId, setupForm.masterPassword, setupForm.scope)
                 }
             },
         )

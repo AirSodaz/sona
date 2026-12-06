@@ -45,6 +45,7 @@ pub fn merge_operations(
             kind: conflict_kind,
             winner,
             loser: loser.clone(),
+            entity_snapshot: Vec::new(),
         }),
     ))
 }

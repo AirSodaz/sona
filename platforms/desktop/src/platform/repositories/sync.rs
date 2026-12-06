@@ -388,6 +388,23 @@ impl DesktopSyncManager {
             .map_err(sync_error)
     }
 
+    pub async fn upgrade_current_vault(
+        &self,
+        password_or_recovery_key: &str,
+        provider_password: Option<String>,
+    ) -> Result<SyncStatusSnapshot, String> {
+        self.application()
+            .await?
+            .upgrade_current_vault_with_provider_credential(
+                provider_password
+                    .map(String::into_bytes)
+                    .unwrap_or_default(),
+                password_or_recovery_key,
+            )
+            .await
+            .map_err(sync_error)
+    }
+
     pub async fn unlock(&self, request: SyncUnlockRequest) -> Result<SyncStatusSnapshot, String> {
         self.application()
             .await?
@@ -549,10 +566,13 @@ impl DesktopSyncManager {
         conflict_id: &str,
         resolution: SyncConflictResolution,
     ) -> Result<(), String> {
-        self.application()
-            .await?
-            .resolve_conflict(conflict_id, resolution)
-            .map_err(sync_error)
+        let app = self.application().await?;
+        app.resolve_conflict(conflict_id, resolution)
+            .map_err(sync_error)?;
+        if let Err(error) = app.reconcile_credentials_if_unlocked().await {
+            log::warn!("failed to reconcile remote credential after conflict resolution: {error}");
+        }
+        Ok(())
     }
 
     pub async fn list_legacy_backups(
