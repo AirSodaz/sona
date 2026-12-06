@@ -774,13 +774,13 @@ pub fn sync_get_conflict_json(
     sync_bridge::get_conflict_json(app_data_dir, conflict_id)
 }
 
-#[uniffi::export]
-pub fn sync_resolve_conflict_json(
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn sync_resolve_conflict_json(
     app_data_dir: String,
     conflict_id: String,
     resolution_json: String,
 ) -> SonaCoreBindingResult<()> {
-    sync_bridge::resolve_conflict_json(app_data_dir, conflict_id, resolution_json)
+    sync_bridge::resolve_conflict_json(app_data_dir, conflict_id, resolution_json).await
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -935,13 +935,13 @@ pub fn sync_get_conflict_v1(
     sync_bridge::get_conflict_v1(app_data_dir, conflict_id)
 }
 
-#[uniffi::export]
-pub fn sync_resolve_conflict_v1(
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn sync_resolve_conflict_v1(
     app_data_dir: String,
     conflict_id: String,
     resolution: FfiSyncConflictResolutionV1,
 ) -> SonaCoreBindingResult<()> {
-    sync_bridge::resolve_conflict_v1(app_data_dir, conflict_id, resolution)
+    sync_bridge::resolve_conflict_v1(app_data_dir, conflict_id, resolution).await
 }
 
 #[uniffi::export(async_runtime = "tokio")]

@@ -194,9 +194,10 @@ export class SyncRuntimeService {
     ) {
       return;
     }
-    const retryDelay = snapshot.nextRetryAtMs
-      ? Math.max(0, snapshot.nextRetryAtMs - Date.now())
-      : 0;
+    const retryDelay =
+      trigger !== 'manual' && snapshot.nextRetryAtMs
+        ? Math.max(0, snapshot.nextRetryAtMs - Date.now())
+        : 0;
     this.armSyncTimer(Math.max(delayMs, retryDelay));
   }
   private armSyncTimer(delayMs: number): void {
@@ -265,17 +266,17 @@ export class SyncRuntimeService {
       return;
     }
     const snapshot = await this.refreshStatus();
-    if (!snapshot || !this.canRun(snapshot)) {
+    const trigger = this.pendingTrigger;
+    if (!snapshot || !this.canRun(snapshot, trigger)) {
       return;
     }
-    if (snapshot.nextRetryAtMs && snapshot.nextRetryAtMs > Date.now()) {
+    if (trigger !== 'manual' && snapshot.nextRetryAtMs && snapshot.nextRetryAtMs > Date.now()) {
       this.armSyncTimer(snapshot.nextRetryAtMs - Date.now());
       return;
     }
 
     this.running = true;
     this.queued = false;
-    const trigger = this.pendingTrigger;
     useSyncStatusStore.getState().setSnapshot({ ...snapshot, state: 'syncing' });
     const runPromise = (async () => {
       try {
@@ -370,10 +371,11 @@ export class SyncRuntimeService {
     }
   }
 
-  private canRun(snapshot: SyncStatusSnapshot): boolean {
+  private canRun(snapshot: SyncStatusSnapshot, trigger: SyncActivityTrigger = 'auto'): boolean {
     return (
       snapshot.state === 'idle' ||
-      (snapshot.state === 'error' && Boolean(snapshot.lastError?.retryable))
+      (snapshot.state === 'error' &&
+        (Boolean(snapshot.lastError?.retryable) || trigger === 'manual'))
     );
   }
 

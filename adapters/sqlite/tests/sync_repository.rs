@@ -3023,3 +3023,132 @@ fn delete_vs_write_on_transcript_restores_deleted_parent_history_item_on_use_con
     assert_eq!(restored_title, "Initial Title");
     assert!(restored_segments.contains("remote edited transcript"));
 }
+
+#[test]
+fn local_set_field_after_unpublished_delete_prunes_stale_outbox_delete() {
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let sync = SqliteSyncRepository::initialize(
+        Arc::clone(&db),
+        "vault-a",
+        "device-a",
+        SyncPresetV1::Standard,
+    )
+    .unwrap();
+
+    db.with_rw_transaction(|transaction| {
+        let mut del_op = delete_operation(
+            "op-del-unpublished",
+            "device-a",
+            1,
+            SyncEntityKind::Project,
+            "proj-recreate",
+        );
+        del_op.version.clock.physical_ms = 1_000;
+        record_sync_operation_in_transaction(transaction, &del_op)?;
+
+        let mut set_op = field_operation(
+            "op-set-recreate",
+            "device-a",
+            1,
+            SyncEntityKind::Project,
+            "proj-recreate",
+            "name",
+            json!("Recreated Project"),
+        );
+        set_op.version.clock.physical_ms = 2_000;
+        record_sync_operation_in_transaction(transaction, &set_op)?;
+        Ok(())
+    })
+    .unwrap();
+
+    let pending = sync
+        .load_pending_operations(SyncPresetV1::Standard, 100, usize::MAX)
+        .unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].operation_id, "op-set-recreate");
+    assert!(matches!(
+        pending[0].kind,
+        SyncOperationKind::SetField { .. }
+    ));
+}
+
+#[test]
+fn losing_remote_op_preserves_unapplied_domain_state_for_orphan_child() {
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let sync = SqliteSyncRepository::initialize(
+        Arc::clone(&db),
+        "vault-a",
+        "device-a",
+        SyncPresetV1::Standard,
+    )
+    .unwrap();
+
+    // Newer orphan child arrives before parent HistoryItem -> applied_to_domain = 0.
+    let mut newer_child = field_operation(
+        "op-child-newer",
+        "device-b",
+        1,
+        SyncEntityKind::HistoryTranscript,
+        "hist-orphan",
+        "document",
+        json!([{"id": "s1", "text": "newer remote transcript", "start": 0.0, "end": 1.0, "isFinal": true}]),
+    );
+    newer_child.version.clock.physical_ms = 5_000;
+    sync.apply_remote_segment(&SyncRemoteSegment {
+        device_id: "device-b".to_string(),
+        sequence: 1,
+        cipher_hash: "hash-b1".to_string(),
+        operations: vec![newer_child],
+    })
+    .unwrap();
+
+    // Older orphan child arrives from device-c and loses to device-b's op -> must preserve applied_to_domain = 0.
+    let mut older_child = field_operation(
+        "op-child-older",
+        "device-c",
+        1,
+        SyncEntityKind::HistoryTranscript,
+        "hist-orphan",
+        "document",
+        json!([{"id": "s1", "text": "older remote transcript", "start": 0.0, "end": 1.0, "isFinal": true}]),
+    );
+    older_child.version.clock.physical_ms = 4_000;
+    sync.apply_remote_segment(&SyncRemoteSegment {
+        device_id: "device-c".to_string(),
+        sequence: 1,
+        cipher_hash: "hash-c1".to_string(),
+        operations: vec![older_child],
+    })
+    .unwrap();
+
+    // Now parent HistoryItem arrives -> orphan child must materialize into history_transcripts.
+    let mut parent = field_operation(
+        "op-parent",
+        "device-b",
+        2,
+        SyncEntityKind::HistoryItem,
+        "hist-orphan",
+        "title",
+        json!("Orphan Parent"),
+    );
+    parent.version.clock.physical_ms = 6_000;
+    sync.apply_remote_segment(&SyncRemoteSegment {
+        device_id: "device-b".to_string(),
+        sequence: 2,
+        cipher_hash: "hash-b2".to_string(),
+        operations: vec![parent],
+    })
+    .unwrap();
+
+    let segments: String = db
+        .with_connection(|conn| {
+            conn.query_row(
+                "SELECT segments FROM history_transcripts WHERE history_id = 'hist-orphan'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(DatabaseError::QueryError)
+        })
+        .expect("orphan child transcript should materialize once parent arrives");
+    assert!(segments.contains("newer remote transcript"));
+}

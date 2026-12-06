@@ -479,16 +479,28 @@ pub(crate) fn get_conflict_json(
     serialize_core_json(&conflict, "sync conflict")
 }
 
-pub(crate) fn resolve_conflict_json(
+pub(crate) async fn resolve_conflict_json(
     context: impl Into<ContextSource>,
     conflict_id: String,
     resolution_json: String,
 ) -> SonaCoreBindingResult<()> {
     let resolution: SyncConflictResolution =
         parse_core_json(&resolution_json, "sync conflict resolution")?;
-    application(context)?
-        .resolve_conflict(&conflict_id, resolution)
-        .map_err(sync_error)
+    resolve_conflict_and_reconcile(context, &conflict_id, resolution).await
+}
+
+async fn resolve_conflict_and_reconcile(
+    context: impl Into<ContextSource>,
+    conflict_id: &str,
+    resolution: SyncConflictResolution,
+) -> SonaCoreBindingResult<()> {
+    let app = application(context)?;
+    app.resolve_conflict(conflict_id, resolution)
+        .map_err(sync_error)?;
+    if let Err(error) = app.reconcile_credentials_if_unlocked().await {
+        log::warn!("failed to reconcile remote credential after conflict resolution: {error}");
+    }
+    Ok(())
 }
 
 // ------------------------------------------------------------ typed V1 ---
@@ -783,14 +795,12 @@ pub(crate) fn get_conflict_v1(
         .map_err(sync_error)
 }
 
-pub(crate) fn resolve_conflict_v1(
+pub(crate) async fn resolve_conflict_v1(
     context: impl Into<ContextSource>,
     conflict_id: String,
     resolution: FfiSyncConflictResolutionV1,
 ) -> SonaCoreBindingResult<()> {
-    application(context)?
-        .resolve_conflict(&conflict_id, resolution.into())
-        .map_err(sync_error)
+    resolve_conflict_and_reconcile(context, &conflict_id, resolution.into()).await
 }
 
 pub(crate) async fn run_with_trigger_v1(

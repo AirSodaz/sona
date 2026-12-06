@@ -109,46 +109,6 @@ export function useAgentControlSync(): void {
                     setSegmentsForHistory(historyId, updatedSegments);
                     rebaselineTranscriptAutoSave(historyId, updatedSegments);
                   }
-                  // 8. Refresh any open non-recording transcript sessions when remote cloud sync applies changes
-                  const unsubSyncApplied = subscribeToRemoteSyncApplied(() => {
-                    if (!isMounted) return;
-                    const transcriptState = useTranscriptStore.getState();
-                    const historyIdsToReload = new Set<string>();
-                    for (const [sessionId, session] of Object.entries(transcriptState.sessions)) {
-                      if (sessionId === transcriptState.recordingSessionId) continue;
-                      const targetHistoryId = session.sourceHistoryId ?? sessionId;
-                      if (targetHistoryId) {
-                        historyIdsToReload.add(targetHistoryId);
-                      }
-                    }
-                    for (const historyId of historyIdsToReload) {
-                      const reloadSession = async () => {
-                        try {
-                          const updatedSegments = await historyService.loadTranscript(historyId);
-                          if (isMounted && updatedSegments) {
-                            setSegmentsForHistory(historyId, updatedSegments);
-                            rebaselineTranscriptAutoSave(historyId, updatedSegments);
-                          }
-                        } catch (error) {
-                          logger.error(
-                            '[AgentControlSync] Failed to reload transcript segments after cloud sync:',
-                            error
-                          );
-                        }
-                      };
-                      if (documentMutationCoordinator.isLocked(null, historyId)) {
-                        void documentMutationCoordinator.runExclusive(
-                          { historyId },
-                          { taskType: 'cloudSyncReload', lockEditor: false },
-                          reloadSession
-                        );
-                      } else {
-                        void reloadSession();
-                      }
-                    }
-                  });
-                  if (isMounted) unlisteners.push(unsubSyncApplied);
-                  else unsubSyncApplied();
                 } catch (error) {
                   logger.error(
                     '[AgentControlSync] Failed to reload matching transcript segments:',

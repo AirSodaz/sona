@@ -1711,8 +1711,8 @@ fn record_sync_operation_with_force_publish_in_transaction(
         SyncOperationKind::SetField { .. } => {
             transaction.execute(
                 "DELETE FROM sync_outbox
-                 WHERE entity_kind = ?1 AND entity_id = ?2 AND field_name = ?3",
-                params![entity_kind, operation.entity.id, field_name],
+                 WHERE entity_kind = ?1 AND entity_id = ?2 AND field_name IN (?3, ?4)",
+                params![entity_kind, operation.entity.id, field_name, DELETE_FIELD],
             )?;
             transaction.execute(
                 "DELETE FROM sync_entity_versions
@@ -2628,36 +2628,38 @@ fn apply_merged_remote_operation(
                 resurrecting = true;
             }
 
-            let current = load_entity_version_with_published(
+            let current = load_entity_version_with_state(
                 transaction,
                 entity_kind,
                 &operation.entity.id,
                 field,
             )?;
             let mut defeated_local_operation_id = None;
-            let (winner, winner_published) = if let Some((current_op, current_published)) = current
-            {
-                let outcome = merge_operations(&current_op, operation)
-                    .map_err(|error| DatabaseError::Internal(error.to_string()))?;
-                if apply_to_domain {
-                    persist_merge_conflict(transaction, outcome.conflict.as_ref(), result)?;
-                }
-                if outcome.winner == *operation && current_op.operation_id != operation.operation_id
-                {
-                    defeated_local_operation_id = Some(current_op.operation_id);
-                }
-                let is_remote_winner = outcome.winner == *operation;
-                (
-                    outcome.winner,
-                    if is_remote_winner {
-                        true
-                    } else {
-                        current_published
-                    },
-                )
-            } else {
-                (operation.clone(), true)
-            };
+            let (winner, current_applied_to_domain, winner_published) =
+                if let Some((current_op, current_applied, current_published)) = current {
+                    let outcome = merge_operations(&current_op, operation)
+                        .map_err(|error| DatabaseError::Internal(error.to_string()))?;
+                    if apply_to_domain {
+                        persist_merge_conflict(transaction, outcome.conflict.as_ref(), result)?;
+                    }
+                    if outcome.winner == *operation
+                        && current_op.operation_id != operation.operation_id
+                    {
+                        defeated_local_operation_id = Some(current_op.operation_id);
+                    }
+                    let is_remote_winner = outcome.winner == *operation;
+                    (
+                        outcome.winner,
+                        Some(current_applied),
+                        if is_remote_winner {
+                            true
+                        } else {
+                            current_published
+                        },
+                    )
+                } else {
+                    (operation.clone(), None, true)
+                };
             if let Some(defeated_id) = defeated_local_operation_id {
                 transaction.execute(
                     "DELETE FROM sync_outbox WHERE operation_id = ?1",
@@ -2667,6 +2669,8 @@ fn apply_merged_remote_operation(
             let winner_is_incoming = resurrecting || winner == *operation;
             let applied_domain = if apply_to_domain && winner_is_incoming {
                 apply_domain_operation(transaction, &winner)?
+            } else if !winner_is_incoming {
+                current_applied_to_domain.unwrap_or(apply_to_domain)
             } else {
                 apply_to_domain
             };
@@ -2775,30 +2779,36 @@ fn load_entity_version(
     field_name: &str,
 ) -> Result<Option<SyncOperation>, DatabaseError> {
     Ok(
-        load_entity_version_with_published(transaction, entity_kind, entity_id, field_name)?
-            .map(|(op, _)| op),
+        load_entity_version_with_state(transaction, entity_kind, entity_id, field_name)?
+            .map(|(op, _, _)| op),
     )
 }
 
-fn load_entity_version_with_published(
+fn load_entity_version_with_state(
     transaction: &Transaction<'_>,
     entity_kind: &str,
     entity_id: &str,
     field_name: &str,
-) -> Result<Option<(SyncOperation, bool)>, DatabaseError> {
+) -> Result<Option<(SyncOperation, bool, bool)>, DatabaseError> {
     let row = transaction
         .query_row(
-            "SELECT operation_json, published
+            "SELECT operation_json, applied_to_domain, published
              FROM sync_entity_versions
              WHERE entity_kind = ?1 AND entity_id = ?2 AND field_name = ?3",
             params![entity_kind, entity_id, field_name],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? != 0)),
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)? != 0,
+                    row.get::<_, i64>(2)? != 0,
+                ))
+            },
         )
         .optional()?;
     match row {
-        Some((json, published)) => {
+        Some((json, applied_to_domain, published)) => {
             let op: SyncOperation = serde_json::from_str(&json)?;
-            Ok(Some((op, published)))
+            Ok(Some((op, applied_to_domain, published)))
         }
         None => Ok(None),
     }

@@ -284,7 +284,9 @@ describe('syncRuntimeService', () => {
     // Explicit manual sync is still permitted when user requests it.
     syncRuntimeService.requestSync(0, 'manual');
     await vi.advanceTimersByTimeAsync(0);
-    expect(testContext.runNow).not.toHaveBeenCalled();
+    await Promise.resolve();
+    expect(testContext.runNow).toHaveBeenCalledTimes(1);
+    expect(testContext.runNow).toHaveBeenCalledWith('manual');
   });
 
   it('serializes runNowManual behind an in-flight scheduled sync without throwing already-running', async () => {

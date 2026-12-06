@@ -469,12 +469,12 @@ impl SonaContext {
         sync_bridge::get_conflict_json(self.source(), conflict_id)
     }
 
-    pub fn sync_resolve_conflict_json(
+    pub async fn sync_resolve_conflict_json(
         &self,
         conflict_id: String,
         resolution_json: String,
     ) -> SonaCoreBindingResult<()> {
-        sync_bridge::resolve_conflict_json(self.source(), conflict_id, resolution_json)
+        sync_bridge::resolve_conflict_json(self.source(), conflict_id, resolution_json).await
     }
 
     pub async fn sync_get_status_v1(&self) -> SonaCoreBindingResult<FfiSyncStatusSnapshotV1> {
@@ -596,12 +596,12 @@ impl SonaContext {
         sync_bridge::get_conflict_v1(self.source(), conflict_id)
     }
 
-    pub fn sync_resolve_conflict_v1(
+    pub async fn sync_resolve_conflict_v1(
         &self,
         conflict_id: String,
         resolution: FfiSyncConflictResolutionV1,
     ) -> SonaCoreBindingResult<()> {
-        sync_bridge::resolve_conflict_v1(self.source(), conflict_id, resolution)
+        sync_bridge::resolve_conflict_v1(self.source(), conflict_id, resolution).await
     }
 
     pub async fn sync_run_with_trigger_v1(
