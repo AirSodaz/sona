@@ -26,6 +26,7 @@ import java.security.MessageDigest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -45,7 +46,9 @@ class AndroidLlmConfigurationRepository internal constructor(
     private val providerLoader: () -> List<LlmProvider>,
 ) : LlmConfigurationPort {
     private val operations = Mutex()
+    private val credentialChangeCounter = MutableStateFlow(0L)
     override val providers: Flow<List<LlmProvider>> = kotlinx.coroutines.flow.flow { emit(providerLoader()) }
+    override val credentialChanges: Flow<Long> = credentialChangeCounter
     override val configuration: Flow<LlmConfig> = dataStore.data.map { preferences ->
         LlmConfig(
             providerId = preferences[PROVIDER] ?: DEFAULT_PROVIDER,
@@ -85,6 +88,7 @@ class AndroidLlmConfigurationRepository internal constructor(
                 cipherForProvider(normalizedConfig.providerId).deleteKey()
                 legacyCipher.deleteKey()
             }
+            credentialChangeCounter.value += 1
         }
     }
 
@@ -126,6 +130,7 @@ class AndroidLlmConfigurationRepository internal constructor(
             if ((dataStore.data.first()[PROVIDER] ?: DEFAULT_PROVIDER) == normalizedId) {
                 legacyCipher.deleteKey()
             }
+            credentialChangeCounter.value += 1
         }
     }
 
@@ -145,6 +150,7 @@ class AndroidLlmConfigurationRepository internal constructor(
             if (activeProviderId == normalizedId) {
                 legacyCipher.deleteKey()
             }
+            credentialChangeCounter.value += 1
         }
     }
 
@@ -152,6 +158,7 @@ class AndroidLlmConfigurationRepository internal constructor(
         operations.withLock {
             val preferences = dataStore.data.first()
             val activeProviderId = preferences[PROVIDER] ?: DEFAULT_PROVIDER
+            val providerIds = readConfiguredProviders(preferences) + activeProviderId
             dataStore.edit { prefs ->
                 prefs.remove(PROVIDER)
                 prefs.remove(STRATEGY)
@@ -161,10 +168,11 @@ class AndroidLlmConfigurationRepository internal constructor(
                 prefs.remove(API_VERSION)
                 prefs.remove(CONFIGURED)
                 clearLegacyKeySlot(prefs)
-                removeProviderKeySlot(prefs, activeProviderId)
+                providerIds.forEach { removeProviderKeySlot(prefs, it) }
             }
-            cipherForProvider(activeProviderId).deleteKey()
+            providerIds.forEach { cipherForProvider(it).deleteKey() }
             legacyCipher.deleteKey()
+            credentialChangeCounter.value += 1
         }
     }
 
@@ -178,6 +186,7 @@ class AndroidLlmConfigurationRepository internal constructor(
             onPermanentFailure = {
                 dataStore.edit { prefs -> removeProviderKeySlot(prefs, providerId) }
                 cipherForProvider(providerId).deleteKey()
+                credentialChangeCounter.value += 1
             },
         )
         if (slotKey != null) return slotKey

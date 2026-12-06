@@ -1456,6 +1456,7 @@ fn record_history_baseline_field(
             now_ms,
             prev_scope,
         )
+        .map(|_| ())
     } else {
         record_local_field_change_in_transaction(
             transaction,
@@ -1927,11 +1928,11 @@ pub(crate) fn record_local_field_change_if_absent_for_scope_expand(
     value: Value,
     now_ms: u64,
     prev_scope: &SyncScopeConfig,
-) -> Result<(), DatabaseError> {
+) -> Result<bool, DatabaseError> {
     if has_entity_field_or_delete_version(transaction, entity_kind, entity_id, field)? {
-        return Ok(());
+        return Ok(false);
     }
-    record_local_change_in_transaction(
+    record_local_change_with_options_in_transaction(
         transaction,
         entity_kind,
         entity_id,
@@ -1941,6 +1942,7 @@ pub(crate) fn record_local_field_change_if_absent_for_scope_expand(
         },
         now_ms,
         Some(prev_scope),
+        false,
     )
 }
 
@@ -1975,6 +1977,7 @@ fn record_local_forced_delete_in_transaction(
         None,
         true,
     )
+    .map(|_| ())
 }
 
 fn record_local_change_in_transaction(
@@ -1994,6 +1997,7 @@ fn record_local_change_in_transaction(
         newly_enabled_from,
         false,
     )
+    .map(|_| ())
 }
 
 fn record_local_change_with_options_in_transaction(
@@ -2004,7 +2008,7 @@ fn record_local_change_with_options_in_transaction(
     now_ms: u64,
     newly_enabled_from: Option<&SyncScopeConfig>,
     force_publish: bool,
-) -> Result<(), DatabaseError> {
+) -> Result<bool, DatabaseError> {
     let state = transaction
         .query_row(
             "SELECT device_id, preset, scope_json, next_sequence, hlc_physical, hlc_logical
@@ -2032,7 +2036,7 @@ fn record_local_change_with_options_in_transaction(
         .optional()?;
     let Some((device_id, preset_str, scope_json, source_sequence, physical_ms, logical)) = state
     else {
-        return Ok(());
+        return Ok(false);
     };
     let scope = parse_scope_or_preset(preset_str, scope_json)?;
     let operation_id = uuid::Uuid::new_v4().to_string();
@@ -2057,14 +2061,19 @@ fn record_local_change_with_options_in_transaction(
         kind,
     };
     if !force_publish && !operation_allowed_for_scope(&scope, &operation) {
-        return Ok(());
+        return Ok(false);
     }
     if let Some(prev_scope) = newly_enabled_from
         && operation_allowed_for_scope(prev_scope, &operation)
     {
-        return Ok(());
+        return Ok(false);
     }
-    record_sync_operation_with_force_publish_in_transaction(transaction, &operation, force_publish)
+    record_sync_operation_with_force_publish_in_transaction(
+        transaction,
+        &operation,
+        force_publish,
+    )?;
+    Ok(true)
 }
 
 fn load_causal_context(transaction: &Transaction<'_>) -> Result<SyncCausalContext, DatabaseError> {

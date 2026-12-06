@@ -1142,3 +1142,133 @@ async fn manifest_not_modified_still_updates_when_local_manifest_entry_is_stale(
         .expect("device-a should be repaired in manifest even after NotModified");
     assert_eq!(repaired_entry.latest_segment_sequence, Some(1));
 }
+
+struct ConflictingManifestStore {
+    inner: MemoryStore,
+}
+
+#[async_trait]
+impl SyncObjectStore for ConflictingManifestStore {
+    async fn probe(&self) -> Result<SyncObjectStoreCapabilities, SyncError> {
+        self.inner.probe().await
+    }
+
+    async fn list(
+        &self,
+        prefix: &SyncObjectPrefix,
+        continuation: Option<&str>,
+    ) -> Result<SyncListPage, SyncError> {
+        self.inner.list(prefix, continuation).await
+    }
+
+    async fn list_child_prefixes(
+        &self,
+        prefix: &SyncObjectPrefix,
+    ) -> Result<sona_core::sync::SyncChildPrefixList, SyncError> {
+        self.inner.list_child_prefixes(prefix).await
+    }
+
+    async fn get(&self, key: &SyncObjectKey) -> Result<Option<SyncObject>, SyncError> {
+        self.inner.get(key).await
+    }
+
+    async fn put_if_absent(
+        &self,
+        key: &SyncObjectKey,
+        bytes: Bytes,
+    ) -> Result<SyncPutResult, SyncError> {
+        if key.as_str().ends_with("/manifest.sync") {
+            return Ok(SyncPutResult::AlreadyExists {
+                etag: Some("stale-manifest-etag".to_string()),
+            });
+        }
+        self.inner.put_if_absent(key, bytes).await
+    }
+
+    async fn compare_and_swap(
+        &self,
+        key: &SyncObjectKey,
+        expected_etag: Option<&str>,
+        bytes: Bytes,
+    ) -> Result<SyncPutResult, SyncError> {
+        if key.as_str().ends_with("/manifest.sync") {
+            return Ok(SyncPutResult::Conflict {
+                current_etag: Some("concurrent-manifest-etag".to_string()),
+            });
+        }
+        self.inner.compare_and_swap(key, expected_etag, bytes).await
+    }
+
+    async fn delete(
+        &self,
+        key: &SyncObjectKey,
+        expected_etag: Option<&str>,
+    ) -> Result<SyncDeleteResult, SyncError> {
+        self.inner.delete(key, expected_etag).await
+    }
+}
+
+#[tokio::test]
+async fn manifest_cas_conflict_exhaustion_returns_transient_conflict() {
+    let created = test_created_vault();
+    let store = ConflictingManifestStore {
+        inner: MemoryStore::default(),
+    };
+    let repo_a = FakeLocalRepository::new("device-a", vec![operation()]);
+
+    let err = SyncRuntime::new(&repo_a, &store, created.vault_key.as_slice())
+        .run_with_manifest_at(100, None, None, true)
+        .await
+        .expect_err("exhausted manifest CAS retries must surface TransientConflict");
+    assert!(matches!(err, SyncError::TransientConflict(_)));
+}
+
+#[tokio::test]
+async fn manifest_fast_path_checkpoint_discovers_non_manifest_peers_before_pruning() {
+    let created = test_created_vault();
+    let store = MemoryStore::default();
+    let repo_a = FakeLocalRepository::new("device-a", vec![operation()]);
+    let repo_b = FakeLocalRepository::new("device-b", Vec::new());
+    let repo_c = FakeLocalRepository::new("device-c", Vec::new());
+
+    // Device A and B populate manifest.sync.
+    let (_, manifest_a) = SyncRuntime::new(&repo_a, &store, created.vault_key.as_slice())
+        .run_with_manifest_at(100, None, None, true)
+        .await
+        .unwrap();
+    let _ = SyncRuntime::new(&repo_b, &store, created.vault_key.as_slice())
+        .run_with_manifest_at(200, None, None, true)
+        .await
+        .unwrap();
+    let (_, manifest_a) = SyncRuntime::new(&repo_a, &store, created.vault_key.as_slice())
+        .run_with_manifest_at(250, None, manifest_a, true)
+        .await
+        .unwrap();
+
+    // Device C syncs without updating manifest.sync, so it exists under devices/ but is absent
+    // from Device A's cached manifest.
+    SyncRuntime::new(&repo_c, &store, created.vault_key.as_slice())
+        .run_at(260)
+        .await
+        .unwrap();
+
+    repo_a.set_checkpoint_progress(999, 0);
+    repo_a.add_pending(operation_with("op-a-2", "device-a", 0, "Updated"));
+
+    let far_future_ms = 100 * 24 * 60 * 60 * 1_000;
+    let (res, _) = SyncRuntime::new(&repo_a, &store, created.vault_key.as_slice())
+        .run_with_manifest_at(far_future_ms, None, manifest_a, true)
+        .await
+        .unwrap();
+    assert!(res.checkpoint_published);
+
+    let observed = repo_a
+        .last_pruned_observed()
+        .expect("checkpoint should invoke tombstone pruning");
+    assert!(
+        observed.contains_key("device-a")
+            && observed.contains_key("device-b")
+            && observed.contains_key("device-c"),
+        "fast-path pruning must discover peers absent from manifest.sync: {observed:?}"
+    );
+}

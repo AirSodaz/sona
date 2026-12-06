@@ -300,7 +300,7 @@ class SyncSettingsViewModel(
         } else {
             sync.join(provider, vaultId, password)
         }
-        scheduler.schedulePeriodic()
+        scheduler.schedulePeriodic(mutableState.value.syncPolicy)
         mutableState.update {
             it.copy(
                 upgradeRequiredVaultId = null,
@@ -395,7 +395,14 @@ class SyncSettingsViewModel(
                 }.getOrNull()
                 if (result != null) {
                     mutableState.update { it.copy(lastRunResult = result) }
-                    if (result.appliedOperationCount > 0 || result.conflictCount > 0) {
+                    if (
+                        result.appliedOperationCount > 0 ||
+                        result.conflictCount > 0 ||
+                        result.pushedSegmentCount > 0 ||
+                        result.publishedOperationCount > 0 ||
+                        current.status.pendingOperationCount > 0 ||
+                        current.status.lastError != null
+                    ) {
                         runCatching { refreshState() }
                     }
                 } else {
@@ -408,14 +415,14 @@ class SyncSettingsViewModel(
     }
 
     fun runNow() = launchAction("run") {
-        scheduler.scheduleImmediate()
+        scheduler.scheduleImmediate(mutableState.value.syncPolicy)
         refreshState()
     }
 
     fun setPaused(paused: Boolean) = launchAction(if (paused) "pause" else "resume") {
         val status = sync.setPaused(paused)
         mutableState.update { it.copy(status = status) }
-        if (paused) scheduler.cancelAll() else scheduler.schedulePeriodic()
+        if (paused) scheduler.cancelAll() else scheduler.schedulePeriodic(mutableState.value.syncPolicy)
     }
 
     fun lock() = launchAction("lock") {

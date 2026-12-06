@@ -192,6 +192,7 @@ struct RemoteDiscovery {
     peer_heads: BTreeMap<String, DeviceHeadV1>,
     legacy_peers: BTreeSet<String>,
     local_device_listed: bool,
+    from_manifest_fast_path: bool,
 }
 
 pub struct SyncRuntime<'a> {
@@ -355,6 +356,7 @@ impl<'a> SyncRuntime<'a> {
                 peer_heads: BTreeMap::new(),
                 legacy_peers: BTreeSet::new(),
                 local_device_listed: cached.manifest.devices.contains_key(&state.device_id),
+                from_manifest_fast_path: true,
             }
         } else {
             self.discover_remote_devices(&state, now_ms).await?
@@ -406,7 +408,7 @@ impl<'a> SyncRuntime<'a> {
                     !manifest_local_entry_matches(&cached.manifest, &state, &result)
                 }))
         {
-            match self
+            let updated = self
                 .publish_manifest_for_state(
                     &state,
                     &discovery,
@@ -414,12 +416,8 @@ impl<'a> SyncRuntime<'a> {
                     now_ms,
                     &result,
                 )
-                .await
-            {
-                Ok(updated) => active_manifest = Some(updated),
-                Err(SyncError::TransientConflict(_)) => {}
-                Err(error) => return Err(error),
-            }
+                .await?;
+            active_manifest = Some(updated);
         }
 
         Ok((result, active_manifest))
@@ -463,7 +461,7 @@ impl<'a> SyncRuntime<'a> {
                 devices: BTreeMap::new(),
             });
 
-        for attempt in 0..3 {
+        for attempt in 0..5 {
             if attempt > 0 || (current.is_some() && base_etag.is_none()) {
                 match self.remote.get(&manifest_key).await? {
                     Some(obj) => {
@@ -1166,18 +1164,32 @@ impl<'a> SyncRuntime<'a> {
         let registry_subkey = derive_device_registry_subkey(self.vault_key, &state.vault_id)?;
         let mut legacy_peers = discovery.legacy_peers.clone();
         let mut peer_heads = discovery.peer_heads.clone();
-        if peer_heads.is_empty() && !discovery.remote_device_ids.is_empty() {
+        let mut remote_device_ids = discovery.remote_device_ids.clone();
+        if discovery.from_manifest_fast_path {
+            let devices_prefix = SyncObjectPrefix::parse(format!(
+                "{}/devices",
+                runtime_vault_prefix(&state.vault_id)
+            ))?;
+            let child_list = self.remote.list_child_prefixes(&devices_prefix).await?;
+            validate_server_clock_skew(now_ms, child_list.server_time_ms)?;
+            for prefix in child_list.prefixes {
+                if let Some(device_id) = parse_device_dir_prefix(&prefix, &state.vault_id)
+                    && device_id != state.device_id
+                {
+                    remote_device_ids.insert(device_id);
+                }
+            }
+        }
+        if peer_heads.is_empty() && !remote_device_ids.is_empty() {
             let max_concurrent = self.remote.rate_limit_hint().max_concurrent_requests.max(1);
-            let head_results = stream::iter(discovery.remote_device_ids.iter().cloned().map(
-                |device_id| {
-                    let vault_id = state.vault_id.clone();
-                    async move {
-                        let key = device_head_object_key(&vault_id, &device_id)?;
-                        let object = self.remote.get(&key).await?;
-                        Ok::<_, SyncError>((device_id, object))
-                    }
-                },
-            ))
+            let head_results = stream::iter(remote_device_ids.iter().cloned().map(|device_id| {
+                let vault_id = state.vault_id.clone();
+                async move {
+                    let key = device_head_object_key(&vault_id, &device_id)?;
+                    let object = self.remote.get(&key).await?;
+                    Ok::<_, SyncError>((device_id, object))
+                }
+            }))
             .buffered(max_concurrent)
             .collect::<Vec<_>>()
             .await;
@@ -1219,7 +1231,7 @@ impl<'a> SyncRuntime<'a> {
         if !active_heads.is_empty() {
             let mut all_sources = BTreeSet::new();
             all_sources.insert(state.device_id.clone());
-            for id in &discovery.remote_device_ids {
+            for id in &remote_device_ids {
                 all_sources.insert(id.clone());
             }
             for (_, head) in &active_heads {

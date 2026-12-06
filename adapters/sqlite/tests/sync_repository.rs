@@ -1939,6 +1939,112 @@ fn enabling_additional_config_subscopes_later_seeds_missing_baselines_without_cl
 }
 
 #[test]
+fn scope_expansion_does_not_seed_updated_at_alone_when_entity_fields_already_exist() {
+    use sona_core::config::AppConfigStore;
+    use sona_sqlite::SqliteConfigStore;
+
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let config_repo = SqliteConfigStore::new(Arc::clone(&db));
+    AppConfigStore::replace_state(
+        &config_repo,
+        sona_core::config::AppConfigStoredState {
+            base_config_json: r#"{"language":"en"}"#.to_string(),
+            library: sona_core::config::AppConfigLibrary::default(),
+            config_version: 10,
+            updated_at: 1_000,
+            startup_projection: sona_core::config::AppConfigStartupProjection {
+                http_server_enabled: false,
+                host: "127.0.0.1".into(),
+                port: 18080,
+                api_key: String::new(),
+                max_concurrent: 2,
+                max_queue_size: 16,
+                max_upload_size_mb: 64,
+                job_ttl_minutes: 10,
+                max_streaming: 4,
+                ip_whitelist: String::new(),
+                gpu_acceleration: "auto".into(),
+            },
+        },
+    )
+    .unwrap();
+    let content_only = sona_core::sync::SyncScopeConfig::from_preset(SyncPresetV1::Content);
+    let sync = RealSqliteSyncRepository::initialize_with_scope(
+        Arc::clone(&db),
+        Arc::new(FixedClock),
+        "vault-a",
+        "device-a",
+        SyncPresetV1::Content,
+        &content_only,
+    )
+    .unwrap();
+
+    let expanded = sona_core::sync::SyncScopeConfig {
+        templates_and_prompts: true,
+        ..content_only
+    };
+    let ops = vec![
+        field_operation(
+            "op-name",
+            "device-b",
+            1,
+            SyncEntityKind::SummaryTemplate,
+            "tmpl-remote",
+            "name",
+            json!("Remote"),
+        ),
+        field_operation(
+            "op-inst",
+            "device-b",
+            2,
+            SyncEntityKind::SummaryTemplate,
+            "tmpl-remote",
+            "instructions",
+            json!("Summarize"),
+        ),
+        field_operation(
+            "op-order",
+            "device-b",
+            3,
+            SyncEntityKind::SummaryTemplate,
+            "tmpl-remote",
+            "sortOrder",
+            json!(0),
+        ),
+    ];
+    sync.apply_remote_segment_with_scope(
+        &expanded,
+        &SyncRemoteSegment {
+            device_id: "device-b".to_string(),
+            sequence: 1,
+            cipher_hash: "hash-tmpl-1".to_string(),
+            operations: ops,
+        },
+    )
+    .unwrap();
+
+    // Ensure scope is still narrow (`content_only`) before expanding to `templates_and_prompts`.
+    sync.update_scope_non_destructive(&content_only).unwrap();
+    assert!(AppConfigStore::load_state(&config_repo).unwrap().is_some());
+
+    sync.update_scope_non_destructive(&expanded).unwrap();
+    let pending = sync
+        .load_pending_operations_for_scope(&expanded, 256, usize::MAX)
+        .unwrap();
+    assert!(
+        !pending.iter().any(|op| {
+            op.entity.kind == SyncEntityKind::SummaryTemplate
+                && op.entity.id == "tmpl-remote"
+                && matches!(
+                    &op.kind,
+                    SyncOperationKind::SetField { field, .. } if field == "updatedAt"
+                )
+        }),
+        "scope expansion should not emit an updatedAt-only operation: {pending:?}"
+    );
+}
+
+#[test]
 fn checkpoint_and_remote_apply_respect_foreign_key_parent_child_ordering() {
     let db_a = Arc::new(Database::open_in_memory().unwrap());
     let config_a = sona_sqlite::SqliteConfigStore::new(Arc::clone(&db_a));

@@ -151,6 +151,7 @@ internal fun SyncConnectedSection(
     var devicesActivityExpanded by rememberSaveable { mutableStateOf(false) }
     var showEditStorageDialog by remember { mutableStateOf(false) }
     var showUpgradeVaultDialog by remember { mutableStateOf(false) }
+    var upgradeSecretMode by rememberSaveable { mutableStateOf("password") }
     var upgradePasswordInput by remember { mutableStateOf("") }
     var showRenameDeviceDialog by remember { mutableStateOf(false) }
     var deviceToRevoke by remember { mutableStateOf<SyncDeviceRecord?>(null) }
@@ -1265,11 +1266,34 @@ internal fun SyncConnectedSection(
                         text = stringResource(R.string.sync_v4_upgrade_confirm_desc),
                         style = MaterialTheme.typography.bodySmall,
                     )
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        SegmentedButton(
+                            selected = upgradeSecretMode == "password",
+                            onClick = { upgradeSecretMode = "password" },
+                            enabled = !state.busy,
+                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                            contentPadding = SyncSegmentedButtonContentPadding,
+                            icon = {},
+                        ) {
+                            SyncSegmentedButtonLabel(stringResource(R.string.sync_use_master_password))
+                        }
+                        SegmentedButton(
+                            selected = upgradeSecretMode == "recovery",
+                            onClick = { upgradeSecretMode = "recovery" },
+                            enabled = !state.busy,
+                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                            contentPadding = SyncSegmentedButtonContentPadding,
+                            icon = {},
+                        ) {
+                            SyncSegmentedButtonLabel(stringResource(R.string.sync_recovery_key))
+                        }
+                    }
                     SecretField(
                         value = upgradePasswordInput,
                         onChange = { upgradePasswordInput = it },
-                        labelRes = R.string.sync_master_password,
+                        labelRes = if (upgradeSecretMode == "recovery") R.string.sync_recovery_key else R.string.sync_master_password,
                         enabled = !state.busy,
+                        monospace = upgradeSecretMode == "recovery",
                         imeAction = ImeAction.Done,
                     )
                 }

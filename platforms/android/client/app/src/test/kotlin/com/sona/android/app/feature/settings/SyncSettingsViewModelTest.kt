@@ -481,6 +481,63 @@ class SyncSettingsViewModelTest {
         assertTrue(viewModel.state.value.vaultUpgradedNotice)
     }
 
+    @Test
+    fun `foreground polling refreshes state after local push with zero remote ops`() = runTest {
+        val sync = FakeSyncPort().apply {
+            current = status(SyncLifecycleState.IDLE).copy(pendingOperationCount = 2)
+            nextRunResult = SyncRunResult(
+                pulledSegmentCount = 0,
+                pushedSegmentCount = 1,
+                appliedOperationCount = 0,
+                publishedOperationCount = 2,
+                conflictCount = 0,
+            )
+        }
+        val scheduler = FakeScheduler()
+        val viewModel = SyncSettingsViewModel(sync, scheduler, FakeFiles)
+        viewModel.refresh()
+        advanceUntilIdle()
+        assertEquals(2L, viewModel.state.value.status.pendingOperationCount)
+
+        sync.current = status(SyncLifecycleState.IDLE).copy(pendingOperationCount = 0, lastSuccessAtEpochMillis = 999L)
+        viewModel.pollForegroundIfIdle(canPoll = true)
+        advanceUntilIdle()
+
+        assertEquals(0L, viewModel.state.value.status.pendingOperationCount)
+        assertEquals(999L, viewModel.state.value.status.lastSuccessAtEpochMillis)
+    }
+
+    @Test
+    fun `setPaused resume and upgradeRemoteVault pass syncPolicy to periodic scheduler`() = runTest {
+        val customPolicy = SyncPolicy(autoSyncEnabled = true, periodicIntervalHours = 12L, wifiOnly = true)
+        val policyPort = FakePolicyPort().apply { update(customPolicy) }
+        val sync = FakeSyncPort().apply { current = status(SyncLifecycleState.PAUSED) }
+        val scheduler = FakeScheduler()
+        val viewModel = SyncSettingsViewModel(sync, scheduler, FakeFiles, policyPort)
+        advanceUntilIdle()
+
+        sync.current = status(SyncLifecycleState.IDLE)
+        viewModel.setPaused(false)
+        advanceUntilIdle()
+
+        assertEquals(customPolicy, scheduler.lastPeriodicPolicy)
+        assertEquals(1, scheduler.periodic)
+
+        viewModel.runNow()
+        advanceUntilIdle()
+        assertEquals(customPolicy, scheduler.lastImmediatePolicy)
+
+        viewModel.upgradeRemoteVault(
+            provider = WebDavSyncProvider("https://dav.example.com", "sona", "user", "pw"),
+            vaultId = "v1",
+            password = "master-pw",
+            scope = null,
+        )
+        advanceUntilIdle()
+        assertEquals(customPolicy, scheduler.lastPeriodicPolicy)
+        assertEquals(2, scheduler.periodic)
+    }
+
     private class FakePolicyPort : SyncPolicyPort {
         private val flow = MutableStateFlow(SyncPolicy())
         val current: SyncPolicy get() = flow.value
@@ -495,14 +552,25 @@ class SyncSettingsViewModelTest {
         var periodic = 0
         var immediate = 0
         var cancelled = 0
+        var lastPeriodicPolicy: SyncPolicy? = null
+        var lastImmediatePolicy: SyncPolicy? = null
         override fun schedulePeriodic() { periodic += 1 }
+        override fun schedulePeriodic(policy: SyncPolicy) {
+            lastPeriodicPolicy = policy
+            periodic += 1
+        }
         override fun scheduleAfterLocalChange() = Unit
         override fun scheduleImmediate() { immediate += 1 }
+        override fun scheduleImmediate(policy: SyncPolicy) {
+            lastImmediatePolicy = policy
+            immediate += 1
+        }
         override fun cancelAll() { cancelled += 1 }
     }
 
     private class FakeSyncPort : SyncPort {
         var current = status(SyncLifecycleState.IDLE)
+        var nextRunResult = SyncRunResult(0, 0, 0, 0, 0)
         var savedCred = false
         var runCalls = 0
         var createCalls = 0
@@ -541,7 +609,7 @@ class SyncSettingsViewModelTest {
         ).also { current = it }
         override suspend fun runNow(): SyncRunResult {
             runCalls += 1
-            return SyncRunResult(0, 0, 0, 0, 0)
+            return nextRunResult
         }
         override suspend fun testProvider(provider: SyncProviderConfig): String {
             failure?.let { throw it }

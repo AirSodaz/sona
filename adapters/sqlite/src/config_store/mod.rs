@@ -500,8 +500,7 @@ fn record_config_field(
     if let Some(prev_scope) = prev_scope {
         record_local_field_change_if_absent_for_scope_expand(
             tx, kind, entity_id, field, value, now_ms, prev_scope,
-        )?;
-        Ok(true)
+        )
     } else {
         record_local_field_change_if_changed_in_transaction(
             tx, kind, entity_id, field, value, now_ms,
@@ -519,7 +518,7 @@ fn record_fields<const N: usize>(
 ) -> Result<(), DatabaseError> {
     let mut any_changed = false;
     for (field, value) in fields {
-        if field == "updatedAt" && prev_scope.is_none() && !any_changed {
+        if field == "updatedAt" && !any_changed {
             continue;
         }
         if record_config_field(tx, kind, entity_id, field, value, now_ms, prev_scope)? {

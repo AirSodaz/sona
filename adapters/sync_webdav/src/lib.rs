@@ -36,7 +36,6 @@ struct CachedListSnapshot {
     prefix: String,
     objects: Vec<SyncObjectMetadata>,
     next_offset: usize,
-    server_time_ms: Option<u64>,
     created_at: Instant,
 }
 
@@ -646,7 +645,7 @@ impl SyncObjectStore for WebDavObjectStore {
                 return Ok(SyncListPage {
                     objects: Vec::new(),
                     continuation: None,
-                    server_time_ms: snapshot.server_time_ms,
+                    server_time_ms: None,
                 });
             }
             let end = start
@@ -695,7 +694,6 @@ impl SyncObjectStore for WebDavObjectStore {
                 prefix: prefix.as_str().to_string(),
                 objects,
                 next_offset: LIST_PAGE_SIZE,
-                server_time_ms,
                 created_at: now,
             },
         );

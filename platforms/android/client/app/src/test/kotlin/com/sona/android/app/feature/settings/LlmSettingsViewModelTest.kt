@@ -310,6 +310,64 @@ class LlmSettingsViewModelTest {
         advanceUntilIdle()
         assertFalse(viewModel.state.value.hasApiKey)
     }
+
+    @Test
+    fun `missing stored key for configured provider keeps hasApiKey false and blocks blank save`() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val repository = FakeLlmConfigurationPort(
+                initialProviders = defaultProviders,
+                initialConfig = LlmConfig(
+                    providerId = "anthropic",
+                    strategy = "ANTHROPIC",
+                    baseUrl = "https://api.anthropic.com",
+                    model = "claude-3-5-sonnet",
+                    configured = true,
+                ),
+                apiKey = null,
+            )
+            val viewModel = LlmSettingsViewModel(repository)
+            advanceUntilIdle()
+
+            // Simulate a configuration emission with no underlying stored key (e.g. Keystore invalidated).
+            repository.configFlow.value = LlmConfig(
+                providerId = "open_ai_compatible",
+                strategy = "OPEN_AI_COMPATIBLE",
+                baseUrl = "https://api.openai.com",
+                model = "gpt-4o-mini",
+                configured = true,
+            )
+            advanceUntilIdle()
+
+            assertFalse(viewModel.state.value.hasApiKey)
+            viewModel.save()
+            advanceUntilIdle()
+            assertTrue(viewModel.state.value.error)
+            assertNull(repository.savedConfig)
+        }
+
+    @Test
+    fun `remote credential update notifies viewmodel to refresh hasApiKey`() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val repository = FakeLlmConfigurationPort(
+                initialProviders = defaultProviders,
+                initialConfig = LlmConfig(
+                    providerId = "open_ai_compatible",
+                    strategy = "OPEN_AI_COMPATIBLE",
+                    baseUrl = "https://api.openai.com",
+                    model = "gpt-4o-mini",
+                    configured = true,
+                ),
+                apiKey = null,
+            )
+            val viewModel = LlmSettingsViewModel(repository)
+            advanceUntilIdle()
+            assertFalse(viewModel.state.value.hasApiKey)
+
+            repository.saveProviderApiKey("open_ai_compatible", "sk-synced-key")
+            advanceUntilIdle()
+
+            assertTrue(viewModel.state.value.hasApiKey)
+        }
 }
 
 
@@ -321,9 +379,11 @@ private class FakeLlmConfigurationPort(
 ) : LlmConfigurationPort {
     val providersFlow = MutableStateFlow(initialProviders)
     val configFlow = MutableStateFlow(initialConfig)
+    val credentialChangesFlow = MutableStateFlow(0L)
 
     override val providers: Flow<List<LlmProvider>> = providersFlow
     override val configuration: Flow<LlmConfig> = configFlow
+    override val credentialChanges: Flow<Long> = credentialChangesFlow
 
     var savedConfig: LlmConfig? = null
     var savedApiKey: String? = null
@@ -337,6 +397,7 @@ private class FakeLlmConfigurationPort(
         this.apiKey = apiKey
         if (apiKey.isNotBlank()) perProviderKeys[config.providerId] = apiKey else perProviderKeys.remove(config.providerId)
         configFlow.value = config
+        credentialChangesFlow.value += 1
     }
 
     override suspend fun loadApiKey(): String? = perProviderKeys[configFlow.value.providerId] ?: apiKey
@@ -348,6 +409,7 @@ private class FakeLlmConfigurationPort(
 
     override suspend fun saveProviderApiKey(providerId: String, apiKey: String) {
         perProviderKeys[providerId] = apiKey
+        credentialChangesFlow.value += 1
     }
 
     override suspend fun clearProviderApiKey(providerId: String) {
@@ -355,12 +417,14 @@ private class FakeLlmConfigurationPort(
         if (providerId == configFlow.value.providerId) {
             apiKey = null
         }
+        credentialChangesFlow.value += 1
     }
 
     override suspend fun clear() {
         clearCalls += 1
-        perProviderKeys.remove(configFlow.value.providerId)
+        perProviderKeys.clear()
         apiKey = null
         configFlow.value = LlmConfig()
+        credentialChangesFlow.value += 1
     }
 }
