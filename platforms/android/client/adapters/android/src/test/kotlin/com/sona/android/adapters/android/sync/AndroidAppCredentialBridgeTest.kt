@@ -80,7 +80,7 @@ class AndroidAppCredentialBridgeTest {
         )
         assertEquals("gsk-abc", batch.load("groq-whisper")?.apiKey)
 
-        // Desktop-only category is safely ignored on Android without marking applied.
+        // Desktop-only or unmapped categories are safely ignored on Android without marking applied.
         assertFalse(
             bridge.upsertLocalCredential(
                 AppCredentialRecord(
@@ -88,6 +88,17 @@ class AndroidAppCredentialBridgeTest {
                     category = "media_server",
                     targetId = "0",
                     fields = mapOf("apiKey" to "emby-token"),
+                    updatedAtMs = 100L,
+                ),
+            ),
+        )
+        assertFalse(
+            bridge.upsertLocalCredential(
+                AppCredentialRecord(
+                    entityId = "asr_batch::deepgram",
+                    category = "asr_batch",
+                    targetId = "deepgram",
+                    fields = mapOf("apiKey" to "dg-batch"),
                     updatedAtMs = 100L,
                 ),
             ),

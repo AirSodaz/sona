@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use futures_util::stream::{self, StreamExt};
 use sha2::{Digest, Sha256};
 use sona_core::sync::{
     SyncCausalContext, SyncDeleteResult, SyncDeviceCursor, SyncError, SyncLocalRepository,
@@ -313,30 +314,64 @@ impl<'a> SyncRuntime<'a> {
             left.device_id
                 .cmp(&right.device_id)
                 .then_with(|| left.sequence.cmp(&right.sequence))
+                .then_with(|| left.cipher_hash.cmp(&right.cipher_hash))
         });
+        for window in remote_segments.windows(2) {
+            if window[0].0.device_id == window[1].0.device_id
+                && window[0].0.sequence == window[1].0.sequence
+            {
+                return Err(protocol_error(format!(
+                    "Remote device {} has multiple segments at sequence {}.",
+                    window[0].0.device_id, window[0].0.sequence
+                )));
+            }
+        }
 
+        let mut expected_sequences = BTreeMap::<String, u64>::new();
+        let mut to_fetch = Vec::new();
         for (parsed, key) in remote_segments {
-            let cursor = state
-                .remote_cursors
-                .get(&parsed.device_id)
-                .cloned()
-                .unwrap_or_default();
-            if parsed.sequence <= cursor.sequence {
+            let expected = *expected_sequences
+                .entry(parsed.device_id.clone())
+                .or_insert_with(|| {
+                    state
+                        .remote_cursors
+                        .get(&parsed.device_id)
+                        .map_or(0, |cursor| cursor.sequence)
+                });
+            if parsed.sequence <= expected {
                 continue;
             }
-            if parsed.sequence != cursor.sequence.saturating_add(1) {
+            if parsed.sequence != expected.saturating_add(1) {
                 return Err(protocol_error(format!(
                     "Remote segment chain has a gap for device {}: expected {}, found {}.",
                     parsed.device_id,
-                    cursor.sequence.saturating_add(1),
+                    expected.saturating_add(1),
                     parsed.sequence
                 )));
             }
+            expected_sequences.insert(parsed.device_id.clone(), parsed.sequence);
+            to_fetch.push((parsed, key));
+        }
+
+        let fetched = stream::iter(to_fetch.into_iter().map(|(parsed, key)| async move {
             let object = self
                 .remote
                 .get(&key)
                 .await?
                 .ok_or_else(|| protocol_error(format!("Remote segment disappeared: {key}.")))?;
+            Ok::<_, SyncError>((parsed, key, object))
+        }))
+        .buffered(4)
+        .collect::<Vec<_>>()
+        .await;
+
+        for item in fetched {
+            let (parsed, key, object) = item?;
+            let cursor = state
+                .remote_cursors
+                .get(&parsed.device_id)
+                .cloned()
+                .unwrap_or_default();
             let actual_hash = cipher_hash(&object.bytes);
             if actual_hash != parsed.cipher_hash {
                 return Err(protocol_error(format!(
@@ -554,6 +589,11 @@ impl<'a> SyncRuntime<'a> {
             // Device has not published any segment yet (e.g. fresh/empty device joining a vault).
             return Ok(());
         }
+        if state.last_checkpoint_sequence == Some(sequence) {
+            // A checkpoint already covers this sequence; wait until a newer segment is published
+            // before emitting an updated snapshot so immutable checkpoint keys never collide.
+            return Ok(());
+        }
         let covered_segment_cipher_hash = state.previous_cipher_hash.clone().ok_or_else(|| {
             protocol_error("Checkpoint is missing its covered segment cipher hash.")
         })?;
@@ -763,7 +803,6 @@ impl<'a> SyncRuntime<'a> {
                 }
                 if let Some(modified_at) = metadata.modified_at.as_deref()
                     && let Some(modified_ms) = parse_remote_timestamp_ms(modified_at)
-                    && now_ms >= modified_ms
                     && now_ms.saturating_sub(modified_ms) <= SEGMENT_RETENTION_MS
                 {
                     continue;

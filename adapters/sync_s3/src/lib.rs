@@ -485,6 +485,23 @@ impl SyncObjectStore for S3ObjectStore {
                 return Err(store_error("S3 probe object corrupted after upload."));
             }
 
+            // 3b. Verify CAS rejects a mismatched ETag
+            let mismatch = self
+                .compare_and_swap(
+                    &probe_key,
+                    Some("\"sona-wrong-etag-probe\""),
+                    b"probe-wrong".to_vec(),
+                )
+                .await?;
+            match mismatch {
+                SyncPutResult::Conflict { .. } | SyncPutResult::AlreadyExists { .. } => {}
+                SyncPutResult::Created { .. } => {
+                    return Err(store_error(
+                        "S3 server does not enforce conditional update (If-Match) for mismatched ETags.",
+                    ));
+                }
+            }
+
             // 4. CAS update with expected ETag
             let updated = self
                 .compare_and_swap(&probe_key, Some(&created_etag), b"probe-b".to_vec())
@@ -543,13 +560,13 @@ impl SyncObjectStore for S3ObjectStore {
             query_params.push(("continuation-token".to_string(), token.to_string()));
         }
 
-        // Attach query params to URL
-        {
-            let mut pairs = url.query_pairs_mut();
-            for (k, v) in &query_params {
-                pairs.append_pair(k, v);
-            }
-        }
+        // Attach RFC 3986 percent-encoded query params to URL to match SigV4 canonical query string
+        let encoded_query = query_params
+            .iter()
+            .map(|(k, v)| format!("{}={}", urlencoding::encode(k), urlencoding::encode(v)))
+            .collect::<Vec<_>>()
+            .join("&");
+        url.set_query((!encoded_query.is_empty()).then_some(encoded_query.as_str()));
 
         let resp = self
             .send_signed_request(
@@ -825,7 +842,15 @@ impl S3ObjectStore {
         }
 
         if status == StatusCode::CONFLICT {
-            return Ok(SyncPutResult::AlreadyExists { etag: None });
+            let current_etag = resp
+                .headers()
+                .get(ETAG)
+                .and_then(|h| h.to_str().ok())
+                .map(|s| s.trim_matches('"').to_string());
+            if is_conditional_create {
+                return Ok(SyncPutResult::AlreadyExists { etag: current_etag });
+            }
+            return Ok(SyncPutResult::Conflict { current_etag });
         }
 
         let body_text = resp.text().await.unwrap_or_default();

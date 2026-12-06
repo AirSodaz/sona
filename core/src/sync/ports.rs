@@ -68,6 +68,7 @@ pub struct SyncLocalRuntimeState {
     pub operations_since_checkpoint: u64,
     pub bytes_since_checkpoint: u64,
     pub checkpoint_required: bool,
+    pub last_checkpoint_sequence: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

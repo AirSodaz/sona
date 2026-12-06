@@ -392,7 +392,7 @@ fn remote_project_winner_is_projected_without_creating_an_outbox_echo() {
         })
         .unwrap();
     assert_eq!(name, "Remote");
-    assert_eq!(outbox_count, 1);
+    assert_eq!(outbox_count, 0);
 }
 
 #[test]
@@ -2111,4 +2111,233 @@ fn unchanged_config_save_does_not_requeue_unchanged_fields() {
     assert_eq!(after_lang.len(), 1);
     assert_eq!(after_lang[0].entity.id, "app-config::language");
     assert_eq!(sync.pending_operation_count().unwrap(), 1);
+}
+
+#[test]
+fn local_delete_cleans_up_dead_fields_from_checkpoints_and_set_clears_tombstone() {
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let sync = SqliteSyncRepository::initialize(
+        Arc::clone(&db),
+        "vault-a",
+        "device-a",
+        SyncPresetV1::Standard,
+    )
+    .unwrap();
+    let adapter = SqliteProjectAdapter::new(
+        Arc::clone(&db),
+        Arc::new(FixedProjectId("proj-del".to_string())),
+        Arc::new(FixedClock),
+    );
+    adapter
+        .create_project(ProjectCreateInput {
+            name: "ToDelete".to_string(),
+            description: Some("desc".to_string()),
+            icon: None,
+            color: None,
+            pipeline: None,
+        })
+        .unwrap();
+    adapter.delete_project("proj-del").unwrap();
+
+    let checkpoint_ops = sync.load_checkpoint_operations().unwrap();
+    let proj_ops: Vec<_> = checkpoint_ops
+        .iter()
+        .filter(|op| op.entity.kind == SyncEntityKind::Project && op.entity.id == "proj-del")
+        .collect();
+    assert_eq!(proj_ops.len(), 1);
+    assert!(matches!(proj_ops[0].kind, SyncOperationKind::DeleteEntity));
+
+    // Resurrecting the same entity ID removes the __entity__ tombstone.
+    sync.record_local_operation(&field_operation(
+        "op-resurrect",
+        "device-a",
+        0,
+        SyncEntityKind::Project,
+        "proj-del",
+        "name",
+        json!("Reborn"),
+    ))
+    .unwrap();
+    let checkpoint_after_resurrect = sync.load_checkpoint_operations().unwrap();
+    let proj_ops_after: Vec<_> = checkpoint_after_resurrect
+        .iter()
+        .filter(|op| op.entity.kind == SyncEntityKind::Project && op.entity.id == "proj-del")
+        .collect();
+    assert_eq!(proj_ops_after.len(), 1);
+    assert!(matches!(
+        &proj_ops_after[0].kind,
+        SyncOperationKind::SetField { field, value } if field == "name" && value == &json!("Reborn")
+    ));
+}
+
+#[test]
+fn shrinking_preset_tombstones_are_loaded_by_scope_outbox_query() {
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    db.with_rw_transaction(|transaction| {
+        transaction.execute(
+            "INSERT INTO automation_rules (id, name) VALUES ('rule-1', 'Local rule')",
+            [],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let sync = SqliteSyncRepository::initialize(
+        Arc::clone(&db),
+        "vault-a",
+        "device-a",
+        SyncPresetV1::Full,
+    )
+    .unwrap();
+    sync.change_preset(SyncPresetV1::Standard, true).unwrap();
+
+    let standard_scope = SyncScopeConfig::from_preset(SyncPresetV1::Standard);
+    let pending = sync
+        .load_pending_operations_for_scope(&standard_scope, 256, usize::MAX)
+        .unwrap();
+    assert!(pending.iter().any(|op| {
+        op.entity.kind == SyncEntityKind::AutomationRule
+            && op.entity.id == "rule-1"
+            && matches!(op.kind, SyncOperationKind::DeleteEntity)
+    }));
+}
+
+#[test]
+fn enabling_scope_materializes_parent_sets_before_child_rules_and_project_links() {
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let mut initial_scope = SyncScopeConfig::from_preset(SyncPresetV1::Content);
+    initial_scope.projects_and_history = false;
+    let sync = RealSqliteSyncRepository::initialize_with_scope(
+        Arc::clone(&db),
+        Arc::new(FixedClock),
+        "vault-a",
+        "device-a",
+        SyncPresetV1::Content,
+        &initial_scope,
+    )
+    .unwrap();
+
+    // Receive Project + HistoryItem.projectId + VocabularySet + VocabularyRule while disabled.
+    sync.apply_remote_segment_with_scope(
+        &initial_scope,
+        &SyncRemoteSegment {
+            device_id: "device-b".to_string(),
+            sequence: 1,
+            cipher_hash: "hash-deferred".to_string(),
+            operations: vec![
+                field_operation(
+                    "op-proj-name",
+                    "device-b",
+                    1,
+                    SyncEntityKind::Project,
+                    "proj-1",
+                    "name",
+                    json!("Work"),
+                ),
+                field_operation(
+                    "op-hist-title",
+                    "device-b",
+                    1,
+                    SyncEntityKind::HistoryItem,
+                    "hist-1",
+                    "title",
+                    json!("Meeting"),
+                ),
+                field_operation(
+                    "op-hist-proj",
+                    "device-b",
+                    1,
+                    SyncEntityKind::HistoryItem,
+                    "hist-1",
+                    "projectId",
+                    json!("proj-1"),
+                ),
+                field_operation(
+                    "op-set-name",
+                    "device-b",
+                    1,
+                    SyncEntityKind::VocabularySet,
+                    "hotword::set-1",
+                    "name",
+                    json!("Terms"),
+                ),
+                field_operation(
+                    "op-rule-text",
+                    "device-b",
+                    1,
+                    SyncEntityKind::VocabularyRule,
+                    "hotword::set-1::rule-1",
+                    "text",
+                    json!("Sona"),
+                ),
+            ],
+        },
+    )
+    .unwrap();
+
+    let mut next_scope = initial_scope;
+    next_scope.projects_and_history = true;
+    next_scope.vocabularies = true;
+    sync.update_scope_non_destructive(&next_scope).unwrap();
+
+    let (project_id, rule_text): (Option<String>, String) = db
+        .with_connection(|conn| {
+            let pid = conn.query_row(
+                "SELECT project_id FROM history_items WHERE id = 'hist-1'",
+                [],
+                |row| row.get(0),
+            )?;
+            let text = conn.query_row(
+                "SELECT text FROM vocabulary_rules WHERE id = 'rule-1'",
+                [],
+                |row| row.get(0),
+            )?;
+            Ok((pid, text))
+        })
+        .unwrap();
+    assert_eq!(project_id.as_deref(), Some("proj-1"));
+    assert_eq!(rule_text, "Sona");
+}
+
+#[test]
+fn concurrent_delete_against_multi_field_entity_creates_single_representative_conflict() {
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let sync = SqliteSyncRepository::initialize(
+        Arc::clone(&db),
+        "vault-a",
+        "device-a",
+        SyncPresetV1::Standard,
+    )
+    .unwrap();
+    let adapter = SqliteProjectAdapter::new(
+        Arc::clone(&db),
+        Arc::new(FixedProjectId("proj-multi".to_string())),
+        Arc::new(FixedClock),
+    );
+    adapter
+        .create_project(ProjectCreateInput {
+            name: "MultiField".to_string(),
+            description: Some("desc".to_string()),
+            icon: Some("star".to_string()),
+            color: Some("#fff".to_string()),
+            pipeline: None,
+        })
+        .unwrap();
+
+    let applied = sync
+        .apply_remote_segment(&SyncRemoteSegment {
+            device_id: "device-b".to_string(),
+            sequence: 1,
+            cipher_hash: "hash-del-multi".to_string(),
+            operations: vec![delete_operation(
+                "op-del-multi",
+                "device-b",
+                1,
+                SyncEntityKind::Project,
+                "proj-multi",
+            )],
+        })
+        .unwrap();
+
+    assert_eq!(applied.conflict_count, 1);
+    assert_eq!(sync.unresolved_conflict_count().unwrap(), 1);
 }

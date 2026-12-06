@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use crate::legacy_change_time;
 use crate::sync_repository::{
-    record_local_delete_in_transaction, record_local_field_change_in_transaction,
+    record_local_delete_in_transaction, record_local_field_change_if_changed_in_transaction,
 };
 
 #[derive(Clone)]
@@ -254,7 +254,7 @@ pub(crate) fn record_automation_rules_sync(
             ("createdAt", serde_json::json!(rule.created_at)),
             ("updatedAt", serde_json::json!(rule.updated_at)),
         ] {
-            record_local_field_change_in_transaction(
+            record_local_field_change_if_changed_in_transaction(
                 tx,
                 SyncEntityKind::AutomationRule,
                 &rule.id,

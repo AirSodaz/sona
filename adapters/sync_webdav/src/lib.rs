@@ -553,6 +553,14 @@ impl SyncObjectStore for WebDavObjectStore {
             _ => return Err(store_error("WebDAV sync probe object already exists.")),
         };
         let result = async {
+            match self.put_if_absent(&key, b"probe-conflict".to_vec()).await? {
+                SyncPutResult::AlreadyExists { .. } | SyncPutResult::Conflict { .. } => {}
+                SyncPutResult::Created { .. } => {
+                    return Err(store_error(
+                        "WebDAV server does not enforce conditional creation (If-None-Match: *).",
+                    ));
+                }
+            }
             let object = self
                 .get(&key)
                 .await?
@@ -561,6 +569,21 @@ impl SyncObjectStore for WebDavObjectStore {
                 return Err(store_error(
                     "WebDAV sync probe object changed after upload.",
                 ));
+            }
+            match self
+                .compare_and_swap(
+                    &key,
+                    Some("\"sona-wrong-etag-probe\""),
+                    b"probe-wrong".to_vec(),
+                )
+                .await?
+            {
+                SyncPutResult::Conflict { .. } | SyncPutResult::AlreadyExists { .. } => {}
+                SyncPutResult::Created { .. } => {
+                    return Err(store_error(
+                        "WebDAV server does not enforce conditional update (If-Match).",
+                    ));
+                }
             }
             let updated = self
                 .compare_and_swap(&key, Some(&created_etag), b"probe-b".to_vec())

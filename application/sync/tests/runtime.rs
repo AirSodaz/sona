@@ -192,6 +192,7 @@ impl FakeLocalRepository {
                     operations_since_checkpoint: 0,
                     bytes_since_checkpoint: 0,
                     checkpoint_required: false,
+                    last_checkpoint_sequence: None,
                 },
                 checkpoint_operations: pending.clone(),
                 pending,
@@ -286,6 +287,7 @@ impl SyncLocalRepository for FakeLocalRepository {
         inner.published_checkpoints.push(checkpoint.clone());
         inner.runtime.operations_since_checkpoint = 0;
         inner.runtime.bytes_since_checkpoint = 0;
+        inner.runtime.last_checkpoint_sequence = Some(checkpoint.sequence);
         Ok(())
     }
 
@@ -685,4 +687,31 @@ async fn runtime_drains_more_than_256_pending_operations_in_a_single_cycle() {
             .unwrap()
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn require_checkpoint_without_new_segments_skips_republishing_same_sequence() {
+    let created = test_created_vault();
+    let store = MemoryStore::default();
+    let device = FakeLocalRepository::new("device-a", vec![operation()]);
+    device.require_checkpoint();
+
+    let first = SyncRuntime::new(&device, &store, created.vault_key.as_slice())
+        .run_at(100)
+        .await
+        .unwrap();
+    assert!(first.checkpoint_published);
+    assert_eq!(device.published_checkpoint_count(), 1);
+
+    // Simulate update_scope setting checkpoint_required=true with no new segments pushed.
+    device.require_checkpoint();
+    device
+        .update_scope(&SyncScopeConfig::from_preset(SyncPresetV1::Content))
+        .unwrap();
+    let second = SyncRuntime::new(&device, &store, created.vault_key.as_slice())
+        .run_at(200)
+        .await
+        .unwrap();
+    assert!(!second.checkpoint_published);
+    assert_eq!(device.published_checkpoint_count(), 1);
 }

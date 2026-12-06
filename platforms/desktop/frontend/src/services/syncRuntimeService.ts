@@ -1,4 +1,5 @@
 import { type ITransport, TauriCommand } from '../platform';
+import { useAutomationStore } from '../stores/automationStore';
 import { useBatchQueueStore } from '../stores/batchQueueStore';
 import { useConfigStore } from '../stores/configStore';
 import { useHistoryStore } from '../stores/historyStore';
@@ -148,8 +149,10 @@ export class SyncRuntimeService {
     if (trigger !== 'manual' && !this.isAutoSyncEnabled()) {
       return;
     }
+    if (!this.queued || this.pendingTrigger !== 'manual' || trigger === 'manual') {
+      this.pendingTrigger = trigger;
+    }
     this.queued = true;
-    this.pendingTrigger = trigger;
     if (this.isBusinessBusy() || !this.isOnline()) {
       return;
     }
@@ -332,6 +335,14 @@ export class SyncRuntimeService {
       ]);
     } catch (error) {
       logger.warn('[Sync] Failed to reload library stores after sync:', error);
+    }
+    try {
+      const automationStore = useAutomationStore.getState();
+      if (automationStore.isLoaded) {
+        await automationStore.loadAndStart();
+      }
+    } catch (error) {
+      logger.warn('[Sync] Failed to reload automation rules after sync:', error);
     }
   }
 

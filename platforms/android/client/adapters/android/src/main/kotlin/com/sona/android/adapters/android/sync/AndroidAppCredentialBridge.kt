@@ -87,16 +87,13 @@ class AndroidAppCredentialBridge(
                 }
             }
 
-            CATEGORY_ASR_ONLINE,
-            CATEGORY_ASR_BATCH,
-            CATEGORY_ASR_STREAMING,
-            -> {
+            CATEGORY_ASR_ONLINE -> {
                 val canonicalId = OnlineAsrProviderIds.normalizeLegacyId(record.targetId) ?: return false
                 batchCredentialSettings.save(canonicalId, OnlineBatchCredential(apiKey))
                 true
             }
 
-            else -> false // `media_server`, `http_api_server`, `llm_model` are Desktop-only or not stored locally.
+            else -> false // `media_server`, `http_api_server`, `llm_model`, `asr_batch`, `asr_streaming` are not stored locally under those categories.
         }
     }
 
@@ -114,10 +111,7 @@ class AndroidAppCredentialBridge(
                 }
             }
 
-            CATEGORY_ASR_ONLINE,
-            CATEGORY_ASR_BATCH,
-            CATEGORY_ASR_STREAMING,
-            -> {
+            CATEGORY_ASR_ONLINE -> {
                 val canonicalId = OnlineAsrProviderIds.normalizeLegacyId(targetId) ?: return
                 batchCredentialSettings.clear(canonicalId)
             }

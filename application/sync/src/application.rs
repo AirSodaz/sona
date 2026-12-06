@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use async_trait::async_trait;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use futures_util::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sona_core::sync::{
@@ -433,20 +434,24 @@ impl SyncApplication {
             }
         }
 
+        let store_ref = provider.store.as_ref();
+        let headers = stream::iter(vault_ids.into_iter().map(|vault_id| async move {
+            load_remote_header_raw(store_ref, &vault_id).await.ok()
+        }))
+        .buffered(4)
+        .collect::<Vec<_>>()
+        .await;
+
         let mut discovered = Vec::new();
-        for vault_id in vault_ids {
-            if let Ok((header, _)) =
-                load_remote_header_raw(provider.store.as_ref(), &vault_id).await
-            {
-                let needs_upgrade = header.protocol_version == SYNC_LEGACY_PROTOCOL_VERSION_V2;
-                if header.protocol_version == SYNC_PROTOCOL_VERSION || needs_upgrade {
-                    discovered.push(DiscoveredVaultSummary {
-                        vault_id: header.vault_id,
-                        preset: header.preset,
-                        protocol_version: header.protocol_version,
-                        needs_upgrade,
-                    });
-                }
+        for (header, _) in headers.into_iter().flatten() {
+            let needs_upgrade = header.protocol_version == SYNC_LEGACY_PROTOCOL_VERSION_V2;
+            if header.protocol_version == SYNC_PROTOCOL_VERSION || needs_upgrade {
+                discovered.push(DiscoveredVaultSummary {
+                    vault_id: header.vault_id,
+                    preset: header.preset,
+                    protocol_version: header.protocol_version,
+                    needs_upgrade,
+                });
             }
         }
         Ok(discovered)
@@ -1120,6 +1125,7 @@ impl SyncApplication {
                         &vault_key,
                         &config.vault_id,
                         &payload,
+                        false,
                     )
                     .await
                     .is_ok()
@@ -1207,16 +1213,27 @@ impl SyncApplication {
             .unwrap_or_else(|| self.environment.device_platform());
         self.cache_device_name(&config.device_id, &current_name);
 
-        let mut records = Vec::new();
-        for device_id in device_ids {
-            let is_current = device_id == config.device_id;
-            let key = device_profile_object_key(&config.vault_id, &device_id)?;
-            let remote_profile = match store.get(&key).await {
+        let store_ref = store.as_ref();
+        let vault_id_ref = &config.vault_id;
+        let subkey_ref = &subkey;
+        let fetched_profiles = stream::iter(device_ids.into_iter().map(|device_id| async move {
+            let key = device_profile_object_key(vault_id_ref, &device_id)?;
+            let remote_profile = match store_ref.get(&key).await {
                 Ok(Some(obj)) => {
-                    open_device_profile(&subkey, &config.vault_id, &device_id, &obj.bytes).ok()
+                    open_device_profile(subkey_ref, vault_id_ref, &device_id, &obj.bytes).ok()
                 }
                 _ => None,
             };
+            Ok::<_, SyncApplicationError>((device_id, remote_profile))
+        }))
+        .buffered(4)
+        .collect::<Vec<_>>()
+        .await;
+
+        let mut records = Vec::new();
+        for item in fetched_profiles {
+            let (device_id, remote_profile) = item?;
+            let is_current = device_id == config.device_id;
 
             if let Some(profile) = remote_profile {
                 if !is_current && profile.revoked_at_ms.is_some() {
@@ -1324,9 +1341,15 @@ impl SyncApplication {
                 app_version: self.environment.app_version(),
                 revoked_at_ms: None,
             };
-            if upsert_remote_device_profile(store.as_ref(), &vault_key, &config.vault_id, &payload)
-                .await
-                .is_ok()
+            if upsert_remote_device_profile(
+                store.as_ref(),
+                &vault_key,
+                &config.vault_id,
+                &payload,
+                false,
+            )
+            .await
+            .is_ok()
             {
                 config.last_profile_sync_at_ms = Some(now_ms);
             }
@@ -1394,8 +1417,14 @@ impl SyncApplication {
             app_version: existing.and_then(|p| p.app_version),
             revoked_at_ms: Some(now_ms),
         };
-        upsert_remote_device_profile(store.as_ref(), &vault_key, &config.vault_id, &payload)
-            .await?;
+        upsert_remote_device_profile(
+            store.as_ref(),
+            &vault_key,
+            &config.vault_id,
+            &payload,
+            false,
+        )
+        .await?;
         Ok(())
     }
 
@@ -1697,6 +1726,7 @@ impl SyncApplication {
             opened.vault_key.as_slice(),
             &config.vault_id,
             &payload,
+            true,
         )
         .await
         .is_ok()
@@ -2100,37 +2130,43 @@ async fn upsert_remote_device_profile(
     vault_key: &[u8],
     vault_id: &str,
     payload: &DeviceProfilePayloadV1,
+    allow_unrevoke: bool,
 ) -> Result<(), SyncApplicationError> {
     let subkey = derive_device_registry_subkey(vault_key, vault_id)?;
     let key = device_profile_object_key(vault_id, &payload.device_id)?;
     let bytes = seal_device_profile(&subkey, vault_id, payload)?;
-    let current_etag = store
-        .get(&key)
-        .await?
-        .and_then(|existing| existing.metadata.etag);
-    let outcome = match current_etag.as_deref() {
-        None => store.put_if_absent(&key, bytes.clone()).await?,
-        Some(etag) => {
-            store
-                .compare_and_swap(&key, Some(etag), bytes.clone())
-                .await?
-        }
-    };
-    match outcome {
-        SyncPutResult::Created { .. } => Ok(()),
-        SyncPutResult::AlreadyExists { etag } => {
-            if let Some(etag) = etag {
-                store.compare_and_swap(&key, Some(&etag), bytes).await?;
+
+    for _ in 0..2 {
+        let existing_obj = store.get(&key).await?;
+        let current_etag = if let Some(existing) = existing_obj {
+            if !allow_unrevoke
+                && payload.revoked_at_ms.is_none()
+                && let Ok(remote_profile) =
+                    open_device_profile(&subkey, vault_id, &payload.device_id, &existing.bytes)
+                && remote_profile.revoked_at_ms.is_some()
+            {
+                return Err(SyncApplicationError::Sync(SyncError::Protocol(
+                    "This sync device has been removed from the vault.".to_string(),
+                )));
             }
-            Ok(())
-        }
-        SyncPutResult::Conflict { current_etag } => {
-            if let Some(etag) = current_etag.as_deref() {
-                store.compare_and_swap(&key, Some(etag), bytes).await?;
+            existing.metadata.etag
+        } else {
+            None
+        };
+        let outcome = match current_etag.as_deref() {
+            None => store.put_if_absent(&key, bytes.clone()).await?,
+            Some(etag) => {
+                store
+                    .compare_and_swap(&key, Some(etag), bytes.clone())
+                    .await?
             }
-            Ok(())
+        };
+        match outcome {
+            SyncPutResult::Created { .. } => return Ok(()),
+            SyncPutResult::AlreadyExists { .. } | SyncPutResult::Conflict { .. } => continue,
         }
     }
+    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

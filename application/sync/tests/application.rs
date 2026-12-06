@@ -220,6 +220,7 @@ impl SyncLocalRepository for PresetRepository {
             operations_since_checkpoint: 0,
             bytes_since_checkpoint: 0,
             checkpoint_required: false,
+            last_checkpoint_sequence: None,
         })
     }
 
