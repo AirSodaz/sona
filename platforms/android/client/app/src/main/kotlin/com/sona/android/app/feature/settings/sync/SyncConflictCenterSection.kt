@@ -223,7 +223,9 @@ internal fun SyncConflictCenterSection(
                                 ) {
                                     Text(stringResource(R.string.sync_use_remote))
                                 }
-                                if (conflict.entityKind.equals("HISTORY_TRANSCRIPT", ignoreCase = true)) {
+                                if (conflict.entityKind.equals("HISTORY_TRANSCRIPT", ignoreCase = true) ||
+                                    conflict.entityKind.equals("TRANSCRIPT_SEGMENT", ignoreCase = true)
+                                ) {
                                     OutlinedButton(
                                         onClick = { onResolveConflict(conflict.id, SyncConflictResolution.KEEP_BOTH) },
                                         enabled = !busy,

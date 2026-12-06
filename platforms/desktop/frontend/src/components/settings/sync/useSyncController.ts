@@ -26,6 +26,7 @@ import {
   unlockSyncVaultWithRecovery,
   updateSyncProviderConfig,
   updateSyncScope,
+  upgradeCurrentSyncVault,
   upgradeRemoteSyncVault,
 } from '../../../services/tauri/sync';
 import { useDialogStore } from '../../../stores/dialogStore';
@@ -175,11 +176,24 @@ export function useSyncController(options: UseSyncControllerOptions = {}) {
       const preset = await upgradeRemoteSyncVault(request);
       await alert(
         t('settings.sync.vault_upgraded', {
-          defaultValue: 'Remote vault upgraded to protocol v3 cleanly.',
+          defaultValue: 'Remote vault upgraded to the latest sync protocol cleanly.',
         }),
         { variant: 'success' }
       );
       return preset;
+    });
+
+  const handleUpgradeCurrentVault = (masterPassword: string): Promise<void> =>
+    runAction('upgrade_vault', async () => {
+      setStatus(await upgradeCurrentSyncVault(masterPassword));
+      await syncRuntimeService.refreshStatus();
+      await alert(
+        t('settings.sync.vault_upgraded', {
+          defaultValue: 'Remote vault upgraded to the latest sync protocol cleanly.',
+        }),
+        { variant: 'success' }
+      );
+      syncRuntimeService.requestSync(0, 'manual');
     });
 
   const handleCreatePairingBundle = (
@@ -392,6 +406,7 @@ export function useSyncController(options: UseSyncControllerOptions = {}) {
     handleJoin,
     handleJoinWithPairingToken,
     handleUpgradeRemoteVault,
+    handleUpgradeCurrentVault,
     handleCreatePairingBundle,
     handleUnlock,
     handleUnlockWithRecovery,

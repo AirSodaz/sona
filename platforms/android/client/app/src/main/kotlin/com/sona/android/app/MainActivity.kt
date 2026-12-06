@@ -14,10 +14,15 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.core.os.LocaleListCompat
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import com.sona.android.adapters.android.audio.EXTRA_AUDIO_IMPORT_HISTORY_ID
 import com.sona.android.app.composition.SonaAppContainer
@@ -193,9 +198,33 @@ class MainActivity : AppCompatActivity() {
                 syncSettingsViewModel.refresh()
                 aboutSettingsViewModel.checkOnStartupIfEnabled()
             }
+            LaunchedEffect(container.syncDataChangedEvents) {
+                container.syncDataChangedEvents.collect {
+                    libraryViewModel.refreshSilently()
+                    syncSettingsViewModel.refreshStatusSilently()
+                }
+            }
+            val activityLifecycleOwner = LocalLifecycleOwner.current
+            LaunchedEffect(activityLifecycleOwner) {
+                activityLifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    while (isActive) {
+                        delay(45_000L)
+                        syncSettingsViewModel.pollForegroundIfIdle()
+                    }
+                }
+            }
             LaunchedEffect(recordingState) {
                 if (recordingState is LiveRecordingState.Completed) {
                     libraryViewModel.refresh()
+                    if (syncState.syncPolicy.autoSyncEnabled &&
+                        syncState.status.state !in setOf(
+                            SyncLifecycleState.DISABLED,
+                            SyncLifecycleState.LOCKED,
+                            SyncLifecycleState.PAUSED,
+                        )
+                    ) {
+                        container.syncWork.scheduleAfterLocalChange()
+                    }
                 }
             }
             SonaApp(
@@ -374,6 +403,7 @@ class MainActivity : AppCompatActivity() {
                     onRemoveDevice = syncSettingsViewModel::removeDevice,
                     onResolveAllConflicts = syncSettingsViewModel::resolveAllConflicts,
                     onClearProviderUpdatedNotice = syncSettingsViewModel::clearProviderUpdatedNotice,
+                    onUpgradeCurrentVault = syncSettingsViewModel::upgradeCurrentVault,
                 ),
             )
         }

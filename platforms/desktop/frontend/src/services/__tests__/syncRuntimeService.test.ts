@@ -124,17 +124,17 @@ describe('syncRuntimeService', () => {
     expect(testContext.runNow).toHaveBeenCalledTimes(1);
   });
 
-  it('debounces local mutations for five seconds', async () => {
+  it('debounces local mutations for 2.5 seconds', async () => {
     syncRuntimeService.init();
     await flushStartup();
     testContext.runNow.mockClear();
 
     notifySyncLocalChangeForCommand('history_update_transcript');
-    await vi.advanceTimersByTimeAsync(4_999);
+    await vi.advanceTimersByTimeAsync(2_499);
     expect(testContext.runNow).not.toHaveBeenCalled();
 
     notifySyncLocalChangeForCommand('history_update_transcript');
-    await vi.advanceTimersByTimeAsync(4_999);
+    await vi.advanceTimersByTimeAsync(2_499);
     expect(testContext.runNow).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(testContext.runNow).toHaveBeenCalledTimes(1);
@@ -147,7 +147,7 @@ describe('syncRuntimeService', () => {
     expect(testContext.runNow).not.toHaveBeenCalled();
 
     notifySyncLocalChangeForCommand('project_update');
-    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.advanceTimersByTimeAsync(2_500);
     expect(testContext.runNow).not.toHaveBeenCalled();
 
     testContext.setRecording(false);
@@ -179,14 +179,14 @@ describe('syncRuntimeService', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(testContext.runNow).not.toHaveBeenCalled();
 
-    // Focus after 30 seconds (< 60s) -> still throttled
-    await vi.advanceTimersByTimeAsync(30_000);
+    // Focus after 10 seconds (< 15s) -> still throttled
+    await vi.advanceTimersByTimeAsync(10_000);
     window.dispatchEvent(new Event('focus'));
     await vi.advanceTimersByTimeAsync(0);
     expect(testContext.runNow).not.toHaveBeenCalled();
 
-    // Focus after 61 seconds (> 60s) -> triggers immediate sync
-    await vi.advanceTimersByTimeAsync(31_000);
+    // Focus after 16 seconds (> 15s) -> triggers immediate sync
+    await vi.advanceTimersByTimeAsync(6_000);
     window.dispatchEvent(new Event('focus'));
     await vi.advanceTimersByTimeAsync(0);
     expect(testContext.runNow).toHaveBeenCalledTimes(1);

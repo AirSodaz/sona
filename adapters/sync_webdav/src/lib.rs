@@ -6,9 +6,9 @@ use roxmltree::{Document, Node};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sona_core::sync::{
-    Bytes, SyncChildPrefixList, SyncDeleteResult, SyncError, SyncListPage, SyncObject,
-    SyncObjectKey, SyncObjectMetadata, SyncObjectPrefix, SyncObjectStore,
-    SyncObjectStoreCapabilities, SyncProviderDescriptor, SyncPutResult,
+    Bytes, SyncChildPrefixList, SyncConditionalGetResult, SyncDeleteResult, SyncError,
+    SyncListPage, SyncObject, SyncObjectKey, SyncObjectMetadata, SyncObjectPrefix, SyncObjectStore,
+    SyncObjectStoreCapabilities, SyncProviderDescriptor, SyncProviderRateLimitHint, SyncPutResult,
 };
 use sona_sync::{SyncProvider, SyncProviderFactory};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
@@ -822,23 +822,35 @@ impl SyncObjectStore for WebDavObjectStore {
     }
 
     async fn get(&self, key: &SyncObjectKey) -> Result<Option<SyncObject>, SyncError> {
+        match self.get_if_modified(key, None).await? {
+            SyncConditionalGetResult::Found(object) => Ok(Some(object)),
+            SyncConditionalGetResult::NotFound | SyncConditionalGetResult::NotModified => Ok(None),
+        }
+    }
+
+    async fn get_if_modified(
+        &self,
+        key: &SyncObjectKey,
+        if_none_match: Option<&str>,
+    ) -> Result<SyncConditionalGetResult, SyncError> {
         let url = build_object_url(&self.root_url, key)?;
         let client = self.client()?;
         let mut attempts = 0;
         let response = loop {
-            let response = client
+            let mut request = client
                 .get(url.clone())
-                .basic_auth(&self.config.username, Some(&self.config.password))
-                .send()
-                .await
-                .map_err(|error| {
-                    store_error(format!(
-                        "WebDAV GET failed: {}",
-                        sona_core::network::sanitize_global_proxy_error_text(
-                            &error.without_url().to_string()
-                        )
-                    ))
-                })?;
+                .basic_auth(&self.config.username, Some(&self.config.password));
+            if let Some(expected_etag) = if_none_match {
+                request = request.header(IF_NONE_MATCH, expected_etag);
+            }
+            let response = request.send().await.map_err(|error| {
+                store_error(format!(
+                    "WebDAV GET failed: {}",
+                    sona_core::network::sanitize_global_proxy_error_text(
+                        &error.without_url().to_string()
+                    )
+                ))
+            })?;
             self.validate_response_url(response.url())?;
             if (response.status() == StatusCode::TOO_MANY_REQUESTS
                 || response.status() == StatusCode::SERVICE_UNAVAILABLE)
@@ -851,11 +863,14 @@ impl SyncObjectStore for WebDavObjectStore {
             }
             break response;
         };
+        if response.status() == StatusCode::NOT_MODIFIED {
+            return Ok(SyncConditionalGetResult::NotModified);
+        }
         if response.status() == StatusCode::NOT_FOUND {
-            return Ok(None);
+            return Ok(SyncConditionalGetResult::NotFound);
         }
         if !response.status().is_success() {
-            return Err(webdav_status_error("GET", response.status()));
+            return Err(webdav_response_error("GET", &response));
         }
         if response
             .content_length()
@@ -882,7 +897,7 @@ impl SyncObjectStore for WebDavObjectStore {
             etag = metadata.etag;
             modified_at = modified_at.or(metadata.modified_at);
         }
-        Ok(Some(SyncObject {
+        Ok(SyncConditionalGetResult::Found(SyncObject {
             metadata: SyncObjectMetadata {
                 key: key.clone(),
                 etag,
@@ -891,6 +906,33 @@ impl SyncObjectStore for WebDavObjectStore {
             },
             bytes,
         }))
+    }
+
+    fn rate_limit_hint(&self) -> SyncProviderRateLimitHint {
+        let host = self
+            .server_url
+            .host_str()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if host == "jianguoyun.com" || host.ends_with(".jianguoyun.com") {
+            SyncProviderRateLimitHint {
+                min_poll_interval_ms: 120_000,
+                recommended_poll_interval_ms: 300_000,
+                max_concurrent_requests: 2,
+            }
+        } else if sona_core::runtime::network::is_local_or_lan_host_str(&host) {
+            SyncProviderRateLimitHint {
+                min_poll_interval_ms: 15_000,
+                recommended_poll_interval_ms: 30_000,
+                max_concurrent_requests: 4,
+            }
+        } else {
+            SyncProviderRateLimitHint {
+                min_poll_interval_ms: 45_000,
+                recommended_poll_interval_ms: 120_000,
+                max_concurrent_requests: 3,
+            }
+        }
     }
 
     async fn put_if_absent(
@@ -1362,11 +1404,33 @@ fn auth_error(message: impl Into<String>) -> SyncError {
     SyncError::ObjectStoreAuth(message.into())
 }
 
+fn parse_retry_after_ms(response: &reqwest::Response) -> Option<u64> {
+    let header_str = response.headers().get("Retry-After")?.to_str().ok()?;
+    let seconds = header_str.trim().parse::<u64>().ok()?;
+    Some(seconds.clamp(1, 300).saturating_mul(1_000))
+}
+
+fn webdav_response_error(operation: &str, response: &reqwest::Response) -> SyncError {
+    let status = response.status();
+    if status == StatusCode::TOO_MANY_REQUESTS || status == StatusCode::SERVICE_UNAVAILABLE {
+        return SyncError::RateLimited {
+            message: format!("WebDAV {operation} rate limited with status {status}."),
+            retry_after_ms: parse_retry_after_ms(response),
+        };
+    }
+    webdav_status_error(operation, status)
+}
+
 fn webdav_status_error(operation: &str, status: StatusCode) -> SyncError {
     if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
         auth_error(format!(
             "WebDAV {operation} authentication failed with status {status}."
         ))
+    } else if status == StatusCode::TOO_MANY_REQUESTS || status == StatusCode::SERVICE_UNAVAILABLE {
+        SyncError::RateLimited {
+            message: format!("WebDAV {operation} rate limited with status {status}."),
+            retry_after_ms: None,
+        }
     } else {
         store_error(format!("WebDAV {operation} failed with status {status}."))
     }

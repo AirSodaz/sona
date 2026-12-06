@@ -743,8 +743,12 @@ fn config_repository_captures_only_portable_redacted_settings() {
         .map(|operation| operation.entity.id.as_str())
         .collect::<Vec<_>>();
     assert!(fields.contains(&"app-config::translationLanguage"));
-    assert!(fields.contains(&"app-config::llmSettings"));
-    assert!(fields.contains(&"app-config::asr"));
+    assert!(fields.contains(&"app-config::llm.providers"));
+    assert!(fields.contains(&"app-config::asr.providers"));
+    assert!(!fields.contains(&"app-config::llm.activeSelection"));
+    assert!(!fields.contains(&"app-config::asr.selections"));
+    assert!(!fields.contains(&"app-config::llmSettings"));
+    assert!(!fields.contains(&"app-config::asr"));
     assert!(!fields.contains(&"app-config::theme"));
     assert!(!fields.contains(&"app-config::microphoneId"));
     let serialized = serde_json::to_string(&pending).unwrap();
@@ -1032,20 +1036,28 @@ fn transcript_update_captures_a_whole_document_without_audio_fields() {
     )
     .unwrap();
 
-    let pending = sync
+    let pending: Vec<SyncOperation> = sync
         .load_pending_operations(SyncPresetV1::Content, 256, usize::MAX)
-        .unwrap();
+        .unwrap()
+        .into_iter()
+        .map(|mut op| {
+            op.source_sequence = 1;
+            op
+        })
+        .collect();
     assert!(pending.iter().any(|operation| {
-        operation.entity.kind == SyncEntityKind::HistoryTranscript
+        operation.entity.kind == SyncEntityKind::TranscriptSegment
+            && operation.entity.id.starts_with("history-1::")
             && matches!(
                 &operation.kind,
                 SyncOperationKind::SetField { field, value }
-                    if field == "document"
-                        && value.as_array().is_some_and(|segments| {
-                            segments.first().and_then(|segment| segment.get("text"))
-                                == Some(&json!("synced transcript"))
-                        })
+                    if field == "text" && value == &json!("synced transcript")
             )
+    }));
+    assert!(pending.iter().any(|operation| {
+        operation.entity.kind == SyncEntityKind::HistoryTranscript
+            && operation.entity.id == "history-1"
+            && operation.kind.field() == Some("segmentOrder")
     }));
     assert!(pending.iter().any(|operation| {
         operation.entity.kind == SyncEntityKind::HistoryItem
@@ -3151,4 +3163,280 @@ fn losing_remote_op_preserves_unapplied_domain_state_for_orphan_child() {
         })
         .expect("orphan child transcript should materialize once parent arrives");
     assert!(segments.contains("newer remote transcript"));
+}
+
+#[test]
+fn heterogeneous_config_isolates_engine_selections_and_localhost_custom_providers() {
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let mut scope = SyncScopeConfig::from_preset(SyncPresetV1::Full);
+    scope.sync_active_engine_selections = false;
+    let sync = RealSqliteSyncRepository::initialize_with_scope(
+        Arc::clone(&db),
+        Arc::new(FixedClock),
+        "vault-a",
+        "device-a",
+        SyncPresetV1::Full,
+        &scope,
+    )
+    .unwrap();
+    let config = SqliteAppConfigAdapter::new(Arc::clone(&db), Arc::new(FixedClock));
+
+    config
+        .save_config(&json!({
+            "language": "zh",
+            "maxConcurrent": 2,
+            "vadBufferSize": 512,
+            "llmSettings": {
+                "activeProvider": "ollama",
+                "providers": {
+                    "openai": { "apiKey": "local-secret", "apiHost": "https://api.openai.com" }
+                },
+                "customProviders": [
+                    { "id": "local-ollama", "baseUrl": "http://127.0.0.1:11434/v1" },
+                    { "id": "shared-vllm", "baseUrl": "https://llm.team.internal/v1" }
+                ],
+                "models": {},
+                "modelOrder": [],
+                "selections": { "summary": { "provider": "ollama" } }
+            },
+            "asr": {
+                "selections": { "realtime": { "engine": "sherpa-local" } },
+                "providers": { "online": { "deepgram": { "apiKey": "dg-local", "model": "nova-2" } } }
+            }
+        }))
+        .unwrap();
+
+    let pending = sync
+        .load_pending_operations_for_scope(&scope, 256, usize::MAX)
+        .unwrap();
+    let pending_ids: Vec<&str> = pending.iter().map(|op| op.entity.id.as_str()).collect();
+    assert!(pending_ids.contains(&"app-config::asr.providers"));
+    assert!(pending_ids.contains(&"app-config::llm.providers"));
+    assert!(!pending_ids.contains(&"app-config::asr.selections"));
+    assert!(!pending_ids.contains(&"app-config::llm.activeSelection"));
+    assert!(!pending_ids.contains(&"app-config::maxConcurrent"));
+    assert!(!pending_ids.contains(&"app-config::vadBufferSize"));
+
+    let serialized = serde_json::to_string(&pending).unwrap();
+    assert!(!serialized.contains("127.0.0.1:11434"));
+    assert!(serialized.contains("llm.team.internal"));
+
+    // Inbound remote llm.providers should preserve local activeProvider, local secret, and local Ollama.
+    let mut rem_llm_prov = field_operation(
+        "op-rem-llm-prov",
+        "device-b",
+        1,
+        SyncEntityKind::Setting,
+        "app-config::llm.providers",
+        "value",
+        json!({
+            "providers": { "openai": { "apiHost": "https://api.openai.com", "model": "gpt-4o" } },
+            "customProviders": [
+                { "id": "shared-vllm", "baseUrl": "https://llm2.team.internal/v1" }
+            ],
+            "models": { "openai": ["gpt-4o"] },
+            "modelOrder": ["gpt-4o"]
+        }),
+    );
+    rem_llm_prov.version.clock.physical_ms = 20_000;
+    let mut rem_llm_sel = field_operation(
+        "op-rem-llm-sel",
+        "device-b",
+        2,
+        SyncEntityKind::Setting,
+        "app-config::llm.activeSelection",
+        "value",
+        json!({ "activeProvider": "openai" }),
+    );
+    rem_llm_sel.version.clock.physical_ms = 20_000;
+    sync.apply_remote_segment_with_scope(
+        &scope,
+        &SyncRemoteSegment {
+            device_id: "device-b".to_string(),
+            sequence: 1,
+            cipher_hash: "hash-het".to_string(),
+            operations: vec![rem_llm_prov, rem_llm_sel],
+        },
+    )
+    .unwrap();
+
+    let stored = config.load_config().unwrap().unwrap();
+    assert_eq!(stored["llmSettings"]["activeProvider"], "ollama");
+    assert_eq!(
+        stored["llmSettings"]["providers"]["openai"]["apiKey"],
+        "local-secret"
+    );
+    assert_eq!(
+        stored["llmSettings"]["providers"]["openai"]["model"],
+        "gpt-4o"
+    );
+    assert!(
+        stored["llmSettings"]["customProviders"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["id"] == "local-ollama")
+    );
+}
+
+#[test]
+fn transcript_segment_orthogonal_and_disjoint_edits_merge_without_conflict() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = Arc::new(Database::open(temp.path()).unwrap());
+    let sync = RealSqliteSyncRepository::initialize(
+        Arc::clone(&db),
+        Arc::new(FixedClock),
+        "vault-a",
+        "device-a",
+        SyncPresetV1::Content,
+    )
+    .unwrap();
+    let history = SqliteHistoryStore::with_environment(
+        temp.path().to_path_buf(),
+        Arc::clone(&db),
+        Arc::new(FixedClock),
+        Arc::new(FixedHistoryIds),
+    );
+    let history_id = "history-seg-merge";
+    db.with_rw_transaction(|tx| {
+        tx.execute(
+            "INSERT INTO history_items (id, timestamp, title) VALUES (?1, 1, 'Meeting')",
+            [history_id],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let initial_segments: Vec<sona_core::transcription::transcript::TranscriptSegment> =
+        serde_json::from_value(json!([
+            { "id": "seg-1", "text": "hello", "start": 0.0, "end": 1.0, "isFinal": true },
+            { "id": "seg-2", "text": "world", "start": 1.0, "end": 2.0, "isFinal": true }
+        ]))
+        .unwrap();
+    HistoryMutationRepository::update_transcript(
+        &history,
+        HistoryUpdateTranscriptRequest {
+            history_id: history_id.to_string(),
+            segments: initial_segments.clone(),
+        },
+    )
+    .unwrap();
+
+    // Mark baseline as published on device-a so pending ops only reflect our local edit.
+    let pending: Vec<SyncOperation> = sync
+        .load_pending_operations(SyncPresetV1::Content, 256, usize::MAX)
+        .unwrap()
+        .into_iter()
+        .map(|mut op| {
+            op.source_sequence = 1;
+            op
+        })
+        .collect();
+    sync.mark_segment_published(&SyncPublishedSegment {
+        sequence: 1,
+        cipher_hash: "h-init".to_string(),
+        operations: pending,
+        encrypted_bytes: 128,
+    })
+    .unwrap();
+
+    // Local edits seg-1.text ONLY.
+    let mut edited = initial_segments;
+    edited[0].text = "hello edited locally".to_string();
+    HistoryMutationRepository::update_transcript(
+        &history,
+        HistoryUpdateTranscriptRequest {
+            history_id: history_id.to_string(),
+            segments: edited,
+        },
+    )
+    .unwrap();
+
+    // Concurrent remote edits seg-1.translation AND seg-2.text -> ZERO conflicts!
+    let mut rem_seg1_trans = field_operation(
+        "op-rem-seg1-trans",
+        "device-b",
+        1,
+        SyncEntityKind::TranscriptSegment,
+        &format!("{history_id}::seg-1"),
+        "translation",
+        json!("你好"),
+    );
+    rem_seg1_trans
+        .causal_context
+        .observed_sequences
+        .insert("device-a".to_string(), 1);
+    rem_seg1_trans.version.clock.physical_ms = 20_000;
+
+    let mut rem_seg2_text = field_operation(
+        "op-rem-seg2-text",
+        "device-b",
+        2,
+        SyncEntityKind::TranscriptSegment,
+        &format!("{history_id}::seg-2"),
+        "text",
+        json!("world edited remotely"),
+    );
+    rem_seg2_text
+        .causal_context
+        .observed_sequences
+        .insert("device-a".to_string(), 1);
+    rem_seg2_text.version.clock.physical_ms = 20_000;
+
+    let result = sync
+        .apply_remote_segment(&SyncRemoteSegment {
+            device_id: "device-b".to_string(),
+            sequence: 1,
+            cipher_hash: "h-rem".to_string(),
+            operations: vec![rem_seg1_trans, rem_seg2_text],
+        })
+        .unwrap();
+    assert_eq!(result.conflict_count, 0);
+
+    let stored_json: String = db
+        .with_connection(|c| {
+            c.query_row(
+                "SELECT segments FROM history_transcripts WHERE history_id = ?1",
+                [history_id],
+                |r| r.get(0),
+            )
+            .map_err(DatabaseError::QueryError)
+        })
+        .unwrap();
+    let merged: Vec<sona_core::transcription::transcript::TranscriptSegment> =
+        serde_json::from_str(&stored_json).unwrap();
+    assert_eq!(merged[0].text, "hello edited locally");
+    assert_eq!(merged[0].translation.as_deref(), Some("你好"));
+    assert_eq!(merged[1].text, "world edited remotely");
+
+    // Concurrent edit to SAME seg-1.text creates a single segment conflict, and KeepBoth snapshots it.
+    let mut conflicting_remote = field_operation(
+        "op-rem-seg1-text-conflict",
+        "device-b",
+        3,
+        SyncEntityKind::TranscriptSegment,
+        &format!("{history_id}::seg-1"),
+        "text",
+        json!("hello remote conflict"),
+    );
+    conflicting_remote.version.clock.physical_ms = 50_000;
+    let conflict_res = sync
+        .apply_remote_segment(&SyncRemoteSegment {
+            device_id: "device-b".to_string(),
+            sequence: 2,
+            cipher_hash: "h-rem-2".to_string(),
+            operations: vec![conflicting_remote],
+        })
+        .unwrap();
+    assert_eq!(conflict_res.conflict_count, 1);
+
+    let conflicts = sync.list_conflict_summaries().unwrap();
+    assert_eq!(conflicts.len(), 1);
+    assert_eq!(conflicts[0].entity.kind, SyncEntityKind::TranscriptSegment);
+    sync.resolve_conflict(
+        &conflicts[0].conflict_id,
+        SyncConflictResolution::KeepBoth,
+        60_000,
+    )
+    .unwrap();
+    assert_eq!(sync.list_conflict_summaries().unwrap().len(), 0);
 }

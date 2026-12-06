@@ -1565,6 +1565,8 @@ mod tests {
             conflict_count: 0,
             next_retry_at_ms: None,
             last_error: None,
+            protocol_version: None,
+            upgrade_available: false,
         };
 
         let error = validate_typescript_safe_integers(&status).unwrap_err();

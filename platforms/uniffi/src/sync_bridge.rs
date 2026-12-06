@@ -688,6 +688,17 @@ pub(crate) async fn upgrade_remote_vault_v1(
         .map_err(sync_error)
 }
 
+pub(crate) async fn upgrade_current_vault_v1(
+    context: impl Into<ContextSource>,
+    master_password: Arc<FfiSecret>,
+) -> SonaCoreBindingResult<FfiSyncStatusSnapshotV1> {
+    application(context)?
+        .upgrade_current_vault(master_password.expose())
+        .await
+        .map(Into::into)
+        .map_err(sync_error)
+}
+
 pub(crate) async fn unlock_v1(
     context: impl Into<ContextSource>,
     request: FfiSyncUnlockRequestV1,

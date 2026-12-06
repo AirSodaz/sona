@@ -177,6 +177,9 @@ describe('Sync & Recovery settings', () => {
     screen.getByLabelText('Server URL');
     screen.getByLabelText('Username');
     screen.getByLabelText('Password');
+    screen.getByRole('button', { name: 'Connect & Check Storage' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Configure manually' }));
     screen.getByLabelText('Master password');
     screen.getByRole('button', { name: 'Create Vault & Sync' });
     expect(screen.queryByRole('button', { name: 'Upload Backup' })).toBeNull();
@@ -201,12 +204,13 @@ describe('Sync & Recovery settings', () => {
     });
     render(<BackupSettingsSection />);
 
-    fireEvent.click(screen.getByRole('tab', { name: /Join Existing Vault/i }));
     fireEvent.change(screen.getByLabelText('Server URL'), {
       target: { value: 'https://dav.example.com' },
     });
     fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'sona' } });
     fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'provider-secret' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Configure manually' }));
+    fireEvent.click(screen.getByRole('button', { name: /Join existing vault/i }));
     fireEvent.change(screen.getByLabelText('Master password'), { target: { value: 'x' } });
 
     // Open advanced options and enter Vault ID

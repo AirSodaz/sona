@@ -21,6 +21,8 @@ fn status_contract_uses_stable_camel_case_json() {
         conflict_count: 2,
         next_retry_at_ms: None,
         last_error: None,
+        protocol_version: None,
+        upgrade_available: false,
     };
 
     assert_eq!(
@@ -37,6 +39,7 @@ fn status_contract_uses_stable_camel_case_json() {
                 "speakerProfiles": true,
                 "generalSettings": true,
                 "aiAndAsrConfigs": true,
+                "syncActiveEngineSelections": false,
                 "automationRules": false,
                 "mediaServers": false,
                 "credentials": {

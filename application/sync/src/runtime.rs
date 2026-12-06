@@ -4,18 +4,22 @@ use bytes::Bytes;
 use futures_util::stream::{self, StreamExt};
 use sha2::{Digest, Sha256};
 use sona_core::sync::{
-    MAX_SYNC_CLOCK_SKEW_MS, SyncCausalContext, SyncDeleteResult, SyncDeviceCursor, SyncError,
-    SyncLocalRepository, SyncLocalRuntimeState, SyncObject, SyncObjectKey, SyncObjectMetadata,
-    SyncObjectPrefix, SyncObjectStore, SyncPublishedCheckpoint, SyncPublishedSegment,
-    SyncPutResult, SyncRemoteSegment, SyncRunResult,
+    MAX_SYNC_CLOCK_SKEW_MS, SyncCausalContext, SyncConditionalGetResult, SyncDeleteResult,
+    SyncDeviceCursor, SyncError, SyncLocalRepository, SyncLocalRuntimeState, SyncObject,
+    SyncObjectKey, SyncObjectMetadata, SyncObjectPrefix, SyncObjectStore, SyncPublishedCheckpoint,
+    SyncPublishedSegment, SyncPutResult, SyncRemoteSegment, SyncRunResult,
 };
 
 use crate::{
     DeviceHeadV1, MAX_CHECKPOINT_PLAINTEXT_BYTES, MAX_SEGMENT_ENCODED_BYTES,
-    MAX_SEGMENT_OPERATIONS, SyncCheckpointV1, SyncSegmentV1, checkpoint_object_key,
-    crypto::{derive_device_registry_subkey, open_device_profile},
+    MAX_SEGMENT_OPERATIONS, SyncCheckpointV1, SyncSegmentV1, VaultManifestEntryV1, VaultManifestV1,
+    checkpoint_object_key,
+    crypto::{
+        derive_device_registry_subkey, open_device_profile, open_vault_manifest,
+        seal_vault_manifest,
+    },
     device_head_object_key, open_device_head, open_json, open_json_with_limit,
-    protocol::device_profile_object_key,
+    protocol::{device_profile_object_key, vault_manifest_object_key},
     seal_device_head, seal_json, seal_json_with_limit, segment_object_key,
     should_publish_checkpoint,
 };
@@ -175,6 +179,12 @@ pub async fn load_remote_state_for_join(
     Ok(batches)
 }
 
+#[derive(Clone, Debug)]
+pub struct CachedVaultManifest {
+    pub etag: Option<String>,
+    pub manifest: VaultManifestV1,
+}
+
 #[derive(Default)]
 struct RemoteDiscovery {
     remote_device_objects: Vec<SyncObjectMetadata>,
@@ -204,7 +214,8 @@ impl<'a> SyncRuntime<'a> {
     }
 
     pub async fn run_at(&self, now_ms: u64) -> Result<SyncRunResult, SyncError> {
-        self.run_internal(now_ms, false, None).await
+        let (result, _) = self.run_internal(now_ms, false, None, None, false).await?;
+        Ok(result)
     }
 
     /// Runs a sync cycle reusing an already-fetched local `head.sync` object (e.g. from revocation check).
@@ -213,14 +224,34 @@ impl<'a> SyncRuntime<'a> {
         now_ms: u64,
         prefetched_local_head: Option<Option<SyncObject>>,
     ) -> Result<SyncRunResult, SyncError> {
-        self.run_internal(now_ms, false, prefetched_local_head)
-            .await
+        let (result, _) = self
+            .run_internal(now_ms, false, prefetched_local_head, None, false)
+            .await?;
+        Ok(result)
+    }
+
+    pub async fn run_with_manifest_at(
+        &self,
+        now_ms: u64,
+        prefetched_local_head: Option<Option<SyncObject>>,
+        cached_manifest: Option<CachedVaultManifest>,
+        manifest_enabled: bool,
+    ) -> Result<(SyncRunResult, Option<CachedVaultManifest>), SyncError> {
+        self.run_internal(
+            now_ms,
+            false,
+            prefetched_local_head,
+            cached_manifest,
+            manifest_enabled,
+        )
+        .await
     }
 
     /// Pulls and applies remote checkpoints and segments without pushing local
     /// operations, checkpoints, or device head metadata.
     pub async fn run_pull_only_at(&self, now_ms: u64) -> Result<SyncRunResult, SyncError> {
-        self.run_internal(now_ms, true, None).await
+        let (result, _) = self.run_internal(now_ms, true, None, None, false).await?;
+        Ok(result)
     }
 
     async fn run_internal(
@@ -228,19 +259,111 @@ impl<'a> SyncRuntime<'a> {
         now_ms: u64,
         pull_only: bool,
         prefetched_local_head: Option<Option<SyncObject>>,
-    ) -> Result<SyncRunResult, SyncError> {
+        cached_manifest: Option<CachedVaultManifest>,
+        manifest_enabled: bool,
+    ) -> Result<(SyncRunResult, Option<CachedVaultManifest>), SyncError> {
         let mut state = self.local.load_runtime_state()?;
         validate_runtime_state(&state)?;
         let mut result = SyncRunResult::default();
+        let mut active_manifest = cached_manifest;
+        let mut manifest_was_not_found = false;
 
-        let discovery = self.discover_remote_devices(&state, now_ms).await?;
+        if manifest_enabled && !pull_only {
+            let manifest_key = vault_manifest_object_key(&state.vault_id)?;
+            let if_none_match = active_manifest
+                .as_ref()
+                .and_then(|cached| cached.etag.as_deref());
+            match self
+                .remote
+                .get_if_modified(&manifest_key, if_none_match)
+                .await?
+            {
+                SyncConditionalGetResult::NotModified => {
+                    if let Some(cached) = active_manifest.as_ref() {
+                        if cached
+                            .manifest
+                            .devices
+                            .get(&state.device_id)
+                            .is_some_and(|entry| entry.revoked_at_ms.is_some())
+                        {
+                            return Err(protocol_error(
+                                "This sync device has been removed from the vault.",
+                            ));
+                        }
+                        if !manifest_has_unpulled_remote_changes(&cached.manifest, &state)
+                            && !self.has_pending_local_publish(&state)?
+                        {
+                            return Ok((result, active_manifest));
+                        }
+                    }
+                }
+                SyncConditionalGetResult::Found(object) => {
+                    let registry_subkey =
+                        derive_device_registry_subkey(self.vault_key, &state.vault_id)?;
+                    let manifest =
+                        open_vault_manifest(&registry_subkey, &state.vault_id, &object.bytes)?;
+                    if manifest
+                        .devices
+                        .get(&state.device_id)
+                        .is_some_and(|entry| entry.revoked_at_ms.is_some())
+                    {
+                        return Err(protocol_error(
+                            "This sync device has been removed from the vault.",
+                        ));
+                    }
+                    let next_cached = CachedVaultManifest {
+                        etag: object.metadata.etag,
+                        manifest,
+                    };
+                    let remote_changes =
+                        manifest_has_unpulled_remote_changes(&next_cached.manifest, &state);
+                    let local_publish = self.has_pending_local_publish(&state)?;
+                    let entry_in_sync =
+                        manifest_local_entry_matches(&next_cached.manifest, &state, &result);
+                    active_manifest = Some(next_cached);
+                    if !remote_changes && !local_publish && entry_in_sync {
+                        return Ok((result, active_manifest));
+                    }
+                }
+                SyncConditionalGetResult::NotFound => {
+                    active_manifest = None;
+                    manifest_was_not_found = true;
+                }
+            }
+        }
+
+        let discovery = if let Some(cached) = active_manifest.as_ref()
+            && manifest_enabled
+            && !pull_only
+            && !manifest_has_unpulled_remote_changes(&cached.manifest, &state)
+            && !can_publish_checkpoint_now(&state)
+        {
+            RemoteDiscovery {
+                remote_device_objects: Vec::new(),
+                remote_device_ids: cached
+                    .manifest
+                    .devices
+                    .keys()
+                    .filter(|id| {
+                        *id != &state.device_id
+                            && cached.manifest.devices[*id].revoked_at_ms.is_none()
+                    })
+                    .cloned()
+                    .collect(),
+                peer_heads: BTreeMap::new(),
+                legacy_peers: BTreeSet::new(),
+                local_device_listed: cached.manifest.devices.contains_key(&state.device_id),
+            }
+        } else {
+            self.discover_remote_devices(&state, now_ms).await?
+        };
 
         self.pull_remote_checkpoints(&mut state, &discovery.remote_device_objects, &mut result)
             .await?;
         self.pull_remote_segments(&mut state, &discovery.remote_device_objects, &mut result)
             .await?;
         if pull_only {
-            return Ok(result);
+            return Ok((result, active_manifest));
         }
 
         let mut local_device_objects: Option<Vec<SyncObjectMetadata>> = None;
@@ -273,7 +396,144 @@ impl<'a> SyncRuntime<'a> {
         )
         .await?;
 
-        Ok(result)
+        if manifest_enabled
+            && (result.pushed_segment_count > 0
+                || result.checkpoint_published
+                || manifest_was_not_found
+                || active_manifest.as_ref().is_none_or(|cached| {
+                    !manifest_local_entry_matches(&cached.manifest, &state, &result)
+                }))
+        {
+            match self
+                .publish_manifest_for_state(
+                    &state,
+                    &discovery,
+                    active_manifest.as_ref(),
+                    now_ms,
+                    &result,
+                )
+                .await
+            {
+                Ok(updated) => active_manifest = Some(updated),
+                Err(SyncError::TransientConflict(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+
+        Ok((result, active_manifest))
+    }
+
+    fn has_pending_local_publish(&self, state: &SyncLocalRuntimeState) -> Result<bool, SyncError> {
+        if can_publish_checkpoint_now(state) {
+            return Ok(true);
+        }
+        let pending = self.local.load_pending_operations_for_scope(
+            &state.scope,
+            1,
+            MAX_SEGMENT_ENCODED_BYTES,
+        )?;
+        Ok(!pending.is_empty())
+    }
+
+    async fn publish_manifest_for_state(
+        &self,
+        state: &SyncLocalRuntimeState,
+        discovery: &RemoteDiscovery,
+        current: Option<&CachedVaultManifest>,
+        now_ms: u64,
+        result: &SyncRunResult,
+    ) -> Result<CachedVaultManifest, SyncError> {
+        let manifest_key = vault_manifest_object_key(&state.vault_id)?;
+        let registry_subkey = derive_device_registry_subkey(self.vault_key, &state.vault_id)?;
+        let latest_segment_sequence = state.next_sequence.checked_sub(1).filter(|seq| *seq > 0);
+        let latest_checkpoint_sequence = if result.checkpoint_published {
+            latest_segment_sequence
+        } else {
+            state.last_checkpoint_sequence
+        };
+
+        let mut base_etag = current.and_then(|c| c.etag.clone());
+        let mut manifest = current
+            .map(|c| c.manifest.clone())
+            .unwrap_or_else(|| VaultManifestV1 {
+                vault_id: state.vault_id.clone(),
+                updated_at_ms: now_ms,
+                devices: BTreeMap::new(),
+            });
+
+        for attempt in 0..3 {
+            if attempt > 0 || (current.is_some() && base_etag.is_none()) {
+                match self.remote.get(&manifest_key).await? {
+                    Some(obj) => {
+                        manifest =
+                            open_vault_manifest(&registry_subkey, &state.vault_id, &obj.bytes)?;
+                        base_etag = obj.metadata.etag;
+                    }
+                    None => {
+                        manifest = VaultManifestV1 {
+                            vault_id: state.vault_id.clone(),
+                            updated_at_ms: now_ms,
+                            devices: BTreeMap::new(),
+                        };
+                        base_etag = None;
+                    }
+                }
+            }
+
+            for (peer_id, head) in &discovery.peer_heads {
+                manifest
+                    .devices
+                    .entry(peer_id.clone())
+                    .or_insert_with(|| VaultManifestEntryV1 {
+                        latest_segment_sequence: head.latest_segment_sequence,
+                        latest_checkpoint_sequence: head.latest_checkpoint_sequence,
+                        updated_at_ms: head.updated_at_ms,
+                        revoked_at_ms: head.revoked_at_ms,
+                    });
+            }
+
+            if let Some(existing) = manifest.devices.get(&state.device_id)
+                && existing.revoked_at_ms.is_some()
+            {
+                return Err(protocol_error(
+                    "This sync device has been removed from the vault.",
+                ));
+            }
+
+            manifest.devices.insert(
+                state.device_id.clone(),
+                VaultManifestEntryV1 {
+                    latest_segment_sequence,
+                    latest_checkpoint_sequence,
+                    updated_at_ms: now_ms,
+                    revoked_at_ms: None,
+                },
+            );
+            manifest.updated_at_ms = now_ms;
+
+            let sealed = Bytes::from(seal_vault_manifest(
+                &registry_subkey,
+                &state.vault_id,
+                &manifest,
+            )?);
+            let put_result = match base_etag.as_deref() {
+                None => self.remote.put_if_absent(&manifest_key, sealed).await?,
+                Some(etag) => {
+                    self.remote
+                        .compare_and_swap(&manifest_key, Some(etag), sealed)
+                        .await?
+                }
+            };
+            match put_result {
+                SyncPutResult::Created { etag } => {
+                    return Ok(CachedVaultManifest { etag, manifest });
+                }
+                SyncPutResult::AlreadyExists { .. } | SyncPutResult::Conflict { .. } => continue,
+            }
+        }
+        Err(transient_conflict(
+            "Remote vault manifest changed concurrently; retry sync.",
+        ))
     }
 
     async fn discover_remote_devices(
@@ -788,24 +1048,10 @@ impl<'a> SyncRuntime<'a> {
         now_ms: u64,
         result: &mut SyncRunResult,
     ) -> Result<(), SyncError> {
-        if !state.checkpoint_required
-            && !should_publish_checkpoint(
-                state.operations_since_checkpoint,
-                state.bytes_since_checkpoint,
-            )
-        {
+        if !can_publish_checkpoint_now(state) {
             return Ok(());
         }
         let sequence = state.next_sequence.saturating_sub(1);
-        if sequence == 0 {
-            // Device has not published any segment yet (e.g. fresh/empty device joining a vault).
-            return Ok(());
-        }
-        if state.last_checkpoint_sequence == Some(sequence) {
-            // A checkpoint already covers this sequence; wait until a newer segment is published
-            // before emitting an updated snapshot so immutable checkpoint keys never collide.
-            return Ok(());
-        }
         self.maybe_prune_expired_tombstones(state, discovery, now_ms)
             .await?;
 
@@ -1516,4 +1762,101 @@ fn protocol_error(message: impl Into<String>) -> SyncError {
 
 fn transient_conflict(message: impl Into<String>) -> SyncError {
     SyncError::TransientConflict(message.into())
+}
+
+fn can_publish_checkpoint_now(state: &SyncLocalRuntimeState) -> bool {
+    if !state.checkpoint_required
+        && !should_publish_checkpoint(
+            state.operations_since_checkpoint,
+            state.bytes_since_checkpoint,
+        )
+    {
+        return false;
+    }
+    let sequence = state.next_sequence.saturating_sub(1);
+    sequence > 0 && state.last_checkpoint_sequence != Some(sequence)
+}
+
+fn manifest_has_unpulled_remote_changes(
+    manifest: &VaultManifestV1,
+    state: &SyncLocalRuntimeState,
+) -> bool {
+    manifest.devices.iter().any(|(device_id, entry)| {
+        if device_id == &state.device_id {
+            return false;
+        }
+        let local_cursor = state
+            .remote_cursors
+            .get(device_id)
+            .map_or(0, |cursor| cursor.sequence);
+        entry.latest_segment_sequence.unwrap_or(0) > local_cursor
+            || entry.latest_checkpoint_sequence.unwrap_or(0) > local_cursor
+    })
+}
+
+fn manifest_local_entry_matches(
+    manifest: &VaultManifestV1,
+    state: &SyncLocalRuntimeState,
+    result: &SyncRunResult,
+) -> bool {
+    let Some(entry) = manifest.devices.get(&state.device_id) else {
+        return false;
+    };
+    let latest_segment_sequence = state.next_sequence.checked_sub(1).filter(|seq| *seq > 0);
+    let latest_checkpoint_sequence = if result.checkpoint_published {
+        latest_segment_sequence
+    } else {
+        state.last_checkpoint_sequence
+    };
+    entry.latest_segment_sequence == latest_segment_sequence
+        && entry.latest_checkpoint_sequence == latest_checkpoint_sequence
+        && entry.revoked_at_ms.is_none()
+}
+
+pub async fn update_manifest_device_revocation(
+    store: &dyn SyncObjectStore,
+    vault_key: &[u8],
+    vault_id: &str,
+    device_id: &str,
+    revoked_at_ms: Option<u64>,
+    updated_at_ms: u64,
+) -> Result<(), SyncError> {
+    let subkey = derive_device_registry_subkey(vault_key, vault_id)?;
+    let manifest_key = vault_manifest_object_key(vault_id)?;
+    for _ in 0..3 {
+        let Some(obj) = store.get(&manifest_key).await? else {
+            return Ok(());
+        };
+        let Ok(mut manifest) = open_vault_manifest(&subkey, vault_id, &obj.bytes) else {
+            return Ok(());
+        };
+        let entry = manifest
+            .devices
+            .entry(device_id.to_string())
+            .or_insert_with(|| VaultManifestEntryV1 {
+                latest_segment_sequence: None,
+                latest_checkpoint_sequence: None,
+                updated_at_ms,
+                revoked_at_ms: None,
+            });
+        entry.revoked_at_ms = revoked_at_ms;
+        entry.updated_at_ms = updated_at_ms;
+        manifest.updated_at_ms = updated_at_ms;
+        let bytes = Bytes::from(seal_vault_manifest(&subkey, vault_id, &manifest)?);
+        let outcome = match obj.metadata.etag.as_deref() {
+            Some(etag) => {
+                store
+                    .compare_and_swap(&manifest_key, Some(etag), bytes)
+                    .await?
+            }
+            None => return Ok(()),
+        };
+        match outcome {
+            SyncPutResult::Created { .. } => return Ok(()),
+            SyncPutResult::AlreadyExists { .. } | SyncPutResult::Conflict { .. } => continue,
+        }
+    }
+    Err(transient_conflict(
+        "Remote vault manifest changed concurrently while updating revocation; retry later.",
+    ))
 }

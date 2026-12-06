@@ -32,8 +32,6 @@ const PORTABLE_CONFIG_FIELDS: &[&str] = &[
     "batchVadEnabled",
     "vadBufferSize",
     "maxConcurrent",
-    "llmSettings",
-    "asr",
     "mediaServers",
     "activeMediaServerId",
     "summaryEnabled",
@@ -101,8 +99,7 @@ fn record_portable_config_sync(
             continue;
         };
         let value = match *field {
-            "asr" => redact_sensitive_config(value, true),
-            "llmSettings" | "mediaServers" => redact_sensitive_config(value, false),
+            "mediaServers" => redact_sensitive_config(value, false),
             _ => value.clone(),
         };
         let _ = record_config_field(
@@ -115,7 +112,109 @@ fn record_portable_config_sync(
             prev_scope,
         )?;
     }
+    if let Some(asr) = object.get("asr").and_then(Value::as_object) {
+        if let Some(providers) = asr.get("providers") {
+            let _ = record_config_field(
+                tx,
+                SyncEntityKind::Setting,
+                "app-config::asr.providers",
+                "value",
+                sanitize_portable_providers(&redact_sensitive_config(providers, true)),
+                now_ms,
+                prev_scope,
+            )?;
+        }
+        if let Some(selections) = asr.get("selections") {
+            let _ = record_config_field(
+                tx,
+                SyncEntityKind::Setting,
+                "app-config::asr.selections",
+                "value",
+                redact_sensitive_config(selections, true),
+                now_ms,
+                prev_scope,
+            )?;
+        }
+    }
+    if let Some(llm) = object.get("llmSettings").and_then(Value::as_object) {
+        let mut llm_providers = serde_json::Map::new();
+        for key in ["providers", "customProviders", "models", "modelOrder"] {
+            if let Some(val) = llm.get(key) {
+                let sanitized = sanitize_portable_providers(&redact_sensitive_config(val, false));
+                llm_providers.insert(key.to_string(), sanitized);
+            }
+        }
+        if !llm_providers.is_empty() {
+            let _ = record_config_field(
+                tx,
+                SyncEntityKind::Setting,
+                "app-config::llm.providers",
+                "value",
+                Value::Object(llm_providers),
+                now_ms,
+                prev_scope,
+            )?;
+        }
+        let mut llm_selection = serde_json::Map::new();
+        for key in ["activeProvider", "selections"] {
+            if let Some(val) = llm.get(key) {
+                llm_selection.insert(key.to_string(), val.clone());
+            }
+        }
+        if !llm_selection.is_empty() {
+            let _ = record_config_field(
+                tx,
+                SyncEntityKind::Setting,
+                "app-config::llm.activeSelection",
+                "value",
+                Value::Object(llm_selection),
+                now_ms,
+                prev_scope,
+            )?;
+        }
+    }
     Ok(())
+}
+
+fn is_localhost_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.contains("://localhost")
+        || lower.contains("://127.0.0.1")
+        || lower.contains("://[::1]")
+        || lower.contains("://0.0.0.0")
+}
+
+fn sanitize_portable_providers(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .filter(|(_, val)| {
+                    !val.as_object().is_some_and(|obj| {
+                        ["baseUrl", "apiHost", "endpoint", "url"]
+                            .iter()
+                            .filter_map(|k| obj.get(*k).and_then(Value::as_str))
+                            .any(is_localhost_url)
+                    })
+                })
+                .map(|(k, v)| (k.clone(), sanitize_portable_providers(v)))
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .filter(|val| {
+                    !val.as_object().is_some_and(|obj| {
+                        ["baseUrl", "apiHost", "endpoint", "url"]
+                            .iter()
+                            .filter_map(|k| obj.get(*k).and_then(Value::as_str))
+                            .any(is_localhost_url)
+                    })
+                })
+                .map(sanitize_portable_providers)
+                .collect(),
+        ),
+        _ => value.clone(),
+    }
 }
 
 fn redact_sensitive_config(value: &Value, strip_paths: bool) -> Value {

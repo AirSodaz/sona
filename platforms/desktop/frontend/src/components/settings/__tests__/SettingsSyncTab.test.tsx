@@ -90,14 +90,13 @@ describe('SettingsSyncTab', () => {
     });
   }
 
-  it('renders 3-way setup flow directly when vault is disabled', () => {
+  it('renders 2-tab setup wizard directly when vault is disabled', () => {
     render(<SettingsSyncTab isVisible={true} />);
 
-    expect(screen.getByRole('tab', { name: /Create New Vault/i })).toBeDefined();
-    expect(screen.getByRole('tab', { name: /Join Existing Vault/i })).toBeDefined();
+    expect(screen.getByRole('tab', { name: /Connect Cloud Storage/i })).toBeDefined();
     expect(screen.getByRole('tab', { name: /Pair via QR \/ Code/i })).toBeDefined();
     expect(screen.getByLabelText(/Server URL/i)).toBeDefined();
-    expect(screen.getByLabelText(/^Master password$/i)).toBeDefined();
+    expect(screen.getByRole('button', { name: /Connect & Check Storage/i })).toBeDefined();
     expect(screen.getAllByText(/Nutstore|坚果云/i).length).toBeGreaterThanOrEqual(1);
   });
 

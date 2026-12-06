@@ -11,9 +11,9 @@ use reqwest::{Client, Method, Response, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sona_core::sync::{
-    Bytes, SyncChildPrefixList, SyncDeleteResult, SyncError, SyncListPage, SyncObject,
-    SyncObjectKey, SyncObjectMetadata, SyncObjectPrefix, SyncObjectStore,
-    SyncObjectStoreCapabilities, SyncProviderDescriptor, SyncPutResult,
+    Bytes, SyncChildPrefixList, SyncConditionalGetResult, SyncDeleteResult, SyncError,
+    SyncListPage, SyncObject, SyncObjectKey, SyncObjectMetadata, SyncObjectPrefix, SyncObjectStore,
+    SyncObjectStoreCapabilities, SyncProviderDescriptor, SyncProviderRateLimitHint, SyncPutResult,
 };
 use sona_sync::{SyncProvider, SyncProviderFactory};
 use url::Url;
@@ -25,12 +25,17 @@ const MAX_OBJECT_BYTES: usize = 72 * 1024 * 1024; // 72MB limit, same as WebDAV
 const PROBE_PREFIX: &str = ".sona-sync-probe";
 const MAX_RATE_LIMIT_RETRIES: usize = 2;
 
+fn parse_retry_after_ms(headers: &HeaderMap) -> Option<u64> {
+    headers
+        .get("Retry-After")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .map(|seconds| seconds.saturating_mul(1_000))
+}
+
 fn retry_delay(response: &Response, attempt: usize) -> std::time::Duration {
-    if let Some(header_value) = response.headers().get("Retry-After")
-        && let Ok(header_str) = header_value.to_str()
-        && let Ok(seconds) = header_str.trim().parse::<u64>()
-    {
-        std::time::Duration::from_secs(seconds.clamp(1, 5))
+    if let Some(ms) = parse_retry_after_ms(response.headers()) {
+        std::time::Duration::from_millis(ms.clamp(1_000, 5_000))
     } else {
         match attempt {
             0 => std::time::Duration::from_millis(500),
@@ -421,6 +426,13 @@ impl S3ObjectStore {
                 tokio::time::sleep(delay).await;
                 continue;
             }
+            if resp.status() == StatusCode::TOO_MANY_REQUESTS {
+                let retry_after_ms = parse_retry_after_ms(resp.headers());
+                return Err(SyncError::RateLimited {
+                    message: format!("S3 request rate limited (HTTP {})", resp.status().as_u16()),
+                    retry_after_ms,
+                });
+            }
             break resp;
         };
 
@@ -730,15 +742,46 @@ impl SyncObjectStore for S3ObjectStore {
         }))
     }
 
+    fn rate_limit_hint(&self) -> SyncProviderRateLimitHint {
+        SyncProviderRateLimitHint {
+            min_poll_interval_ms: 15_000,
+            recommended_poll_interval_ms: 45_000,
+            max_concurrent_requests: 6,
+        }
+    }
+
     async fn get(&self, key: &SyncObjectKey) -> Result<Option<SyncObject>, SyncError> {
+        match self.get_if_modified(key, None).await? {
+            SyncConditionalGetResult::Found(object) => Ok(Some(object)),
+            SyncConditionalGetResult::NotFound | SyncConditionalGetResult::NotModified => Ok(None),
+        }
+    }
+
+    async fn get_if_modified(
+        &self,
+        key: &SyncObjectKey,
+        if_none_match_etag: Option<&str>,
+    ) -> Result<SyncConditionalGetResult, SyncError> {
         let (url, uri_path) = self.resolve_object_url_and_path(key.as_str())?;
+        let mut extra_headers = BTreeMap::new();
+        if let Some(etag) = if_none_match_etag {
+            let quoted = if etag.starts_with('"') && etag.ends_with('"') {
+                etag.to_string()
+            } else {
+                format!("\"{etag}\"")
+            };
+            extra_headers.insert("if-none-match".to_string(), quoted);
+        }
         let resp = self
-            .send_signed_request(Method::GET, url, &uri_path, &[], &BTreeMap::new(), None)
+            .send_signed_request(Method::GET, url, &uri_path, &[], &extra_headers, None)
             .await?;
 
         let status = resp.status();
+        if status == StatusCode::NOT_MODIFIED {
+            return Ok(SyncConditionalGetResult::NotModified);
+        }
         if status == StatusCode::NOT_FOUND {
-            return Ok(None);
+            return Ok(SyncConditionalGetResult::NotFound);
         }
 
         if !status.is_success() {
@@ -746,7 +789,7 @@ impl SyncObjectStore for S3ObjectStore {
             if let Ok(err) = parse_error_response(&body_text)
                 && err.code == "NoSuchKey"
             {
-                return Ok(None);
+                return Ok(SyncConditionalGetResult::NotFound);
             }
             return Err(s3_status_error("GetObject", status, &body_text));
         }
@@ -790,7 +833,7 @@ impl SyncObjectStore for S3ObjectStore {
             bytes.extend_from_slice(&chunk);
         }
 
-        Ok(Some(SyncObject {
+        Ok(SyncConditionalGetResult::Found(SyncObject {
             metadata: SyncObjectMetadata {
                 key: key.clone(),
                 etag,
@@ -1044,6 +1087,12 @@ fn s3_status_error(operation: &str, status: StatusCode, body_text: &str) -> Sync
         if is_http_auth || is_s3_auth_error_code(&err.code) {
             return SyncError::ObjectStoreAuth(message);
         }
+        if err.code == "SlowDown" || err.code == "Throttling" || err.code == "ThrottlingException" {
+            return SyncError::RateLimited {
+                message,
+                retry_after_ms: None,
+            };
+        }
         return store_error(message);
     }
     let message = if body_text.is_empty() {
@@ -1051,7 +1100,12 @@ fn s3_status_error(operation: &str, status: StatusCode, body_text: &str) -> Sync
     } else {
         format!("S3 {operation} failed with status {status}: {body_text}")
     };
-    if is_http_auth {
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        SyncError::RateLimited {
+            message,
+            retry_after_ms: None,
+        }
+    } else if is_http_auth {
         SyncError::ObjectStoreAuth(message)
     } else {
         store_error(message)

@@ -87,7 +87,8 @@ internal fun prefillEndpointForPreset(defaultEndpoint: String): String =
     if ('<' in defaultEndpoint) "" else defaultEndpoint
 
 internal data class SyncSetupFormState(
-    val setupMode: String = "create",
+    val setupMode: String = "storage",
+    val resolvedAction: String = "configure",
     val protocolType: SyncProtocolType = SyncProtocolType.WEBDAV,
     val selectedWebDavPreset: WellKnownSyncProviderId = WellKnownSyncProviderId.NUTSTORE,
     val serverUrl: String = SYNC_PROVIDER_PRESETS.first().defaultServerUrl,
@@ -165,6 +166,15 @@ internal fun SyncSetupSection(
         onClearTestStatus()
         onFormChange(updated)
     }
+    val updateStorageForm: (SyncSetupFormState) -> Unit = { updated ->
+        updateForm(
+            if (updated.resolvedAction != "configure") {
+                updated.copy(resolvedAction = "configure", vaultId = "")
+            } else {
+                updated
+            },
+        )
+    }
 
     val validateProviderFields: () -> Int? = {
         when (form.protocolType) {
@@ -199,7 +209,7 @@ internal fun SyncSetupSection(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
-    // 1. 3-Way Setup Mode Selector (Create Vault | Join Vault | Pair Code / QR)
+    // 1. 2-Way Setup Mode Selector (Connect Cloud Storage | Pair via QR / Code)
     InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
@@ -207,8 +217,7 @@ internal fun SyncSetupSection(
         ) {
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                 val modes = listOf(
-                    "create" to R.string.sync_mode_create_title,
-                    "join" to R.string.sync_mode_join_title,
+                    "storage" to R.string.sync_mode_storage_title,
                     "pair" to R.string.sync_mode_pair_title,
                 )
                 modes.forEachIndexed { idx, (modeId, labelRes) ->
@@ -216,12 +225,7 @@ internal fun SyncSetupSection(
                         selected = form.setupMode == modeId,
                         onClick = {
                             validationErrorRes = null
-                            onFormChange(
-                                form.copy(
-                                    setupMode = modeId,
-                                    unlockMethod = if (modeId == "create") "password" else form.unlockMethod,
-                                ),
-                            )
+                            onFormChange(form.copy(setupMode = modeId))
                         },
                         enabled = !state.busy,
                         shape = SegmentedButtonDefaults.itemShape(index = idx, count = modes.size),
@@ -235,9 +239,8 @@ internal fun SyncSetupSection(
             Text(
                 text = stringResource(
                     when (form.setupMode) {
-                        "join" -> R.string.sync_mode_join_hint
                         "pair" -> R.string.sync_mode_pair_hint
-                        else -> R.string.sync_mode_create_hint
+                        else -> R.string.sync_mode_storage_hint
                     },
                 ),
                 style = MaterialTheme.typography.bodySmall,
@@ -323,7 +326,7 @@ internal fun SyncSetupSection(
                 ) {
                     SegmentedButton(
                         selected = form.protocolType == SyncProtocolType.S3,
-                        onClick = { updateForm(form.copy(protocolType = SyncProtocolType.S3)) },
+                        onClick = { updateStorageForm(form.copy(protocolType = SyncProtocolType.S3)) },
                         enabled = !state.busy,
                         shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
                         contentPadding = SyncSegmentedButtonContentPadding,
@@ -333,7 +336,7 @@ internal fun SyncSetupSection(
                     }
                     SegmentedButton(
                         selected = form.protocolType == SyncProtocolType.WEBDAV,
-                        onClick = { updateForm(form.copy(protocolType = SyncProtocolType.WEBDAV)) },
+                        onClick = { updateStorageForm(form.copy(protocolType = SyncProtocolType.WEBDAV)) },
                         enabled = !state.busy,
                         shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
                         contentPadding = SyncSegmentedButtonContentPadding,
@@ -367,7 +370,7 @@ internal fun SyncSetupSection(
                     OutlinedTextField(
                         value = form.s3Endpoint,
                         onValueChange = { endpoint ->
-                            updateForm(
+                            updateStorageForm(
                                 form.copy(
                                     s3Endpoint = endpoint,
                                     selectedS3Preset = detectS3ProviderPresetId(endpoint),
@@ -392,7 +395,7 @@ internal fun SyncSetupSection(
 
                     OutlinedTextField(
                         value = form.s3Bucket,
-                        onValueChange = { updateForm(form.copy(s3Bucket = it)) },
+                        onValueChange = { updateStorageForm(form.copy(s3Bucket = it)) },
                         enabled = !state.busy,
                         label = { Text(stringResource(R.string.sync_s3_bucket)) },
                         placeholder = { Text("sona-sync") },
@@ -410,7 +413,7 @@ internal fun SyncSetupSection(
 
                     OutlinedTextField(
                         value = form.s3Region,
-                        onValueChange = { updateForm(form.copy(s3Region = it)) },
+                        onValueChange = { updateStorageForm(form.copy(s3Region = it)) },
                         enabled = !state.busy,
                         label = { Text(stringResource(R.string.sync_s3_region)) },
                         placeholder = { Text("us-east-1") },
@@ -429,7 +432,7 @@ internal fun SyncSetupSection(
 
                     OutlinedTextField(
                         value = form.s3AccessKeyId,
-                        onValueChange = { updateForm(form.copy(s3AccessKeyId = it)) },
+                        onValueChange = { updateStorageForm(form.copy(s3AccessKeyId = it)) },
                         enabled = !state.busy,
                         label = { Text(stringResource(R.string.sync_s3_access_key_id)) },
                         placeholder = { Text(activeS3Preset?.accessKeyPlaceholder ?: "Access Key ID") },
@@ -447,7 +450,7 @@ internal fun SyncSetupSection(
 
                     SecretField(
                         value = form.s3SecretAccessKey,
-                        onChange = { updateForm(form.copy(s3SecretAccessKey = it)) },
+                        onChange = { updateStorageForm(form.copy(s3SecretAccessKey = it)) },
                         labelRes = R.string.sync_s3_secret_access_key,
                         enabled = !state.busy,
                         imeAction = ImeAction.Next,
@@ -483,7 +486,7 @@ internal fun SyncSetupSection(
                     OutlinedTextField(
                         value = form.serverUrl,
                         onValueChange = { url ->
-                            updateForm(
+                            updateStorageForm(
                                 form.copy(
                                     serverUrl = url,
                                     selectedWebDavPreset = detectProviderPresetId(url),
@@ -508,7 +511,7 @@ internal fun SyncSetupSection(
 
                     OutlinedTextField(
                         value = form.username,
-                        onValueChange = { updateForm(form.copy(username = it)) },
+                        onValueChange = { updateStorageForm(form.copy(username = it)) },
                         enabled = !state.busy,
                         label = { Text(stringResource(R.string.sync_username)) },
                         placeholder = { Text(activeWebDavPreset?.usernamePlaceholder ?: "user@example.com") },
@@ -527,7 +530,7 @@ internal fun SyncSetupSection(
 
                     SecretField(
                         value = form.webDavPassword,
-                        onChange = { updateForm(form.copy(webDavPassword = it)) },
+                        onChange = { updateStorageForm(form.copy(webDavPassword = it)) },
                         labelRes = R.string.sync_provider_password,
                         enabled = !state.busy,
                         imeAction = ImeAction.Next,
@@ -614,51 +617,160 @@ internal fun SyncSetupSection(
                     }
                 }
             }
-            if (form.setupMode == "join") {
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp))
+            if (form.resolvedAction != "configure") {
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp))
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 18.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    OutlinedTextField(
-                        value = form.vaultId,
-                        onValueChange = {
-                            validationErrorRes = null
-                            onFormChange(form.copy(vaultId = it))
-                        },
-                        enabled = !state.busy,
-                        label = { Text(stringResource(R.string.sync_vault_id)) },
-                        placeholder = { Text(stringResource(R.string.sync_vault_id_placeholder)) },
-                        shape = MaterialTheme.shapes.medium,
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-                        singleLine = true,
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
                         modifier = Modifier.fillMaxWidth(),
-                    )
-                    if (onDetectVaults != null) {
-                        OutlinedButton(
-                            onClick = {
-                                val err = validateProviderFields()
-                                if (err != null) {
-                                    validationErrorRes = err
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = if (form.resolvedAction == "join") {
+                                    stringResource(
+                                        R.string.sync_detected_join_banner,
+                                        form.vaultId.ifBlank { "default" },
+                                    )
                                 } else {
-                                    onDetectVaults(form.activeProviderConfig())
-                                }
+                                    stringResource(R.string.sync_detected_create_banner)
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                            TextButton(
+                                onClick = {
+                                    val nextAction = if (form.resolvedAction == "join") "create" else "join"
+                                    onFormChange(
+                                        form.copy(
+                                            resolvedAction = nextAction,
+                                            unlockMethod = if (nextAction == "create") "password" else form.unlockMethod,
+                                        ),
+                                    )
+                                },
+                                enabled = !state.busy,
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(
+                                        if (form.resolvedAction == "join") {
+                                            R.string.sync_switch_to_create_vault
+                                        } else {
+                                            R.string.sync_switch_to_join_vault
+                                        },
+                                    ),
+                                )
+                            }
+                        }
+                    }
+
+                    if (form.resolvedAction == "join") {
+                        OutlinedTextField(
+                            value = form.vaultId,
+                            onValueChange = {
+                                validationErrorRes = null
+                                onFormChange(form.copy(vaultId = it))
                             },
                             enabled = !state.busy,
+                            label = { Text(stringResource(R.string.sync_vault_id)) },
+                            placeholder = { Text(stringResource(R.string.sync_vault_id_placeholder)) },
+                            shape = MaterialTheme.shapes.medium,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                            singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(stringResource(R.string.sync_detect_vaults_action))
-                        }
+                        )
                     }
                 }
             }
         }
     }
 
+    if (form.resolvedAction == "configure") {
+        (validationErrorRes ?: externalErrorRes)?.let { errRes ->
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.errorContainer,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        Icons.Rounded.ErrorOutline,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        text = stringResource(errRes),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Button(
+                onClick = {
+                    val providerErr = validateProviderFields()
+                    if (providerErr != null) {
+                        validationErrorRes = providerErr
+                        return@Button
+                    }
+                    validationErrorRes = null
+                    if (onDetectVaults != null) {
+                        onDetectVaults(form.activeProviderConfig())
+                    } else {
+                        onTestProvider(form.activeProviderConfig())
+                        onFormChange(form.copy(resolvedAction = "create"))
+                    }
+                },
+                enabled = !state.busy,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                if (state.busy && state.busyAction in setOf("discover", "test_provider")) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                } else {
+                    Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                }
+                Text(stringResource(R.string.sync_connect_and_check_storage))
+            }
+
+            TextButton(
+                onClick = {
+                    validationErrorRes = null
+                    onFormChange(form.copy(resolvedAction = "create"))
+                },
+                enabled = !state.busy,
+                modifier = Modifier.align(Alignment.CenterHorizontally),
+            ) {
+                Text(stringResource(R.string.sync_manual_configure_action))
+            }
+        }
+    }
+
+    if (form.resolvedAction != "configure") {
     // 3. End-to-End Encryption Card
     InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
         Column(
@@ -672,7 +784,7 @@ internal fun SyncSetupSection(
                 color = MaterialTheme.colorScheme.primary,
             )
 
-            if (form.setupMode == "join") {
+            if (form.resolvedAction == "join") {
                 SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                     SegmentedButton(
                         selected = form.unlockMethod == "password",
@@ -703,7 +815,7 @@ internal fun SyncSetupSection(
                 }
             }
 
-            if (form.setupMode == "create" || form.unlockMethod == "password") {
+            if (form.resolvedAction == "create" || form.unlockMethod == "password") {
                 SecretField(
                     value = form.masterPassword,
                     onChange = {
@@ -712,7 +824,7 @@ internal fun SyncSetupSection(
                     },
                     labelRes = R.string.sync_master_password,
                     enabled = !state.busy,
-                    imeAction = if (form.setupMode == "create") ImeAction.Next else ImeAction.Done,
+                    imeAction = if (form.resolvedAction == "create") ImeAction.Next else ImeAction.Done,
                     keyboardActions = KeyboardActions(
                         onNext = { focusManager.moveFocus(FocusDirection.Down) },
                         onDone = {
@@ -722,7 +834,7 @@ internal fun SyncSetupSection(
                     ),
                 )
 
-                if (form.setupMode == "create") {
+                if (form.resolvedAction == "create") {
                     if (form.masterPassword.isNotEmpty()) {
                         val strength = computePasswordStrength(form.masterPassword)
                         val strengthColor = when (strength) {
@@ -854,7 +966,7 @@ internal fun SyncSetupSection(
             )
         }
 
-        if (form.setupMode == "create") {
+        if (form.resolvedAction == "create") {
             OutlinedTextField(
                 value = form.vaultId,
                 onValueChange = {
@@ -990,7 +1102,7 @@ internal fun SyncSetupSection(
                 }
                 return@Button
             }
-            if (form.setupMode == "create" && form.confirmPassword != form.masterPassword) {
+            if (form.resolvedAction == "create" && form.confirmPassword != form.masterPassword) {
                 validationErrorRes = R.string.sync_validation_password_match
                 return@Button
             }
@@ -1010,9 +1122,10 @@ internal fun SyncSetupSection(
         }
         Text(
             stringResource(
-                if (form.setupMode == "join") R.string.sync_preview_and_join else R.string.sync_save_and_enable,
+                if (form.resolvedAction == "join") R.string.sync_preview_and_join else R.string.sync_save_and_enable,
             ),
         )
+    }
     }
     }
     }
@@ -1030,7 +1143,7 @@ internal fun SyncSetupSection(
             onSelect = { presetId ->
                 val meta = SYNC_PROVIDER_PRESETS.firstOrNull { it.id == presetId }
                 if (meta != null) {
-                    updateForm(
+                    updateStorageForm(
                         form.copy(
                             selectedWebDavPreset = presetId,
                             serverUrl = if (presetId == WellKnownSyncProviderId.CUSTOM) form.serverUrl else meta.defaultServerUrl,
@@ -1056,7 +1169,7 @@ internal fun SyncSetupSection(
             onSelect = { presetId ->
                 val meta = S3_PROVIDER_PRESETS.firstOrNull { it.id == presetId }
                 if (meta != null) {
-                    updateForm(
+                    updateStorageForm(
                         form.copy(
                             selectedS3Preset = presetId,
                             s3Endpoint = if (presetId == WellKnownS3ProviderId.S3_CUSTOM) {

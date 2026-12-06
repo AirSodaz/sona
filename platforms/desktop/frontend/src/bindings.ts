@@ -3801,11 +3801,7 @@ export type SyncCausalContext = {
 	observedSequences: { [key in string]: number },
 };
 
-export type SyncConflict = {
-	kind: SyncConflictKind,
-	winner: SyncOperation,
-	loser: SyncOperation,
-};
+export type SyncConflict = SyncConflict_Serialize | SyncConflict_Deserialize;
 
 export type SyncConflictDetail = SyncConflictDetail_Serialize | SyncConflictDetail_Deserialize;
 
@@ -3847,6 +3843,20 @@ export type SyncConflictSummary_Serialize = {
 	field: string | null,
 	entityTitle?: string,
 	createdAtMs: number,
+};
+
+export type SyncConflict_Deserialize = {
+	kind: SyncConflictKind,
+	winner: SyncOperation,
+	loser: SyncOperation,
+	entitySnapshot?: SyncOperation[],
+};
+
+export type SyncConflict_Serialize = {
+	kind: SyncConflictKind,
+	winner: SyncOperation,
+	loser: SyncOperation,
+	entitySnapshot?: SyncOperation[],
 };
 
 export type SyncCredentialScopes = SyncCredentialScopes_Serialize | SyncCredentialScopes_Deserialize;
@@ -3894,7 +3904,7 @@ export type SyncEntityKey = {
 	id: string,
 };
 
-export type SyncEntityKind = "project" | "history_item" | "history_transcript" | "history_summary" | "transcript_snapshot" | "setting" | "summary_template" | "polish_preset" | "vocabulary_set" | "vocabulary_rule" | "speaker_profile" | "automation_profile" | "automation_rule" | "credential_profile";
+export type SyncEntityKind = "project" | "history_item" | "history_transcript" | "transcript_segment" | "history_summary" | "transcript_snapshot" | "setting" | "summary_template" | "polish_preset" | "vocabulary_set" | "vocabulary_rule" | "speaker_profile" | "automation_profile" | "automation_rule" | "credential_profile";
 
 export type SyncErrorSnapshot = {
 	code: string,
@@ -3948,6 +3958,7 @@ export type SyncScopeConfig_Deserialize = {
 	speakerProfiles?: boolean,
 	generalSettings?: boolean,
 	aiAndAsrConfigs?: boolean,
+	syncActiveEngineSelections?: boolean,
 	automationRules?: boolean,
 	mediaServers?: boolean,
 	credentials?: SyncCredentialScopes_Deserialize,
@@ -3960,6 +3971,7 @@ export type SyncScopeConfig_Serialize = {
 	speakerProfiles: boolean,
 	generalSettings: boolean,
 	aiAndAsrConfigs: boolean,
+	syncActiveEngineSelections: boolean,
 	automationRules: boolean,
 	mediaServers: boolean,
 	credentials: SyncCredentialScopes_Serialize,
@@ -3978,6 +3990,8 @@ export type SyncStatusSnapshot_Deserialize = {
 	conflictCount: number,
 	nextRetryAtMs?: number | null,
 	lastError?: SyncErrorSnapshot | null,
+	protocolVersion?: number | null,
+	upgradeAvailable?: boolean,
 };
 
 export type SyncStatusSnapshot_Serialize = {
@@ -3991,6 +4005,8 @@ export type SyncStatusSnapshot_Serialize = {
 	conflictCount: number,
 	nextRetryAtMs: number | null,
 	lastError: SyncErrorSnapshot | null,
+	protocolVersion?: number,
+	upgradeAvailable?: boolean,
 };
 
 export type SyncVersion = {

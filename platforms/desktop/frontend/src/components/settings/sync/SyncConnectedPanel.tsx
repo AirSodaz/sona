@@ -95,6 +95,7 @@ interface SyncConnectedPanelProps {
   onChangeMasterPassword: (currentPassword: string, nextPassword: string) => Promise<void>;
   onChangePreset: (preset: SyncPresetV1) => Promise<void>;
   onUpdateScope?: (scope: SyncScopeConfig) => Promise<void>;
+  onUpgradeCurrentVault?: (masterPassword: string) => Promise<void>;
   onUpdateProviderConfig?: (provider: AnySyncProviderConfig) => Promise<void>;
   onRefreshDevices?: () => Promise<void>;
   onRefreshActivityLogs?: () => Promise<void>;
@@ -144,6 +145,7 @@ function formatFriendlyTime(
 
 function isAuthSyncError(error: { code: string; message: string } | null | undefined): boolean {
   if (!error) return false;
+  if (error.code === 'provider_auth_error') return true;
   const msg = error.message.toLowerCase();
   return (
     msg.includes('401') ||
@@ -185,6 +187,7 @@ export function SyncConnectedPanel({
   onChangeMasterPassword,
   onChangePreset,
   onUpdateScope,
+  onUpgradeCurrentVault,
   onUpdateProviderConfig,
   onRefreshDevices,
   onRefreshActivityLogs,
@@ -277,6 +280,8 @@ export function SyncConnectedPanel({
   const [pairingSecretMode, setPairingSecretMode] = React.useState<PairingSecretMode>('pin');
   const [pairingIncludeSecret, setPairingIncludeSecret] = React.useState(true);
   const [pairingMasterPassword, setPairingMasterPassword] = React.useState('');
+  const [showUpgradeModal, setShowUpgradeModal] = React.useState(false);
+  const [upgradePassword, setUpgradePassword] = React.useState('');
   const [generatedBundle, setGeneratedBundle] = React.useState<PairingBundle | null>(null);
   const [pairingQrDataUrl, setPairingQrDataUrl] = React.useState<string | null>(null);
   const [copiedToken, setCopiedToken] = React.useState(false);
@@ -1044,7 +1049,98 @@ export function SyncConnectedPanel({
                 </Button>
               )}
             </div>
-            <span>{status.lastError.message}</span>
+            <span>
+              {isAuthSyncError(status.lastError)
+                ? t('settings.sync.auth_error_repair_hint', {
+                    defaultValue:
+                      'Cloud storage rejected the current credentials (401/403). Update your storage password/key or re-pair from an up-to-date device.',
+                  })
+                : status.lastError.code === 'rate_limited'
+                  ? t('settings.sync.rate_limit_hint', {
+                      defaultValue:
+                        'Cloud provider rate limit reached. Sync will resume automatically at the next scheduled retry ({{retry}}).',
+                      retry: retryLabel,
+                    })
+                  : status.lastError.message}
+            </span>
+          </div>
+        )}
+
+        {/* Protocol v3 -> v4 Upgrade Prompt */}
+        {status.upgradeAvailable && onUpgradeCurrentVault && (
+          <div className="sync-error-banner" role="status">
+            <div className="sync-error-banner-title">
+              <AlertCircle size={15} />
+              <strong>
+                {t('settings.sync.v4_upgrade_title', {
+                  defaultValue: 'Vault Upgrade Available (v4)',
+                })}
+              </strong>
+              <Button
+                tier="secondary"
+                size="sm"
+                onClick={() => {
+                  setUpgradePassword('');
+                  setShowUpgradeModal(true);
+                }}
+                disabled={isBusy}
+                style={{ marginLeft: 'auto' }}
+              >
+                {t('settings.sync.v4_upgrade_action', {
+                  defaultValue: 'Upgrade Vault',
+                })}
+              </Button>
+            </div>
+            <span>
+              {t('settings.sync.v4_upgrade_desc', {
+                defaultValue:
+                  'This vault uses legacy protocol v{{version}}. Upgrade to v4 for single-request ETag polling and segment-level transcript sync.',
+                version: status.protocolVersion ?? 3,
+              })}
+            </span>
+          </div>
+        )}
+
+        {showUpgradeModal && onUpgradeCurrentVault && (
+          <div className="sync-modal-backdrop" role="dialog" aria-modal="true">
+            <div className="sync-modal-card">
+              <h3>
+                {t('settings.sync.v4_upgrade_title', {
+                  defaultValue: 'Vault Upgrade Available (v4)',
+                })}
+              </h3>
+              <p>
+                {t('settings.sync.v4_upgrade_confirm_desc', {
+                  defaultValue:
+                    'Enter your Master Password or Recovery Key to upgrade the vault header to v4. Existing data stays intact.',
+                })}
+              </p>
+              <PasswordInput
+                value={upgradePassword}
+                onChange={(e) => setUpgradePassword(e.target.value)}
+                placeholder={t('settings.sync.master_password_placeholder', {
+                  defaultValue: 'Master Password or Recovery Key',
+                })}
+              />
+              <div className="sync-modal-actions">
+                <Button tier="ghost" onClick={() => setShowUpgradeModal(false)} disabled={isBusy}>
+                  {t('common.cancel', { defaultValue: 'Cancel' })}
+                </Button>
+                <Button
+                  tier="primary"
+                  disabled={!upgradePassword.trim() || isBusy}
+                  onClick={() => {
+                    const pwd = upgradePassword.trim();
+                    setShowUpgradeModal(false);
+                    void onUpgradeCurrentVault(pwd);
+                  }}
+                >
+                  {t('settings.sync.v4_upgrade_action', {
+                    defaultValue: 'Upgrade Vault',
+                  })}
+                </Button>
+              </div>
+            </div>
           </div>
         )}
       </div>

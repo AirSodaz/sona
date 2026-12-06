@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use sona_core::sync::{
-    SYNC_LEGACY_PROTOCOL_VERSION_V2, SYNC_PROTOCOL_VERSION, SyncCausalContext, SyncError,
-    SyncObjectKey, SyncOperation,
+    SYNC_LEGACY_PROTOCOL_VERSION_V2, SYNC_LEGACY_PROTOCOL_VERSION_V3, SYNC_PROTOCOL_VERSION,
+    SyncCausalContext, SyncError, SyncObjectKey, SyncOperation,
 };
 
 pub const MAX_SEGMENT_OPERATIONS: usize = 256;
@@ -154,6 +154,11 @@ pub fn device_head_object_key(vault_id: &str, device_id: &str) -> Result<SyncObj
     ))
 }
 
+pub fn vault_manifest_object_key(vault_id: &str) -> Result<SyncObjectKey, SyncError> {
+    validate_component(vault_id, "vault ID")?;
+    SyncObjectKey::parse(format!("sona-sync/v2/{vault_id}/manifest.sync"))
+}
+
 fn object_key(
     vault_id: &str,
     device_id: &str,
@@ -173,7 +178,10 @@ fn object_key(
 }
 
 fn validate_protocol_version(version: u64) -> Result<(), SyncError> {
-    if version == SYNC_PROTOCOL_VERSION || version == SYNC_LEGACY_PROTOCOL_VERSION_V2 {
+    if version == SYNC_PROTOCOL_VERSION
+        || version == SYNC_LEGACY_PROTOCOL_VERSION_V3
+        || version == SYNC_LEGACY_PROTOCOL_VERSION_V2
+    {
         Ok(())
     } else {
         Err(protocol_error(format!(

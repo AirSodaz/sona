@@ -6,9 +6,10 @@ use async_trait::async_trait;
 use sona_core::ports::time::{ClockError, ClockPort};
 use sona_core::sync::{
     CredentialCategory, LocalCredentialRecord, SYNC_LEGACY_PROTOCOL_VERSION_V2,
-    SYNC_PROTOCOL_VERSION, StoredCredentialEnvelope, SyncCredentialStorePort, SyncDeleteResult,
-    SyncError, SyncLifecycleState, SyncListPage, SyncLocalRepository, SyncLocalRuntimeState,
-    SyncObject, SyncObjectKey, SyncObjectMetadata, SyncObjectPrefix, SyncObjectStore,
+    SYNC_LEGACY_PROTOCOL_VERSION_V3, SYNC_PROTOCOL_VERSION, StoredCredentialEnvelope,
+    SyncConditionalGetResult, SyncCredentialStorePort, SyncDeleteResult, SyncError,
+    SyncLifecycleState, SyncListPage, SyncLocalRepository, SyncLocalRuntimeState, SyncObject,
+    SyncObjectKey, SyncObjectMetadata, SyncObjectPrefix, SyncObjectStore,
     SyncObjectStoreCapabilities, SyncOperation, SyncPresetV1, SyncPublishedCheckpoint,
     SyncPublishedSegment, SyncPutResult, SyncRemoteApplyResult, SyncRemoteSegment,
     SyncRepositoryFactory, SyncRunResult, SyncScopeConfig, SyncSecretStore,
@@ -133,6 +134,33 @@ impl SyncObjectStore for MemoryStore {
                 },
                 bytes: sona_core::sync::Bytes::from(bytes.clone()),
             }))
+    }
+
+    async fn get_if_modified(
+        &self,
+        key: &SyncObjectKey,
+        if_none_match_etag: Option<&str>,
+    ) -> Result<SyncConditionalGetResult, SyncError> {
+        self.get_call_count.fetch_add(1, Ordering::SeqCst);
+        if self.fail_get.load(Ordering::SeqCst) {
+            return Err(SyncError::ObjectStore("simulated get failure".to_string()));
+        }
+        let objects = self.objects.lock().unwrap();
+        let Some((bytes, etag)) = objects.get(key.as_str()) else {
+            return Ok(SyncConditionalGetResult::NotFound);
+        };
+        if if_none_match_etag == Some(etag.as_str()) {
+            return Ok(SyncConditionalGetResult::NotModified);
+        }
+        Ok(SyncConditionalGetResult::Found(SyncObject {
+            metadata: SyncObjectMetadata {
+                key: key.clone(),
+                etag: Some(etag.clone()),
+                size: bytes.len() as u64,
+                modified_at: None,
+            },
+            bytes: sona_core::sync::Bytes::from(bytes.clone()),
+        }))
     }
 
     async fn put_if_absent(
@@ -297,6 +325,7 @@ fn status_context() -> SyncStatusContext {
         provider_id: "webdav".to_string(),
         vault_id: "vault-a".to_string(),
         preset: SyncPresetV1::Standard,
+        protocol_version: Some(SYNC_PROTOCOL_VERSION),
         paused: false,
         unlocked: true,
         syncing: false,
@@ -848,8 +877,9 @@ async fn application_owns_join_unlock_pause_and_disconnect_lifecycle() {
         .await
         .unwrap();
 
-    store.set_fail_list(true);
+    store.set_fail_get(true);
     let run_error = joining.run().await.unwrap_err();
+    store.set_fail_get(false);
     assert!(matches!(run_error, SyncApplicationError::Sync(_)));
     assert_eq!(
         joining.status().await.unwrap().state,
@@ -1089,6 +1119,18 @@ impl SyncObjectStore for BlockingStore {
 
     async fn get(&self, key: &SyncObjectKey) -> Result<Option<SyncObject>, SyncError> {
         self.inner.get(key).await
+    }
+
+    async fn get_if_modified(
+        &self,
+        key: &SyncObjectKey,
+        if_none_match_etag: Option<&str>,
+    ) -> Result<SyncConditionalGetResult, SyncError> {
+        if self.block_next_list.swap(false, Ordering::SeqCst) {
+            self.entered.notify_one();
+            self.release.notified().await;
+        }
+        self.inner.get_if_modified(key, if_none_match_etag).await
     }
 
     async fn put_if_absent(
@@ -1503,7 +1545,8 @@ async fn encrypted_pairing_and_single_password_unlock_syncs_credentials_across_d
         synced_cred.payload.fields.get("apiKey").map(String::as_str),
         Some("sk-live-secret")
     );
-    assert_eq!(SYNC_PROTOCOL_VERSION, 3);
+    assert_eq!(SYNC_PROTOCOL_VERSION, 4);
+    assert_eq!(SYNC_LEGACY_PROTOCOL_VERSION_V3, 3);
     assert_ne!(SYNC_LEGACY_PROTOCOL_VERSION_V2, SYNC_PROTOCOL_VERSION);
 }
 
@@ -2456,6 +2499,14 @@ impl SyncObjectStore for SpyObjectStore {
         self.inner.get(key).await
     }
 
+    async fn get_if_modified(
+        &self,
+        key: &SyncObjectKey,
+        if_none_match_etag: Option<&str>,
+    ) -> Result<SyncConditionalGetResult, SyncError> {
+        self.inner.get_if_modified(key, if_none_match_etag).await
+    }
+
     async fn put_if_absent(
         &self,
         key: &SyncObjectKey,
@@ -2758,4 +2809,109 @@ fn sync_error_classification_distinguishes_auth_and_transient_conflict() {
         "transient_conflict"
     );
     assert!(sona_sync::is_retryable_sync_error(&conflict_err));
+
+    let rate_err = SyncError::RateLimited {
+        message: "429 Too Many Requests".to_string(),
+        retry_after_ms: Some(120_000),
+    };
+    assert_eq!(sona_sync::sync_error_code(&rate_err), "rate_limited");
+    assert!(sona_sync::is_retryable_sync_error(&rate_err));
+
+    let mut retry = SyncRetryState::default();
+    let failed: Result<SyncRunResult, SyncError> = Err(rate_err);
+    apply_sync_run_result(&mut retry, 10_000, 500_000, &failed);
+    assert_eq!(retry.next_retry_at_ms, Some(130_000));
+    assert_eq!(
+        retry.last_error.as_ref().map(|e| e.code.as_str()),
+        Some("rate_limited")
+    );
+}
+
+#[tokio::test]
+async fn manifest_etag_short_circuits_idle_poll_and_v3_vault_can_upgrade_to_v4() {
+    let config_a = Arc::new(MemoryConfigStore::default());
+    let secrets_a = Arc::new(MemorySecretStore::default());
+    let factory_a = Arc::new(sqlite_sync_repository_factory(Arc::new(
+        Database::open_in_memory().unwrap(),
+    )));
+    let store = Arc::new(MemoryStore::default());
+    let providers = SyncProviderRegistry::new([Arc::new(TestProviderFactory {
+        store: store.clone(),
+    }) as Arc<dyn SyncProviderFactory>]);
+    let app_a = SyncApplication::new(
+        config_a.clone(),
+        factory_a,
+        providers.clone(),
+        secrets_a,
+        Arc::new(FixedEnvironment::new(["device-manifest-1"])),
+    );
+    let provider_input = SyncProviderInput {
+        provider_id: "test".to_string(),
+        configuration: serde_json::json!({
+            "serverUrl": "https://dav.example.com/",
+            "remoteRoot": "Sona",
+            "username": "alice",
+            "password": "secret",
+        }),
+    };
+    let created = app_a
+        .create_with_scope(
+            provider_input.clone(),
+            Some("vault-manifest".to_string()),
+            SyncScopeConfig::from_preset(SyncPresetV1::Full),
+            TEST_MASTER_PASSWORD,
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(created.status.protocol_version, Some(4));
+    assert!(!created.status.upgrade_available);
+
+    // Next idle poll should perform only a single conditional GET against manifest.sync.
+    app_a.run().await.unwrap();
+    let before = store.get_call_count();
+    let idle = app_a.run().await.unwrap();
+    let after = store.get_call_count();
+    assert_eq!(idle, SyncRunResult::default());
+    assert_eq!(after - before, 1);
+
+    // Simulate downgrading the remote vault header to v3 (legacy read-compat) and verify upgrade flow.
+    let header_key = "sona-sync/v1/vault-manifest/vault.json";
+    let v3_header_bytes = {
+        let mut objects = store.objects.lock().unwrap();
+        let (bytes, _) = objects.get(header_key).unwrap();
+        let mut val: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+        val["protocolVersion"] = serde_json::json!(SYNC_LEGACY_PROTOCOL_VERSION_V3);
+        let next_bytes = serde_json::to_vec(&val).unwrap();
+        objects.insert(
+            header_key.to_string(),
+            (next_bytes.clone(), "etag-v3".to_string()),
+        );
+        next_bytes
+    };
+    assert!(!v3_header_bytes.is_empty());
+
+    let app_b = SyncApplication::new(
+        Arc::new(MemoryConfigStore::default()),
+        Arc::new(sqlite_sync_repository_factory(Arc::new(
+            Database::open_in_memory().unwrap(),
+        ))),
+        providers,
+        Arc::new(MemorySecretStore::default()),
+        Arc::new(FixedEnvironment::new(["device-manifest-2"])),
+    );
+    app_b
+        .join(provider_input, "vault-manifest", TEST_MASTER_PASSWORD)
+        .await
+        .unwrap();
+    let v3_status = app_b.status().await.unwrap();
+    assert_eq!(v3_status.protocol_version, Some(3));
+    assert!(v3_status.upgrade_available);
+
+    let upgraded_status = app_b
+        .upgrade_current_vault(TEST_MASTER_PASSWORD)
+        .await
+        .unwrap();
+    assert_eq!(upgraded_status.protocol_version, Some(4));
+    assert!(!upgraded_status.upgrade_available);
 }

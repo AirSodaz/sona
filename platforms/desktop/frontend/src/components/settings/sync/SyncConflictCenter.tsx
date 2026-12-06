@@ -65,6 +65,7 @@ function EntityKindIcon({ kind }: { kind: SyncEntityKind }): React.JSX.Element {
   switch (kind) {
     case 'history_item':
     case 'history_transcript':
+    case 'transcript_segment':
     case 'transcript_snapshot':
       return <FileText size={15} />;
     case 'history_summary':
@@ -512,7 +513,8 @@ export function SyncConflictCenter({
                               defaultValue: 'Use conflicting version',
                             })}
                       </Button>
-                      {detail.summary.entity.kind === 'history_transcript' && (
+                      {(detail.summary.entity.kind === 'history_transcript' ||
+                        detail.summary.entity.kind === 'transcript_segment') && (
                         <Button
                           tier="secondary"
                           leftIcon={<Copy size={16} />}

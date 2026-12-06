@@ -1,6 +1,5 @@
 import {
   AlertCircle,
-  ArrowRightLeft,
   Check,
   CheckCircle2,
   ClipboardPaste,
@@ -8,7 +7,6 @@ import {
   ImageUp,
   KeyRound,
   Link2,
-  PlusCircle,
   QrCode,
   Search,
   ShieldCheck,
@@ -68,6 +66,8 @@ import {
 import { matchedScopeTemplate } from './syncScope';
 
 export type SyncSetupMode = 'create' | 'join' | 'pair';
+type InternalSetupTab = 'storage' | 'pair';
+type ResolvedStorageStep = 'configure' | 'create' | 'join';
 
 export interface SyncSetupPanelProps {
   busyAction: string | null;
@@ -111,8 +111,18 @@ export function SyncSetupPanel({
 }: SyncSetupPanelProps): React.JSX.Element {
   const { t } = useTranslation();
 
-  // Entry mode
-  const [setupMode, setSetupMode] = React.useState<SyncSetupMode>(initialSetupMode);
+  // Entry mode: unified storage connect-and-discover vs QR/code pairing
+  const [activeTab, setActiveTab] = React.useState<InternalSetupTab>(
+    initialSetupMode === 'pair' ? 'pair' : 'storage'
+  );
+  const [storageStep, setStorageStep] = React.useState<ResolvedStorageStep>(
+    initialSetupMode === 'join' ? 'join' : 'configure'
+  );
+  const setupMode: SyncSetupMode =
+    activeTab === 'pair' ? 'pair' : storageStep === 'join' ? 'join' : 'create';
+  const [discoveredSummary, setDiscoveredSummary] = React.useState<DiscoveredVaultSummary | null>(
+    null
+  );
 
   // Provider state
   const [protocolType, setProtocolType] = React.useState<SyncProtocolType>(
@@ -186,6 +196,13 @@ export function SyncSetupPanel({
     setTestSuccess(null);
     setTestError(null);
     setValidationError(null);
+  };
+
+  const resetStorageDetection = () => {
+    setStorageStep('configure');
+    setDiscoveredSummary(null);
+    setUpgradeRequiredVaultId(null);
+    clearFeedback();
   };
 
   const validateAndReturnError = (): string | null => {
@@ -294,7 +311,9 @@ export function SyncSetupPanel({
     }
     setVaultId(decoded.vaultId);
     setPairingTokenInput('');
-    setSetupMode('join');
+    setActiveTab('storage');
+    setStorageStep('join');
+    setDiscoveredSummary(null);
     setPairingSuccessNotice(
       t('settings.sync.pairing_applied_notice', {
         defaultValue: 'Imported connection parameters from device (Vault: {{vaultId}})',
@@ -422,40 +441,53 @@ export function SyncSetupPanel({
     }
   };
 
-  const handleDetectVaultsClick = async () => {
+  const handleDetectStorageAndContinue = async () => {
     const fieldErr = validateAndReturnError();
     if (fieldErr) {
       setValidationError(fieldErr);
       return;
     }
-    if (!onDiscoverVaults) return;
     setValidationError(null);
+    setTestError(null);
+    setUpgradeRequiredVaultId(null);
     setIsConnecting(true);
     try {
-      const vaults = await onDiscoverVaults(activeProviderConfig);
-      if (vaults.length === 0) {
-        setValidationError(
-          t('settings.sync.no_vaults_found', {
-            defaultValue:
-              'No existing sync vaults found on this storage. Switch to "Create New Vault" to initialize one.',
-          })
-        );
+      if (onDiscoverVaults) {
+        const vaults = await onDiscoverVaults(activeProviderConfig);
+        if (vaults.length === 0) {
+          setDiscoveredSummary(null);
+          setVaultId('');
+          setStorageStep('create');
+          setUnlockMethod('password');
+          setTestSuccess(
+            t('settings.sync.storage_ready_new_vault', {
+              defaultValue: 'Storage connected — no existing vault found. Ready to create one.',
+            })
+          );
+          return;
+        }
+        if (vaults.length === 1) {
+          setDiscoveredSummary(vaults[0]);
+          setVaultId(vaults[0].vaultId);
+          setStorageStep('join');
+          setTestSuccess(
+            t('settings.sync.vault_detected_single', {
+              defaultValue: 'Found vault: {{vaultId}}',
+              vaultId: vaults[0].vaultId,
+            })
+          );
+          return;
+        }
+        setDiscoveredVaults(vaults);
+        setSelectedVaultToJoin(vaults[0].vaultId);
+        setIsCreatingNewVault(false);
         return;
       }
-      if (vaults.length === 1) {
-        setVaultId(vaults[0].vaultId);
-        setTestSuccess(
-          t('settings.sync.vault_detected_single', {
-            defaultValue: 'Found vault: {{vaultId}}',
-            vaultId: vaults[0].vaultId,
-          })
-        );
-        return;
-      }
-      setDiscoveredVaults(vaults);
-      setSelectedVaultToJoin(vaults[0].vaultId);
-      setIsCreatingNewVault(false);
+      const descriptor = await onTestProvider(activeProviderConfig);
+      setTestSuccess(descriptor.displayName || (protocolType === 's3' ? 'S3 Storage' : 'WebDAV'));
+      setStorageStep('create');
     } catch (err) {
+      setTestSuccess(null);
       const msg = err instanceof Error ? err.message : String(err);
       setValidationError(
         msg ||
@@ -567,26 +599,27 @@ export function SyncSetupPanel({
   };
 
   const handleConfirmMultiVaultSelection = async () => {
-    setIsConnecting(true);
-    try {
-      if (isCreatingNewVault) {
-        await onCreate({
-          provider: activeProviderConfig,
-          preset,
-          scope,
-          masterPassword,
-          createRecoveryKey,
-          vaultId: vaultId.trim() || undefined,
-        });
-        setDiscoveredVaults(null);
-      } else {
-        setDiscoveredVaults(null);
+    if (isCreatingNewVault) {
+      setDiscoveredSummary(null);
+      setStorageStep('create');
+      setUnlockMethod('password');
+      setDiscoveredVaults(null);
+      return;
+    }
+    const chosen = (discoveredVaults ?? []).find((v) => v.vaultId === selectedVaultToJoin) ?? null;
+    setDiscoveredSummary(chosen);
+    setVaultId(selectedVaultToJoin);
+    setStorageStep('join');
+    setDiscoveredVaults(null);
+    if (masterPassword.trim()) {
+      setIsConnecting(true);
+      try {
         await initiateJoinWithPreview(selectedVaultToJoin);
+      } catch {
+        // Handled by parent / state
+      } finally {
+        setIsConnecting(false);
       }
-    } catch {
-      // Handled by parent / state
-    } finally {
-      setIsConnecting(false);
     }
   };
 
@@ -599,49 +632,42 @@ export function SyncSetupPanel({
         </div>
       )}
 
-      {/* Explicit 3-way Setup Mode Selector */}
+      {/* Streamlined 2-way Setup Mode Selector */}
       <SettingsSection
         title={t('settings.sync.setup_mode_title', { defaultValue: 'Choose Setup Method' })}
         description={t('settings.sync.setup_mode_desc', {
           defaultValue:
-            'Initialize a new encrypted vault on your first device, or connect an additional device.',
+            'Connect cloud storage to create or join a vault automatically, or pair instantly via QR / code from another device.',
         })}
       >
-        <ScenarioCardTabs<SyncSetupMode>
-          columns={3}
+        <ScenarioCardTabs<InternalSetupTab>
+          columns={2}
           ariaLabel="Sync setup mode"
           className="sync-entry-mode-tabs"
-          activeTab={setupMode}
+          activeTab={activeTab}
           disabled={isBusy}
           onChange={(mode) => {
-            setSetupMode(mode);
-            if (mode === 'create') {
-              setUnlockMethod('password');
-            }
+            setActiveTab(mode);
             clearFeedback();
           }}
           items={[
             {
-              value: 'create',
-              label: t('settings.sync.mode_create_title', { defaultValue: 'Create New Vault' }),
-              description: t('settings.sync.mode_create_desc', {
-                defaultValue: 'First device: configure storage & set a master password',
+              value: 'storage',
+              label: t('settings.sync.mode_storage_title', {
+                defaultValue: 'Connect Cloud Storage',
               }),
-              icon: <PlusCircle size={18} />,
-            },
-            {
-              value: 'join',
-              label: t('settings.sync.mode_join_title', { defaultValue: 'Join Existing Vault' }),
-              description: t('settings.sync.mode_join_desc', {
-                defaultValue: 'Connect via storage credentials & preview merge impact',
+              description: t('settings.sync.mode_storage_desc', {
+                defaultValue:
+                  'First device or manual setup: verify WebDAV / S3 and auto-detect existing vaults',
               }),
-              icon: <ArrowRightLeft size={18} />,
+              icon: <DatabaseZap size={18} />,
             },
             {
               value: 'pair',
               label: t('settings.sync.mode_pair_title', { defaultValue: 'Pair via QR / Code' }),
               description: t('settings.sync.mode_pair_desc', {
-                defaultValue: 'Import encrypted pairing code or QR image from another device',
+                defaultValue:
+                  'Fastest for adding a device: import encrypted pairing code or QR + 6-digit PIN',
               }),
               icon: <QrCode size={18} />,
             },
@@ -649,7 +675,7 @@ export function SyncSetupPanel({
         />
       </SettingsSection>
 
-      {setupMode === 'pair' ? (
+      {activeTab === 'pair' ? (
         <SettingsSection
           id="settings-sync-pairing"
           title={t('settings.sync.pairing_modal_title', { defaultValue: 'Import Pairing Code' })}
@@ -853,16 +879,32 @@ export function SyncSetupPanel({
               protocolType={protocolType}
               onProtocolChange={(next) => {
                 setProtocolType(next);
-                clearFeedback();
+                resetStorageDetection();
               }}
               selectedPresetId={selectedPresetId}
-              onSelectPresetId={setSelectedPresetId}
+              onSelectPresetId={(id) => {
+                setSelectedPresetId(id);
+                resetStorageDetection();
+              }}
               provider={provider}
-              onUpdateProvider={(patch) => setProvider((prev) => ({ ...prev, ...patch }))}
+              onUpdateProvider={(patch) => {
+                setProvider((prev) => ({ ...prev, ...patch }));
+                if (storageStep !== 'configure') {
+                  resetStorageDetection();
+                }
+              }}
               selectedS3PresetId={selectedS3PresetId}
-              onSelectS3PresetId={setSelectedS3PresetId}
+              onSelectS3PresetId={(id) => {
+                setSelectedS3PresetId(id);
+                resetStorageDetection();
+              }}
               s3Provider={s3Provider}
-              onUpdateS3Provider={(patch) => setS3Provider((prev) => ({ ...prev, ...patch }))}
+              onUpdateS3Provider={(patch) => {
+                setS3Provider((prev) => ({ ...prev, ...patch }));
+                if (storageStep !== 'configure') {
+                  resetStorageDetection();
+                }
+              }}
               isBusy={isBusy}
               isTesting={isTesting}
               testSuccess={testSuccess}
@@ -871,387 +913,454 @@ export function SyncSetupPanel({
               onClearTestFeedback={clearFeedback}
             />
 
-            {setupMode === 'join' && onDiscoverVaults && (
-              <SettingsItem
-                title={t('settings.sync.vault_id_custom', { defaultValue: 'Target Vault ID' })}
-                hint={t('settings.sync.vault_id_join_hint', {
-                  defaultValue:
-                    'Leave empty to auto-detect, or click Detect Vaults to inspect remote vaults.',
-                })}
-              >
-                <div style={{ display: 'flex', gap: '8px', width: '100%', maxWidth: '380px' }}>
-                  <input
-                    id="sync-join-vault-id"
-                    className="settings-input sync-monospace-input"
-                    type="text"
-                    aria-label={t('settings.sync.vault_id', { defaultValue: 'Vault ID' })}
-                    placeholder="default"
-                    value={vaultId}
-                    onChange={(e) => setVaultId(e.target.value)}
-                    disabled={isBusy}
-                    style={{ flex: 1 }}
-                  />
-                  <Button
-                    tier="secondary"
-                    size="sm"
-                    leftIcon={<Search size={14} />}
-                    onClick={() => void handleDetectVaultsClick()}
-                    disabled={isBusy}
-                    style={{ whiteSpace: 'nowrap' }}
+            {storageStep !== 'configure' && (
+              <div className="sync-banner-box is-info" style={{ marginTop: '12px' }}>
+                <CheckCircle2 size={16} />
+                <span style={{ flex: 1 }}>
+                  {storageStep === 'join'
+                    ? t('settings.sync.detected_join_banner', {
+                        defaultValue:
+                          'Existing vault "{{vaultId}}" detected on this storage. Enter your master password or recovery key to unlock and join.',
+                        vaultId: discoveredSummary?.vaultId || vaultId || 'default',
+                      })
+                    : t('settings.sync.detected_create_banner', {
+                        defaultValue:
+                          'No existing vault found on this storage. Set a master password below to initialize a new encrypted vault.',
+                      })}
+                </span>
+                <Button
+                  tier="ghost"
+                  size="sm"
+                  onClick={() => {
+                    if (storageStep === 'join') {
+                      setStorageStep('create');
+                      setUnlockMethod('password');
+                      setDiscoveredSummary(null);
+                    } else {
+                      setStorageStep('join');
+                    }
+                  }}
+                  disabled={isBusy}
+                >
+                  {storageStep === 'join'
+                    ? t('settings.sync.switch_to_create_vault', {
+                        defaultValue: 'Create new vault instead',
+                      })
+                    : t('settings.sync.switch_to_join_vault', {
+                        defaultValue: 'Join existing vault',
+                      })}
+                </Button>
+              </div>
+            )}
+
+            {storageStep === 'configure' && (
+              <div className="sync-setup-footer" style={{ paddingTop: '14px' }}>
+                {validationError && (
+                  <div
+                    className="sync-banner-box is-warning"
+                    role="alert"
+                    style={{ width: '100%', maxWidth: '460px' }}
                   >
-                    {t('settings.sync.detect_vaults_btn', { defaultValue: 'Detect Vaults' })}
+                    <AlertCircle size={16} />
+                    <span>{validationError}</span>
+                  </div>
+                )}
+                <div
+                  style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}
+                >
+                  <Button
+                    tier="ghost"
+                    size="sm"
+                    onClick={() => {
+                      setValidationError(null);
+                      setStorageStep('create');
+                    }}
+                    disabled={isBusy}
+                  >
+                    {t('settings.sync.manual_configure_action', {
+                      defaultValue: 'Configure manually',
+                    })}
+                  </Button>
+                  <Button
+                    tier="primary"
+                    loading={isConnecting}
+                    leftIcon={<Search size={16} />}
+                    className="sync-save-btn"
+                    onClick={() => void handleDetectStorageAndContinue()}
+                    disabled={isBusy}
+                  >
+                    {isConnecting
+                      ? t('settings.sync.connecting_and_detecting', {
+                          defaultValue: 'Connecting and detecting storage...',
+                        })
+                      : t('settings.sync.connect_and_check_storage', {
+                          defaultValue: 'Connect & Check Storage',
+                        })}
                   </Button>
                 </div>
-              </SettingsItem>
+              </div>
             )}
           </SettingsSection>
 
-          {/* Section 2: End-to-End Encryption */}
-          <SettingsSection
-            id={unlockMethod !== 'password' ? 'settings-sync-encryption' : undefined}
-            title={t('settings.sync.section_encryption', {
-              defaultValue: 'End-to-End Encryption',
-            })}
-            description={t('settings.sync.section_encryption_desc', {
-              defaultValue:
-                'Your transcripts and data are encrypted locally before uploading. The storage provider cannot read them.',
-            })}
-          >
-            {setupMode === 'join' && (
-              <SettingsItem
-                title={t('settings.sync.unlock_mode', { defaultValue: 'Authentication method' })}
-                hint={t('settings.sync.unlock_mode_hint', {
+          {storageStep !== 'configure' && (
+            <>
+              {/* Section 2: End-to-End Encryption */}
+              <SettingsSection
+                id={unlockMethod !== 'password' ? 'settings-sync-encryption' : undefined}
+                title={t('settings.sync.section_encryption', {
+                  defaultValue: 'End-to-End Encryption',
+                })}
+                description={t('settings.sync.section_encryption_desc', {
                   defaultValue:
-                    'Use master password for encryption, or existing recovery key to decrypt',
+                    'Your transcripts and data are encrypted locally before uploading. The storage provider cannot read them.',
                 })}
               >
-                <SegmentedSubTabs<'password' | 'recovery'>
-                  size="sm"
-                  ariaLabel={t('settings.sync.unlock_mode', {
-                    defaultValue: 'Authentication method',
-                  })}
-                  activeTab={unlockMethod}
-                  onChange={setUnlockMethod}
-                  items={[
-                    {
-                      value: 'password',
-                      label: (
-                        <span>
-                          {t('settings.sync.use_master_password', {
+                {setupMode === 'join' && (
+                  <SettingsItem
+                    title={t('settings.sync.unlock_mode', {
+                      defaultValue: 'Authentication method',
+                    })}
+                    hint={t('settings.sync.unlock_mode_hint', {
+                      defaultValue:
+                        'Use master password for encryption, or existing recovery key to decrypt',
+                    })}
+                  >
+                    <SegmentedSubTabs<'password' | 'recovery'>
+                      size="sm"
+                      ariaLabel={t('settings.sync.unlock_mode', {
+                        defaultValue: 'Authentication method',
+                      })}
+                      activeTab={unlockMethod}
+                      onChange={setUnlockMethod}
+                      items={[
+                        {
+                          value: 'password',
+                          label: (
+                            <span>
+                              {t('settings.sync.use_master_password', {
+                                defaultValue: 'Master password',
+                              })}
+                            </span>
+                          ),
+                          icon: <KeyRound size={13} />,
+                        },
+                        {
+                          value: 'recovery',
+                          label: (
+                            <span>
+                              {t('settings.sync.use_recovery_key', {
+                                defaultValue: 'Emergency recovery key',
+                              })}
+                            </span>
+                          ),
+                          icon: <ShieldCheck size={13} />,
+                        },
+                      ]}
+                    />
+                  </SettingsItem>
+                )}
+
+                {setupMode === 'create' || unlockMethod === 'password' ? (
+                  <>
+                    <SettingsItem
+                      id="settings-sync-encryption"
+                      title={t('settings.sync.master_password', {
+                        defaultValue: 'Master password',
+                      })}
+                      hint={t('settings.sync.master_password_hint', {
+                        defaultValue:
+                          'Encrypts your sync data. All devices must use this password to unlock and sync.',
+                      })}
+                    >
+                      <div style={{ width: '100%', maxWidth: '380px' }}>
+                        <PasswordInput
+                          id="sync-master-password"
+                          ariaLabel={t('settings.sync.master_password', {
                             defaultValue: 'Master password',
                           })}
-                        </span>
-                      ),
-                      icon: <KeyRound size={13} />,
-                    },
-                    {
-                      value: 'recovery',
-                      label: (
-                        <span>
-                          {t('settings.sync.use_recovery_key', {
-                            defaultValue: 'Emergency recovery key',
-                          })}
-                        </span>
-                      ),
-                      icon: <ShieldCheck size={13} />,
-                    },
-                  ]}
-                />
-              </SettingsItem>
-            )}
+                          value={masterPassword}
+                          onChange={(e) => setMasterPassword(e.target.value)}
+                          disabled={isBusy}
+                          style={{ width: '100%' }}
+                        />
+                        {setupMode === 'create' && masterPassword && (
+                          <div className={`sync-password-strength is-${passwordStrength.level}`}>
+                            <div className="sync-password-strength-bars">
+                              {[1, 2, 3].map((step) => (
+                                <span
+                                  key={step}
+                                  className={passwordStrength.score >= step ? 'is-filled' : ''}
+                                />
+                              ))}
+                            </div>
+                            <span>
+                              {passwordStrength.level === 'weak'
+                                ? t('settings.sync.password_weak', {
+                                    defaultValue: 'Weak — use 12+ characters with mixed types',
+                                  })
+                                : passwordStrength.level === 'fair'
+                                  ? t('settings.sync.password_fair', {
+                                      defaultValue: 'Fair strength',
+                                    })
+                                  : t('settings.sync.password_strong', {
+                                      defaultValue: 'Strong master password',
+                                    })}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    </SettingsItem>
 
-            {setupMode === 'create' || unlockMethod === 'password' ? (
-              <>
-                <SettingsItem
-                  id="settings-sync-encryption"
-                  title={t('settings.sync.master_password', { defaultValue: 'Master password' })}
-                  hint={t('settings.sync.master_password_hint', {
-                    defaultValue:
-                      'Encrypts your sync data. All devices must use this password to unlock and sync.',
-                  })}
-                >
-                  <div style={{ width: '100%', maxWidth: '380px' }}>
-                    <PasswordInput
-                      id="sync-master-password"
-                      ariaLabel={t('settings.sync.master_password', {
-                        defaultValue: 'Master password',
+                    {setupMode === 'create' && (
+                      <SettingsItem
+                        title={t('settings.sync.confirm_password', {
+                          defaultValue: 'Confirm password',
+                        })}
+                        hint={t('settings.sync.confirm_password_hint', {
+                          defaultValue: 'Re-enter your master password',
+                        })}
+                      >
+                        <PasswordInput
+                          id="sync-confirm-password"
+                          ariaLabel={t('settings.sync.confirm_password', {
+                            defaultValue: 'Confirm password',
+                          })}
+                          value={confirmPassword}
+                          onChange={(e) => setConfirmPassword(e.target.value)}
+                          disabled={isBusy}
+                          style={{ width: '100%', maxWidth: '380px' }}
+                        />
+                      </SettingsItem>
+                    )}
+                  </>
+                ) : (
+                  <SettingsItem
+                    title={t('settings.sync.use_recovery_key', {
+                      defaultValue: 'Emergency recovery key',
+                    })}
+                    hint={t('settings.sync.recovery_key_join_hint', {
+                      defaultValue:
+                        'If you forgot the master password, you can enter the emergency recovery key saved when this vault was created to decrypt and join.',
+                    })}
+                  >
+                    <input
+                      id="sync-recovery-key-input"
+                      className="settings-input sync-monospace-input"
+                      type="text"
+                      aria-label={t('settings.sync.use_recovery_key', {
+                        defaultValue: 'Emergency recovery key',
+                      })}
+                      placeholder={t('settings.sync.recovery_key_placeholder', {
+                        defaultValue: 'Paste the recovery key saved during vault creation',
                       })}
                       value={masterPassword}
                       onChange={(e) => setMasterPassword(e.target.value)}
-                      disabled={isBusy}
-                      style={{ width: '100%' }}
-                    />
-                    {setupMode === 'create' && masterPassword && (
-                      <div className={`sync-password-strength is-${passwordStrength.level}`}>
-                        <div className="sync-password-strength-bars">
-                          {[1, 2, 3].map((step) => (
-                            <span
-                              key={step}
-                              className={passwordStrength.score >= step ? 'is-filled' : ''}
-                            />
-                          ))}
-                        </div>
-                        <span>
-                          {passwordStrength.level === 'weak'
-                            ? t('settings.sync.password_weak', {
-                                defaultValue: 'Weak — use 12+ characters with mixed types',
-                              })
-                            : passwordStrength.level === 'fair'
-                              ? t('settings.sync.password_fair', { defaultValue: 'Fair strength' })
-                              : t('settings.sync.password_strong', {
-                                  defaultValue: 'Strong master password',
-                                })}
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                </SettingsItem>
-
-                {setupMode === 'create' && (
-                  <SettingsItem
-                    title={t('settings.sync.confirm_password', {
-                      defaultValue: 'Confirm password',
-                    })}
-                    hint={t('settings.sync.confirm_password_hint', {
-                      defaultValue: 'Re-enter your master password',
-                    })}
-                  >
-                    <PasswordInput
-                      id="sync-confirm-password"
-                      ariaLabel={t('settings.sync.confirm_password', {
-                        defaultValue: 'Confirm password',
-                      })}
-                      value={confirmPassword}
-                      onChange={(e) => setConfirmPassword(e.target.value)}
                       disabled={isBusy}
                       style={{ width: '100%', maxWidth: '380px' }}
                     />
                   </SettingsItem>
                 )}
-              </>
-            ) : (
-              <SettingsItem
-                title={t('settings.sync.use_recovery_key', {
-                  defaultValue: 'Emergency recovery key',
-                })}
-                hint={t('settings.sync.recovery_key_join_hint', {
+              </SettingsSection>
+
+              {/* Section 3: Sync Scope & Advanced Settings */}
+              <SettingsSection
+                title={t('settings.sync.scope_selector_label', { defaultValue: 'Sync Scope' })}
+                description={t('settings.sync.preset_hint', {
                   defaultValue:
-                    'If you forgot the master password, you can enter the emergency recovery key saved when this vault was created to decrypt and join.',
+                    'Choose which data domains participate in cloud sync on this device.',
                 })}
               >
-                <input
-                  id="sync-recovery-key-input"
-                  className="settings-input sync-monospace-input"
-                  type="text"
-                  aria-label={t('settings.sync.use_recovery_key', {
-                    defaultValue: 'Emergency recovery key',
-                  })}
-                  placeholder={t('settings.sync.recovery_key_placeholder', {
-                    defaultValue: 'Paste the recovery key saved during vault creation',
-                  })}
-                  value={masterPassword}
-                  onChange={(e) => setMasterPassword(e.target.value)}
-                  disabled={isBusy}
-                  style={{ width: '100%', maxWidth: '380px' }}
-                />
-              </SettingsItem>
-            )}
-          </SettingsSection>
+                <SettingsItem
+                  title={t('settings.sync.preset', { defaultValue: 'Sync preset' })}
+                  layout="vertical"
+                >
+                  <SyncScopeMatrix
+                    compact
+                    collapsibleDetails
+                    value={scope}
+                    disabled={isBusy}
+                    onSelectPresetShortcut={(nextPreset) => setPreset(nextPreset)}
+                    onChange={(next) => {
+                      setScope(next);
+                      const matched = matchedScopeTemplate(next);
+                      if (matched === 'content' || matched === 'standard' || matched === 'full') {
+                        setPreset(matched);
+                      } else if (matched === 'privacy') {
+                        setPreset('standard');
+                      }
+                    }}
+                  />
+                </SettingsItem>
+              </SettingsSection>
 
-          {/* Section 3: Sync Scope & Advanced Settings */}
-          <SettingsSection
-            title={t('settings.sync.scope_selector_label', { defaultValue: 'Sync Scope' })}
-            description={t('settings.sync.preset_hint', {
-              defaultValue: 'Choose which data domains participate in cloud sync on this device.',
-            })}
-          >
-            <SettingsItem
-              title={t('settings.sync.preset', { defaultValue: 'Sync preset' })}
-              layout="vertical"
-            >
-              <SyncScopeMatrix
-                compact
-                collapsibleDetails
-                value={scope}
-                disabled={isBusy}
-                onSelectPresetShortcut={(nextPreset) => setPreset(nextPreset)}
-                onChange={(next) => {
-                  setScope(next);
-                  const matched = matchedScopeTemplate(next);
-                  if (matched === 'content' || matched === 'standard' || matched === 'full') {
-                    setPreset(matched);
-                  } else if (matched === 'privacy') {
-                    setPreset('standard');
+              <SettingsSection>
+                <SettingsAccordion
+                  title={
+                    <div className="settings-accordion-copy">
+                      <div className="settings-accordion-copy-title">
+                        {t('settings.sync.advanced_settings_title', {
+                          defaultValue: 'Advanced Settings',
+                        })}
+                      </div>
+                      <div className="settings-accordion-copy-hint">
+                        {t('settings.sync.advanced_options', {
+                          defaultValue: 'Remote directory, Vault ID, Recovery key option',
+                        })}
+                      </div>
+                    </div>
                   }
-                }}
-              />
-            </SettingsItem>
-          </SettingsSection>
-
-          <SettingsSection>
-            <SettingsAccordion
-              title={
-                <div className="settings-accordion-copy">
-                  <div className="settings-accordion-copy-title">
-                    {t('settings.sync.advanced_settings_title', {
-                      defaultValue: 'Advanced Settings',
-                    })}
-                  </div>
-                  <div className="settings-accordion-copy-hint">
-                    {t('settings.sync.advanced_options', {
-                      defaultValue: 'Remote directory, Vault ID, Recovery key option',
-                    })}
-                  </div>
-                </div>
-              }
-            >
-              <SettingsItem
-                title={t('settings.sync.remote_root', { defaultValue: 'Remote root' })}
-                hint={t('settings.sync.remote_root_hint', {
-                  defaultValue: 'Folder name on the remote storage, default is Sona',
-                })}
-              >
-                <input
-                  id="sync-remote-root"
-                  className="settings-input"
-                  type="text"
-                  aria-label={t('settings.sync.remote_root', { defaultValue: 'Remote root' })}
-                  value={protocolType === 's3' ? s3Provider.remoteRoot : provider.remoteRoot}
-                  onChange={(e) => {
-                    if (protocolType === 's3') {
-                      setS3Provider((prev) => ({ ...prev, remoteRoot: e.target.value }));
-                    } else {
-                      setProvider((prev) => ({ ...prev, remoteRoot: e.target.value }));
-                    }
-                  }}
-                  disabled={isBusy}
-                  style={{ width: '100%', maxWidth: '380px' }}
-                />
-              </SettingsItem>
-
-              {protocolType === 's3' && (
-                <SettingsItem
-                  title={t('settings.sync.s3_force_path_style', {
-                    defaultValue: 'Force Path-style URLs',
-                  })}
-                  hint={t('settings.sync.s3_force_path_style_hint', {
-                    defaultValue:
-                      'Required for MinIO and private IP gateways; public cloud providers generally leave this off',
-                  })}
                 >
-                  <Switch
-                    id="sync-s3-force-path-style"
-                    checked={Boolean(s3Provider.forcePathStyle)}
-                    onChange={(val) => setS3Provider((prev) => ({ ...prev, forcePathStyle: val }))}
-                    disabled={isBusy}
-                  />
-                </SettingsItem>
-              )}
-
-              <SettingsItem
-                title={t('settings.sync.vault_id_custom', { defaultValue: 'Target Vault ID' })}
-                hint={t('settings.sync.vault_id_custom_hint', {
-                  defaultValue: 'Leave empty for auto-discovery or default vault ("default")',
-                })}
-              >
-                <input
-                  id="sync-vault-id"
-                  className="settings-input sync-monospace-input"
-                  type="text"
-                  aria-label={t('settings.sync.vault_id', { defaultValue: 'Vault ID' })}
-                  placeholder="default"
-                  value={vaultId}
-                  onChange={(e) => setVaultId(e.target.value)}
-                  disabled={isBusy}
-                  style={{ width: '100%', maxWidth: '380px' }}
-                />
-              </SettingsItem>
-
-              {setupMode === 'create' && (
-                <SettingsItem
-                  title={t('settings.sync.create_recovery_key_label', {
-                    defaultValue: 'Emergency Recovery Key',
-                  })}
-                  hint={t('settings.sync.create_recovery_key_hint', {
-                    defaultValue:
-                      'Generate a recovery key to restore access if you forget your master password.',
-                  })}
-                >
-                  <Switch
-                    id="sync-create-recovery-key"
-                    aria-label={t('settings.sync.create_recovery_key_label', {
-                      defaultValue: 'Emergency Recovery Key',
+                  <SettingsItem
+                    title={t('settings.sync.remote_root', { defaultValue: 'Remote root' })}
+                    hint={t('settings.sync.remote_root_hint', {
+                      defaultValue: 'Folder name on the remote storage, default is Sona',
                     })}
-                    checked={createRecoveryKey}
-                    onChange={(checked) => setCreateRecoveryKey(checked)}
-                    disabled={isBusy}
-                  />
-                </SettingsItem>
-              )}
-            </SettingsAccordion>
-          </SettingsSection>
-
-          {/* Submit Action Footer */}
-          <div className="sync-setup-footer">
-            {upgradeRequiredVaultId && onUpgradeVault && (
-              <div
-                className="sync-banner-box is-warning"
-                style={{ width: '100%', maxWidth: '460px' }}
-              >
-                <AlertCircle size={16} />
-                <div style={{ flex: 1 }}>
-                  <div>
-                    {t('settings.sync.v2_upgrade_prompt', {
-                      defaultValue:
-                        'Remote vault "{{vaultId}}" uses legacy protocol v2. Upgrade it to v3 to enable granular scopes and encrypted credential sync.',
-                      vaultId: upgradeRequiredVaultId,
-                    })}
-                  </div>
-                  <Button
-                    tier="primary"
-                    size="sm"
-                    style={{ marginTop: '8px' }}
-                    loading={isConnecting}
-                    onClick={() => void handleUpgradeAndJoin()}
                   >
-                    {t('settings.sync.upgrade_v2_to_v3_action', {
-                      defaultValue: 'Upgrade Vault to v3 & Join',
+                    <input
+                      id="sync-remote-root"
+                      className="settings-input"
+                      type="text"
+                      aria-label={t('settings.sync.remote_root', { defaultValue: 'Remote root' })}
+                      value={protocolType === 's3' ? s3Provider.remoteRoot : provider.remoteRoot}
+                      onChange={(e) => {
+                        if (protocolType === 's3') {
+                          setS3Provider((prev) => ({ ...prev, remoteRoot: e.target.value }));
+                        } else {
+                          setProvider((prev) => ({ ...prev, remoteRoot: e.target.value }));
+                        }
+                      }}
+                      disabled={isBusy}
+                      style={{ width: '100%', maxWidth: '380px' }}
+                    />
+                  </SettingsItem>
+
+                  {protocolType === 's3' && (
+                    <SettingsItem
+                      title={t('settings.sync.s3_force_path_style', {
+                        defaultValue: 'Force Path-style URLs',
+                      })}
+                      hint={t('settings.sync.s3_force_path_style_hint', {
+                        defaultValue:
+                          'Required for MinIO and private IP gateways; public cloud providers generally leave this off',
+                      })}
+                    >
+                      <Switch
+                        id="sync-s3-force-path-style"
+                        checked={Boolean(s3Provider.forcePathStyle)}
+                        onChange={(val) =>
+                          setS3Provider((prev) => ({ ...prev, forcePathStyle: val }))
+                        }
+                        disabled={isBusy}
+                      />
+                    </SettingsItem>
+                  )}
+
+                  <SettingsItem
+                    title={t('settings.sync.vault_id_custom', { defaultValue: 'Target Vault ID' })}
+                    hint={t('settings.sync.vault_id_custom_hint', {
+                      defaultValue: 'Leave empty for auto-discovery or default vault ("default")',
                     })}
-                  </Button>
-                </div>
-              </div>
-            )}
+                  >
+                    <input
+                      id="sync-vault-id"
+                      className="settings-input sync-monospace-input"
+                      type="text"
+                      aria-label={t('settings.sync.vault_id', { defaultValue: 'Vault ID' })}
+                      placeholder="default"
+                      value={vaultId}
+                      onChange={(e) => setVaultId(e.target.value)}
+                      disabled={isBusy}
+                      style={{ width: '100%', maxWidth: '380px' }}
+                    />
+                  </SettingsItem>
 
-            {validationError && (
-              <div
-                className="sync-banner-box is-warning"
-                role="alert"
-                style={{ width: '100%', maxWidth: '460px' }}
-              >
-                <AlertCircle size={16} />
-                <span>{validationError}</span>
-              </div>
-            )}
+                  {setupMode === 'create' && (
+                    <SettingsItem
+                      title={t('settings.sync.create_recovery_key_label', {
+                        defaultValue: 'Emergency Recovery Key',
+                      })}
+                      hint={t('settings.sync.create_recovery_key_hint', {
+                        defaultValue:
+                          'Generate a recovery key to restore access if you forget your master password.',
+                      })}
+                    >
+                      <Switch
+                        id="sync-create-recovery-key"
+                        aria-label={t('settings.sync.create_recovery_key_label', {
+                          defaultValue: 'Emergency Recovery Key',
+                        })}
+                        checked={createRecoveryKey}
+                        onChange={(checked) => setCreateRecoveryKey(checked)}
+                        disabled={isBusy}
+                      />
+                    </SettingsItem>
+                  )}
+                </SettingsAccordion>
+              </SettingsSection>
 
-            <Button
-              tier="primary"
-              loading={isConnecting}
-              leftIcon={<CheckCircle2 size={16} />}
-              className="sync-save-btn"
-              onClick={() => void handleSaveAndSync()}
-              disabled={isBusy}
-            >
-              {isConnecting
-                ? t('settings.sync.connecting_and_detecting', {
-                    defaultValue: 'Connecting and detecting storage...',
-                  })
-                : setupMode === 'join'
-                  ? t('settings.sync.preview_and_join', {
-                      defaultValue: 'Preview & Join Vault',
-                    })
-                  : t('settings.sync.save_and_enable', { defaultValue: 'Create Vault & Sync' })}
-            </Button>
-          </div>
+              {/* Submit Action Footer */}
+              <div className="sync-setup-footer">
+                {upgradeRequiredVaultId && onUpgradeVault && (
+                  <div
+                    className="sync-banner-box is-warning"
+                    style={{ width: '100%', maxWidth: '460px' }}
+                  >
+                    <AlertCircle size={16} />
+                    <div style={{ flex: 1 }}>
+                      <div>
+                        {t('settings.sync.v2_upgrade_prompt', {
+                          defaultValue:
+                            'Remote vault "{{vaultId}}" uses legacy protocol v2. Upgrade it to v3 to enable granular scopes and encrypted credential sync.',
+                          vaultId: upgradeRequiredVaultId,
+                        })}
+                      </div>
+                      <Button
+                        tier="primary"
+                        size="sm"
+                        style={{ marginTop: '8px' }}
+                        loading={isConnecting}
+                        onClick={() => void handleUpgradeAndJoin()}
+                      >
+                        {t('settings.sync.upgrade_v2_to_v3_action', {
+                          defaultValue: 'Upgrade Vault to v3 & Join',
+                        })}
+                      </Button>
+                    </div>
+                  </div>
+                )}
+
+                {validationError && (
+                  <div
+                    className="sync-banner-box is-warning"
+                    role="alert"
+                    style={{ width: '100%', maxWidth: '460px' }}
+                  >
+                    <AlertCircle size={16} />
+                    <span>{validationError}</span>
+                  </div>
+                )}
+
+                <Button
+                  tier="primary"
+                  loading={isConnecting}
+                  leftIcon={<CheckCircle2 size={16} />}
+                  className="sync-save-btn"
+                  onClick={() => void handleSaveAndSync()}
+                  disabled={isBusy}
+                >
+                  {isConnecting
+                    ? t('settings.sync.connecting_and_detecting', {
+                        defaultValue: 'Connecting and detecting storage...',
+                      })
+                    : storageStep === 'join'
+                      ? t('settings.sync.preview_and_join', {
+                          defaultValue: 'Preview & Join Vault',
+                        })
+                      : t('settings.sync.save_and_enable', { defaultValue: 'Create Vault & Sync' })}
+                </Button>
+              </div>
+            </>
+          )}
         </>
       )}
 
@@ -1413,32 +1522,28 @@ export function SyncSetupPanel({
                     ),
                   };
                 }),
-                ...(setupMode === 'create'
-                  ? [
-                      {
-                        value: '__create_new__',
-                        icon: <Sparkles size={18} />,
-                        label: (
-                          <span className="sync-multivault-label-row">
-                            <strong className="sync-multivault-id">
-                              {t('settings.sync.create_new_vault_option', {
-                                defaultValue: 'Create a new independent vault',
-                              })}
-                            </strong>
-                          </span>
-                        ),
-                        description: t('settings.sync.create_new_vault_option_desc', {
-                          defaultValue: 'Initialize a separate workspace on this storage',
-                        }),
-                        trailing: (
-                          <span
-                            className={`sync-multivault-radio-dot ${isCreatingNewVault ? 'is-active' : ''}`}
-                            aria-hidden="true"
-                          />
-                        ),
-                      },
-                    ]
-                  : []),
+                {
+                  value: '__create_new__',
+                  icon: <Sparkles size={18} />,
+                  label: (
+                    <span className="sync-multivault-label-row">
+                      <strong className="sync-multivault-id">
+                        {t('settings.sync.create_new_vault_option', {
+                          defaultValue: 'Create a new independent vault',
+                        })}
+                      </strong>
+                    </span>
+                  ),
+                  description: t('settings.sync.create_new_vault_option_desc', {
+                    defaultValue: 'Initialize a separate workspace on this storage',
+                  }),
+                  trailing: (
+                    <span
+                      className={`sync-multivault-radio-dot ${isCreatingNewVault ? 'is-active' : ''}`}
+                      aria-hidden="true"
+                    />
+                  ),
+                },
               ]}
             />
           </div>

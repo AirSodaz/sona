@@ -67,6 +67,7 @@ data class SyncScopeConfig(
     val speakerProfiles: Boolean = true,
     val generalSettings: Boolean = true,
     val aiAndAsrConfigs: Boolean = true,
+    val syncActiveEngineSelections: Boolean = false,
     val automationRules: Boolean = false,
     val mediaServers: Boolean = false,
     val credentials: SyncCredentialScopes = SyncCredentialScopes.fromPreset(SyncPreset.STANDARD),
@@ -87,6 +88,7 @@ data class SyncScopeConfig(
                 speakerProfiles = false,
                 generalSettings = false,
                 aiAndAsrConfigs = false,
+                syncActiveEngineSelections = false,
                 automationRules = false,
                 mediaServers = false,
                 credentials = SyncCredentialScopes.fromPreset(SyncPreset.CONTENT),
@@ -98,6 +100,7 @@ data class SyncScopeConfig(
                 speakerProfiles = true,
                 generalSettings = true,
                 aiAndAsrConfigs = true,
+                syncActiveEngineSelections = false,
                 automationRules = false,
                 mediaServers = false,
                 credentials = SyncCredentialScopes.fromPreset(SyncPreset.STANDARD),
@@ -109,6 +112,7 @@ data class SyncScopeConfig(
                 speakerProfiles = true,
                 generalSettings = true,
                 aiAndAsrConfigs = true,
+                syncActiveEngineSelections = false,
                 automationRules = true,
                 mediaServers = true,
                 credentials = SyncCredentialScopes.fromPreset(SyncPreset.FULL),
@@ -141,6 +145,8 @@ data class SyncStatus(
     val nextRetryAtEpochMillis: Long?,
     val lastError: SyncError?,
     val scope: SyncScopeConfig? = null,
+    val protocolVersion: Long? = null,
+    val upgradeAvailable: Boolean = false,
 )
 
 data class SyncCreateResult(
@@ -756,6 +762,9 @@ interface SyncPort {
         masterPassword: String,
         scope: SyncScopeConfig? = null,
     ): SyncPreset = throw UnsupportedOperationException("Vault protocol upgrade is unavailable.")
+    suspend fun upgradeCurrentVault(
+        masterPassword: String,
+    ): SyncStatus = throw UnsupportedOperationException("Vault protocol upgrade is unavailable.")
     suspend fun createPairingBundle(
         mode: PairingSecretMode,
         includeProviderSecret: Boolean,

@@ -913,6 +913,14 @@ pub async fn sync_upgrade_remote_vault_v1(
 }
 
 #[uniffi::export(async_runtime = "tokio")]
+pub async fn sync_upgrade_current_vault_v1(
+    app_data_dir: String,
+    master_password: Arc<FfiSecret>,
+) -> SonaCoreBindingResult<FfiSyncStatusSnapshotV1> {
+    sync_bridge::upgrade_current_vault_v1(app_data_dir, master_password).await
+}
+
+#[uniffi::export(async_runtime = "tokio")]
 pub async fn sync_change_master_password_v1(
     app_data_dir: String,
     request: FfiSyncChangePasswordRequestV1,

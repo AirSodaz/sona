@@ -518,17 +518,12 @@
     <string name="sync_v2_upgrade_prompt">リモート Vault「%1$s」は旧プロトコル v2 を使用しています。v3 にアップグレードすると細かな範囲制御と暗号化認証情報の同期が利用できます。</string>
     <string name="sync_upgrade_v2_to_v3_action">Vault を v3 にアップグレードして参加</string>
     <string name="sync_vault_upgraded">リモート Vault をプロトコル v3 にアップグレードしました。</string>
-    <string name="sync_mode_create_title">新規作成</string>
-    <string name="sync_mode_join_title">参加</string>
     <string name="sync_mode_pair_title">QR / コード</string>
-    <string name="sync_mode_create_hint">最初の端末で新しい暗号化保管庫を作成します。</string>
-    <string name="sync_mode_join_hint">既存の保管庫に接続し、同期前に結合内容を確認します。</string>
     <string name="sync_mode_pair_hint">他の端末から暗号化ペアリング画像やコードを読み込みます。</string>
     <string name="sync_import_qr_image">QR画像を選択</string>
     <string name="sync_scan_qr_camera">カメラ</string>
     <string name="sync_qr_decode_empty">画像内にQRコードが見つかりませんでした。</string>
     <string name="sync_qr_decode_failed">QR画像の読み取りに失敗しました。</string>
-    <string name="sync_detect_vaults_action">保管庫を検出</string>
     <string name="sync_no_vaults_found">保管庫が見つかりません。「新規作成」に切り替えて作成してください。</string>
     <string name="sync_password_weak">弱い — 英数字を含む8文字以上を推奨</string>
     <string name="sync_password_fair">通常の強度</string>
@@ -583,6 +578,26 @@
     <string name="sync_activity_trigger_local">編集時</string>
     <string name="sync_activity_trigger_foreground">起動時</string>
     <string name="sync_activity_trigger_join">初回参加</string>
+    <string name="sync_camera_permission_denied">QRコードをスキャンするにはカメラ権限が必要です。画像から読み込むか、ペアリングコードを貼り付けることもできます。</string>
+    <string name="sync_scan_qr_live_hint">別の端末に表示されたペアリング用QRコードにカメラを向けてください。</string>
+    <string name="sync_mode_storage_title">クラウドストレージに接続</string>
+    <string name="sync_mode_storage_hint">WebDAV または S3 に接続すると、既存の保管庫を自動検出し、新規作成または参加を案内します。</string>
+    <string name="sync_detected_join_banner">既存の保管庫「%1$s」が見つかりました。マスターパスワードまたはリカバリーキーでロック解除して参加してください。</string>
+    <string name="sync_detected_create_banner">このストレージに保管庫はありません。新しい暗号化保管庫を作成するためマスターパスワードを設定してください。</string>
+    <string name="sync_switch_to_create_vault">代わりに新しい保管庫を作成</string>
+    <string name="sync_switch_to_join_vault">既存の保管庫に参加</string>
+    <string name="sync_connect_and_check_storage">接続してストレージを確認</string>
+    <string name="sync_manual_configure_action">手動で設定</string>
+    <string name="sync_auth_error_repair_hint">クラウドストレージの認証が拒否されました（401/403）。認証情報を更新するか、最新の端末から再ペアリングしてください。</string>
+    <string name="sync_battery_optimization_title">バックグラウンド同期とバッテリー</string>
+    <string name="sync_battery_optimization_desc">バッテリー最適化によりバックグラウンド同期が遅延する場合があります。制限なしに設定することをおすすめします。</string>
+    <string name="sync_battery_optimization_action">バッテリー設定</string>
+    <plurals name="sync_pill_conflicts_short">
+        <item quantity="other">%1$d 件の競合</item>
+    </plurals>
+    <string name="sync_quick_status_summary">前回の同期: %1$s · アップロード待ち: %2$d</string>
+    <string name="sync_quick_conflicts_hint">競合センターで確認が必要な同時編集があります。</string>
+    <string name="sync_open_settings_action">クラウド同期設定を開く</string>
     <string name="action_show_password">パスワードを表示</string>
     <string name="action_hide_password">パスワードを隠す</string>
     <string name="action_dismiss">閉じる</string>
@@ -723,4 +738,11 @@
     <string name="create_menu_close_description">作成メニューを閉じる</string>
     <string name="create_option_live_recording">リアルタイム録音</string>
     <string name="create_option_batch_transcription">一括文字起こし</string>
+    <string name="sync_scope_sync_active_engine_selections">使用中のエンジンとハードウェア設定を同期</string>
+    <string name="sync_scope_sync_active_engine_selections_desc">デスクトップのローカルモデル設定とモバイル端末を独立させるため既定でオフです。プロバイダーと API キーは同期されます。</string>
+    <string name="sync_rate_limit_hint">クラウドプロバイダーのレート制限に達しました。次の再試行時刻に自動で再開します。</string>
+    <string name="sync_v4_upgrade_title">保管庫アップグレードが利用可能 (v4)</string>
+    <string name="sync_v4_upgrade_action">今すぐアップグレード</string>
+    <string name="sync_v4_upgrade_desc">この保管庫は旧プロトコル v%1$d を使用しています。v4 にアップグレードすると、単一リクエストの ETag ポーリングとセグメント単位の文字起こし同期が有効になります。</string>
+    <string name="sync_v4_upgrade_confirm_desc">マスターパスワードまたは回復キーを入力して保管庫ヘッダーを v4 にアップグレードしてください。既存データは保持されます。</string>
 </resources>

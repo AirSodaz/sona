@@ -388,6 +388,17 @@ impl DesktopSyncManager {
             .map_err(sync_error)
     }
 
+    pub async fn upgrade_current_vault(
+        &self,
+        password_or_recovery_key: &str,
+    ) -> Result<SyncStatusSnapshot, String> {
+        self.application()
+            .await?
+            .upgrade_current_vault(password_or_recovery_key)
+            .await
+            .map_err(sync_error)
+    }
+
     pub async fn unlock(&self, request: SyncUnlockRequest) -> Result<SyncStatusSnapshot, String> {
         self.application()
             .await?

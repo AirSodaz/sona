@@ -24,6 +24,30 @@ pub struct SyncObject {
     pub bytes: Bytes,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SyncConditionalGetResult {
+    NotModified,
+    NotFound,
+    Found(SyncObject),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SyncProviderRateLimitHint {
+    pub min_poll_interval_ms: u64,
+    pub recommended_poll_interval_ms: u64,
+    pub max_concurrent_requests: usize,
+}
+
+impl Default for SyncProviderRateLimitHint {
+    fn default() -> Self {
+        Self {
+            min_poll_interval_ms: 30_000,
+            recommended_poll_interval_ms: 60_000,
+            max_concurrent_requests: 4,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SyncObjectStoreCapabilities {
     pub conditional_create: bool,
@@ -162,6 +186,25 @@ pub trait SyncObjectStore: Send + Sync {
         Ok(self.get(key).await?.map(|obj| obj.metadata))
     }
     async fn get(&self, key: &SyncObjectKey) -> Result<Option<SyncObject>, SyncError>;
+    async fn get_if_modified(
+        &self,
+        key: &SyncObjectKey,
+        if_none_match: Option<&str>,
+    ) -> Result<SyncConditionalGetResult, SyncError> {
+        if let Some(expected_etag) = if_none_match
+            && let Some(meta) = self.head(key).await?
+            && meta.etag.as_deref() == Some(expected_etag)
+        {
+            return Ok(SyncConditionalGetResult::NotModified);
+        }
+        match self.get(key).await? {
+            Some(object) => Ok(SyncConditionalGetResult::Found(object)),
+            None => Ok(SyncConditionalGetResult::NotFound),
+        }
+    }
+    fn rate_limit_hint(&self) -> SyncProviderRateLimitHint {
+        SyncProviderRateLimitHint::default()
+    }
     async fn put_if_absent(
         &self,
         key: &SyncObjectKey,

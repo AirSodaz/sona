@@ -87,6 +87,7 @@ import uniffi.sona_uniffi_bind.syncUnlockV1
 import uniffi.sona_uniffi_bind.syncUnlockWithRecoveryV1
 import uniffi.sona_uniffi_bind.syncUpdateProviderConfigV1
 import uniffi.sona_uniffi_bind.syncUpdateScopeV1
+import uniffi.sona_uniffi_bind.syncUpgradeCurrentVaultV1
 import uniffi.sona_uniffi_bind.syncUpgradeRemoteVaultV1
 
 class UniffiSyncAdapter(
@@ -309,6 +310,17 @@ class UniffiSyncAdapter(
         }
     }
 
+    override suspend fun upgradeCurrentVault(
+        masterPassword: String,
+    ): SyncStatus = withContext(ioDispatcher) {
+        val secret = FfiSecret(masterPassword)
+        try {
+            syncUpgradeCurrentVaultV1(appDataDir, secret).toApplication()
+        } finally {
+            secret.destroy()
+        }
+    }
+
     override suspend fun createPairingBundle(
         mode: PairingSecretMode,
         includeProviderSecret: Boolean,
@@ -462,6 +474,7 @@ internal fun SyncScopeConfig.toFfi() = FfiSyncScopeConfigV1(
     speakerProfiles = speakerProfiles,
     generalSettings = generalSettings,
     aiAndAsrConfigs = aiAndAsrConfigs,
+    syncActiveEngineSelections = syncActiveEngineSelections,
     automationRules = automationRules,
     mediaServers = mediaServers,
     credentials = FfiSyncCredentialScopesV1(
@@ -479,6 +492,7 @@ internal fun FfiSyncScopeConfigV1.toApplication() = SyncScopeConfig(
     speakerProfiles = speakerProfiles,
     generalSettings = generalSettings,
     aiAndAsrConfigs = aiAndAsrConfigs,
+    syncActiveEngineSelections = syncActiveEngineSelections,
     automationRules = automationRules,
     mediaServers = mediaServers,
     credentials = SyncCredentialScopes(
@@ -516,6 +530,8 @@ internal fun FfiSyncStatusSnapshotV1.toApplication() = SyncStatus(
     nextRetryAtEpochMillis = nextRetryAtMs?.toLongChecked("Next retry timestamp"),
     lastError = lastError?.let { SyncError(it.code, it.message, it.retryable) },
     scope = scope?.toApplication(),
+    protocolVersion = protocolVersion?.toLongChecked("Vault protocol version"),
+    upgradeAvailable = upgradeAvailable,
 )
 
 internal fun FfiSyncRunResultV1.toApplication() = SyncRunResult(

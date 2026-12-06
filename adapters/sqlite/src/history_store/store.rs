@@ -5,6 +5,8 @@ use crate::history_fs_utils::{
 use crate::ports::Database as DatabasePort;
 use crate::sync_repository::{
     record_local_delete_in_transaction, record_local_field_change_in_transaction,
+    record_transcript_segments_delete_in_transaction,
+    record_transcript_segments_sync_in_transaction,
 };
 use rusqlite::types::ToSql;
 use serde_json::Value;
@@ -561,17 +563,10 @@ where
     fn record_transcript_sync(
         tx: &rusqlite::Transaction<'_>,
         history_id: &str,
-        segments: &Value,
+        segments: &[TranscriptSegment],
         now_ms: u64,
     ) -> Result<(), DatabaseError> {
-        record_local_field_change_in_transaction(
-            tx,
-            SyncEntityKind::HistoryTranscript,
-            history_id,
-            "document",
-            segments.clone(),
-            now_ms,
-        )
+        record_transcript_segments_sync_in_transaction(tx, history_id, segments, now_ms, None)
     }
 
     fn reconcile_live_drafts(&self) -> Result<(), DatabaseError> {
@@ -989,7 +984,7 @@ where
             Self::record_transcript_sync(
                 tx,
                 history_id,
-                &serde_json::to_value(&normalized_transcript.segments)?,
+                &normalized_transcript.segments,
                 now_ms,
             )?;
             Ok(item)
@@ -1055,7 +1050,7 @@ where
             Self::record_transcript_sync(
                 tx,
                 &item.id,
-                &serde_json::to_value(&normalized_transcript.segments)?,
+                &normalized_transcript.segments,
                 item.timestamp,
             )?;
             staged_audio.promote()?;
@@ -1116,7 +1111,7 @@ where
                 Self::record_transcript_sync(
                     tx,
                     &item.id,
-                    &serde_json::to_value(&normalized_transcript.segments)?,
+                    &normalized_transcript.segments,
                     item.timestamp,
                 )?;
                 Ok(())
@@ -1151,7 +1146,7 @@ where
             Self::record_transcript_sync(
                 tx,
                 &item.id,
-                &serde_json::to_value(&normalized_transcript.segments)?,
+                &normalized_transcript.segments,
                 item.timestamp,
             )?;
             staged_audio.promote()?;
@@ -1271,6 +1266,7 @@ where
                 ] {
                     record_local_delete_in_transaction(tx, kind, id, now_ms)?;
                 }
+                record_transcript_segments_delete_in_transaction(tx, id, now_ms)?;
             }
             for entity_id in snapshot_entity_ids {
                 record_local_delete_in_transaction(
@@ -1370,12 +1366,7 @@ where
             ))?;
             let item = stmt.query_row([history_id], map_row_to_item)?;
             Self::record_history_item_sync(tx, &item, now_ms)?;
-            Self::record_transcript_sync(
-                tx,
-                history_id,
-                &serde_json::to_value(&normalized_transcript.segments)?,
-                now_ms,
-            )?;
+            Self::record_transcript_sync(tx, history_id, &normalized_transcript.segments, now_ms)?;
             Ok(item)
         })?)
     }
@@ -1660,7 +1651,7 @@ where
             Self::record_transcript_sync(
                 tx,
                 history_id,
-                &serde_json::to_value(&edited_transcript.segments)?,
+                &edited_transcript.segments,
                 now_ms,
             )?;
             Ok(HistoryCommitTranscriptEditResult::Committed {

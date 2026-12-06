@@ -518,17 +518,12 @@
     <string name="sync_v2_upgrade_prompt">远端同步库 “%1$s” 仍使用旧版 v2 协议，升级至 v3 后可启用细粒度自由同步与加密密钥同步。</string>
     <string name="sync_upgrade_v2_to_v3_action">升级云端 Vault 至 v3 并加入</string>
     <string name="sync_vault_upgraded">已安全将远端同步库升级至协议 v3。</string>
-    <string name="sync_mode_create_title">创建同步库</string>
-    <string name="sync_mode_join_title">加入同步库</string>
     <string name="sync_mode_pair_title">扫码 / 口令</string>
-    <string name="sync_mode_create_hint">在第一台设备上初始化新的端到端加密同步库。</string>
-    <string name="sync_mode_join_hint">连接云存储上的已有同步库，并在合并前预览变更量。</string>
     <string name="sync_mode_pair_hint">从其他设备导入配对二维码图片或加密配对口令。</string>
     <string name="sync_import_qr_image">识别相册二维码</string>
     <string name="sync_scan_qr_camera">拍照扫码</string>
     <string name="sync_qr_decode_empty">未能在图片中检测到二维码。</string>
     <string name="sync_qr_decode_failed">无法解析该图片中的二维码。</string>
-    <string name="sync_detect_vaults_action">检测同步库</string>
     <string name="sync_no_vaults_found">该存储中未检测到同步库，请切换至“创建同步库”。</string>
     <string name="sync_password_weak">较弱 — 建议至少 8 位且包含字母和数字</string>
     <string name="sync_password_fair">中等强度主密码</string>
@@ -583,6 +578,26 @@
     <string name="sync_activity_trigger_local">本地变更</string>
     <string name="sync_activity_trigger_foreground">切回前台</string>
     <string name="sync_activity_trigger_join">首次加入</string>
+    <string name="sync_camera_permission_denied">需要相机权限才能扫描二维码。您也可以从相册导入二维码图片或直接粘贴配对码。</string>
+    <string name="sync_scan_qr_live_hint">将相机对准另一台设备上的配对二维码即可自动识别。</string>
+    <string name="sync_mode_storage_title">连接云存储</string>
+    <string name="sync_mode_storage_hint">连接 WebDAV 或 S3 存储后将自动探测已有同步库，引导新建或直接加入。</string>
+    <string name="sync_detected_join_banner">检测到已有同步库“%1$s”，请输入主密码或恢复密钥解锁并加入。</string>
+    <string name="sync_detected_create_banner">该存储下暂无同步库，请设置主密码以初始化新的端到端加密同步库。</string>
+    <string name="sync_switch_to_create_vault">改为新建独立同步库</string>
+    <string name="sync_switch_to_join_vault">改为加入已有同步库</string>
+    <string name="sync_connect_and_check_storage">连接并检测存储</string>
+    <string name="sync_manual_configure_action">跳过检测，手动配置</string>
+    <string name="sync_auth_error_repair_hint">云存储凭证已失效或被拒绝（401/403），请更新存储密码/密钥，或从最新设备重新扫码配对。</string>
+    <string name="sync_battery_optimization_title">后台同步与电池优化</string>
+    <string name="sync_battery_optimization_desc">当前系统启用了电池优化，可能延迟后台自动同步。建议在系统设置中设为无限制。</string>
+    <string name="sync_battery_optimization_action">前往设置</string>
+    <plurals name="sync_pill_conflicts_short">
+        <item quantity="other">%1$d 处冲突</item>
+    </plurals>
+    <string name="sync_quick_status_summary">上次同步：%1$s · 待上传：%2$d</string>
+    <string name="sync_quick_conflicts_hint">检测到并发修改冲突，请前往冲突中心处理。</string>
+    <string name="sync_open_settings_action">前往云同步设置</string>
     <string name="action_show_password">显示密码</string>
     <string name="action_hide_password">隐藏密码</string>
     <string name="action_dismiss">忽略</string>
@@ -723,4 +738,11 @@
     <string name="create_menu_close_description">关闭新建菜单</string>
     <string name="create_option_live_recording">实时录音</string>
     <string name="create_option_batch_transcription">批量转录</string>
+    <string name="sync_scope_sync_active_engine_selections">跨端同步当前选用的引擎与硬件参数</string>
+    <string name="sync_scope_sync_active_engine_selections_desc">默认关闭以保持桌面端本地模型与移动端独立互不覆盖；模型供应商与 API 密钥仍会正常同步。</string>
+    <string name="sync_rate_limit_hint">云存储服务触发请求频率限制，将在下次重试时间自动恢复同步。</string>
+    <string name="sync_v4_upgrade_title">可升级同步库协议至 v4</string>
+    <string name="sync_v4_upgrade_action">立即升级</string>
+    <string name="sync_v4_upgrade_desc">当前同步库使用旧版协议 v%1$d。升级至 v4 后可启用单请求 ETag 极速轮询和分段级转录协同合并。</string>
+    <string name="sync_v4_upgrade_confirm_desc">请输入主密码或恢复密钥以将云端同步库头部升级至 v4，现有同步数据会完整保留。</string>
 </resources>

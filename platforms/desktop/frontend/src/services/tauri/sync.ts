@@ -164,6 +164,9 @@ export const upgradeRemoteSyncVault = (request: SyncUpgradeVaultRequest): Promis
     },
   });
 
+export const upgradeCurrentSyncVault = (masterPassword: string): Promise<SyncStatusSnapshot> =>
+  invokeTauri(TauriCommand.sync.upgradeCurrentVault, { masterPassword });
+
 export const unlockSyncVault = (request: SyncUnlockRequest): Promise<SyncStatusSnapshot> =>
   invokeTauri(TauriCommand.sync.unlock, { request });
 

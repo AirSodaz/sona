@@ -1,8 +1,8 @@
 use rand::TryRng;
 use rand::rngs::SysRng;
 use sona_core::sync::{
-    SYNC_LEGACY_PROTOCOL_VERSION_V2, SYNC_PROTOCOL_VERSION, SyncError, SyncObjectKey,
-    SyncObjectStore, SyncPresetV1, SyncPutResult,
+    SYNC_LEGACY_PROTOCOL_VERSION_V2, SYNC_LEGACY_PROTOCOL_VERSION_V3, SYNC_PROTOCOL_VERSION,
+    SyncError, SyncObjectKey, SyncObjectStore, SyncPresetV1, SyncPutResult,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -192,7 +192,7 @@ pub async fn load_remote_header_raw(
     Ok((header, object.metadata.etag))
 }
 
-pub async fn upgrade_remote_vault_v2_to_v3(
+pub async fn upgrade_remote_vault_to_v4(
     store: &dyn SyncObjectStore,
     vault_id: &str,
     password_or_recovery_key: &str,
@@ -214,7 +214,9 @@ pub async fn upgrade_remote_vault_v2_to_v3(
             etag,
         });
     }
-    if header.protocol_version != SYNC_LEGACY_PROTOCOL_VERSION_V2 {
+    if header.protocol_version != SYNC_LEGACY_PROTOCOL_VERSION_V2
+        && header.protocol_version != SYNC_LEGACY_PROTOCOL_VERSION_V3
+    {
         return Err(protocol_error(format!(
             "Sync protocol version {} cannot be upgraded by this client (version {}).",
             header.protocol_version, SYNC_PROTOCOL_VERSION
@@ -272,7 +274,9 @@ async fn replace_remote_header(
 }
 
 fn unlock_header_version(header: &VaultHeaderV1) -> Result<(), SyncError> {
-    if header.protocol_version == SYNC_PROTOCOL_VERSION {
+    if header.protocol_version == SYNC_PROTOCOL_VERSION
+        || header.protocol_version == SYNC_LEGACY_PROTOCOL_VERSION_V3
+    {
         Ok(())
     } else if header.protocol_version == SYNC_LEGACY_PROTOCOL_VERSION_V2 {
         Err(protocol_error(format!(

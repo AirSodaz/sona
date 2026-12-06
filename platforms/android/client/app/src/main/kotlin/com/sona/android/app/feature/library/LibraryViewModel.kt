@@ -171,6 +171,7 @@ class LibraryViewModel(
     private var nextOffset: Int = 0
     private var listGeneration: Int = 0
     private var detailGeneration: Int = 0
+    private var pendingDetailReloadHistoryId: String? = null
     private var draftSaveJob: Job? = null
     private var editAutoSaveJob: Job? = null
     private var editCommitJob: Job? = null
@@ -331,7 +332,17 @@ class LibraryViewModel(
 
     fun refresh() = refresh(showIndicator = true)
 
-    fun refreshSilently() = refresh(showIndicator = false)
+    fun refreshSilently() {
+        refresh(showIndicator = false)
+        val activeDetailId = (mutableState.value.detail as? LibraryDetailUiState.Ready)?.historyId ?: return
+        val editorState = mutableState.value.editor
+        if (editorState.active && editorState.historyId == activeDetailId) {
+            pendingDetailReloadHistoryId = activeDetailId
+        } else {
+            pendingDetailReloadHistoryId = null
+            loadTranscript(activeDetailId)
+        }
+    }
 
     private fun refresh(showIndicator: Boolean) {
         val generation = ++listGeneration
@@ -771,6 +782,10 @@ class LibraryViewModel(
                         if (closed || remainingSession == null) {
                             closeAfterSaveSessionId = null
                             editRecovery?.discard(historyId)
+                            if (pendingDetailReloadHistoryId == historyId) {
+                                pendingDetailReloadHistoryId = null
+                                loadTranscript(historyId)
+                            }
                         } else {
                             persistDraft(remainingSession!!)
                             if (closeAfterSaveSessionId == session.editSessionId) {
@@ -809,6 +824,10 @@ class LibraryViewModel(
         undoStack.clear()
         redoStack.clear()
         mutableState.update { it.copy(editor = TranscriptEditorUiState()) }
+        if (pendingDetailReloadHistoryId == historyId) {
+            pendingDetailReloadHistoryId = null
+            loadTranscript(historyId)
+        }
     }
 
     fun closeDetail(forceDiscard: Boolean = false): Boolean {

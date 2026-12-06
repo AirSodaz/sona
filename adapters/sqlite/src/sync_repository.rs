@@ -4,6 +4,9 @@ use std::sync::Arc;
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::Value;
 use sona_core::config::is_credential_field_key;
+use sona_core::history::transcript_payload::{
+    canonicalize_history_transcript_segments, normalize_history_transcript_segments,
+};
 use sona_core::ports::time::ClockPort;
 use sona_core::sync::{
     HybridLogicalClock, MAX_HLC_FUTURE_DRIFT_MS, StoredCredentialEnvelope,
@@ -14,6 +17,7 @@ use sona_core::sync::{
     SyncRemoteApplyResult, SyncRemoteSegment, SyncRepositoryFactory, SyncScopeConfig, SyncVersion,
     merge_operations,
 };
+use sona_core::transcription::transcript::TranscriptSegment;
 
 use crate::{Database, DatabaseError, legacy_change_time};
 
@@ -1213,6 +1217,7 @@ fn seed_missing_baseline_for_newly_enabled_scope(
         || (!prev_scope.speaker_profiles && next_scope.speaker_profiles)
         || (!prev_scope.general_settings && next_scope.general_settings)
         || (!prev_scope.ai_and_asr_configs && next_scope.ai_and_asr_configs)
+        || (!prev_scope.sync_active_engine_selections && next_scope.sync_active_engine_selections)
         || (!prev_scope.media_servers && next_scope.media_servers);
     let automation_newly_enabled = !prev_scope.automation_rules && next_scope.automation_rules;
 
@@ -1356,12 +1361,14 @@ fn seed_history_baseline_with_filter(
          ORDER BY t.history_id",
     )?;
     for (history_id, document) in transcripts {
-        record_history_baseline_field(
+        let normalized = normalize_history_transcript_segments(document)
+            .map(|n| n.segments)
+            .unwrap_or_default();
+        let canonical = canonicalize_history_transcript_segments(normalized).segments;
+        record_transcript_segments_sync_in_transaction(
             transaction,
-            SyncEntityKind::HistoryTranscript,
             &history_id,
-            "document",
-            document,
+            &canonical,
             fallback_now_ms,
             prev_scope,
         )?;
@@ -1530,6 +1537,17 @@ fn resolve_conflict_entity_title(
                     )
                 })
         }
+        SyncEntityKind::TranscriptSegment => {
+            split_entity_id(&entity.id, "transcript segment")
+                .ok()
+                .and_then(|(history_id, _)| {
+                    query_opt(
+                        "SELECT COALESCE(NULLIF(trim(title), ''), NULLIF(trim(substr(preview_text, 1, 60)), ''))
+                         FROM history_items WHERE id = ?1",
+                        history_id,
+                    )
+                })
+        }
         SyncEntityKind::Project => {
             query_opt("SELECT NULLIF(trim(name), '') FROM projects WHERE id = ?1", &entity.id)
         }
@@ -1608,6 +1626,55 @@ fn preserve_conflicting_transcript_snapshot(
     conflict: &SyncConflict,
     created_at_ms: u64,
 ) -> Result<(), DatabaseError> {
+    if conflict.loser.entity.kind == SyncEntityKind::TranscriptSegment {
+        let (history_id, segment_id) =
+            split_entity_id(&conflict.loser.entity.id, "transcript segment")?;
+        let SyncOperationKind::SetField { field, value } = &conflict.loser.kind else {
+            return Err(DatabaseError::Internal(
+                "Keep-both segment resolution requires a field version.".to_string(),
+            ));
+        };
+        let raw_segments: String = transaction
+            .query_row(
+                "SELECT segments FROM history_transcripts WHERE history_id = ?1",
+                [history_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or_else(|| "[]".to_string());
+        let mut segments: Vec<Value> = serde_json::from_str(&raw_segments).unwrap_or_default();
+        if let Some(target) = segments
+            .iter_mut()
+            .find(|seg| seg.get("id").and_then(Value::as_str) == Some(segment_id))
+        {
+            apply_segment_field_to_json(target, field, value);
+        } else {
+            let mut seg = serde_json::json!({
+                "id": segment_id,
+                "text": "",
+                "start": 0.0,
+                "end": 0.0,
+                "isFinal": true,
+            });
+            apply_segment_field_to_json(&mut seg, field, value);
+            segments.push(seg);
+        }
+        let snapshot_id = format!("sync-conflict-{}", uuid::Uuid::new_v4());
+        let encoded = serde_json::to_string(&segments)?;
+        transaction.execute(
+            "INSERT INTO transcript_snapshots
+             (id, history_id, reason, created_at, segment_count, segments)
+             VALUES (?1, ?2, 'sync_conflict', ?3, ?4, ?5)",
+            params![
+                snapshot_id,
+                history_id,
+                u64_to_i64(created_at_ms, "conflict snapshot creation time")?,
+                usize_to_i64(segments.len(), "conflict snapshot segment count")?,
+                encoded,
+            ],
+        )?;
+        return Ok(());
+    }
     if conflict.loser.entity.kind != SyncEntityKind::HistoryTranscript {
         return Err(DatabaseError::Internal(
             "Keep-both conflict resolution is only supported for transcript documents.".to_string(),
@@ -2920,6 +2987,17 @@ fn load_delete_snapshot_with_parent(
                 )?);
             }
         }
+        SyncEntityKind::TranscriptSegment => {
+            if let Ok((history_id, _)) = split_entity_id(entity_id, "transcript segment")
+                && !parent_history_item_exists(transaction, history_id)?
+            {
+                ops.extend(load_delete_snapshot_ops(
+                    transaction,
+                    SyncEntityKind::HistoryItem,
+                    history_id,
+                )?);
+            }
+        }
         SyncEntityKind::VocabularyRule => {
             if let Ok((set_kind, rest)) = split_entity_id(entity_id, "vocabulary rule")
                 && let Ok((set_id, _)) = split_entity_id(rest, "vocabulary rule")
@@ -3125,7 +3203,12 @@ fn operation_allowed(preset: SyncPresetV1, operation: &SyncOperation) -> bool {
                 | "deletedAt"
                 | "projectId"
         ),
-        SyncEntityKind::HistoryTranscript | SyncEntityKind::HistorySummary => field == "document",
+        SyncEntityKind::HistoryTranscript => matches!(field, "document" | "segmentOrder"),
+        SyncEntityKind::HistorySummary => field == "document",
+        SyncEntityKind::TranscriptSegment => matches!(
+            field,
+            "text" | "translation" | "speaker" | "speakerAttribution" | "timing"
+        ),
         SyncEntityKind::TranscriptSnapshot => {
             matches!(field, "document" | "reason" | "createdAt" | "segmentCount")
         }
@@ -3199,6 +3282,7 @@ fn entity_dependency_rank(kind: SyncEntityKind) -> u8 {
         SyncEntityKind::HistoryTranscript
         | SyncEntityKind::HistorySummary
         | SyncEntityKind::TranscriptSnapshot => 2,
+        SyncEntityKind::TranscriptSegment => 3,
     }
 }
 
@@ -3256,9 +3340,12 @@ fn entity_field_allowed_for_scope(
                     | "deletedAt"
                     | "projectId"
             ),
-            SyncEntityKind::HistoryTranscript | SyncEntityKind::HistorySummary => {
-                field == "document"
-            }
+            SyncEntityKind::HistoryTranscript => matches!(field, "document" | "segmentOrder"),
+            SyncEntityKind::HistorySummary => field == "document",
+            SyncEntityKind::TranscriptSegment => matches!(
+                field,
+                "text" | "translation" | "speaker" | "speakerAttribution" | "timing"
+            ),
             SyncEntityKind::TranscriptSnapshot => {
                 matches!(field, "document" | "reason" | "createdAt" | "segmentCount")
             }
@@ -3357,6 +3444,38 @@ fn apply_domain_delete(
         SyncEntityKind::HistoryTranscript => {
             execute_delete(transaction, "history_transcripts", "history_id", entity_id)
         }
+        SyncEntityKind::TranscriptSegment => {
+            let (history_id, segment_id) = split_entity_id(entity_id, "transcript segment")?;
+            let Some(raw_segments) = transaction
+                .query_row(
+                    "SELECT segments FROM history_transcripts WHERE history_id = ?1",
+                    [history_id],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?
+            else {
+                return Ok(());
+            };
+            let mut segments: Vec<Value> = serde_json::from_str(&raw_segments).unwrap_or_default();
+            let prev_len = segments.len();
+            segments.retain(|seg| seg.get("id").and_then(Value::as_str) != Some(segment_id));
+            if segments.len() != prev_len {
+                let encoded = serde_json::to_string(&segments)?;
+                transaction.execute(
+                    "UPDATE history_transcripts SET segments = ?1 WHERE history_id = ?2",
+                    params![encoded, history_id],
+                )?;
+                if let Ok(normalized) =
+                    normalize_history_transcript_segments(Value::Array(segments))
+                {
+                    transaction.execute(
+                        "UPDATE history_items SET search_content = ?1 WHERE id = ?2",
+                        params![normalized.search_content, history_id],
+                    )?;
+                }
+            }
+            Ok(())
+        }
         SyncEntityKind::HistorySummary => {
             execute_delete(transaction, "history_summaries", "history_id", entity_id)
         }
@@ -3420,27 +3539,70 @@ fn apply_domain_field(
             apply_history_item_field(transaction, entity_id, field, value)
         }
         SyncEntityKind::HistoryTranscript => {
-            require_field(field, "document")?;
             if !parent_history_item_exists(transaction, entity_id)? {
                 return Ok(false);
             }
-            let document = serde_json::to_string(value)?;
-            transaction.execute(
-                "INSERT INTO history_transcripts (history_id, segments) VALUES (?1, ?2)
-                 ON CONFLICT(history_id) DO UPDATE SET segments = excluded.segments",
-                params![entity_id, document],
-            )?;
-            if let Ok(normalized) =
-                sona_core::history::transcript_payload::normalize_history_transcript_segments(
-                    value.clone(),
-                )
-            {
-                transaction.execute(
-                    "UPDATE history_items SET search_content = ?1 WHERE id = ?2",
-                    params![normalized.search_content, entity_id],
-                )?;
+            match field {
+                "document" => {
+                    let document = serde_json::to_string(value)?;
+                    transaction.execute(
+                        "INSERT INTO history_transcripts (history_id, segments) VALUES (?1, ?2)
+                         ON CONFLICT(history_id) DO UPDATE SET segments = excluded.segments",
+                        params![entity_id, document],
+                    )?;
+                    if let Ok(normalized) = normalize_history_transcript_segments(value.clone()) {
+                        transaction.execute(
+                            "UPDATE history_items SET search_content = ?1 WHERE id = ?2",
+                            params![normalized.search_content, entity_id],
+                        )?;
+                    }
+                    Ok(true)
+                }
+                "segmentOrder" => {
+                    let Some(order_ids) = value.as_array().map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect::<Vec<_>>()
+                    }) else {
+                        return Err(DatabaseError::Internal(
+                            "Sync HistoryTranscript segmentOrder must be an array of IDs."
+                                .to_string(),
+                        ));
+                    };
+                    let Some(raw_segments) = transaction
+                        .query_row(
+                            "SELECT segments FROM history_transcripts WHERE history_id = ?1",
+                            [entity_id],
+                            |row| row.get::<_, String>(0),
+                        )
+                        .optional()?
+                    else {
+                        return Ok(true);
+                    };
+                    let segments: Vec<Value> =
+                        serde_json::from_str(&raw_segments).unwrap_or_default();
+                    let reordered = reorder_transcript_json_segments(segments, &order_ids);
+                    let encoded = serde_json::to_string(&reordered)?;
+                    transaction.execute(
+                        "UPDATE history_transcripts SET segments = ?1 WHERE history_id = ?2",
+                        params![encoded, entity_id],
+                    )?;
+                    if let Ok(normalized) =
+                        normalize_history_transcript_segments(Value::Array(reordered))
+                    {
+                        transaction.execute(
+                            "UPDATE history_items SET search_content = ?1 WHERE id = ?2",
+                            params![normalized.search_content, entity_id],
+                        )?;
+                    }
+                    Ok(true)
+                }
+                _ => unsupported_field(SyncEntityKind::HistoryTranscript, field),
             }
-            Ok(true)
+        }
+        SyncEntityKind::TranscriptSegment => {
+            apply_transcript_segment_field(transaction, entity_id, field, value)
         }
         SyncEntityKind::HistorySummary => {
             require_field(field, "document")?;
@@ -3631,6 +3793,7 @@ fn apply_history_item_field(
             transaction,
             &[
                 SyncEntityKind::HistoryTranscript,
+                SyncEntityKind::TranscriptSegment,
                 SyncEntityKind::HistorySummary,
                 SyncEntityKind::TranscriptSnapshot,
             ],
@@ -3739,24 +3902,105 @@ fn apply_app_config_field(
     let object = config.as_object_mut().ok_or_else(|| {
         DatabaseError::Internal("Stored app config is not a JSON object.".to_string())
     })?;
-    let merged_value = match setting_key {
+    let sync_active_selections = load_scope_sync_active_engine_selections(transaction)?;
+    match setting_key {
         "llmSettings" | "asr" => {
-            if let Some(existing) = object.get(setting_key) {
-                merge_preserving_local_credentials(existing, value)
-            } else {
+            let incoming = if sync_active_selections {
                 value.clone()
+            } else {
+                strip_engine_selection_keys(setting_key, value)
+            };
+            let merged_value = if let Some(existing) = object.get(setting_key) {
+                merge_preserving_local_credentials(existing, &incoming)
+            } else {
+                incoming
+            };
+            object.insert(setting_key.to_string(), merged_value);
+        }
+        "asr.providers" => {
+            let asr_entry = object
+                .entry("asr".to_string())
+                .or_insert_with(|| Value::Object(serde_json::Map::new()));
+            if !asr_entry.is_object() {
+                *asr_entry = Value::Object(serde_json::Map::new());
+            }
+            if let Some(asr_map) = asr_entry.as_object_mut() {
+                let merged_providers = if let Some(existing) = asr_map.get("providers") {
+                    merge_preserving_local_credentials(existing, value)
+                } else {
+                    value.clone()
+                };
+                asr_map.insert("providers".to_string(), merged_providers);
+            }
+        }
+        "asr.selections" => {
+            let asr_entry = object
+                .entry("asr".to_string())
+                .or_insert_with(|| Value::Object(serde_json::Map::new()));
+            if !asr_entry.is_object() {
+                *asr_entry = Value::Object(serde_json::Map::new());
+            }
+            if let Some(asr_map) = asr_entry.as_object_mut() {
+                asr_map.insert("selections".to_string(), value.clone());
+            }
+        }
+        "llm.providers" => {
+            let llm_entry = object
+                .entry("llmSettings".to_string())
+                .or_insert_with(|| Value::Object(serde_json::Map::new()));
+            if !llm_entry.is_object() {
+                *llm_entry = Value::Object(serde_json::Map::new());
+            }
+            if let (Some(llm_map), Some(incoming_map)) =
+                (llm_entry.as_object_mut(), value.as_object())
+            {
+                for key in ["providers", "customProviders", "models", "modelOrder"] {
+                    let Some(incoming_val) = incoming_map.get(key) else {
+                        continue;
+                    };
+                    let merged_val = if let Some(existing_val) = llm_map.get(key) {
+                        let base = merge_preserving_local_credentials(existing_val, incoming_val);
+                        if key == "customProviders" {
+                            preserve_local_localhost_custom_providers(existing_val, &base)
+                        } else {
+                            base
+                        }
+                    } else {
+                        incoming_val.clone()
+                    };
+                    llm_map.insert(key.to_string(), merged_val);
+                }
+            }
+        }
+        "llm.activeSelection" => {
+            let llm_entry = object
+                .entry("llmSettings".to_string())
+                .or_insert_with(|| Value::Object(serde_json::Map::new()));
+            if !llm_entry.is_object() {
+                *llm_entry = Value::Object(serde_json::Map::new());
+            }
+            if let (Some(llm_map), Some(incoming_map)) =
+                (llm_entry.as_object_mut(), value.as_object())
+            {
+                for key in ["activeProvider", "selections"] {
+                    if let Some(val) = incoming_map.get(key) {
+                        llm_map.insert(key.to_string(), val.clone());
+                    }
+                }
             }
         }
         "mediaServers" => {
-            if let Some(existing) = object.get(setting_key) {
+            let merged_value = if let Some(existing) = object.get(setting_key) {
                 merge_media_servers_preserving_credentials(existing, value)
             } else {
                 value.clone()
-            }
+            };
+            object.insert(setting_key.to_string(), merged_value);
         }
-        _ => value.clone(),
+        _ => {
+            object.insert(setting_key.to_string(), value.clone());
+        }
     };
-    object.insert(setting_key.to_string(), merged_value);
     transaction.execute(
         "INSERT INTO app_config (id, config) VALUES (1, ?1)
          ON CONFLICT(id) DO UPDATE SET config = excluded.config",
@@ -3804,7 +4048,11 @@ fn operation_allowed_field_for_setting(field: &str) -> bool {
             | "vadBufferSize"
             | "maxConcurrent"
             | "llmSettings"
+            | "llm.providers"
+            | "llm.activeSelection"
             | "asr"
+            | "asr.providers"
+            | "asr.selections"
             | "mediaServers"
             | "activeMediaServerId"
             | "summaryEnabled"
@@ -4182,6 +4430,7 @@ fn preset_allows(preset: SyncPresetV1, kind: SyncEntityKind) -> bool {
         SyncEntityKind::Project
         | SyncEntityKind::HistoryItem
         | SyncEntityKind::HistoryTranscript
+        | SyncEntityKind::TranscriptSegment
         | SyncEntityKind::HistorySummary
         | SyncEntityKind::TranscriptSnapshot => true,
         SyncEntityKind::Setting
@@ -4225,4 +4474,362 @@ fn sync_database_error(error: DatabaseError) -> SyncError {
 
 fn sync_serialization_error(error: serde_json::Error) -> SyncError {
     SyncError::LocalRepository(error.to_string())
+}
+
+fn load_scope_sync_active_engine_selections(
+    transaction: &Transaction<'_>,
+) -> Result<bool, DatabaseError> {
+    let row = transaction
+        .query_row(
+            "SELECT preset, scope_json FROM sync_state WHERE id = 1",
+            [],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
+        )
+        .optional()?;
+    match row {
+        Some((preset_str, scope_json)) => {
+            Ok(parse_scope_or_preset(preset_str, scope_json)?.sync_active_engine_selections)
+        }
+        None => Ok(false),
+    }
+}
+
+fn strip_engine_selection_keys(setting_key: &str, value: &Value) -> Value {
+    let Some(map) = value.as_object() else {
+        return value.clone();
+    };
+    let mut copy = map.clone();
+    match setting_key {
+        "asr" => {
+            copy.remove("selections");
+        }
+        "llmSettings" => {
+            copy.remove("activeProvider");
+            copy.remove("selections");
+        }
+        _ => {}
+    }
+    Value::Object(copy)
+}
+
+fn is_localhost_endpoint_str(s: &str) -> bool {
+    let lower = s.trim().to_ascii_lowercase();
+    lower.contains("://localhost")
+        || lower.contains("://127.0.0.1")
+        || lower.contains("://[::1]")
+        || lower.contains("://0.0.0.0")
+}
+
+fn preserve_local_localhost_custom_providers(existing: &Value, merged: &Value) -> Value {
+    let (Some(existing_arr), Some(merged_arr)) = (existing.as_array(), merged.as_array()) else {
+        return merged.clone();
+    };
+    let mut out = merged_arr.clone();
+    for item in existing_arr {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let is_localhost = ["baseUrl", "apiHost", "endpoint", "url"]
+            .iter()
+            .filter_map(|k| obj.get(*k).and_then(Value::as_str))
+            .any(is_localhost_endpoint_str);
+        if !is_localhost {
+            continue;
+        }
+        let id = obj.get("id").and_then(Value::as_str);
+        if id.is_none_or(|id_str| {
+            !out.iter()
+                .any(|m| m.get("id").and_then(Value::as_str) == Some(id_str))
+        }) {
+            out.push(item.clone());
+        }
+    }
+    Value::Array(out)
+}
+
+fn reorder_transcript_json_segments(mut segments: Vec<Value>, order_ids: &[String]) -> Vec<Value> {
+    let mut by_id: BTreeMap<String, Value> = segments
+        .drain(..)
+        .filter_map(|seg| {
+            let id = seg.get("id").and_then(Value::as_str)?.to_string();
+            Some((id, seg))
+        })
+        .collect();
+    let mut ordered = Vec::with_capacity(order_ids.len().max(by_id.len()));
+    for id in order_ids {
+        if let Some(seg) = by_id.remove(id) {
+            ordered.push(seg);
+        }
+    }
+    ordered.extend(by_id.into_values());
+    ordered
+}
+
+fn apply_segment_field_to_json(seg: &mut Value, field: &str, value: &Value) {
+    let Some(map) = seg.as_object_mut() else {
+        return;
+    };
+    match field {
+        "text" => {
+            map.insert("text".to_string(), value.clone());
+        }
+        "translation" => {
+            if value.is_null() {
+                map.remove("translation");
+            } else {
+                map.insert("translation".to_string(), value.clone());
+            }
+        }
+        "speaker" => {
+            if value.is_null() {
+                map.remove("speaker");
+            } else {
+                map.insert("speaker".to_string(), value.clone());
+            }
+        }
+        "speakerAttribution" => {
+            if value.is_null() {
+                map.remove("speakerAttribution");
+            } else {
+                map.insert("speakerAttribution".to_string(), value.clone());
+            }
+        }
+        "timing" => {
+            if let Some(timing_obj) = value.as_object() {
+                for key in [
+                    "start",
+                    "end",
+                    "isFinal",
+                    "timing",
+                    "tokens",
+                    "timestamps",
+                    "durations",
+                ] {
+                    if let Some(val) = timing_obj.get(key) {
+                        map.insert(key.to_string(), val.clone());
+                    } else {
+                        map.remove(key);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn apply_transcript_segment_field(
+    transaction: &Transaction<'_>,
+    entity_id: &str,
+    field: &str,
+    value: &Value,
+) -> Result<bool, DatabaseError> {
+    let (history_id, segment_id) = split_entity_id(entity_id, "transcript segment")?;
+    if !parent_history_item_exists(transaction, history_id)? {
+        return Ok(false);
+    }
+    let raw_segments: String = transaction
+        .query_row(
+            "SELECT segments FROM history_transcripts WHERE history_id = ?1",
+            [history_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or_else(|| "[]".to_string());
+    let mut segments: Vec<Value> = serde_json::from_str(&raw_segments).unwrap_or_default();
+    if let Some(existing) = segments
+        .iter_mut()
+        .find(|seg| seg.get("id").and_then(Value::as_str) == Some(segment_id))
+    {
+        apply_segment_field_to_json(existing, field, value);
+    } else {
+        let mut created = serde_json::json!({
+            "id": segment_id,
+            "text": "",
+            "start": 0.0,
+            "end": 0.0,
+            "isFinal": true,
+        });
+        apply_segment_field_to_json(&mut created, field, value);
+        segments.push(created);
+    }
+
+    if let Some(order_op) = load_entity_version(
+        transaction,
+        &entity_kind_json(SyncEntityKind::HistoryTranscript)?,
+        history_id,
+        "segmentOrder",
+    )? && let SyncOperationKind::SetField {
+        value: order_val, ..
+    } = order_op.kind
+        && let Some(order_arr) = order_val.as_array()
+    {
+        let order_ids: Vec<String> = order_arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect();
+        segments = reorder_transcript_json_segments(segments, &order_ids);
+    }
+
+    let encoded = serde_json::to_string(&segments)?;
+    transaction.execute(
+        "INSERT INTO history_transcripts (history_id, segments) VALUES (?1, ?2)
+         ON CONFLICT(history_id) DO UPDATE SET segments = excluded.segments",
+        params![history_id, encoded],
+    )?;
+    if let Ok(normalized) = normalize_history_transcript_segments(Value::Array(segments)) {
+        transaction.execute(
+            "UPDATE history_items SET search_content = ?1 WHERE id = ?2",
+            params![normalized.search_content, history_id],
+        )?;
+    }
+    Ok(true)
+}
+
+fn segment_timing_sync_value(segment: &TranscriptSegment) -> Value {
+    let mut map = serde_json::Map::new();
+    map.insert("start".to_string(), serde_json::json!(segment.start));
+    map.insert("end".to_string(), serde_json::json!(segment.end));
+    map.insert("isFinal".to_string(), serde_json::json!(segment.is_final));
+    if let Some(timing) = &segment.timing
+        && let Ok(val) = serde_json::to_value(timing)
+    {
+        map.insert("timing".to_string(), val);
+    }
+    if let Some(tokens) = &segment.tokens {
+        map.insert("tokens".to_string(), serde_json::json!(tokens));
+    }
+    if let Some(timestamps) = &segment.timestamps {
+        map.insert("timestamps".to_string(), serde_json::json!(timestamps));
+    }
+    if let Some(durations) = &segment.durations {
+        map.insert("durations".to_string(), serde_json::json!(durations));
+    }
+    Value::Object(map)
+}
+
+pub(crate) fn record_transcript_segments_sync_in_transaction(
+    transaction: &Transaction<'_>,
+    history_id: &str,
+    segments: &[TranscriptSegment],
+    now_ms: u64,
+    prev_scope: Option<&SyncScopeConfig>,
+) -> Result<(), DatabaseError> {
+    let order_ids: Vec<String> = segments.iter().map(|seg| seg.id.clone()).collect();
+    if let Some(prev) = prev_scope {
+        record_local_field_change_if_absent_for_scope_expand(
+            transaction,
+            SyncEntityKind::HistoryTranscript,
+            history_id,
+            "segmentOrder",
+            serde_json::json!(order_ids),
+            now_ms,
+            prev,
+        )?;
+    } else {
+        record_local_field_change_if_changed_in_transaction(
+            transaction,
+            SyncEntityKind::HistoryTranscript,
+            history_id,
+            "segmentOrder",
+            serde_json::json!(order_ids),
+            now_ms,
+        )?;
+    }
+
+    if prev_scope.is_none() {
+        let active_ids: BTreeSet<String> = segments
+            .iter()
+            .map(|seg| format!("{history_id}::{}", seg.id))
+            .collect();
+        let segment_kind = entity_kind_json(SyncEntityKind::TranscriptSegment)?;
+        let prefix = format!("{history_id}::%");
+        let existing_ids: Vec<String> = {
+            let mut stmt = transaction.prepare_cached(
+                "SELECT DISTINCT entity_id
+                 FROM sync_entity_versions
+                 WHERE entity_kind = ?1 AND entity_id LIKE ?2 AND field_name != ?3",
+            )?;
+            let rows = stmt.query_map(params![segment_kind, prefix, DELETE_FIELD], |row| {
+                row.get::<_, String>(0)
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        for existing_id in existing_ids {
+            if !active_ids.contains(&existing_id) {
+                record_local_delete_in_transaction(
+                    transaction,
+                    SyncEntityKind::TranscriptSegment,
+                    &existing_id,
+                    now_ms,
+                )?;
+            }
+        }
+    }
+
+    for segment in segments {
+        let entity_id = format!("{history_id}::{}", segment.id);
+        let translation = serde_json::to_value(&segment.translation)?;
+        let speaker = serde_json::to_value(&segment.speaker)?;
+        let speaker_attribution = serde_json::to_value(&segment.speaker_attribution)?;
+        let timing = segment_timing_sync_value(segment);
+        for (field, value) in [
+            ("text", serde_json::json!(segment.text)),
+            ("translation", translation),
+            ("speaker", speaker),
+            ("speakerAttribution", speaker_attribution),
+            ("timing", timing),
+        ] {
+            if let Some(prev) = prev_scope {
+                record_local_field_change_if_absent_for_scope_expand(
+                    transaction,
+                    SyncEntityKind::TranscriptSegment,
+                    &entity_id,
+                    field,
+                    value,
+                    now_ms,
+                    prev,
+                )?;
+            } else {
+                record_local_field_change_if_changed_in_transaction(
+                    transaction,
+                    SyncEntityKind::TranscriptSegment,
+                    &entity_id,
+                    field,
+                    value,
+                    now_ms,
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn record_transcript_segments_delete_in_transaction(
+    transaction: &Transaction<'_>,
+    history_id: &str,
+    now_ms: u64,
+) -> Result<(), DatabaseError> {
+    let segment_kind = entity_kind_json(SyncEntityKind::TranscriptSegment)?;
+    let prefix = format!("{history_id}::%");
+    let existing_ids: Vec<String> = {
+        let mut stmt = transaction.prepare_cached(
+            "SELECT DISTINCT entity_id
+             FROM sync_entity_versions
+             WHERE entity_kind = ?1 AND entity_id LIKE ?2 AND field_name != ?3",
+        )?;
+        let rows = stmt.query_map(params![segment_kind, prefix, DELETE_FIELD], |row| {
+            row.get::<_, String>(0)
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    for entity_id in existing_ids {
+        record_local_delete_in_transaction(
+            transaction,
+            SyncEntityKind::TranscriptSegment,
+            &entity_id,
+            now_ms,
+        )?;
+    }
+    Ok(())
 }

@@ -15,8 +15,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use sona_core::sync::{
-    SYNC_LEGACY_PROTOCOL_VERSION_V2, SYNC_PROTOCOL_VERSION, SyncDevicePlatform, SyncError,
-    SyncPresetV1, SyncedCredentialPayload,
+    SYNC_LEGACY_PROTOCOL_VERSION_V2, SYNC_LEGACY_PROTOCOL_VERSION_V3, SYNC_PROTOCOL_VERSION,
+    SyncDevicePlatform, SyncError, SyncPresetV1, SyncedCredentialPayload,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -468,6 +468,7 @@ pub fn open_credential_envelope(
 
 const DEVICE_PROFILE_MAGIC: &[u8] = b"SONADEV1";
 const DEVICE_HEAD_MAGIC: &[u8] = b"SONAHDV1";
+const VAULT_MANIFEST_MAGIC: &[u8] = b"SONAMFV1";
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -495,6 +496,27 @@ pub struct DeviceHeadV1 {
     pub revoked_at_ms: Option<u64>,
     #[serde(default)]
     pub observed_sequences: std::collections::BTreeMap<String, u64>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultManifestEntryV1 {
+    #[serde(default)]
+    pub latest_segment_sequence: Option<u64>,
+    #[serde(default)]
+    pub latest_checkpoint_sequence: Option<u64>,
+    pub updated_at_ms: u64,
+    #[serde(default)]
+    pub revoked_at_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultManifestV1 {
+    pub vault_id: String,
+    pub updated_at_ms: u64,
+    #[serde(default)]
+    pub devices: std::collections::BTreeMap<String, VaultManifestEntryV1>,
 }
 
 pub fn derive_device_registry_subkey(
@@ -595,6 +617,36 @@ pub fn open_device_profile(
 ) -> Result<DeviceProfilePayloadV1, SyncError> {
     let aad = device_profile_aad(vault_id, device_id);
     open_registry_envelope(subkey, DEVICE_PROFILE_MAGIC, &aad, bytes, "Device profile")
+}
+
+fn vault_manifest_aad(vault_id: &str) -> Vec<u8> {
+    format!("vault-manifest:{vault_id}").into_bytes()
+}
+
+pub fn seal_vault_manifest(
+    subkey: &[u8; VAULT_KEY_BYTES],
+    vault_id: &str,
+    payload: &VaultManifestV1,
+) -> Result<Vec<u8>, SyncError> {
+    require_identifier(vault_id, "vault ID")?;
+    let aad = vault_manifest_aad(vault_id);
+    seal_registry_envelope(
+        subkey,
+        VAULT_MANIFEST_MAGIC,
+        &aad,
+        payload,
+        "Vault manifest",
+    )
+}
+
+pub fn open_vault_manifest(
+    subkey: &[u8; VAULT_KEY_BYTES],
+    vault_id: &str,
+    bytes: &[u8],
+) -> Result<VaultManifestV1, SyncError> {
+    require_identifier(vault_id, "vault ID")?;
+    let aad = vault_manifest_aad(vault_id);
+    open_registry_envelope(subkey, VAULT_MANIFEST_MAGIC, &aad, bytes, "Vault manifest")
 }
 
 pub fn seal_device_head(
@@ -752,6 +804,7 @@ fn credential_envelope_aad(entity_id: &str) -> Vec<u8> {
 
 fn validate_header(header: &VaultHeaderV1) -> Result<(), SyncError> {
     if header.protocol_version != SYNC_PROTOCOL_VERSION
+        && header.protocol_version != SYNC_LEGACY_PROTOCOL_VERSION_V3
         && header.protocol_version != SYNC_LEGACY_PROTOCOL_VERSION_V2
     {
         return Err(SyncError::Protocol(format!(

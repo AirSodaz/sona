@@ -6,7 +6,8 @@ use serde_json::Value;
 
 use super::SyncError;
 
-pub const SYNC_PROTOCOL_VERSION: u64 = 3;
+pub const SYNC_PROTOCOL_VERSION: u64 = 4;
+pub const SYNC_LEGACY_PROTOCOL_VERSION_V3: u64 = 3;
 pub const SYNC_LEGACY_PROTOCOL_VERSION_V2: u64 = 2;
 pub const MAX_SYNC_CLOCK_SKEW_MS: u64 = 15 * 60 * 1_000;
 pub const MAX_HLC_FUTURE_DRIFT_MS: u64 = 60 * 60 * 1_000;
@@ -95,6 +96,7 @@ pub struct SyncScopeConfig {
     pub speaker_profiles: bool,
     pub general_settings: bool,
     pub ai_and_asr_configs: bool,
+    pub sync_active_engine_selections: bool,
     pub automation_rules: bool,
     pub media_servers: bool,
     pub credentials: SyncCredentialScopes,
@@ -116,6 +118,7 @@ impl SyncScopeConfig {
                 speaker_profiles: false,
                 general_settings: false,
                 ai_and_asr_configs: false,
+                sync_active_engine_selections: false,
                 automation_rules: false,
                 media_servers: false,
                 credentials: SyncCredentialScopes::none(),
@@ -127,6 +130,7 @@ impl SyncScopeConfig {
                 speaker_profiles: true,
                 general_settings: true,
                 ai_and_asr_configs: true,
+                sync_active_engine_selections: false,
                 automation_rules: false,
                 media_servers: false,
                 credentials: SyncCredentialScopes::default(),
@@ -138,6 +142,7 @@ impl SyncScopeConfig {
                 speaker_profiles: true,
                 general_settings: true,
                 ai_and_asr_configs: true,
+                sync_active_engine_selections: false,
                 automation_rules: true,
                 media_servers: true,
                 credentials: SyncCredentialScopes::all(),
@@ -170,6 +175,7 @@ impl SyncScopeConfig {
             SyncEntityKind::Project
             | SyncEntityKind::HistoryItem
             | SyncEntityKind::HistoryTranscript
+            | SyncEntityKind::TranscriptSegment
             | SyncEntityKind::HistorySummary
             | SyncEntityKind::TranscriptSnapshot => self.projects_and_history,
             SyncEntityKind::VocabularySet | SyncEntityKind::VocabularyRule => self.vocabularies,
@@ -192,8 +198,12 @@ impl SyncScopeConfig {
 
     pub fn allows_setting_key(&self, key: &str) -> bool {
         match key {
-            "language" | "enableTimeline" | "enableITN" | "batchVadEnabled" | "vadBufferSize"
-            | "maxConcurrent" => self.general_settings,
+            "language" | "enableTimeline" | "enableITN" | "batchVadEnabled" => {
+                self.general_settings
+            }
+            "vadBufferSize" | "maxConcurrent" => {
+                self.general_settings && self.sync_active_engine_selections
+            }
             "summaryEnabled"
             | "summaryTemplateId"
             | "translationLanguage"
@@ -201,7 +211,10 @@ impl SyncScopeConfig {
             | "polishPresetId"
             | "polishContext"
             | "polishScenario" => self.templates_and_prompts,
-            "llmSettings" | "asr" => self.ai_and_asr_configs,
+            "llmSettings" | "asr" | "asr.providers" | "llm.providers" => self.ai_and_asr_configs,
+            "asr.selections" | "llm.activeSelection" => {
+                self.ai_and_asr_configs && self.sync_active_engine_selections
+            }
             "mediaServers" | "activeMediaServerId" => self.media_servers,
             _ => false,
         }
@@ -316,6 +329,14 @@ pub struct SyncStatusSnapshot {
     )]
     pub next_retry_at_ms: Option<u64>,
     pub last_error: Option<SyncErrorSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        feature = "specta",
+        specta(type = Option<specta_typescript::Number>)
+    )]
+    pub protocol_version: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub upgrade_available: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -476,6 +497,7 @@ pub enum SyncEntityKind {
     Project,
     HistoryItem,
     HistoryTranscript,
+    TranscriptSegment,
     HistorySummary,
     TranscriptSnapshot,
     Setting,

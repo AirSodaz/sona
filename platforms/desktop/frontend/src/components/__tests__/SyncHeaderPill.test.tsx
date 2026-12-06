@@ -182,6 +182,7 @@ describe('SyncHeaderPill', () => {
         speakerProfiles: true,
         generalSettings: true,
         aiAndAsrConfigs: true,
+        syncActiveEngineSelections: false,
         automationRules: false,
         mediaServers: false,
         credentials: {

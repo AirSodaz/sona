@@ -6,6 +6,7 @@ import { useHistoryStore } from '../stores/historyStore';
 import { useProjectStore } from '../stores/projectStore';
 import { useSyncStatusStore } from '../stores/syncStatusStore';
 import { useTranscriptRuntimeStore } from '../stores/transcriptRuntimeStore';
+import { useTranscriptSessionStore } from '../stores/transcriptSessionStore';
 import type { AppConfig } from '../types/config';
 import type { SyncActivityTrigger, SyncRunResult, SyncStatusSnapshot } from '../types/sync';
 import { logger } from '../utils/logger';
@@ -23,10 +24,10 @@ export interface SyncRuntimeServicePorts {
   transport?: ITransport;
 }
 
-export const LOCAL_CHANGE_DEBOUNCE_MS = 5_000;
+export const LOCAL_CHANGE_DEBOUNCE_MS = 2_500;
 export const PERIODIC_SYNC_INTERVAL_ACTIVE_MS = 5 * 60 * 1_000;
 export const PERIODIC_SYNC_INTERVAL_BACKGROUND_MS = 15 * 60 * 1_000;
-export const MIN_FOREGROUND_SYNC_INTERVAL_MS = 60_000;
+export const MIN_FOREGROUND_SYNC_INTERVAL_MS = 15_000;
 export const HEARTBEAT_INTERVAL_MS = 10_000;
 
 export class SyncRuntimeService {
@@ -52,6 +53,11 @@ export class SyncRuntimeService {
       ),
       useTranscriptRuntimeStore.subscribe((state, previous) => {
         if (previous.isRecording && !state.isRecording) {
+          this.flushQueuedSync();
+        }
+      }),
+      useTranscriptSessionStore.subscribe((state, previous) => {
+        if (previous.editingSegmentId !== null && state.editingSegmentId === null) {
           this.flushQueuedSync();
         }
       }),
@@ -382,6 +388,7 @@ export class SyncRuntimeService {
   private isBusinessBusy(): boolean {
     return (
       useTranscriptRuntimeStore.getState().isRecording ||
+      Boolean(useTranscriptSessionStore.getState().editingSegmentId) ||
       this.isQueueBusy(useBatchQueueStore.getState())
     );
   }

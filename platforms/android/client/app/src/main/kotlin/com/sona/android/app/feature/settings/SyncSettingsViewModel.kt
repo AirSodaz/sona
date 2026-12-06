@@ -8,6 +8,7 @@ import com.sona.android.application.sync.DiscoveredVaultSummary
 import com.sona.android.application.sync.PairingBundle
 import com.sona.android.application.sync.PairingSecretMode
 import com.sona.android.application.sync.SyncActivityEntry
+import com.sona.android.application.sync.SyncActivityTrigger
 import com.sona.android.application.sync.SyncConflict
 import com.sona.android.application.sync.SyncConflictDetail
 import com.sona.android.application.sync.SyncConflictResolution
@@ -313,6 +314,18 @@ class SyncSettingsViewModel(
         it.copy(upgradeRequiredVaultId = null, vaultUpgradedNotice = false)
     }
 
+    fun upgradeCurrentVault(password: String) = launchAction("upgrade_current_vault") {
+        val next = sync.upgradeCurrentVault(password)
+        scheduler.scheduleImmediate()
+        mutableState.update {
+            it.copy(
+                status = next,
+                vaultUpgradedNotice = true,
+            )
+        }
+        refreshState()
+    }
+
     fun unlock(providerPassword: String, masterPassword: String) = launchAction("unlock") {
         val status = sync.unlock(providerPassword, masterPassword)
         val pairing = sync.getPairingInfo()
@@ -341,6 +354,26 @@ class SyncSettingsViewModel(
         }
         scheduler.schedulePeriodic(mutableState.value.syncPolicy)
         scheduler.scheduleImmediate()
+    }
+
+    fun refreshStatusSilently() {
+        if (mutableState.value.busy) return
+        viewModelScope.launch {
+            runCatching { refreshState() }
+        }
+    }
+
+    fun pollForegroundIfIdle() {
+        val current = mutableState.value
+        if (current.busy || !current.syncPolicy.autoSyncEnabled) return
+        if (current.status.state != SyncLifecycleState.IDLE) return
+        viewModelScope.launch {
+            runCatching {
+                val result = sync.runWithTrigger(SyncActivityTrigger.FOREGROUND)
+                mutableState.update { it.copy(lastRunResult = result) }
+            }
+            runCatching { refreshState() }
+        }
     }
 
     fun runNow() = launchAction("run") {

@@ -74,6 +74,7 @@ export function SettingsSyncTab({
           onChangeMasterPassword={sync.handleChangeMasterPassword}
           onChangePreset={sync.handleChangePreset}
           onUpdateScope={sync.handleUpdateScope}
+          onUpgradeCurrentVault={sync.handleUpgradeCurrentVault}
           onUpdateProviderConfig={sync.handleUpdateProviderConfig}
           onRefreshDevices={sync.refreshDevices}
           onRefreshActivityLogs={sync.refreshActivityLogs}
