@@ -12,6 +12,8 @@ import { logger } from '../utils/logger';
 import { STORE_KEY_CONFIG, settingsStore } from './storageService';
 import { subscribeToSyncLocalChanges } from './syncLocalChangeBus';
 import { getSyncStatus, runSyncNow } from './syncOperations';
+import { TauriEvent } from './tauri/events';
+import { listen } from './tauri/platform/events';
 
 export interface SyncRuntimeServicePorts {
   getSyncStatus?: () => Promise<SyncStatusSnapshot>;
@@ -68,6 +70,28 @@ export class SyncRuntimeService {
         }
       })
     );
+
+    if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+      let disposed = false;
+      let resolvedUnlisten: (() => void) | null = null;
+      this.unsubscribers.push(() => {
+        disposed = true;
+        resolvedUnlisten?.();
+      });
+      void listen(TauriEvent.sync.localChange, () => {
+        this.requestSync(LOCAL_CHANGE_DEBOUNCE_MS, 'local_change');
+      })
+        .then((unlisten) => {
+          if (disposed) {
+            unlisten();
+          } else {
+            resolvedUnlisten = unlisten;
+          }
+        })
+        .catch(() => {
+          // Ignore when Tauri event runtime is unavailable.
+        });
+    }
 
     if (typeof window !== 'undefined') {
       const requestForegroundSync = () => {
@@ -160,7 +184,11 @@ export class SyncRuntimeService {
     if (
       snapshot.state === 'disabled' ||
       snapshot.state === 'locked' ||
-      snapshot.state === 'paused'
+      snapshot.state === 'paused' ||
+      (snapshot.state === 'error' &&
+        snapshot.lastError &&
+        !snapshot.lastError.retryable &&
+        trigger !== 'manual')
     ) {
       return;
     }

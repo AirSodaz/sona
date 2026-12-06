@@ -31,8 +31,6 @@ import com.sona.android.application.sync.SyncScopeConfig
 import com.sona.android.application.sync.SyncStatus
 import com.sona.android.application.sync.WebDavSyncProvider
 import com.sona.android.application.sync.decodeSyncPairingToken
-import com.sona.android.application.sync.encodeS3SyncPairingToken
-import com.sona.android.application.sync.encodeSyncPairingToken
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -192,10 +190,18 @@ class SyncSettingsViewModelTest {
         assertEquals(2, scheduler.periodic)
     }
 
+    private fun legacyToken(json: String, version: String): String {
+        val base64 = java.util.Base64.getEncoder().encodeToString(json.toByteArray(Charsets.UTF_8))
+        return "sonasync://$version?data=${java.net.URLEncoder.encode(base64, "UTF-8")}"
+    }
+
     @Test
     fun `applyPairingToken decodes webdav and s3 tokens`() = runTest {
         val viewModel = SyncSettingsViewModel(FakeSyncPort(), FakeScheduler(), FakeFiles)
-        val webdavToken = encodeSyncPairingToken("https://dav.example", "Sona", "alice", "vault-9")
+        val webdavToken = legacyToken(
+            """{"v":1,"providerId":"webdav","serverUrl":"https://dav.example","remoteRoot":"Sona","username":"alice","vaultId":"vault-9"}""",
+            "v1",
+        )
 
         val webdavPayload = viewModel.applyPairingToken(webdavToken) as? SyncPairingPayload.WebDav
         assertNotNull(webdavPayload)
@@ -204,14 +210,9 @@ class SyncSettingsViewModelTest {
         assertEquals("vault-9", viewModel.state.value.pairingImportedVaultId)
         assertNotNull(viewModel.state.value.pairingSuccessNotice)
 
-        val s3Token = encodeS3SyncPairingToken(
-            endpoint = "https://acct.r2.cloudflarestorage.com",
-            region = "auto",
-            bucket = "sona-sync",
-            remoteRoot = "sona",
-            accessKeyId = "ak-1",
-            vaultId = "vault-s3",
-            forcePathStyle = true,
+        val s3Token = legacyToken(
+            """{"v":2,"providerId":"s3","endpoint":"https://acct.r2.cloudflarestorage.com","region":"auto","bucket":"sona-sync","remoteRoot":"sona","accessKeyId":"ak-1","vaultId":"vault-s3","forcePathStyle":true}""",
+            "v2",
         )
         val s3Payload = viewModel.applyPairingToken(s3Token) as? SyncPairingPayload.S3
         assertNotNull(s3Payload)
@@ -222,35 +223,6 @@ class SyncSettingsViewModelTest {
     }
 
     @Test
-    fun `getPairingToken emits v2 token for s3 pairing info`() = runTest {
-        val sync = FakeSyncPort().apply {
-            pairingInfo = SyncPairingInfo(
-                providerId = "s3",
-                vaultId = "vault-s3",
-                serverUrl = null,
-                remoteRoot = "sona",
-                username = null,
-                endpoint = "https://acct.r2.cloudflarestorage.com",
-                region = "auto",
-                bucket = "sona-sync",
-                accessKeyId = "ak-123",
-                forcePathStyle = false,
-            )
-        }
-        val viewModel = SyncSettingsViewModel(sync, FakeScheduler(), FakeFiles)
-        viewModel.refresh()
-        advanceUntilIdle()
-
-        val token = viewModel.getPairingToken()
-        assertNotNull(token)
-        assertTrue(token!!.startsWith("sonasync://v2?data="))
-        val decoded = decodeSyncPairingToken(token) as? SyncPairingPayload.S3
-        assertEquals("vault-s3", decoded?.vaultId)
-        assertEquals("sona-sync", decoded?.bucket)
-        assertEquals("ak-123", decoded?.accessKeyId)
-    }
-
-    @Test
     fun `join and disconnect clear pairing notice, discovered vaults, and test status`() = runTest {
         val sync = FakeSyncPort().apply {
             discovered = listOf(DiscoveredVaultSummary("vault-1", SyncPreset.STANDARD))
@@ -258,7 +230,12 @@ class SyncSettingsViewModelTest {
         val viewModel = SyncSettingsViewModel(sync, FakeScheduler(), FakeFiles)
         val provider = WebDavSyncProvider("https://dav.example", "Sona", "alice", "secret")
 
-        viewModel.applyPairingToken(encodeSyncPairingToken("https://dav.example", "Sona", "alice", "vault-1"))
+        viewModel.applyPairingToken(
+            legacyToken(
+                """{"v":1,"providerId":"webdav","serverUrl":"https://dav.example","remoteRoot":"Sona","username":"alice","vaultId":"vault-1"}""",
+                "v1",
+            ),
+        )
         viewModel.testProvider(provider)
         advanceUntilIdle()
         viewModel.discoverVaults(provider)
@@ -278,7 +255,12 @@ class SyncSettingsViewModelTest {
         assertFalse(viewModel.state.value.testFailed)
         assertNull(viewModel.state.value.discoveredVaults)
 
-        viewModel.applyPairingToken(encodeSyncPairingToken("https://dav.example", "Sona", "alice", "vault-2"))
+        viewModel.applyPairingToken(
+            legacyToken(
+                """{"v":1,"providerId":"webdav","serverUrl":"https://dav.example","remoteRoot":"Sona","username":"alice","vaultId":"vault-2"}""",
+                "v1",
+            ),
+        )
         viewModel.disconnect()
         advanceUntilIdle()
 

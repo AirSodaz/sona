@@ -1,13 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import {
   decodeSyncPairingToken,
-  encodeS3SyncPairingToken,
-  encodeSyncPairingToken,
   generatePairingQrDataUrl,
   isEncryptedPairingToken,
   isS3PairingPayload,
   isWebDavPairingPayload,
 } from '../syncPairing';
+
+function makeLegacyToken(payload: unknown, version: 'v1' | 'v2'): string {
+  const bytes = new TextEncoder().encode(JSON.stringify(payload));
+  let binary = '';
+  for (let i = 0; i < bytes.byteLength; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return `sonasync://${version}?data=${encodeURIComponent(btoa(binary))}`;
+}
 
 describe('syncPairing', () => {
   const sampleProvider = {
@@ -28,9 +35,17 @@ describe('syncPairing', () => {
     forcePathStyle: false,
   };
 
-  it('encodes and decodes WebDAV pairing tokens successfully', () => {
-    const token = encodeSyncPairingToken(sampleProvider, sampleVaultId, true);
-    expect(token).toMatch(/^sonasync:\/\/v1\?data=/);
+  it('decodes legacy WebDAV pairing tokens successfully', () => {
+    const token = makeLegacyToken(
+      {
+        v: 1,
+        providerId: 'webdav',
+        ...sampleProvider,
+        providerPassword: sampleProvider.password,
+        vaultId: sampleVaultId,
+      },
+      'v1'
+    );
 
     const decoded = decodeSyncPairingToken(token);
     expect(decoded).not.toBeNull();
@@ -46,8 +61,17 @@ describe('syncPairing', () => {
     }
   });
 
-  it('encodes without provider password when requested', () => {
-    const token = encodeSyncPairingToken(sampleProvider, sampleVaultId, false);
+  it('decodes legacy WebDAV token without provider password', () => {
+    const token = makeLegacyToken(
+      {
+        v: 1,
+        providerId: 'webdav',
+        ...sampleProvider,
+        providerPassword: '',
+        vaultId: sampleVaultId,
+      },
+      'v1'
+    );
     const decoded = decodeSyncPairingToken(token);
     expect(decoded).not.toBeNull();
     if (decoded && isWebDavPairingPayload(decoded)) {
@@ -56,9 +80,11 @@ describe('syncPairing', () => {
     }
   });
 
-  it('encodes and decodes S3 pairing tokens successfully', () => {
-    const token = encodeS3SyncPairingToken(sampleS3Provider, sampleVaultId, true);
-    expect(token).toMatch(/^sonasync:\/\/v2\?data=/);
+  it('decodes legacy S3 pairing tokens successfully', () => {
+    const token = makeLegacyToken(
+      { v: 2, providerId: 's3', ...sampleS3Provider, vaultId: sampleVaultId },
+      'v2'
+    );
 
     const decoded = decodeSyncPairingToken(token);
     expect(decoded).not.toBeNull();
@@ -77,8 +103,11 @@ describe('syncPairing', () => {
     }
   });
 
-  it('encodes S3 pairing token without secret key when requested', () => {
-    const token = encodeS3SyncPairingToken(sampleS3Provider, sampleVaultId, false);
+  it('decodes legacy S3 pairing token without secret key', () => {
+    const token = makeLegacyToken(
+      { v: 2, providerId: 's3', ...sampleS3Provider, secretAccessKey: '', vaultId: sampleVaultId },
+      'v2'
+    );
     const decoded = decodeSyncPairingToken(token);
     expect(decoded).not.toBeNull();
     if (decoded && isS3PairingPayload(decoded)) {

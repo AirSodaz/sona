@@ -2,7 +2,15 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 import type { DiscoveredVaultSummary } from '../../../../types/sync';
 import { SyncSetupPanel } from '../SyncSetupPanel';
-import { encodeS3SyncPairingToken, encodeSyncPairingToken } from '../syncPairing';
+
+function makeLegacyToken(payload: unknown, version: 'v1' | 'v2'): string {
+  const bytes = new TextEncoder().encode(JSON.stringify(payload));
+  let binary = '';
+  for (let i = 0; i < bytes.byteLength; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return `sonasync://${version}?data=${encodeURIComponent(btoa(binary))}`;
+}
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -248,15 +256,17 @@ describe('SyncSetupPanel 3-Way Flow', () => {
     );
 
     fireEvent.click(screen.getByRole('tab', { name: /Pair via QR \/ Code/i }));
-    const token = encodeSyncPairingToken(
+    const token = makeLegacyToken(
       {
+        v: 1,
+        providerId: 'webdav',
         serverUrl: 'https://dav.paired.com/remote/',
         remoteRoot: 'MySync',
         username: 'paired-user',
-        password: 'paired-password',
+        providerPassword: 'paired-password',
+        vaultId: 'paired-vault-123',
       },
-      'paired-vault-123',
-      true
+      'v1'
     );
 
     const textarea = screen.getByPlaceholderText(/sonasync:\/\/v3\?data=/i);
@@ -283,8 +293,10 @@ describe('SyncSetupPanel 3-Way Flow', () => {
     );
 
     fireEvent.click(screen.getByRole('tab', { name: /Pair via QR \/ Code/i }));
-    const s3Token = encodeS3SyncPairingToken(
+    const s3Token = makeLegacyToken(
       {
+        v: 2,
+        providerId: 's3',
         endpoint: 'https://r2-test.cloudflarestorage.com',
         region: 'auto',
         bucket: 'my-paired-bucket',
@@ -292,9 +304,9 @@ describe('SyncSetupPanel 3-Way Flow', () => {
         accessKeyId: 'AKIA_PAIRED',
         secretAccessKey: 'SECRET_PAIRED',
         forcePathStyle: false,
+        vaultId: 's3-vault-456',
       },
-      's3-vault-456',
-      true
+      'v2'
     );
 
     const textarea = screen.getByPlaceholderText(/sonasync:\/\/v3\?data=/i);

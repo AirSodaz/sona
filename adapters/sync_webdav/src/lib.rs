@@ -6,9 +6,9 @@ use roxmltree::{Document, Node};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sona_core::sync::{
-    SyncDeleteResult, SyncError, SyncListPage, SyncObject, SyncObjectKey, SyncObjectMetadata,
-    SyncObjectPrefix, SyncObjectStore, SyncObjectStoreCapabilities, SyncProviderDescriptor,
-    SyncPutResult,
+    Bytes, SyncChildPrefixList, SyncDeleteResult, SyncError, SyncListPage, SyncObject,
+    SyncObjectKey, SyncObjectMetadata, SyncObjectPrefix, SyncObjectStore,
+    SyncObjectStoreCapabilities, SyncProviderDescriptor, SyncPutResult,
 };
 use sona_sync::{SyncProvider, SyncProviderFactory};
 use std::collections::{BTreeSet, HashSet, VecDeque};
@@ -456,7 +456,7 @@ impl WebDavObjectStore {
     async fn list_all(
         &self,
         prefix: &SyncObjectPrefix,
-    ) -> Result<Vec<SyncObjectMetadata>, SyncError> {
+    ) -> Result<(Vec<SyncObjectMetadata>, Option<u64>), SyncError> {
         let mut start_url = if prefix.as_str().is_empty() {
             self.root_url.clone()
         } else {
@@ -467,6 +467,7 @@ impl WebDavObjectStore {
         let mut queue = VecDeque::from([start_url.clone()]);
         let mut visited = BTreeSet::new();
         let mut objects = Vec::new();
+        let mut server_time_ms = None;
         while !queue.is_empty() {
             let mut batch = Vec::new();
             while batch.len() < 4
@@ -489,9 +490,12 @@ impl WebDavObjectStore {
 
             for item in responses {
                 let (collection_url, response) = item?;
+                if server_time_ms.is_none() {
+                    server_time_ms = parse_server_date_ms(&response);
+                }
                 if response.status() == StatusCode::NOT_FOUND {
                     if collection_url == start_url {
-                        return Ok(Vec::new());
+                        return Ok((Vec::new(), server_time_ms));
                     }
                     continue;
                 }
@@ -528,7 +532,7 @@ impl WebDavObjectStore {
         }
         objects.sort_by(|left, right| left.key.cmp(&right.key));
         objects.dedup_by(|left, right| left.key == right.key);
-        Ok(objects)
+        Ok((objects, server_time_ms))
     }
 }
 
@@ -541,7 +545,9 @@ impl SyncObjectStore for WebDavObjectStore {
         );
         self.ensure_collection(&self.root_url).await?;
         let key = SyncObjectKey::parse(format!(".sona-sync-probe/{}", uuid::Uuid::new_v4()))?;
-        let created = self.put_if_absent(&key, b"probe-a".to_vec()).await?;
+        let created = self
+            .put_if_absent(&key, Bytes::from_static(b"probe-a"))
+            .await?;
         let created_etag = match created {
             SyncPutResult::Created { etag: Some(etag) } => etag,
             SyncPutResult::Created { etag: None } => {
@@ -553,7 +559,10 @@ impl SyncObjectStore for WebDavObjectStore {
             _ => return Err(store_error("WebDAV sync probe object already exists.")),
         };
         let result = async {
-            match self.put_if_absent(&key, b"probe-conflict".to_vec()).await? {
+            match self
+                .put_if_absent(&key, Bytes::from_static(b"probe-conflict"))
+                .await?
+            {
                 SyncPutResult::AlreadyExists { .. } | SyncPutResult::Conflict { .. } => {}
                 SyncPutResult::Created { .. } => {
                     return Err(store_error(
@@ -565,7 +574,7 @@ impl SyncObjectStore for WebDavObjectStore {
                 .get(&key)
                 .await?
                 .ok_or_else(|| store_error("WebDAV sync probe object could not be read."))?;
-            if object.bytes != b"probe-a" {
+            if object.bytes.as_ref() != b"probe-a" {
                 return Err(store_error(
                     "WebDAV sync probe object changed after upload.",
                 ));
@@ -574,7 +583,7 @@ impl SyncObjectStore for WebDavObjectStore {
                 .compare_and_swap(
                     &key,
                     Some("\"sona-wrong-etag-probe\""),
-                    b"probe-wrong".to_vec(),
+                    Bytes::from_static(b"probe-wrong"),
                 )
                 .await?
             {
@@ -586,7 +595,7 @@ impl SyncObjectStore for WebDavObjectStore {
                 }
             }
             let updated = self
-                .compare_and_swap(&key, Some(&created_etag), b"probe-b".to_vec())
+                .compare_and_swap(&key, Some(&created_etag), Bytes::from_static(b"probe-b"))
                 .await?;
             let updated_etag = match updated {
                 SyncPutResult::Created { etag: Some(etag) } => etag,
@@ -613,7 +622,7 @@ impl SyncObjectStore for WebDavObjectStore {
         prefix: &SyncObjectPrefix,
         continuation: Option<&str>,
     ) -> Result<SyncListPage, SyncError> {
-        let objects = self.list_all(prefix).await?;
+        let (objects, server_time_ms) = self.list_all(prefix).await?;
         let offset = match continuation {
             Some(value) => value
                 .parse::<usize>()
@@ -627,7 +636,126 @@ impl SyncObjectStore for WebDavObjectStore {
         Ok(SyncListPage {
             objects: objects[offset..end].to_vec(),
             continuation: (end < objects.len()).then(|| end.to_string()),
+            server_time_ms,
         })
+    }
+
+    async fn list_child_prefixes(
+        &self,
+        prefix: &SyncObjectPrefix,
+    ) -> Result<SyncChildPrefixList, SyncError> {
+        let mut start_url = if prefix.as_str().is_empty() {
+            self.root_url.clone()
+        } else {
+            let key = SyncObjectKey::parse(prefix.as_str())?;
+            build_object_url(&self.root_url, &key)?
+        };
+        ensure_trailing_slash(&mut start_url);
+        let response = self.propfind(start_url.clone(), "1").await?;
+        let server_time_ms = parse_server_date_ms(&response);
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok(SyncChildPrefixList {
+                prefixes: Vec::new(),
+                server_time_ms,
+            });
+        }
+        if !matches!(response.status(), StatusCode::OK | StatusCode::MULTI_STATUS) {
+            return Err(store_error(format!(
+                "WebDAV shallow listing failed with status {}.",
+                response.status()
+            )));
+        }
+        self.mark_known_collection(&start_url);
+        let body = response.text().await.map_err(|error| {
+            store_error(format!("Failed to read WebDAV listing response: {error}"))
+        })?;
+        let prefix_str = prefix.as_str().trim_end_matches('/');
+        let mut children = BTreeSet::new();
+        for entry in parse_propfind_objects(&body, &self.root_url)? {
+            if !entry.is_collection {
+                continue;
+            }
+            let rest = if prefix_str.is_empty() {
+                entry.relative_path.as_str()
+            } else if let Some(stripped) = entry
+                .relative_path
+                .strip_prefix(prefix_str)
+                .and_then(|s| s.strip_prefix('/'))
+            {
+                stripped
+            } else {
+                continue;
+            };
+            if !rest.is_empty() && !rest.contains('/') {
+                children.insert(rest.to_string());
+            }
+        }
+        Ok(SyncChildPrefixList {
+            prefixes: children.into_iter().collect(),
+            server_time_ms,
+        })
+    }
+
+    async fn head(&self, key: &SyncObjectKey) -> Result<Option<SyncObjectMetadata>, SyncError> {
+        let url = build_object_url(&self.root_url, key)?;
+        let client = self.client()?;
+        let mut attempts = 0;
+        let response = loop {
+            let response = client
+                .head(url.clone())
+                .basic_auth(&self.config.username, Some(&self.config.password))
+                .send()
+                .await
+                .map_err(|error| {
+                    store_error(format!(
+                        "WebDAV HEAD failed: {}",
+                        sona_core::network::sanitize_global_proxy_error_text(
+                            &error.without_url().to_string()
+                        )
+                    ))
+                })?;
+            self.validate_response_url(response.url())?;
+            if (response.status() == StatusCode::TOO_MANY_REQUESTS
+                || response.status() == StatusCode::SERVICE_UNAVAILABLE)
+                && attempts < MAX_RATE_LIMIT_RETRIES
+            {
+                let delay = retry_delay(&response, attempts);
+                attempts += 1;
+                tokio::time::sleep(delay).await;
+                continue;
+            }
+            break response;
+        };
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if response.status() == StatusCode::METHOD_NOT_ALLOWED {
+            return self.propfind_object_metadata(key).await;
+        }
+        if !response.status().is_success() {
+            return Err(store_error(format!(
+                "WebDAV HEAD failed with status {}.",
+                response.status()
+            )));
+        }
+        let mut etag = response_header(&response, ETAG);
+        let mut size = response.content_length().unwrap_or(0);
+        let mut modified_at = response_header(&response, reqwest::header::LAST_MODIFIED);
+        if etag.is_none()
+            && let Some(metadata) = self.propfind_object_metadata(key).await?
+        {
+            etag = metadata.etag;
+            if size == 0 {
+                size = metadata.size;
+            }
+            modified_at = modified_at.or(metadata.modified_at);
+        }
+        Ok(Some(SyncObjectMetadata {
+            key: key.clone(),
+            etag,
+            size,
+            modified_at,
+        }))
     }
 
     async fn get(&self, key: &SyncObjectKey) -> Result<Option<SyncObject>, SyncError> {
@@ -701,14 +829,14 @@ impl SyncObjectStore for WebDavObjectStore {
                 size: bytes.len() as u64,
                 modified_at,
             },
-            bytes: bytes.to_vec(),
+            bytes,
         }))
     }
 
     async fn put_if_absent(
         &self,
         key: &SyncObjectKey,
-        bytes: Vec<u8>,
+        bytes: Bytes,
     ) -> Result<SyncPutResult, SyncError> {
         self.ensure_parent_collection(key).await?;
         self.put(key, Some((IF_NONE_MATCH, "*")), bytes).await
@@ -718,7 +846,7 @@ impl SyncObjectStore for WebDavObjectStore {
         &self,
         key: &SyncObjectKey,
         expected_etag: Option<&str>,
-        bytes: Vec<u8>,
+        bytes: Bytes,
     ) -> Result<SyncPutResult, SyncError> {
         self.ensure_parent_collection(key).await?;
         let condition = expected_etag
@@ -780,7 +908,7 @@ impl WebDavObjectStore {
         &self,
         key: &SyncObjectKey,
         condition: Option<(reqwest::header::HeaderName, &str)>,
-        bytes: Vec<u8>,
+        bytes: Bytes,
     ) -> Result<SyncPutResult, SyncError> {
         if bytes.len() > MAX_OBJECT_BYTES {
             return Err(store_error(
@@ -840,7 +968,7 @@ impl WebDavObjectStore {
                     .get(key)
                     .await?
                     .ok_or_else(|| store_error("WebDAV object disappeared after upload."))?;
-                if stored.bytes != bytes {
+                if stored.bytes.as_ref() != bytes.as_ref() {
                     return Err(store_error(
                         "WebDAV object differs from the bytes accepted by the server.",
                     ));
@@ -878,8 +1006,25 @@ impl WebDavObjectStore {
         is_conditional_create: bool,
         put_error: reqwest::Error,
     ) -> Result<SyncPutResult, SyncError> {
+        const LIGHTWEIGHT_HEAD_RECOVERY_THRESHOLD_BYTES: usize = 1024 * 1024;
+        if expected_bytes.len() > LIGHTWEIGHT_HEAD_RECOVERY_THRESHOLD_BYTES
+            && is_content_addressed_sync_object(key)
+            && let Ok(Some(metadata)) = self.head(key).await
+            && metadata.size == expected_bytes.len() as u64
+            && metadata.etag.is_some()
+        {
+            return if is_conditional_create {
+                Ok(SyncPutResult::AlreadyExists {
+                    etag: metadata.etag,
+                })
+            } else {
+                Ok(SyncPutResult::Created {
+                    etag: metadata.etag,
+                })
+            };
+        }
         match self.get(key).await {
-            Ok(Some(object)) if object.bytes == expected_bytes => {
+            Ok(Some(object)) if object.bytes.as_ref() == expected_bytes => {
                 if is_conditional_create {
                     Ok(SyncPutResult::AlreadyExists {
                         etag: object.metadata.etag,
@@ -1153,6 +1298,20 @@ fn required(value: &str, label: &str) -> Result<String, SyncError> {
 fn webdav_method(value: &[u8]) -> Result<Method, SyncError> {
     Method::from_bytes(value)
         .map_err(|error| store_error(format!("Invalid WebDAV method: {error}")))
+}
+
+fn parse_server_date_ms(response: &reqwest::Response) -> Option<u64> {
+    let value = response
+        .headers()
+        .get(reqwest::header::DATE)
+        .and_then(|v| v.to_str().ok())?;
+    let dt = chrono::DateTime::parse_from_rfc2822(value.trim()).ok()?;
+    u64::try_from(dt.timestamp_millis()).ok()
+}
+
+fn is_content_addressed_sync_object(key: &SyncObjectKey) -> bool {
+    let s = key.as_str();
+    s.ends_with(".sync") && (s.contains("/segments/") || s.contains("/checkpoints/"))
 }
 
 fn store_error(message: impl Into<String>) -> SyncError {

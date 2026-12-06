@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use serde_json::json;
 use sona_core::sync::{
-    HybridLogicalClock, StoredCredentialEnvelope, SyncCausalContext, SyncDeleteResult,
+    Bytes, HybridLogicalClock, StoredCredentialEnvelope, SyncCausalContext, SyncDeleteResult,
     SyncDeviceCursor, SyncEntityKey, SyncEntityKind, SyncError, SyncListPage, SyncLocalRepository,
     SyncLocalRuntimeState, SyncObject, SyncObjectKey, SyncObjectMetadata, SyncObjectPrefix,
     SyncObjectStore, SyncObjectStoreCapabilities, SyncOperation, SyncOperationKind, SyncPresetV1,
@@ -26,7 +26,12 @@ struct MemoryStore {
 
 impl MemoryStore {
     fn object_count(&self) -> usize {
-        self.objects.lock().unwrap().len()
+        self.objects
+            .lock()
+            .unwrap()
+            .keys()
+            .filter(|key| !key.ends_with("/head.sync"))
+            .count()
     }
 
     fn list_call_count(&self) -> usize {
@@ -96,6 +101,7 @@ impl SyncObjectStore for MemoryStore {
         Ok(SyncListPage {
             objects,
             continuation: None,
+            server_time_ms: None,
         })
     }
 
@@ -112,14 +118,14 @@ impl SyncObjectStore for MemoryStore {
                     size: bytes.len() as u64,
                     modified_at: None,
                 },
-                bytes: bytes.clone(),
+                bytes: Bytes::from(bytes.clone()),
             }))
     }
 
     async fn put_if_absent(
         &self,
         key: &SyncObjectKey,
-        bytes: Vec<u8>,
+        bytes: Bytes,
     ) -> Result<SyncPutResult, SyncError> {
         let mut objects = self.objects.lock().unwrap();
         if let Some((_, etag)) = objects.get(key.as_str()) {
@@ -128,7 +134,7 @@ impl SyncObjectStore for MemoryStore {
             });
         }
         let etag = format!("etag-{}", objects.len() + 1);
-        objects.insert(key.to_string(), (bytes, etag.clone()));
+        objects.insert(key.to_string(), (bytes.to_vec(), etag.clone()));
         if std::mem::take(&mut *self.fail_after_create_once.lock().unwrap()) {
             return Err(SyncError::ObjectStore(
                 "simulated response loss after create".to_string(),
@@ -139,11 +145,24 @@ impl SyncObjectStore for MemoryStore {
 
     async fn compare_and_swap(
         &self,
-        _key: &SyncObjectKey,
-        _expected_etag: Option<&str>,
-        _bytes: Vec<u8>,
+        key: &SyncObjectKey,
+        expected_etag: Option<&str>,
+        bytes: Bytes,
     ) -> Result<SyncPutResult, SyncError> {
-        unreachable!("runtime segment flow only uses immutable writes")
+        let mut objects = self.objects.lock().unwrap();
+        let Some((_, current_etag)) = objects.get(key.as_str()) else {
+            return Ok(SyncPutResult::Conflict { current_etag: None });
+        };
+        if expected_etag != Some(current_etag.as_str()) {
+            return Ok(SyncPutResult::Conflict {
+                current_etag: Some(current_etag.clone()),
+            });
+        }
+        let next_etag = format!("etag-{}", objects.len() + bytes.len());
+        objects.insert(key.to_string(), (bytes.to_vec(), next_etag.clone()));
+        Ok(SyncPutResult::Created {
+            etag: Some(next_etag),
+        })
     }
 
     async fn delete(
@@ -714,4 +733,39 @@ async fn require_checkpoint_without_new_segments_skips_republishing_same_sequenc
         .unwrap();
     assert!(!second.checkpoint_published);
     assert_eq!(device.published_checkpoint_count(), 1);
+}
+
+#[tokio::test]
+async fn head_sync_skips_redundant_device_listing_for_idle_peers() {
+    let created = test_created_vault();
+    let store = MemoryStore::default();
+    let device_a = FakeLocalRepository::new("device-a", vec![operation()]);
+    let device_b = FakeLocalRepository::new("device-b", Vec::new());
+
+    // device-a pushes segment 1 and writes device-a/head.sync.
+    SyncRuntime::new(&device_a, &store, created.vault_key.as_slice())
+        .run_at(100)
+        .await
+        .unwrap();
+
+    // device-b syncs once: lists devices/ (1) + device-a/ (1) + checks head -> pulls segment 1.
+    let first = SyncRuntime::new(&device_b, &store, created.vault_key.as_slice())
+        .run_at(200)
+        .await
+        .unwrap();
+    assert_eq!(first.pulled_segment_count, 1);
+
+    let list_calls_before_idle = store.list_call_count();
+    // Next idle run on device-b: reads device-a/head.sync (seq=1 <= cursor=1), so NO per-device
+    // list call is needed beyond the single top-level prefix discovery!
+    let second = SyncRuntime::new(&device_b, &store, created.vault_key.as_slice())
+        .run_at(300)
+        .await
+        .unwrap();
+    assert_eq!(second.pulled_segment_count, 0);
+    assert_eq!(
+        store.list_call_count() - list_calls_before_idle,
+        1,
+        "Idle peer discovery must only issue 1 prefix scan when remote head.sync shows no new data"
+    );
 }

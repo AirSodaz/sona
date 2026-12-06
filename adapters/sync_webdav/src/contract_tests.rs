@@ -365,28 +365,34 @@ async fn object_store_contract_maps_webdav_methods_and_conditions() {
     assert!(capabilities.delete);
 
     let key = SyncObjectKey::parse("sona-sync/v1/vault-a/vault.json").unwrap();
-    let created = store.put_if_absent(&key, b"first".to_vec()).await.unwrap();
+    let created = store
+        .put_if_absent(&key, Bytes::from_static(b"first"))
+        .await
+        .unwrap();
     let first_etag = match created {
         SyncPutResult::Created { etag: Some(etag) } => etag,
         other => panic!("unexpected create result: {other:?}"),
     };
     assert!(matches!(
         store
-            .put_if_absent(&key, b"ignored".to_vec())
+            .put_if_absent(&key, Bytes::from_static(b"ignored"))
             .await
             .unwrap(),
         SyncPutResult::AlreadyExists { .. }
     ));
-    assert_eq!(store.get(&key).await.unwrap().unwrap().bytes, b"first");
+    assert_eq!(
+        store.get(&key).await.unwrap().unwrap().bytes.as_ref(),
+        b"first"
+    );
     assert!(matches!(
         store
-            .compare_and_swap(&key, Some("\"wrong\""), b"second".to_vec())
+            .compare_and_swap(&key, Some("\"wrong\""), Bytes::from_static(b"second"))
             .await
             .unwrap(),
         SyncPutResult::Conflict { .. }
     ));
     let second_etag = match store
-        .compare_and_swap(&key, Some(&first_etag), b"second".to_vec())
+        .compare_and_swap(&key, Some(&first_etag), Bytes::from_static(b"second"))
         .await
         .unwrap()
     {
@@ -449,12 +455,15 @@ async fn ambiguous_put_timeout_is_recovered_by_reading_identical_bytes() {
     let key = SyncObjectKey::parse("sona-sync/v1/vault-a/ambiguous.sync").unwrap();
 
     let result = store
-        .put_if_absent(&key, b"ciphertext".to_vec())
+        .put_if_absent(&key, Bytes::from_static(b"ciphertext"))
         .await
         .unwrap();
 
     assert!(matches!(result, SyncPutResult::AlreadyExists { .. }));
-    assert_eq!(store.get(&key).await.unwrap().unwrap().bytes, b"ciphertext");
+    assert_eq!(
+        store.get(&key).await.unwrap().unwrap().bytes.as_ref(),
+        b"ciphertext"
+    );
 }
 
 #[tokio::test]
@@ -488,12 +497,12 @@ async fn local_http_webdav_store_executes_probe_and_operations() {
 
     let key = SyncObjectKey::parse("devices/test/segment.sync").unwrap();
     store
-        .put_if_absent(&key, b"local-http-data".to_vec())
+        .put_if_absent(&key, Bytes::from_static(b"local-http-data"))
         .await
         .unwrap();
 
     let retrieved = store.get(&key).await.unwrap().unwrap();
-    assert_eq!(retrieved.bytes, b"local-http-data");
+    assert_eq!(retrieved.bytes.as_ref(), b"local-http-data");
 }
 
 #[tokio::test]
@@ -519,7 +528,10 @@ async fn known_collections_cache_avoids_repeated_probing_on_puts() {
     let key1 = SyncObjectKey::parse("sona-sync/v1/vault-a/file1.sync").unwrap();
     let key2 = SyncObjectKey::parse("sona-sync/v1/vault-a/file2.sync").unwrap();
 
-    store.put_if_absent(&key1, b"first".to_vec()).await.unwrap();
+    store
+        .put_if_absent(&key1, Bytes::from_static(b"first"))
+        .await
+        .unwrap();
     let propfinds_after_first = server
         .state
         .0
@@ -531,7 +543,7 @@ async fn known_collections_cache_avoids_repeated_probing_on_puts() {
         .count();
 
     store
-        .put_if_absent(&key2, b"second".to_vec())
+        .put_if_absent(&key2, Bytes::from_static(b"second"))
         .await
         .unwrap();
     let propfinds_after_second = server
@@ -560,11 +572,14 @@ async fn listing_nonexistent_collection_does_not_poison_known_cache() {
     assert!(listed.objects.is_empty());
 
     let key = SyncObjectKey::parse("sona-sync/v1/vault-ghost/file.sync").unwrap();
-    let res = store.put_if_absent(&key, b"data".to_vec()).await.unwrap();
+    let res = store
+        .put_if_absent(&key, Bytes::from_static(b"data"))
+        .await
+        .unwrap();
     assert!(matches!(res, SyncPutResult::Created { .. }));
 
     let retrieved = store.get(&key).await.unwrap().unwrap();
-    assert_eq!(retrieved.bytes, b"data");
+    assert_eq!(retrieved.bytes.as_ref(), b"data");
 }
 
 #[tokio::test]

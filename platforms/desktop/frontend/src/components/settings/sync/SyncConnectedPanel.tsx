@@ -73,11 +73,7 @@ import {
   type WellKnownSyncProviderId,
 } from './SyncProviderPresets';
 import { SyncScopeMatrix } from './SyncScopeMatrix';
-import {
-  encodeS3SyncPairingToken,
-  encodeSyncPairingToken,
-  generatePairingQrDataUrl,
-} from './syncPairing';
+import { generatePairingQrDataUrl } from './syncPairing';
 import { isPresetShrink } from './syncPreset';
 import { isSyncScopeEqual, matchedScopeTemplate, resolveScopeFromStatus } from './syncScope';
 
@@ -583,38 +579,7 @@ export function SyncConnectedPanel({
     t
   );
 
-  const pairingToken = React.useMemo(() => {
-    if (!status.vaultId) return '';
-    if (isS3Provider) {
-      return encodeS3SyncPairingToken(
-        {
-          endpoint: pairingInfo?.endpoint || '',
-          region: pairingInfo?.region || 'us-east-1',
-          bucket: pairingInfo?.bucket || '',
-          remoteRoot: pairingInfo?.remoteRoot || 'sona',
-          accessKeyId: pairingInfo?.accessKeyId || '',
-          secretAccessKey: '',
-          forcePathStyle: pairingInfo?.forcePathStyle ?? false,
-        },
-        status.vaultId,
-        false
-      );
-    }
-    return encodeSyncPairingToken(
-      {
-        serverUrl: pairingInfo?.serverUrl || '',
-        remoteRoot: pairingInfo?.remoteRoot || 'Sona',
-        username: pairingInfo?.username || '',
-        password: '',
-      },
-      status.vaultId,
-      false
-    );
-  }, [status.vaultId, isS3Provider, pairingInfo]);
-
-  const displayedPairingToken = onCreatePairingBundle
-    ? (generatedBundle?.token ?? '')
-    : pairingToken;
+  const displayedPairingToken = generatedBundle?.token ?? '';
 
   const handleCopyPairingToken = async () => {
     if (displayedPairingToken && navigator.clipboard?.writeText) {

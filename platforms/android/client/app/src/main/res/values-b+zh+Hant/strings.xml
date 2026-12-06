@@ -292,8 +292,8 @@
     <string name="sync_current_master_password">目前主密碼</string>
     <string name="sync_new_master_password">新主密碼</string>
     <string name="sync_change_master_password">修改主密碼</string>
-    <string name="sync_keep_current">保留本地</string>
-    <string name="sync_use_remote">使用遠端</string>
+    <string name="sync_keep_current">保留目前生效</string>
+    <string name="sync_use_remote">改用衝突版本</string>
     <string name="sync_keep_both">同時保留</string>
     <string name="sync_import_pairing_token">匯入配對碼</string>
     <string name="sync_pairing_modal_title">匯入配對碼</string>
@@ -566,10 +566,10 @@
     <string name="sync_no_devices_yet">點擊重新整理或執行同步以載入裝置列表。</string>
     <string name="sync_no_activity_yet">此裝置尚無同步紀錄。</string>
     <string name="sync_batch_resolve_label">批次解決</string>
-    <string name="sync_keep_all_current">全部保留本機</string>
-    <string name="sync_use_all_remote">全部使用遠端</string>
-    <string name="sync_diff_current_version">此裝置版本</string>
-    <string name="sync_diff_remote_version">遠端版本</string>
+    <string name="sync_keep_all_current">全部保留目前生效</string>
+    <string name="sync_use_all_remote">全部改用衝突版本</string>
+    <string name="sync_diff_current_version">目前生效版本</string>
+    <string name="sync_diff_remote_version">被覆蓋的衝突版本</string>
     <string name="sync_diff_empty_value">（空 / 已刪除）</string>
     <string name="sync_diff_field_label">欄位：%1$s</string>
     <string name="sync_refresh_action">重新整理</string>

@@ -292,8 +292,8 @@
     <string name="sync_current_master_password">当前主密码</string>
     <string name="sync_new_master_password">新主密码</string>
     <string name="sync_change_master_password">修改主密码</string>
-    <string name="sync_keep_current">保留本地</string>
-    <string name="sync_use_remote">使用远程</string>
+    <string name="sync_keep_current">保留当前生效</string>
+    <string name="sync_use_remote">改用冲突版本</string>
     <string name="sync_keep_both">同时保留</string>
     <string name="sync_import_pairing_token">导入配对码</string>
     <string name="sync_pairing_modal_title">导入配对码</string>
@@ -566,10 +566,10 @@
     <string name="sync_no_devices_yet">点击刷新或执行同步以加载设备列表。</string>
     <string name="sync_no_activity_yet">当前设备暂无同步记录。</string>
     <string name="sync_batch_resolve_label">批量解决</string>
-    <string name="sync_keep_all_current">全部保留本机</string>
-    <string name="sync_use_all_remote">全部使用远端</string>
-    <string name="sync_diff_current_version">当前设备</string>
-    <string name="sync_diff_remote_version">远端版本</string>
+    <string name="sync_keep_all_current">全部保留当前生效</string>
+    <string name="sync_use_all_remote">全部改用冲突版本</string>
+    <string name="sync_diff_current_version">当前生效版本</string>
+    <string name="sync_diff_remote_version">被覆盖的冲突版本</string>
     <string name="sync_diff_empty_value">（空 / 已删除）</string>
     <string name="sync_diff_field_label">字段：%1$s</string>
     <string name="sync_refresh_action">刷新</string>

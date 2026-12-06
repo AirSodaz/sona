@@ -81,6 +81,7 @@ async-trait = "0.1"
 axum = "0.8"
 base64 = "0.23"
 bitflags = "2.13"
+bytes = "1"
 bzip2 = "0.6"
 chacha20poly1305 = "0.11"
 chrono = { version = "0.4.42", default-features = false, features = ["clock", "std"] }

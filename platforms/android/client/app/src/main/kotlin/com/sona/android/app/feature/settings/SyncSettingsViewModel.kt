@@ -26,8 +26,6 @@ import com.sona.android.application.sync.SyncSchedulerPort
 import com.sona.android.application.sync.SyncScopeConfig
 import com.sona.android.application.sync.SyncStatus
 import com.sona.android.application.sync.decodeSyncPairingToken
-import com.sona.android.application.sync.encodeS3SyncPairingToken
-import com.sona.android.application.sync.encodeSyncPairingToken
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -217,35 +215,6 @@ class SyncSettingsViewModel(
 
     fun clearPairingNotice() = mutableState.update {
         it.copy(pairingSuccessNotice = null, pairingImportedVaultId = null)
-    }
-
-    fun getPairingToken(includePassword: Boolean = false, password: String = ""): String? {
-        val info = mutableState.value.pairingInfo ?: return null
-        if (info.providerId == "s3" || info.endpoint != null) {
-            val endpoint = info.endpoint ?: return null
-            val bucket = info.bucket ?: return null
-            val accessKeyId = info.accessKeyId ?: return null
-            return encodeS3SyncPairingToken(
-                endpoint = endpoint,
-                region = info.region ?: "us-east-1",
-                bucket = bucket,
-                remoteRoot = info.remoteRoot ?: "sona",
-                accessKeyId = accessKeyId,
-                vaultId = info.vaultId,
-                secretAccessKey = if (includePassword && password.isNotEmpty()) password else null,
-                forcePathStyle = info.forcePathStyle ?: false,
-            )
-        }
-        val serverUrl = info.serverUrl ?: return null
-        val remoteRoot = info.remoteRoot ?: "Sona"
-        val username = info.username ?: ""
-        return encodeSyncPairingToken(
-            serverUrl = serverUrl,
-            remoteRoot = remoteRoot,
-            username = username,
-            vaultId = info.vaultId,
-            providerPassword = if (includePassword && password.isNotEmpty()) password else null,
-        )
     }
 
     fun clearJoinPreview() = mutableState.update { it.copy(joinPreview = null) }

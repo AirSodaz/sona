@@ -308,8 +308,8 @@
     <string name="sync_current_master_password">Current master password</string>
     <string name="sync_new_master_password">New master password</string>
     <string name="sync_change_master_password">Change master password</string>
-    <string name="sync_keep_current">Keep current</string>
-    <string name="sync_use_remote">Use remote</string>
+    <string name="sync_keep_current">Keep winning</string>
+    <string name="sync_use_remote">Use conflicting</string>
     <string name="sync_keep_both">Keep both</string>
     <string name="sync_import_pairing_token">Import pairing code</string>
     <string name="sync_pairing_modal_title">Import Pairing Code</string>
@@ -576,10 +576,10 @@
     <string name="sync_no_devices_yet">Refresh or run sync to load registered devices.</string>
     <string name="sync_no_activity_yet">No recent sync runs recorded on this device.</string>
     <string name="sync_batch_resolve_label">Batch resolve</string>
-    <string name="sync_keep_all_current">Keep all local</string>
-    <string name="sync_use_all_remote">Use all remote</string>
-    <string name="sync_diff_current_version">This Device</string>
-    <string name="sync_diff_remote_version">Remote Version</string>
+    <string name="sync_keep_all_current">Keep all winning</string>
+    <string name="sync_use_all_remote">Use all conflicting</string>
+    <string name="sync_diff_current_version">Winning Version</string>
+    <string name="sync_diff_remote_version">Conflicting Version</string>
     <string name="sync_diff_empty_value">(Empty / Deleted)</string>
     <string name="sync_diff_field_label">Field: %1$s</string>
     <string name="sync_refresh_action">Refresh</string>

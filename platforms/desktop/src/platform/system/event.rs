@@ -14,7 +14,19 @@ pub struct TauriEventEmitter<R: Runtime>(pub AppHandle<R>);
 impl<R: Runtime> EventEmitterPort for TauriEventEmitter<R> {
     fn emit(&self, event: &str, payload: serde_json::Value) -> Result<(), EventError> {
         Emitter::emit(&self.0, event, &payload)
-            .map_err(|error| EventError::new(event, error.to_string()))
+            .map_err(|error| EventError::new(event, error.to_string()))?;
+        if matches!(
+            event,
+            "transcript-updated"
+                | "history-item-deleted"
+                | "history-item-updated"
+                | "history-item-restored"
+                | "summary-updated"
+                | "app-setting-updated"
+        ) {
+            let _ = Emitter::emit(&self.0, "sync:local-change", serde_json::json!({}));
+        }
+        Ok(())
     }
 }
 

@@ -110,6 +110,41 @@ class AndroidAppCredentialBridgeTest {
         assertNull(batch.load("groq-whisper"))
     }
 
+    @Test
+    fun `switches already-configured LLM provider when remote sync delivers a known provider`() = runTest {
+        val llm = FakeLlmConfigurationPort(
+            initial = LlmConfig(
+                providerId = "openai",
+                baseUrl = "https://api.openai.com",
+                model = "gpt-4o",
+                configured = true,
+            ),
+            key = "sk-openai-1",
+            providerList = listOf(
+                LlmProvider(id = "openai", apiHost = "https://api.openai.com", strategy = "OPENAI"),
+                LlmProvider(id = "anthropic", apiHost = "https://api.anthropic.com", strategy = "ANTHROPIC"),
+            ),
+        )
+        val batch = FakeBatchCredentialStore()
+        val bridge = AndroidAppCredentialBridge(llm, batch, batch)
+
+        assertTrue(
+            bridge.upsertLocalCredential(
+                AppCredentialRecord(
+                    entityId = "llm_provider::anthropic",
+                    category = "llm_provider",
+                    targetId = "anthropic",
+                    fields = mapOf("apiKey" to "sk-ant-switched"),
+                    updatedAtMs = 200L,
+                ),
+            ),
+        )
+        assertEquals("anthropic", llm.state.value.providerId)
+        assertEquals("https://api.anthropic.com", llm.state.value.baseUrl)
+        assertEquals("ANTHROPIC", llm.state.value.strategy)
+        assertEquals("sk-ant-switched", llm.loadApiKey())
+    }
+
     private class FakeLlmConfigurationPort(
         initial: LlmConfig,
         private var key: String?,

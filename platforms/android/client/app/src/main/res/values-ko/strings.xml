@@ -292,8 +292,8 @@
     <string name="sync_current_master_password">현재 마스터 비밀번호</string>
     <string name="sync_new_master_password">새 마스터 비밀번호</string>
     <string name="sync_change_master_password">마스터 비밀번호 변경</string>
-    <string name="sync_keep_current">로컬 유지</string>
-    <string name="sync_use_remote">원격 사용</string>
+    <string name="sync_keep_current">적용 버전 유지</string>
+    <string name="sync_use_remote">충돌 버전 사용</string>
     <string name="sync_keep_both">둘 다 유지</string>
     <string name="sync_import_pairing_token">페어링 코드 가져오기</string>
     <string name="sync_pairing_modal_title">페어링 코드 가져오기</string>
@@ -566,10 +566,10 @@
     <string name="sync_no_devices_yet">새로고침하거나 동기화를 실행해 기기 목록을 불러오세요.</string>
     <string name="sync_no_activity_yet">이 기기에 기록된 동기화 실행 내역이 없습니다.</string>
     <string name="sync_batch_resolve_label">일괄 해결</string>
-    <string name="sync_keep_all_current">모두 로컬 유지</string>
-    <string name="sync_use_all_remote">모두 원격 사용</string>
-    <string name="sync_diff_current_version">현재 기기</string>
-    <string name="sync_diff_remote_version">원격 버전</string>
+    <string name="sync_keep_all_current">모두 현재 버전 유지</string>
+    <string name="sync_use_all_remote">모두 충돌 버전 사용</string>
+    <string name="sync_diff_current_version">현재 적용된 버전</string>
+    <string name="sync_diff_remote_version">덮어씌워진 충돌 버전</string>
     <string name="sync_diff_empty_value">(비어 있음 / 삭제됨)</string>
     <string name="sync_diff_field_label">필드: %1$s</string>
     <string name="sync_refresh_action">새로고침</string>

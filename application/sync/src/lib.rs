@@ -19,10 +19,11 @@ pub use application::{
 };
 pub use backoff::SyncBackoffPolicy;
 pub use crypto::{
-    CreatedVault, PairingPayloadV3, PasswordKeySlotV1, RecoveryKeySlotV1, VaultHeaderV1,
-    change_master_password, create_vault, decode_encrypted_pairing_token, derive_credential_subkey,
-    encode_encrypted_pairing_token, generate_pairing_pin, open_credential_envelope, open_json,
-    open_json_with_limit, seal_credential_envelope, seal_json, seal_json_with_limit,
+    CreatedVault, DeviceHeadV1, PairingPayloadV3, PasswordKeySlotV1, RecoveryKeySlotV1,
+    VaultHeaderV1, change_master_password, create_vault, decode_encrypted_pairing_token,
+    derive_credential_subkey, encode_encrypted_pairing_token, generate_pairing_pin,
+    open_credential_envelope, open_device_head, open_json, open_json_with_limit,
+    seal_credential_envelope, seal_device_head, seal_json, seal_json_with_limit,
     unlock_with_master_password, unlock_with_recovery_key,
 };
 pub use legacy_backup::{
@@ -31,8 +32,8 @@ pub use legacy_backup::{
 pub use protocol::{
     CHECKPOINT_BYTE_THRESHOLD, CHECKPOINT_OPERATION_THRESHOLD, MAX_CHECKPOINT_PLAINTEXT_BYTES,
     MAX_SEGMENT_ENCODED_BYTES, MAX_SEGMENT_OPERATIONS, MAX_SINGLE_OPERATION_BYTES,
-    SyncCheckpointV1, SyncSegmentV1, checkpoint_object_key, segment_object_key,
-    should_publish_checkpoint,
+    SyncCheckpointV1, SyncSegmentV1, checkpoint_object_key, device_head_object_key,
+    segment_object_key, should_publish_checkpoint,
 };
 pub use runtime::{SyncRuntime, load_remote_state_for_join};
 pub use vault::{

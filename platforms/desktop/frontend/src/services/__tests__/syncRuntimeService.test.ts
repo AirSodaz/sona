@@ -261,4 +261,26 @@ describe('syncRuntimeService', () => {
     expect(reloadLocalData).toHaveBeenCalledTimes(1);
     service.dispose();
   });
+
+  it('does not schedule automatic sync on non-retryable error state', async () => {
+    const nonRetryableErrorStatus: SyncStatusSnapshot = {
+      ...IDLE_STATUS,
+      state: 'error',
+      lastError: { code: 'protocol_error', message: 'clock skew', retryable: false },
+      nextRetryAtMs: undefined,
+    };
+    testContext.getStatus.mockResolvedValue(nonRetryableErrorStatus);
+    syncRuntimeService.init();
+    await flushStartup();
+    testContext.runNow.mockClear();
+
+    notifySyncLocalChangeForCommand('project_update');
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(testContext.runNow).not.toHaveBeenCalled();
+
+    // Explicit manual sync is still permitted when user requests it.
+    syncRuntimeService.requestSync(0, 'manual');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(testContext.runNow).not.toHaveBeenCalled();
+  });
 });

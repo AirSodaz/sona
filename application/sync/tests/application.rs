@@ -110,6 +110,7 @@ impl SyncObjectStore for MemoryStore {
         Ok(SyncListPage {
             objects: matched,
             continuation: None,
+            server_time_ms: None,
         })
     }
 
@@ -130,14 +131,14 @@ impl SyncObjectStore for MemoryStore {
                     size: bytes.len() as u64,
                     modified_at: None,
                 },
-                bytes: bytes.clone(),
+                bytes: sona_core::sync::Bytes::from(bytes.clone()),
             }))
     }
 
     async fn put_if_absent(
         &self,
         key: &SyncObjectKey,
-        bytes: Vec<u8>,
+        bytes: sona_core::sync::Bytes,
     ) -> Result<SyncPutResult, SyncError> {
         let mut objects = self.objects.lock().unwrap();
         if let Some((_, etag)) = objects.get(key.as_str()) {
@@ -146,7 +147,7 @@ impl SyncObjectStore for MemoryStore {
             });
         }
         let etag = "etag-1".to_string();
-        objects.insert(key.to_string(), (bytes, etag.clone()));
+        objects.insert(key.to_string(), (bytes.to_vec(), etag.clone()));
         Ok(SyncPutResult::Created { etag: Some(etag) })
     }
 
@@ -154,7 +155,7 @@ impl SyncObjectStore for MemoryStore {
         &self,
         key: &SyncObjectKey,
         expected_etag: Option<&str>,
-        bytes: Vec<u8>,
+        bytes: sona_core::sync::Bytes,
     ) -> Result<SyncPutResult, SyncError> {
         let call = self.compare_calls.fetch_add(1, Ordering::SeqCst) + 1;
         if self
@@ -178,7 +179,7 @@ impl SyncObjectStore for MemoryStore {
             });
         }
         let next_etag = format!("etag-{}", call + 1);
-        objects.insert(key.to_string(), (bytes, next_etag.clone()));
+        objects.insert(key.to_string(), (bytes.to_vec(), next_etag.clone()));
         Ok(SyncPutResult::Created {
             etag: Some(next_etag),
         })
@@ -1091,7 +1092,7 @@ impl SyncObjectStore for BlockingStore {
     async fn put_if_absent(
         &self,
         key: &SyncObjectKey,
-        bytes: Vec<u8>,
+        bytes: sona_core::sync::Bytes,
     ) -> Result<SyncPutResult, SyncError> {
         self.inner.put_if_absent(key, bytes).await
     }
@@ -1100,7 +1101,7 @@ impl SyncObjectStore for BlockingStore {
         &self,
         key: &SyncObjectKey,
         expected_etag: Option<&str>,
-        bytes: Vec<u8>,
+        bytes: sona_core::sync::Bytes,
     ) -> Result<SyncPutResult, SyncError> {
         self.inner.compare_and_swap(key, expected_etag, bytes).await
     }
@@ -1979,8 +1980,9 @@ async fn credential_reconciliation_failures_persist_retry_and_activity_logs() {
     );
 
     let status = app_a.status().await.unwrap();
-    assert!(status.last_error.is_some());
-    assert!(status.next_retry_at_ms.is_some());
+    let error = status.last_error.as_ref().unwrap();
+    assert!(!error.retryable);
+    assert_eq!(status.next_retry_at_ms, None);
     let logs = app_a.list_activity_logs(10).unwrap();
     assert_eq!(logs[0].outcome, sona_core::sync::SyncActivityOutcome::Error);
     assert_eq!(
@@ -2324,4 +2326,85 @@ async fn single_slot_credential_switch_does_not_delete_displaced_provider_from_v
         "desktop must retain openai when Android switches its single active LLM provider"
     );
     assert!(desktop_recs.contains_key("llm_provider::anthropic"));
+}
+
+#[tokio::test]
+async fn pull_first_join_prefers_remote_defaults_and_preserves_distinct_local_items() {
+    let store = Arc::new(MemoryStore::default());
+    let provider_input = SyncProviderInput {
+        provider_id: "test".to_string(),
+        configuration: serde_json::json!({
+            "serverUrl": "https://dav.example.com/",
+            "remoteRoot": "Sona",
+            "username": "alice",
+            "password": "provider-secret-password",
+        }),
+    };
+
+    let db_a = Arc::new(Database::open_in_memory().unwrap());
+    let app_a = SyncApplication::new(
+        Arc::new(MemoryConfigStore::default()),
+        Arc::new(sqlite_sync_repository_factory(Arc::clone(&db_a))),
+        SyncProviderRegistry::new([Arc::new(TestProviderFactory {
+            store: store.clone(),
+        }) as Arc<dyn SyncProviderFactory>]),
+        Arc::new(MemorySecretStore::default()),
+        Arc::new(FixedEnvironment::new(["dev-a"])),
+    );
+    app_a
+        .create_with_scope(
+            provider_input.clone(),
+            Some("vault-pull-first".to_string()),
+            SyncScopeConfig::from_preset(SyncPresetV1::Standard),
+            TEST_MASTER_PASSWORD,
+            false,
+        )
+        .await
+        .unwrap();
+
+    // Seed remote setting on dev-a, then push.
+    sona_sqlite::SqliteAppConfigAdapter::new(Arc::clone(&db_a), Arc::new(RepositoryClock))
+        .save_config(&serde_json::json!({ "language": "en-US" }))
+        .unwrap();
+    app_a
+        .run_with_trigger(sona_core::sync::SyncActivityTrigger::Manual)
+        .await
+        .unwrap();
+
+    // Device B has pre-existing local setting 'language' = 'zh-CN' (and nothing else) before joining.
+    let db_b = Arc::new(Database::open_in_memory().unwrap());
+    let config_b =
+        sona_sqlite::SqliteAppConfigAdapter::new(Arc::clone(&db_b), Arc::new(RepositoryClock));
+    config_b
+        .save_config(&serde_json::json!({ "language": "zh-CN" }))
+        .unwrap();
+
+    let app_b = SyncApplication::new(
+        Arc::new(MemoryConfigStore::default()),
+        Arc::new(sqlite_sync_repository_factory(Arc::clone(&db_b))),
+        SyncProviderRegistry::new([Arc::new(TestProviderFactory {
+            store: store.clone(),
+        }) as Arc<dyn SyncProviderFactory>]),
+        Arc::new(MemorySecretStore::default()),
+        Arc::new(FixedEnvironment::new(["dev-b"])),
+    );
+    app_b
+        .join(provider_input, "vault-pull-first", TEST_MASTER_PASSWORD)
+        .await
+        .unwrap();
+
+    // Pull-first join pulled dev-a's state before seeding dev-b's pre-existing settings defaults.
+    let conflicts = app_b.list_conflicts().unwrap();
+    assert_eq!(
+        conflicts.len(),
+        0,
+        "Pull-first join must not generate spurious setting conflicts on fresh join"
+    );
+    assert_eq!(
+        config_b
+            .load_app_config_payload()
+            .unwrap()
+            .and_then(|v| v.get("language").cloned()),
+        Some(serde_json::json!("en-US"))
+    );
 }

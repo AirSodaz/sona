@@ -41,7 +41,7 @@ pub async fn create_remote_vault(
     let key = vault_header_object_key(vault_id)?;
     let bytes = serde_json::to_vec(&header)
         .map_err(|error| protocol_error(format!("Vault header encoding failed: {error}")))?;
-    let etag = match store.put_if_absent(&key, bytes).await? {
+    let etag = match store.put_if_absent(&key, bytes.into()).await? {
         SyncPutResult::Created { etag } => etag,
         SyncPutResult::AlreadyExists { .. } | SyncPutResult::Conflict { .. } => {
             return Err(protocol_error("Sync vault already exists."));
@@ -256,7 +256,7 @@ async fn replace_remote_header(
     let bytes = serde_json::to_vec(&changed)
         .map_err(|error| protocol_error(format!("Vault header encoding failed: {error}")))?;
     let etag = match store
-        .compare_and_swap(&key, opened.etag.as_deref(), bytes)
+        .compare_and_swap(&key, opened.etag.as_deref(), bytes.into())
         .await?
     {
         SyncPutResult::Created { etag } => etag,

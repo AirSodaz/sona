@@ -4,6 +4,7 @@ use sona_core::sync::{SyncError, SyncObjectKey, SyncObjectMetadata};
 #[derive(Debug, PartialEq)]
 pub struct S3ListObjectsOutput {
     pub objects: Vec<SyncObjectMetadata>,
+    pub common_prefixes: Vec<String>,
     pub is_truncated: bool,
     pub next_continuation_token: Option<String>,
 }
@@ -127,8 +128,33 @@ pub fn parse_list_objects_v2_response(
         });
     }
 
+    let mut common_prefixes = Vec::new();
+    for cp in root
+        .children()
+        .filter(|n| n.tag_name().name() == "CommonPrefixes")
+    {
+        let raw_prefix = cp
+            .children()
+            .find(|n| n.tag_name().name() == "Prefix")
+            .and_then(|n| n.text())
+            .unwrap_or("");
+        let relative = if normalized_root.is_empty() {
+            raw_prefix.trim_matches('/')
+        } else {
+            let prefix = format!("{normalized_root}/");
+            match raw_prefix.strip_prefix(&prefix) {
+                Some(stripped) => stripped.trim_end_matches('/'),
+                None => continue,
+            }
+        };
+        if !relative.is_empty() {
+            common_prefixes.push(relative.to_string());
+        }
+    }
+
     Ok(S3ListObjectsOutput {
         objects,
+        common_prefixes,
         is_truncated,
         next_continuation_token,
     })

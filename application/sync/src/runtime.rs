@@ -1,20 +1,27 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use bytes::Bytes;
 use futures_util::stream::{self, StreamExt};
 use sha2::{Digest, Sha256};
 use sona_core::sync::{
-    SyncCausalContext, SyncDeleteResult, SyncDeviceCursor, SyncError, SyncLocalRepository,
-    SyncLocalRuntimeState, SyncObjectKey, SyncObjectMetadata, SyncObjectPrefix, SyncObjectStore,
-    SyncPublishedCheckpoint, SyncPublishedSegment, SyncPutResult, SyncRemoteSegment, SyncRunResult,
+    MAX_SYNC_CLOCK_SKEW_MS, SyncCausalContext, SyncDeleteResult, SyncDeviceCursor, SyncError,
+    SyncLocalRepository, SyncLocalRuntimeState, SyncObjectKey, SyncObjectMetadata,
+    SyncObjectPrefix, SyncObjectStore, SyncPublishedCheckpoint, SyncPublishedSegment,
+    SyncPutResult, SyncRemoteSegment, SyncRunResult,
 };
 
 use crate::{
-    MAX_CHECKPOINT_PLAINTEXT_BYTES, MAX_SEGMENT_ENCODED_BYTES, MAX_SEGMENT_OPERATIONS,
-    SyncCheckpointV1, SyncSegmentV1, checkpoint_object_key, open_json, open_json_with_limit,
-    seal_json, seal_json_with_limit, segment_object_key, should_publish_checkpoint,
+    DeviceHeadV1, MAX_CHECKPOINT_PLAINTEXT_BYTES, MAX_SEGMENT_ENCODED_BYTES,
+    MAX_SEGMENT_OPERATIONS, SyncCheckpointV1, SyncSegmentV1, checkpoint_object_key,
+    crypto::{derive_device_registry_subkey, open_device_profile},
+    device_head_object_key, open_device_head, open_json, open_json_with_limit,
+    protocol::device_profile_object_key,
+    seal_device_head, seal_json, seal_json_with_limit, segment_object_key,
+    should_publish_checkpoint,
 };
 
 const SEGMENT_RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
+const TOMBSTONE_RETENTION_MS: u64 = 90 * 24 * 60 * 60 * 1_000;
 const MAX_SEGMENTS_PER_RUN: usize = 64;
 
 /// Downloads and validates the remote state needed to preview joining a vault.
@@ -166,6 +173,15 @@ pub async fn load_remote_state_for_join(
     Ok(batches)
 }
 
+#[derive(Default)]
+struct RemoteDiscovery {
+    remote_device_objects: Vec<SyncObjectMetadata>,
+    remote_device_ids: BTreeSet<String>,
+    peer_heads: BTreeMap<String, DeviceHeadV1>,
+    legacy_peers: BTreeSet<String>,
+    local_device_listed: bool,
+}
+
 pub struct SyncRuntime<'a> {
     local: &'a dyn SyncLocalRepository,
     remote: &'a dyn SyncObjectStore,
@@ -186,36 +202,179 @@ impl<'a> SyncRuntime<'a> {
     }
 
     pub async fn run_at(&self, now_ms: u64) -> Result<SyncRunResult, SyncError> {
+        self.run_internal(now_ms, false).await
+    }
+
+    /// Pulls and applies remote checkpoints and segments without pushing local
+    /// operations, checkpoints, or device head metadata.
+    pub async fn run_pull_only_at(&self, now_ms: u64) -> Result<SyncRunResult, SyncError> {
+        self.run_internal(now_ms, true).await
+    }
+
+    async fn run_internal(&self, now_ms: u64, pull_only: bool) -> Result<SyncRunResult, SyncError> {
         let mut state = self.local.load_runtime_state()?;
         validate_runtime_state(&state)?;
         let mut result = SyncRunResult::default();
 
-        let prefix =
+        let discovery = self.discover_remote_devices(&state, now_ms).await?;
+
+        self.pull_remote_checkpoints(&mut state, &discovery.remote_device_objects, &mut result)
+            .await?;
+        self.pull_remote_segments(&mut state, &discovery.remote_device_objects, &mut result)
+            .await?;
+        if pull_only {
+            return Ok(result);
+        }
+
+        let mut local_device_objects: Option<Vec<SyncObjectMetadata>> = None;
+        self.push_pending_segments(
+            &mut state,
+            discovery.local_device_listed,
+            &mut local_device_objects,
+            now_ms,
+            &mut result,
+        )
+        .await?;
+        self.publish_checkpoint_if_due(
+            &state,
+            &discovery,
+            &mut local_device_objects,
+            now_ms,
+            &mut result,
+        )
+        .await?;
+        if result.checkpoint_published {
+            self.collect_garbage(&state, now_ms).await?;
+        }
+
+        self.publish_local_head_if_needed(&state, &discovery, now_ms, &result)
+            .await?;
+
+        Ok(result)
+    }
+
+    async fn discover_remote_devices(
+        &self,
+        state: &SyncLocalRuntimeState,
+        now_ms: u64,
+    ) -> Result<RemoteDiscovery, SyncError> {
+        let devices_prefix =
             SyncObjectPrefix::parse(format!("{}/devices", runtime_vault_prefix(&state.vault_id)))?;
+        let child_list = self.remote.list_child_prefixes(&devices_prefix).await?;
+        validate_server_clock_skew(now_ms, child_list.server_time_ms)?;
+        let mut discovered_prefixes = BTreeSet::new();
+        for prefix in child_list.prefixes {
+            if let Some(device_id) = parse_device_dir_prefix(&prefix, &state.vault_id) {
+                discovered_prefixes.insert(device_id);
+            }
+        }
+
+        let mut discovery = RemoteDiscovery {
+            local_device_listed: discovered_prefixes.contains(&state.device_id),
+            ..RemoteDiscovery::default()
+        };
+        let registry_subkey = derive_device_registry_subkey(self.vault_key, &state.vault_id)?;
+        let remote_ids: Vec<String> = discovered_prefixes
+            .into_iter()
+            .filter(|id| id != &state.device_id)
+            .collect();
+        for id in &remote_ids {
+            discovery.remote_device_ids.insert(id.clone());
+        }
+
+        let head_results = stream::iter(remote_ids.into_iter().map(|device_id| {
+            let vault_id = state.vault_id.clone();
+            async move {
+                let key = device_head_object_key(&vault_id, &device_id)?;
+                let object = self.remote.get(&key).await?;
+                Ok::<_, SyncError>((device_id, object))
+            }
+        }))
+        .buffered(4)
+        .collect::<Vec<_>>()
+        .await;
+
+        let mut peers_to_list = Vec::new();
+        for item in head_results {
+            let (device_id, object) = item?;
+            let Some(object) = object else {
+                discovery.legacy_peers.insert(device_id.clone());
+                peers_to_list.push(device_id);
+                continue;
+            };
+            let head =
+                open_device_head(&registry_subkey, &state.vault_id, &device_id, &object.bytes)?;
+            let local_cursor = state
+                .remote_cursors
+                .get(&device_id)
+                .map_or(0, |cursor| cursor.sequence);
+            let needs_list = head.latest_checkpoint_sequence.unwrap_or(0) > local_cursor
+                || head.latest_segment_sequence.unwrap_or(0) > local_cursor;
+            discovery.peer_heads.insert(device_id.clone(), head);
+            if needs_list {
+                peers_to_list.push(device_id);
+            }
+        }
+
+        let list_results = stream::iter(peers_to_list.into_iter().map(|device_id| {
+            let vault_id = state.vault_id.clone();
+            async move {
+                let objects = self
+                    .list_all_objects(&device_root_prefix(&vault_id, &device_id)?, now_ms)
+                    .await?;
+                Ok::<_, SyncError>(objects)
+            }
+        }))
+        .buffered(4)
+        .collect::<Vec<_>>()
+        .await;
+
+        for item in list_results {
+            discovery.remote_device_objects.extend(item?);
+        }
+
+        Ok(discovery)
+    }
+
+    async fn list_all_objects(
+        &self,
+        prefix: &SyncObjectPrefix,
+        now_ms: u64,
+    ) -> Result<Vec<SyncObjectMetadata>, SyncError> {
         let mut continuation = None;
-        let mut device_objects = Vec::new();
+        let mut objects = Vec::new();
         loop {
-            let page = self.remote.list(&prefix, continuation.as_deref()).await?;
-            device_objects.extend(page.objects);
+            let page = self.remote.list(prefix, continuation.as_deref()).await?;
+            validate_server_clock_skew(now_ms, page.server_time_ms)?;
+            objects.extend(page.objects);
             match page.continuation {
                 Some(next) if !next.is_empty() => continuation = Some(next),
                 _ => break,
             }
         }
+        Ok(objects)
+    }
 
-        self.pull_remote_checkpoints(&mut state, &device_objects, &mut result)
-            .await?;
-        self.pull_remote_segments(&mut state, &device_objects, &mut result)
-            .await?;
-        self.push_pending_segments(&mut state, &device_objects, now_ms, &mut result)
-            .await?;
-        self.publish_checkpoint_if_due(&state, &device_objects, now_ms, &mut result)
-            .await?;
-        if result.checkpoint_published {
-            self.collect_garbage(&state, now_ms).await?;
+    async fn ensure_local_device_objects<'b>(
+        &self,
+        state: &SyncLocalRuntimeState,
+        local_device_listed: bool,
+        cache: &'b mut Option<Vec<SyncObjectMetadata>>,
+        now_ms: u64,
+    ) -> Result<&'b [SyncObjectMetadata], SyncError> {
+        if cache.is_none() {
+            let objects = if local_device_listed {
+                self.list_all_objects(
+                    &device_root_prefix(&state.vault_id, &state.device_id)?,
+                    now_ms,
+                )
+                .await?
+            } else {
+                Vec::new()
+            };
+            *cache = Some(objects);
         }
-
-        Ok(result)
+        Ok(cache.as_deref().unwrap_or(&[]))
     }
 
     async fn pull_remote_checkpoints(
@@ -353,6 +512,10 @@ impl<'a> SyncRuntime<'a> {
             to_fetch.push((parsed, key));
         }
 
+        if to_fetch.is_empty() {
+            return Ok(());
+        }
+
         let fetched = stream::iter(to_fetch.into_iter().map(|(parsed, key)| async move {
             let object = self
                 .remote
@@ -365,10 +528,11 @@ impl<'a> SyncRuntime<'a> {
         .collect::<Vec<_>>()
         .await;
 
+        let mut next_cursors = state.remote_cursors.clone();
+        let mut validated_segments = Vec::with_capacity(fetched.len());
         for item in fetched {
             let (parsed, key, object) = item?;
-            let cursor = state
-                .remote_cursors
+            let cursor = next_cursors
                 .get(&parsed.device_id)
                 .cloned()
                 .unwrap_or_default();
@@ -384,26 +548,29 @@ impl<'a> SyncRuntime<'a> {
                 open_json(self.vault_key, aad_key.as_str().as_bytes(), &object.bytes)?;
             segment.validate()?;
             validate_remote_segment(&segment, &parsed, &cursor, &state.vault_id)?;
-            let remote = SyncRemoteSegment {
-                device_id: parsed.device_id.clone(),
-                sequence: parsed.sequence,
-                cipher_hash: parsed.cipher_hash.clone(),
-                operations: segment.operations,
-            };
-            let applied = self
-                .local
-                .apply_remote_segment_with_scope(&state.scope, &remote)?;
-            state.remote_cursors.insert(
-                parsed.device_id,
+            next_cursors.insert(
+                parsed.device_id.clone(),
                 SyncDeviceCursor {
                     sequence: parsed.sequence,
-                    cipher_hash: parsed.cipher_hash,
+                    cipher_hash: parsed.cipher_hash.clone(),
                 },
             );
-            result.pulled_segment_count += 1;
-            result.applied_operation_count += applied.applied_operation_count;
-            result.conflict_count += applied.conflict_count;
+            validated_segments.push(SyncRemoteSegment {
+                device_id: parsed.device_id,
+                sequence: parsed.sequence,
+                cipher_hash: parsed.cipher_hash,
+                operations: segment.operations,
+            });
         }
+
+        let pulled_count = validated_segments.len() as u64;
+        let applied = self
+            .local
+            .apply_remote_segments_batch(&state.scope, &validated_segments)?;
+        state.remote_cursors = next_cursors;
+        result.pulled_segment_count += pulled_count;
+        result.applied_operation_count += applied.applied_operation_count;
+        result.conflict_count += applied.conflict_count;
 
         Ok(())
     }
@@ -411,13 +578,20 @@ impl<'a> SyncRuntime<'a> {
     async fn push_pending_segments(
         &self,
         state: &mut SyncLocalRuntimeState,
-        device_objects: &[SyncObjectMetadata],
+        local_device_listed: bool,
+        local_device_objects: &mut Option<Vec<SyncObjectMetadata>>,
         now_ms: u64,
         result: &mut SyncRunResult,
     ) -> Result<(), SyncError> {
         for _ in 0..MAX_SEGMENTS_PER_RUN {
             if !self
-                .push_pending_segment(state, device_objects, now_ms, result)
+                .push_pending_segment(
+                    state,
+                    local_device_listed,
+                    local_device_objects,
+                    now_ms,
+                    result,
+                )
                 .await?
             {
                 break;
@@ -429,7 +603,8 @@ impl<'a> SyncRuntime<'a> {
     async fn push_pending_segment(
         &self,
         state: &mut SyncLocalRuntimeState,
-        device_objects: &[SyncObjectMetadata],
+        local_device_listed: bool,
+        local_device_objects: &mut Option<Vec<SyncObjectMetadata>>,
         now_ms: u64,
         result: &mut SyncRunResult,
     ) -> Result<bool, SyncError> {
@@ -462,15 +637,22 @@ impl<'a> SyncRuntime<'a> {
         };
         segment.validate()?;
 
+        let local_objects = self
+            .ensure_local_device_objects(state, local_device_listed, local_device_objects, now_ms)
+            .await?;
         if let Some((hash, encrypted_bytes)) =
-            self.find_existing_segment(&segment, device_objects).await?
+            self.find_existing_segment(&segment, local_objects).await?
         {
             self.finish_segment_publish(segment, hash, encrypted_bytes, state, result)?;
             return Ok(true);
         }
 
         let aad_key = segment_aad_key(&segment)?;
-        let sealed = seal_json(self.vault_key, aad_key.as_str().as_bytes(), &segment)?;
+        let sealed = Bytes::from(seal_json(
+            self.vault_key,
+            aad_key.as_str().as_bytes(),
+            &segment,
+        )?);
         let hash = cipher_hash(&sealed);
         let key = segment_object_key(
             &segment.vault_id,
@@ -572,7 +754,8 @@ impl<'a> SyncRuntime<'a> {
     async fn publish_checkpoint_if_due(
         &self,
         state: &SyncLocalRuntimeState,
-        device_objects: &[SyncObjectMetadata],
+        discovery: &RemoteDiscovery,
+        local_device_objects: &mut Option<Vec<SyncObjectMetadata>>,
         now_ms: u64,
         result: &mut SyncRunResult,
     ) -> Result<(), SyncError> {
@@ -594,6 +777,9 @@ impl<'a> SyncRuntime<'a> {
             // before emitting an updated snapshot so immutable checkpoint keys never collide.
             return Ok(());
         }
+        self.maybe_prune_expired_tombstones(state, discovery, now_ms)
+            .await?;
+
         let covered_segment_cipher_hash = state.previous_cipher_hash.clone().ok_or_else(|| {
             protocol_error("Checkpoint is missing its covered segment cipher hash.")
         })?;
@@ -615,8 +801,16 @@ impl<'a> SyncRuntime<'a> {
             operations,
         };
         checkpoint.validate()?;
+        let local_objects = self
+            .ensure_local_device_objects(
+                state,
+                discovery.local_device_listed,
+                local_device_objects,
+                now_ms,
+            )
+            .await?;
         if let Some((hash, encrypted_bytes, created_at_ms)) = self
-            .find_existing_checkpoint(&checkpoint, device_objects)
+            .find_existing_checkpoint(&checkpoint, local_objects)
             .await?
         {
             self.local
@@ -630,12 +824,12 @@ impl<'a> SyncRuntime<'a> {
             return Ok(());
         }
         let aad_key = checkpoint_aad_key(&checkpoint)?;
-        let sealed = seal_json_with_limit(
+        let sealed = Bytes::from(seal_json_with_limit(
             self.vault_key,
             aad_key.as_str().as_bytes(),
             &checkpoint,
             MAX_CHECKPOINT_PLAINTEXT_BYTES,
-        )?;
+        )?);
         let hash = cipher_hash(&sealed);
         let key = checkpoint_object_key(
             &checkpoint.vault_id,
@@ -672,6 +866,158 @@ impl<'a> SyncRuntime<'a> {
             })?;
         result.checkpoint_published = true;
         Ok(())
+    }
+
+    async fn maybe_prune_expired_tombstones(
+        &self,
+        state: &SyncLocalRuntimeState,
+        discovery: &RemoteDiscovery,
+        now_ms: u64,
+    ) -> Result<(), SyncError> {
+        if now_ms <= TOMBSTONE_RETENTION_MS {
+            return Ok(());
+        }
+        let registry_subkey = derive_device_registry_subkey(self.vault_key, &state.vault_id)?;
+        for legacy_id in &discovery.legacy_peers {
+            let profile_key = device_profile_object_key(&state.vault_id, legacy_id)?;
+            let Some(profile_obj) = self.remote.get(&profile_key).await? else {
+                // Unknown peer state without head.sync or profile.sync: never prune tombstones.
+                return Ok(());
+            };
+            let profile = open_device_profile(
+                &registry_subkey,
+                &state.vault_id,
+                legacy_id,
+                &profile_obj.bytes,
+            )?;
+            if profile.revoked_at_ms.is_none() {
+                // Active legacy peer lacks head.sync: cannot verify tombstone observation.
+                return Ok(());
+            }
+        }
+
+        let active_heads: Vec<(&String, &DeviceHeadV1)> = discovery
+            .peer_heads
+            .iter()
+            .filter(|(_, head)| head.revoked_at_ms.is_none())
+            .collect();
+
+        let mut min_observed_by_source = BTreeMap::<String, u64>::new();
+        if !active_heads.is_empty() {
+            let mut all_sources = BTreeSet::new();
+            all_sources.insert(state.device_id.clone());
+            for id in &discovery.remote_device_ids {
+                all_sources.insert(id.clone());
+            }
+            for (_, head) in &active_heads {
+                for src in head.observed_sequences.keys() {
+                    all_sources.insert(src.clone());
+                }
+            }
+            for source_id in all_sources {
+                let min_seq = active_heads
+                    .iter()
+                    .map(|(peer_id, head)| {
+                        if *peer_id == &source_id {
+                            head.latest_segment_sequence.unwrap_or(0)
+                        } else {
+                            head.observed_sequences
+                                .get(&source_id)
+                                .copied()
+                                .unwrap_or(0)
+                        }
+                    })
+                    .min()
+                    .unwrap_or(0);
+                min_observed_by_source.insert(source_id, min_seq);
+            }
+        }
+
+        let cutoff_ms = now_ms.saturating_sub(TOMBSTONE_RETENTION_MS);
+        let _ = self
+            .local
+            .prune_expired_tombstones(cutoff_ms, &min_observed_by_source)?;
+        Ok(())
+    }
+
+    async fn publish_local_head_if_needed(
+        &self,
+        state: &SyncLocalRuntimeState,
+        discovery: &RemoteDiscovery,
+        now_ms: u64,
+        result: &SyncRunResult,
+    ) -> Result<(), SyncError> {
+        let head_key = device_head_object_key(&state.vault_id, &state.device_id)?;
+        let registry_subkey = derive_device_registry_subkey(self.vault_key, &state.vault_id)?;
+        let existing_head = if discovery.local_device_listed {
+            self.remote.get(&head_key).await?
+        } else {
+            None
+        };
+        let state_changed = result.pushed_segment_count > 0
+            || result.checkpoint_published
+            || result.pulled_segment_count > 0
+            || result.pulled_checkpoint_count > 0;
+        if existing_head.is_some() && !state_changed {
+            return Ok(());
+        }
+
+        let (had_head, existing_etag) = if let Some(object) = existing_head {
+            let decoded = open_device_head(
+                &registry_subkey,
+                &state.vault_id,
+                &state.device_id,
+                &object.bytes,
+            )?;
+            if decoded.revoked_at_ms.is_some() {
+                return Err(protocol_error(
+                    "This device has been revoked from the sync vault.",
+                ));
+            }
+            (true, object.metadata.etag)
+        } else {
+            (false, None)
+        };
+        if had_head && existing_etag.is_none() {
+            // Remote object store did not provide an ETag for conditional update; skip head write
+            // rather than clobbering concurrent revocation or head updates.
+            return Ok(());
+        }
+
+        let latest_segment_sequence = state.next_sequence.checked_sub(1).filter(|seq| *seq > 0);
+        let latest_checkpoint_sequence = if result.checkpoint_published {
+            latest_segment_sequence
+        } else {
+            state.last_checkpoint_sequence
+        };
+        let observed_sequences = state
+            .remote_cursors
+            .iter()
+            .map(|(device_id, cursor)| (device_id.clone(), cursor.sequence))
+            .collect();
+        let head = DeviceHeadV1 {
+            device_id: state.device_id.clone(),
+            latest_segment_sequence,
+            latest_checkpoint_sequence,
+            updated_at_ms: now_ms,
+            revoked_at_ms: None,
+            observed_sequences,
+        };
+        let sealed = Bytes::from(seal_device_head(&registry_subkey, &state.vault_id, &head)?);
+        let outcome = match existing_etag.as_deref() {
+            None => self.remote.put_if_absent(&head_key, sealed).await?,
+            Some(etag) => {
+                self.remote
+                    .compare_and_swap(&head_key, Some(etag), sealed)
+                    .await?
+            }
+        };
+        match outcome {
+            SyncPutResult::Created { .. } => Ok(()),
+            SyncPutResult::AlreadyExists { .. } | SyncPutResult::Conflict { .. } => Err(
+                protocol_error("Remote device head changed concurrently; retry sync."),
+            ),
+        }
     }
 
     async fn find_existing_checkpoint(
@@ -850,6 +1196,52 @@ impl<'a> SyncRuntime<'a> {
         }
         Ok(())
     }
+}
+
+fn validate_server_clock_skew(now_ms: u64, server_time_ms: Option<u64>) -> Result<(), SyncError> {
+    let Some(server_ms) = server_time_ms else {
+        return Ok(());
+    };
+    if now_ms.abs_diff(server_ms) > MAX_SYNC_CLOCK_SKEW_MS {
+        return Err(protocol_error(format!(
+            "Device system clock differs from the sync server clock by more than {} minutes; please check your clock settings.",
+            MAX_SYNC_CLOCK_SKEW_MS / 60_000
+        )));
+    }
+    Ok(())
+}
+
+fn parse_device_dir_prefix(prefix: &str, expected_vault_id: &str) -> Option<String> {
+    let trimmed = prefix.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    if !trimmed.contains('/') {
+        return if trimmed != "." && trimmed != ".." {
+            Some(trimmed.to_string())
+        } else {
+            None
+        };
+    }
+    let parts = trimmed.split('/').collect::<Vec<_>>();
+    if parts.len() == 5
+        && parts[0] == "sona-sync"
+        && parts[1] == protocol_version_component()
+        && parts[2] == expected_vault_id
+        && parts[3] == "devices"
+        && !parts[4].is_empty()
+    {
+        Some(parts[4].to_string())
+    } else {
+        None
+    }
+}
+
+fn device_root_prefix(vault_id: &str, device_id: &str) -> Result<SyncObjectPrefix, SyncError> {
+    SyncObjectPrefix::parse(format!(
+        "{}/devices/{device_id}",
+        runtime_vault_prefix(vault_id)
+    ))
 }
 
 async fn delete_if_unchanged(

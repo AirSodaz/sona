@@ -61,12 +61,12 @@ class AndroidAppCredentialBridge(
             CATEGORY_LLM_PROVIDER -> {
                 val targetId = record.targetId.trim().takeIf { it.isNotEmpty() } ?: return false
                 val current = llmConfiguration.configuration.first()
-                if (!current.configured || current.providerId == targetId) {
+                val providerMeta = llmConfiguration.providers.first()
+                    .firstOrNull { it.id == targetId || targetId in it.aliases }
+                if (!current.configured || current.providerId == targetId || providerMeta != null) {
                     val nextConfig = if (current.providerId == targetId) {
                         current.copy(configured = true)
                     } else {
-                        val providerMeta = llmConfiguration.providers.first()
-                            .firstOrNull { it.id == targetId || targetId in it.aliases }
                         current.copy(
                             providerId = targetId,
                             strategy = providerMeta?.strategy ?: current.strategy,

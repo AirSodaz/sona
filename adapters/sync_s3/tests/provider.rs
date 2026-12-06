@@ -268,7 +268,7 @@ async fn s3_object_store_end_to_end_against_mock_server() {
     // 2. Put if absent
     let key = SyncObjectKey::parse("vaults/v1/test.sync").unwrap();
     let put_res = store
-        .put_if_absent(&key, b"hello s3".to_vec())
+        .put_if_absent(&key, sona_core::sync::Bytes::from_static(b"hello s3"))
         .await
         .unwrap();
     let etag = match put_res {
@@ -278,7 +278,10 @@ async fn s3_object_store_end_to_end_against_mock_server() {
 
     // Second put_if_absent on same key must return AlreadyExists on 412 Precondition Failed
     let conflict = store
-        .put_if_absent(&key, b"overwrite attempt".to_vec())
+        .put_if_absent(
+            &key,
+            sona_core::sync::Bytes::from_static(b"overwrite attempt"),
+        )
         .await
         .unwrap();
     assert!(
@@ -288,12 +291,16 @@ async fn s3_object_store_end_to_end_against_mock_server() {
 
     // 3. Get
     let obj = store.get(&key).await.unwrap().expect("object must exist");
-    assert_eq!(obj.bytes, b"hello s3");
+    assert_eq!(obj.bytes.as_ref(), b"hello s3");
     assert_eq!(obj.metadata.etag.as_deref(), Some(etag.as_str()));
 
     // 4. Compare and swap with valid etag
     let cas_res = store
-        .compare_and_swap(&key, Some(&etag), b"updated content".to_vec())
+        .compare_and_swap(
+            &key,
+            Some(&etag),
+            sona_core::sync::Bytes::from_static(b"updated content"),
+        )
         .await
         .unwrap();
     let new_etag = match cas_res {
@@ -304,7 +311,11 @@ async fn s3_object_store_end_to_end_against_mock_server() {
 
     // CAS with stale etag must fail
     let cas_stale = store
-        .compare_and_swap(&key, Some(&etag), b"stale update".to_vec())
+        .compare_and_swap(
+            &key,
+            Some(&etag),
+            sona_core::sync::Bytes::from_static(b"stale update"),
+        )
         .await
         .unwrap();
     assert!(matches!(cas_stale, SyncPutResult::Conflict { .. }));
@@ -375,13 +386,20 @@ async fn s3_get_rejects_oversized_objects_and_precondition_xml_distinguishes_cas
 
     let precondition_key = SyncObjectKey::parse("vaults/v1/xml-precondition.sync").unwrap();
     let create_res = store
-        .put_if_absent(&precondition_key, b"create".to_vec())
+        .put_if_absent(
+            &precondition_key,
+            sona_core::sync::Bytes::from_static(b"create"),
+        )
         .await
         .unwrap();
     assert!(matches!(create_res, SyncPutResult::AlreadyExists { .. }));
 
     let cas_res = store
-        .compare_and_swap(&precondition_key, Some("etag-1"), b"update".to_vec())
+        .compare_and_swap(
+            &precondition_key,
+            Some("etag-1"),
+            sona_core::sync::Bytes::from_static(b"update"),
+        )
         .await
         .unwrap();
     assert!(matches!(cas_res, SyncPutResult::Conflict { .. }));
@@ -446,7 +464,7 @@ async fn s3_retries_on_429_and_recovers_ambiguous_put_and_gates_oss_header() {
 
     let key = SyncObjectKey::parse("vaults/v1/retry.sync").unwrap();
     let put = store
-        .put_if_absent(&key, b"payload".to_vec())
+        .put_if_absent(&key, sona_core::sync::Bytes::from_static(b"payload"))
         .await
         .unwrap();
     assert_eq!(

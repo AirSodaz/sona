@@ -489,47 +489,6 @@ fun validateSyncServerUrl(urlString: String): SyncUrlValidationResult {
     }
 }
 
-fun encodeSyncPairingToken(
-    serverUrl: String,
-    remoteRoot: String,
-    username: String,
-    vaultId: String,
-    providerPassword: String? = null,
-): String {
-    val escapedServer = escapeJson(serverUrl.trim())
-    val escapedRoot = escapeJson(remoteRoot.trim())
-    val escapedUser = escapeJson(username.trim())
-    val escapedVault = escapeJson(vaultId.trim())
-    val passwordField = if (!providerPassword.isNullOrEmpty()) {
-        ""","providerPassword":"${escapeJson(providerPassword)}""""
-    } else ""
-    val json = """{"v":1,"providerId":"webdav","serverUrl":"$escapedServer","remoteRoot":"$escapedRoot","username":"$escapedUser","vaultId":"$escapedVault"$passwordField}"""
-    return encodeTokenJson(json, "v1")
-}
-
-fun encodeS3SyncPairingToken(
-    endpoint: String,
-    region: String,
-    bucket: String,
-    remoteRoot: String,
-    accessKeyId: String,
-    vaultId: String,
-    secretAccessKey: String? = null,
-    forcePathStyle: Boolean = false,
-): String {
-    val secretField = if (!secretAccessKey.isNullOrEmpty()) {
-        ""","secretAccessKey":"${escapeJson(secretAccessKey)}""""
-    } else ""
-    val json = """{"v":2,"providerId":"s3","endpoint":"${escapeJson(endpoint.trim())}","region":"${escapeJson(region.trim())}","bucket":"${escapeJson(bucket.trim())}","remoteRoot":"${escapeJson(remoteRoot.trim())}","accessKeyId":"${escapeJson(accessKeyId.trim())}","vaultId":"${escapeJson(vaultId.trim())}","forcePathStyle":$forcePathStyle$secretField}"""
-    return encodeTokenJson(json, "v2")
-}
-
-private fun encodeTokenJson(json: String, protocolVersion: String): String {
-    val base64 = java.util.Base64.getEncoder().encodeToString(json.toByteArray(Charsets.UTF_8))
-    val encodedData = java.net.URLEncoder.encode(base64, "UTF-8")
-    return "sonasync://$protocolVersion?data=$encodedData"
-}
-
 fun isEncryptedPairingToken(token: String): Boolean =
     token.trim().startsWith("sonasync://v3", ignoreCase = true)
 
@@ -596,27 +555,6 @@ fun decodeSyncPairingToken(token: String): SyncPairingPayload? {
         vaultId = vaultId,
         providerPassword = providerPassword,
     )
-}
-
-private fun escapeJson(value: String): String {
-    val sb = StringBuilder(value.length)
-    for (ch in value) {
-        when (ch) {
-            '\\' -> sb.append("\\\\")
-            '"' -> sb.append("\\\"")
-            '\b' -> sb.append("\\b")
-            '\u000C' -> sb.append("\\f")
-            '\n' -> sb.append("\\n")
-            '\r' -> sb.append("\\r")
-            '\t' -> sb.append("\\t")
-            else -> if (ch.code < 0x20) {
-                sb.append(String.format("\\u%04x", ch.code))
-            } else {
-                sb.append(ch)
-            }
-        }
-    }
-    return sb.toString()
 }
 
 private fun extractJsonString(json: String, key: String): String? {

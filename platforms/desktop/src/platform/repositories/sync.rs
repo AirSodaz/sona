@@ -549,10 +549,13 @@ impl DesktopSyncManager {
         conflict_id: &str,
         resolution: SyncConflictResolution,
     ) -> Result<(), String> {
-        self.application()
-            .await?
-            .resolve_conflict(conflict_id, resolution)
-            .map_err(sync_error)
+        let app = self.application().await?;
+        app.resolve_conflict(conflict_id, resolution)
+            .map_err(sync_error)?;
+        if let Err(error) = app.reconcile_credentials_if_unlocked().await {
+            log::warn!("failed to reconcile remote credential after conflict resolution: {error}");
+        }
+        Ok(())
     }
 
     pub async fn list_legacy_backups(

@@ -6,12 +6,13 @@ use serde_json::Value;
 use sona_core::config::is_credential_field_key;
 use sona_core::ports::time::ClockPort;
 use sona_core::sync::{
-    HybridLogicalClock, StoredCredentialEnvelope, SyncApplicationRepository, SyncCausalContext,
-    SyncConflict, SyncConflictDetail, SyncConflictResolution, SyncConflictSummary,
-    SyncDeviceCursor, SyncEntityKey, SyncEntityKind, SyncError, SyncJoinPreview,
-    SyncLocalRepository, SyncLocalRuntimeState, SyncOperation, SyncOperationKind, SyncPresetV1,
-    SyncPublishedCheckpoint, SyncPublishedSegment, SyncRemoteApplyResult, SyncRemoteSegment,
-    SyncRepositoryFactory, SyncScopeConfig, SyncVersion, merge_operations,
+    HybridLogicalClock, MAX_HLC_FUTURE_DRIFT_MS, StoredCredentialEnvelope,
+    SyncApplicationRepository, SyncCausalContext, SyncConflict, SyncConflictDetail,
+    SyncConflictResolution, SyncConflictSummary, SyncDeviceCursor, SyncEntityKey, SyncEntityKind,
+    SyncError, SyncJoinPreview, SyncLocalRepository, SyncLocalRuntimeState, SyncOperation,
+    SyncOperationKind, SyncPresetV1, SyncPublishedCheckpoint, SyncPublishedSegment,
+    SyncRemoteApplyResult, SyncRemoteSegment, SyncRepositoryFactory, SyncScopeConfig, SyncVersion,
+    merge_operations,
 };
 
 use crate::{Database, DatabaseError, legacy_change_time};
@@ -72,6 +73,24 @@ impl SyncRepositoryFactory for SqliteSyncRepositoryFactory {
     ) -> Result<Arc<dyn SyncApplicationRepository>, SyncError> {
         let preset = scope.matched_preset().unwrap_or(SyncPresetV1::Full);
         SqliteSyncRepository::initialize_with_scope(
+            Arc::clone(&self.db),
+            Arc::clone(&self.clock),
+            vault_id,
+            device_id,
+            preset,
+            scope,
+        )
+        .map(|repository| Arc::new(repository) as Arc<dyn SyncApplicationRepository>)
+    }
+
+    fn initialize_for_join_with_scope(
+        &self,
+        vault_id: &str,
+        device_id: &str,
+        scope: &SyncScopeConfig,
+    ) -> Result<Arc<dyn SyncApplicationRepository>, SyncError> {
+        let preset = scope.matched_preset().unwrap_or(SyncPresetV1::Full);
+        SqliteSyncRepository::initialize_for_join_with_scope(
             Arc::clone(&self.db),
             Arc::clone(&self.clock),
             vault_id,
@@ -159,6 +178,29 @@ impl SqliteSyncRepository {
         preset: SyncPresetV1,
         scope: &SyncScopeConfig,
     ) -> Result<Self, SyncError> {
+        Self::initialize_with_scope_internal(db, clock, vault_id, device_id, preset, scope, true)
+    }
+
+    pub fn initialize_for_join_with_scope(
+        db: Arc<Database>,
+        clock: Arc<dyn ClockPort>,
+        vault_id: &str,
+        device_id: &str,
+        preset: SyncPresetV1,
+        scope: &SyncScopeConfig,
+    ) -> Result<Self, SyncError> {
+        Self::initialize_with_scope_internal(db, clock, vault_id, device_id, preset, scope, false)
+    }
+
+    fn initialize_with_scope_internal(
+        db: Arc<Database>,
+        clock: Arc<dyn ClockPort>,
+        vault_id: &str,
+        device_id: &str,
+        preset: SyncPresetV1,
+        scope: &SyncScopeConfig,
+        seed_all_baseline: bool,
+    ) -> Result<Self, SyncError> {
         validate_identifier(vault_id, "vault ID")?;
         validate_identifier(device_id, "device ID")?;
         let now_ms = clock.now_ms()?;
@@ -183,7 +225,17 @@ impl SqliteSyncRepository {
                 ));
             }
             if inserted == 1 {
-                seed_sync_baseline_for_scope_in_transaction(transaction, scope, now_ms)?;
+                if seed_all_baseline {
+                    seed_sync_baseline_for_scope_in_transaction(transaction, scope, now_ms)?;
+                } else {
+                    // Pull-First Join: seed only pre-existing local user content (projects/history/rules)
+                    // before pulling remote segments; settings and library defaults are diff-seeded after pull.
+                    seed_user_content_baseline_for_scope_in_transaction(
+                        transaction,
+                        scope,
+                        now_ms,
+                    )?;
+                }
             }
             Ok(())
         })
@@ -235,22 +287,27 @@ impl SqliteSyncRepository {
                      VALUES (1, ?1, ?2, ?3, ?4)",
                     params![vault_id, preview_device_id, preset_json, scope_json],
                 )?;
-                seed_sync_baseline_for_scope_in_transaction(&transaction, scope, now_ms)?;
-                let local_operation_count =
-                    transaction.query_row("SELECT COUNT(*) FROM sync_outbox", [], |row| {
-                        row.get::<_, i64>(0)
-                    })?;
+                seed_user_content_baseline_for_scope_in_transaction(&transaction, scope, now_ms)?;
                 let mut remote_operation_count = 0_u64;
                 let mut projected_conflict_count = 0_u64;
                 for segment in remote_segments {
                     remote_operation_count = remote_operation_count.saturating_add(
                         u64::try_from(segment.operations.len()).unwrap_or(u64::MAX),
                     );
-                    let applied =
-                        apply_remote_segment_in_transaction(&transaction, Some(scope), segment)?;
+                    let applied = apply_remote_segment_in_transaction(
+                        &transaction,
+                        Some(scope),
+                        segment,
+                        now_ms,
+                    )?;
                     projected_conflict_count =
                         projected_conflict_count.saturating_add(applied.conflict_count);
                 }
+                seed_local_diff_after_join_in_transaction(&transaction, scope)?;
+                let local_operation_count =
+                    transaction.query_row("SELECT COUNT(*) FROM sync_outbox", [], |row| {
+                        row.get::<_, i64>(0)
+                    })?;
                 Ok(SyncJoinPreview {
                     local_operation_count: u64::try_from(local_operation_count).unwrap_or(0),
                     remote_operation_count,
@@ -390,15 +447,67 @@ impl SqliteSyncRepository {
                 match resolution {
                     SyncConflictResolution::KeepCurrent => {}
                     SyncConflictResolution::UseConflicting => {
-                        record_local_change_in_transaction(
-                            transaction,
-                            conflict.loser.entity.kind,
-                            &conflict.loser.entity.id,
-                            conflict.loser.kind.clone(),
-                            resolved_at_ms,
-                            None,
-                        )?;
-                        apply_domain_operation(transaction, &conflict.loser)?;
+                        if !conflict.entity_snapshot.is_empty() {
+                            let mut ops = conflict.entity_snapshot.clone();
+                            let loser_key = (
+                                conflict.loser.entity.kind,
+                                conflict.loser.entity.id.clone(),
+                                operation_field(&conflict.loser.kind).to_string(),
+                            );
+                            if !ops.iter().any(|op| {
+                                (
+                                    op.entity.kind,
+                                    op.entity.id.clone(),
+                                    operation_field(&op.kind).to_string(),
+                                ) == loser_key
+                            }) {
+                                ops.push(conflict.loser.clone());
+                            }
+                            ops.sort_by_key(|op| entity_dependency_rank(op.entity.kind));
+                            for op in ops {
+                                record_local_change_in_transaction(
+                                    transaction,
+                                    op.entity.kind,
+                                    &op.entity.id,
+                                    op.kind.clone(),
+                                    resolved_at_ms,
+                                    None,
+                                )?;
+                                let applied = apply_domain_operation(transaction, &op)?;
+                                if !applied || op.entity.kind == SyncEntityKind::CredentialProfile {
+                                    let kind_json = entity_kind_json(op.entity.kind)?;
+                                    let field_name = operation_field(&op.kind);
+                                    transaction.execute(
+                                        "UPDATE sync_entity_versions
+                                         SET applied_to_domain = 0
+                                         WHERE entity_kind = ?1 AND entity_id = ?2 AND field_name = ?3",
+                                        params![kind_json, op.entity.id, field_name],
+                                    )?;
+                                }
+                            }
+                        } else {
+                            record_local_change_in_transaction(
+                                transaction,
+                                conflict.loser.entity.kind,
+                                &conflict.loser.entity.id,
+                                conflict.loser.kind.clone(),
+                                resolved_at_ms,
+                                None,
+                            )?;
+                            let applied = apply_domain_operation(transaction, &conflict.loser)?;
+                            if !applied
+                                || conflict.loser.entity.kind == SyncEntityKind::CredentialProfile
+                            {
+                                let kind_json = entity_kind_json(conflict.loser.entity.kind)?;
+                                let field_name = operation_field(&conflict.loser.kind);
+                                transaction.execute(
+                                    "UPDATE sync_entity_versions
+                                     SET applied_to_domain = 0
+                                     WHERE entity_kind = ?1 AND entity_id = ?2 AND field_name = ?3",
+                                    params![kind_json, conflict.loser.entity.id, field_name],
+                                )?;
+                            }
+                        }
                     }
                     SyncConflictResolution::KeepBoth => {
                         preserve_conflicting_transcript_snapshot(
@@ -531,6 +640,7 @@ impl SqliteSyncRepository {
                     &prev_scope,
                     next_scope,
                 )?;
+                prune_outbox_outside_scope_in_transaction(transaction, next_scope)?;
                 seed_missing_baseline_for_newly_enabled_scope(
                     transaction,
                     &prev_scope,
@@ -538,6 +648,30 @@ impl SqliteSyncRepository {
                     now_ms,
                 )?;
                 Ok(())
+            })
+            .map_err(sync_database_error)
+    }
+
+    pub fn seed_local_diff_after_join(&self, scope: &SyncScopeConfig) -> Result<u64, SyncError> {
+        self.db
+            .with_rw_transaction(|transaction| {
+                seed_local_diff_after_join_in_transaction(transaction, scope)
+            })
+            .map_err(sync_database_error)
+    }
+
+    pub fn prune_expired_tombstones(
+        &self,
+        cutoff_ms: u64,
+        min_observed_by_source: &BTreeMap<String, u64>,
+    ) -> Result<u64, SyncError> {
+        self.db
+            .with_rw_transaction(|transaction| {
+                prune_expired_tombstones_in_transaction(
+                    transaction,
+                    cutoff_ms,
+                    min_observed_by_source,
+                )
             })
             .map_err(sync_database_error)
     }
@@ -822,13 +956,7 @@ fn seed_sync_baseline_for_scope_in_transaction(
     scope: &SyncScopeConfig,
     now_ms: u64,
 ) -> Result<(), DatabaseError> {
-    if scope.projects_and_history {
-        for project in crate::project::load_projects_in_transaction(transaction)? {
-            let sort_order = project.sort_order;
-            crate::project::record_project_sync_fields(transaction, &project, Some(sort_order))?;
-        }
-        seed_history_baseline_in_transaction(transaction, now_ms)?;
-    }
+    seed_user_content_baseline_for_scope_in_transaction(transaction, scope, now_ms)?;
     if scope.vocabularies
         || scope.templates_and_prompts
         || scope.speaker_profiles
@@ -838,10 +966,171 @@ fn seed_sync_baseline_for_scope_in_transaction(
     {
         crate::config_store::seed_sync_config_baseline_in_transaction(transaction)?;
     }
+    Ok(())
+}
+
+fn seed_user_content_baseline_for_scope_in_transaction(
+    transaction: &Transaction<'_>,
+    scope: &SyncScopeConfig,
+    now_ms: u64,
+) -> Result<(), DatabaseError> {
+    if scope.projects_and_history {
+        for project in crate::project::load_projects_in_transaction(transaction)? {
+            let sort_order = project.sort_order;
+            crate::project::record_project_sync_fields(transaction, &project, Some(sort_order))?;
+        }
+        seed_history_baseline_in_transaction(transaction, now_ms)?;
+    }
     if scope.automation_rules {
         crate::automation::seed_sync_automation_baseline_in_transaction(transaction)?;
     }
     Ok(())
+}
+
+fn seed_local_diff_after_join_in_transaction(
+    transaction: &Transaction<'_>,
+    scope: &SyncScopeConfig,
+) -> Result<u64, DatabaseError> {
+    let before = transaction.query_row("SELECT COUNT(*) FROM sync_outbox", [], |row| {
+        row.get::<_, i64>(0)
+    })?;
+    if scope.vocabularies
+        || scope.templates_and_prompts
+        || scope.speaker_profiles
+        || scope.general_settings
+        || scope.ai_and_asr_configs
+        || scope.media_servers
+    {
+        let empty_prev = SyncScopeConfig::from_preset(SyncPresetV1::Content);
+        crate::config_store::seed_missing_sync_config_baseline_in_transaction(
+            transaction,
+            &empty_prev,
+        )?;
+    }
+    let after = transaction.query_row("SELECT COUNT(*) FROM sync_outbox", [], |row| {
+        row.get::<_, i64>(0)
+    })?;
+    Ok(u64::try_from((after - before).max(0)).unwrap_or(0))
+}
+
+fn prune_outbox_outside_scope_in_transaction(
+    transaction: &Transaction<'_>,
+    next_scope: &SyncScopeConfig,
+) -> Result<(), DatabaseError> {
+    let rows = {
+        let mut statement = transaction.prepare_cached(
+            "SELECT operation_id, entity_kind, entity_id, field_name, operation_json
+             FROM sync_outbox
+             WHERE force_publish = 0",
+        )?;
+        statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    for (operation_id, entity_kind, entity_id, field_name, op_json) in rows {
+        let op: SyncOperation = serde_json::from_str(&op_json)?;
+        if !operation_allowed_for_scope(next_scope, &op) {
+            transaction.execute(
+                "DELETE FROM sync_outbox WHERE operation_id = ?1",
+                [&operation_id],
+            )?;
+            let current_op_json = transaction
+                .query_row(
+                    "SELECT operation_json
+                     FROM sync_entity_versions
+                     WHERE entity_kind = ?1 AND entity_id = ?2 AND field_name = ?3 AND published = 0",
+                    params![entity_kind, entity_id, field_name],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?;
+            if let Some(current_json) = current_op_json
+                && serde_json::from_str::<SyncOperation>(&current_json)
+                    .is_ok_and(|current| current.operation_id == operation_id)
+            {
+                transaction.execute(
+                    "DELETE FROM sync_entity_versions
+                     WHERE entity_kind = ?1 AND entity_id = ?2 AND field_name = ?3 AND published = 0",
+                    params![entity_kind, entity_id, field_name],
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn prune_expired_tombstones_in_transaction(
+    transaction: &Transaction<'_>,
+    cutoff_ms: u64,
+    min_observed_by_source: &BTreeMap<String, u64>,
+) -> Result<u64, DatabaseError> {
+    let last_checkpoint_seq = transaction
+        .query_row(
+            "SELECT last_checkpoint_sequence FROM sync_state WHERE id = 1",
+            [],
+            |row| row.get::<_, Option<i64>>(0),
+        )?
+        .map(|v| i64_to_u64(v, "last checkpoint sequence"))
+        .transpose()?;
+    let local_device_id: String =
+        transaction.query_row("SELECT device_id FROM sync_state WHERE id = 1", [], |row| {
+            row.get(0)
+        })?;
+    let rows = {
+        let mut statement = transaction.prepare_cached(
+            "SELECT entity_kind, entity_id, operation_json
+             FROM sync_entity_versions
+             WHERE field_name = ?1 AND published = 1",
+        )?;
+        statement
+            .query_map([DELETE_FIELD], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    let mut pruned = 0_u64;
+    for (entity_kind, entity_id, op_json) in rows {
+        let op: SyncOperation = serde_json::from_str(&op_json)?;
+        if op.version.clock.physical_ms > cutoff_ms {
+            continue;
+        }
+        let locally_covered = if op.source_device_id == local_device_id {
+            last_checkpoint_seq.is_some_and(|seq| op.source_sequence <= seq)
+        } else {
+            true
+        };
+        if !locally_covered {
+            continue;
+        }
+        let peers_covered = if min_observed_by_source.is_empty() {
+            true
+        } else {
+            min_observed_by_source
+                .get(&op.source_device_id)
+                .is_some_and(|min_seq| *min_seq >= op.source_sequence)
+        };
+        if !peers_covered {
+            continue;
+        }
+        transaction.execute(
+            "DELETE FROM sync_entity_versions
+             WHERE entity_kind = ?1 AND entity_id = ?2 AND field_name = ?3",
+            params![entity_kind, entity_id, DELETE_FIELD],
+        )?;
+        pruned = pruned.saturating_add(1);
+    }
+    Ok(pruned)
 }
 
 fn materialize_newly_enabled_remote_versions(
@@ -1429,11 +1718,12 @@ fn record_sync_operation_with_force_publish_in_transaction(
     )?;
     transaction.execute(
         "INSERT INTO sync_entity_versions (
-            entity_kind, entity_id, field_name, operation_json, applied_to_domain
-         ) VALUES (?1, ?2, ?3, ?4, 1)
+            entity_kind, entity_id, field_name, operation_json, applied_to_domain, published
+         ) VALUES (?1, ?2, ?3, ?4, 1, 0)
          ON CONFLICT(entity_kind, entity_id, field_name) DO UPDATE SET
             operation_json = excluded.operation_json,
-            applied_to_domain = 1",
+            applied_to_domain = 1,
+            published = 0",
         params![entity_kind, operation.entity.id, field_name, operation_json,],
     )?;
     transaction.execute(
@@ -1798,7 +2088,7 @@ impl SyncLocalRepository for SqliteSyncRepository {
                     if should_normalize {
                         transaction.execute(
                             "UPDATE sync_entity_versions
-                             SET operation_json = ?1
+                             SET operation_json = ?1, published = 1
                              WHERE entity_kind = ?2 AND entity_id = ?3 AND field_name = ?4",
                             params![
                                 serde_json::to_string(operation)?,
@@ -1840,6 +2130,7 @@ impl SyncLocalRepository for SqliteSyncRepository {
                 let mut statement = connection.prepare(
                     "SELECT operation_json
                      FROM sync_entity_versions
+                     WHERE published = 1
                      ORDER BY entity_kind, entity_id, field_name",
                 )?;
                 let mut operations: Vec<SyncOperation> = statement
@@ -1895,9 +2186,10 @@ impl SyncLocalRepository for SqliteSyncRepository {
         &self,
         segment: &SyncRemoteSegment,
     ) -> Result<SyncRemoteApplyResult, SyncError> {
+        let now_ms = self.clock.now_ms()?;
         self.db
             .with_rw_transaction(|transaction| {
-                apply_remote_segment_in_transaction(transaction, None, segment)
+                apply_remote_segment_in_transaction(transaction, None, segment, now_ms)
             })
             .map_err(sync_database_error)
     }
@@ -1907,11 +2199,51 @@ impl SyncLocalRepository for SqliteSyncRepository {
         scope: &SyncScopeConfig,
         segment: &SyncRemoteSegment,
     ) -> Result<SyncRemoteApplyResult, SyncError> {
+        let now_ms = self.clock.now_ms()?;
         self.db
             .with_rw_transaction(|transaction| {
-                apply_remote_segment_in_transaction(transaction, Some(scope), segment)
+                apply_remote_segment_in_transaction(transaction, Some(scope), segment, now_ms)
             })
             .map_err(sync_database_error)
+    }
+
+    fn apply_remote_segments_batch(
+        &self,
+        scope: &SyncScopeConfig,
+        segments: &[SyncRemoteSegment],
+    ) -> Result<SyncRemoteApplyResult, SyncError> {
+        if segments.is_empty() {
+            return Ok(SyncRemoteApplyResult::default());
+        }
+        let now_ms = self.clock.now_ms()?;
+        self.db
+            .with_rw_transaction(|transaction| {
+                let mut total = SyncRemoteApplyResult::default();
+                for segment in segments {
+                    let applied = apply_remote_segment_in_transaction(
+                        transaction,
+                        Some(scope),
+                        segment,
+                        now_ms,
+                    )?;
+                    total.applied_operation_count += applied.applied_operation_count;
+                    total.conflict_count += applied.conflict_count;
+                }
+                Ok(total)
+            })
+            .map_err(sync_database_error)
+    }
+
+    fn seed_local_diff_after_join(&self, scope: &SyncScopeConfig) -> Result<u64, SyncError> {
+        SqliteSyncRepository::seed_local_diff_after_join(self, scope)
+    }
+
+    fn prune_expired_tombstones(
+        &self,
+        cutoff_ms: u64,
+        active_device_cursors: &BTreeMap<String, u64>,
+    ) -> Result<u64, SyncError> {
+        SqliteSyncRepository::prune_expired_tombstones(self, cutoff_ms, active_device_cursors)
     }
 
     fn validate_preset_change(
@@ -2054,6 +2386,7 @@ fn apply_remote_segment_in_transaction(
     transaction: &Transaction<'_>,
     explicit_scope: Option<&SyncScopeConfig>,
     segment: &SyncRemoteSegment,
+    local_now_ms: u64,
 ) -> Result<SyncRemoteApplyResult, DatabaseError> {
     let (preset_str, scope_json): (String, Option<String>) = transaction.query_row(
         "SELECT preset, scope_json FROM sync_state WHERE id = 1",
@@ -2152,7 +2485,7 @@ fn apply_remote_segment_in_transaction(
             result.applied_operation_count += 1;
         }
     }
-    observe_remote_clocks(transaction, &segment.operations)?;
+    observe_remote_clocks(transaction, &segment.operations, local_now_ms)?;
     transaction.execute(
         "INSERT INTO sync_device_cursors (device_id, sequence, cipher_hash)
          VALUES (?1, ?2, ?3)
@@ -2171,6 +2504,7 @@ fn apply_remote_segment_in_transaction(
 fn observe_remote_clocks(
     transaction: &Transaction<'_>,
     operations: &[SyncOperation],
+    local_now_ms: u64,
 ) -> Result<(), DatabaseError> {
     let Some(remote_clock) = operations
         .iter()
@@ -2195,11 +2529,19 @@ fn observe_remote_clocks(
             ))
         },
     )?;
-    let observed = HybridLogicalClock {
+    let (observed, clamped) = HybridLogicalClock {
         physical_ms,
         logical,
     }
-    .observe(remote_clock, remote_clock.physical_ms);
+    .observe_bounded(remote_clock, local_now_ms, MAX_HLC_FUTURE_DRIFT_MS);
+    if clamped {
+        log::warn!(
+            "[Sync] Clamped remote HLC future drift (remote_ms={}, local_now_ms={}, clamped_ms={})",
+            remote_clock.physical_ms,
+            local_now_ms,
+            observed.physical_ms
+        );
+    }
     transaction.execute(
         "UPDATE sync_state SET hlc_physical = ?1, hlc_logical = ?2 WHERE id = 1",
         params![
@@ -2297,8 +2639,12 @@ fn apply_merged_remote_operation(
 
             let mut delete_wins = true;
             let mut representative_conflict: Option<SyncConflict> = None;
+            let mut snapshot_ops: Vec<SyncOperation> = Vec::new();
             for current_json in current_versions {
                 let current: SyncOperation = serde_json::from_str(&current_json)?;
+                if matches!(current.kind, SyncOperationKind::SetField { .. }) {
+                    snapshot_ops.push(current.clone());
+                }
                 let outcome = merge_operations(&current, operation)
                     .map_err(|error| DatabaseError::Internal(error.to_string()))?;
                 if let Some(conflict) = outcome.conflict {
@@ -2318,6 +2664,9 @@ fn apply_merged_remote_operation(
             }
             if !delete_wins {
                 return Ok(());
+            }
+            if let Some(conflict) = representative_conflict.as_mut() {
+                conflict.entity_snapshot = snapshot_ops;
             }
             if apply_to_domain {
                 persist_merge_conflict(transaction, representative_conflict.as_ref(), result)?;
@@ -2379,11 +2728,12 @@ fn upsert_entity_version(
 ) -> Result<(), DatabaseError> {
     transaction.execute(
         "INSERT INTO sync_entity_versions (
-            entity_kind, entity_id, field_name, operation_json, applied_to_domain
-         ) VALUES (?1, ?2, ?3, ?4, ?5)
+            entity_kind, entity_id, field_name, operation_json, applied_to_domain, published
+         ) VALUES (?1, ?2, ?3, ?4, ?5, 1)
          ON CONFLICT(entity_kind, entity_id, field_name) DO UPDATE SET
             operation_json = excluded.operation_json,
-            applied_to_domain = excluded.applied_to_domain",
+            applied_to_domain = excluded.applied_to_domain,
+            published = 1",
         params![
             entity_kind,
             operation.entity.id,

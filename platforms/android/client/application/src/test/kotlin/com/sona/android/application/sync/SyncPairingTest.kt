@@ -8,17 +8,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SyncPairingTest {
-    @Test
-    fun `encodes and decodes valid webdav pairing token`() {
-        val token = encodeSyncPairingToken(
-            serverUrl = "https://dav.jianguoyun.com/dav/",
-            remoteRoot = "Sona",
-            username = "user@example.com",
-            vaultId = "vault-42",
-            providerPassword = "app-password-123",
-        )
+    private fun makeLegacyToken(json: String, version: String): String {
+        val base64 = java.util.Base64.getEncoder().encodeToString(json.toByteArray(Charsets.UTF_8))
+        return "sonasync://$version?data=${java.net.URLEncoder.encode(base64, "UTF-8")}"
+    }
 
-        assertTrue(token.startsWith("sonasync://v1?data="))
+    @Test
+    fun `decodes valid legacy webdav pairing token`() {
+        val token = makeLegacyToken(
+            """{"v":1,"providerId":"webdav","serverUrl":"https://dav.jianguoyun.com/dav/","remoteRoot":"Sona","username":"user@example.com","vaultId":"vault-42","providerPassword":"app-password-123"}""",
+            "v1",
+        )
 
         val payload = decodeSyncPairingToken(token) as? SyncPairingPayload.WebDav
         assertNotNull(payload)
@@ -31,12 +31,10 @@ class SyncPairingTest {
     }
 
     @Test
-    fun `encodes and decodes webdav token without provider password`() {
-        val token = encodeSyncPairingToken(
-            serverUrl = "https://cloud.example.com/remote.php/dav/files/user/",
-            remoteRoot = "SonaVault",
-            username = "user",
-            vaultId = "vault-99",
+    fun `decodes legacy webdav token without provider password`() {
+        val token = makeLegacyToken(
+            """{"v":1,"providerId":"webdav","serverUrl":"https://cloud.example.com/remote.php/dav/files/user/","remoteRoot":"SonaVault","username":"user","vaultId":"vault-99"}""",
+            "v1",
         )
 
         val payload = decodeSyncPairingToken(token) as? SyncPairingPayload.WebDav
@@ -50,19 +48,11 @@ class SyncPairingTest {
     }
 
     @Test
-    fun `encodes and decodes valid s3 pairing token`() {
-        val token = encodeS3SyncPairingToken(
-            endpoint = "https://acct.r2.cloudflarestorage.com",
-            region = "auto",
-            bucket = "sona-sync",
-            remoteRoot = "sona",
-            accessKeyId = "ak-123",
-            vaultId = "vault-s3",
-            secretAccessKey = "sk-456",
-            forcePathStyle = true,
+    fun `decodes valid legacy s3 pairing token`() {
+        val token = makeLegacyToken(
+            """{"v":2,"providerId":"s3","endpoint":"https://acct.r2.cloudflarestorage.com","region":"auto","bucket":"sona-sync","remoteRoot":"sona","accessKeyId":"ak-123","vaultId":"vault-s3","secretAccessKey":"sk-456","forcePathStyle":true}""",
+            "v2",
         )
-
-        assertTrue(token.startsWith("sonasync://v2?data="))
 
         val payload = decodeSyncPairingToken(token) as? SyncPairingPayload.S3
         assertNotNull(payload)

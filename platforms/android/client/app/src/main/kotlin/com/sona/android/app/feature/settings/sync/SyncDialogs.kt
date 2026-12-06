@@ -105,8 +105,6 @@ import com.sona.android.application.sync.SyncProviderConfig
 import com.sona.android.application.sync.SyncUrlValidationError
 import com.sona.android.application.sync.WebDavSyncProvider
 import com.sona.android.application.sync.decodeSyncPairingToken
-import com.sona.android.application.sync.encodeS3SyncPairingToken
-import com.sona.android.application.sync.encodeSyncPairingToken
 import com.sona.android.application.sync.isEncryptedPairingToken
 import com.sona.android.application.sync.validateSyncServerUrl
 
@@ -351,7 +349,6 @@ internal fun ImportPairingCodeDialog(
 internal fun PairNewDeviceDialog(
     pairingInfo: SyncPairingInfo?,
     vaultId: String?,
-    onGetPairingToken: ((Boolean, String) -> String?)?,
     pairingBundle: PairingBundle? = null,
     busy: Boolean = false,
     onCreatePairingBundle: ((PairingSecretMode, Boolean, String?) -> Unit)? = null,
@@ -367,36 +364,7 @@ internal fun PairNewDeviceDialog(
     var masterPasswordInput by remember { mutableStateOf("") }
     var copiedNotice by remember { mutableStateOf(false) }
 
-    val legacyToken = remember(pairingInfo, vaultId) {
-        onGetPairingToken?.invoke(false, "") ?: pairingInfo?.let { info ->
-            if (info.providerId == "s3" || info.endpoint != null) {
-                val ep = info.endpoint
-                val bucket = info.bucket
-                val ak = info.accessKeyId
-                if (ep != null && bucket != null && ak != null) {
-                    encodeS3SyncPairingToken(
-                        endpoint = ep,
-                        region = info.region ?: "us-east-1",
-                        bucket = bucket,
-                        remoteRoot = info.remoteRoot ?: "sona",
-                        accessKeyId = ak,
-                        vaultId = info.vaultId,
-                        forcePathStyle = info.forcePathStyle ?: false,
-                    )
-                } else null
-            } else {
-                info.serverUrl?.let { s ->
-                    encodeSyncPairingToken(
-                        serverUrl = s,
-                        remoteRoot = info.remoteRoot ?: "Sona",
-                        username = info.username ?: "",
-                        vaultId = info.vaultId,
-                    )
-                }
-            }
-        }.orEmpty()
-    }
-    val displayedToken = pairingBundle?.token ?: if (onCreatePairingBundle == null) legacyToken else ""
+    val displayedToken = pairingBundle?.token.orEmpty()
     val qrBitmap = remember(displayedToken) { generateQrImageBitmap(displayedToken) }
 
     val closeDialog = {

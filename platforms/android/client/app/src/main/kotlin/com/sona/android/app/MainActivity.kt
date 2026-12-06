@@ -353,7 +353,6 @@ class MainActivity : AppCompatActivity() {
                 onCreateSyncWithVaultId = syncSettingsViewModel::create,
                 onApplySyncPairingToken = syncSettingsViewModel::applyPairingToken,
                 onClearSyncPairingNotice = syncSettingsViewModel::clearPairingNotice,
-                onGetSyncPairingToken = syncSettingsViewModel::getPairingToken,
                 onClearSyncTestStatus = syncSettingsViewModel::clearTestStatus,
                 onClearSyncPasswordChangedSuccess = syncSettingsViewModel::clearPasswordChangedSuccess,
                 onCreateSyncWithScope = syncSettingsViewModel::create,

@@ -1,7 +1,7 @@
 use super::{Database, DatabaseError};
 use rusqlite::OptionalExtension;
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 15;
+pub const CURRENT_SCHEMA_VERSION: i64 = 16;
 const MIN_SUPPORTED_SCHEMA_VERSION: i64 = 11;
 
 /// Initializes a new database at the current schema baseline or upgrades supported legacy databases.
@@ -46,6 +46,10 @@ pub fn run_migrations(db: &Database) -> Result<(), DatabaseError> {
             if applied_version < 15 {
                 migrate_v15(tx)?;
                 tx.execute("INSERT INTO schema_version (version) VALUES (?1)", [15])?;
+            }
+            if applied_version < 16 {
+                migrate_v16(tx)?;
+                tx.execute("INSERT INTO schema_version (version) VALUES (?1)", [16])?;
             }
         }
         Ok(())
@@ -99,7 +103,33 @@ fn initialize_current_schema(tx: &rusqlite::Transaction) -> Result<(), rusqlite:
     migrate_v12(tx)?;
     migrate_v13(tx)?;
     migrate_v14(tx)?;
-    migrate_v15(tx)
+    migrate_v15(tx)?;
+    migrate_v16(tx)
+}
+
+fn migrate_v16(tx: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
+    if has_table(tx, "sync_entity_versions")?
+        && !has_column(tx, "sync_entity_versions", "published")?
+    {
+        tx.execute(
+            "ALTER TABLE sync_entity_versions ADD COLUMN published INTEGER NOT NULL DEFAULT 1",
+            [],
+        )?;
+        if has_table(tx, "sync_outbox")? {
+            tx.execute(
+                "UPDATE sync_entity_versions
+                 SET published = 0
+                 WHERE EXISTS (
+                     SELECT 1 FROM sync_outbox o
+                     WHERE o.entity_kind = sync_entity_versions.entity_kind
+                       AND o.entity_id = sync_entity_versions.entity_id
+                       AND o.field_name = sync_entity_versions.field_name
+                 )",
+                [],
+            )?;
+        }
+    }
+    Ok(())
 }
 
 fn migrate_v15(tx: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {

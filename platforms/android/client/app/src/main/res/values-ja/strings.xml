@@ -292,8 +292,8 @@
     <string name="sync_current_master_password">現在のマスター パスワード</string>
     <string name="sync_new_master_password">新しいマスター パスワード</string>
     <string name="sync_change_master_password">マスター パスワードの変更</string>
-    <string name="sync_keep_current">ローカルを維持</string>
-    <string name="sync_use_remote">リモートを使用</string>
+    <string name="sync_keep_current">適用版を保持</string>
+    <string name="sync_use_remote">競合版を使用</string>
     <string name="sync_keep_both">両方を維持</string>
     <string name="sync_import_pairing_token">ペアリング コードを取り込む</string>
     <string name="sync_pairing_modal_title">ペアリング コードの取り込み</string>
@@ -566,10 +566,10 @@
     <string name="sync_no_devices_yet">更新または同期してデバイス一覧を読み込みます。</string>
     <string name="sync_no_activity_yet">この端末の同期履歴はまだありません。</string>
     <string name="sync_batch_resolve_label">一括解決</string>
-    <string name="sync_keep_all_current">すべてローカル保持</string>
-    <string name="sync_use_all_remote">すべてリモート使用</string>
-    <string name="sync_diff_current_version">この端末</string>
-    <string name="sync_diff_remote_version">リモート版</string>
+    <string name="sync_keep_all_current">すべて適用版を保持</string>
+    <string name="sync_use_all_remote">すべて競合版を使用</string>
+    <string name="sync_diff_current_version">現在適用中のバージョン</string>
+    <string name="sync_diff_remote_version">上書きされた競合バージョン</string>
     <string name="sync_diff_empty_value">(空 / 削除済み)</string>
     <string name="sync_diff_field_label">項目: %1$s</string>
     <string name="sync_refresh_action">更新</string>

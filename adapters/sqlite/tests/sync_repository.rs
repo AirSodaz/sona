@@ -1711,6 +1711,15 @@ fn granular_scope_filters_excluded_delete_operations_from_outbox_and_checkpoint(
     assert!(!pending_ids.contains(&"app-config::llmSettings"));
     assert!(!pending_ids.contains(&"llm_provider::local-llm"));
 
+    let state = sync.load_runtime_state().unwrap();
+    sync.mark_segment_published(&SyncPublishedSegment {
+        sequence: state.next_sequence,
+        cipher_hash: "hash-scope-filter".to_string(),
+        operations: pending,
+        encrypted_bytes: 64,
+    })
+    .unwrap();
+
     let checkpoint = sync.load_checkpoint_operations().unwrap();
     let checkpoint_ids = checkpoint
         .iter()
@@ -1995,6 +2004,18 @@ fn checkpoint_and_remote_apply_respect_foreign_key_parent_child_ordering() {
         SyncPresetV1::Full,
     )
     .unwrap();
+    let pending_a = sync_a
+        .load_pending_operations(SyncPresetV1::Full, 256, usize::MAX)
+        .unwrap();
+    let state_a = sync_a.load_runtime_state().unwrap();
+    sync_a
+        .mark_segment_published(&SyncPublishedSegment {
+            sequence: state_a.next_sequence,
+            cipher_hash: "hash-fk-seed".to_string(),
+            operations: pending_a,
+            encrypted_bytes: 128,
+        })
+        .unwrap();
     let checkpoint_ops = sync_a.load_checkpoint_operations().unwrap();
     // Ensure parents precede children in checkpoint output even though alphabetically
     // "history_item" < "project" and "vocabulary_rule" < "vocabulary_set".
@@ -2139,6 +2160,18 @@ fn local_delete_cleans_up_dead_fields_from_checkpoints_and_set_clears_tombstone(
         .unwrap();
     adapter.delete_project("proj-del").unwrap();
 
+    let pending_del = sync
+        .load_pending_operations(SyncPresetV1::Standard, 256, usize::MAX)
+        .unwrap();
+    let state = sync.load_runtime_state().unwrap();
+    sync.mark_segment_published(&SyncPublishedSegment {
+        sequence: state.next_sequence,
+        cipher_hash: "hash-del".to_string(),
+        operations: pending_del,
+        encrypted_bytes: 64,
+    })
+    .unwrap();
+
     let checkpoint_ops = sync.load_checkpoint_operations().unwrap();
     let proj_ops: Vec<_> = checkpoint_ops
         .iter()
@@ -2157,6 +2190,17 @@ fn local_delete_cleans_up_dead_fields_from_checkpoints_and_set_clears_tombstone(
         "name",
         json!("Reborn"),
     ))
+    .unwrap();
+    let pending_resurrect = sync
+        .load_pending_operations(SyncPresetV1::Standard, 256, usize::MAX)
+        .unwrap();
+    let state = sync.load_runtime_state().unwrap();
+    sync.mark_segment_published(&SyncPublishedSegment {
+        sequence: state.next_sequence,
+        cipher_hash: "hash-resurrect".to_string(),
+        operations: pending_resurrect,
+        encrypted_bytes: 64,
+    })
     .unwrap();
     let checkpoint_after_resurrect = sync.load_checkpoint_operations().unwrap();
     let proj_ops_after: Vec<_> = checkpoint_after_resurrect
@@ -2340,4 +2384,369 @@ fn concurrent_delete_against_multi_field_entity_creates_single_representative_co
 
     assert_eq!(applied.conflict_count, 1);
     assert_eq!(sync.unresolved_conflict_count().unwrap(), 1);
+}
+
+#[test]
+fn credential_profile_use_conflicting_resets_applied_to_domain() {
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let sync = SqliteSyncRepository::initialize(
+        Arc::clone(&db),
+        "vault-a",
+        "device-a",
+        SyncPresetV1::Full,
+    )
+    .unwrap();
+
+    // Seed an already-applied local credential envelope for openai.
+    sync.record_credential_envelope_changes(
+        &[("llm_provider::openai".to_string(), "env-local".to_string())],
+        &[],
+        1_000,
+    )
+    .unwrap();
+    sync.mark_credential_envelopes_applied(&["llm_provider::openai".to_string()])
+        .unwrap();
+
+    // Concurrent remote change to the same field with earlier timestamp (local wins,
+    // remote is preserved as conflicting).
+    let remote_op = SyncOperation {
+        operation_id: "op-cred-remote".to_string(),
+        source_device_id: "device-b".to_string(),
+        source_sequence: 1,
+        causal_context: SyncCausalContext::default(),
+        version: SyncVersion {
+            clock: HybridLogicalClock {
+                physical_ms: 900,
+                logical: 0,
+            },
+            device_id: "device-b".to_string(),
+            operation_id: "op-cred-remote".to_string(),
+        },
+        entity: SyncEntityKey {
+            kind: SyncEntityKind::CredentialProfile,
+            id: "llm_provider::openai".to_string(),
+        },
+        kind: SyncOperationKind::SetField {
+            field: "envelope".to_string(),
+            value: json!("env-remote"),
+        },
+    };
+    let applied = sync
+        .apply_remote_segment(&SyncRemoteSegment {
+            device_id: "device-b".to_string(),
+            sequence: 1,
+            cipher_hash: "hash-cred-conflict".to_string(),
+            operations: vec![remote_op],
+        })
+        .unwrap();
+    assert_eq!(applied.conflict_count, 1);
+
+    let conflicts = sync.list_conflict_summaries().unwrap();
+    assert_eq!(conflicts.len(), 1);
+    sync.resolve_conflict(
+        &conflicts[0].conflict_id,
+        SyncConflictResolution::UseConflicting,
+        2_000,
+    )
+    .unwrap();
+
+    let envelopes = sync.load_credential_envelopes().unwrap();
+    let openai = envelopes
+        .into_iter()
+        .find(|e| e.entity_id == "llm_provider::openai")
+        .unwrap();
+    assert_eq!(openai.envelope.as_deref(), Some("env-remote"));
+    assert!(
+        !openai.applied_to_domain,
+        "resolving CredentialProfile conflict to UseConflicting must mark applied_to_domain = false"
+    );
+}
+
+#[test]
+fn delete_vs_write_conflict_restores_full_entity_snapshot_on_use_conflicting() {
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let sync = SqliteSyncRepository::initialize(
+        Arc::clone(&db),
+        "vault-a",
+        "device-a",
+        SyncPresetV1::Standard,
+    )
+    .unwrap();
+    let adapter = SqliteProjectAdapter::new(
+        Arc::clone(&db),
+        Arc::new(FixedProjectId("proj-restore".to_string())),
+        Arc::new(FixedClock),
+    );
+    adapter
+        .create_project(ProjectCreateInput {
+            name: "Restored Name".to_string(),
+            description: Some("Restored Desc".to_string()),
+            icon: Some("bookmark".to_string()),
+            color: Some("#123456".to_string()),
+            pipeline: None,
+        })
+        .unwrap();
+
+    // Remote DeleteEntity arrives with newer clock (physical_ms = 9_000 > FixedClock 5_000) so
+    // DeleteEntity wins and soft-deletes the project while saving the full entity snapshot.
+    let remote_delete = SyncOperation {
+        operation_id: "op-del-wins".to_string(),
+        source_device_id: "device-b".to_string(),
+        source_sequence: 1,
+        causal_context: SyncCausalContext::default(),
+        version: SyncVersion {
+            clock: HybridLogicalClock {
+                physical_ms: 9_000,
+                logical: 0,
+            },
+            device_id: "device-b".to_string(),
+            operation_id: "op-del-wins".to_string(),
+        },
+        entity: SyncEntityKey {
+            kind: SyncEntityKind::Project,
+            id: "proj-restore".to_string(),
+        },
+        kind: SyncOperationKind::DeleteEntity,
+    };
+    let applied = sync
+        .apply_remote_segment(&SyncRemoteSegment {
+            device_id: "device-b".to_string(),
+            sequence: 1,
+            cipher_hash: "hash-del-wins".to_string(),
+            operations: vec![remote_delete],
+        })
+        .unwrap();
+    assert_eq!(applied.conflict_count, 1);
+    assert!(adapter.list_projects().unwrap().is_empty());
+
+    let conflicts = sync.list_conflict_summaries().unwrap();
+    sync.resolve_conflict(
+        &conflicts[0].conflict_id,
+        SyncConflictResolution::UseConflicting,
+        10_000,
+    )
+    .unwrap();
+
+    let projects = adapter.list_projects().unwrap();
+    assert_eq!(projects.len(), 1);
+    assert_eq!(projects[0].name, "Restored Name");
+    assert_eq!(projects[0].description, "Restored Desc");
+    assert_eq!(projects[0].icon.as_deref(), Some("bookmark"));
+    assert_eq!(projects[0].color.as_deref(), Some("#123456"));
+}
+
+#[test]
+fn pull_first_join_skips_defaults_until_seed_diff_and_matches_preview() {
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let adapter = SqliteProjectAdapter::new(
+        Arc::clone(&db),
+        Arc::new(FixedProjectId("proj-local-only".to_string())),
+        Arc::new(FixedClock),
+    );
+    adapter
+        .create_project(ProjectCreateInput {
+            name: "Local Only".to_string(),
+            description: None,
+            icon: None,
+            color: None,
+            pipeline: None,
+        })
+        .unwrap();
+    let config = SqliteAppConfigAdapter::new(Arc::clone(&db), Arc::new(FixedClock));
+    config
+        .save_config(&json!({
+            "language": "zh-CN",
+            "enableTimeline": false
+        }))
+        .unwrap();
+
+    let factory = SqliteSyncRepositoryFactory::new(Arc::clone(&db), Arc::new(FixedClock));
+    let scope = SyncScopeConfig::from_preset(SyncPresetV1::Standard);
+    let repo = factory
+        .initialize_for_join_with_scope("vault-join", "device-new", &scope)
+        .unwrap();
+
+    // Before pull & seed_local_diff_after_join, settings/defaults must NOT be queued yet,
+    // while pre-existing user projects are kept ready.
+    let before_pull = repo
+        .runtime_repository()
+        .load_pending_operations_for_scope(&scope, 256, usize::MAX)
+        .unwrap();
+    assert!(
+        before_pull.iter().any(
+            |op| op.entity.kind == SyncEntityKind::Project && op.entity.id == "proj-local-only"
+        )
+    );
+    assert!(
+        !before_pull
+            .iter()
+            .any(|op| op.entity.kind == SyncEntityKind::Setting),
+        "Pull-first join must defer settings/defaults until after remote pull"
+    );
+
+    // Apply a remote setting for `language` during pull phase.
+    repo.runtime_repository()
+        .apply_remote_segment_with_scope(
+            &scope,
+            &SyncRemoteSegment {
+                device_id: "device-a".to_string(),
+                sequence: 1,
+                cipher_hash: "hash-remote-setting".to_string(),
+                operations: vec![SyncOperation {
+                    operation_id: "op-remote-lang".to_string(),
+                    source_device_id: "device-a".to_string(),
+                    source_sequence: 1,
+                    causal_context: SyncCausalContext::default(),
+                    version: SyncVersion {
+                        clock: HybridLogicalClock {
+                            physical_ms: 8_000,
+                            logical: 0,
+                        },
+                        device_id: "device-a".to_string(),
+                        operation_id: "op-remote-lang".to_string(),
+                    },
+                    entity: SyncEntityKey {
+                        kind: SyncEntityKind::Setting,
+                        id: "app-config::language".to_string(),
+                    },
+                    kind: SyncOperationKind::SetField {
+                        field: "value".to_string(),
+                        value: json!("en-US"),
+                    },
+                }],
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        config
+            .load_app_config_payload()
+            .unwrap()
+            .and_then(|v| v.get("language").cloned()),
+        Some(json!("en-US"))
+    );
+
+    let seeded = repo
+        .runtime_repository()
+        .seed_local_diff_after_join(&scope)
+        .unwrap();
+    assert!(seeded >= 1);
+    let after_seed = repo
+        .runtime_repository()
+        .load_pending_operations_for_scope(&scope, 256, usize::MAX)
+        .unwrap();
+    assert!(
+        after_seed
+            .iter()
+            .any(|op| op.entity.kind == SyncEntityKind::Setting
+                && op.entity.id == "app-config::enableTimeline")
+    );
+    assert!(
+        !after_seed
+            .iter()
+            .any(|op| op.entity.kind == SyncEntityKind::Setting
+                && op.entity.id == "app-config::language"),
+        "Remote setting pulled during join must not be overwritten or seeded as local diff"
+    );
+}
+
+#[test]
+fn unpublished_outbox_never_leaks_to_checkpoint_and_scope_shrink_prunes_outbox() {
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let full_scope = SyncScopeConfig::from_preset(SyncPresetV1::Full);
+    let repo = RealSqliteSyncRepository::initialize_with_scope(
+        Arc::clone(&db),
+        Arc::new(FixedClock),
+        "vault-a",
+        "device-a",
+        SyncPresetV1::Full,
+        &full_scope,
+    )
+    .unwrap();
+
+    let adapter = SqliteProjectAdapter::new(
+        Arc::clone(&db),
+        Arc::new(FixedProjectId("proj-unpublished".to_string())),
+        Arc::new(FixedClock),
+    );
+    adapter
+        .create_project(ProjectCreateInput {
+            name: "Unpublished Project".to_string(),
+            description: None,
+            icon: None,
+            color: None,
+            pipeline: None,
+        })
+        .unwrap();
+
+    // Unpublished local writes must NOT leak into checkpoint snapshot before their segment is pushed.
+    let checkpoint_before = repo.load_checkpoint_operations().unwrap();
+    assert!(
+        checkpoint_before.is_empty(),
+        "unpublished outbox rows must stay out of checkpoint snapshots"
+    );
+
+    // Disable projects_and_history before publishing -> pending outbox row for Project is pruned.
+    let mut reduced_scope = full_scope;
+    reduced_scope.projects_and_history = false;
+    repo.update_scope(&reduced_scope).unwrap();
+
+    let pending_after_shrink = repo
+        .load_pending_operations_for_scope(
+            &SyncScopeConfig::from_preset(SyncPresetV1::Full),
+            256,
+            usize::MAX,
+        )
+        .unwrap();
+    assert!(
+        !pending_after_shrink
+            .iter()
+            .any(|op| op.entity.kind == SyncEntityKind::Project
+                && op.entity.id == "proj-unpublished"),
+        "outbox rows excluded by update_scope must be pruned cleanly"
+    );
+}
+
+#[test]
+fn prune_expired_tombstones_respects_cutoff_and_active_peer_cursors() {
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let sync = SqliteSyncRepository::initialize(
+        Arc::clone(&db),
+        "vault-a",
+        "device-a",
+        SyncPresetV1::Standard,
+    )
+    .unwrap();
+    let op = delete_operation(
+        "op-old-del",
+        "device-b",
+        5,
+        SyncEntityKind::Project,
+        "proj-old",
+    );
+    sync.apply_remote_segment(&SyncRemoteSegment {
+        device_id: "device-b".to_string(),
+        sequence: 5,
+        cipher_hash: "hash-old-del".to_string(),
+        operations: vec![op],
+    })
+    .unwrap();
+
+    // Too recent (physical_ms = 300 > cutoff 200): must not prune.
+    let pruned_recent = sync
+        .prune_expired_tombstones(200, &BTreeMap::from([("device-b".to_string(), 5)]))
+        .unwrap();
+    assert_eq!(pruned_recent, 0);
+
+    // Old enough (cutoff 400 >= 300), but active peer has only observed sequence 4 < 5: must not prune.
+    let pruned_uncovered = sync
+        .prune_expired_tombstones(400, &BTreeMap::from([("device-b".to_string(), 4)]))
+        .unwrap();
+    assert_eq!(pruned_uncovered, 0);
+
+    // Old enough AND active peer cursor covers sequence 5: must prune!
+    let pruned_covered = sync
+        .prune_expired_tombstones(400, &BTreeMap::from([("device-b".to_string(), 5)]))
+        .unwrap();
+    assert_eq!(pruned_covered, 1);
+    assert!(sync.load_checkpoint_operations().unwrap().is_empty());
 }

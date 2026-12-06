@@ -54,6 +54,9 @@ export const TauriEvent = {
     activity: 'mcp-activity',
     mutationNotice: 'mcp-mutation-notice',
   },
+  sync: {
+    localChange: 'sync:local-change',
+  },
 } as const;
 
 export interface AgentRecordingStatusPayload {

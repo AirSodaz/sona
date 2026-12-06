@@ -8,6 +8,8 @@ use super::SyncError;
 
 pub const SYNC_PROTOCOL_VERSION: u64 = 3;
 pub const SYNC_LEGACY_PROTOCOL_VERSION_V2: u64 = 2;
+pub const MAX_SYNC_CLOCK_SKEW_MS: u64 = 15 * 60 * 1_000;
+pub const MAX_HLC_FUTURE_DRIFT_MS: u64 = 60 * 60 * 1_000;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -404,6 +406,24 @@ impl HybridLogicalClock {
             logical,
         }
     }
+
+    pub fn observe_bounded(
+        self,
+        remote: Self,
+        local_now_ms: u64,
+        max_future_drift_ms: u64,
+    ) -> (Self, bool) {
+        let max_allowed = local_now_ms.saturating_add(max_future_drift_ms);
+        if remote.physical_ms > max_allowed {
+            let clamped_remote = Self {
+                physical_ms: max_allowed,
+                logical: 0,
+            };
+            (self.observe(clamped_remote, local_now_ms), true)
+        } else {
+            (self.observe(remote, local_now_ms), false)
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -556,6 +576,8 @@ pub struct SyncConflict {
     pub kind: SyncConflictKind,
     pub winner: SyncOperation,
     pub loser: SyncOperation,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entity_snapshot: Vec<SyncOperation>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]

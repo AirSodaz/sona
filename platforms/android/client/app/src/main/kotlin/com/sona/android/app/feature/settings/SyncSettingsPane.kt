@@ -105,7 +105,6 @@ internal fun SyncSettingsPane(
     onCreateWithVaultId: ((SyncProviderConfig, SyncPreset, String, String?, Boolean) -> Unit)? = null,
     onApplyPairingToken: ((String) -> SyncPairingPayload?)? = null,
     onClearPairingNotice: (() -> Unit)? = null,
-    onGetPairingToken: ((Boolean, String) -> String?)? = null,
     onClearTestStatus: () -> Unit = {},
     onClearPasswordChangedSuccess: () -> Unit = {},
     onCreateWithScope: ((SyncProviderConfig, SyncPreset, String, String?, Boolean, SyncScopeConfig?) -> Unit)? = null,
@@ -481,7 +480,6 @@ internal fun SyncSettingsPane(
         PairNewDeviceDialog(
             pairingInfo = state.pairingInfo,
             vaultId = state.status.vaultId,
-            onGetPairingToken = onGetPairingToken,
             pairingBundle = state.pairingBundle,
             busy = state.busy,
             onCreatePairingBundle = onCreatePairingBundle,
