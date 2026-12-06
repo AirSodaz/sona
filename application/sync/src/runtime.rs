@@ -292,6 +292,7 @@ impl<'a> SyncRuntime<'a> {
                         }
                         if !manifest_has_unpulled_remote_changes(&cached.manifest, &state)
                             && !self.has_pending_local_publish(&state)?
+                            && manifest_local_entry_matches(&cached.manifest, &state, &result)
                         {
                             return Ok((result, active_manifest));
                         }
@@ -335,6 +336,7 @@ impl<'a> SyncRuntime<'a> {
         let discovery = if let Some(cached) = active_manifest.as_ref()
             && manifest_enabled
             && !pull_only
+            && cached.manifest.devices.contains_key(&state.device_id)
             && !manifest_has_unpulled_remote_changes(&cached.manifest, &state)
             && !can_publish_checkpoint_now(&state)
         {

@@ -57,13 +57,36 @@ pub async fn create_remote_vault(
     })
 }
 
+pub(crate) fn open_remote_vault_with_password_from_raw(
+    header: VaultHeaderV1,
+    etag: Option<String>,
+    master_password: &str,
+) -> Result<OpenedRemoteVault, SyncError> {
+    unlock_header_version(&header)?;
+    let vault_key = unlock_with_master_password(&header, master_password)?;
+    Ok(OpenedRemoteVault {
+        header,
+        vault_key,
+        etag,
+    })
+}
+
 pub async fn open_remote_vault_with_password(
     store: &dyn SyncObjectStore,
     vault_id: &str,
     master_password: &str,
 ) -> Result<OpenedRemoteVault, SyncError> {
-    let (header, etag) = load_remote_header(store, vault_id).await?;
-    let vault_key = unlock_with_master_password(&header, master_password)?;
+    let (header, etag) = load_remote_header_raw(store, vault_id).await?;
+    open_remote_vault_with_password_from_raw(header, etag, master_password)
+}
+
+pub(crate) fn open_remote_vault_with_recovery_key_from_raw(
+    header: VaultHeaderV1,
+    etag: Option<String>,
+    recovery_key: &str,
+) -> Result<OpenedRemoteVault, SyncError> {
+    unlock_header_version(&header)?;
+    let vault_key = unlock_with_recovery_key(&header, recovery_key)?;
     Ok(OpenedRemoteVault {
         header,
         vault_key,
@@ -76,13 +99,8 @@ pub async fn open_remote_vault_with_recovery_key(
     vault_id: &str,
     recovery_key: &str,
 ) -> Result<OpenedRemoteVault, SyncError> {
-    let (header, etag) = load_remote_header(store, vault_id).await?;
-    let vault_key = unlock_with_recovery_key(&header, recovery_key)?;
-    Ok(OpenedRemoteVault {
-        header,
-        vault_key,
-        etag,
-    })
+    let (header, etag) = load_remote_header_raw(store, vault_id).await?;
+    open_remote_vault_with_recovery_key_from_raw(header, etag, recovery_key)
 }
 pub async fn open_remote_vault_with_password_or_recovery_key(
     store: &dyn SyncObjectStore,

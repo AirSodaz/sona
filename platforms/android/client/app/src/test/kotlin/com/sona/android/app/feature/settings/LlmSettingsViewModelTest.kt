@@ -285,6 +285,31 @@ class LlmSettingsViewModelTest {
         assertFalse(rendered.contains("sk-super-secret-value"))
         assertTrue(rendered.contains("apiKeyInput=<redacted>"))
     }
+
+    @Test
+    fun `switching provider updates hasApiKey for target provider slot`() = runTest {
+        val repository = FakeLlmConfigurationPort(
+            initialProviders = defaultProviders,
+            initialConfig = LlmConfig(providerId = "open_ai_compatible", configured = true),
+            apiKey = "sk-openai",
+            perProviderKeys = mutableMapOf(
+                "open_ai_compatible" to "sk-openai",
+                "anthropic" to "sk-anthropic",
+            ),
+        )
+        val viewModel = LlmSettingsViewModel(repository)
+        advanceUntilIdle()
+        assertTrue(viewModel.state.value.hasApiKey)
+
+        viewModel.provider("anthropic")
+        advanceUntilIdle()
+        assertEquals("anthropic", viewModel.state.value.providerId)
+        assertTrue(viewModel.state.value.hasApiKey)
+
+        viewModel.provider("ollama")
+        advanceUntilIdle()
+        assertFalse(viewModel.state.value.hasApiKey)
+    }
 }
 
 
@@ -292,6 +317,7 @@ private class FakeLlmConfigurationPort(
     initialProviders: List<LlmProvider> = emptyList(),
     initialConfig: LlmConfig = LlmConfig(),
     var apiKey: String? = null,
+    private val perProviderKeys: MutableMap<String, String> = mutableMapOf(),
 ) : LlmConfigurationPort {
     val providersFlow = MutableStateFlow(initialProviders)
     val configFlow = MutableStateFlow(initialConfig)
@@ -309,13 +335,31 @@ private class FakeLlmConfigurationPort(
         savedConfig = config
         savedApiKey = apiKey
         this.apiKey = apiKey
+        if (apiKey.isNotBlank()) perProviderKeys[config.providerId] = apiKey else perProviderKeys.remove(config.providerId)
         configFlow.value = config
     }
 
-    override suspend fun loadApiKey(): String? = apiKey
+    override suspend fun loadApiKey(): String? = perProviderKeys[configFlow.value.providerId] ?: apiKey
+
+    override suspend fun loadApiKey(providerId: String): String? =
+        perProviderKeys[providerId] ?: apiKey?.takeIf { providerId == configFlow.value.providerId }
+
+    override suspend fun listConfiguredProviderIds(): Set<String> = perProviderKeys.keys.toSet()
+
+    override suspend fun saveProviderApiKey(providerId: String, apiKey: String) {
+        perProviderKeys[providerId] = apiKey
+    }
+
+    override suspend fun clearProviderApiKey(providerId: String) {
+        perProviderKeys.remove(providerId)
+        if (providerId == configFlow.value.providerId) {
+            apiKey = null
+        }
+    }
 
     override suspend fun clear() {
         clearCalls += 1
+        perProviderKeys.remove(configFlow.value.providerId)
         apiKey = null
         configFlow.value = LlmConfig()
     }

@@ -69,6 +69,10 @@ interface LlmConfigurationPort {
     val configuration: Flow<LlmConfig>
     suspend fun save(config: LlmConfig, apiKey: String)
     suspend fun loadApiKey(): String?
+    suspend fun loadApiKey(providerId: String): String?
+    suspend fun listConfiguredProviderIds(): Set<String>
+    suspend fun saveProviderApiKey(providerId: String, apiKey: String)
+    suspend fun clearProviderApiKey(providerId: String)
     suspend fun clear()
 }
 

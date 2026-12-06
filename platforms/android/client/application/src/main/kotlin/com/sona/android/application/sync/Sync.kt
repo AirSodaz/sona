@@ -766,6 +766,10 @@ interface SyncPort {
     suspend fun upgradeCurrentVault(
         masterPassword: String,
     ): SyncStatus = throw UnsupportedOperationException("Vault protocol upgrade is unavailable.")
+    suspend fun upgradeCurrentVault(
+        providerPassword: String,
+        masterPasswordOrRecoveryKey: String,
+    ): SyncStatus = upgradeCurrentVault(masterPasswordOrRecoveryKey)
     suspend fun createPairingBundle(
         mode: PairingSecretMode,
         includeProviderSecret: Boolean,

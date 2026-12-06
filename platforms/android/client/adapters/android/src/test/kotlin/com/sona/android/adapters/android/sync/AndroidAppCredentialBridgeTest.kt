@@ -24,7 +24,7 @@ class AndroidAppCredentialBridgeTest {
     fun `lists configured LLM and batch ASR secrets cleanly`() = runTest {
         val llm = FakeLlmConfigurationPort(
             initial = LlmConfig(providerId = "openai", baseUrl = "https://api.openai.com", model = "gpt-4o", configured = true),
-            key = "sk-llm-123",
+            initialKeys = mutableMapOf("openai" to "sk-llm-123", "anthropic" to "sk-ant-456"),
         )
         val batch = FakeBatchCredentialStore(
             selectedProviderId = "volcengine-doubao",
@@ -33,9 +33,10 @@ class AndroidAppCredentialBridgeTest {
         val bridge = AndroidAppCredentialBridge(llm, batch, batch, clockMillis = { 9_000L })
 
         val listed = bridge.listLocalCredentials().associateBy { it.entityId }
-        assertEquals(3, listed.size)
+        assertEquals(4, listed.size)
         assertEquals("llm_provider", listed.getValue("llm_provider::openai").category)
         assertEquals("sk-llm-123", listed.getValue("llm_provider::openai").fields["apiKey"])
+        assertEquals("sk-ant-456", listed.getValue("llm_provider::anthropic").fields["apiKey"])
         assertEquals("asr_online", listed.getValue("asr_online::volcengine-doubao").category)
         assertEquals("volc-secret", listed.getValue("asr_online::volcengine-doubao").fields["apiKey"])
         assertEquals("dg-secret", listed.getValue("asr_online::deepgram").fields["apiKey"])
@@ -45,7 +46,6 @@ class AndroidAppCredentialBridgeTest {
     fun `upserts and deletes LLM and ASR credentials without failing on Desktop-only categories`() = runTest {
         val llm = FakeLlmConfigurationPort(
             initial = LlmConfig(providerId = "open_ai_compatible", configured = false),
-            key = null,
             providerList = listOf(LlmProvider(id = "anthropic", apiHost = "https://api.anthropic.com", strategy = "ANTHROPIC")),
         )
         val batch = FakeBatchCredentialStore()
@@ -62,10 +62,10 @@ class AndroidAppCredentialBridgeTest {
                 ),
             ),
         )
-        assertEquals("anthropic", llm.state.value.providerId)
-        assertEquals("https://api.anthropic.com", llm.state.value.baseUrl)
-        assertTrue(llm.state.value.configured)
-        assertEquals("sk-ant-999", llm.loadApiKey())
+        // Storing a remote credential never overwrites the local active LLM provider selection.
+        assertEquals("open_ai_compatible", llm.state.value.providerId)
+        assertFalse(llm.state.value.configured)
+        assertEquals("sk-ant-999", llm.loadApiKey("anthropic"))
 
         assertTrue(
             bridge.upsertLocalCredential(
@@ -106,12 +106,12 @@ class AndroidAppCredentialBridgeTest {
 
         bridge.deleteLocalCredential("llm_provider::anthropic")
         bridge.deleteLocalCredential("asr_online::groq-whisper")
-        assertNull(llm.loadApiKey())
+        assertNull(llm.loadApiKey("anthropic"))
         assertNull(batch.load("groq-whisper"))
     }
 
     @Test
-    fun `switches already-configured LLM provider when remote sync delivers a known provider`() = runTest {
+    fun `preserves active LLM selection and existing keys when remote sync delivers another provider`() = runTest {
         val llm = FakeLlmConfigurationPort(
             initial = LlmConfig(
                 providerId = "openai",
@@ -119,7 +119,7 @@ class AndroidAppCredentialBridgeTest {
                 model = "gpt-4o",
                 configured = true,
             ),
-            key = "sk-openai-1",
+            initialKeys = mutableMapOf("openai" to "sk-openai-1"),
             providerList = listOf(
                 LlmProvider(id = "openai", apiHost = "https://api.openai.com", strategy = "OPENAI"),
                 LlmProvider(id = "anthropic", apiHost = "https://api.anthropic.com", strategy = "ANTHROPIC"),
@@ -139,15 +139,16 @@ class AndroidAppCredentialBridgeTest {
                 ),
             ),
         )
-        assertEquals("anthropic", llm.state.value.providerId)
-        assertEquals("https://api.anthropic.com", llm.state.value.baseUrl)
-        assertEquals("ANTHROPIC", llm.state.value.strategy)
-        assertEquals("sk-ant-switched", llm.loadApiKey())
+        assertEquals("openai", llm.state.value.providerId)
+        assertEquals("https://api.openai.com", llm.state.value.baseUrl)
+        assertEquals("sk-openai-1", llm.loadApiKey())
+        assertEquals("sk-ant-switched", llm.loadApiKey("anthropic"))
+        assertEquals(setOf("openai", "anthropic"), llm.listConfiguredProviderIds())
     }
 
     private class FakeLlmConfigurationPort(
         initial: LlmConfig,
-        private var key: String?,
+        private val initialKeys: MutableMap<String, String> = mutableMapOf(),
         private val providerList: List<LlmProvider> = emptyList(),
     ) : LlmConfigurationPort {
         val state = MutableStateFlow(initial)
@@ -155,12 +156,23 @@ class AndroidAppCredentialBridgeTest {
         override val configuration: Flow<LlmConfig> = state
         override suspend fun save(config: LlmConfig, apiKey: String) {
             state.value = config
-            key = apiKey
+            if (apiKey.isNotBlank()) initialKeys[config.providerId] = apiKey else initialKeys.remove(config.providerId)
         }
-        override suspend fun loadApiKey(): String? = key
+        override suspend fun loadApiKey(): String? = initialKeys[state.value.providerId]
+        override suspend fun loadApiKey(providerId: String): String? = initialKeys[providerId]
+        override suspend fun listConfiguredProviderIds(): Set<String> = initialKeys.keys.toSet()
+        override suspend fun saveProviderApiKey(providerId: String, apiKey: String) {
+            initialKeys[providerId] = apiKey
+        }
+        override suspend fun clearProviderApiKey(providerId: String) {
+            initialKeys.remove(providerId)
+            if (state.value.providerId == providerId) {
+                state.value = state.value.copy(configured = false)
+            }
+        }
         override suspend fun clear() {
+            initialKeys.remove(state.value.providerId)
             state.value = LlmConfig(configured = false)
-            key = null
         }
     }
 

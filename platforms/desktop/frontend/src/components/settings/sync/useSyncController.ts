@@ -63,7 +63,9 @@ function isV2UpgradeRequiredError(error: unknown): boolean {
   return (
     message.includes('vault version 2') ||
     message.includes('protocol version 2') ||
-    message.includes('upgrade remote vault')
+    message.includes('legacy protocol version') ||
+    message.includes('upgrade remote vault') ||
+    message.includes('must be upgraded to version')
   );
 }
 
@@ -183,9 +185,12 @@ export function useSyncController(options: UseSyncControllerOptions = {}) {
       return preset;
     });
 
-  const handleUpgradeCurrentVault = (masterPassword: string): Promise<void> =>
+  const handleUpgradeCurrentVault = (
+    masterPassword: string,
+    providerPassword?: string
+  ): Promise<void> =>
     runAction('upgrade_vault', async () => {
-      setStatus(await upgradeCurrentSyncVault(masterPassword));
+      setStatus(await upgradeCurrentSyncVault(masterPassword, providerPassword));
       await syncRuntimeService.refreshStatus();
       await alert(
         t('settings.sync.vault_upgraded', {
@@ -203,14 +208,24 @@ export function useSyncController(options: UseSyncControllerOptions = {}) {
 
   const handleUnlock = (request: SyncUnlockRequest): Promise<void> =>
     runAction('unlock', async () => {
-      setStatus(await unlockSyncVault(request));
-      syncRuntimeService.requestSync(0);
+      try {
+        setStatus(await unlockSyncVault(request));
+        syncRuntimeService.requestSync(0);
+      } catch (error) {
+        await syncRuntimeService.refreshStatus();
+        throw error;
+      }
     });
 
   const handleUnlockWithRecovery = (request: SyncUnlockRecoveryRequest): Promise<void> =>
     runAction('unlock', async () => {
-      setStatus(await unlockSyncVaultWithRecovery(request));
-      syncRuntimeService.requestSync(0);
+      try {
+        setStatus(await unlockSyncVaultWithRecovery(request));
+        syncRuntimeService.requestSync(0);
+      } catch (error) {
+        await syncRuntimeService.refreshStatus();
+        throw error;
+      }
     });
 
   const refreshActivityLogs = React.useCallback(async () => {

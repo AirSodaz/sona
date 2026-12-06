@@ -740,4 +740,45 @@ describe('SyncConnectedPanel', () => {
       expect(onUpgradeCurrentVault).toHaveBeenCalledWith('my-secret');
     });
   });
+
+  it('allows upgrading and unlocking directly from locked v3 state while preserving whitespace', async () => {
+    const onUpgradeCurrentVault = vi.fn().mockResolvedValue(undefined);
+    const { container } = render(
+      <SyncConnectedPanel
+        busyAction={null}
+        recoveryKey={null}
+        status={{
+          ...mockStatus,
+          state: 'locked',
+          protocolVersion: 3,
+          upgradeAvailable: true,
+        }}
+        hasSavedProviderCredential={() => Promise.resolve(true)}
+        onChangeMasterPassword={onChangeMasterPassword}
+        onChangePreset={onChangePreset}
+        onCopyRecoveryKey={onCopyRecoveryKey}
+        onDisconnect={onDisconnect}
+        onExportRecoveryKey={onExportRecoveryKey}
+        onGenerateRecoveryKey={onGenerateRecoveryKey}
+        onLock={onLock}
+        onRunNow={onRunNow}
+        onSetPaused={onSetPaused}
+        onUnlock={onUnlock}
+        onUnlockWithRecovery={onUnlockWithRecovery}
+        onUpgradeCurrentVault={onUpgradeCurrentVault}
+      />
+    );
+
+    await waitFor(() => {
+      expect(container.querySelector('.sync-banner-box.is-info[role="status"]')).not.toBeNull();
+    });
+
+    const masterPasswordInput = screen.getByLabelText('Master password');
+    fireEvent.change(masterPasswordInput, { target: { value: '  spaced-secret  ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Upgrade to v4 & Unlock' }));
+
+    await waitFor(() => {
+      expect(onUpgradeCurrentVault).toHaveBeenCalledWith('  spaced-secret  ', undefined);
+    });
+  });
 });

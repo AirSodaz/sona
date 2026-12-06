@@ -26,13 +26,12 @@ class AndroidAppCredentialBridge(
         val now = clockMillis()
         val records = mutableListOf<AppCredentialRecord>()
 
-        val llmConfig = llmConfiguration.configuration.first()
-        val llmKey = llmConfiguration.loadApiKey()?.takeIf { it.isNotBlank() }
-        if (llmConfig.configured && llmKey != null) {
+        for (providerId in llmConfiguration.listConfiguredProviderIds()) {
+            val llmKey = llmConfiguration.loadApiKey(providerId)?.takeIf { it.isNotBlank() } ?: continue
             records += AppCredentialRecord(
-                entityId = "llm_provider::${llmConfig.providerId}",
+                entityId = "llm_provider::$providerId",
                 category = CATEGORY_LLM_PROVIDER,
-                targetId = llmConfig.providerId,
+                targetId = providerId,
                 fields = mapOf("apiKey" to llmKey),
                 updatedAtMs = now,
             )
@@ -60,31 +59,9 @@ class AndroidAppCredentialBridge(
         return when (record.category) {
             CATEGORY_LLM_PROVIDER -> {
                 val targetId = record.targetId.trim().takeIf { it.isNotEmpty() } ?: return false
-                val current = llmConfiguration.configuration.first()
-                val providerMeta = llmConfiguration.providers.first()
-                    .firstOrNull { it.id == targetId || targetId in it.aliases }
-                if (!current.configured || current.providerId == targetId || providerMeta != null) {
-                    val nextConfig = if (current.providerId == targetId) {
-                        current.copy(configured = true)
-                    } else {
-                        current.copy(
-                            providerId = targetId,
-                            strategy = providerMeta?.strategy ?: current.strategy,
-                            baseUrl = providerMeta?.apiHost?.takeIf { it.isNotBlank() } ?: current.baseUrl,
-                            apiPath = providerMeta?.apiPath ?: current.apiPath,
-                            apiVersion = providerMeta?.apiVersion ?: current.apiVersion,
-                            configured = true,
-                        )
-                    }
-                    if (nextConfig.validate(apiKey)) {
-                        llmConfiguration.save(nextConfig, apiKey)
-                        true
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                }
+                // Store per-provider API keys without flipping the device's active LLM selection.
+                llmConfiguration.saveProviderApiKey(targetId, apiKey)
+                true
             }
 
             CATEGORY_ASR_ONLINE -> {
@@ -105,10 +82,7 @@ class AndroidAppCredentialBridge(
         val targetId = entityId.substring(idx + separator.length)
         when (category) {
             CATEGORY_LLM_PROVIDER -> {
-                val current = llmConfiguration.configuration.first()
-                if (current.providerId == targetId) {
-                    llmConfiguration.clear()
-                }
+                llmConfiguration.clearProviderApiKey(targetId)
             }
 
             CATEGORY_ASR_ONLINE -> {

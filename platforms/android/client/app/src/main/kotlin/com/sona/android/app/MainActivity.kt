@@ -40,6 +40,7 @@ import com.sona.android.app.feature.settings.SyncSettingsViewModel
 import com.sona.android.app.feature.settings.LlmSettingsViewModel
 import com.sona.android.app.feature.settings.GeneralDiagnosticsViewModel
 import com.sona.android.app.navigation.SonaApp
+import com.sona.android.app.navigation.isCaptureActive
 import com.sona.android.app.notification.AndroidAppUpdateNotificationManager
 import com.sona.android.app.notification.SonaNotificationChannels
 import com.sona.android.app.ui.theme.resolveDarkTheme
@@ -207,13 +208,14 @@ class MainActivity : AppCompatActivity() {
             }
             val activityLifecycleOwner = LocalLifecycleOwner.current
             val currentSyncState by rememberUpdatedState(syncState)
+            val currentCanPoll by rememberUpdatedState(!recordingState.isCaptureActive() && !libraryState.editor.active)
             LaunchedEffect(activityLifecycleOwner) {
                 activityLifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                     while (isActive) {
                         val pollIntervalMs = (currentSyncState.status.recommendedPollIntervalMs ?: 45_000L)
                             .coerceAtLeast(45_000L)
                         delay(pollIntervalMs)
-                        syncSettingsViewModel.pollForegroundIfIdle()
+                        syncSettingsViewModel.pollForegroundIfIdle(canPoll = currentCanPoll)
                     }
                 }
             }
@@ -408,6 +410,7 @@ class MainActivity : AppCompatActivity() {
                     onResolveAllConflicts = syncSettingsViewModel::resolveAllConflicts,
                     onClearProviderUpdatedNotice = syncSettingsViewModel::clearProviderUpdatedNotice,
                     onUpgradeCurrentVault = syncSettingsViewModel::upgradeCurrentVault,
+                    onUpgradeLockedVault = syncSettingsViewModel::upgradeLockedVault,
                 ),
             )
         }

@@ -1277,13 +1277,13 @@ internal fun SyncConnectedSection(
             confirmButton = {
                 Button(
                     onClick = {
-                        val pwd = upgradePasswordInput.trim()
-                        if (pwd.isNotEmpty()) {
+                        if (upgradePasswordInput.isNotEmpty()) {
+                            val pwd = upgradePasswordInput
                             showUpgradeVaultDialog = false
                             onUpgradeCurrentVault(pwd)
                         }
                     },
-                    enabled = upgradePasswordInput.trim().isNotEmpty() && !state.busy,
+                    enabled = upgradePasswordInput.isNotEmpty() && !state.busy,
                 ) {
                     Text(stringResource(R.string.sync_v4_upgrade_action))
                 }

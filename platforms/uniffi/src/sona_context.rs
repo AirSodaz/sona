@@ -585,6 +585,13 @@ impl SonaContext {
         sync_bridge::upgrade_current_vault_v1(self.source(), master_password).await
     }
 
+    pub async fn sync_upgrade_locked_vault_v1(
+        &self,
+        request: FfiSyncUnlockRequestV1,
+    ) -> SonaCoreBindingResult<FfiSyncStatusSnapshotV1> {
+        sync_bridge::upgrade_locked_vault_v1(self.source(), request).await
+    }
+
     pub async fn sync_change_master_password_v1(
         &self,
         request: FfiSyncChangePasswordRequestV1,

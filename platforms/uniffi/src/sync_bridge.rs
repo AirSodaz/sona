@@ -699,6 +699,23 @@ pub(crate) async fn upgrade_current_vault_v1(
         .map_err(sync_error)
 }
 
+pub(crate) async fn upgrade_locked_vault_v1(
+    context: impl Into<ContextSource>,
+    request: FfiSyncUnlockRequestV1,
+) -> SonaCoreBindingResult<FfiSyncStatusSnapshotV1> {
+    let provider_password = request.provider_password.expose().as_bytes().to_vec();
+    let secret = request
+        .master_password
+        .as_ref()
+        .or(request.recovery_key.as_ref())
+        .ok_or_else(|| sync_binding_error("Master password or recovery key is required."))?;
+    application(context)?
+        .upgrade_current_vault_with_provider_credential(provider_password, secret.expose())
+        .await
+        .map(Into::into)
+        .map_err(sync_error)
+}
+
 pub(crate) async fn unlock_v1(
     context: impl Into<ContextSource>,
     request: FfiSyncUnlockRequestV1,

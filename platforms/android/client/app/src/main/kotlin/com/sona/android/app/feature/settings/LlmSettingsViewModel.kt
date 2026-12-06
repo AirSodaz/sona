@@ -93,16 +93,25 @@ class LlmSettingsViewModel(private val repository: LlmConfigurationPort) : ViewM
         }
     }
 
-    fun provider(value: String) = mutableState.update {
-        val provider = it.providers.firstOrNull { candidate -> candidate.id == value }
-        it.copy(
-            providerId = value,
-            strategy = provider?.strategy ?: it.strategy,
-            baseUrl = provider?.apiHost?.ifBlank { it.baseUrl } ?: it.baseUrl,
-            apiPath = provider?.apiPath ?: it.apiPath,
-            apiVersion = provider?.apiVersion ?: it.apiVersion,
-            saved = false,
-        )
+    fun provider(value: String) {
+        mutableState.update {
+            val provider = it.providers.firstOrNull { candidate -> candidate.id == value }
+            it.copy(
+                providerId = value,
+                strategy = provider?.strategy ?: it.strategy,
+                baseUrl = provider?.apiHost?.ifBlank { it.baseUrl } ?: it.baseUrl,
+                apiPath = provider?.apiPath ?: it.apiPath,
+                apiVersion = provider?.apiVersion ?: it.apiVersion,
+                hasApiKey = false,
+                saved = false,
+            )
+        }
+        viewModelScope.launch {
+            val hasStoredKey = !repository.loadApiKey(value).isNullOrBlank()
+            mutableState.update {
+                if (it.providerId == value) it.copy(hasApiKey = hasStoredKey) else it
+            }
+        }
     }
     fun model(value: String) = mutableState.update { it.copy(model = value, saved = false) }
     fun baseUrl(value: String) = mutableState.update { it.copy(baseUrl = value, saved = false) }
@@ -135,7 +144,7 @@ class LlmSettingsViewModel(private val repository: LlmConfigurationPort) : ViewM
             try {
                 val resolvedKey = when {
                     effectiveKey.isNotBlank() -> effectiveKey
-                    current.hasApiKey -> repository.loadApiKey().orEmpty()
+                    current.hasApiKey -> repository.loadApiKey(current.providerId).orEmpty()
                     else -> ""
                 }
                 repository.save(candidateConfig, resolvedKey)

@@ -78,6 +78,7 @@ data class SyncExtendedActions(
     val onResolveAllConflicts: (SyncConflictResolution) -> Unit = {},
     val onClearProviderUpdatedNotice: () -> Unit = {},
     val onUpgradeCurrentVault: (String) -> Unit = {},
+    val onUpgradeLockedVault: (String, String) -> Unit = { _, _ -> },
 )
 
 @Composable
@@ -377,6 +378,7 @@ internal fun SyncSettingsPane(
                         state = state,
                         onUnlock = onUnlock,
                         onUnlockWithRecovery = onUnlockWithRecovery,
+                        onUpgradeVault = extendedActions.onUpgradeLockedVault,
                         onRequestDisconnect = { showDisconnectConfirm = true },
                     )
 

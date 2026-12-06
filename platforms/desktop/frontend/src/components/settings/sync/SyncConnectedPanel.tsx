@@ -95,7 +95,7 @@ interface SyncConnectedPanelProps {
   onChangeMasterPassword: (currentPassword: string, nextPassword: string) => Promise<void>;
   onChangePreset: (preset: SyncPresetV1) => Promise<void>;
   onUpdateScope?: (scope: SyncScopeConfig) => Promise<void>;
-  onUpgradeCurrentVault?: (masterPassword: string) => Promise<void>;
+  onUpgradeCurrentVault?: (masterPassword: string, providerPassword?: string) => Promise<void>;
   onUpdateProviderConfig?: (provider: AnySyncProviderConfig) => Promise<void>;
   onRefreshDevices?: () => Promise<void>;
   onRefreshActivityLogs?: () => Promise<void>;
@@ -647,6 +647,11 @@ export function SyncConnectedPanel({
         className="sync-form sync-unlock-form"
         onSubmit={(event) => {
           event.preventDefault();
+          if (status.upgradeAvailable && onUpgradeCurrentVault) {
+            const secret = unlockMode === 'password' ? masterPassword : recoveryInput;
+            void onUpgradeCurrentVault(secret, effectiveProviderPassword || undefined);
+            return;
+          }
           if (unlockMode === 'password') {
             void onUnlock({ providerPassword: effectiveProviderPassword, masterPassword });
           } else {
@@ -672,6 +677,30 @@ export function SyncConnectedPanel({
             </span>
           </div>
         </div>
+
+        {status.upgradeAvailable && onUpgradeCurrentVault && (
+          <div
+            className="sync-banner-box is-info"
+            role="status"
+            style={{ flexDirection: 'column', alignItems: 'stretch', gap: '6px' }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <AlertCircle size={15} />
+              <strong>
+                {t('settings.sync.v4_upgrade_title', {
+                  defaultValue: 'Vault Upgrade Available (v4)',
+                })}
+              </strong>
+            </div>
+            <span>
+              {t('settings.sync.locked_v4_upgrade_desc', {
+                defaultValue:
+                  'This vault uses legacy protocol v{{version}}. Enter your credentials below to upgrade to v4 and unlock sync.',
+                version: status.protocolVersion ?? 3,
+              })}
+            </span>
+          </div>
+        )}
 
         <SegmentedSubTabs<'password' | 'recovery'>
           size="sm"
@@ -793,13 +822,19 @@ export function SyncConnectedPanel({
           <Button
             type="submit"
             tier="primary"
-            loading={busyAction === 'unlock'}
+            loading={busyAction === 'unlock' || busyAction === 'upgrade_vault'}
             leftIcon={<KeyRound size={16} />}
             disabled={isBusy || !canUnlock}
           >
-            {busyAction === 'unlock'
-              ? t('settings.sync.unlocking', { defaultValue: 'Unlocking...' })
-              : t('settings.sync.unlock_action', { defaultValue: 'Unlock' })}
+            {status.upgradeAvailable && onUpgradeCurrentVault
+              ? busyAction === 'upgrade_vault'
+                ? t('settings.sync.upgrading', { defaultValue: 'Upgrading...' })
+                : t('settings.sync.v4_upgrade_and_unlock_action', {
+                    defaultValue: 'Upgrade to v4 & Unlock',
+                  })
+              : busyAction === 'unlock'
+                ? t('settings.sync.unlocking', { defaultValue: 'Unlocking...' })
+                : t('settings.sync.unlock_action', { defaultValue: 'Unlock' })}
           </Button>
         </div>
       </form>
@@ -1121,9 +1156,9 @@ export function SyncConnectedPanel({
               </Button>
               <Button
                 tier="primary"
-                disabled={!upgradePassword.trim() || isBusy}
+                disabled={upgradePassword.length === 0 || isBusy}
                 onClick={() => {
-                  const pwd = upgradePassword.trim();
+                  const pwd = upgradePassword;
                   setShowUpgradeModal(false);
                   if (onUpgradeCurrentVault) {
                     void onUpgradeCurrentVault(pwd);

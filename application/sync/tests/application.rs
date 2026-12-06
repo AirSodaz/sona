@@ -58,6 +58,7 @@ struct MemoryStore {
     fail_compare_call: Mutex<Option<usize>>,
     fail_list: AtomicBool,
     fail_get: AtomicBool,
+    fail_manifest_cas: AtomicBool,
     get_call_count: AtomicUsize,
 }
 
@@ -72,6 +73,10 @@ impl MemoryStore {
 
     fn set_fail_get(&self, fail: bool) {
         self.fail_get.store(fail, Ordering::SeqCst);
+    }
+
+    fn set_fail_manifest_cas(&self, fail: bool) {
+        self.fail_manifest_cas.store(fail, Ordering::SeqCst);
     }
 
     fn get_call_count(&self) -> usize {
@@ -186,6 +191,12 @@ impl SyncObjectStore for MemoryStore {
         bytes: sona_core::sync::Bytes,
     ) -> Result<SyncPutResult, SyncError> {
         let call = self.compare_calls.fetch_add(1, Ordering::SeqCst) + 1;
+        if self.fail_manifest_cas.load(Ordering::SeqCst) && key.as_str().ends_with("/manifest.sync")
+        {
+            return Ok(SyncPutResult::Conflict {
+                current_etag: Some("stale".to_string()),
+            });
+        }
         if self
             .fail_compare_call
             .lock()
@@ -2947,4 +2958,140 @@ async fn manifest_etag_short_circuits_idle_poll_and_v3_vault_can_upgrade_to_v4()
         .join(provider_input, "vault-manifest", TEST_MASTER_PASSWORD)
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn locked_v3_vault_can_be_upgraded_and_unlocked_in_place() {
+    let config = Arc::new(MemoryConfigStore::default());
+    let database = Arc::new(Database::open_in_memory().unwrap());
+    let factory = Arc::new(sqlite_sync_repository_factory(database));
+    let secrets = Arc::new(MemorySecretStore::default());
+    let store = Arc::new(MemoryStore::default());
+    let providers = SyncProviderRegistry::new([Arc::new(TestProviderFactory {
+        store: store.clone(),
+    }) as Arc<dyn SyncProviderFactory>]);
+    let app = SyncApplication::new(
+        config.clone(),
+        factory.clone(),
+        providers.clone(),
+        secrets.clone(),
+        Arc::new(FixedEnvironment::new(["device-locked-upgrade"])),
+    );
+    let provider_input = SyncProviderInput {
+        provider_id: "test".to_string(),
+        configuration: serde_json::json!({
+            "serverUrl": "https://dav.example.com/",
+            "remoteRoot": "Sona",
+            "username": "alice",
+            "password": "secret",
+        }),
+    };
+    app.create_with_vault_id(
+        provider_input,
+        Some("vault-locked-v3".to_string()),
+        SyncPresetV1::Standard,
+        TEST_MASTER_PASSWORD,
+        false,
+    )
+    .await
+    .unwrap();
+    app.lock().await.unwrap();
+
+    // Downgrade remote vault header to v3 while client is locked.
+    let header_key = "sona-sync/v1/vault-locked-v3/vault.json";
+    {
+        let mut objects = store.objects.lock().unwrap();
+        let (bytes, _) = objects.get(header_key).unwrap();
+        let mut val: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+        val["protocolVersion"] = serde_json::json!(SYNC_LEGACY_PROTOCOL_VERSION_V3);
+        let next_bytes = serde_json::to_vec(&val).unwrap();
+        objects.insert(header_key.to_string(), (next_bytes, "etag-v3".to_string()));
+    }
+
+    // Attempt normal unlock from Locked state; it fails with legacy v3 error AND records
+    // protocol_version = Some(3) so status.upgrade_available becomes true.
+    let unlock_err = app
+        .unlock_with_password(Vec::new(), TEST_MASTER_PASSWORD)
+        .await
+        .unwrap_err();
+    assert!(
+        unlock_err
+            .to_string()
+            .contains("legacy protocol version 3 and must be upgraded to version 4")
+    );
+    let locked_status = app.status().await.unwrap();
+    assert_eq!(locked_status.state, SyncLifecycleState::Locked);
+    assert_eq!(locked_status.protocol_version, Some(3));
+    assert!(locked_status.upgrade_available);
+
+    // Upgrading while Locked succeeds and unlocks the vault into Idle state on v4.
+    let upgraded_status = app
+        .upgrade_current_vault_with_provider_credential(b"secret".to_vec(), TEST_MASTER_PASSWORD)
+        .await
+        .unwrap();
+    assert_eq!(upgraded_status.state, SyncLifecycleState::Idle);
+    assert_eq!(upgraded_status.protocol_version, Some(4));
+    assert!(!upgraded_status.upgrade_available);
+    assert!(upgraded_status.last_error.is_none());
+}
+
+#[tokio::test]
+async fn remove_device_propagates_manifest_revocation_failure() {
+    let store = Arc::new(MemoryStore::default());
+    let providers = SyncProviderRegistry::new([Arc::new(TestProviderFactory {
+        store: store.clone(),
+    }) as Arc<dyn SyncProviderFactory>]);
+    let provider_input = SyncProviderInput {
+        provider_id: "test".to_string(),
+        configuration: serde_json::json!({
+            "serverUrl": "https://dav.example.com/",
+            "remoteRoot": "Sona",
+            "username": "alice",
+            "password": "secret",
+        }),
+    };
+
+    let app_a = SyncApplication::new(
+        Arc::new(MemoryConfigStore::default()),
+        Arc::new(sqlite_sync_repository_factory(Arc::new(
+            Database::open_in_memory().unwrap(),
+        ))),
+        providers.clone(),
+        Arc::new(MemorySecretStore::default()),
+        Arc::new(FixedEnvironment::new(["device-owner"])),
+    );
+    app_a
+        .create_with_vault_id(
+            provider_input.clone(),
+            Some("vault-remove-fail".to_string()),
+            SyncPresetV1::Standard,
+            TEST_MASTER_PASSWORD,
+            false,
+        )
+        .await
+        .unwrap();
+
+    let app_b = SyncApplication::new(
+        Arc::new(MemoryConfigStore::default()),
+        Arc::new(sqlite_sync_repository_factory(Arc::new(
+            Database::open_in_memory().unwrap(),
+        ))),
+        providers,
+        Arc::new(MemorySecretStore::default()),
+        Arc::new(FixedEnvironment::new(["device-peer"])),
+    );
+    app_b
+        .join(provider_input, "vault-remove-fail", TEST_MASTER_PASSWORD)
+        .await
+        .unwrap();
+    // Run device-b once so manifest.sync exists on the remote object store.
+    app_b.run().await.unwrap();
+
+    // Now device-a attempts to remove device-peer, and manifest.sync CAS repeatedly conflicts.
+    store.set_fail_manifest_cas(true);
+    let err = app_a.remove_device("device-peer").await.unwrap_err();
+    assert!(
+        err.to_string().contains("manifest changed concurrently"),
+        "expected manifest revocation error to propagate, got: {err}"
+    );
 }

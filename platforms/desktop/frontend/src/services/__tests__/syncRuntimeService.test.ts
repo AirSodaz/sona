@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { useConfigStore } from '../../stores/configStore';
 import { useSyncStatusStore } from '../../stores/syncStatusStore';
 import type { SyncStatusSnapshot } from '../../types/sync';
 import { syncRuntimeService } from '../syncRuntimeService';
@@ -114,6 +115,9 @@ describe('syncRuntimeService', () => {
       isLoaded: false,
       lastRunResult: null,
     });
+    useConfigStore.setState((state) => ({
+      config: { ...state.config, syncAutoEnabled: true },
+    }));
   });
 
   it('loads the real status and runs once at startup', async () => {
@@ -365,5 +369,32 @@ describe('syncRuntimeService', () => {
     window.dispatchEvent(new Event('focus'));
     await vi.advanceTimersByTimeAsync(0);
     expect(testContext.runNow).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not schedule or execute background retries when syncAutoEnabled is false', async () => {
+    useConfigStore.setState((state) => ({
+      config: { ...state.config, syncAutoEnabled: false },
+    }));
+    const retryableErrorStatus: SyncStatusSnapshot = {
+      ...IDLE_STATUS,
+      state: 'error',
+      lastError: { code: 'network', message: 'offline', retryable: true },
+      nextRetryAtMs: Date.now() + 10_000,
+    };
+    testContext.getStatus.mockResolvedValue(retryableErrorStatus);
+    syncRuntimeService.init();
+    await flushStartup();
+    testContext.runNow.mockClear();
+
+    // Advance well past nextRetryAtMs -> background retry must NOT fire.
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(testContext.runNow).not.toHaveBeenCalled();
+
+    // Even after a manual sync leaves a retryable error snapshot, no background retry is armed.
+    testContext.runNow.mockRejectedValueOnce(new Error('network error'));
+    await expect(syncRuntimeService.runNowManual()).rejects.toThrow('network error');
+    testContext.runNow.mockClear();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(testContext.runNow).not.toHaveBeenCalled();
   });
 });

@@ -1506,7 +1506,7 @@ export function SyncSetupPanel({
                         </span>
                         {v.needsUpgrade && (
                           <span className="sync-scope-tag is-badge is-warning">
-                            {t('settings.sync.vault_v2_badge', { defaultValue: 'v2' })}
+                            {`v${v.protocolVersion}`}
                           </span>
                         )}
                       </span>

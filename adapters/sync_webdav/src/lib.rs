@@ -838,12 +838,7 @@ impl SyncObjectStore for WebDavObjectStore {
                 .get(url.clone())
                 .basic_auth(&self.config.username, Some(&self.config.password));
             if let Some(expected_etag) = if_none_match {
-                let normalized =
-                    if expected_etag.starts_with('"') || expected_etag.starts_with("W/\"") {
-                        expected_etag.to_string()
-                    } else {
-                        format!("\"{expected_etag}\"")
-                    };
+                let normalized = normalize_conditional_etag(expected_etag);
                 request = request.header(IF_NONE_MATCH, normalized);
             }
             let response = request.send().await.map_err(|error| {
@@ -954,7 +949,9 @@ impl SyncObjectStore for WebDavObjectStore {
         bytes: Bytes,
     ) -> Result<SyncPutResult, SyncError> {
         self.ensure_parent_collection(key).await?;
-        let condition = expected_etag
+        let normalized_etag = expected_etag.map(normalize_conditional_etag);
+        let condition = normalized_etag
+            .as_deref()
             .map(|etag| (IF_MATCH, etag))
             .or(Some((IF_NONE_MATCH, "*")));
         self.put(key, condition, bytes).await
@@ -966,13 +963,14 @@ impl SyncObjectStore for WebDavObjectStore {
         expected_etag: Option<&str>,
     ) -> Result<SyncDeleteResult, SyncError> {
         let url = build_object_url(&self.root_url, key)?;
+        let normalized_etag = expected_etag.map(normalize_conditional_etag);
         let client = self.client()?;
         let mut attempts = 0;
         let response = loop {
             let mut request = client
                 .delete(url.clone())
                 .basic_auth(&self.config.username, Some(&self.config.password));
-            if let Some(etag) = expected_etag {
+            if let Some(etag) = normalized_etag.as_deref() {
                 request = request.header(IF_MATCH, etag);
             }
             let response = request.send().await.map_err(|error| {
@@ -1134,6 +1132,14 @@ impl WebDavObjectStore {
                 "WebDAV PUT failed and recovery could not verify the object: {put_error}; {recovery_error}"
             ))),
         }
+    }
+}
+
+fn normalize_conditional_etag(etag: &str) -> String {
+    if etag == "*" || etag.starts_with('"') || etag.starts_with("W/\"") {
+        etag.to_string()
+    } else {
+        format!("\"{etag}\"")
     }
 }
 
@@ -1445,3 +1451,16 @@ fn store_error(message: impl Into<String>) -> SyncError {
 
 #[cfg(test)]
 mod contract_tests;
+
+#[cfg(test)]
+mod unit_tests {
+    use super::normalize_conditional_etag;
+
+    #[test]
+    fn normalize_conditional_etag_handles_bare_quoted_weak_and_wildcard() {
+        assert_eq!(normalize_conditional_etag("abc123"), "\"abc123\"");
+        assert_eq!(normalize_conditional_etag("\"abc123\""), "\"abc123\"");
+        assert_eq!(normalize_conditional_etag("W/\"abc123\""), "W/\"abc123\"");
+        assert_eq!(normalize_conditional_etag("*"), "*");
+    }
+}

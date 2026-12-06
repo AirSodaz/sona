@@ -88,6 +88,7 @@ import uniffi.sona_uniffi_bind.syncUnlockWithRecoveryV1
 import uniffi.sona_uniffi_bind.syncUpdateProviderConfigV1
 import uniffi.sona_uniffi_bind.syncUpdateScopeV1
 import uniffi.sona_uniffi_bind.syncUpgradeCurrentVaultV1
+import uniffi.sona_uniffi_bind.syncUpgradeLockedVaultV1
 import uniffi.sona_uniffi_bind.syncUpgradeRemoteVaultV1
 
 class UniffiSyncAdapter(
@@ -225,7 +226,9 @@ class UniffiSyncAdapter(
         val result = withContext(ioDispatcher) {
             syncRunWithTriggerV1(appDataDir, trigger.toFfi()).toApplication()
         }
-        onSyncDataChanged()
+        if (result.appliedOperationCount > 0 || result.conflictCount > 0) {
+            onSyncDataChanged()
+        }
         return result
     }
 
@@ -318,6 +321,15 @@ class UniffiSyncAdapter(
             syncUpgradeCurrentVaultV1(appDataDir, secret).toApplication()
         } finally {
             secret.destroy()
+        }
+    }
+
+    override suspend fun upgradeCurrentVault(
+        providerPassword: String,
+        masterPasswordOrRecoveryKey: String,
+    ): SyncStatus = withContext(ioDispatcher) {
+        unlockRequest(providerPassword, masterPasswordOrRecoveryKey, null) { request ->
+            syncUpgradeLockedVaultV1(appDataDir, request).toApplication()
         }
     }
 

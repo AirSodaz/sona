@@ -172,7 +172,9 @@ export class SyncRuntimeService {
       if (snapshot.lastSuccessAtMs && this.lastSyncAtMs === 0) {
         this.lastSyncAtMs = snapshot.lastSuccessAtMs;
       }
-      this.scheduleRetry(snapshot);
+      if (this.isAutoSyncEnabled()) {
+        this.scheduleRetry(snapshot);
+      }
       return snapshot;
     } catch (error) {
       logger.warn('[Sync] Failed to load status:', error);
@@ -271,6 +273,10 @@ export class SyncRuntimeService {
   }
 
   private async runScheduledSync(): Promise<void> {
+    if (this.pendingTrigger !== 'manual' && !this.isAutoSyncEnabled()) {
+      this.queued = false;
+      return;
+    }
     if (this.running || this.isBusinessBusy() || !this.isOnline()) {
       this.queued = true;
       return;

@@ -1112,3 +1112,33 @@ async fn manifest_fast_path_checkpoint_fetches_peer_heads_before_pruning_tombsto
         "manifest fast-path must still populate peer head observations before pruning: {observed:?}"
     );
 }
+
+#[tokio::test]
+async fn manifest_not_modified_still_updates_when_local_manifest_entry_is_stale() {
+    let created = test_created_vault();
+    let store = MemoryStore::default();
+    let repo_a = FakeLocalRepository::new("device-a", vec![operation()]);
+
+    // Device-a pushes op-1 with manifest enabled -> publishes manifest.sync with etag.
+    let (_, manifest_a) = SyncRuntime::new(&repo_a, &store, created.vault_key.as_slice())
+        .run_with_manifest_at(100, None, None, true)
+        .await
+        .unwrap();
+    let mut stale_cached = manifest_a.expect("manifest should be created");
+    // Simulate a cached manifest whose local entry does not match local state while the ETag still
+    // matches remote (causing get_if_modified -> NotModified with no pending local publish).
+    stale_cached.manifest.devices.remove("device-a");
+
+    let (_, repaired_manifest) = SyncRuntime::new(&repo_a, &store, created.vault_key.as_slice())
+        .run_with_manifest_at(300, None, Some(stale_cached), true)
+        .await
+        .unwrap();
+    let repaired_entry = repaired_manifest
+        .expect("repaired manifest")
+        .manifest
+        .devices
+        .get("device-a")
+        .cloned()
+        .expect("device-a should be repaired in manifest even after NotModified");
+    assert_eq!(repaired_entry.latest_segment_sequence, Some(1));
+}

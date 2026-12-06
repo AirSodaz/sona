@@ -428,6 +428,59 @@ class SyncSettingsViewModelTest {
         assertEquals(1, scheduler.immediate)
     }
 
+    @Test
+    fun `foreground polling skips when disabled or recording and never calls listDevices eagerly`() = runTest {
+        val sync = FakeSyncPort().apply {
+            current = status(SyncLifecycleState.IDLE)
+            devicesToReturn = mutableListOf(
+                SyncDeviceRecord("d1", "Phone", SyncDevicePlatform.ANDROID, 100L, null, true, null),
+            )
+        }
+        val scheduler = FakeScheduler()
+        val viewModel = SyncSettingsViewModel(sync, scheduler, FakeFiles)
+        viewModel.refresh()
+        advanceUntilIdle()
+        assertEquals(SyncLifecycleState.IDLE, viewModel.state.value.status.state)
+        assertEquals(0, sync.listDevicesCalls)
+
+        // Recording/editing active -> foreground poll skipped completely
+        viewModel.pollForegroundIfIdle(canPoll = false)
+        advanceUntilIdle()
+        assertEquals(0, sync.runCalls)
+
+        // Idle poll with 0 changes runs sync once, never calls listDevices
+        viewModel.pollForegroundIfIdle(canPoll = true)
+        advanceUntilIdle()
+        assertEquals(1, sync.runCalls)
+        assertEquals(0, sync.listDevicesCalls)
+
+        // Expanding Devices & Activity explicitly triggers listDevices
+        viewModel.refreshDevices()
+        advanceUntilIdle()
+        assertEquals(1, sync.listDevicesCalls)
+        assertEquals(1, viewModel.state.value.devices.size)
+    }
+
+    @Test
+    fun `upgradeLockedVault upgrades vault in place with optional provider credential`() = runTest {
+        val sync = FakeSyncPort().apply {
+            current = status(SyncLifecycleState.LOCKED).copy(
+                protocolVersion = 3,
+                upgradeAvailable = true,
+            )
+        }
+        val scheduler = FakeScheduler()
+        val viewModel = SyncSettingsViewModel(sync, scheduler, FakeFiles)
+        advanceUntilIdle()
+
+        viewModel.upgradeLockedVault("provider-pass", "  master pass  ")
+        advanceUntilIdle()
+
+        assertEquals("provider-pass" to "  master pass  ", sync.lastLockedUpgradeArgs)
+        assertEquals(SyncLifecycleState.IDLE, viewModel.state.value.status.state)
+        assertTrue(viewModel.state.value.vaultUpgradedNotice)
+    }
+
     private class FakePolicyPort : SyncPolicyPort {
         private val flow = MutableStateFlow(SyncPolicy())
         val current: SyncPolicy get() = flow.value
@@ -463,6 +516,8 @@ class SyncSettingsViewModelTest {
         var conflictsToReturn: List<SyncConflict> = emptyList()
         val resolvedConflicts = mutableListOf<String>()
         var devicesToReturn = mutableListOf<SyncDeviceRecord>()
+        var listDevicesCalls = 0
+        var lastLockedUpgradeArgs: Pair<String, String>? = null
         var logsToReturn: List<SyncActivityEntry> = emptyList()
         override suspend fun status(): SyncStatus = failure?.let { throw it } ?: current
         override suspend fun hasSavedProviderCredential(): Boolean = savedCred
@@ -558,7 +613,19 @@ class SyncSettingsViewModelTest {
             pairingInfo = next
             return next
         }
-        override suspend fun listDevices() = devicesToReturn.toList()
+        override suspend fun upgradeCurrentVault(
+            providerPassword: String,
+            masterPasswordOrRecoveryKey: String,
+        ): SyncStatus {
+            lastLockedUpgradeArgs = providerPassword to masterPasswordOrRecoveryKey
+            current = status(SyncLifecycleState.IDLE).copy(protocolVersion = 4, upgradeAvailable = false)
+            return current
+        }
+
+        override suspend fun listDevices(): List<SyncDeviceRecord> {
+            listDevicesCalls += 1
+            return devicesToReturn.toList()
+        }
         override suspend fun renameCurrentDevice(displayName: String): SyncDeviceRecord {
             val idx = devicesToReturn.indexOfFirst { it.isCurrentDevice }
             val updated = if (idx >= 0) devicesToReturn[idx].copy(displayName = displayName) else SyncDeviceRecord("d1", displayName, SyncDevicePlatform.ANDROID, 100L, null, true, null)

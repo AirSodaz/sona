@@ -264,8 +264,12 @@ pub async fn sync_upgrade_remote_vault(
 pub async fn sync_upgrade_current_vault(
     services: State<'_, DesktopServices>,
     master_password: String,
+    provider_password: Option<String>,
 ) -> Result<SyncStatusSnapshot, String> {
-    services.sync.upgrade_current_vault(&master_password).await
+    services
+        .sync
+        .upgrade_current_vault(&master_password, provider_password)
+        .await
 }
 
 #[tauri::command]

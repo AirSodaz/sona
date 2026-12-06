@@ -33,8 +33,8 @@ use crate::runtime::{
 };
 use crate::vault::{
     OpenedRemoteVault, change_remote_master_password, create_remote_vault, load_remote_header_raw,
-    open_remote_vault_with_password, open_remote_vault_with_password_or_recovery_key,
-    open_remote_vault_with_recovery_key, open_remote_vault_with_vault_key,
+    open_remote_vault_with_password_from_raw, open_remote_vault_with_password_or_recovery_key,
+    open_remote_vault_with_recovery_key_from_raw, open_remote_vault_with_vault_key,
     regenerate_remote_recovery_key, unlock_header_version, update_remote_vault_preset,
     upgrade_remote_vault_to_v4,
 };
@@ -761,25 +761,68 @@ impl SyncApplication {
         &self,
         password_or_recovery_key: &str,
     ) -> Result<SyncStatusSnapshot, SyncApplicationError> {
+        self.upgrade_current_vault_with_provider_credential(Vec::new(), password_or_recovery_key)
+            .await
+    }
+
+    pub async fn upgrade_current_vault_with_provider_credential(
+        &self,
+        provider_credential: Vec<u8>,
+        password_or_recovery_key: &str,
+    ) -> Result<SyncStatusSnapshot, SyncApplicationError> {
         let _lifecycle = self.lifecycle.lock().await;
         let mut config = self.config_store.load()?.ok_or_else(not_configured)?;
         if !self.manually_locked.load(Ordering::SeqCst) {
             let _ = self.restore_session(&config).await;
         }
-        let store = {
-            let session = self.session.lock().await;
-            let session = session.as_ref().ok_or_else(locked)?;
-            Arc::clone(&session.provider.store)
+        let existing_store = if provider_credential.is_empty() {
+            self.session
+                .lock()
+                .await
+                .as_ref()
+                .map(|session| Arc::clone(&session.provider.store))
+        } else {
+            None
         };
-        let opened =
-            upgrade_remote_vault_to_v4(store.as_ref(), &config.vault_id, password_or_recovery_key)
+        let (opened, restored_provider) = if let Some(store) = existing_store {
+            let opened = upgrade_remote_vault_to_v4(
+                store.as_ref(),
+                &config.vault_id,
+                password_or_recovery_key,
+            )
+            .await?;
+            (opened, None)
+        } else {
+            let resolved_credential = self
+                .resolve_provider_credential(&config, provider_credential)
                 .await?;
-        config.vault_protocol_version = Some(opened.header.protocol_version);
+            let provider = self
+                .providers
+                .restore(
+                    &config.provider_id,
+                    config.provider_configuration.clone(),
+                    resolved_credential,
+                )
+                .await?;
+            let opened = upgrade_remote_vault_to_v4(
+                provider.store.as_ref(),
+                &config.vault_id,
+                password_or_recovery_key,
+            )
+            .await?;
+            (opened, Some(provider))
+        };
         config.retry.last_error = None;
         config.retry.next_retry_at_ms = None;
-        self.config_store.save(&config)?;
-        if let Some(session) = self.session.lock().await.as_mut() {
-            session.opened = Some(opened);
+        if let Some(provider) = restored_provider {
+            self.finish_unlock(&mut config, provider, opened).await?;
+        } else {
+            config.vault_protocol_version = Some(opened.header.protocol_version);
+            self.config_store.save(&config)?;
+            if let Some(session) = self.session.lock().await.as_mut() {
+                session.opened = Some(opened);
+                session.cached_manifest = None;
+            }
         }
         self.status().await
     }
@@ -1069,12 +1112,13 @@ impl SyncApplication {
                 provider_credential,
             )
             .await?;
-        let opened = open_remote_vault_with_password(
-            provider.store.as_ref(),
-            &config.vault_id,
-            master_password,
-        )
-        .await?;
+        let (header, etag) =
+            load_remote_header_raw(provider.store.as_ref(), &config.vault_id).await?;
+        if config.vault_protocol_version != Some(header.protocol_version) {
+            config.vault_protocol_version = Some(header.protocol_version);
+            let _ = self.config_store.save(&config);
+        }
+        let opened = open_remote_vault_with_password_from_raw(header, etag, master_password)?;
         self.finish_unlock(&mut config, provider, opened).await?;
         self.status().await
     }
@@ -1097,12 +1141,13 @@ impl SyncApplication {
                 provider_credential,
             )
             .await?;
-        let opened = open_remote_vault_with_recovery_key(
-            provider.store.as_ref(),
-            &config.vault_id,
-            recovery_key,
-        )
-        .await?;
+        let (header, etag) =
+            load_remote_header_raw(provider.store.as_ref(), &config.vault_id).await?;
+        if config.vault_protocol_version != Some(header.protocol_version) {
+            config.vault_protocol_version = Some(header.protocol_version);
+            let _ = self.config_store.save(&config);
+        }
+        let opened = open_remote_vault_with_recovery_key_from_raw(header, etag, recovery_key)?;
         self.finish_unlock(&mut config, provider, opened).await?;
         self.status().await
     }
@@ -1729,7 +1774,7 @@ impl SyncApplication {
             now_ms,
         )
         .await?;
-        let _ = update_manifest_device_revocation(
+        update_manifest_device_revocation(
             store.as_ref(),
             &vault_key,
             &config.vault_id,
@@ -1737,7 +1782,7 @@ impl SyncApplication {
             Some(now_ms),
             now_ms,
         )
-        .await;
+        .await?;
         Ok(())
     }
 

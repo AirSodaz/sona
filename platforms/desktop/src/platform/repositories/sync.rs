@@ -391,10 +391,16 @@ impl DesktopSyncManager {
     pub async fn upgrade_current_vault(
         &self,
         password_or_recovery_key: &str,
+        provider_password: Option<String>,
     ) -> Result<SyncStatusSnapshot, String> {
         self.application()
             .await?
-            .upgrade_current_vault(password_or_recovery_key)
+            .upgrade_current_vault_with_provider_credential(
+                provider_password
+                    .map(String::into_bytes)
+                    .unwrap_or_default(),
+                password_or_recovery_key,
+            )
             .await
             .map_err(sync_error)
     }

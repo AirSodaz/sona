@@ -52,7 +52,8 @@ impl SyncCredentialStorePort for HostAppCredentialStore {
         &self,
         category: sona_core::sync::CredentialCategory,
     ) -> bool {
-        category != sona_core::sync::CredentialCategory::LlmProvider
+        let _ = category;
+        true
     }
 
     async fn list_local_credentials(&self) -> Result<Vec<LocalCredentialRecord>, SyncError> {
