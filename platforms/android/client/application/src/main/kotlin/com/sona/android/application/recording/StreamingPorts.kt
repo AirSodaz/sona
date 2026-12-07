@@ -1,5 +1,6 @@
 package com.sona.android.application.recording
 
+import com.sona.android.application.vocabulary.TextReplacementSet
 import kotlinx.coroutines.flow.Flow
 
 data class StreamingProviderProfile(
@@ -72,6 +73,8 @@ data class StreamingTranscriptionRequest(
     val engine: StreamingEngineConfig,
     val language: String,
     val enableItn: Boolean,
+    val hotwords: String? = null,
+    val textReplacementSets: List<TextReplacementSet> = emptyList(),
 )
 
 sealed interface StreamingTranscriptionEvent {

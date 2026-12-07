@@ -1,5 +1,6 @@
 package com.sona.android.application.recording
 
+import com.sona.android.application.vocabulary.VocabularyConfigPort
 import kotlin.math.roundToLong
 import kotlinx.coroutines.CancellationException
 
@@ -16,6 +17,7 @@ data class CloudTranscriptionRequest(
     val audioPath: String,
     val audioAvailable: Boolean,
     val isDraft: Boolean,
+    val projectId: String? = null,
 )
 
 sealed interface CloudTranscriptionOutcome {
@@ -46,6 +48,7 @@ class TranscribeRecordingWithCloud(
     private val language: String = DEFAULT_LANGUAGE,
     private val onlineConfigs: OnlineAsrConfigPort? = null,
     private val recognitionSettings: RecognitionSettingsPort? = null,
+    private val vocabularyConfig: VocabularyConfigPort? = null,
 ) {
     suspend operator fun invoke(request: CloudTranscriptionRequest): CloudTranscriptionOutcome {
         require(request.historyId.isNotBlank()) { "History ID must not be blank." }
@@ -105,18 +108,32 @@ class TranscribeRecordingWithCloud(
         if (result.segments.isEmpty()) {
             return request.failed(CloudTranscriptionFailure.EMPTY_TRANSCRIPT)
         }
+        val processedSegments = if (vocabularyConfig != null) {
+            try {
+                vocabularyConfig.applyTextReplacementsToSegments(
+                    segments = result.segments,
+                    projectId = request.projectId,
+                )
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                result.segments
+            }
+        } else {
+            result.segments
+        }
 
         try {
             if (request.isDraft) {
                 history.completeLiveDraft(
                     CompleteLiveDraftRequest(
                         historyId = request.historyId,
-                        segments = result.segments,
+                        segments = processedSegments,
                         durationMillis = result.audioDurationMillis.toDurationMillis(),
                     ),
                 )
             } else {
-                history.checkpointTranscript(request.historyId, result.segments)
+                history.checkpointTranscript(request.historyId, processedSegments)
             }
         } catch (error: CancellationException) {
             throw error
@@ -127,7 +144,7 @@ class TranscribeRecordingWithCloud(
         return CloudTranscriptionOutcome.Completed(
             historyId = request.historyId,
             providerId = active.providerId,
-            segments = result.segments,
+            segments = processedSegments,
         )
     }
 

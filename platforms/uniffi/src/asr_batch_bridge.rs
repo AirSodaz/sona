@@ -1,5 +1,8 @@
 use crate::json_bridge::parse_core_json;
-use crate::mapper::transcript_segment_to_ffi;
+use crate::mapper::{
+    history_transcript_segments_from_ffi, history_transcript_segments_to_ffi,
+    transcript_segment_to_ffi,
+};
 use crate::{FfiTranscriptSegment, SonaCoreBindingError, SonaCoreBindingResult};
 use serde_json::Value;
 use sona_core::export::ExportFormat;
@@ -11,7 +14,8 @@ use sona_core::ports::asr::{
     find_online_asr_provider,
 };
 use sona_core::transcription::postprocess::{
-    TranscriptNormalizationOptions, TranscriptPostprocessOptions,
+    TranscriptNormalizationOptions, TranscriptPostprocessOptions, TranscriptPostprocessor,
+    TranscriptTextReplacementRuleSet,
 };
 use sona_core::transcription::runtime::{BatchTranscribePlan, OutputTarget};
 use std::fmt;
@@ -368,6 +372,40 @@ pub(crate) async fn transcribe_online_asr_batch_with_config(
         .map_err(Into::into)
 }
 
+fn compile_text_replacement_postprocessor(
+    rule_sets_json: &str,
+) -> SonaCoreBindingResult<TranscriptPostprocessor> {
+    let rule_sets: Vec<TranscriptTextReplacementRuleSet> = if rule_sets_json.trim().is_empty() {
+        Vec::new()
+    } else {
+        parse_core_json(rule_sets_json, "text replacement rule sets")?
+    };
+    TranscriptPostprocessor::compile(TranscriptPostprocessOptions {
+        text_replacement_sets: rule_sets,
+        drop_final_dot_segments: false,
+    })
+    .map_err(|error| invalid_input(error.to_string()))
+}
+
+pub(crate) fn apply_text_replacements_v1(
+    text: String,
+    rule_sets_json: String,
+) -> SonaCoreBindingResult<String> {
+    let postprocessor = compile_text_replacement_postprocessor(&rule_sets_json)?;
+    Ok(postprocessor.apply_text_replacements(&text))
+}
+
+pub(crate) fn apply_text_replacements_to_segments_v1(
+    segments: Vec<FfiTranscriptSegment>,
+    rule_sets_json: String,
+) -> SonaCoreBindingResult<Vec<FfiTranscriptSegment>> {
+    let postprocessor = compile_text_replacement_postprocessor(&rule_sets_json)?;
+    let core_segments = history_transcript_segments_from_ffi(segments)
+        .map_err(|error| invalid_input(error.to_string()))?;
+    let processed = postprocessor.process_segments(core_segments);
+    Ok(history_transcript_segments_to_ffi(processed))
+}
+
 fn invalid_input(reason: impl Into<String>) -> SonaCoreBindingError {
     SonaCoreBindingError::InvalidInput {
         reason: reason.into(),
@@ -594,5 +632,52 @@ mod tests {
         .expect_err("blank audio path must fail");
 
         assert!(error.to_string().contains("incomplete"));
+    }
+
+    #[test]
+    fn text_replacement_helpers_apply_compiled_rules_to_text_and_segments() {
+        let rules_json = r#"[
+            {
+                "enabled": true,
+                "ignoreCase": true,
+                "rules": [
+                    { "from": "sona", "to": "Sona" },
+                    { "from": "gpui", "to": "GPUI" }
+                ]
+            },
+            {
+                "enabled": false,
+                "ignoreCase": false,
+                "rules": [
+                    { "from": "Sona", "to": "Disabled" }
+                ]
+            }
+        ]"#
+        .to_string();
+
+        let replaced_text =
+            apply_text_replacements_v1("SONA uses gpui".to_string(), rules_json.clone())
+                .expect("text replacement");
+        assert_eq!(replaced_text, "Sona uses GPUI");
+
+        let segments = vec![FfiTranscriptSegment {
+            id: "seg-1".to_string(),
+            text: "hello sona".to_string(),
+            start: 0.0,
+            end: 1.0,
+            is_final: true,
+            timing: None,
+            tokens: None,
+            timestamps: None,
+            durations: None,
+            translation: None,
+            draft_translation: None,
+            speaker: None,
+            speaker_attribution: None,
+        }];
+        let replaced_segments = apply_text_replacements_to_segments_v1(segments, rules_json)
+            .expect("segment replacement");
+        assert_eq!(replaced_segments.len(), 1);
+        assert_eq!(replaced_segments[0].text, "hello Sona");
     }
 }

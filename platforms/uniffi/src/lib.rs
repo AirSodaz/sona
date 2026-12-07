@@ -1647,6 +1647,22 @@ pub fn volcengine_doubao_asr_config_from_json(
 }
 
 #[uniffi::export]
+pub fn apply_text_replacements_v1(
+    text: String,
+    rule_sets_json: String,
+) -> SonaCoreBindingResult<String> {
+    asr_batch_bridge::apply_text_replacements_v1(text, rule_sets_json)
+}
+
+#[uniffi::export]
+pub fn apply_text_replacements_to_segments_v1(
+    segments: Vec<FfiTranscriptSegment>,
+    rule_sets_json: String,
+) -> SonaCoreBindingResult<Vec<FfiTranscriptSegment>> {
+    asr_batch_bridge::apply_text_replacements_to_segments_v1(segments, rule_sets_json)
+}
+
+#[uniffi::export]
 pub fn llm_providers() -> Vec<FfiLlmProvider> {
     llm_bridge::llm_providers()
 }

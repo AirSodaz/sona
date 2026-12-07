@@ -1,41 +1,48 @@
 package com.sona.android.adapters.uniffi.llm
 
+import com.sona.android.adapters.uniffi.vocabulary.UniffiVocabularyConfigAdapter
+import com.sona.android.application.llm.DEFAULT_LLM_TIMEOUT_SECONDS
 import com.sona.android.application.llm.LlmConfig
 import com.sona.android.application.llm.LlmFailureCategory
+import com.sona.android.application.llm.LlmFeatureSlot
+import com.sona.android.application.llm.LlmPolishMode
 import com.sona.android.application.llm.LlmProvider
 import com.sona.android.application.llm.LlmSummary
 import com.sona.android.application.llm.LlmSummaryTemplate
+import com.sona.android.application.llm.LlmTaskException
 import com.sona.android.application.llm.LlmTaskObserver
 import com.sona.android.application.llm.LlmTaskPort
-import com.sona.android.application.llm.LlmTaskException
+import com.sona.android.application.llm.currentUtcIsoTimestamp
 import com.sona.android.application.recording.TranscriptSegment
+import com.sona.android.application.vocabulary.TextReplacementSet
+import java.security.MessageDigest
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import uniffi.sona_uniffi_bind.FfiLlmConfig
 import uniffi.sona_uniffi_bind.FfiLlmProviderStrategy
 import uniffi.sona_uniffi_bind.FfiLlmSegmentInput
+import uniffi.sona_uniffi_bind.FfiLlmTaskChunk
+import uniffi.sona_uniffi_bind.FfiLlmTaskFinal
 import uniffi.sona_uniffi_bind.FfiLlmTaskObserver
 import uniffi.sona_uniffi_bind.FfiLlmTaskProgress
 import uniffi.sona_uniffi_bind.FfiLlmTaskText
+import uniffi.sona_uniffi_bind.FfiLlmTaskType
+import uniffi.sona_uniffi_bind.FfiPolishMode
 import uniffi.sona_uniffi_bind.FfiPolishSegmentsRequest
 import uniffi.sona_uniffi_bind.FfiSecret
 import uniffi.sona_uniffi_bind.FfiSummarizeTranscriptRequest
 import uniffi.sona_uniffi_bind.FfiSummarySegmentInput
 import uniffi.sona_uniffi_bind.FfiSummaryTemplateConfig
 import uniffi.sona_uniffi_bind.FfiTranslateSegmentsRequest
-import uniffi.sona_uniffi_bind.FfiLlmTaskChunk
-import uniffi.sona_uniffi_bind.FfiLlmTaskFinal
-import uniffi.sona_uniffi_bind.FfiLlmTaskType
+import uniffi.sona_uniffi_bind.SonaCoreBindingException
 import uniffi.sona_uniffi_bind.llmProviders
 import uniffi.sona_uniffi_bind.runLlmPolishV1
 import uniffi.sona_uniffi_bind.runLlmSummaryV1
 import uniffi.sona_uniffi_bind.runLlmTranslateV1
-import uniffi.sona_uniffi_bind.SonaCoreBindingException
-import java.security.MessageDigest
-import java.time.Instant
-import kotlinx.coroutines.CancellationException
 
 internal interface UniffiLlmBindings {
     suspend fun runSummary(
@@ -72,63 +79,158 @@ internal object GeneratedUniffiLlmBindings : UniffiLlmBindings {
 }
 
 class UniffiLlmAdapter internal constructor(
-    private val configuration: LlmConfig,
-    private val apiKey: String,
+    private val configResolver: suspend (LlmFeatureSlot) -> Pair<LlmConfig, String>,
     private val bindings: UniffiLlmBindings,
     private val secretFactory: (String) -> FfiSecret = { FfiSecret(it) },
 ) : LlmTaskPort {
+
+    internal constructor(
+        configuration: LlmConfig,
+        apiKey: String,
+        bindings: UniffiLlmBindings,
+        secretFactory: (String) -> FfiSecret = { FfiSecret(it) },
+    ) : this(
+        configResolver = { configuration to apiKey },
+        bindings = bindings,
+        secretFactory = secretFactory,
+    )
+
     constructor(
         configuration: LlmConfig,
         apiKey: String,
     ) : this(configuration, apiKey, GeneratedUniffiLlmBindings)
-    override suspend fun summarize(historyId: String, segments: List<TranscriptSegment>, template: LlmSummaryTemplate, observer: LlmTaskObserver): LlmSummary {
+
+    constructor(
+        configResolver: suspend (LlmFeatureSlot) -> Pair<LlmConfig, String>,
+    ) : this(configResolver, GeneratedUniffiLlmBindings)
+
+    override suspend fun summarize(
+        historyId: String,
+        segments: List<TranscriptSegment>,
+        template: LlmSummaryTemplate,
+        observer: LlmTaskObserver,
+    ): LlmSummary {
         val taskId = "android-summary-$historyId"
-        val request = FfiSummarizeTranscriptRequest(taskId, config(), FfiSummaryTemplateConfig(template.id, template.name, template.instructions), segments.map { FfiSummarySegmentInput(it.id, it.text, it.startSeconds.toFloat(), it.endSeconds.toFloat(), it.isFinal) }, 1200uL)
+        val ffiConfig = resolveFfiConfig(LlmFeatureSlot.SUMMARY)
+        val request = FfiSummarizeTranscriptRequest(
+            taskId = taskId,
+            config = ffiConfig,
+            template = FfiSummaryTemplateConfig(template.id, template.name, template.instructions),
+            segments = segments.map {
+                FfiSummarySegmentInput(it.id, it.text, it.startSeconds.toFloat(), it.endSeconds.toFloat(), it.isFinal)
+            },
+            chunkCharBudget = 1200uL,
+        )
         val final = try {
-            callLlm { bindings.runSummary(request, observer(taskId, observer)) }
-        } finally {
-            request.destroy()
+            callLlm { bindings.runSummary(request, observer(observer)) }
+        } catch (error: LlmTaskException) {
+            observer.onState(com.sona.android.application.llm.LlmTaskState.Failed(com.sona.android.application.llm.LlmTaskKind.SUMMARY, error.category))
+            throw error
         }
-        val value = runCatching { json.parseToJsonElement(final.resultJson).jsonObject }
-            .getOrElse { throw LlmTaskException(mapLlmFailure(it), it) }
-        val content = value["content"]?.jsonPrimitive?.content.orEmpty()
-        if (content.isBlank()) throw LlmTaskException(LlmFailureCategory.INVALID_RESPONSE)
-        val generatedAt = value["generatedAt"]?.jsonPrimitive?.content.orEmpty().ifBlank { Instant.now().toString() }
-        val sourceFingerprint = value["sourceFingerprint"]?.jsonPrimitive?.content.orEmpty().ifBlank {
-            sha256(segments.joinToString("\n") { "${it.id}:${it.text}" })
+        return parseJsonOrThrowInvalidResponse {
+            val payload = json.parseToJsonElement(final.resultJson).jsonObject
+            val content = payload["content"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: throw LlmTaskException(LlmFailureCategory.INVALID_RESPONSE)
+            val generatedAt = payload["generatedAt"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: currentUtcIsoTimestamp()
+            val sourceFingerprint = payload["sourceFingerprint"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: sha256(segments.joinToString("\n") { "${it.id}:${it.text}" })
+            LlmSummary(template.id, content, generatedAt, sourceFingerprint)
         }
-        return LlmSummary(template.id, content, generatedAt, sourceFingerprint)
     }
 
-    override suspend fun translate(historyId: String, segments: List<TranscriptSegment>, targetLanguage: String, targetLanguageName: String?, observer: LlmTaskObserver): List<TranscriptSegment> {
+    override suspend fun translate(
+        historyId: String,
+        segments: List<TranscriptSegment>,
+        targetLanguage: String,
+        targetLanguageName: String?,
+        observer: LlmTaskObserver,
+        sourceLanguage: String?,
+        context: String?,
+        keywords: String?,
+        replacementSets: List<TextReplacementSet>,
+    ): List<TranscriptSegment> {
         val taskId = "android-translate-$historyId"
-        val request = FfiTranslateSegmentsRequest(taskId, config(), segments.map { FfiLlmSegmentInput(it.id, it.text) }, 80uL, targetLanguage, targetLanguageName, null, null, null)
+        val ffiConfig = resolveFfiConfig(LlmFeatureSlot.TRANSLATION)
+        val replacementsJson = replacementSets
+            .takeIf { it.isNotEmpty() }
+            ?.let { UniffiVocabularyConfigAdapter.serializeReplacementSets(it).toString() }
+        val request = FfiTranslateSegmentsRequest(
+            taskId = taskId,
+            config = ffiConfig,
+            segments = segments.map { FfiLlmSegmentInput(it.id, it.text) },
+            chunkSize = 80uL,
+            targetLanguage = targetLanguage,
+            targetLanguageName = targetLanguageName,
+            context = context?.trim()?.takeIf { it.isNotEmpty() },
+            keywords = keywords?.trim()?.takeIf { it.isNotEmpty() },
+            sourceLanguage = sourceLanguage?.trim()?.takeIf { it.isNotEmpty() },
+            postProcessReplacementsJson = replacementsJson,
+        )
         val final = try {
-            callLlm { bindings.runTranslate(request, observer(taskId, observer)) }
-        } finally {
-            request.destroy()
+            callLlm { bindings.runTranslate(request, observer(observer)) }
+        } catch (error: LlmTaskException) {
+            observer.onState(com.sona.android.application.llm.LlmTaskState.Failed(com.sona.android.application.llm.LlmTaskKind.TRANSLATE, error.category))
+            throw error
         }
-        val byId = runCatching { json.parseToJsonElement(final.resultJson).jsonArray.associate { it.jsonObject["id"]!!.jsonPrimitive.content to it.jsonObject["translation"]!!.jsonPrimitive.content } }
-            .getOrElse { throw LlmTaskException(mapLlmFailure(it), it) }
-        if (byId.size != segments.size || segments.any { it.id !in byId || byId[it.id].isNullOrBlank() }) throw LlmTaskException(LlmFailureCategory.INVALID_RESPONSE)
-        return segments.map { it.copy(translation = byId[it.id]) }
+        val byId = parseJsonOrThrowInvalidResponse {
+            json.parseToJsonElement(final.resultJson).jsonArray.associate {
+                val item = it.jsonObject
+                item.getValue("id").jsonPrimitive.content to item.getValue("translation").jsonPrimitive.content
+            }
+        }
+        return segments.map { segment ->
+            val translated = byId[segment.id]?.takeIf { it.isNotBlank() }
+                ?: throw LlmTaskException(LlmFailureCategory.INVALID_RESPONSE)
+            segment.copy(translation = translated)
+        }
     }
 
-    override suspend fun polish(historyId: String, segments: List<TranscriptSegment>, observer: LlmTaskObserver): List<TranscriptSegment> {
+    override suspend fun polish(
+        historyId: String,
+        segments: List<TranscriptSegment>,
+        observer: LlmTaskObserver,
+        context: String?,
+        keywords: String?,
+        mode: LlmPolishMode?,
+    ): List<TranscriptSegment> {
         val taskId = "android-polish-$historyId"
-        val request = FfiPolishSegmentsRequest(taskId, config(), segments.map { FfiLlmSegmentInput(it.id, it.text) }, 80uL, null, null, null)
+        val ffiConfig = resolveFfiConfig(LlmFeatureSlot.POLISH)
+        val request = FfiPolishSegmentsRequest(
+            taskId = taskId,
+            config = ffiConfig,
+            segments = segments.map { FfiLlmSegmentInput(it.id, it.text) },
+            chunkSize = 80uL,
+            context = context?.trim()?.takeIf { it.isNotEmpty() },
+            keywords = keywords?.trim()?.takeIf { it.isNotEmpty() },
+            mode = mode?.toFfi(),
+        )
         val final = try {
-            callLlm { bindings.runPolish(request, observer(taskId, observer)) }
-        } finally {
-            request.destroy()
+            callLlm { bindings.runPolish(request, observer(observer)) }
+        } catch (error: LlmTaskException) {
+            observer.onState(com.sona.android.application.llm.LlmTaskState.Failed(com.sona.android.application.llm.LlmTaskKind.POLISH, error.category))
+            throw error
         }
-        val byId = runCatching { json.parseToJsonElement(final.resultJson).jsonArray.associate { it.jsonObject["id"]!!.jsonPrimitive.content to it.jsonObject["text"]!!.jsonPrimitive.content } }
-            .getOrElse { throw LlmTaskException(mapLlmFailure(it), it) }
-        if (byId.size != segments.size || segments.any { it.id !in byId || byId[it.id].isNullOrBlank() }) throw LlmTaskException(LlmFailureCategory.INVALID_RESPONSE)
-        return segments.map { it.copy(text = byId[it.id].orEmpty()) }
+        val byId = parseJsonOrThrowInvalidResponse {
+            json.parseToJsonElement(final.resultJson).jsonArray.associate {
+                val item = it.jsonObject
+                item.getValue("id").jsonPrimitive.content to item.getValue("text").jsonPrimitive.content
+            }
+        }
+        return segments.map { segment ->
+            val polished = byId[segment.id]?.takeIf { it.isNotBlank() }
+                ?: throw LlmTaskException(LlmFailureCategory.INVALID_RESPONSE)
+            segment.copy(text = polished)
+        }
     }
 
-    private fun config() = FfiLlmConfig(configuration.providerId, strategy(configuration.strategy), configuration.baseUrl, secretFactory(apiKey), configuration.model, configuration.apiPath, configuration.apiVersion, configuration.appId, configuration.apiRegion, null, null, null, 60uL)
+    private suspend fun resolveFfiConfig(slot: LlmFeatureSlot): FfiLlmConfig {
+        val (configuration, apiKey) = configResolver(slot)
+        if (!configuration.validate(apiKey)) {
+            throw LlmTaskException(LlmFailureCategory.NOT_CONFIGURED)
+        }
+        return toFfiLlmConfig(configuration, apiKey, secretFactory)
+    }
 
     private suspend fun <T> callLlm(block: suspend () -> T): T = try {
         block()
@@ -140,32 +242,121 @@ class UniffiLlmAdapter internal constructor(
         throw LlmTaskException(mapLlmFailure(error), error)
     }
 
-    private fun observer(taskId: String, delegate: LlmTaskObserver) = object : FfiLlmTaskObserver {
-        override fun onProgress(event: FfiLlmTaskProgress) = delegate.onState(com.sona.android.application.llm.LlmTaskState.Running(event.taskType.toKind(), com.sona.android.application.llm.LlmTaskProgress(event.completedChunks.toLong(), event.totalChunks.toLong())))
+    private inline fun <T> parseJsonOrThrowInvalidResponse(block: () -> T): T = try {
+        block()
+    } catch (error: LlmTaskException) {
+        throw error
+    } catch (error: Throwable) {
+        throw LlmTaskException(LlmFailureCategory.INVALID_RESPONSE, error)
+    }
+
+    private fun observer(delegate: LlmTaskObserver) = object : FfiLlmTaskObserver {
+        override fun onProgress(event: FfiLlmTaskProgress) = delegate.onState(
+            com.sona.android.application.llm.LlmTaskState.Running(
+                event.taskType.toKind(),
+                com.sona.android.application.llm.LlmTaskProgress(event.completedChunks.toLong(), event.totalChunks.toLong()),
+            ),
+        )
+
         override fun onChunk(event: FfiLlmTaskChunk) = when (event) {
-            is FfiLlmTaskChunk.Items -> delegate.onState(com.sona.android.application.llm.LlmTaskState.Running(event.taskType.toKind(), com.sona.android.application.llm.LlmTaskProgress(event.chunkIndex.toLong() + 1, event.totalChunks.toLong()), event.itemsJson))
-            is FfiLlmTaskChunk.Text -> delegate.onState(com.sona.android.application.llm.LlmTaskState.Running(event.taskType.toKind(), com.sona.android.application.llm.LlmTaskProgress(event.chunkIndex.toLong() + 1, event.totalChunks.toLong()), event.text))
+            is FfiLlmTaskChunk.Items -> delegate.onState(
+                com.sona.android.application.llm.LlmTaskState.Running(
+                    event.taskType.toKind(),
+                    com.sona.android.application.llm.LlmTaskProgress(event.chunkIndex.toLong() + 1, event.totalChunks.toLong()),
+                    event.itemsJson,
+                ),
+            )
+            is FfiLlmTaskChunk.Text -> delegate.onState(
+                com.sona.android.application.llm.LlmTaskState.Running(
+                    event.taskType.toKind(),
+                    com.sona.android.application.llm.LlmTaskProgress(event.chunkIndex.toLong() + 1, event.totalChunks.toLong()),
+                    event.text,
+                ),
+            )
         }
-        override fun onText(event: FfiLlmTaskText) = delegate.onState(com.sona.android.application.llm.LlmTaskState.Running(event.taskType.toKind(), com.sona.android.application.llm.LlmTaskProgress(0, 0), event.text))
-        override fun onFinal(event: uniffi.sona_uniffi_bind.FfiLlmTaskFinal) = delegate.onState(com.sona.android.application.llm.LlmTaskState.Succeeded(event.taskType.toKind()))
+
+        override fun onText(event: FfiLlmTaskText) = delegate.onState(
+            com.sona.android.application.llm.LlmTaskState.Running(
+                event.taskType.toKind(),
+                com.sona.android.application.llm.LlmTaskProgress(0, 0),
+                event.text,
+            ),
+        )
+
+        override fun onFinal(event: FfiLlmTaskFinal) = delegate.onState(
+            com.sona.android.application.llm.LlmTaskState.Succeeded(event.taskType.toKind()),
+        )
     }
 
     private companion object {
         val json = Json { ignoreUnknownKeys = true }
-        fun strategy(value: String): FfiLlmProviderStrategy = runCatching { FfiLlmProviderStrategy.valueOf(value.uppercase().replace('-', '_')) }.getOrElse { FfiLlmProviderStrategy.OPEN_AI_COMPATIBLE }
-        fun FfiLlmTaskType.toKind() = when (this) { FfiLlmTaskType.POLISH -> com.sona.android.application.llm.LlmTaskKind.POLISH; FfiLlmTaskType.TRANSLATE -> com.sona.android.application.llm.LlmTaskKind.TRANSLATE; FfiLlmTaskType.SUMMARY -> com.sona.android.application.llm.LlmTaskKind.SUMMARY }
+
+        fun LlmPolishMode.toFfi(): FfiPolishMode = when (this) {
+            LlmPolishMode.CLEAN -> FfiPolishMode.CLEAN
+            LlmPolishMode.VERBATIM -> FfiPolishMode.VERBATIM
+            LlmPolishMode.FORMAL -> FfiPolishMode.FORMAL
+        }
+
+        fun FfiLlmTaskType.toKind() = when (this) {
+            FfiLlmTaskType.POLISH -> com.sona.android.application.llm.LlmTaskKind.POLISH
+            FfiLlmTaskType.TRANSLATE -> com.sona.android.application.llm.LlmTaskKind.TRANSLATE
+            FfiLlmTaskType.SUMMARY -> com.sona.android.application.llm.LlmTaskKind.SUMMARY
+        }
+
         fun sha256(value: String): String = MessageDigest.getInstance("SHA-256")
             .digest(value.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
     }
 }
 
+internal fun toFfiLlmConfig(
+    configuration: LlmConfig,
+    apiKey: String,
+    secretFactory: (String) -> FfiSecret = { FfiSecret(it) },
+): FfiLlmConfig = FfiLlmConfig(
+    providerId = configuration.providerId,
+    strategy = ffiStrategyFor(configuration.strategy),
+    baseUrl = configuration.baseUrl,
+    apiKey = secretFactory(apiKey),
+    model = configuration.model,
+    apiPath = configuration.apiPath,
+    apiVersion = configuration.apiVersion,
+    appId = configuration.appId,
+    apiRegion = configuration.apiRegion,
+    temperature = configuration.temperature,
+    reasoningEnabled = configuration.reasoningEnabled,
+    reasoningLevel = configuration.reasoningLevel,
+    timeoutSeconds = (configuration.timeoutSeconds ?: DEFAULT_LLM_TIMEOUT_SECONDS.toLong()).toULong(),
+)
+
+internal fun ffiStrategyFor(value: String): FfiLlmProviderStrategy {
+    val normalized = value.trim().uppercase().replace('-', '_')
+    return when (normalized) {
+        "OPEN_AI", "OPENAI" -> FfiLlmProviderStrategy.OPEN_AI
+        "OPEN_AI_RESPONSES", "OPENAI_RESPONSES" -> FfiLlmProviderStrategy.OPEN_AI_RESPONSES
+        "AZURE_OPEN_AI", "AZURE_OPENAI" -> FfiLlmProviderStrategy.AZURE_OPEN_AI
+        "OPENROUTER", "OPEN_ROUTER" -> FfiLlmProviderStrategy.OPEN_ROUTER
+        "HUGGINGFACE", "HUGGING_FACE" -> FfiLlmProviderStrategy.HUGGING_FACE
+        "DEEPINFRA", "DEEP_INFRA" -> FfiLlmProviderStrategy.DEEP_INFRA
+        "FRIENDLIAI", "FRIENDLI_AI" -> FfiLlmProviderStrategy.FRIENDLI_AI
+        "OPEN_AI_COMPATIBLE", "OPENAI_COMPATIBLE" -> FfiLlmProviderStrategy.OPEN_AI_COMPATIBLE
+        "OPEN_AI_COMPATIBLE_CUSTOM_PATH", "OPENAI_COMPATIBLE_CUSTOM_PATH" -> FfiLlmProviderStrategy.OPEN_AI_COMPATIBLE_CUSTOM_PATH
+        else -> runCatching { FfiLlmProviderStrategy.valueOf(normalized) }
+            .getOrElse { FfiLlmProviderStrategy.OPEN_AI_COMPATIBLE }
+    }
+}
+
 fun resolveLlmStrategy(providerId: String): String = when (providerId.lowercase()) {
+    "open_ai", "openai" -> "OPEN_AI"
     "anthropic" -> "ANTHROPIC"
     "ollama" -> "OLLAMA"
     "gemini" -> "GEMINI"
     "azure_openai", "azure_open_ai" -> "AZURE_OPEN_AI"
     "open_ai_responses", "openai_responses" -> "OPEN_AI_RESPONSES"
+    "openrouter", "open_router" -> "OPEN_ROUTER"
+    "huggingface", "hugging_face" -> "HUGGING_FACE"
+    "deepinfra", "deep_infra" -> "DEEP_INFRA"
+    "friendliai", "friendli_ai" -> "FRIENDLI_AI"
     "perplexity" -> "PERPLEXITY"
     "copilot" -> "COPILOT"
     "google_translate" -> "GOOGLE_TRANSLATE"
@@ -176,7 +367,7 @@ fun resolveLlmStrategy(providerId: String): String = when (providerId.lowercase(
     "deeplx" -> "DEEPLX"
     "baidu_translate" -> "BAIDU_TRANSLATE"
     "youdao_translate" -> "YOUDAO_TRANSLATE"
-    "open_ai_compatible_custom_path" -> "OPEN_AI_COMPATIBLE_CUSTOM_PATH"
+    "open_ai_compatible_custom_path", "openai_compatible_custom_path" -> "OPEN_AI_COMPATIBLE_CUSTOM_PATH"
     else -> {
         val candidate = providerId.uppercase().replace('-', '_')
         if (runCatching { FfiLlmProviderStrategy.valueOf(candidate) }.isSuccess) {

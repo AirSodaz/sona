@@ -10,6 +10,8 @@ import com.sona.android.application.recording.StreamingTranscriptionEvent
 import com.sona.android.application.recording.StreamingTranscriptionRequest
 import com.sona.android.application.recording.TranscriptTimingLevel
 import com.sona.android.application.recording.TranscriptTimingSource
+import com.sona.android.application.vocabulary.TextReplacementRule
+import com.sona.android.application.vocabulary.TextReplacementSet
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
@@ -351,6 +353,42 @@ class UniffiStreamingTranscriptionAdapterTest {
         override fun close() {
             calls += "close"
         }
+    }
+
+    @Test
+    fun `streaming request serializes vocabulary hotwords and textReplacementSets`() = runTest {
+        val bindings = FakeStreamingBindings()
+        val request = StreamingTranscriptionRequest(
+            recordingId = "rec-vocab",
+            engine = StreamingEngineConfig.LocalSherpa(
+                LocalSherpaConfig(
+                    modelPath = "/models/sherpa",
+                    numThreads = 2,
+                    modelType = "zipformer",
+                    hotwords = "Existing",
+                ),
+            ),
+            language = "auto",
+            enableItn = true,
+            hotwords = "Sona :2.0\nDeepSeek",
+            textReplacementSets = listOf(
+                TextReplacementSet(
+                    id = "unified-replacements",
+                    name = "Unified Replacements",
+                    enabled = true,
+                    ignoreCase = false,
+                    rules = listOf(TextReplacementRule(id = "r1", from = "gpui", to = "GPUI")),
+                ),
+            ),
+        )
+
+        UniffiStreamingTranscriptionAdapter(bindings).open(request).close()
+        val root = parseJsonObject(checkNotNull(bindings.requestJson), "request")
+        val hotwords = root.string("hotwords")
+        assertEquals("Existing\nSona :2.0\nDeepSeek", hotwords)
+        val postprocess = root.getValue("postprocessOptions").jsonObject
+        val sets = postprocess.getValue("textReplacementSets").toString()
+        assertEquals(true, sets.contains("GPUI"))
     }
 }
 

@@ -271,6 +271,7 @@ internal fun LibraryDetailScreen(
     onTranslate: (String, String?) -> Unit = { _, _ -> },
     onPolish: () -> Unit = {},
     onRetryLlm: () -> Unit = {},
+    aiWorkspaceOptionsActions: AiWorkspaceOptionsActions = AiWorkspaceOptionsActions(),
     onConfigureLlm: () -> Unit = {},
     onClearLlmConfigurationPrompt: () -> Unit = {},
     appLanguage: AppLanguage = AppLanguage.SYSTEM,
@@ -914,6 +915,7 @@ internal fun LibraryDetailScreen(
                                 onTranslate = onTranslate,
                                 onPolish = onPolish,
                                 onRetryLlm = onRetryLlm,
+                                optionsActions = aiWorkspaceOptionsActions,
                                 modifier = Modifier.padding(horizontal = 4.dp),
                                 extraBottomPadding = contentBottomPadding,
                             )

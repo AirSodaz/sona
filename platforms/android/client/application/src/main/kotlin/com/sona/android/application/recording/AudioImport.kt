@@ -33,6 +33,7 @@ data class AudioImportJob(
     val id: String,
     val target: AudioImportTarget,
     val engine: AudioImportEngine,
+    val projectId: String? = null,
 )
 
 enum class AudioImportStage {
@@ -291,6 +292,7 @@ class RunAudioImport(
     private val onlineTranscription: OnlineBatchTranscriptionPort,
     private val history: ImportedRecordingHistoryPort,
     private val onlineConfigs: OnlineAsrConfigPort? = null,
+    private val vocabularyConfig: com.sona.android.application.vocabulary.VocabularyConfigPort? = null,
 ) {
     suspend operator fun invoke(
         job: AudioImportJob,
@@ -329,7 +331,7 @@ class RunAudioImport(
 
         progress.onProgress(AudioImportStage.TRANSCRIBING, null)
         var warning = false
-        val segments = try {
+        val rawSegments = try {
             when (val engine = job.engine) {
                 is AudioImportEngine.Local -> transcribeLocal(job, engine, prepared)
                 is AudioImportEngine.Online -> transcribeOnline(engine, prepared)
@@ -351,6 +353,17 @@ class RunAudioImport(
             }
             warning = true
             emptyList()
+        }
+        val segments = if (rawSegments.isNotEmpty() && vocabularyConfig != null) {
+            try {
+                vocabularyConfig.applyTextReplacementsToSegments(rawSegments, projectId = job.projectId)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                rawSegments
+            }
+        } else {
+            rawSegments
         }
 
         if (target is AudioImportTarget.ExistingRecording) {
@@ -428,17 +441,28 @@ class RunAudioImport(
     }
 
     private suspend fun transcribeLocal(
-        @Suppress("UNUSED_PARAMETER") job: AudioImportJob,
+        job: AudioImportJob,
         engine: AudioImportEngine.Local,
         prepared: PreparedImportedAudio,
     ): List<TranscriptSegment> {
         val model = recognitionSettings.load().installedModels.firstOrNull { it.id == engine.modelId }
             ?.takeIf { it.supports(AsrMode.BATCH) }
             ?: throw AudioImportPortException(AudioImportFailure.CONFIGURATION)
+        val resolvedHotwords = try {
+            vocabularyConfig?.resolveTermsForProject(projectId = job.projectId)?.hotwordsText
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            null
+        }
+        val mergedHotwords = listOfNotNull(
+            model.config.hotwords?.trim()?.takeIf(String::isNotEmpty),
+            resolvedHotwords?.trim()?.takeIf(String::isNotEmpty),
+        ).distinct().joinToString("\n").takeIf { it.isNotEmpty() }
         return localTranscription.transcribe(
             LocalBatchTranscriptionRequest(
                 audioPath = prepared.normalizedWavPath,
-                config = model.config,
+                config = model.config.copy(hotwords = mergedHotwords),
                 language = "auto",
                 enableItn = true,
             ),

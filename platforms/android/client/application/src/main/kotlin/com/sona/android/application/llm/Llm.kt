@@ -1,6 +1,7 @@
 package com.sona.android.application.llm
 
 import com.sona.android.application.recording.TranscriptSegment
+import com.sona.android.application.vocabulary.TextReplacementSet
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 
@@ -23,6 +24,10 @@ data class LlmConfig(
     val configured: Boolean = false,
     val appId: String? = null,
     val apiRegion: String? = null,
+    val temperature: Float? = null,
+    val reasoningEnabled: Boolean? = null,
+    val reasoningLevel: String? = null,
+    val timeoutSeconds: Long? = null,
 ) {
     fun requiresApiKey(): Boolean =
         providerId.lowercase() !in KEYLESS_PROVIDERS &&
@@ -30,16 +35,50 @@ data class LlmConfig(
 
     fun validate(apiKey: String?): Boolean {
         val trimmedBaseUrl = baseUrl.trim()
+        val effectiveModel = if (providerId.lowercase() in TRANSLATION_NO_MODEL_PROVIDERS) {
+            model.ifBlank { providerId }
+        } else {
+            model
+        }
+        val effectiveUrlValid = if (providerId.equals("amazon_bedrock", ignoreCase = true) ||
+            strategy.equals("AMAZON_BEDROCK", ignoreCase = true)
+        ) {
+            trimmedBaseUrl.isNotEmpty() || !apiRegion.isNullOrBlank()
+        } else {
+            trimmedBaseUrl.startsWith("https://") || trimmedBaseUrl.startsWith("http://")
+        }
         return providerId.isNotBlank() &&
             strategy.isNotBlank() &&
-            (trimmedBaseUrl.startsWith("https://") || trimmedBaseUrl.startsWith("http://")) &&
-            model.isNotBlank() &&
+            effectiveUrlValid &&
+            effectiveModel.isNotBlank() &&
             (!requiresApiKey() || !apiKey.isNullOrBlank())
     }
 
     private companion object {
-        val KEYLESS_PROVIDERS = setOf("ollama", "local", "google_translate_free")
-        val KEYLESS_STRATEGIES = setOf("OLLAMA", "GOOGLE_TRANSLATE_FREE")
+        val KEYLESS_PROVIDERS = setOf(
+            "ollama",
+            "local",
+            "lm_studio",
+            "llamafile",
+            "vllm",
+            "laya",
+            "google_translate_free",
+            "libre_translate",
+            "deeplx",
+        )
+        val KEYLESS_STRATEGIES = setOf(
+            "OLLAMA",
+            "LOCAL",
+            "LM_STUDIO",
+            "LLAMAFILE",
+            "VLLM",
+            "LAYA",
+            "GOOGLE_TRANSLATE_FREE",
+            "LIBRE_TRANSLATE",
+            "DEEPLX",
+        )
+        val TRANSLATION_NO_MODEL_PROVIDERS = LlmProviderCatalog.TRANSLATION_ONLY_DESCRIPTORS
+            .mapTo(mutableSetOf()) { it.id }
     }
 }
 
@@ -65,10 +104,21 @@ class LlmTaskException(
 
 data class LlmSummary(val templateId: String, val content: String, val generatedAt: String, val sourceFingerprint: String)
 
+interface LlmCredentialStorePort {
+    val credentialChanges: Flow<Long>
+    suspend fun loadApiKey(providerId: String): String?
+    suspend fun listConfiguredProviderIds(): Set<String>
+    suspend fun saveProviderApiKey(providerId: String, apiKey: String)
+    suspend fun clearProviderApiKey(providerId: String)
+    suspend fun clearAll()
+}
+
 interface LlmConfigurationPort {
     val providers: Flow<List<LlmProvider>>
     val configuration: Flow<LlmConfig>
+    val serviceSettings: Flow<LlmServiceSettings> get() = emptyFlow()
     val credentialChanges: Flow<Long> get() = emptyFlow()
+
     suspend fun save(config: LlmConfig, apiKey: String)
     suspend fun loadApiKey(): String?
     suspend fun loadApiKey(providerId: String): String?
@@ -76,15 +126,96 @@ interface LlmConfigurationPort {
     suspend fun saveProviderApiKey(providerId: String, apiKey: String)
     suspend fun clearProviderApiKey(providerId: String)
     suspend fun clear()
+
+    suspend fun currentServiceSettings(): LlmServiceSettings = LlmServiceSettings()
+    suspend fun resolveConfigForFeature(slot: LlmFeatureSlot): LlmConfig? = null
+    suspend fun saveProviderConfiguration(
+        providerId: String,
+        setting: LlmProviderSetting,
+        apiKey: String? = null,
+        clearApiKey: Boolean = false,
+    ) {}
+
+    suspend fun saveFeatureBinding(slot: LlmFeatureSlot, binding: LlmFeatureBinding) {}
+    suspend fun setActiveProvider(providerId: String) {}
+    suspend fun upsertProviderModels(providerId: String, entries: List<LlmModelEntry>) {}
+    suspend fun removeModel(entryId: String) {}
+    suspend fun addCustomProvider(
+        name: String,
+        strategy: LlmCustomProviderStrategy,
+        setting: LlmProviderSetting = LlmProviderSetting(),
+        apiKey: String? = null,
+    ): LlmCustomProvider = LlmCustomProvider(id = "", name = name, strategy = strategy)
+
+    suspend fun updateCustomProvider(
+        id: String,
+        name: String,
+        strategy: LlmCustomProviderStrategy,
+    ) {}
+
+    suspend fun removeCustomProvider(id: String) {}
+    suspend fun saveRequestTimeoutSeconds(timeoutSeconds: Int) {}
+}
+
+interface LlmRuntimeCatalogPort {
+    suspend fun fetchProviderModels(
+        providerId: String,
+        setting: LlmProviderSetting,
+        apiKey: String,
+    ): List<LlmDiscoveredModel>
+
+    suspend fun describeModel(
+        providerId: String,
+        setting: LlmProviderSetting,
+        model: String,
+        apiKey: String,
+    ): LlmModelMetadata?
+
+    suspend fun testProviderConnection(
+        providerId: String,
+        setting: LlmProviderSetting,
+        model: String,
+        apiKey: String,
+    ): Long
 }
 
 interface LlmTaskPort {
-    suspend fun summarize(historyId: String, segments: List<TranscriptSegment>, template: LlmSummaryTemplate, observer: LlmTaskObserver): LlmSummary
-    suspend fun translate(historyId: String, segments: List<TranscriptSegment>, targetLanguage: String, targetLanguageName: String?, observer: LlmTaskObserver): List<TranscriptSegment>
-    suspend fun polish(historyId: String, segments: List<TranscriptSegment>, observer: LlmTaskObserver): List<TranscriptSegment>
+    suspend fun summarize(
+        historyId: String,
+        segments: List<TranscriptSegment>,
+        template: LlmSummaryTemplate,
+        observer: LlmTaskObserver,
+    ): LlmSummary
+
+    suspend fun translate(
+        historyId: String,
+        segments: List<TranscriptSegment>,
+        targetLanguage: String,
+        targetLanguageName: String?,
+        observer: LlmTaskObserver,
+        sourceLanguage: String? = null,
+        context: String? = null,
+        keywords: String? = null,
+        replacementSets: List<TextReplacementSet> = emptyList(),
+    ): List<TranscriptSegment>
+
+    suspend fun polish(
+        historyId: String,
+        segments: List<TranscriptSegment>,
+        observer: LlmTaskObserver,
+        context: String? = null,
+        keywords: String? = null,
+        mode: LlmPolishMode? = null,
+    ): List<TranscriptSegment>
 }
 
-data class LlmSummaryTemplate(val id: String = "general", val name: String = "General", val instructions: String = "Summarize the transcript clearly.")
+data class LlmSummaryTemplate(
+    val id: String = "general",
+    val name: String = "General",
+    val instructions: String = "1. A short overview paragraph.\n" +
+        "2. A concise list of key points.\n" +
+        "3. Follow-up items or next steps only if they are supported by the transcript.",
+)
 
 fun interface LlmTaskObserver {
     fun onState(state: LlmTaskState)
@@ -97,3 +228,8 @@ interface LlmHistorySummaryPort {
     suspend fun createSnapshot(historyId: String, reason: com.sona.android.application.library.TranscriptSnapshotReason)
     suspend fun commitTranscript(historyId: String, baseSegments: List<TranscriptSegment>, segments: List<TranscriptSegment>)
 }
+
+fun currentUtcIsoTimestamp(): String =
+    java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US).apply {
+        timeZone = java.util.TimeZone.getTimeZone("UTC")
+    }.format(java.util.Date())

@@ -1,0 +1,361 @@
+package com.sona.android.app.feature.library
+
+import com.sona.android.app.MainDispatcherRule
+import com.sona.android.application.data.FileTransferPort
+import com.sona.android.application.data.TranscriptExportFormat
+import com.sona.android.application.data.TranscriptExportMode
+import com.sona.android.application.data.TranscriptExportPort
+import com.sona.android.application.data.TranscriptExportRequest
+import com.sona.android.application.data.TranscriptExportResult
+import com.sona.android.application.library.CreateProjectRequest
+import com.sona.android.application.library.HistoryItem
+import com.sona.android.application.library.HistoryItemKind
+import com.sona.android.application.library.HistoryItemStatus
+import com.sona.android.application.library.HistoryScope
+import com.sona.android.application.library.HistoryWorkspaceCounts
+import com.sona.android.application.library.HistoryWorkspacePage
+import com.sona.android.application.library.HistoryWorkspacePort
+import com.sona.android.application.library.HistoryWorkspaceQuery
+import com.sona.android.application.library.HistoryWorkspaceSummary
+import com.sona.android.application.library.ProjectRecord
+import com.sona.android.application.library.ProjectWorkspacePort
+import com.sona.android.application.library.TranscriptSnapshot
+import com.sona.android.application.library.TranscriptSnapshotReason
+import com.sona.android.application.llm.LlmConfig
+import com.sona.android.application.llm.LlmConfigurationPort
+import com.sona.android.application.llm.LlmFeatureSlot
+import com.sona.android.application.llm.LlmHistorySummaryPort
+import com.sona.android.application.llm.LlmPolishMode
+import com.sona.android.application.llm.LlmProvider
+import com.sona.android.application.llm.LlmSummary
+import com.sona.android.application.llm.LlmSummaryTemplate
+import com.sona.android.application.llm.LlmTaskObserver
+import com.sona.android.application.llm.LlmTaskPort
+import com.sona.android.application.recording.ActiveBatchCredential
+import com.sona.android.application.recording.BatchCredentialResolverPort
+import com.sona.android.application.recording.CompleteLiveDraftRequest
+import com.sona.android.application.recording.CreateLiveDraftRequest
+import com.sona.android.application.recording.HistoryRecordingSummary
+import com.sona.android.application.recording.OnlineBatchCredential
+import com.sona.android.application.recording.OnlineBatchTranscriptionPort
+import com.sona.android.application.recording.OnlineBatchTranscriptionRequest
+import com.sona.android.application.recording.OnlineBatchTranscriptionResult
+import com.sona.android.application.recording.RecordingDestination
+import com.sona.android.application.recording.RecordingDraft
+import com.sona.android.application.recording.RecordingHistoryPort
+import com.sona.android.application.recording.TranscribeRecordingWithCloud
+import com.sona.android.application.recording.TranscriptSegment
+import com.sona.android.application.vocabulary.DictionaryScopeTarget
+import com.sona.android.application.vocabulary.DictionaryTermInput
+import com.sona.android.application.vocabulary.DictionaryTermTarget
+import com.sona.android.application.vocabulary.KnownProjectRef
+import com.sona.android.application.vocabulary.PolishCustomPreset
+import com.sona.android.application.vocabulary.PolishKeywordSet
+import com.sona.android.application.vocabulary.ResolvedVocabularyTerms
+import com.sona.android.application.vocabulary.SummaryCustomTemplate
+import com.sona.android.application.vocabulary.TextReplacementRule
+import com.sona.android.application.vocabulary.TextReplacementSet
+import com.sona.android.application.vocabulary.VocabularyConfigPort
+import com.sona.android.application.vocabulary.VocabularySettingsSnapshot
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class LibraryViewModelAiTest {
+    @get:Rule
+    val mainDispatcherRule = MainDispatcherRule()
+
+    @Test
+    fun `executes summary templates translation options polish modes and summary editing`() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val segments = listOf(TranscriptSegment("s1", "raw sona", 0.0, 1.0, true))
+            val historyWorkspace = FakeHistoryWorkspace(segments)
+            val llmTasks = RecordingLlmTaskPort()
+            val llmHistory = FakeLlmHistoryPort()
+            val llmConfig = FakeFeatureLlmConfigurationPort()
+            val vocabConfig = FakeVocabPort()
+
+            val vm = LibraryViewModel(
+                library = historyWorkspace,
+                transcribeRecordingWithCloud = TranscribeRecordingWithCloud(
+                    credentials = object : BatchCredentialResolverPort {
+                        override suspend fun load(providerId: String): OnlineBatchCredential? = null
+                        override suspend fun loadActive(): ActiveBatchCredential? = null
+                    },
+                    transcription = OnlineBatchTranscriptionPort {
+                        OnlineBatchTranscriptionResult(emptyList(), 0.0, 0uL, "")
+                    },
+                    history = object : RecordingHistoryPort {
+                        override suspend fun createLiveDraft(request: CreateLiveDraftRequest) =
+                            RecordingDraft("", RecordingDestination(""))
+                        override suspend fun checkpointTranscript(historyId: String, segments: List<TranscriptSegment>) {}
+                        override suspend fun completeLiveDraft(request: CompleteLiveDraftRequest) =
+                            HistoryRecordingSummary(request.historyId)
+                        override suspend fun deleteDraft(historyId: String) {}
+                    },
+                ),
+                projects = object : ProjectWorkspacePort {
+                    override suspend fun listProjects(): List<ProjectRecord> = emptyList()
+                    override suspend fun createProject(request: CreateProjectRequest): ProjectRecord =
+                        throw UnsupportedOperationException()
+                    override suspend fun renameProject(projectId: String, name: String): ProjectRecord? = null
+                    override suspend fun deleteProject(projectId: String) {}
+                },
+                exporter = TranscriptExportPort { request ->
+                    TranscriptExportResult(request.outputPath, 0L)
+                },
+                files = object : FileTransferPort {
+                    override suspend fun stageImport(sourceUri: String) = ""
+                    override suspend fun publishExport(stagedPath: String, destinationUri: String) {}
+                    override suspend fun createExportStagingPath(fileName: String) = fileName
+                    override suspend fun cleanup(path: String) {}
+                    override suspend fun publishText(text: String, destinationUri: String) {}
+                },
+                llmTasks = llmTasks,
+                llmHistory = llmHistory,
+                llmConfiguration = llmConfig,
+                vocabularyConfig = vocabConfig,
+            )
+
+            vm.loadTranscript("h-1")
+            advanceUntilIdle()
+
+            // Translation only configured via free translator; summary & polish unbound -> independent flags!
+            assertTrue(vm.state.value.llm.translationAvailable)
+            assertFalse(vm.state.value.llm.summaryAvailable)
+
+            // Enable summary & polish slots
+            llmConfig.enableSummaryAndPolish()
+            advanceUntilIdle()
+            assertTrue(vm.state.value.llm.summaryAvailable)
+            assertTrue(vm.state.value.llm.polishAvailable)
+
+            // Select custom summary template and summarize
+            vm.selectSummaryTemplate("tpl-custom")
+            vm.summarizeCurrent()
+            advanceUntilIdle()
+            assertEquals("tpl-custom", llmTasks.lastSummaryTemplate?.id)
+            assertEquals("Bullet instructions", llmTasks.lastSummaryTemplate?.instructions)
+
+            // Inline edit persisted summary
+            vm.updateSummaryContent("Edited summary text")
+            advanceUntilIdle()
+            assertEquals("Edited summary text", vm.state.value.llm.summary?.content)
+            assertEquals("Edited summary text", llmHistory.savedSummary?.content)
+
+            // Select source language & translate
+            vm.selectSourceLanguage("en")
+            vm.translateCurrent("ja", "Japanese")
+            advanceUntilIdle()
+            assertEquals("en", llmTasks.lastTranslateSourceLang)
+            assertEquals("ja", llmTasks.lastTranslateTargetLang)
+            assertEquals("UniFFI", llmTasks.lastTranslateKeywords)
+            assertEquals(1, llmTasks.lastTranslateReplacements.size)
+
+            // Select formal preset & polish
+            vm.selectPolishPreset("formal")
+            vm.polishCurrent()
+            advanceUntilIdle()
+            assertEquals(LlmPolishMode.FORMAL, llmTasks.lastPolishMode)
+            assertEquals("UniFFI", llmTasks.lastPolishKeywords)
+        }
+}
+
+private class FakeHistoryWorkspace(
+    private val segments: List<TranscriptSegment>,
+) : HistoryWorkspacePort {
+    override suspend fun query(request: HistoryWorkspaceQuery): HistoryWorkspacePage {
+        val item = HistoryItem(
+            historyId = "h-1",
+            title = "Recording",
+            timestampEpochMillis = 0L,
+            durationMillis = 1000L,
+            previewText = "raw sona",
+            status = HistoryItemStatus.COMPLETE,
+            kind = HistoryItemKind.RECORDING,
+            projectId = "proj-1",
+            audioAvailable = false,
+        )
+        return HistoryWorkspacePage(
+            items = listOf(item),
+            filteredItemCount = 1L,
+            hasMore = false,
+            summary = HistoryWorkspaceSummary(
+                totalItems = 1L,
+                totalDurationMillis = 1000L,
+                latestTimestampEpochMillis = 0L,
+                recordingCount = 1L,
+                batchCount = 0L,
+            ),
+            counts = HistoryWorkspaceCounts(1L, 0L, mapOf("proj-1" to 1L)),
+        )
+    }
+    override suspend fun loadTranscript(historyId: String): List<TranscriptSegment> = segments
+    override suspend fun listSnapshots(historyId: String): List<TranscriptSnapshot> = emptyList()
+    override suspend fun loadSnapshot(historyId: String, snapshotId: String) = null
+    override suspend fun updateTitle(historyId: String, title: String) {}
+    override suspend fun updateProjectAssignment(ids: List<String>, projectId: String?) {}
+    override suspend fun trash(ids: List<String>, deletedAtEpochMillis: Long) {}
+    override suspend fun restore(ids: List<String>) {}
+    override suspend fun purge(ids: List<String>) {}
+}
+
+private class FakeLlmHistoryPort : LlmHistorySummaryPort {
+    var savedSummary: LlmSummary? = null
+    override suspend fun loadSummary(historyId: String): LlmSummary? = savedSummary
+    override suspend fun saveSummary(historyId: String, summary: LlmSummary) {
+        savedSummary = summary
+    }
+    override suspend fun deleteSummary(historyId: String) {
+        savedSummary = null
+    }
+    override suspend fun createSnapshot(historyId: String, reason: TranscriptSnapshotReason) {}
+    override suspend fun commitTranscript(
+        historyId: String,
+        baseSegments: List<TranscriptSegment>,
+        segments: List<TranscriptSegment>,
+    ) {}
+}
+
+private class FakeFeatureLlmConfigurationPort : LlmConfigurationPort {
+    override val providers: Flow<List<LlmProvider>> = MutableStateFlow(emptyList())
+    private val config = MutableStateFlow(LlmConfig(configured = false))
+    override val configuration: Flow<LlmConfig> = config
+    private var allEnabled = false
+
+    fun enableSummaryAndPolish() {
+        allEnabled = true
+        config.value = config.value.copy(configured = true)
+    }
+
+    override suspend fun resolveConfigForFeature(slot: LlmFeatureSlot): LlmConfig? = when (slot) {
+        LlmFeatureSlot.TRANSLATION -> LlmConfig(
+            providerId = "google_translate_free",
+            strategy = "GOOGLE_TRANSLATE_FREE",
+            baseUrl = "https://translate.googleapis.com/translate_a/single",
+            model = "google_translate_free",
+            configured = true,
+        )
+        LlmFeatureSlot.SUMMARY, LlmFeatureSlot.POLISH -> if (allEnabled) {
+            LlmConfig(
+                providerId = "open_ai",
+                strategy = "OPEN_AI",
+                baseUrl = "https://api.openai.com",
+                model = "gpt-4o",
+                configured = true,
+            )
+        } else null
+    }
+
+    override suspend fun save(config: LlmConfig, apiKey: String) {}
+    override suspend fun loadApiKey(): String? = "sk-test"
+    override suspend fun loadApiKey(providerId: String): String? = "sk-test"
+    override suspend fun listConfiguredProviderIds(): Set<String> = emptySet()
+    override suspend fun saveProviderApiKey(providerId: String, apiKey: String) {}
+    override suspend fun clearProviderApiKey(providerId: String) {}
+    override suspend fun clear() {}
+}
+
+private class FakeVocabPort : VocabularyConfigPort {
+    override val settings: Flow<VocabularySettingsSnapshot> = MutableStateFlow(
+        VocabularySettingsSnapshot(
+            polishPresetId = "clean",
+            polishCustomPresets = listOf(PolishCustomPreset("p-custom", "Custom", "Formal context")),
+            polishKeywordSets = listOf(PolishKeywordSet("kw1", "Core", "UniFFI")),
+            translationLanguage = "zh",
+            summaryEnabled = true,
+            summaryTemplateId = "general",
+            summaryCustomTemplates = listOf(SummaryCustomTemplate("tpl-custom", "Brief", "Bullet instructions")),
+        ),
+    )
+
+    override suspend fun currentSettings() = VocabularySettingsSnapshot()
+    override suspend fun updateDictionaryContent(content: String, knownProjects: List<KnownProjectRef>) {}
+    override suspend fun addDictionaryTerm(input: DictionaryTermInput, scope: DictionaryScopeTarget, knownProjects: List<KnownProjectRef>) {}
+    override suspend fun updateDictionaryTerm(oldTarget: DictionaryTermTarget, newInput: DictionaryTermInput, scope: DictionaryScopeTarget, knownProjects: List<KnownProjectRef>) {}
+    override suspend fun removeDictionaryTerm(target: DictionaryTermTarget, scope: DictionaryScopeTarget, knownProjects: List<KnownProjectRef>) {}
+    override suspend fun savePolishPresetId(presetId: String) {}
+    override suspend fun upsertPolishCustomPreset(preset: PolishCustomPreset) {}
+    override suspend fun deletePolishCustomPreset(id: String) {}
+    override suspend fun savePolishKeywords(keywords: String) {}
+    override suspend fun upsertPolishKeywordSet(keywordSet: PolishKeywordSet) {}
+    override suspend fun deletePolishKeywordSet(id: String) {}
+    override suspend fun saveTranslationLanguage(languageCode: String) {}
+    override suspend fun saveSummaryEnabled(enabled: Boolean) {}
+    override suspend fun saveSummaryTemplateId(templateId: String) {}
+    override suspend fun upsertSummaryCustomTemplate(template: SummaryCustomTemplate) {}
+    override suspend fun deleteSummaryCustomTemplate(id: String) {}
+    override suspend fun resolveTermsForProject(projectId: String?, projectName: String?) =
+        ResolvedVocabularyTerms(
+            replacementRuleSets = listOf(
+                TextReplacementSet(
+                    id = "s1",
+                    name = "S1",
+                    enabled = true,
+                    ignoreCase = false,
+                    rules = listOf(TextReplacementRule("1", "sona", "Sona")),
+                ),
+            ),
+        )
+    override suspend fun testTextReplacements(text: String, projectId: String?, projectName: String?) = text
+    override suspend fun applyTextReplacementsToSegments(segments: List<TranscriptSegment>, projectId: String?, projectName: String?) = segments
+}
+
+private class RecordingLlmTaskPort : LlmTaskPort {
+    var lastSummaryTemplate: LlmSummaryTemplate? = null
+    var lastTranslateSourceLang: String? = null
+    var lastTranslateTargetLang: String? = null
+    var lastTranslateKeywords: String? = null
+    var lastTranslateReplacements: List<TextReplacementSet> = emptyList()
+    var lastPolishMode: LlmPolishMode? = null
+    var lastPolishKeywords: String? = null
+
+    override suspend fun summarize(
+        historyId: String,
+        segments: List<TranscriptSegment>,
+        template: LlmSummaryTemplate,
+        observer: LlmTaskObserver,
+    ): LlmSummary {
+        lastSummaryTemplate = template
+        return LlmSummary(template.id, "Generated", "2026-12-07T00:00:00Z", "fp")
+    }
+
+    override suspend fun translate(
+        historyId: String,
+        segments: List<TranscriptSegment>,
+        targetLanguage: String,
+        targetLanguageName: String?,
+        observer: LlmTaskObserver,
+        sourceLanguage: String?,
+        context: String?,
+        keywords: String?,
+        replacementSets: List<TextReplacementSet>,
+    ): List<TranscriptSegment> {
+        lastTranslateTargetLang = targetLanguage
+        lastTranslateSourceLang = sourceLanguage
+        lastTranslateKeywords = keywords
+        lastTranslateReplacements = replacementSets
+        return segments.map { it.copy(translation = "translated") }
+    }
+
+    override suspend fun polish(
+        historyId: String,
+        segments: List<TranscriptSegment>,
+        observer: LlmTaskObserver,
+        context: String?,
+        keywords: String?,
+        mode: LlmPolishMode?,
+    ): List<TranscriptSegment> {
+        lastPolishMode = mode
+        lastPolishKeywords = keywords
+        return segments.map { it.copy(text = "Polished Sona") }
+    }
+}

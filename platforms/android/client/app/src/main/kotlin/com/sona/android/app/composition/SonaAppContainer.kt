@@ -23,12 +23,13 @@ import com.sona.android.adapters.android.settings.AndroidGeneralSettingsReposito
 import com.sona.android.adapters.android.settings.AndroidLocalAsrDeviceCapabilities
 import com.sona.android.adapters.android.settings.AndroidNetworkStatus
 import com.sona.android.adapters.android.settings.AndroidRecognitionSettingsRepository
-import com.sona.android.adapters.android.llm.AndroidLlmConfigurationRepository
+import com.sona.android.adapters.android.llm.AndroidLlmCredentialStore
 import com.sona.android.adapters.android.sync.AndroidAppCredentialBridge
 import com.sona.android.adapters.android.sync.AndroidSyncSecretStore
 import com.sona.android.adapters.android.system.AndroidMonotonicClock
 import com.sona.android.adapters.android.system.UuidRecordingIdPort
 import com.sona.android.adapters.uniffi.bootstrap.UniffiSonaBootstrapAdapter
+import com.sona.android.adapters.uniffi.config.UniffiAppConfigStore
 import com.sona.android.adapters.uniffi.data.UniffiTranscriptExportAdapter
 import com.sona.android.adapters.uniffi.library.UniffiProjectWorkspaceAdapter
 import com.sona.android.adapters.uniffi.library.UniffiTranscriptEditorAdapter
@@ -42,7 +43,9 @@ import com.sona.android.adapters.uniffi.recording.UniffiLocalAsrModelStorageAdap
 import com.sona.android.adapters.uniffi.recording.UniffiLocalBatchTranscriptionAdapter
 import com.sona.android.adapters.uniffi.recording.UniffiRecordingHistoryAdapter
 import com.sona.android.adapters.uniffi.llm.UniffiLlmAdapter
-import com.sona.android.adapters.uniffi.llm.loadLlmProviders
+import com.sona.android.adapters.uniffi.llm.UniffiLlmCatalogAdapter
+import com.sona.android.adapters.uniffi.llm.UniffiLlmConfigAdapter
+import com.sona.android.adapters.uniffi.vocabulary.UniffiVocabularyConfigAdapter
 import com.sona.android.adapters.uniffi.recording.UniffiStreamingProviderCatalogAdapter
 import com.sona.android.adapters.uniffi.recording.UniffiStreamingTranscriptionAdapter
 import com.sona.android.adapters.uniffi.settings.UniffiDiagnosticsAdapter
@@ -89,7 +92,11 @@ import com.sona.android.application.settings.NetworkStatusPort
 import com.sona.android.application.settings.StorageUsagePort
 import com.sona.android.application.sync.SyncSecretStorePort
 import com.sona.android.application.llm.LlmConfigurationPort
+import com.sona.android.application.llm.LlmFailureCategory
+import com.sona.android.application.llm.LlmRuntimeCatalogPort
+import com.sona.android.application.llm.LlmTaskException
 import com.sona.android.application.llm.LlmTaskPort
+import com.sona.android.application.vocabulary.VocabularyConfigPort
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -139,14 +146,18 @@ class SonaAppContainer(context: Context) {
     private val onlineAsrCatalogAdapter = UniffiOnlineAsrCatalogAdapter()
     private val syncPolicyRepository = AndroidSyncPolicyRepository.create(appContext)
     private val syncScheduler = AndroidSyncScheduler.create(appContext, syncPolicyRepository)
-    private val onlineAsrConfigAdapter = UniffiOnlineAsrConfigAdapter(
+    private val appConfigStore = UniffiAppConfigStore(
         appDataDir = appDataDir,
         onLocalChange = syncScheduler::scheduleAfterLocalChange,
     )
+    private val onlineAsrConfigAdapter = UniffiOnlineAsrConfigAdapter(appConfigStore)
     private val batchCredentialRepository = AndroidBatchCredentialRepository.create(appContext)
-    private val llmConfigurationRepository = AndroidLlmConfigurationRepository.create(appContext, ::loadLlmProviders)
+    private val llmCredentialStore = AndroidLlmCredentialStore.create(appContext)
+    private val llmConfigAdapter = UniffiLlmConfigAdapter(appConfigStore, llmCredentialStore)
+    private val llmRuntimeCatalogAdapter = UniffiLlmCatalogAdapter(llmConfigAdapter)
+    private val vocabularyConfigAdapter = UniffiVocabularyConfigAdapter(appConfigStore)
     private val appCredentialBridge = AndroidAppCredentialBridge(
-        llmConfiguration = llmConfigurationRepository,
+        llmConfiguration = llmConfigAdapter,
         batchCredentialSettings = batchCredentialRepository,
         batchCredentialResolver = batchCredentialRepository,
     )
@@ -165,7 +176,7 @@ class SonaAppContainer(context: Context) {
     private val sync = UniffiSyncAdapter(
         appDataDir = appDataDir,
         onSyncDataChanged = {
-            onlineAsrConfigAdapter.refreshFromStore()
+            appConfigStore.reloadConfig()
             _syncDataChangedEvents.tryEmit(Unit)
         },
     )
@@ -220,21 +231,17 @@ class SonaAppContainer(context: Context) {
     val onlineAsrConfig: OnlineAsrConfigPort = onlineAsrConfigAdapter
     val batchCredentialSettings: BatchCredentialSettingsPort = batchCredentialRepository
     val batchCredentialResolver: BatchCredentialResolverPort = batchCredentialRepository
-    val llmConfiguration: LlmConfigurationPort = llmConfigurationRepository
-    val llmTasks: LlmTaskPort = object : LlmTaskPort {
-        private suspend fun adapter(): UniffiLlmAdapter {
-            val config = llmConfigurationRepository.configuration.first()
-            check(config.configured) { "LLM configuration is missing." }
-            val key = llmConfigurationRepository.loadApiKey().orEmpty()
-            if (config.requiresApiKey()) {
-                check(key.isNotBlank()) { "LLM API key is missing." }
-            }
-            return UniffiLlmAdapter(config, key)
-        }
-        override suspend fun summarize(historyId: String, segments: List<com.sona.android.application.recording.TranscriptSegment>, template: com.sona.android.application.llm.LlmSummaryTemplate, observer: com.sona.android.application.llm.LlmTaskObserver) = adapter().summarize(historyId, segments, template, observer)
-        override suspend fun translate(historyId: String, segments: List<com.sona.android.application.recording.TranscriptSegment>, targetLanguage: String, targetLanguageName: String?, observer: com.sona.android.application.llm.LlmTaskObserver) = adapter().translate(historyId, segments, targetLanguage, targetLanguageName, observer)
-        override suspend fun polish(historyId: String, segments: List<com.sona.android.application.recording.TranscriptSegment>, observer: com.sona.android.application.llm.LlmTaskObserver) = adapter().polish(historyId, segments, observer)
-    }
+    val llmConfiguration: LlmConfigurationPort = llmConfigAdapter
+    val llmRuntimeCatalog: LlmRuntimeCatalogPort = llmRuntimeCatalogAdapter
+    val vocabularyConfig: VocabularyConfigPort = vocabularyConfigAdapter
+    val llmTasks: LlmTaskPort = UniffiLlmAdapter(
+        configResolver = { slot ->
+            val resolved = llmConfigAdapter.resolveConfigForFeature(slot)
+                ?: throw LlmTaskException(LlmFailureCategory.NOT_CONFIGURED)
+            val key = llmConfigAdapter.loadApiKey(resolved.providerId).orEmpty()
+            resolved to key
+        },
+    )
     val syncSecrets: SyncSecretStorePort = syncSecretStore
     val syncOperations: SyncPort = sync
     val syncWork: SyncSchedulerPort = syncScheduler
@@ -254,6 +261,7 @@ class SonaAppContainer(context: Context) {
         history = history,
         onlineConfigs = onlineAsrConfigAdapter,
         recognitionSettings = recognitionSettingsRepository,
+        vocabularyConfig = vocabularyConfigAdapter,
     )
     private val runAudioImport = RunAudioImport(
         transcoder = audioTranscoder,
@@ -263,6 +271,7 @@ class SonaAppContainer(context: Context) {
         onlineTranscription = batchTranscription,
         history = history,
         onlineConfigs = onlineAsrConfigAdapter,
+        vocabularyConfig = vocabularyConfigAdapter,
     )
     val scheduleAudioImport = ScheduleAudioImport(
         recognitionSettings = recognitionSettingsRepository,
@@ -298,6 +307,7 @@ class SonaAppContainer(context: Context) {
             recordingIds = recordingIds,
             scope = scope,
             recognitionSettings = { recognitionSettingsRepository.load() },
+            vocabularyConfig = vocabularyConfigAdapter,
         )
 
     @SuppressLint("MissingPermission")
