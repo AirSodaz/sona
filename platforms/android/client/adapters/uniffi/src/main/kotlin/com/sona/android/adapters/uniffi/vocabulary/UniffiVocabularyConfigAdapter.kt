@@ -80,14 +80,7 @@ class UniffiVocabularyConfigAdapter internal constructor(
         content: String,
         knownProjects: List<KnownProjectRef>,
     ) {
-        val parsed = YamlDictionaryCodec.parse(content, knownProjects)
-        val syncedHotwords = YamlDictionaryCodec.toHotwordSets(parsed)
-        val syncedReplacements = YamlDictionaryCodec.toTextReplacementSets(parsed)
-        updateRootKeys(
-            "dictionaryContent" to JsonPrimitiveString(content),
-            "hotwordSets" to serializeHotwordSets(syncedHotwords),
-            "textReplacementSets" to serializeReplacementSets(syncedReplacements),
-        )
+        updateDictionaryWithTransform(knownProjects) { content }
     }
 
     override suspend fun addDictionaryTerm(
@@ -95,14 +88,14 @@ class UniffiVocabularyConfigAdapter internal constructor(
         scope: DictionaryScopeTarget,
         knownProjects: List<KnownProjectRef>,
     ) {
-        val current = currentSettings()
-        val updatedContent = YamlDictionaryCodec.addTerm(
-            content = current.dictionaryContent,
-            input = input,
-            scope = scope,
-            knownProjects = knownProjects,
-        )
-        updateDictionaryContent(updatedContent, knownProjects)
+        updateDictionaryWithTransform(knownProjects) { currentContent ->
+            YamlDictionaryCodec.addTerm(
+                content = currentContent,
+                input = input,
+                scope = scope,
+                knownProjects = knownProjects,
+            )
+        }
     }
 
     override suspend fun updateDictionaryTerm(
@@ -111,15 +104,15 @@ class UniffiVocabularyConfigAdapter internal constructor(
         scope: DictionaryScopeTarget,
         knownProjects: List<KnownProjectRef>,
     ) {
-        val current = currentSettings()
-        val updatedContent = YamlDictionaryCodec.updateTerm(
-            content = current.dictionaryContent,
-            oldTarget = oldTarget,
-            newInput = newInput,
-            scope = scope,
-            knownProjects = knownProjects,
-        )
-        updateDictionaryContent(updatedContent, knownProjects)
+        updateDictionaryWithTransform(knownProjects) { currentContent ->
+            YamlDictionaryCodec.updateTerm(
+                content = currentContent,
+                oldTarget = oldTarget,
+                newInput = newInput,
+                scope = scope,
+                knownProjects = knownProjects,
+            )
+        }
     }
 
     override suspend fun removeDictionaryTerm(
@@ -127,14 +120,14 @@ class UniffiVocabularyConfigAdapter internal constructor(
         scope: DictionaryScopeTarget,
         knownProjects: List<KnownProjectRef>,
     ) {
-        val current = currentSettings()
-        val updatedContent = YamlDictionaryCodec.removeTerm(
-            content = current.dictionaryContent,
-            target = target,
-            scope = scope,
-            knownProjects = knownProjects,
-        )
-        updateDictionaryContent(updatedContent, knownProjects)
+        updateDictionaryWithTransform(knownProjects) { currentContent ->
+            YamlDictionaryCodec.removeTerm(
+                content = currentContent,
+                target = target,
+                scope = scope,
+                knownProjects = knownProjects,
+            )
+        }
     }
 
     override suspend fun savePolishPresetId(presetId: String) {
@@ -143,51 +136,51 @@ class UniffiVocabularyConfigAdapter internal constructor(
     }
 
     override suspend fun upsertPolishCustomPreset(preset: PolishCustomPreset) {
-        val current = currentSettings().polishCustomPresets
         val trimmedId = preset.id.trim().ifEmpty { "custom-${System.currentTimeMillis()}" }
         val normalized = preset.copy(
             id = trimmedId,
             name = preset.name.trim(),
             context = preset.context.trim(),
         )
-        val next = current.filterNot { it.id == trimmedId } + normalized
-        updateRootKeys("polishCustomPresets" to serializePolishPresets(next))
+        mutateWithSnapshot { snapshot ->
+            val next = snapshot.polishCustomPresets.filterNot { it.id == trimmedId } + normalized
+            listOf("polishCustomPresets" to serializePolishPresets(next))
+        }
     }
 
     override suspend fun deletePolishCustomPreset(id: String) {
-        val current = currentSettings()
-        val next = current.polishCustomPresets.filterNot { it.id == id }
-        val nextPresetId = if (current.polishPresetId == id) {
-            DEFAULT_POLISH_PRESET_ID
-        } else {
-            current.polishPresetId
+        mutateWithSnapshot { snapshot ->
+            val next = snapshot.polishCustomPresets.filterNot { it.id == id }
+            val nextPresetId = if (snapshot.polishPresetId == id) {
+                DEFAULT_POLISH_PRESET_ID
+            } else {
+                snapshot.polishPresetId
+            }
+            listOf(
+                "polishCustomPresets" to serializePolishPresets(next),
+                "polishPresetId" to JsonPrimitiveString(nextPresetId),
+            )
         }
-        updateRootKeys(
-            "polishCustomPresets" to serializePolishPresets(next),
-            "polishPresetId" to JsonPrimitiveString(nextPresetId),
-        )
-    }
-
-    override suspend fun savePolishKeywords(keywords: String) {
-        updateRootKeys("polishKeywords" to JsonPrimitiveString(keywords.trim()))
     }
 
     override suspend fun upsertPolishKeywordSet(keywordSet: PolishKeywordSet) {
-        val current = currentSettings().polishKeywordSets
         val trimmedId = keywordSet.id.trim().ifEmpty { "kw-${System.currentTimeMillis()}" }
         val normalized = keywordSet.copy(
             id = trimmedId,
             name = keywordSet.name.trim(),
             keywords = keywordSet.keywords.trim(),
         )
-        val next = current.filterNot { it.id == trimmedId } + normalized
-        updateRootKeys("polishKeywordSets" to serializePolishKeywordSets(next))
+        mutateWithSnapshot { snapshot ->
+            val next = snapshot.polishKeywordSets.filterNot { it.id == trimmedId } + normalized
+            listOf("polishKeywordSets" to serializePolishKeywordSets(next))
+        }
     }
 
     override suspend fun deletePolishKeywordSet(id: String) {
-        val current = currentSettings().polishKeywordSets
-        val next = current.filterNot { it.id == id }
-        updateRootKeys("polishKeywordSets" to serializePolishKeywordSets(next))
+        mutateWithSnapshot { snapshot ->
+            val next = snapshot.polishKeywordSets.filterNot { it.id == id }
+            listOf("polishKeywordSets" to serializePolishKeywordSets(next))
+        }
     }
 
     override suspend fun saveTranslationLanguage(languageCode: String) {
@@ -212,29 +205,31 @@ class UniffiVocabularyConfigAdapter internal constructor(
     }
 
     override suspend fun upsertSummaryCustomTemplate(template: SummaryCustomTemplate) {
-        val current = currentSettings().summaryCustomTemplates
         val trimmedId = template.id.trim().ifEmpty { "tpl-${System.currentTimeMillis()}" }
         val normalized = template.copy(
             id = trimmedId,
             name = template.name.trim(),
             instructions = template.instructions.trim(),
         )
-        val next = current.filterNot { it.id == trimmedId } + normalized
-        updateRootKeys("summaryCustomTemplates" to serializeSummaryTemplates(next))
+        mutateWithSnapshot { snapshot ->
+            val next = snapshot.summaryCustomTemplates.filterNot { it.id == trimmedId } + normalized
+            listOf("summaryCustomTemplates" to serializeSummaryTemplates(next))
+        }
     }
 
     override suspend fun deleteSummaryCustomTemplate(id: String) {
-        val current = currentSettings()
-        val next = current.summaryCustomTemplates.filterNot { it.id == id }
-        val nextTemplateId = if (current.summaryTemplateId == id) {
-            DEFAULT_SUMMARY_TEMPLATE_ID
-        } else {
-            current.summaryTemplateId
+        mutateWithSnapshot { snapshot ->
+            val next = snapshot.summaryCustomTemplates.filterNot { it.id == id }
+            val nextTemplateId = if (snapshot.summaryTemplateId == id) {
+                DEFAULT_SUMMARY_TEMPLATE_ID
+            } else {
+                snapshot.summaryTemplateId
+            }
+            listOf(
+                "summaryCustomTemplates" to serializeSummaryTemplates(next),
+                "summaryTemplateId" to JsonPrimitiveString(nextTemplateId),
+            )
         }
-        updateRootKeys(
-            "summaryCustomTemplates" to serializeSummaryTemplates(next),
-            "summaryTemplateId" to JsonPrimitiveString(nextTemplateId),
-        )
     }
 
     override suspend fun resolveTermsForProject(
@@ -296,6 +291,41 @@ class UniffiVocabularyConfigAdapter internal constructor(
         val ruleSetsJson = serializeReplacementSets(resolved.replacementRuleSets).toString()
         bindings.applyTextReplacementsToSegments(segments.map { it.toFfi() }, ruleSetsJson)
             .map { it.toApplication() }
+    }
+
+    private suspend fun updateDictionaryWithTransform(
+        knownProjects: List<KnownProjectRef>,
+        transform: (String) -> String,
+    ) {
+        mutateWithSnapshot { snapshot ->
+            val updatedContent = transform(snapshot.dictionaryContent)
+            val parsed = YamlDictionaryCodec.parse(updatedContent, knownProjects)
+            val syncedHotwords = YamlDictionaryCodec.toHotwordSets(parsed)
+            val syncedReplacements = YamlDictionaryCodec.toTextReplacementSets(parsed)
+            listOf(
+                "dictionaryContent" to JsonPrimitiveString(updatedContent),
+                "hotwordSets" to serializeHotwordSets(syncedHotwords),
+                "textReplacementSets" to serializeReplacementSets(syncedReplacements),
+            )
+        }
+    }
+
+    private suspend fun mutateWithSnapshot(
+        transform: (VocabularySettingsSnapshot) -> List<Pair<String, kotlinx.serialization.json.JsonElement>>,
+    ) {
+        appConfigStore.update { root ->
+            val snapshot = parseVocabularySettings(root)
+            val updates = transform(snapshot)
+            val keys = updates.map { it.first }.toSet()
+            buildJsonObject {
+                root.forEach { (key, value) ->
+                    if (key !in keys) put(key, value)
+                }
+                updates.forEach { (key, value) ->
+                    put(key, value)
+                }
+            }
+        }
     }
 
     private suspend fun updateRootKeys(vararg pairs: Pair<String, kotlinx.serialization.json.JsonElement>) {
@@ -392,9 +422,10 @@ class UniffiVocabularyConfigAdapter internal constructor(
             val obj = element as? JsonObject ?: return@mapNotNull null
             val id = obj["id"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf(String::isNotEmpty) ?: return@mapNotNull null
             val name = obj["name"]?.jsonPrimitive?.contentOrNull?.trim()?.ifEmpty { null } ?: id
+            val enabled = obj["enabled"]?.jsonPrimitive?.booleanOrNull ?: true
             val keywords = obj["keywords"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
             if (keywords.isEmpty()) return@mapNotNull null
-            PolishKeywordSet(id = id, name = name, keywords = keywords)
+            PolishKeywordSet(id = id, name = name, keywords = keywords, enabled = enabled)
         }
 
     private fun parseSummaryTemplates(array: JsonArray?): List<SummaryCustomTemplate> =
@@ -478,6 +509,7 @@ class UniffiVocabularyConfigAdapter internal constructor(
                     buildJsonObject {
                         put("id", set.id)
                         put("name", set.name)
+                        put("enabled", set.enabled)
                         put("keywords", set.keywords)
                     },
                 )

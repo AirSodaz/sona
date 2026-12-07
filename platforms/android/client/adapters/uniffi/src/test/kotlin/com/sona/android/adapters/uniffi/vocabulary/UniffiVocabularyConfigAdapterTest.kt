@@ -104,7 +104,8 @@ class UniffiVocabularyConfigAdapterTest {
 
             adapter.upsertPolishCustomPreset(PolishCustomPreset("preset-dev", "Dev", "Keep identifiers"))
             adapter.savePolishPresetId("preset-dev")
-            adapter.upsertPolishKeywordSet(PolishKeywordSet("kw-1", "Rust", "UniFFI, Cargo"))
+            adapter.upsertPolishKeywordSet(PolishKeywordSet("kw-1", "Rust", "UniFFI, Cargo", enabled = true))
+            adapter.upsertPolishKeywordSet(PolishKeywordSet("kw-2", "Disabled", "SecretTerm", enabled = false))
             adapter.saveTranslationLanguage("ja")
             adapter.upsertSummaryCustomTemplate(SummaryCustomTemplate("tpl-1", "Daily", "Bullets only"))
             adapter.saveSummaryTemplateId("tpl-1")
@@ -118,5 +119,12 @@ class UniffiVocabularyConfigAdapterTest {
             assertEquals("Bullets only", snapshot.resolveSummaryTemplate().instructions)
             assertFalse(snapshot.summaryEnabled)
             assertEquals("UniFFI, Cargo", snapshot.combinedPolishKeywords())
+            assertFalse(snapshot.polishKeywordSets.first { it.id == "kw-2" }.enabled)
+            val root = Json.parseToJsonElement(storedJson!!).jsonObject
+            assertFalse(
+                root["polishKeywordSets"]!!.jsonArray
+                    .first { it.jsonObject["id"]!!.jsonPrimitive.content == "kw-2" }
+                    .jsonObject["enabled"]!!.jsonPrimitive.content.toBoolean(),
+            )
         }
 }

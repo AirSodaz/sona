@@ -157,6 +157,48 @@ class LlmSettingsViewModelTest {
             assertFalse("open_ai" in vm.state.value.configuredCredentialIds)
             assertEquals(180, vm.state.value.serviceSettings.requestTimeoutSeconds)
         }
+
+    @Test
+    fun `checks appId requirement and resets default apiPath when custom provider strategy changes`() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val repo = FakeLlmConfigurationPort(defaultProviders)
+            val vm = LlmSettingsViewModel(repo)
+            advanceUntilIdle()
+
+            vm.openProvider("baidu_translate")
+            advanceUntilIdle()
+            vm.updateDraftApiKey("secret-only")
+            vm.saveEditingProvider()
+            advanceUntilIdle()
+            val baidu = vm.state.value.descriptorFor("baidu_translate")!!
+            assertFalse(vm.state.value.isProviderConfigured(baidu))
+
+            vm.updateProviderSetting(vm.state.value.draftProviderSetting.copy(appId = "app-1"))
+            vm.saveEditingProvider()
+            advanceUntilIdle()
+            assertTrue(vm.state.value.isProviderConfigured(baidu))
+
+            vm.saveCustomProvider(
+                id = null,
+                name = "GW",
+                strategy = LlmCustomProviderStrategy.OPENAI_COMPATIBLE,
+                apiHost = "https://gw.example.com",
+                apiKey = "sk-gw",
+            )
+            advanceUntilIdle()
+            val customId = vm.state.value.serviceSettings.customProviders.keys.single()
+            assertEquals("/v1/chat/completions", vm.state.value.serviceSettings.providers[customId]?.apiPath)
+
+            vm.saveCustomProvider(
+                id = customId,
+                name = "GW",
+                strategy = LlmCustomProviderStrategy.OPENAI_RESPONSES,
+                apiHost = "https://gw.example.com",
+                apiKey = "",
+            )
+            advanceUntilIdle()
+            assertEquals("/v1/responses", vm.state.value.serviceSettings.providers[customId]?.apiPath)
+        }
 }
 
 private class FakeLlmConfigurationPort(
@@ -229,13 +271,28 @@ private class FakeLlmConfigurationPort(
     ): LlmCustomProvider {
         val id = "custom-${mutableSettings.value.customProviders.size + 1}"
         val custom = LlmCustomProvider(id = id, name = name, strategy = strategy)
+        val defaultPath = setting.apiPath ?: when (strategy) {
+            LlmCustomProviderStrategy.OPENAI_RESPONSES -> "/v1/responses"
+            LlmCustomProviderStrategy.OPENAI_COMPATIBLE -> "/v1/chat/completions"
+            else -> null
+        }
         if (!apiKey.isNullOrBlank()) keys[id] = apiKey
         mutableSettings.value = mutableSettings.value.copy(
             customProviders = mutableSettings.value.customProviders + (id to custom),
-            providers = mutableSettings.value.providers + (id to setting),
+            providers = mutableSettings.value.providers + (id to setting.copy(apiPath = defaultPath)),
         )
         changes.value += 1
         return custom
+    }
+    override suspend fun updateCustomProvider(
+        id: String,
+        name: String,
+        strategy: LlmCustomProviderStrategy,
+    ) {
+        val existing = mutableSettings.value.customProviders[id] ?: return
+        mutableSettings.value = mutableSettings.value.copy(
+            customProviders = mutableSettings.value.customProviders + (id to existing.copy(name = name, strategy = strategy)),
+        )
     }
     override suspend fun removeCustomProvider(id: String) {
         keys.remove(id)

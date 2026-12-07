@@ -776,7 +776,6 @@
     <string name="vocabulary_polish_add_keywords">新增关键词组</string>
     <string name="vocabulary_polish_keywords_name">分组名称</string>
     <string name="vocabulary_polish_keywords_hint">关键词或专有名词（支持逗号或换行分隔）</string>
-    <string name="vocabulary_polish_legacy_keywords">通用补充关键词</string>
     <string name="vocabulary_translation_summary_header">翻译与总结预设</string>
     <string name="vocabulary_default_target_language">默认目标语言</string>
     <string name="vocabulary_search_language">搜索语言名称或代码</string>

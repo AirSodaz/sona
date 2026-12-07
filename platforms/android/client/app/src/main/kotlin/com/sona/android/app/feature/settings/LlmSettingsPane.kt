@@ -775,15 +775,13 @@ private fun ProviderConfigSheet(
                     }
                 }
 
-                if (configuredModels.isNotEmpty() || state.testModelDraft.isNotBlank()) {
-                    OutlinedTextField(
-                        value = state.testModelDraft,
-                        onValueChange = actions.onTestModelChanged,
-                        label = { Text(stringResource(R.string.llm_test_model_label)) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
+                OutlinedTextField(
+                    value = state.testModelDraft,
+                    onValueChange = actions.onTestModelChanged,
+                    label = { Text(stringResource(R.string.llm_test_model_label)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
 
             // Test status card
@@ -791,13 +789,16 @@ private fun ProviderConfigSheet(
                 ConnectionTestBanner(testState)
             }
 
+            val hasTestTarget = descriptor.category == LlmProviderCategory.TRANSLATION ||
+                state.testModelDraft.isNotBlank() ||
+                configuredModels.isNotEmpty()
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 OutlinedButton(
                     onClick = { actions.onTestProviderConnection(descriptor.id) },
-                    enabled = testState !is LlmConnectionTestState.Testing,
+                    enabled = hasTestTarget && testState !is LlmConnectionTestState.Testing,
                     modifier = Modifier.weight(1f),
                 ) {
                     Icon(Icons.Rounded.Bolt, null, Modifier.size(18.dp))

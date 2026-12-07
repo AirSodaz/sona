@@ -155,4 +155,29 @@ class UniffiLlmConfigAdapterTest {
             assertNull(credStore.loadApiKey(custom.id))
             assertFalse(adapter.serviceSettings.first().customProviders.containsKey(custom.id))
         }
+
+    @Test
+    fun `unconfigured install reports legacy configuration false even with google_translate_free default`() =
+        runTest {
+            var storedJson: String? = null
+            val store = UniffiAppConfigStore(
+                appDataDir = "/data/test",
+                onLocalChange = {},
+                bindings = object : UniffiAppConfigBindings {
+                    override fun loadConfigJson(appDataDir: String): String? = storedJson
+                    override fun saveConfigJson(appDataDir: String, configJson: String) {
+                        storedJson = configJson
+                    }
+                },
+            )
+            val adapter = UniffiLlmConfigAdapter(
+                appConfigStore = store,
+                credentialStore = FakeCredentialStore(),
+                catalogLoader = UniffiLlmProviderCatalogLoader { emptyList() },
+            )
+            assertFalse(adapter.configuration.first().configured)
+            assertNull(adapter.resolveConfigForFeature(LlmFeatureSlot.SUMMARY))
+            assertNull(adapter.resolveConfigForFeature(LlmFeatureSlot.TRANSLATION))
+            assertNull(adapter.resolveConfigForFeature(LlmFeatureSlot.POLISH))
+        }
 }

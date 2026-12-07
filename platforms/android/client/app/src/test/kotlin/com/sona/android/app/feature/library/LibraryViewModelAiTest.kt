@@ -128,9 +128,15 @@ class LibraryViewModelAiTest {
             vm.loadTranscript("h-1")
             advanceUntilIdle()
 
-            // Translation only configured via free translator; summary & polish unbound -> independent flags!
+            // Translation only configured; summary & polish unbound -> independent flags and needsConfiguration!
             assertTrue(vm.state.value.llm.translationAvailable)
             assertFalse(vm.state.value.llm.summaryAvailable)
+            assertFalse(vm.state.value.llm.polishAvailable)
+
+            vm.summarizeCurrent()
+            advanceUntilIdle()
+            assertTrue(vm.state.value.llm.needsConfiguration)
+            vm.clearLlmConfigurationPrompt()
 
             // Enable summary & polish slots
             llmConfig.enableSummaryAndPolish()
@@ -151,13 +157,15 @@ class LibraryViewModelAiTest {
             assertEquals("Edited summary text", vm.state.value.llm.summary?.content)
             assertEquals("Edited summary text", llmHistory.savedSummary?.content)
 
-            // Select source language & translate
+            // Select source language & translate (uses dictionary hotwords, not polish context/keywords)
             vm.selectSourceLanguage("en")
+            vm.selectPolishPreset("p-custom")
             vm.translateCurrent("ja", "Japanese")
             advanceUntilIdle()
             assertEquals("en", llmTasks.lastTranslateSourceLang)
             assertEquals("ja", llmTasks.lastTranslateTargetLang)
-            assertEquals("UniFFI", llmTasks.lastTranslateKeywords)
+            assertEquals(null, llmTasks.lastTranslateContext)
+            assertEquals("Sona", llmTasks.lastTranslateKeywords)
             assertEquals(1, llmTasks.lastTranslateReplacements.size)
 
             // Select formal preset & polish
@@ -285,7 +293,6 @@ private class FakeVocabPort : VocabularyConfigPort {
     override suspend fun savePolishPresetId(presetId: String) {}
     override suspend fun upsertPolishCustomPreset(preset: PolishCustomPreset) {}
     override suspend fun deletePolishCustomPreset(id: String) {}
-    override suspend fun savePolishKeywords(keywords: String) {}
     override suspend fun upsertPolishKeywordSet(keywordSet: PolishKeywordSet) {}
     override suspend fun deletePolishKeywordSet(id: String) {}
     override suspend fun saveTranslationLanguage(languageCode: String) {}
@@ -295,6 +302,8 @@ private class FakeVocabPort : VocabularyConfigPort {
     override suspend fun deleteSummaryCustomTemplate(id: String) {}
     override suspend fun resolveTermsForProject(projectId: String?, projectName: String?) =
         ResolvedVocabularyTerms(
+            hotwords = listOf("Sona"),
+            hotwordsText = "Sona",
             replacementRuleSets = listOf(
                 TextReplacementSet(
                     id = "s1",
@@ -313,6 +322,7 @@ private class RecordingLlmTaskPort : LlmTaskPort {
     var lastSummaryTemplate: LlmSummaryTemplate? = null
     var lastTranslateSourceLang: String? = null
     var lastTranslateTargetLang: String? = null
+    var lastTranslateContext: String? = null
     var lastTranslateKeywords: String? = null
     var lastTranslateReplacements: List<TextReplacementSet> = emptyList()
     var lastPolishMode: LlmPolishMode? = null
@@ -341,6 +351,7 @@ private class RecordingLlmTaskPort : LlmTaskPort {
     ): List<TranscriptSegment> {
         lastTranslateTargetLang = targetLanguage
         lastTranslateSourceLang = sourceLanguage
+        lastTranslateContext = context
         lastTranslateKeywords = keywords
         lastTranslateReplacements = replacementSets
         return segments.map { it.copy(translation = "translated") }

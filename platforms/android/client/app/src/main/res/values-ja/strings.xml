@@ -776,7 +776,6 @@
     <string name="vocabulary_polish_add_keywords">キーワードセットを追加</string>
     <string name="vocabulary_polish_keywords_name">セット名</string>
     <string name="vocabulary_polish_keywords_hint">キーワード（カンマまたは改行区切り）</string>
-    <string name="vocabulary_polish_legacy_keywords">既定のグローバルキーワード</string>
     <string name="vocabulary_translation_summary_header">翻訳と要約テンプレート</string>
     <string name="vocabulary_default_target_language">既定の翻訳先言語</string>
     <string name="vocabulary_search_language">言語名またはコードを検索</string>

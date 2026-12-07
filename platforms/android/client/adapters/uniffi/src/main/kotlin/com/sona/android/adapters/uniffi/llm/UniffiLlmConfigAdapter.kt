@@ -259,24 +259,6 @@ class UniffiLlmConfigAdapter internal constructor(
             .replace(Regex("[^a-z0-9]+"), "-")
             .trim('-')
             .ifEmpty { "provider" }
-        val existing = currentServiceSettings()
-        var candidateId = "custom-$baseSlug"
-        var suffix = 2
-        while (existing.customProviders.containsKey(candidateId) ||
-            existing.providers.containsKey(candidateId)
-        ) {
-            candidateId = "custom-$baseSlug-$suffix"
-            suffix += 1
-        }
-        val custom = LlmCustomProvider(
-            id = candidateId,
-            name = trimmedName,
-            strategy = strategy,
-            createdAt = nowIsoString(),
-        )
-        if (!apiKey.isNullOrBlank()) {
-            credentialStore.saveProviderApiKey(candidateId, apiKey.trim())
-        }
         val defaultSetting = setting.copy(
             apiPath = setting.apiPath ?: when (strategy) {
                 LlmCustomProviderStrategy.OPENAI_RESPONSES -> "/v1/responses"
@@ -284,12 +266,32 @@ class UniffiLlmConfigAdapter internal constructor(
                 else -> null
             },
         )
+        var createdProvider: LlmCustomProvider? = null
         mutateLlmSettings { current ->
+            var candidateId = "custom-$baseSlug"
+            var suffix = 2
+            while (current.customProviders.containsKey(candidateId) ||
+                current.providers.containsKey(candidateId)
+            ) {
+                candidateId = "custom-$baseSlug-$suffix"
+                suffix += 1
+            }
+            val custom = LlmCustomProvider(
+                id = candidateId,
+                name = trimmedName,
+                strategy = strategy,
+                createdAt = nowIsoString(),
+            )
+            createdProvider = custom
             current.copy(
                 activeProvider = candidateId,
                 customProviders = current.customProviders + (candidateId to custom),
                 providers = current.providers + (candidateId to defaultSetting),
             )
+        }
+        val custom = checkNotNull(createdProvider)
+        if (!apiKey.isNullOrBlank()) {
+            credentialStore.saveProviderApiKey(custom.id, apiKey.trim())
         }
         return custom
     }
@@ -456,9 +458,10 @@ class UniffiLlmConfigAdapter internal constructor(
         for (slot in listOf(LlmFeatureSlot.SUMMARY, LlmFeatureSlot.POLISH, LlmFeatureSlot.TRANSLATION)) {
             val resolved = buildFeatureLlmConfig(settings, slot)
             if (resolved != null) {
-                val hasSecret = !resolved.requiresApiKey() ||
-                    !credentialStore.loadApiKey(resolved.providerId).isNullOrBlank()
-                return resolved.copy(configured = hasSecret && resolved.model.isNotBlank())
+                val apiKey = credentialStore.loadApiKey(resolved.providerId)
+                if (resolved.validate(apiKey)) {
+                    return resolved.copy(configured = true)
+                }
             }
         }
         val activeId = settings.activeProvider
@@ -471,11 +474,6 @@ class UniffiLlmConfigAdapter internal constructor(
             ?: descriptor?.let(LlmProviderCatalog::createDefaultProviderSetting)
             ?: LlmProviderSetting()
         val firstModel = LlmProviderCatalog.defaultModelForProvider(activeId, settings)
-        val hasSecret = if (descriptor == null) {
-            !credentialStore.loadApiKey(activeId).isNullOrBlank()
-        } else {
-            !descriptor.requiresApiKey || !credentialStore.loadApiKey(activeId).isNullOrBlank()
-        }
         return LlmConfig(
             providerId = activeId,
             strategy = descriptor?.strategy ?: "open_ai_compatible",
@@ -483,7 +481,7 @@ class UniffiLlmConfigAdapter internal constructor(
             model = firstModel,
             apiPath = providerSetting.apiPath ?: descriptor?.defaultApiPath,
             apiVersion = providerSetting.apiVersion ?: descriptor?.defaultApiVersion,
-            configured = hasSecret && firstModel.isNotBlank(),
+            configured = false,
             appId = providerSetting.appId,
             apiRegion = providerSetting.apiRegion,
             timeoutSeconds = settings.requestTimeoutSeconds.toLong(),

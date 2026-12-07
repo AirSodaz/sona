@@ -66,13 +66,14 @@ data class LlmSettingsUiState(
     fun isProviderConfigured(descriptor: LlmProviderDescriptor): Boolean {
         val setting = serviceSettings.providers[descriptor.id]
         val hasSecret = !descriptor.requiresApiKey || descriptor.id in configuredCredentialIds
+        val hasAppId = !descriptor.requiresAppId || !setting?.appId.isNullOrBlank()
         val hasModels = descriptor.category == com.sona.android.application.llm.LlmProviderCategory.TRANSLATION ||
             serviceSettings.modelsForProvider(descriptor.id).isNotEmpty()
         val hasEndpoint = !descriptor.editableApiHost ||
             !setting?.apiHost.isNullOrBlank() ||
             descriptor.defaultApiHost.isNotBlank() ||
             (descriptor.supportsRegion && !setting?.apiRegion.isNullOrBlank())
-        return hasSecret && hasEndpoint && (setting != null || descriptor.id == "google_translate_free" || hasModels)
+        return hasSecret && hasAppId && hasEndpoint && (setting != null || descriptor.id == "google_translate_free" || hasModels)
     }
 
     fun availableModelsForFeature(slot: LlmFeatureSlot): List<LlmModelEntry> {
@@ -539,11 +540,32 @@ class LlmSettingsViewModel(
                     )
                     created.id
                 } else {
-                    repository.updateCustomProvider(id, name, strategy)
+                    val oldCustom = mutableState.value.serviceSettings.customProviders[id]
                     val existing = mutableState.value.serviceSettings.providers[id] ?: LlmProviderSetting()
+                    val oldDefaultPath = when (oldCustom?.strategy) {
+                        LlmCustomProviderStrategy.OPENAI_RESPONSES -> "/v1/responses"
+                        LlmCustomProviderStrategy.OPENAI_COMPATIBLE -> "/v1/chat/completions"
+                        else -> null
+                    }
+                    val newDefaultPath = when (strategy) {
+                        LlmCustomProviderStrategy.OPENAI_RESPONSES -> "/v1/responses"
+                        LlmCustomProviderStrategy.OPENAI_COMPATIBLE -> "/v1/chat/completions"
+                        else -> null
+                    }
+                    val updatedApiPath = if (oldCustom != null && oldCustom.strategy != strategy &&
+                        (existing.apiPath.isNullOrBlank() || existing.apiPath == oldDefaultPath)
+                    ) {
+                        newDefaultPath
+                    } else {
+                        existing.apiPath
+                    }
+                    repository.updateCustomProvider(id, name, strategy)
                     repository.saveProviderConfiguration(
                         providerId = id,
-                        setting = existing.copy(apiHost = apiHost.ifBlank { existing.apiHost }),
+                        setting = existing.copy(
+                            apiHost = apiHost.ifBlank { existing.apiHost },
+                            apiPath = updatedApiPath,
+                        ),
                         apiKey = apiKey.takeIf { it.isNotBlank() },
                     )
                     id

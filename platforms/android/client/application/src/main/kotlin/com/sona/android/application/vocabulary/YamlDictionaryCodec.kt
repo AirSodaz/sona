@@ -6,7 +6,9 @@ package com.sona.android.application.vocabulary
  */
 object YamlDictionaryCodec {
     private val ARROW_REGEX = Regex("\\s*(?:=>|->)\\s*")
-    private val PROJECT_HEADER_REGEX =
+    private val PROJECT_HEADER_PARSE_REGEX =
+        Regex("^(\\s{1,4})(?:[\"']?(.*?)[\"']?)(?:\\s*\\((?:id:)?([a-zA-Z0-9_-]+)\\))?\\s*:\\s*$")
+    private val PROJECT_HEADER_VALIDATE_REGEX =
         Regex("^(\\s{1,4})(?:[\"']?(.*?)[\"']?)(?:\\s*\\((?:id:)?([a-zA-Z0-9_-]+)\\))?\\s*(:?)\\s*$")
     private val HOTWORD_WEIGHT_REGEX = Regex("^(.*?)\\s*:([0-9.]+)$")
 
@@ -16,8 +18,18 @@ object YamlDictionaryCodec {
     }
 
     fun isVoiceTypingScopeName(name: String?): Boolean {
-        val normalized = name?.trim()?.lowercase().orEmpty()
-        return normalized == "voice typing" || normalized == "语音输入" || normalized == "语音输入法"
+        val trimmed = name?.trim().orEmpty()
+        if (trimmed.isEmpty()) return false
+        val normalized = trimmed.lowercase()
+        return normalized == "voice typing" ||
+            normalized == "voice-typing" ||
+            normalized == "voice_typing" ||
+            trimmed == "语音输入" ||
+            trimmed == "语音输入法" ||
+            trimmed == "語音輸入" ||
+            trimmed == "音声入力" ||
+            trimmed == "음성 입력" ||
+            trimmed == "음성입력"
     }
 
     fun isVoiceTypingScope(id: String? = null, name: String? = null): Boolean =
@@ -68,7 +80,7 @@ object YamlDictionaryCodec {
             }
 
             if (inProjectsSection) {
-                val projectHeaderMatch = PROJECT_HEADER_REGEX.find(rawLine)
+                val projectHeaderMatch = PROJECT_HEADER_PARSE_REGEX.find(rawLine)
                 if (projectHeaderMatch != null && !trimmed.startsWith("-")) {
                     val rawName = projectHeaderMatch.groupValues[2].trim()
                     val explicitId = projectHeaderMatch.groupValues[3].trim().takeIf { it.isNotEmpty() }
@@ -170,7 +182,7 @@ object YamlDictionaryCodec {
             }
 
             if (inProjectsSection) {
-                val match = PROJECT_HEADER_REGEX.find(rawLine)
+                val match = PROJECT_HEADER_VALIDATE_REGEX.find(rawLine)
                 if (match != null && !trimmed.startsWith("-")) {
                     val rawName = match.groupValues[2].trim()
                     val explicitId = match.groupValues[3].trim().takeIf { it.isNotEmpty() }
@@ -399,27 +411,70 @@ object YamlDictionaryCodec {
         scope: DictionaryScopeTarget,
         knownProjects: List<KnownProjectRef> = emptyList(),
     ): String {
-        val parsed = parse(content, knownProjects)
         val newTerm = buildTerm(input) ?: return content
-        val updated = when (scope) {
-            DictionaryScopeTarget.Global -> {
-                val filtered = parsed.globalTerms.filterNot { isSameTerm(it, newTerm) }
-                parsed.copy(globalTerms = filtered + newTerm)
+        val entry = formatTermContent(newTerm)
+        val parsed = parse(content, knownProjects)
+        val isEssentiallyEmpty = content.isBlank() ||
+            content.lines().all { line ->
+                val t = line.trim()
+                t.isEmpty() || t.startsWith("#")
             }
-            DictionaryScopeTarget.VoiceTyping -> upsertProjectTerm(
-                parsed = parsed,
-                projectId = VOICE_TYPING_SCOPE_ID,
-                projectName = VOICE_TYPING_SCOPE_NAME,
-                term = newTerm,
-            )
-            is DictionaryScopeTarget.Project -> upsertProjectTerm(
-                parsed = parsed,
-                projectId = scope.id,
-                projectName = scope.name,
-                term = newTerm,
-            )
+
+        if (scope is DictionaryScopeTarget.Global) {
+            if (parsed.globalTerms.any { isSameTerm(it, newTerm) }) {
+                return content
+            }
+            if (isEssentiallyEmpty) {
+                return "# Global Vocabulary & Replacements\n$entry"
+            }
+            val lines = content.split("\n").toMutableList()
+            val projectsIdx = lines.indexOfFirst { it.trim() == "projects:" || it.trim() == "projects" }
+            if (projectsIdx >= 0) {
+                val insertAt = if (projectsIdx > 0 && lines[projectsIdx - 1].trim().startsWith("#")) {
+                    val beforeComment = projectsIdx - 1
+                    if (beforeComment > 0 && lines[beforeComment - 1].isBlank()) beforeComment - 1 else beforeComment
+                } else {
+                    projectsIdx
+                }
+                lines.add(insertAt, entry)
+                return lines.joinToString("\n")
+            }
+            return "${content.trimEnd()}\n$entry"
         }
-        return formatParsed(updated)
+
+        val (targetId, targetName) = when (scope) {
+            DictionaryScopeTarget.VoiceTyping -> VOICE_TYPING_SCOPE_ID to VOICE_TYPING_SCOPE_NAME
+            is DictionaryScopeTarget.Project -> scope.id.trim() to scope.name.trim()
+            DictionaryScopeTarget.Global -> return content
+        }
+        val headerLine = formatProjectHeader(targetId, targetName)
+
+        if (isEssentiallyEmpty) {
+            return "# Global Vocabulary & Replacements\n\n# Project Specific Terms & Replacements\nprojects:\n$headerLine\n    $entry"
+        }
+
+        val existingProj = findProjectSection(parsed, targetId, targetName)
+        val lines = content.split("\n").toMutableList()
+        if (existingProj != null) {
+            if (existingProj.terms.any { isSameTerm(it, newTerm) }) {
+                return content
+            }
+            val insertAfterIdx = existingProj.terms.lastOrNull()?.line ?: existingProj.line
+            lines.add(insertAfterIdx.coerceIn(0, lines.size), "    $entry")
+            return lines.joinToString("\n")
+        }
+
+        val projectsIdx = lines.indexOfFirst { it.trim() == "projects:" || it.trim() == "projects" }
+        if (projectsIdx < 0) {
+            if (lines.lastOrNull()?.isNotBlank() == true) {
+                lines += ""
+            }
+            lines += "# Project Specific Terms & Replacements"
+            lines += "projects:"
+        }
+        lines += headerLine
+        lines += "    $entry"
+        return lines.joinToString("\n")
     }
 
     fun updateTerm(
@@ -429,6 +484,28 @@ object YamlDictionaryCodec {
         scope: DictionaryScopeTarget,
         knownProjects: List<KnownProjectRef> = emptyList(),
     ): String {
+        val newTerm = buildTerm(newInput) ?: return content
+        val parsed = parse(content, knownProjects)
+        val lines = content.split("\n").toMutableList()
+        val matched = when (scope) {
+            DictionaryScopeTarget.Global -> parsed.globalTerms.firstOrNull { matchesTarget(it, oldTarget) }
+            DictionaryScopeTarget.VoiceTyping -> findProjectSection(
+                parsed,
+                VOICE_TYPING_SCOPE_ID,
+                VOICE_TYPING_SCOPE_NAME,
+            )?.terms?.firstOrNull { matchesTarget(it, oldTarget) }
+            is DictionaryScopeTarget.Project -> findProjectSection(
+                parsed,
+                scope.id.trim(),
+                scope.name.trim(),
+            )?.terms?.firstOrNull { matchesTarget(it, oldTarget) }
+        }
+        val lineNum = matched?.line ?: 0
+        if (lineNum in 1..lines.size) {
+            val indent = if (scope is DictionaryScopeTarget.Global) "" else "    "
+            lines[lineNum - 1] = "$indent${formatTermContent(newTerm)}"
+            return lines.joinToString("\n")
+        }
         val removed = removeTerm(content, oldTarget, scope, knownProjects)
         return addTerm(removed, newInput, scope, knownProjects)
     }
@@ -440,24 +517,42 @@ object YamlDictionaryCodec {
         knownProjects: List<KnownProjectRef> = emptyList(),
     ): String {
         val parsed = parse(content, knownProjects)
-        val updated = when (scope) {
-            DictionaryScopeTarget.Global -> parsed.copy(
-                globalTerms = parsed.globalTerms.filterNot { matchesTarget(it, target) },
-            )
-            DictionaryScopeTarget.VoiceTyping -> removeProjectTerm(
-                parsed = parsed,
-                projectId = VOICE_TYPING_SCOPE_ID,
-                projectName = VOICE_TYPING_SCOPE_NAME,
-                target = target,
-            )
-            is DictionaryScopeTarget.Project -> removeProjectTerm(
-                parsed = parsed,
-                projectId = scope.id,
-                projectName = scope.name,
-                target = target,
-            )
+        val lines = content.split("\n").toMutableList()
+        if (scope is DictionaryScopeTarget.Global) {
+            val matched = parsed.globalTerms.firstOrNull { matchesTarget(it, target) } ?: return content
+            if (matched.line in 1..lines.size) {
+                lines.removeAt(matched.line - 1)
+            }
+            return lines.joinToString("\n")
         }
-        return formatParsed(updated)
+
+        val (targetId, targetName) = when (scope) {
+            DictionaryScopeTarget.VoiceTyping -> VOICE_TYPING_SCOPE_ID to VOICE_TYPING_SCOPE_NAME
+            is DictionaryScopeTarget.Project -> scope.id.trim() to scope.name.trim()
+            DictionaryScopeTarget.Global -> return content
+        }
+        val section = findProjectSection(parsed, targetId, targetName) ?: return content
+        val matched = section.terms.firstOrNull { matchesTarget(it, target) } ?: return content
+        if (matched.line !in 1..lines.size) return content
+
+        lines.removeAt(matched.line - 1)
+        if (section.terms.size == 1 && section.line in 1..lines.size) {
+            lines.removeAt(section.line - 1)
+            if (parsed.projects.size == 1) {
+                val projectsIdx = lines.indexOfFirst { it.trim() == "projects:" || it.trim() == "projects" }
+                if (projectsIdx >= 0) {
+                    lines.removeAt(projectsIdx)
+                    if (projectsIdx > 0 && lines[projectsIdx - 1].trim().startsWith("# Project")) {
+                        lines.removeAt(projectsIdx - 1)
+                        val blankIdx = projectsIdx - 2
+                        if (blankIdx >= 0 && lines[blankIdx].isBlank()) {
+                            lines.removeAt(blankIdx)
+                        }
+                    }
+                }
+            }
+        }
+        return lines.joinToString("\n")
     }
 
     fun toHotwordSets(parsed: ParsedYamlDictionary): List<HotwordRuleSet> {
@@ -551,6 +646,34 @@ object YamlDictionaryCodec {
         )
     }
 
+    private fun formatTermContent(term: DictionaryTerm): String =
+        formatTermLine(term, indent = "")
+
+    private fun formatProjectHeader(projectId: String, projectName: String): String {
+        val isVoice = isVoiceTypingScope(projectId, projectName)
+        return when {
+            isVoice -> "  $VOICE_TYPING_SCOPE_NAME (id:$VOICE_TYPING_SCOPE_ID):"
+            projectId.isNotBlank() -> "  ${projectName.ifBlank { projectId }} (id:$projectId):"
+            else -> "  ${projectName.ifBlank { "Unnamed Project" }}:"
+        }
+    }
+
+    private fun findProjectSection(
+        parsed: ParsedYamlDictionary,
+        projectId: String,
+        projectName: String,
+    ): DictionaryProjectSection? {
+        val isVoice = isVoiceTypingScope(projectId, projectName)
+        return parsed.projects.firstOrNull { section ->
+            if (isVoice) {
+                isVoiceTypingScope(section.projectId, section.projectName)
+            } else {
+                (projectId.isNotBlank() && section.projectId == projectId) ||
+                    (projectName.isNotBlank() && section.projectName.equals(projectName, ignoreCase = true))
+            }
+        }
+    }
+
     private fun buildTerm(input: DictionaryTermInput): DictionaryTerm? =
         if (input.isReplacement) {
             val from = input.from.trim()
@@ -582,85 +705,5 @@ object YamlDictionaryCodec {
         } else {
             term.text.trim() == target.text.trim()
         }
-    }
-
-    private fun upsertProjectTerm(
-        parsed: ParsedYamlDictionary,
-        projectId: String,
-        projectName: String,
-        term: DictionaryTerm,
-    ): ParsedYamlDictionary {
-        val isVoice = isVoiceTypingScope(projectId, projectName)
-        val index = parsed.projects.indexOfFirst { section ->
-            if (isVoice) isVoiceTypingScope(section.projectId, section.projectName)
-            else section.projectId == projectId || section.projectName.equals(projectName, ignoreCase = true)
-        }
-        val nextProjects = parsed.projects.toMutableList()
-        if (index >= 0) {
-            val existing = nextProjects[index]
-            val filtered = existing.terms.filterNot { isSameTerm(it, term) }
-            nextProjects[index] = existing.copy(
-                projectId = projectId,
-                projectName = projectName,
-                terms = filtered + term,
-            )
-        } else {
-            nextProjects += DictionaryProjectSection(
-                projectId = projectId,
-                projectName = projectName,
-                terms = listOf(term),
-            )
-        }
-        return parsed.copy(projects = nextProjects)
-    }
-
-    private fun removeProjectTerm(
-        parsed: ParsedYamlDictionary,
-        projectId: String,
-        projectName: String,
-        target: DictionaryTermTarget,
-    ): ParsedYamlDictionary {
-        val isVoice = isVoiceTypingScope(projectId, projectName)
-        val nextProjects = parsed.projects.mapNotNull { section ->
-            val matchesSection = if (isVoice) {
-                isVoiceTypingScope(section.projectId, section.projectName)
-            } else {
-                section.projectId == projectId || section.projectName.equals(projectName, ignoreCase = true)
-            }
-            if (!matchesSection) {
-                section
-            } else {
-                val remaining = section.terms.filterNot { matchesTarget(it, target) }
-                if (remaining.isEmpty()) null else section.copy(terms = remaining)
-            }
-        }
-        return parsed.copy(projects = nextProjects)
-    }
-
-    private fun formatParsed(parsed: ParsedYamlDictionary): String {
-        val lines = mutableListOf<String>()
-        lines += "# Global Vocabulary & Replacements"
-        if (parsed.globalTerms.isEmpty() && parsed.projects.isEmpty()) {
-            lines += "# - Sona"
-            lines += "# - DeepSeek"
-            lines += "# - 苦伯内提斯 -> Kubernetes"
-            return lines.joinToString("\n")
-        }
-        parsed.globalTerms.forEach { lines += formatTermLine(it, indent = "") }
-        if (parsed.projects.isNotEmpty()) {
-            lines += ""
-            lines += "# Project Specific Terms & Replacements"
-            lines += "projects:"
-            parsed.projects.forEach { section ->
-                val isVoice = isVoiceTypingScope(section.projectId, section.projectName)
-                lines += when {
-                    isVoice -> "  $VOICE_TYPING_SCOPE_NAME (id:$VOICE_TYPING_SCOPE_ID):"
-                    !section.projectId.isNullOrBlank() -> "  ${section.projectName} (id:${section.projectId}):"
-                    else -> "  ${section.projectName}:"
-                }
-                section.terms.forEach { lines += formatTermLine(it, indent = "    ") }
-            }
-        }
-        return lines.joinToString("\n")
     }
 }

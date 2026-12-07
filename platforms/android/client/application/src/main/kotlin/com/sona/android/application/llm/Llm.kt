@@ -33,6 +33,9 @@ data class LlmConfig(
         providerId.lowercase() !in KEYLESS_PROVIDERS &&
             strategy.uppercase() !in KEYLESS_STRATEGIES
 
+    fun requiresAppId(): Boolean =
+        providerId.lowercase() in APP_ID_REQUIRED_PROVIDERS
+
     fun validate(apiKey: String?): Boolean {
         val trimmedBaseUrl = baseUrl.trim()
         val effectiveModel = if (providerId.lowercase() in TRANSLATION_NO_MODEL_PROVIDERS) {
@@ -51,6 +54,7 @@ data class LlmConfig(
             strategy.isNotBlank() &&
             effectiveUrlValid &&
             effectiveModel.isNotBlank() &&
+            (!requiresAppId() || !appId.isNullOrBlank()) &&
             (!requiresApiKey() || !apiKey.isNullOrBlank())
     }
 
@@ -79,6 +83,7 @@ data class LlmConfig(
         )
         val TRANSLATION_NO_MODEL_PROVIDERS = LlmProviderCatalog.TRANSLATION_ONLY_DESCRIPTORS
             .mapTo(mutableSetOf()) { it.id }
+        val APP_ID_REQUIRED_PROVIDERS = setOf("baidu_translate", "youdao_translate")
     }
 }
 

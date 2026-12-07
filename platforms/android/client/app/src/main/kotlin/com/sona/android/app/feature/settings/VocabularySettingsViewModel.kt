@@ -82,12 +82,8 @@ data class VocabularySettingsUiState(
                     )
                     val scope = when {
                         isVoice -> DictionaryScopeTarget.VoiceTyping
-                        !section.projectId.isNullOrBlank() -> DictionaryScopeTarget.Project(
-                            id = section.projectId!!,
-                            name = section.projectName,
-                        )
                         else -> DictionaryScopeTarget.Project(
-                            id = section.projectName,
+                            id = section.projectId.orEmpty(),
                             name = section.projectName,
                         )
                     }
@@ -136,7 +132,6 @@ data class VocabularySettingsActions(
     val onSelectPolishPreset: (String) -> Unit = {},
     val onUpsertPolishCustomPreset: (PolishCustomPreset) -> Unit = {},
     val onDeletePolishCustomPreset: (String) -> Unit = {},
-    val onSavePolishKeywords: (String) -> Unit = {},
     val onUpsertPolishKeywordSet: (PolishKeywordSet) -> Unit = {},
     val onDeletePolishKeywordSet: (String) -> Unit = {},
     val onSelectTranslationLanguage: (String) -> Unit = {},
@@ -191,7 +186,6 @@ class VocabularySettingsViewModel(
         onSelectPolishPreset = ::selectPolishPreset,
         onUpsertPolishCustomPreset = ::upsertPolishCustomPreset,
         onDeletePolishCustomPreset = ::deletePolishCustomPreset,
-        onSavePolishKeywords = ::savePolishKeywords,
         onUpsertPolishKeywordSet = ::upsertPolishKeywordSet,
         onDeletePolishKeywordSet = ::deletePolishKeywordSet,
         onSelectTranslationLanguage = ::selectTranslationLanguage,
@@ -364,10 +358,6 @@ class VocabularySettingsViewModel(
 
     fun deletePolishCustomPreset(id: String) {
         mutate { vocabularyConfig.deletePolishCustomPreset(id) }
-    }
-
-    fun savePolishKeywords(keywords: String) {
-        mutate { vocabularyConfig.savePolishKeywords(keywords) }
     }
 
     fun upsertPolishKeywordSet(keywordSet: PolishKeywordSet) {

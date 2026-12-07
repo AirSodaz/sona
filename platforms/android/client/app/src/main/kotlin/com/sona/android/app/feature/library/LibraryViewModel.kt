@@ -62,6 +62,7 @@ import com.sona.android.application.vocabulary.PolishCustomPreset
 import com.sona.android.application.vocabulary.SummaryCustomTemplate
 import com.sona.android.application.vocabulary.VocabularyConfigPort
 import com.sona.android.application.vocabulary.VocabularySettingsSnapshot
+import com.sona.android.application.vocabulary.findTranslationLanguage
 import com.sona.android.application.library.TranscriptSnapshotReason
 import com.sona.android.application.recovery.TranscriptEditDraft
 import com.sona.android.application.recovery.TranscriptEditRecoveryPort
@@ -73,6 +74,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -248,26 +251,32 @@ class LibraryViewModel(
                 }
             }
         }
-        viewModelScope.launch {
-            llmConfiguration?.configuration?.collect { legacyConfig ->
-                suspend fun checkSlot(slot: LlmFeatureSlot): Boolean {
-                    val resolved = runCatching { llmConfiguration.resolveConfigForFeature(slot) }.getOrNull()
-                        ?: return legacyConfig.configured
-                    val key = runCatching { llmConfiguration.loadApiKey(resolved.providerId) }.getOrNull()
-                    return resolved.validate(key)
-                }
-                val summaryReady = checkSlot(LlmFeatureSlot.SUMMARY)
-                val translationReady = checkSlot(LlmFeatureSlot.TRANSLATION)
-                val polishReady = checkSlot(LlmFeatureSlot.POLISH)
-                mutableState.update {
-                    it.copy(
-                        llm = it.llm.copy(
-                            configurationAvailable = legacyConfig.configured || summaryReady || translationReady || polishReady,
-                            summaryAvailable = summaryReady,
-                            translationAvailable = translationReady,
-                            polishAvailable = polishReady,
-                        ),
-                    )
+        if (llmConfiguration != null) {
+            viewModelScope.launch {
+                merge(
+                    llmConfiguration.configuration.map {},
+                    llmConfiguration.serviceSettings.map {},
+                    llmConfiguration.credentialChanges.map {},
+                ).collect {
+                    suspend fun checkSlot(slot: LlmFeatureSlot): Boolean {
+                        val resolved = runCatching { llmConfiguration.resolveConfigForFeature(slot) }.getOrNull()
+                            ?: return false
+                        val key = runCatching { llmConfiguration.loadApiKey(resolved.providerId) }.getOrNull()
+                        return resolved.validate(key)
+                    }
+                    val summaryReady = checkSlot(LlmFeatureSlot.SUMMARY)
+                    val translationReady = checkSlot(LlmFeatureSlot.TRANSLATION)
+                    val polishReady = checkSlot(LlmFeatureSlot.POLISH)
+                    mutableState.update {
+                        it.copy(
+                            llm = it.llm.copy(
+                                configurationAvailable = summaryReady || translationReady || polishReady,
+                                summaryAvailable = summaryReady,
+                                translationAvailable = translationReady,
+                                polishAvailable = polishReady,
+                            ),
+                        )
+                    }
                 }
             }
         }
@@ -642,9 +651,9 @@ class LibraryViewModel(
         val detail = mutableState.value.detail as? LibraryDetailUiState.Ready ?: return
         val currentLlm = mutableState.value.llm
         val featureAvailable = when (kind) {
-            LlmTaskKind.SUMMARY -> currentLlm.summaryAvailable || currentLlm.configurationAvailable
-            LlmTaskKind.TRANSLATE -> currentLlm.translationAvailable || currentLlm.configurationAvailable
-            LlmTaskKind.POLISH -> currentLlm.polishAvailable || currentLlm.configurationAvailable
+            LlmTaskKind.SUMMARY -> currentLlm.summaryAvailable
+            LlmTaskKind.TRANSLATE -> currentLlm.translationAvailable
+            LlmTaskKind.POLISH -> currentLlm.polishAvailable
         }
         if (!featureAvailable) {
             mutableState.update { it.copy(llm = it.llm.copy(needsConfiguration = true, task = LlmTaskState.Failed(kind, LlmFailureCategory.NOT_CONFIGURED))) }
@@ -679,22 +688,24 @@ class LibraryViewModel(
                     }
                     LlmTaskKind.TRANSLATE -> {
                         historyPort.createSnapshot(historyId, TranscriptSnapshotReason.TRANSLATE)
-                        val replacementSets = runCatching {
-                            vocabularyConfig?.resolveTermsForProject(projectId)?.replacementRuleSets
-                        }.getOrNull().orEmpty()
+                        val resolvedTerms = runCatching {
+                            vocabularyConfig?.resolveTermsForProject(projectId)
+                        }.getOrNull()
                         val resolvedTarget = targetLanguage?.takeIf { it.isNotBlank() }
                             ?: currentLlm.targetLanguage
                             ?: DEFAULT_TRANSLATION_LANGUAGE
+                        val resolvedTargetName = targetLanguageName
+                            ?: findTranslationLanguage(resolvedTarget)?.englishName
                         val result = tasks.translate(
                             historyId = historyId,
                             segments = detail.segments,
                             targetLanguage = resolvedTarget,
-                            targetLanguageName = targetLanguageName,
+                            targetLanguageName = resolvedTargetName,
                             observer = observer,
                             sourceLanguage = currentLlm.sourceLanguage,
-                            context = vocabSnapshot.resolvePolishPreset().context.takeIf { it.isNotBlank() },
-                            keywords = currentLlm.activePolishKeywords.takeIf { it.isNotBlank() },
-                            replacementSets = replacementSets,
+                            context = null,
+                            keywords = resolvedTerms?.hotwordsText,
+                            replacementSets = resolvedTerms?.replacementRuleSets.orEmpty(),
                         )
                         validateLlmSegments(detail.segments, result, requireText = false, requireTranslation = true)
                         historyPort.commitTranscript(historyId, detail.segments, result)

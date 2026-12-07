@@ -776,7 +776,6 @@
     <string name="vocabulary_polish_add_keywords">키워드 세트 추가</string>
     <string name="vocabulary_polish_keywords_name">세트 이름</string>
     <string name="vocabulary_polish_keywords_hint">키워드 (쉼표 또는 줄바꿈 구분)</string>
-    <string name="vocabulary_polish_legacy_keywords">기본 전역 키워드</string>
     <string name="vocabulary_translation_summary_header">번역 및 요약 템플릿</string>
     <string name="vocabulary_default_target_language">기본 대상 언어</string>
     <string name="vocabulary_search_language">언어 이름 또는 코드 검색</string>

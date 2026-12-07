@@ -41,6 +41,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -209,10 +210,8 @@ internal fun VocabularySettingsPane(
                     modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
                 )
             } else {
-                terms.forEachIndexed { index, item ->
-                    if (index > 0 || true) {
-                        TwoLineItemDivider(startIndent = 18.dp)
-                    }
+                terms.forEach { item ->
+                    TwoLineItemDivider(startIndent = 18.dp)
                     DictionaryTermRow(
                         item = item,
                         onClick = { editingVisualTerm = item },
@@ -233,8 +232,7 @@ internal fun VocabularySettingsPane(
                 onClick = { polishPresetsSheetOpen = true },
             )
             TwoLineItemDivider(startIndent = 18.dp)
-            val keywordCount = settings.polishKeywordSets.size +
-                if (settings.polishKeywords.isNotBlank()) 1 else 0
+            val keywordCount = settings.polishKeywordSets.count { it.enabled }
             SingleLineSettingRow(
                 headline = stringResource(R.string.vocabulary_polish_keyword_sets),
                 trailingValue = keywordCount.toString(),
@@ -362,9 +360,7 @@ internal fun VocabularySettingsPane(
 
     if (keywordSetsSheetOpen) {
         PolishKeywordSetsSheet(
-            legacyKeywords = settings.polishKeywords,
             keywordSets = settings.polishKeywordSets,
-            onSaveLegacyKeywords = actions.onSavePolishKeywords,
             onUpsertSet = actions.onUpsertPolishKeywordSet,
             onDeleteSet = actions.onDeletePolishKeywordSet,
             onDismiss = { keywordSetsSheetOpen = false },
@@ -910,15 +906,12 @@ private fun PolishPresetsSheet(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PolishKeywordSetsSheet(
-    legacyKeywords: String,
     keywordSets: List<PolishKeywordSet>,
-    onSaveLegacyKeywords: (String) -> Unit,
     onUpsertSet: (PolishKeywordSet) -> Unit,
     onDeleteSet: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var legacyDraft by remember(legacyKeywords) { mutableStateOf(legacyKeywords) }
     var editingSet by remember { mutableStateOf<PolishKeywordSet?>(null) }
     var draftName by remember { mutableStateOf("") }
     var draftKeywords by remember { mutableStateOf("") }
@@ -943,6 +936,8 @@ private fun PolishKeywordSetsSheet(
                     title = set.name,
                     subtitle = set.keywords,
                     selected = false,
+                    enabled = set.enabled,
+                    onEnabledChanged = { enabled -> onUpsertSet(set.copy(enabled = enabled)) },
                     onClick = {
                         editingSet = set
                         draftName = set.name
@@ -992,7 +987,7 @@ private fun PolishKeywordSetsSheet(
             } else {
                 OutlinedButton(
                     onClick = {
-                        editingSet = PolishKeywordSet(id = "", name = "", keywords = "")
+                        editingSet = PolishKeywordSet(id = "", name = "", keywords = "", enabled = true)
                         draftName = ""
                         draftKeywords = ""
                     },
@@ -1002,20 +997,6 @@ private fun PolishKeywordSetsSheet(
                     Spacer(Modifier.width(6.dp))
                     Text(stringResource(R.string.vocabulary_polish_add_keywords))
                 }
-            }
-
-            OutlinedTextField(
-                value = legacyDraft,
-                onValueChange = { legacyDraft = it },
-                label = { Text(stringResource(R.string.vocabulary_polish_legacy_keywords)) },
-                minLines = 2,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Button(
-                onClick = { onSaveLegacyKeywords(legacyDraft) },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(stringResource(R.string.llm_save))
             }
             Spacer(Modifier.height(12.dp))
         }
@@ -1139,6 +1120,8 @@ private fun PresetRow(
     subtitle: String?,
     selected: Boolean,
     onClick: () -> Unit,
+    enabled: Boolean? = null,
+    onEnabledChanged: ((Boolean) -> Unit)? = null,
     onEdit: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
 ) {
@@ -1165,6 +1148,13 @@ private fun PresetRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
+        if (enabled != null && onEnabledChanged != null) {
+            Switch(
+                checked = enabled,
+                onCheckedChange = onEnabledChanged,
+                modifier = Modifier.padding(end = 4.dp),
+            )
         }
         if (selected) {
             Icon(Icons.Rounded.Check, null, tint = MaterialTheme.colorScheme.primary)

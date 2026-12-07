@@ -788,7 +788,6 @@
     <string name="vocabulary_polish_add_keywords">Add keyword set</string>
     <string name="vocabulary_polish_keywords_name">Set name</string>
     <string name="vocabulary_polish_keywords_hint">Keywords or terminology (comma or newline separated)</string>
-    <string name="vocabulary_polish_legacy_keywords">Default global keywords</string>
     <string name="vocabulary_translation_summary_header">Translation &amp; Summary Templates</string>
     <string name="vocabulary_default_target_language">Default target language</string>
     <string name="vocabulary_search_language">Search language or code</string>

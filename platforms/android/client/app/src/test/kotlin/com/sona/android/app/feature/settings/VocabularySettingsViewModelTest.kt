@@ -72,7 +72,8 @@ class VocabularySettingsViewModelTest {
 
             vm.upsertPolishCustomPreset(PolishCustomPreset("p-custom", "Code", "Keep snake_case"))
             vm.selectPolishPreset("p-custom")
-            vm.upsertPolishKeywordSet(PolishKeywordSet("kw1", "Core", "UniFFI"))
+            vm.upsertPolishKeywordSet(PolishKeywordSet("kw1", "Core", "UniFFI", enabled = true))
+            vm.upsertPolishKeywordSet(PolishKeywordSet("kw2", "Disabled", "Ignored", enabled = false))
             vm.selectTranslationLanguage("ja")
             vm.upsertSummaryCustomTemplate(SummaryCustomTemplate("tpl-1", "Brief", "3 bullets"))
             vm.selectSummaryTemplate("tpl-1")
@@ -82,6 +83,7 @@ class VocabularySettingsViewModelTest {
             val settings = vm.state.value.settings
             assertEquals("p-custom", settings.polishPresetId)
             assertEquals("UniFFI", settings.combinedPolishKeywords())
+            assertFalse(settings.polishKeywordSets.first { it.id == "kw2" }.enabled)
             assertEquals("ja", settings.translationLanguage)
             assertEquals("tpl-1", settings.summaryTemplateId)
             assertFalse(settings.summaryEnabled)
@@ -151,10 +153,6 @@ private class FakeVocabularyConfigPort : VocabularyConfigPort {
         state.value = state.value.copy(
             polishCustomPresets = state.value.polishCustomPresets.filterNot { it.id == id },
         )
-    }
-
-    override suspend fun savePolishKeywords(keywords: String) {
-        state.value = state.value.copy(polishKeywords = keywords)
     }
 
     override suspend fun upsertPolishKeywordSet(keywordSet: PolishKeywordSet) {

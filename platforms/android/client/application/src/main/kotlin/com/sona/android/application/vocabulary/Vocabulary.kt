@@ -115,6 +115,7 @@ data class PolishKeywordSet(
     val id: String,
     val name: String,
     val keywords: String,
+    val enabled: Boolean = true,
 )
 
 data class SummaryCustomTemplate(
@@ -410,7 +411,9 @@ data class VocabularySettingsSnapshot(
         val combined = buildList {
             polishKeywords.trim().takeIf { it.isNotEmpty() }?.let(::add)
             polishKeywordSets.forEach { set ->
-                set.keywords.trim().takeIf { it.isNotEmpty() }?.let(::add)
+                if (set.enabled) {
+                    set.keywords.trim().takeIf { it.isNotEmpty() }?.let(::add)
+                }
             }
             extraKeywords?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
         }.distinct()
@@ -454,7 +457,6 @@ interface VocabularyConfigPort {
     suspend fun savePolishPresetId(presetId: String)
     suspend fun upsertPolishCustomPreset(preset: PolishCustomPreset)
     suspend fun deletePolishCustomPreset(id: String)
-    suspend fun savePolishKeywords(keywords: String)
     suspend fun upsertPolishKeywordSet(keywordSet: PolishKeywordSet)
     suspend fun deletePolishKeywordSet(id: String)
     suspend fun saveTranslationLanguage(languageCode: String)

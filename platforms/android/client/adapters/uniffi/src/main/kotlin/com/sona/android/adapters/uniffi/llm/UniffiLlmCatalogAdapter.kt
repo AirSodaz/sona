@@ -1,6 +1,5 @@
 package com.sona.android.adapters.uniffi.llm
 
-import com.sona.android.application.llm.DEFAULT_LLM_TIMEOUT_SECONDS
 import com.sona.android.application.llm.LlmConfig
 import com.sona.android.application.llm.LlmConfigurationPort
 import com.sona.android.application.llm.LlmDiscoveredModel
@@ -143,7 +142,7 @@ class UniffiLlmCatalogAdapter internal constructor(
             configured = true,
             appId = setting.appId,
             apiRegion = setting.apiRegion,
-            timeoutSeconds = settings.requestTimeoutSeconds.coerceAtMost(DEFAULT_LLM_TIMEOUT_SECONDS).toLong(),
+            timeoutSeconds = settings.requestTimeoutSeconds.coerceIn(10, 600).toLong(),
         )
         return toFfiLlmConfig(config, apiKey, secretFactory)
     }

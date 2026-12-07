@@ -89,4 +89,29 @@ class YamlDictionaryCodecTest {
         parsed = YamlDictionaryCodec.parse(yaml)
         assertTrue(parsed.projects.isEmpty())
     }
+
+    @Test
+    fun preservesCommentsOnMutationAndRecognizesLocaleVoiceTypingHeaders() {
+        val initial = """
+            # Keep this comment
+            - Sona :2.0
+
+            projects:
+              語音輸入:
+                - Whisper
+              InvalidHeaderWithoutColon
+        """.trimIndent()
+
+        val parsed = YamlDictionaryCodec.parse(initial)
+        assertEquals(1, parsed.projects.size)
+        assertEquals(VOICE_TYPING_SCOPE_ID, parsed.projects.single().projectId)
+
+        val added = YamlDictionaryCodec.addTerm(
+            content = initial,
+            input = DictionaryTermInput(text = "DeepSeek"),
+            scope = DictionaryScopeTarget.Global,
+        )
+        assertTrue(added.contains("# Keep this comment"))
+        assertTrue(added.contains("- DeepSeek"))
+    }
 }

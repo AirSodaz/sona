@@ -39,6 +39,24 @@ class LlmCatalogTest {
 
         val baidu = catalog.first { it.id == "baidu_translate" }
         assertTrue(baidu.requiresAppId)
+        assertFalse(
+            LlmConfig(
+                providerId = "baidu_translate",
+                strategy = "BAIDU_TRANSLATE",
+                baseUrl = baidu.defaultApiHost,
+                model = "baidu_translate",
+                appId = null,
+            ).validate("secret"),
+        )
+        assertTrue(
+            LlmConfig(
+                providerId = "baidu_translate",
+                strategy = "BAIDU_TRANSLATE",
+                baseUrl = baidu.defaultApiHost,
+                model = "baidu_translate",
+                appId = "app-123",
+            ).validate("secret"),
+        )
         assertNotNull(LlmProviderCatalog.findDescriptor("custom-1", builtins, custom))
     }
 }
