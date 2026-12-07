@@ -28,6 +28,7 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -40,7 +41,9 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.dp
-import com.sona.android.application.recording.LiveRecordingState
+import com.sona.android.app.composition.RecordingChromeState
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 
 /**
  * Layout and styling defaults for the Material 3 Expressive large-screen split navigation rail.
@@ -62,9 +65,6 @@ object SonaNavigationRailDefaults {
 
 /**
  * Start-side Material 3 Expressive split floating navigation rail for Expanded windows (>= 840dp).
- *
- * Vertically centered and content-hugging, pairing a detached `+` create / active recording timer
- * capsule above a rounded navigation pill (`Library`, `Settings`).
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -73,7 +73,8 @@ fun SonaNavigationRail(
     onDestinationSelected: (SonaDestination) -> Unit,
     onCreateClick: () -> Unit,
     modifier: Modifier = Modifier,
-    recordingState: LiveRecordingState = LiveRecordingState.Idle,
+    recordingChrome: RecordingChromeState = RecordingChromeState(),
+    elapsedMillisFlow: Flow<Long> = emptyFlow(),
     showCreateAction: Boolean = true,
     hideCreateButton: Boolean = false,
     onCreateAnchorBoundsChanged: (Rect) -> Unit = {},
@@ -116,11 +117,14 @@ fun SonaNavigationRail(
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            val actionRevealProgress by animateFloatAsState(
+            val actionRevealState = animateFloatAsState(
                 targetValue = if (showCreateAction) 1f else 0f,
                 animationSpec = motionScheme.fastSpatialSpec(),
                 label = "navigationRailCreateReveal",
             )
+            val hideCreateEffective by remember(hideCreateButton, actionRevealState) {
+                derivedStateOf { hideCreateButton || actionRevealState.value <= 0.01f }
+            }
             val selectedIndex = destinations.indexOfFirst { it.matches(currentRoute) }
                 .coerceAtLeast(0)
             val slotBounds = remember { mutableStateMapOf<Int, Rect>() }
@@ -132,7 +136,7 @@ fun SonaNavigationRail(
             )
 
             SonaAdaptiveActionRowOrColumnLayout(
-                revealProgress = actionRevealProgress,
+                revealProgressProvider = { actionRevealState.value },
                 itemSpacing = SonaNavigationRailDefaults.ItemSpacing,
                 isHorizontal = false,
                 actionBeforeNav = true,
@@ -146,8 +150,9 @@ fun SonaNavigationRail(
                     ),
                 actionContent = {
                     SonaCreateActionButton(
-                        recordingState = recordingState,
-                        hideButton = hideCreateButton || actionRevealProgress <= 0.01f,
+                        recordingChrome = recordingChrome,
+                        elapsedMillisFlow = elapsedMillisFlow,
+                        hideButton = hideCreateEffective,
                         verticalActiveLayout = true,
                         onClick = onCreateClick,
                         onBoundsChanged = onCreateAnchorBoundsChanged,

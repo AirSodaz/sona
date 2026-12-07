@@ -159,9 +159,8 @@ fun TwoLineItemRow(
     showDefaultTrailingChevron: Boolean = true,
     onClick: (() -> Unit)? = null,
     enabled: Boolean = true,
+    interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
-
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -272,9 +271,8 @@ fun SingleLineSettingRow(
     showDefaultTrailingChevron: Boolean = true,
     onClick: (() -> Unit)? = null,
     enabled: Boolean = true,
+    interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
-
     Row(
         modifier = modifier
             .fillMaxWidth()

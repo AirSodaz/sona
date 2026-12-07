@@ -1,12 +1,17 @@
 package com.sona.android.app.navigation
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.IntrinsicSize
@@ -25,21 +30,42 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import com.sona.android.application.recording.LiveRecordingState
+import androidx.compose.ui.util.lerp
+import com.sona.android.app.composition.RecordingChromeState
+import com.sona.android.app.ui.liquid.SonaLiquidMotion
+import kotlin.math.floor
+import kotlin.math.round
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.launch
 
 @Immutable
 internal data class SonaFloatingDockLayoutSpec(
@@ -52,7 +78,7 @@ internal data class SonaFloatingDockLayoutSpec(
 )
 
 /**
- * Layout and styling defaults for the Material 3 Expressive centered floating dock.
+ * Layout and styling defaults for the Material 3 + Liquid centered floating dock.
  */
 object SonaFloatingDockDefaults {
     val ContainerShape = SonaNavChromeTokens.ContainerShape
@@ -79,7 +105,7 @@ object SonaFloatingDockDefaults {
 
     fun shouldShow(
         route: String?,
-        @Suppress("UNUSED_PARAMETER") sectionArg: String? = null
+        @Suppress("UNUSED_PARAMETER") sectionArg: String? = null,
     ): Boolean =
         SonaDestination.entries.any { it.matches(route) }
 
@@ -92,7 +118,7 @@ object SonaFloatingDockDefaults {
         val effectiveWidthDp = (availableWidthDp.value / safeFontScale).dp
         val isExtraNarrow = effectiveWidthDp < ExtraNarrowThreshold
         val iconOnly = (isActiveRecording && effectiveWidthDp < IconOnlyActiveThreshold) ||
-                effectiveWidthDp < IconOnlyIdleThreshold
+            effectiveWidthDp < IconOnlyIdleThreshold
         return when {
             iconOnly -> SonaFloatingDockLayoutSpec(
                 tabMinWidth = IconOnlyTabMinWidth,
@@ -125,10 +151,9 @@ object SonaFloatingDockDefaults {
 }
 
 /**
- * Material 3 Expressive centered split floating dock pairing a persistent content-hugging
- * navigation pill (`Library` + `Settings`) and a conditional detached `+` create button
- * (morphs upward into Live recording / Batch transcription choices, or morphs into the active
- * recording timer capsule while recording is running).
+ * Material 3 + Liquid centered split floating dock pairing a finger-trackable navigation pill
+ * (`Library` + `Settings`) with a conditional detached `+` create button (supports tap-to-morph
+ * and press-and-drag-up quick-select, or morphs into the active recording timer capsule).
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -137,13 +162,21 @@ fun SonaFloatingDock(
     onDestinationSelected: (SonaDestination) -> Unit,
     onCreateClick: () -> Unit,
     modifier: Modifier = Modifier,
-    recordingState: LiveRecordingState = LiveRecordingState.Idle,
+    recordingChrome: RecordingChromeState = RecordingChromeState(),
+    elapsedMillisFlow: Flow<Long> = emptyFlow(),
     showCreateAction: Boolean = true,
     hideCreateButton: Boolean = false,
     onCreateAnchorBoundsChanged: (Rect) -> Unit = {},
     currentSectionArg: String? = null,
     destinations: List<SonaDestination> = SonaDestination.entries,
     visible: Boolean = SonaFloatingDockDefaults.shouldShow(currentRoute, currentSectionArg),
+    canDragTabs: Boolean = false,
+    onTabScrubStart: () -> Unit = {},
+    onTabScrubProgress: (Float) -> Unit = {},
+    onTabScrubEnd: (progress: Float, velocityPxPerSec: Float, startIndex: Int) -> Unit = { _, _, _ -> },
+    onQuickSelectDragStart: () -> Unit = {},
+    onQuickSelectDragMove: (Offset) -> Unit = {},
+    onQuickSelectDragEnd: () -> Unit = {},
 ) {
     val motionScheme = MaterialTheme.motionScheme
 
@@ -169,30 +202,105 @@ fun SonaFloatingDock(
                 .windowInsetsPadding(WindowInsets.navigationBars),
             contentAlignment = Alignment.BottomCenter,
         ) {
-            val isRecordingActive = recordingState.isCaptureActive()
+            val isRecordingActive = recordingChrome.isActive
             val layoutSpec = SonaFloatingDockDefaults.resolveLayoutSpec(
                 availableWidthDp = maxWidth,
                 fontScale = LocalDensity.current.fontScale,
                 isActiveRecording = isRecordingActive,
             )
 
-            val actionRevealProgress by animateFloatAsState(
+            val actionRevealState = animateFloatAsState(
                 targetValue = if (showCreateAction) 1f else 0f,
                 animationSpec = motionScheme.fastSpatialSpec(),
                 label = "floatingDockCreateReveal",
             )
+            val hideCreateEffective by remember(hideCreateButton, actionRevealState) {
+                derivedStateOf { hideCreateButton || actionRevealState.value <= 0.01f }
+            }
             val selectedIndex = destinations.indexOfFirst { it.matches(currentRoute) }
                 .coerceAtLeast(0)
             val slotBounds = remember { mutableStateMapOf<Int, Rect>() }
             var pillRowCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
-            val indicatorRectProvider = rememberSlidingIndicatorRectProvider(
+
+            val tapIndicatorRectProvider = rememberSlidingIndicatorRectProvider(
                 selectedIndex = selectedIndex,
                 slotBounds = slotBounds,
                 isHorizontal = true,
             )
 
+            var isScrubbing by remember { mutableStateOf(false) }
+            val scrubProgressAnim = remember { Animatable(selectedIndex.toFloat()) }
+            var scrubVelocityPx by remember { mutableFloatStateOf(0f) }
+            var lastCrossedIndex by remember { mutableIntStateOf(selectedIndex) }
+            val scope = rememberCoroutineScope()
+            val haptic = LocalHapticFeedback.current
+            val density = LocalDensity.current
+            val layoutDirection = LocalLayoutDirection.current
+            val currentCanDragTabs by rememberUpdatedState(canDragTabs && destinations.size > 1)
+            val currentSelectedIndex by rememberUpdatedState(selectedIndex)
+            val currentDestinations by rememberUpdatedState(destinations)
+            val currentOnTabScrubStart by rememberUpdatedState(onTabScrubStart)
+            val currentOnTabScrubProgress by rememberUpdatedState(onTabScrubProgress)
+            val currentOnTabScrubEnd by rememberUpdatedState(onTabScrubEnd)
+
+            LaunchedEffect(selectedIndex, isScrubbing) {
+                if (!isScrubbing) {
+                    lastCrossedIndex = selectedIndex
+                    scrubProgressAnim.snapTo(selectedIndex.toFloat())
+                }
+            }
+
+            val combinedIndicatorRectProvider: () -> Rect? = remember(
+                tapIndicatorRectProvider,
+                destinations.size,
+            ) {
+                {
+                    if (!isScrubbing && !scrubProgressAnim.isRunning) {
+                        tapIndicatorRectProvider()
+                    } else {
+                        val maxIdx = (currentDestinations.size - 1).coerceAtLeast(0)
+                        val p = scrubProgressAnim.value
+                        val clamped = p.coerceIn(0f, maxIdx.toFloat())
+                        val lower = floor(clamped).toInt().coerceIn(0, maxIdx)
+                        val upper = kotlin.math.ceil(clamped).toInt().coerceIn(0, maxIdx)
+                        val lowerRect = slotBounds[lower]
+                        val upperRect = slotBounds[upper] ?: lowerRect
+                        if (lowerRect == null || upperRect == null) {
+                            tapIndicatorRectProvider()
+                        } else {
+                            val frac = clamped - lower
+                            var left = lerp(lowerRect.left, upperRect.left, frac)
+                            var top = lerp(lowerRect.top, upperRect.top, frac)
+                            var right = lerp(lowerRect.right, upperRect.right, frac)
+                            var bottom = lerp(lowerRect.bottom, upperRect.bottom, frac)
+                            if (p < 0f) {
+                                val shift = p * lowerRect.width * 0.4f
+                                left += shift
+                                right += shift
+                            } else if (p > maxIdx.toFloat()) {
+                                val shift = (p - maxIdx) * upperRect.width * 0.4f
+                                left += shift
+                                right += shift
+                            }
+                            Rect(left, top, right, bottom)
+                        }
+                    }
+                }
+            }
+
+            val stretchScaleProvider: () -> Pair<Float, Float> = remember {
+                {
+                    if (isScrubbing || scrubProgressAnim.isRunning) {
+                        val v = if (isScrubbing) scrubVelocityPx else scrubProgressAnim.velocity * 900f
+                        SonaLiquidMotion.liquidStretchScale(v)
+                    } else {
+                        1f to 1f
+                    }
+                }
+            }
+
             SonaAdaptiveActionRowOrColumnLayout(
-                revealProgress = actionRevealProgress,
+                revealProgressProvider = { actionRevealState.value },
                 itemSpacing = layoutSpec.itemSpacing,
                 isHorizontal = true,
                 actionBeforeNav = false,
@@ -205,7 +313,6 @@ fun SonaFloatingDock(
                     .height(IntrinsicSize.Min)
                     .defaultMinSize(minHeight = SonaFloatingDockDefaults.DockHeight),
                 navContent = {
-                    // Content-hugging Navigation Pill (Library + Settings)
                     Surface(
                         modifier = Modifier
                             .fillMaxHeight()
@@ -229,9 +336,100 @@ fun SonaFloatingDock(
                                 .wrapContentWidth()
                                 .padding(SonaNavChromeTokens.PillContainerPadding)
                                 .onGloballyPositioned { pillRowCoordinates = it }
+                                .pointerInput(destinations.size, layoutDirection) {
+                                    awaitEachGesture {
+                                        val down = awaitFirstDown(requireUnconsumed = false)
+                                        if (!currentCanDragTabs) return@awaitEachGesture
+                                        val velocityTracker = VelocityTracker()
+                                        velocityTracker.addPosition(down.uptimeMillis, down.position)
+                                        var startIdx = currentSelectedIndex
+                                        var rawProgress = startIdx.toFloat()
+                                        var started = false
+
+                                        val dragStart = awaitHorizontalTouchSlopOrCancellation(down.id) { change, overSlop ->
+                                            val firstRect = slotBounds[0]
+                                            val lastRect = slotBounds[currentDestinations.size - 1]
+                                            if (firstRect != null && lastRect != null) {
+                                                change.consume()
+                                                started = true
+                                                isScrubbing = true
+                                                startIdx = currentSelectedIndex
+                                                lastCrossedIndex = startIdx
+                                                currentOnTabScrubStart()
+                                                velocityTracker.addPosition(change.uptimeMillis, change.position)
+
+                                                val span = (lastRect.center.x - firstRect.center.x)
+                                                    .let { if (it == 0f) 1f else it }
+                                                val dirSign = if (layoutDirection == LayoutDirection.Rtl) -1f else 1f
+                                                val maxIdx = (currentDestinations.size - 1).toFloat()
+                                                rawProgress = startIdx.toFloat() + (overSlop * dirSign) / span
+                                                val visualP = when {
+                                                    rawProgress < 0f -> SonaLiquidMotion.liquidRubberBand(rawProgress, 0.22f)
+                                                    rawProgress > maxIdx -> maxIdx + SonaLiquidMotion.liquidRubberBand(rawProgress - maxIdx, 0.22f)
+                                                    else -> rawProgress
+                                                }
+                                                scope.launch { scrubProgressAnim.snapTo(visualP) }
+                                                currentOnTabScrubProgress(rawProgress.coerceIn(0f, maxIdx))
+                                            }
+                                        }
+                                        if (!started || dragStart == null) return@awaitEachGesture
+
+                                        val maxIdx = (currentDestinations.size - 1).toFloat()
+                                        val completed = horizontalDrag(dragStart.id) { dragChange ->
+                                            val deltaX = dragChange.positionChange().x
+                                            dragChange.consume()
+                                            velocityTracker.addPosition(dragChange.uptimeMillis, dragChange.position)
+                                            val firstRect = slotBounds[0]
+                                            val lastRect = slotBounds[currentDestinations.size - 1]
+                                            if (firstRect != null && lastRect != null) {
+                                                val span = (lastRect.center.x - firstRect.center.x)
+                                                    .let { if (it == 0f) 1f else it }
+                                                val dirSign = if (layoutDirection == LayoutDirection.Rtl) -1f else 1f
+                                                rawProgress += (deltaX * dirSign) / span
+                                                val visualP = when {
+                                                    rawProgress < 0f -> SonaLiquidMotion.liquidRubberBand(rawProgress, 0.22f)
+                                                    rawProgress > maxIdx -> maxIdx + SonaLiquidMotion.liquidRubberBand(rawProgress - maxIdx, 0.22f)
+                                                    else -> rawProgress
+                                                }
+                                                val clamped = rawProgress.coerceIn(0f, maxIdx)
+                                                val nearest = round(clamped).toInt().coerceIn(0, currentDestinations.size - 1)
+                                                if (nearest != lastCrossedIndex) {
+                                                    lastCrossedIndex = nearest
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                }
+                                                scrubVelocityPx = velocityTracker.calculateVelocity().x * dirSign
+                                                scope.launch { scrubProgressAnim.snapTo(visualP) }
+                                                currentOnTabScrubProgress(clamped)
+                                            }
+                                        }
+
+                                        val rawVel = if (completed) velocityTracker.calculateVelocity().x else 0f
+                                        val dirVel = if (layoutDirection == LayoutDirection.Rtl) -rawVel else rawVel
+                                        val velocityThresholdPx = with(density) {
+                                            SonaLiquidMotion.DOCK_SNAP_VELOCITY_THRESHOLD_DP.dp.toPx()
+                                        }
+                                        val targetIdx = SonaLiquidMotion.resolveDockSnapTarget(
+                                            currentProgress = rawProgress.coerceIn(0f, maxIdx),
+                                            velocityPxPerSec = dirVel,
+                                            velocityThresholdPxPerSec = velocityThresholdPx,
+                                            startTabIndex = startIdx,
+                                            tabCount = currentDestinations.size,
+                                        )
+                                        isScrubbing = false
+                                        scrubVelocityPx = 0f
+                                        currentOnTabScrubEnd(rawProgress.coerceIn(0f, maxIdx), dirVel, startIdx)
+                                        scope.launch {
+                                            scrubProgressAnim.animateTo(
+                                                targetValue = targetIdx.toFloat(),
+                                                animationSpec = SonaLiquidMotion.spatialSnappy(),
+                                            )
+                                        }
+                                    }
+                                }
                                 .sonaSlidingPillIndicatorBackground(
-                                    indicatorRectProvider = indicatorRectProvider,
+                                    indicatorRectProvider = combinedIndicatorRectProvider,
                                     indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                    stretchScaleProvider = stretchScaleProvider,
                                 ),
                             horizontalArrangement = Arrangement.spacedBy(SonaNavChromeTokens.PillItemSpacing),
                             verticalAlignment = Alignment.CenterVertically,
@@ -257,11 +455,16 @@ fun SonaFloatingDock(
                 },
                 actionContent = {
                     SonaCreateActionButton(
-                        recordingState = recordingState,
-                        hideButton = hideCreateButton || actionRevealProgress <= 0.01f,
+                        recordingChrome = recordingChrome,
+                        elapsedMillisFlow = elapsedMillisFlow,
+                        hideButton = hideCreateEffective,
                         timerHorizontalPadding = layoutSpec.timerHorizontalPadding,
                         onClick = onCreateClick,
                         onBoundsChanged = onCreateAnchorBoundsChanged,
+                        enableQuickSelectDrag = true,
+                        onQuickSelectDragStart = onQuickSelectDragStart,
+                        onQuickSelectDragMove = onQuickSelectDragMove,
+                        onQuickSelectDragEnd = onQuickSelectDragEnd,
                         modifier = Modifier.fillMaxHeight(),
                     )
                 },
