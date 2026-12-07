@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -29,6 +30,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
@@ -108,7 +110,8 @@ fun LiquidPressCard(
 }
 
 /**
- * Fluid tonal pill chip with tactile press spring, optional count badge, and optional long-click.
+ * Fluid tonal pill chip with FlClash-inspired inverted active contrast, tactile press spring,
+ * optional icons, optional count badge, and optional long-click.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -117,34 +120,35 @@ fun LiquidChip(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     count: Long? = null,
     onLongClick: (() -> Unit)? = null,
     leadingIcon: (@Composable () -> Unit)? = null,
+    trailingIcon: (@Composable () -> Unit)? = null,
     role: Role = Role.Tab,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val containerColor by animateColorAsState(
         targetValue = if (selected) {
-            MaterialTheme.colorScheme.primaryContainer
+            MaterialTheme.colorScheme.inverseSurface
         } else {
-            MaterialTheme.colorScheme.surfaceContainerHigh
+            MaterialTheme.colorScheme.surfaceContainerLow
         },
         animationSpec = SonaLiquidMotion.effectsFast(),
         label = "liquidChipBg",
     )
     val contentColor by animateColorAsState(
         targetValue = if (selected) {
-            MaterialTheme.colorScheme.onPrimaryContainer
+            MaterialTheme.colorScheme.inverseOnSurface
         } else {
             MaterialTheme.colorScheme.onSurfaceVariant
         },
         animationSpec = SonaLiquidMotion.effectsFast(),
         label = "liquidChipFg",
     )
-    val shape = RoundedCornerShape(18.dp)
 
     Surface(
-        shape = shape,
+        shape = CircleShape,
         color = containerColor,
         contentColor = contentColor,
         border = if (selected) {
@@ -152,18 +156,21 @@ fun LiquidChip(
         } else {
             BorderStroke(
                 width = 0.8.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.36f),
             )
         },
         modifier = modifier
+            .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
             .liquidPressFeedback(
                 interactionSource = interactionSource,
+                enabled = enabled,
                 pressedScale = 0.96f,
             )
-            .clip(shape)
+            .clip(CircleShape)
             .combinedClickable(
                 interactionSource = interactionSource,
                 indication = ripple(bounded = true),
+                enabled = enabled,
                 role = role,
                 onClick = onClick,
                 onLongClick = onLongClick,
@@ -173,7 +180,7 @@ fun LiquidChip(
         Row(
             modifier = Modifier.padding(
                 start = if (leadingIcon != null) 10.dp else 14.dp,
-                end = if (showCount) 10.dp else 14.dp,
+                end = if (trailingIcon != null || showCount) 10.dp else 14.dp,
                 top = 7.dp,
                 bottom = 7.dp,
             ),
@@ -188,13 +195,15 @@ fun LiquidChip(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelLarge,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             if (showCount) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = if (selected) {
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                        contentColor.copy(alpha = 0.16f)
                     } else {
                         MaterialTheme.colorScheme.surfaceContainerHighest
                     },
@@ -206,6 +215,11 @@ fun LiquidChip(
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                     )
+                }
+            }
+            if (trailingIcon != null) {
+                Box(contentAlignment = Alignment.Center) {
+                    trailingIcon()
                 }
             }
         }

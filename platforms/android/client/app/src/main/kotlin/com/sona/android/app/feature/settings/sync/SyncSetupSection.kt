@@ -36,9 +36,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -68,6 +65,7 @@ import com.sona.android.app.ui.component.SonaOptionItem
 import com.sona.android.app.ui.component.SonaOptionSettingRow
 import com.sona.android.app.ui.component.SonaSingleChoiceDialog
 import com.sona.android.app.ui.component.TwoLineItemDivider
+import com.sona.android.app.ui.liquid.LiquidSegmentedControl
 import com.sona.android.application.sync.S3SyncProvider
 import com.sona.android.application.sync.S3_PROVIDER_PRESETS
 import com.sona.android.application.sync.SYNC_PROVIDER_PRESETS
@@ -215,27 +213,20 @@ internal fun SyncSetupSection(
             modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                val modes = listOf(
-                    "storage" to R.string.sync_mode_storage_title,
-                    "pair" to R.string.sync_mode_pair_title,
-                )
-                modes.forEachIndexed { idx, (modeId, labelRes) ->
-                    SegmentedButton(
-                        selected = form.setupMode == modeId,
-                        onClick = {
-                            validationErrorRes = null
-                            onFormChange(form.copy(setupMode = modeId))
-                        },
-                        enabled = !state.busy,
-                        shape = SegmentedButtonDefaults.itemShape(index = idx, count = modes.size),
-                        contentPadding = SyncSegmentedButtonContentPadding,
-                        icon = {},
-                    ) {
-                        SyncSegmentedButtonLabel(stringResource(labelRes))
-                    }
-                }
-            }
+            LiquidSegmentedControl(
+                items = listOf("storage", "pair"),
+                selectedItem = form.setupMode,
+                onItemSelected = { modeId ->
+                    validationErrorRes = null
+                    onFormChange(form.copy(setupMode = modeId))
+                },
+                labelProvider = { modeId ->
+                    stringResource(
+                        if (modeId == "pair") R.string.sync_mode_pair_title else R.string.sync_mode_storage_title,
+                    )
+                },
+                enabled = !state.busy,
+            )
             Text(
                 text = stringResource(
                     when (form.setupMode) {
@@ -321,30 +312,23 @@ internal fun SyncSetupSection(
                 }
 
                 // Protocol Segmented Switcher (S3 first, WebDAV second; default WebDAV)
-                SingleChoiceSegmentedButtonRow(
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    SegmentedButton(
-                        selected = form.protocolType == SyncProtocolType.S3,
-                        onClick = { updateStorageForm(form.copy(protocolType = SyncProtocolType.S3)) },
-                        enabled = !state.busy,
-                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                        contentPadding = SyncSegmentedButtonContentPadding,
-                        icon = {},
-                    ) {
-                        SyncSegmentedButtonLabel(stringResource(R.string.sync_protocol_s3))
-                    }
-                    SegmentedButton(
-                        selected = form.protocolType == SyncProtocolType.WEBDAV,
-                        onClick = { updateStorageForm(form.copy(protocolType = SyncProtocolType.WEBDAV)) },
-                        enabled = !state.busy,
-                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                        contentPadding = SyncSegmentedButtonContentPadding,
-                        icon = {},
-                    ) {
-                        SyncSegmentedButtonLabel(stringResource(R.string.sync_protocol_webdav))
-                    }
-                }
+                LiquidSegmentedControl(
+                    items = listOf(SyncProtocolType.S3, SyncProtocolType.WEBDAV),
+                    selectedItem = form.protocolType,
+                    onItemSelected = { protocol ->
+                        updateStorageForm(form.copy(protocolType = protocol))
+                    },
+                    labelProvider = { protocol ->
+                        stringResource(
+                            if (protocol == SyncProtocolType.S3) {
+                                R.string.sync_protocol_s3
+                            } else {
+                                R.string.sync_protocol_webdav
+                            },
+                        )
+                    },
+                    enabled = !state.busy,
+                )
             }
 
             Spacer(modifier = Modifier.size(12.dp))
@@ -785,34 +769,24 @@ internal fun SyncSetupSection(
             )
 
             if (form.resolvedAction == "join") {
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    SegmentedButton(
-                        selected = form.unlockMethod == "password",
-                        onClick = {
-                            validationErrorRes = null
-                            onFormChange(form.copy(unlockMethod = "password"))
-                        },
-                        enabled = !state.busy,
-                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                        contentPadding = SyncSegmentedButtonContentPadding,
-                        icon = {},
-                    ) {
-                        SyncSegmentedButtonLabel(stringResource(R.string.sync_use_master_password))
-                    }
-                    SegmentedButton(
-                        selected = form.unlockMethod == "recovery",
-                        onClick = {
-                            validationErrorRes = null
-                            onFormChange(form.copy(unlockMethod = "recovery"))
-                        },
-                        enabled = !state.busy,
-                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                        contentPadding = SyncSegmentedButtonContentPadding,
-                        icon = {},
-                    ) {
-                        SyncSegmentedButtonLabel(stringResource(R.string.sync_use_recovery_key))
-                    }
-                }
+                LiquidSegmentedControl(
+                    items = listOf("password", "recovery"),
+                    selectedItem = form.unlockMethod,
+                    onItemSelected = { method ->
+                        validationErrorRes = null
+                        onFormChange(form.copy(unlockMethod = method))
+                    },
+                    labelProvider = { method ->
+                        stringResource(
+                            if (method == "recovery") {
+                                R.string.sync_use_recovery_key
+                            } else {
+                                R.string.sync_use_master_password
+                            },
+                        )
+                    },
+                    enabled = !state.busy,
+                )
             }
 
             if (form.resolvedAction == "create" || form.unlockMethod == "password") {

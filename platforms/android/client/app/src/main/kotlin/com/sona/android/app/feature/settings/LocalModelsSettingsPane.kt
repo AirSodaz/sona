@@ -69,7 +69,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -884,9 +883,7 @@ private fun InstalledModelCard(
 
             if (model.supports(AsrMode.STREAMING) || model.supports(AsrMode.BATCH)) {
                 FlowRow(
-                    modifier = Modifier
-                        .padding(end = 8.dp)
-                        .graphicsLayer { alpha = if (busy) 0.5f else 1f },
+                    modifier = Modifier.padding(end = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -896,7 +893,8 @@ private fun InstalledModelCard(
                                 if (isLiveDefault) R.string.model_default_live_active else R.string.model_set_default_live,
                             ),
                             selected = isLiveDefault,
-                            onClick = { if (!busy) onToggleLiveDefault() },
+                            onClick = onToggleLiveDefault,
+                            enabled = !busy,
                             role = Role.Checkbox,
                             leadingIcon = if (isLiveDefault) {
                                 {
@@ -917,7 +915,8 @@ private fun InstalledModelCard(
                                 if (isBatchDefault) R.string.model_default_batch_active else R.string.model_set_default_batch,
                             ),
                             selected = isBatchDefault,
-                            onClick = { if (!busy) onToggleBatchDefault() },
+                            onClick = onToggleBatchDefault,
+                            enabled = !busy,
                             role = Role.Checkbox,
                             leadingIcon = if (isBatchDefault) {
                                 {

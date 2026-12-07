@@ -15,7 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -39,6 +39,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -84,7 +85,7 @@ fun <T> LiquidSegmentedControl(
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
-    val indicatorColor = MaterialTheme.colorScheme.primaryContainer
+    val indicatorColor = MaterialTheme.colorScheme.inverseSurface
     val currentItems by rememberUpdatedState(items)
     val currentOnItemSelected by rememberUpdatedState(onItemSelected)
     val currentSelectedIndex by rememberUpdatedState(selectedIndex)
@@ -99,19 +100,19 @@ fun <T> LiquidSegmentedControl(
         }
     }
 
-    val outerShape = RoundedCornerShape(22.dp)
-    val pillRadius = 18.dp
     val velocityThresholdPx = with(density) {
         SonaLiquidMotion.DOCK_SNAP_VELOCITY_THRESHOLD_DP.dp.toPx()
     }
 
     Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = outerShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = modifier
+            .fillMaxWidth()
+            .graphicsLayer { alpha = if (enabled) 1f else 0.55f },
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(
             width = 0.8.dp,
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.40f),
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f),
         ),
     ) {
         Row(
@@ -240,7 +241,7 @@ fun <T> LiquidSegmentedControl(
                         val centerY = (top + bottom) * 0.5f
                         val w = baseW * stretchX
                         val h = baseH * squashY
-                        val radiusPx = pillRadius.toPx()
+                        val radiusPx = h * 0.5f
                         drawRoundRect(
                             color = indicatorColor,
                             topLeft = Offset(centerX - w * 0.5f, centerY - h * 0.5f),
@@ -257,7 +258,7 @@ fun <T> LiquidSegmentedControl(
                 val label = labelProvider(item)
                 val textColor by animateColorAsState(
                     targetValue = if (isSelected) {
-                        MaterialTheme.colorScheme.onPrimaryContainer
+                        MaterialTheme.colorScheme.inverseOnSurface
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
                     },
@@ -267,14 +268,14 @@ fun <T> LiquidSegmentedControl(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .defaultMinSize(minHeight = 40.dp)
+                        .defaultMinSize(minHeight = 38.dp)
                         .onGloballyPositioned { coords ->
                             val container = rowCoords
                             if (container != null && container.isAttached && coords.isAttached) {
                                 slotBounds[index] = container.localBoundingBoxOf(coords, clipBounds = false)
                             }
                         }
-                        .clip(RoundedCornerShape(pillRadius))
+                        .clip(CircleShape)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = ripple(bounded = true),
@@ -283,13 +284,13 @@ fun <T> LiquidSegmentedControl(
                             onClick = { onItemSelected(item) },
                         )
                         .semantics { selected = isSelected }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = label,
                         style = MaterialTheme.typography.labelLarge,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                         color = textColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,

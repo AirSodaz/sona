@@ -37,7 +37,6 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -74,6 +73,7 @@ import com.sona.android.app.ui.component.SettingsCategoryHeader
 import com.sona.android.app.ui.component.SingleLineSettingRow
 import com.sona.android.app.ui.component.SonaOptionItem
 import com.sona.android.app.ui.component.TwoLineItemDivider
+import com.sona.android.app.ui.liquid.LiquidChip
 import com.sona.android.app.ui.liquid.SonaOptionSheet
 import com.sona.android.application.llm.DEFAULT_LLM_TEMPERATURE
 import com.sona.android.application.llm.LlmConfig
@@ -461,19 +461,20 @@ private fun FeatureBindingSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    FilterChip(
+                    LiquidChip(
+                        label = stringResource(R.string.llm_not_bound),
                         selected = selectedModelId == null,
                         onClick = {
                             selectedModelId = null
                             temperatureEnabled = false
                             reasoningEnabled = false
                         },
-                        label = { Text(stringResource(R.string.llm_not_bound)) },
                     )
                     availableModels.forEach { entry ->
                         val pName = llmProviderDisplayName(entry.provider, providerLabel(entry.provider))
                         val label = if (entry.model == entry.provider) pName else "${entry.model} · $pName"
-                        FilterChip(
+                        LiquidChip(
+                            label = label,
                             selected = selectedModelId == entry.id,
                             onClick = {
                                 if (selectedModelId != entry.id) {
@@ -500,7 +501,6 @@ private fun FeatureBindingSheet(
                                     }
                                 }
                             },
-                            label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         )
                     }
                 }
@@ -604,10 +604,10 @@ private fun FeatureBindingSheet(
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 supportedLevels.forEach { level ->
-                                    FilterChip(
+                                    LiquidChip(
+                                        label = reasoningLevelLabel(level),
                                         selected = activeLevel == level.wireValue,
                                         onClick = { reasoningLevel = level.wireValue },
-                                        label = { Text(reasoningLevelLabel(level)) },
                                     )
                                 }
                             }
@@ -893,16 +893,10 @@ private fun ProviderConfigSheet(
                     ) {
                         configuredModels.forEach { entry ->
                             val badges = capabilitySummary(entry.metadata)
-                            FilterChip(
+                            LiquidChip(
+                                label = if (badges.isNotEmpty()) "${entry.model} ($badges)" else entry.model,
                                 selected = true,
                                 onClick = { actions.onTestModelChanged(entry.model) },
-                                label = {
-                                    Text(
-                                        text = if (badges.isNotEmpty()) "${entry.model} ($badges)" else entry.model,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                },
                                 trailingIcon = {
                                     Icon(
                                         imageVector = Icons.Rounded.DeleteOutline,
@@ -949,10 +943,10 @@ private fun ProviderConfigSheet(
                     ) {
                         visibleDiscovered.forEach { discovered ->
                             val enabled = discovered.model in configuredSet
-                            FilterChip(
+                            LiquidChip(
+                                label = discovered.model,
                                 selected = enabled,
                                 onClick = { actions.onToggleDiscoveredModel(discovered, !enabled) },
-                                label = { Text(discovered.model, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                 leadingIcon = if (enabled) {
                                     { Icon(Icons.Rounded.Check, null, Modifier.size(14.dp)) }
                                 } else {
@@ -1081,10 +1075,10 @@ private fun CustomProviderSheet(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 LlmCustomProviderStrategy.entries.forEach { option ->
-                    FilterChip(
+                    LiquidChip(
+                        label = customStrategyLabel(option),
                         selected = strategy == option,
                         onClick = { strategy = option },
-                        label = { Text(customStrategyLabel(option)) },
                     )
                 }
             }

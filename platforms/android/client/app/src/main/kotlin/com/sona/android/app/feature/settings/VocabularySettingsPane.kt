@@ -32,7 +32,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -53,6 +52,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -66,6 +66,8 @@ import com.sona.android.app.ui.component.SettingsCategoryHeader
 import com.sona.android.app.ui.component.SingleLineSettingRow
 import com.sona.android.app.ui.component.SingleLineSwitchRow
 import com.sona.android.app.ui.component.TwoLineItemDivider
+import com.sona.android.app.ui.liquid.LiquidChip
+import com.sona.android.app.ui.liquid.LiquidSegmentedControl
 import com.sona.android.application.library.ProjectRecord
 import com.sona.android.application.vocabulary.BUILTIN_POLISH_PRESETS
 import com.sona.android.application.vocabulary.BUILTIN_SUMMARY_TEMPLATES
@@ -129,23 +131,26 @@ internal fun VocabularySettingsPane(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    FilterChip(
+                    LiquidChip(
+                        label = stringResource(R.string.vocabulary_add_term),
                         selected = false,
                         onClick = { addTermDialogOpen = true },
-                        label = { Text(stringResource(R.string.vocabulary_add_term)) },
                         leadingIcon = { Icon(Icons.Rounded.Add, null, Modifier.size(16.dp)) },
+                        role = Role.Button,
                     )
-                    FilterChip(
+                    LiquidChip(
+                        label = stringResource(R.string.vocabulary_yaml_editor),
                         selected = false,
                         onClick = actions.onOpenYamlEditor,
-                        label = { Text(stringResource(R.string.vocabulary_yaml_editor)) },
                         leadingIcon = { Icon(Icons.Rounded.Code, null, Modifier.size(16.dp)) },
+                        role = Role.Button,
                     )
-                    FilterChip(
+                    LiquidChip(
+                        label = stringResource(R.string.vocabulary_replacement_tester),
                         selected = false,
                         onClick = actions.onOpenReplacementTester,
-                        label = { Text(stringResource(R.string.vocabulary_replacement_tester)) },
                         leadingIcon = { Icon(Icons.Rounded.PlayArrow, null, Modifier.size(16.dp)) },
+                        role = Role.Button,
                     )
                 }
 
@@ -155,28 +160,28 @@ internal fun VocabularySettingsPane(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    FilterChip(
+                    LiquidChip(
+                        label = stringResource(R.string.vocabulary_scope_all),
                         selected = state.scopeFilter is VocabularyScopeFilter.All,
                         onClick = { actions.onSelectScopeFilter(VocabularyScopeFilter.All) },
-                        label = { Text(stringResource(R.string.vocabulary_scope_all)) },
                     )
-                    FilterChip(
+                    LiquidChip(
+                        label = stringResource(R.string.vocabulary_scope_global),
                         selected = state.scopeFilter is VocabularyScopeFilter.Global,
                         onClick = { actions.onSelectScopeFilter(VocabularyScopeFilter.Global) },
-                        label = { Text(stringResource(R.string.vocabulary_scope_global)) },
                     )
-                    FilterChip(
+                    LiquidChip(
+                        label = stringResource(R.string.vocabulary_scope_voice_typing),
                         selected = state.scopeFilter is VocabularyScopeFilter.VoiceTyping,
                         onClick = { actions.onSelectScopeFilter(VocabularyScopeFilter.VoiceTyping) },
-                        label = { Text(stringResource(R.string.vocabulary_scope_voice_typing)) },
                     )
                     state.projects.forEach { project ->
-                        FilterChip(
+                        LiquidChip(
+                            label = project.name,
                             selected = (state.scopeFilter as? VocabularyScopeFilter.Project)?.id == project.id,
                             onClick = {
                                 actions.onSelectScopeFilter(VocabularyScopeFilter.Project(project.id, project.name))
                             },
-                            label = { Text(project.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         )
                     }
                 }
@@ -533,18 +538,16 @@ private fun DictionaryTermEditorSheet(
                 fontWeight = FontWeight.SemiBold,
             )
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = !isReplacement,
-                    onClick = { isReplacement = false },
-                    label = { Text(stringResource(R.string.vocabulary_type_hotword)) },
-                )
-                FilterChip(
-                    selected = isReplacement,
-                    onClick = { isReplacement = true },
-                    label = { Text(stringResource(R.string.vocabulary_type_replacement)) },
-                )
-            }
+            LiquidSegmentedControl(
+                items = listOf(false, true),
+                selectedItem = isReplacement,
+                onItemSelected = { isReplacement = it },
+                labelProvider = { replacement ->
+                    stringResource(
+                        if (replacement) R.string.vocabulary_type_replacement else R.string.vocabulary_type_hotword,
+                    )
+                },
+            )
 
             Text(
                 text = stringResource(R.string.vocabulary_scope_label),
@@ -555,21 +558,21 @@ private fun DictionaryTermEditorSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                FilterChip(
+                LiquidChip(
+                    label = stringResource(R.string.vocabulary_scope_global),
                     selected = selectedScope is DictionaryScopeTarget.Global,
                     onClick = { selectedScope = DictionaryScopeTarget.Global },
-                    label = { Text(stringResource(R.string.vocabulary_scope_global)) },
                 )
-                FilterChip(
+                LiquidChip(
+                    label = stringResource(R.string.vocabulary_scope_voice_typing),
                     selected = selectedScope is DictionaryScopeTarget.VoiceTyping,
                     onClick = { selectedScope = DictionaryScopeTarget.VoiceTyping },
-                    label = { Text(stringResource(R.string.vocabulary_scope_voice_typing)) },
                 )
                 projects.forEach { project ->
-                    FilterChip(
+                    LiquidChip(
+                        label = project.name,
                         selected = (selectedScope as? DictionaryScopeTarget.Project)?.id == project.id,
                         onClick = { selectedScope = DictionaryScopeTarget.Project(project.id, project.name) },
-                        label = { Text(project.name) },
                     )
                 }
             }
@@ -784,21 +787,21 @@ private fun ReplacementTesterSheet(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                FilterChip(
+                LiquidChip(
+                    label = stringResource(R.string.vocabulary_scope_global),
                     selected = selectedProjectId == null,
                     onClick = { onScopeChanged(null) },
-                    label = { Text(stringResource(R.string.vocabulary_scope_global)) },
                 )
-                FilterChip(
+                LiquidChip(
+                    label = stringResource(R.string.vocabulary_scope_voice_typing),
                     selected = selectedProjectId == VOICE_TYPING_SCOPE_ID,
                     onClick = { onScopeChanged(VOICE_TYPING_SCOPE_ID) },
-                    label = { Text(stringResource(R.string.vocabulary_scope_voice_typing)) },
                 )
                 projects.forEach { project ->
-                    FilterChip(
+                    LiquidChip(
+                        label = project.name,
                         selected = selectedProjectId == project.id,
                         onClick = { onScopeChanged(project.id) },
-                        label = { Text(project.name) },
                     )
                 }
             }

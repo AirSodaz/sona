@@ -37,7 +37,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -65,6 +64,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -78,6 +78,7 @@ import com.sona.android.app.ui.component.SettingsCategoryHeader
 import com.sona.android.app.ui.component.SingleLineSettingRow
 import com.sona.android.app.ui.component.SonaSwitch
 import com.sona.android.app.ui.component.TwoLineItemDivider
+import com.sona.android.app.ui.liquid.LiquidChip
 import com.sona.android.application.recording.AsrMode
 import com.sona.android.application.recording.AsrModelSelection
 import com.sona.android.application.recording.AsrSelectionSlot
@@ -656,7 +657,11 @@ private fun OnlineProviderConfigSheetContent(
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 if (model.supports(AsrMode.STREAMING) && provider.supportsStreaming) {
-                                    FilterChip(
+                                    LiquidChip(
+                                        label = stringResource(
+                                            if (isLiveDefault) R.string.model_default_live_active
+                                            else R.string.model_set_default_live,
+                                        ),
                                         selected = isLiveDefault,
                                         onClick = {
                                             onSelectModel(
@@ -673,18 +678,15 @@ private fun OnlineProviderConfigSheetContent(
                                                 )
                                             }
                                         } else null,
-                                        label = {
-                                            Text(
-                                                stringResource(
-                                                    if (isLiveDefault) R.string.model_default_live_active
-                                                    else R.string.model_set_default_live,
-                                                ),
-                                            )
-                                        },
+                                        role = Role.Checkbox,
                                     )
                                 }
                                 if (model.supports(AsrMode.BATCH) && provider.supportsBatch) {
-                                    FilterChip(
+                                    LiquidChip(
+                                        label = stringResource(
+                                            if (isBatchDefault) R.string.model_default_batch_active
+                                            else R.string.model_set_default_batch,
+                                        ),
                                         selected = isBatchDefault,
                                         onClick = {
                                             onSelectModel(
@@ -701,14 +703,7 @@ private fun OnlineProviderConfigSheetContent(
                                                 )
                                             }
                                         } else null,
-                                        label = {
-                                            Text(
-                                                stringResource(
-                                                    if (isBatchDefault) R.string.model_default_batch_active
-                                                    else R.string.model_set_default_batch,
-                                                ),
-                                            )
-                                        },
+                                        role = Role.Checkbox,
                                     )
                                 }
                             }

@@ -24,7 +24,6 @@ import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -45,6 +44,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
 import com.sona.android.app.ui.component.SonaSwitch
+import com.sona.android.app.ui.liquid.LiquidChip
 import com.sona.android.application.sync.SyncPreset
 import com.sona.android.application.sync.SyncScopeConfig
 
@@ -90,29 +90,29 @@ internal fun SyncScopeMatrix(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                FilterChip(
+                LiquidChip(
+                    label = stringResource(R.string.sync_preset_content),
                     selected = matchedPreset == SyncPreset.CONTENT,
                     onClick = { onChange(SyncScopeConfig.fromPreset(SyncPreset.CONTENT)) },
                     enabled = enabled,
-                    label = { Text(stringResource(R.string.sync_preset_content)) },
                 )
-                FilterChip(
+                LiquidChip(
+                    label = stringResource(R.string.sync_preset_standard),
                     selected = matchedPreset == SyncPreset.STANDARD && !isPrivacyTemplate,
                     onClick = { onChange(SyncScopeConfig.fromPreset(SyncPreset.STANDARD)) },
                     enabled = enabled,
-                    label = { Text(stringResource(R.string.sync_preset_standard)) },
                 )
-                FilterChip(
+                LiquidChip(
+                    label = stringResource(R.string.sync_preset_full),
                     selected = matchedPreset == SyncPreset.FULL,
                     onClick = { onChange(SyncScopeConfig.fromPreset(SyncPreset.FULL)) },
                     enabled = enabled,
-                    label = { Text(stringResource(R.string.sync_preset_full)) },
                 )
-                FilterChip(
+                LiquidChip(
+                    label = stringResource(R.string.sync_preset_privacy),
                     selected = isPrivacyTemplate,
                     onClick = { onChange(privacyFirstTemplate) },
                     enabled = enabled,
-                    label = { Text(stringResource(R.string.sync_preset_privacy)) },
                 )
             }
             val templateDescRes = when {

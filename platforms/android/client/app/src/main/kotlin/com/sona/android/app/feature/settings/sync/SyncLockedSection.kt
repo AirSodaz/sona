@@ -20,9 +20,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -45,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
 import com.sona.android.app.feature.settings.SyncSettingsUiState
 import com.sona.android.app.ui.component.InsetGroupedCard
+import com.sona.android.app.ui.liquid.LiquidSegmentedControl
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -163,28 +161,21 @@ internal fun SyncLockedSection(
                 }
             }
 
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                SegmentedButton(
-                    selected = unlockMethod == "password",
-                    onClick = { unlockMethod = "password" },
-                    enabled = !state.busy,
-                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                    contentPadding = SyncSegmentedButtonContentPadding,
-                    icon = {},
-                ) {
-                    SyncSegmentedButtonLabel(stringResource(R.string.sync_use_master_password))
-                }
-                SegmentedButton(
-                    selected = unlockMethod == "recovery",
-                    onClick = { unlockMethod = "recovery" },
-                    enabled = !state.busy,
-                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                    contentPadding = SyncSegmentedButtonContentPadding,
-                    icon = {},
-                ) {
-                    SyncSegmentedButtonLabel(stringResource(R.string.sync_recovery_key))
-                }
-            }
+            LiquidSegmentedControl(
+                items = listOf("password", "recovery"),
+                selectedItem = unlockMethod,
+                onItemSelected = { unlockMethod = it },
+                labelProvider = { mode ->
+                    stringResource(
+                        if (mode == "recovery") {
+                            R.string.sync_recovery_key
+                        } else {
+                            R.string.sync_use_master_password
+                        },
+                    )
+                },
+                enabled = !state.busy,
+            )
 
             if (needsManualProviderSecret) {
                 SecretField(

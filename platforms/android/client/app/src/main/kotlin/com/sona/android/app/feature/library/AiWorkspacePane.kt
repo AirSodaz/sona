@@ -28,7 +28,6 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -54,6 +53,7 @@ import com.sona.android.app.feature.settings.AppLanguage
 import com.sona.android.app.feature.settings.TranslationLanguagePickerSheet
 import com.sona.android.app.feature.settings.polishPresetDisplayName
 import com.sona.android.app.feature.settings.summaryTemplateDisplayName
+import com.sona.android.app.ui.liquid.LiquidChip
 import com.sona.android.app.ui.liquid.SonaSnapSheet
 import com.sona.android.application.llm.LlmFailureCategory
 import com.sona.android.application.llm.LlmTaskState
@@ -171,19 +171,19 @@ internal fun AiWorkspacePane(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         BUILTIN_SUMMARY_TEMPLATES.forEach { tpl ->
-                            FilterChip(
+                            LiquidChip(
+                                label = summaryTemplateDisplayName(tpl.id, tpl.defaultName),
                                 selected = llm.selectedSummaryTemplateId == tpl.id,
                                 onClick = { optionsActions.onSelectSummaryTemplate(tpl.id) },
                                 enabled = actionsEnabled,
-                                label = { Text(summaryTemplateDisplayName(tpl.id, tpl.defaultName)) },
                             )
                         }
                         llm.summaryCustomTemplates.forEach { tpl ->
-                            FilterChip(
+                            LiquidChip(
+                                label = tpl.name,
                                 selected = llm.selectedSummaryTemplateId == tpl.id,
                                 onClick = { optionsActions.onSelectSummaryTemplate(tpl.id) },
                                 enabled = actionsEnabled,
-                                label = { Text(tpl.name) },
                             )
                         }
                     }
@@ -199,19 +199,19 @@ internal fun AiWorkspacePane(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     BUILTIN_POLISH_PRESETS.forEach { preset ->
-                        FilterChip(
+                        LiquidChip(
+                            label = polishPresetDisplayName(preset.id, preset.defaultName),
                             selected = llm.selectedPolishPresetId == preset.id,
                             onClick = { optionsActions.onSelectPolishPreset(preset.id) },
                             enabled = actionsEnabled,
-                            label = { Text(polishPresetDisplayName(preset.id, preset.defaultName)) },
                         )
                     }
                     llm.polishCustomPresets.forEach { preset ->
-                        FilterChip(
+                        LiquidChip(
+                            label = preset.name,
                             selected = llm.selectedPolishPresetId == preset.id,
                             onClick = { optionsActions.onSelectPolishPreset(preset.id) },
                             enabled = actionsEnabled,
-                            label = { Text(preset.name) },
                         )
                     }
                 }
@@ -220,19 +220,15 @@ internal fun AiWorkspacePane(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    FilterChip(
+                    LiquidChip(
+                        label = stringResource(
+                            R.string.llm_source_language_value,
+                            stringResource(R.string.llm_translate_source_language),
+                            currentSourceName,
+                        ),
                         selected = llm.sourceLanguage != null,
                         onClick = { sourcePickerOpen = true },
                         enabled = actionsEnabled,
-                        label = {
-                            Text(
-                                stringResource(
-                                    R.string.llm_source_language_value,
-                                    stringResource(R.string.llm_translate_source_language),
-                                    currentSourceName,
-                                ),
-                            )
-                        },
                     )
                 }
             }
