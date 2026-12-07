@@ -670,6 +670,13 @@ impl SonaContext {
         history_query_bridge::list_history_items_v1(self.source(), limit, offset).await
     }
 
+    pub async fn get_history_item_v1(
+        &self,
+        history_id: String,
+    ) -> SonaCoreBindingResult<Option<FfiHistoryItemRecordV1>> {
+        history_query_bridge::get_history_item_v1(self.source(), history_id).await
+    }
+
     pub async fn query_history_workspace_json(
         &self,
         request_json: String,
