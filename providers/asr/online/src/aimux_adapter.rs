@@ -139,7 +139,7 @@ fn non_empty_hotword_lines(request: &AsrTranscriptionRequest) -> Vec<&str> {
         .hotwords
         .as_deref()
         .into_iter()
-        .flat_map(str::lines)
+        .flat_map(|value| value.split(['\n', ',']))
         .map(str::trim)
         .filter(|w| !w.is_empty())
         .collect()
@@ -170,15 +170,9 @@ fn build_asr_provider_options(
             if let Some(lang) = language {
                 opts.insert("language".to_string(), Value::String(lang));
             }
-            if let Some(hotwords) = request
-                .hotwords
-                .as_deref()
-                .filter(|value| !value.trim().is_empty())
-            {
-                opts.insert(
-                    "prompt".to_string(),
-                    Value::String(hotwords.replace('\n', ", ")),
-                );
+            let words = non_empty_hotword_lines(request);
+            if !words.is_empty() {
+                opts.insert("prompt".to_string(), Value::String(words.join(", ")));
             }
             insert_non_empty_map(&mut po, "openai", opts);
         }
@@ -191,12 +185,9 @@ fn build_asr_provider_options(
             if let Some(lang) = language {
                 opts.insert("language".to_string(), Value::String(lang));
             }
-            if let Some(hotwords) = request
-                .hotwords
-                .as_deref()
-                .filter(|value| !value.trim().is_empty())
-            {
-                opts.insert("hotwords".to_string(), Value::String(hotwords.to_string()));
+            let words = non_empty_hotword_lines(request);
+            if !words.is_empty() {
+                opts.insert("hotwords".to_string(), Value::String(words.join(", ")));
             }
             po.insert("volcengine".to_string(), opts);
         }
@@ -2767,5 +2758,28 @@ mod tests {
         }
 
         let _ = tokio::fs::remove_file(&wav_path).await;
+    }
+
+    #[test]
+    fn normalizes_crlf_and_empty_hotword_lines_for_volcengine_and_openai() {
+        let mut request = online_request(
+            VOLCENGINE_DOUBAO_PROVIDER_ID,
+            json!({
+                "apiKey": "test-asr-key",
+            }),
+        );
+        request.hotwords = Some("Sona\r\n\r\nDeepSeek , GPUI\r\n".to_string());
+
+        let volc = build_asr_provider_options(VOLCENGINE_DOUBAO_PROVIDER_ID, &request);
+        assert_eq!(
+            volc["volcengine"]["hotwords"],
+            Value::String("Sona, DeepSeek, GPUI".to_string())
+        );
+
+        let openai = build_asr_provider_options(OPENAI_WHISPER_PROVIDER_ID, &request);
+        assert_eq!(
+            openai["openai"]["prompt"],
+            Value::String("Sona, DeepSeek, GPUI".to_string())
+        );
     }
 }

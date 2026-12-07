@@ -2,12 +2,17 @@ package com.sona.android.adapters.uniffi.llm
 
 import com.sona.android.application.llm.LlmConfig
 import com.sona.android.application.llm.LlmFailureCategory
+import com.sona.android.application.llm.LlmFeatureSlot
+import com.sona.android.application.llm.LlmPolishMode
 import com.sona.android.application.llm.LlmSummaryTemplate
 import com.sona.android.application.llm.LlmTaskException
 import com.sona.android.application.llm.LlmTaskKind
 import com.sona.android.application.llm.LlmTaskProgress
 import com.sona.android.application.llm.LlmTaskState
 import com.sona.android.application.recording.TranscriptSegment
+import com.sona.android.application.vocabulary.TextReplacementRule
+import com.sona.android.application.vocabulary.TextReplacementSet
+import uniffi.sona_uniffi_bind.FfiPolishMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -245,9 +250,15 @@ class UniffiLlmAdapterTest {
             sampleSegment("s2", "World"),
         )
 
-        val result = adapter.translate("rec-tr", segments, "es", "Spanish") { state ->
-            recordedStates.add(state)
-        }
+        val result = adapter.translate(
+            historyId = "rec-tr",
+            segments = segments,
+            targetLanguage = "es",
+            targetLanguageName = "Spanish",
+            observer = { state ->
+                recordedStates.add(state)
+            },
+        )
 
         assertEquals(2, result.size)
         assertEquals("Hola", result[0].translation)
@@ -282,7 +293,7 @@ class UniffiLlmAdapterTest {
             FfiLlmTaskFinal("t", FfiLlmTaskType.TRANSLATE, """[{"id":"s1","translation":"Hola"}]""")
         }
         try {
-            adapter.translate("rec-1", segments, "es", null) {}
+            adapter.translate("rec-1", segments, "es", null, observer = {})
             fail("Expected LlmTaskException for missing segment")
         } catch (e: LlmTaskException) {
             assertEquals(LlmFailureCategory.INVALID_RESPONSE, e.category)
@@ -293,7 +304,7 @@ class UniffiLlmAdapterTest {
             FfiLlmTaskFinal("t", FfiLlmTaskType.TRANSLATE, """[{"id":"s1","translation":"Hola"},{"id":"s2","translation":""}]""")
         }
         try {
-            adapter.translate("rec-1", segments, "es", null) {}
+            adapter.translate("rec-1", segments, "es", null, observer = {})
             fail("Expected LlmTaskException for blank translation")
         } catch (e: LlmTaskException) {
             assertEquals(LlmFailureCategory.INVALID_RESPONSE, e.category)
@@ -315,7 +326,7 @@ class UniffiLlmAdapterTest {
         val adapter = createAdapter(bindings)
         val segments = listOf(sampleSegment("s1", "raw text"))
 
-        val result = adapter.polish("rec-pol", segments) {}
+        val result = adapter.polish("rec-pol", segments, observer = {})
 
         assertEquals(1, result.size)
         assertEquals("Polished sentence one.", result[0].text)
@@ -335,7 +346,7 @@ class UniffiLlmAdapterTest {
         val segments = listOf(sampleSegment("s1", "raw"))
 
         try {
-            adapter.polish("rec-1", segments) {}
+            adapter.polish("rec-1", segments, observer = {})
             fail("Expected LlmTaskException for blank polished text")
         } catch (e: LlmTaskException) {
             assertEquals(LlmFailureCategory.INVALID_RESPONSE, e.category)
@@ -485,10 +496,100 @@ class UniffiLlmAdapterTest {
             apiRegion = "eastasia",
         )
         val adapter = createAdapter(bindings, config = config, apiKey = "baidu-secret")
-        adapter.translate("rec-1", listOf(sampleSegment("s1", "Hello")), "zh-CN", null) {}
+        adapter.translate("rec-1", listOf(sampleSegment("s1", "Hello")), "zh-CN", null, observer = {})
 
         val req = checkNotNull(bindings.translateRequest)
         assertEquals("baidu-app-id", req.config.appId)
         assertEquals("eastasia", req.config.apiRegion)
+    }
+
+    @Test
+    fun `feature resolver injects slot config temperature reasoning timeout mode context and replacements`() = runTest {
+        val bindings = FakeUniffiLlmBindings()
+        val adapter = UniffiLlmAdapter(
+            configResolver = { slot ->
+                when (slot) {
+                    LlmFeatureSlot.SUMMARY -> LlmConfig(
+                        providerId = "anthropic",
+                        strategy = "ANTHROPIC",
+                        baseUrl = "https://api.anthropic.com",
+                        model = "claude-sonnet",
+                        configured = true,
+                        temperature = 0.2f,
+                        reasoningEnabled = true,
+                        reasoningLevel = "high",
+                        timeoutSeconds = 120L,
+                    ) to "sk-sum"
+                    LlmFeatureSlot.TRANSLATION -> LlmConfig(
+                        providerId = "google_translate_free",
+                        strategy = "GOOGLE_TRANSLATE_FREE",
+                        baseUrl = "https://translate.googleapis.com/translate_a/single",
+                        model = "google_translate_free",
+                        configured = true,
+                        timeoutSeconds = 45L,
+                    ) to ""
+                    LlmFeatureSlot.POLISH -> LlmConfig(
+                        providerId = "open_ai",
+                        strategy = "OPEN_AI",
+                        baseUrl = "https://api.openai.com",
+                        model = "gpt-4.1",
+                        configured = true,
+                        temperature = 0.1f,
+                        timeoutSeconds = 90L,
+                    ) to "sk-pol"
+                }
+            },
+            bindings = bindings,
+            secretFactory = { FfiSecret(NoHandle) },
+        )
+
+        adapter.summarize("h1", listOf(sampleSegment("s1", "hello")), LlmSummaryTemplate()) {}
+        val sumReq = checkNotNull(bindings.summaryRequest)
+        assertEquals("claude-sonnet", sumReq.config.model)
+        assertEquals(0.2f, sumReq.config.temperature)
+        assertEquals(true, sumReq.config.reasoningEnabled)
+        assertEquals("high", sumReq.config.reasoningLevel)
+        assertEquals(120uL, sumReq.config.timeoutSeconds)
+
+        adapter.translate(
+            historyId = "h1",
+            segments = listOf(sampleSegment("s1", "hello")),
+            targetLanguage = "fr",
+            targetLanguageName = "French",
+            observer = {},
+            sourceLanguage = "en",
+            context = "Tech talk",
+            keywords = "Sona",
+            replacementSets = listOf(
+                TextReplacementSet(
+                    id = "r1",
+                    name = "R1",
+                    enabled = true,
+                    ignoreCase = false,
+                    rules = listOf(TextReplacementRule(id = "1", from = "sona", to = "Sona")),
+                ),
+            ),
+        )
+        val trReq = checkNotNull(bindings.translateRequest)
+        assertEquals("google_translate_free", trReq.config.model)
+        assertEquals("en", trReq.sourceLanguage)
+        assertEquals("Tech talk", trReq.context)
+        assertEquals("Sona", trReq.keywords)
+        assertTrue(trReq.postProcessReplacementsJson.orEmpty().contains("Sona"))
+
+        adapter.polish(
+            historyId = "h1",
+            segments = listOf(sampleSegment("s1", "hello")),
+            observer = {},
+            context = "Keep code identifiers",
+            keywords = "UniFFI",
+            mode = LlmPolishMode.FORMAL,
+        )
+        val polReq = checkNotNull(bindings.polishRequest)
+        assertEquals("gpt-4.1", polReq.config.model)
+        assertEquals(0.1f, polReq.config.temperature)
+        assertEquals("Keep code identifiers", polReq.context)
+        assertEquals("UniFFI", polReq.keywords)
+        assertEquals(FfiPolishMode.FORMAL, polReq.mode)
     }
 }

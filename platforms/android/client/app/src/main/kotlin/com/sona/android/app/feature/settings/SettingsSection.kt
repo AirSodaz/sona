@@ -3,6 +3,7 @@ package com.sona.android.app.feature.settings
 import androidx.annotation.StringRes
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.Info
@@ -52,6 +53,12 @@ internal enum class SettingsSection(
         route = "llm",
         labelRes = R.string.settings_llm_heading,
         icon = Icons.Rounded.AutoAwesome,
+        category = SettingsCategory.SPEECH_AND_AI,
+    ),
+    VOCABULARY(
+        route = "vocabulary",
+        labelRes = R.string.settings_vocabulary_heading,
+        icon = Icons.Rounded.AutoStories,
         category = SettingsCategory.SPEECH_AND_AI,
     ),
     SYNC(

@@ -3,6 +3,7 @@ package com.sona.android.adapters.uniffi.recording
 import com.sona.android.application.recording.SpeakerAttribution
 import com.sona.android.application.recording.SpeakerCandidate
 import com.sona.android.application.recording.SpeakerTag
+import com.sona.android.adapters.uniffi.vocabulary.UniffiVocabularyConfigAdapter
 import com.sona.android.application.recording.StreamingEngineConfig
 import com.sona.android.application.recording.StreamingTranscriptionRequest
 import com.sona.android.application.recording.TranscriptSegment
@@ -13,6 +14,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -45,18 +47,7 @@ internal fun buildOnlineStreamingRequestJson(
     request: StreamingTranscriptionRequest,
     provider: UniffiOnlineProviderRequest,
 ): String = buildJsonObject {
-    put("mode", "streaming")
-    put("language", request.language)
-    put("enableItn", request.enableItn)
-    put("normalizationOptions", buildJsonObject {
-        put("enableTimeline", false)
-    })
-    put("postprocessOptions", buildJsonObject {
-        put("textReplacementSets", buildJsonArray {})
-        put("dropFinalDotSegments", true)
-    })
-    put("hotwords", JsonNull)
-    put("speakerProcessing", JsonNull)
+    putCommonStreamingOptions(request, localHotwords = null)
     put("engine", "online")
     put("onlineProvider", buildJsonObject {
         put("providerId", provider.providerId)
@@ -70,22 +61,7 @@ internal fun buildLocalStreamingRequestJson(
     engine: StreamingEngineConfig.LocalSherpa,
 ): String = buildJsonObject {
     val config = engine.config
-    put("mode", "streaming")
-    put("language", request.language)
-    put("enableItn", request.enableItn)
-    put("normalizationOptions", buildJsonObject {
-        put("enableTimeline", false)
-    })
-    put("postprocessOptions", buildJsonObject {
-        put("textReplacementSets", buildJsonArray {})
-        put("dropFinalDotSegments", true)
-    })
-    if (config.hotwords == null) {
-        put("hotwords", JsonNull)
-    } else {
-        put("hotwords", config.hotwords)
-    }
-    put("speakerProcessing", JsonNull)
+    putCommonStreamingOptions(request, localHotwords = config.hotwords)
     put("engine", "local-sherpa")
     put("modelId", JsonNull)
     put("modelPath", config.modelPath)
@@ -199,6 +175,37 @@ private fun stringArray(values: List<String>): JsonArray =
 
 private fun floatArray(values: List<Float>): JsonArray =
     JsonArray(values.map(::JsonPrimitive))
+
+private fun JsonObjectBuilder.putCommonStreamingOptions(
+    request: StreamingTranscriptionRequest,
+    localHotwords: String?,
+) {
+    put("mode", "streaming")
+    put("language", request.language)
+    put("enableItn", request.enableItn)
+    put("normalizationOptions", buildJsonObject {
+        put("enableTimeline", false)
+    })
+    put("postprocessOptions", buildJsonObject {
+        put(
+            "textReplacementSets",
+            UniffiVocabularyConfigAdapter.serializeReplacementSets(request.textReplacementSets),
+        )
+        put("dropFinalDotSegments", true)
+    })
+    val mergedHotwords = listOfNotNull(localHotwords, request.hotwords)
+        .flatMap { it.replace("\r\n", "\n").replace("\r", "\n").split("\n") }
+        .mapNotNull { it.trim().takeIf(String::isNotEmpty) }
+        .distinct()
+        .joinToString("\n")
+        .takeIf { it.isNotEmpty() }
+    if (mergedHotwords == null) {
+        put("hotwords", JsonNull)
+    } else {
+        put("hotwords", mergedHotwords)
+    }
+    put("speakerProcessing", JsonNull)
+}
 
 private fun unsignedJsonNumber(value: ULong): JsonElement =
     recordingJson.parseToJsonElement(value.toString())

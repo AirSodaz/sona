@@ -1,5 +1,6 @@
 use crate::FfiSecret;
 use crate::SonaCoreBindingResult;
+use crate::json_bridge::parse_core_json;
 use sona_core::llm::providers::{LlmProvider, LlmProviderDefaults};
 use sona_core::llm::requests::{
     LlmConfig, LlmGenerateRequest, LlmModelsRequest, PolishSegmentsRequest,
@@ -10,6 +11,7 @@ use sona_core::llm::tasks::{
     SummaryTemplateConfig, TranslatedSegment,
 };
 use sona_core::llm::usage::LlmGenerateSource;
+use sona_core::transcription::postprocess::TranscriptTextReplacementRuleSet;
 use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -197,6 +199,7 @@ pub struct FfiTranslateSegmentsRequest {
     pub context: Option<String>,
     pub keywords: Option<String>,
     pub source_language: Option<String>,
+    pub post_process_replacements_json: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -397,6 +400,9 @@ pub fn translate_segments_request_to_ffi(
         context: request.context,
         keywords: request.keywords,
         source_language: request.source_language,
+        post_process_replacements_json: request
+            .post_process_replacements
+            .and_then(|sets| serde_json::to_string(&sets).ok()),
     }
 }
 
@@ -585,7 +591,16 @@ pub(crate) fn translate_segments_request_from_ffi(
         source_language: request.source_language,
         context: request.context,
         keywords: request.keywords,
-        post_process_replacements: None,
+        post_process_replacements: request
+            .post_process_replacements_json
+            .filter(|value| !value.trim().is_empty())
+            .map(|value| {
+                parse_core_json::<Vec<TranscriptTextReplacementRuleSet>>(
+                    &value,
+                    "translate post-process replacements",
+                )
+            })
+            .transpose()?,
     })
 }
 
@@ -793,5 +808,34 @@ mod tests {
             let ffi = llm_provider_strategy_to_ffi(strategy);
             assert_eq!(llm_provider_strategy_from_ffi(ffi), strategy);
         }
+    }
+
+    #[test]
+    fn translate_request_round_trips_post_process_replacements_json() {
+        let rules_json =
+            r#"[{"enabled":true,"ignoreCase":false,"rules":[{"from":"foo","to":"bar"}]}]"#;
+        let request = FfiTranslateSegmentsRequest {
+            task_id: "tr-1".to_string(),
+            config: ffi_config(),
+            segments: vec![FfiLlmSegmentInput {
+                id: "s1".to_string(),
+                text: "foo".to_string(),
+            }],
+            chunk_size: Some(10),
+            target_language: "zh".to_string(),
+            target_language_name: Some("Chinese".to_string()),
+            context: None,
+            keywords: None,
+            source_language: Some("en".to_string()),
+            post_process_replacements_json: Some(rules_json.to_string()),
+        };
+
+        let core = translate_segments_request_from_ffi(request).unwrap();
+        assert_eq!(
+            core.post_process_replacements.as_ref().map(Vec::len),
+            Some(1)
+        );
+        let back = translate_segments_request_to_ffi(core);
+        assert!(back.post_process_replacements_json.is_some());
     }
 }

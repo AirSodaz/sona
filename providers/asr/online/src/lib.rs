@@ -528,7 +528,7 @@ pub fn build_volcengine_full_client_request_frame(
         request["request"]["corpus"] = serde_json::json!({
             "context": serde_json::to_string(&serde_json::json!({
                 "hotwords": hotwords
-                    .split(',')
+                    .split(['\n', ','])
                     .map(str::trim)
                     .filter(|word| !word.is_empty())
                     .map(|word| serde_json::json!({ "word": word }))

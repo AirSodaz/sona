@@ -186,6 +186,13 @@ class UniffiRecordingHistoryAdapter internal constructor(
         }
     }
 
+    override suspend fun loadItem(historyId: String): HistoryItem? {
+        require(historyId.isNotBlank()) { "History ID must not be blank." }
+        return withContext(ioDispatcher) {
+            bindings.getHistoryItem(appDataDir, historyId)?.toApplication()
+        }
+    }
+
     override suspend fun loadTranscript(historyId: String): List<TranscriptSegment> {
         require(historyId.isNotBlank()) { "History ID must not be blank." }
         return withContext(ioDispatcher) {

@@ -496,6 +496,8 @@ internal fun AudioImportJob.toRecoveryInput(
 internal fun AudioImportJob.toRecoveryPayload(): String = buildJsonObject {
     put("androidAudioImportV1", buildJsonObject {
         put("id", this@toRecoveryPayload.id)
+        this@toRecoveryPayload.projectId?.let { put("projectId", it) }
+        this@toRecoveryPayload.projectName?.let { put("projectName", it) }
         when (val value = this@toRecoveryPayload.target) {
             is AudioImportTarget.NewImport -> {
                 put("target", "new")
@@ -549,7 +551,9 @@ internal fun recoveryPayloadToJob(payload: String): AudioImportJob? = runCatchin
         } ?: return@runCatching null
         else -> return@runCatching null
     }
-    AudioImportJob(id, target, engine)
+    val projectId = value["projectId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+    val projectName = value["projectName"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+    AudioImportJob(id, target, engine, projectId = projectId, projectName = projectName)
 }.getOrNull()
 
 private fun AudioImportStage.toRecoveryStage() = when (this) {
@@ -569,6 +573,8 @@ internal fun AudioImportJob.toWorkData(displayName: String?): Data {
     val builder = Data.Builder()
         .putString(KEY_JOB_ID, id)
         .putString(KEY_DISPLAY_NAME, displayName)
+        .putString(KEY_PROJECT_ID, projectId)
+        .putString(KEY_PROJECT_NAME, projectName)
     when (val jobTarget = target) {
         is AudioImportTarget.NewImport -> builder
             .putString(KEY_TARGET, TARGET_NEW)
@@ -624,7 +630,9 @@ internal fun Data.toAudioImportJob(): AudioImportJob? {
             } ?: return null
         else -> return null
     }
-    return AudioImportJob(jobId, target, engine)
+    val projectId = getString(KEY_PROJECT_ID)?.takeIf { it.isNotBlank() }
+    val projectName = getString(KEY_PROJECT_NAME)?.takeIf { it.isNotBlank() }
+    return AudioImportJob(jobId, target, engine, projectId = projectId, projectName = projectName)
 }
 
 private fun progressData(
@@ -769,6 +777,8 @@ private const val KEY_DURATION_MILLIS = "duration_millis"
 private const val KEY_STAGE = "stage"
 private const val KEY_PROGRESS_PERCENT = "progress_percent"
 private const val KEY_HISTORY_ID = "history_id"
+private const val KEY_PROJECT_ID = "project_id"
+private const val KEY_PROJECT_NAME = "project_name"
 private const val KEY_TRANSCRIPTION_WARNING = "transcription_warning"
 private const val KEY_FAILURE = "failure"
 private const val ENGINE_LOCAL = "local"

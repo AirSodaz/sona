@@ -30,6 +30,7 @@ import uniffi.sona_uniffi_bind.completeHistoryLiveDraftV1
 import uniffi.sona_uniffi_bind.createAsrStreamingSession
 import uniffi.sona_uniffi_bind.createHistoryLiveDraftV1
 import uniffi.sona_uniffi_bind.findOnlineAsrProvider
+import uniffi.sona_uniffi_bind.getHistoryItemV1
 import uniffi.sona_uniffi_bind.loadHistoryTranscriptV1
 import uniffi.sona_uniffi_bind.listHistoryTranscriptSnapshotsV1
 import uniffi.sona_uniffi_bind.loadHistoryTranscriptSnapshotV1
@@ -177,6 +178,11 @@ internal interface UniffiHistoryBindings {
         request: FfiHistoryWorkspaceQueryRequestV1,
     ): FfiHistoryWorkspaceQueryResultV1
 
+    suspend fun getHistoryItem(
+        appDataDir: String,
+        historyId: String,
+    ): FfiHistoryItemRecordV1? = null
+
     suspend fun loadTranscript(
         appDataDir: String,
         historyId: String,
@@ -278,6 +284,11 @@ internal object GeneratedUniffiHistoryBindings : UniffiHistoryBindings {
         appDataDir: String,
         request: FfiHistoryWorkspaceQueryRequestV1,
     ): FfiHistoryWorkspaceQueryResultV1 = queryHistoryWorkspaceV1(appDataDir, request)
+
+    override suspend fun getHistoryItem(
+        appDataDir: String,
+        historyId: String,
+    ): FfiHistoryItemRecordV1? = getHistoryItemV1(appDataDir, historyId)
 
     override suspend fun loadTranscript(
         appDataDir: String,

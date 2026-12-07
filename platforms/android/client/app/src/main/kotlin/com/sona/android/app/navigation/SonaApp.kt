@@ -61,6 +61,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.sona.android.app.feature.bootstrap.SonaBootstrapUiState
+import com.sona.android.app.feature.library.AiWorkspaceOptionsActions
 import com.sona.android.app.feature.library.LibraryDetailScreen
 import com.sona.android.app.feature.library.LibraryScreen
 import com.sona.android.app.feature.library.LibraryUiState
@@ -71,6 +72,7 @@ import com.sona.android.app.feature.settings.AboutUpdateStatus
 import com.sona.android.app.feature.settings.AppLanguage
 import com.sona.android.app.feature.settings.AppearanceSettingsUiState
 import com.sona.android.app.feature.settings.GeneralDiagnosticsUiState
+import com.sona.android.app.feature.settings.LlmSettingsActions
 import com.sona.android.app.feature.settings.LlmSettingsUiState
 import com.sona.android.app.feature.settings.OnlineModelsUiState
 import com.sona.android.app.feature.settings.RecognitionSettingsUiState
@@ -78,6 +80,8 @@ import com.sona.android.app.feature.settings.SettingsScreen
 import com.sona.android.app.feature.settings.SettingsSection
 import com.sona.android.app.feature.settings.SyncExtendedActions
 import com.sona.android.app.feature.settings.SyncSettingsUiState
+import com.sona.android.app.feature.settings.VocabularySettingsActions
+import com.sona.android.app.feature.settings.VocabularySettingsUiState
 import com.sona.android.app.ui.theme.SonaTheme
 import com.sona.android.application.settings.AppLogLevel
 import com.sona.android.application.settings.ColorPalettePreset
@@ -126,8 +130,9 @@ internal fun SonaApp(
     recognitionSettingsState: RecognitionSettingsUiState,
     syncState: SyncSettingsUiState,
     generalDiagnosticsState: GeneralDiagnosticsUiState = GeneralDiagnosticsUiState(),
-    llmState: LlmSettingsUiState = LlmSettingsUiState(),
     aboutState: AboutSettingsUiState,
+    llmState: LlmSettingsUiState = LlmSettingsUiState(),
+    vocabularyState: VocabularySettingsUiState = VocabularySettingsUiState(),
     appLanguage: AppLanguage,
     onAppLanguageChanged: (AppLanguage) -> Unit,
     onThemeModeChanged: (ThemeMode) -> Unit = {},
@@ -199,6 +204,7 @@ internal fun SonaApp(
     onTranslateLibrary: (String, String?) -> Unit = { _, _ -> },
     onPolishLibrary: () -> Unit = {},
     onRetryLibraryLlm: () -> Unit = {},
+    aiWorkspaceOptionsActions: AiWorkspaceOptionsActions = AiWorkspaceOptionsActions(),
     onClearLibraryLlmConfigurationPrompt: () -> Unit = {},
     onExportTranscript: (String, TranscriptExportFormat, TranscriptExportMode) -> Unit,
     onTogglePlayback: () -> Unit,
@@ -272,14 +278,8 @@ internal fun SonaApp(
     onUpgradeSyncVault: ((SyncProviderConfig, String, String, SyncScopeConfig?) -> Unit)? = null,
     onClearSyncUpgradePrompt: () -> Unit = {},
     syncExtendedActions: SyncExtendedActions = SyncExtendedActions(),
-    onLlmProvider: (String) -> Unit = {},
-    onLlmModel: (String) -> Unit = {},
-    onLlmBaseUrl: (String) -> Unit = {},
-    onLlmPath: (String) -> Unit = {},
-    onLlmVersion: (String) -> Unit = {},
-    onLlmApiKey: (String) -> Unit = {},
-    onLlmSave: () -> Unit = {},
-    onLlmClear: () -> Unit = {},
+    llmActions: LlmSettingsActions = LlmSettingsActions(),
+    vocabularyActions: VocabularySettingsActions = VocabularySettingsActions(),
     pendingOpenHistoryId: String? = null,
     onPendingOpenHistoryIdConsumed: () -> Unit = {},
 ) {
@@ -790,14 +790,9 @@ internal fun SonaApp(
                                 onUpgradeSyncVault = onUpgradeSyncVault,
                                 onClearSyncUpgradePrompt = onClearSyncUpgradePrompt,
                                 syncExtendedActions = syncExtendedActions,
-                                onLlmProvider = onLlmProvider,
-                                onLlmModel = onLlmModel,
-                                onLlmBaseUrl = onLlmBaseUrl,
-                                onLlmPath = onLlmPath,
-                                onLlmVersion = onLlmVersion,
-                                onLlmApiKey = onLlmApiKey,
-                                onLlmSave = onLlmSave,
-                                onLlmClear = onLlmClear,
+                                vocabularyState = vocabularyState,
+                                llmActions = llmActions,
+                                vocabularyActions = vocabularyActions,
                                 onCloudCredentialFocusConsumed = {
                                     cloudCredentialFocusRequested = false
                                 },
@@ -1066,6 +1061,7 @@ internal fun SonaApp(
                                         onTranslate = onTranslateLibrary,
                                         onPolish = onPolishLibrary,
                                         onRetryLlm = onRetryLibraryLlm,
+                                        aiWorkspaceOptionsActions = aiWorkspaceOptionsActions,
                                         onConfigureLlm = onConfigureLlm,
                                         onClearLlmConfigurationPrompt = onClearLibraryLlmConfigurationPrompt,
                                         appLanguage = appLanguage,

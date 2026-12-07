@@ -13,6 +13,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
@@ -38,6 +39,7 @@ import com.sona.android.app.feature.settings.OnlineModelsViewModel
 import com.sona.android.app.feature.settings.RecognitionSettingsViewModel
 import com.sona.android.app.feature.settings.SyncSettingsViewModel
 import com.sona.android.app.feature.settings.LlmSettingsViewModel
+import com.sona.android.app.feature.settings.VocabularySettingsViewModel
 import com.sona.android.app.feature.settings.GeneralDiagnosticsViewModel
 import com.sona.android.app.navigation.SonaApp
 import com.sona.android.app.navigation.isCaptureActive
@@ -86,6 +88,7 @@ class MainActivity : AppCompatActivity() {
                     llmTasks = container.llmTasks,
                     llmHistory = container.llmHistory,
                     llmConfiguration = container.llmConfiguration,
+                    vocabularyConfig = container.vocabularyConfig,
                 ),
             )
             val appearanceSettingsViewModel: AppearanceSettingsViewModel = viewModel(
@@ -164,7 +167,18 @@ class MainActivity : AppCompatActivity() {
                     container.syncPolicy,
                 ),
             )
-            val llmSettingsViewModel: LlmSettingsViewModel = viewModel(factory = LlmSettingsViewModel.factory(container.llmConfiguration))
+            val llmSettingsViewModel: LlmSettingsViewModel = viewModel(
+                factory = LlmSettingsViewModel.factory(
+                    repository = container.llmConfiguration,
+                    runtimeCatalog = container.llmRuntimeCatalog,
+                ),
+            )
+            val vocabularySettingsViewModel: VocabularySettingsViewModel = viewModel(
+                factory = VocabularySettingsViewModel.factory(
+                    vocabularyConfig = container.vocabularyConfig,
+                    projectWorkspace = container.projectWorkspace,
+                ),
+            )
             val bootstrapState by bootstrapViewModel.bootstrapState.collectAsStateWithLifecycle()
             val recordingState by recordingViewModel.state.collectAsStateWithLifecycle()
             val libraryState by libraryViewModel.state.collectAsStateWithLifecycle()
@@ -177,6 +191,7 @@ class MainActivity : AppCompatActivity() {
             val syncState by syncSettingsViewModel.state.collectAsStateWithLifecycle()
             val generalDiagnosticsState by generalDiagnosticsViewModel.state.collectAsStateWithLifecycle()
             val llmSettingsState by llmSettingsViewModel.state.collectAsStateWithLifecycle()
+            val vocabularySettingsState by vocabularySettingsViewModel.state.collectAsStateWithLifecycle()
             val resolvedDarkTheme = resolveDarkTheme(
                 themeMode = appearanceState.themeMode,
                 systemIsDark = isSystemInDarkTheme(),
@@ -204,7 +219,11 @@ class MainActivity : AppCompatActivity() {
                 container.syncDataChangedEvents.collect {
                     libraryViewModel.refreshSilently()
                     syncSettingsViewModel.refreshStatusSilently()
+                    vocabularySettingsViewModel.refreshProjects()
                 }
+            }
+            LaunchedEffect(libraryState.projects) {
+                vocabularySettingsViewModel.refreshProjects()
             }
             val activityLifecycleOwner = LocalLifecycleOwner.current
             val currentSyncState by rememberUpdatedState(syncState)
@@ -243,14 +262,9 @@ class MainActivity : AppCompatActivity() {
                 syncState = syncState,
                 generalDiagnosticsState = generalDiagnosticsState,
                 llmState = llmSettingsState,
-                onLlmProvider = llmSettingsViewModel::provider,
-                onLlmModel = llmSettingsViewModel::model,
-                onLlmBaseUrl = llmSettingsViewModel::baseUrl,
-                onLlmPath = llmSettingsViewModel::apiPath,
-                onLlmVersion = llmSettingsViewModel::apiVersion,
-                onLlmApiKey = llmSettingsViewModel::apiKey,
-                onLlmSave = llmSettingsViewModel::save,
-                onLlmClear = llmSettingsViewModel::clear,
+                vocabularyState = vocabularySettingsState,
+                llmActions = remember(llmSettingsViewModel) { llmSettingsViewModel.actions() },
+                vocabularyActions = remember(vocabularySettingsViewModel) { vocabularySettingsViewModel.actions() },
                 aboutState = aboutState,
                 appLanguage = currentAppLanguage(),
                 onAppLanguageChanged = ::setAppLanguage,
@@ -323,6 +337,7 @@ class MainActivity : AppCompatActivity() {
                 onTranslateLibrary = libraryViewModel::translateCurrent,
                 onPolishLibrary = libraryViewModel::polishCurrent,
                 onRetryLibraryLlm = libraryViewModel::retryLlm,
+                aiWorkspaceOptionsActions = remember(libraryViewModel) { libraryViewModel.aiWorkspaceOptionsActions() },
                 onClearLibraryLlmConfigurationPrompt = libraryViewModel::clearLlmConfigurationPrompt,
                 onCloseTranscriptSnapshot = libraryViewModel::closeSnapshot,
                 onExportTranscript = libraryViewModel::exportTranscript,

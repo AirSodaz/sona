@@ -13,6 +13,7 @@ internal data class UniffiOnlineBatchRequest(
     val credential: OnlineBatchCredential,
     val language: String,
     val enableItn: Boolean = false,
+    val hotwords: String? = null,
 )
 
 internal data class UniffiOnlineBatchResult(
@@ -38,6 +39,7 @@ internal object GeneratedUniffiOnlineBatchBindings : UniffiOnlineBatchBindings {
                     apiKey = apiKey,
                     language = request.language,
                     enableItn = request.enableItn,
+                    hotwords = request.hotwords,
                 ),
             ).let { result ->
                 UniffiOnlineBatchResult(

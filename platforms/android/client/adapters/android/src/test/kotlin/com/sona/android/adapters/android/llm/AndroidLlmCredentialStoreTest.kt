@@ -3,8 +3,6 @@ package com.sona.android.adapters.android.llm
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.sona.android.adapters.android.credential.CredentialCipher
 import com.sona.android.adapters.android.credential.CredentialEnvelope
-import com.sona.android.application.llm.LlmConfig
-import com.sona.android.application.llm.LlmProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -17,54 +15,41 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
-class AndroidLlmConfigurationRepositoryTest {
+class AndroidLlmCredentialStoreTest {
     @get:Rule
     val tempFolder = TemporaryFolder()
 
     @Test
-    fun `clear removes all configured provider key slots and ciphers and bumps credentialChanges`() = runBlocking {
+    fun `saves loads and clears per-provider keys while bumping credentialChanges`() = runBlocking {
         val dataStore = PreferenceDataStoreFactory.create(
             scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
-            produceFile = { tempFolder.newFile("llm_clear_test.preferences_pb") },
+            produceFile = { tempFolder.newFile("llm_cred_test.preferences_pb") },
         )
         val ciphers = mutableMapOf<String, InMemoryCredentialCipher>()
-        val legacyCipher = InMemoryCredentialCipher()
-        val repository = AndroidLlmConfigurationRepository(
+        val store = AndroidLlmCredentialStore(
             dataStore = dataStore,
-            legacyCipher = legacyCipher,
             cipherForProvider = { providerId -> ciphers.getOrPut(providerId) { InMemoryCredentialCipher() } },
-            providerLoader = {
-                listOf(
-                    LlmProvider("open_ai_compatible", emptyList(), "https://api.openai.com", "/v1", null, "OPEN_AI_COMPATIBLE"),
-                    LlmProvider("anthropic", emptyList(), "https://api.anthropic.com", "/v1", "2023-06-01", "ANTHROPIC"),
-                )
-            },
         )
 
-        repository.save(
-            LlmConfig(
-                providerId = "open_ai_compatible",
-                strategy = "OPEN_AI_COMPATIBLE",
-                baseUrl = "https://api.openai.com",
-                model = "gpt-4o-mini",
-                configured = true,
-            ),
-            "sk-openai",
-        )
-        repository.saveProviderApiKey("anthropic", "sk-anthropic")
+        store.saveProviderApiKey("open_ai", "sk-openai")
+        store.saveProviderApiKey("anthropic", "sk-anthropic")
 
-        assertEquals(setOf("open_ai_compatible", "anthropic"), repository.listConfiguredProviderIds())
-        val revBeforeClear = repository.credentialChanges.first()
+        assertEquals(setOf("open_ai", "anthropic"), store.listConfiguredProviderIds())
+        assertEquals("sk-openai", store.loadApiKey("open_ai"))
+        assertEquals("sk-anthropic", store.loadApiKey("anthropic"))
+        val revBeforeClear = store.credentialChanges.first()
         assertTrue(revBeforeClear >= 2L)
 
-        repository.clear()
+        store.clearProviderApiKey("open_ai")
+        assertEquals(setOf("anthropic"), store.listConfiguredProviderIds())
+        assertNull(store.loadApiKey("open_ai"))
 
-        assertTrue(repository.listConfiguredProviderIds().isEmpty())
-        assertNull(repository.loadApiKey("open_ai_compatible"))
-        assertNull(repository.loadApiKey("anthropic"))
-        assertEquals(1, ciphers["open_ai_compatible"]?.deleteCalls)
+        store.clearAll()
+        assertTrue(store.listConfiguredProviderIds().isEmpty())
+        assertNull(store.loadApiKey("anthropic"))
+        assertEquals(1, ciphers["open_ai"]?.deleteCalls)
         assertEquals(1, ciphers["anthropic"]?.deleteCalls)
-        assertTrue(repository.credentialChanges.first() > revBeforeClear)
+        assertTrue(store.credentialChanges.first() > revBeforeClear)
     }
 
     private class InMemoryCredentialCipher : CredentialCipher {

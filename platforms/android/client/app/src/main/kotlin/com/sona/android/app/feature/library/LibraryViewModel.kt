@@ -44,7 +44,9 @@ import com.sona.android.application.media.AudioPlaybackPort
 import com.sona.android.application.media.AudioPlaybackState
 import com.sona.android.application.media.AudioPlaybackStatus
 import com.sona.android.application.llm.LlmConfigurationPort
+import com.sona.android.application.llm.LlmFeatureSlot
 import com.sona.android.application.llm.LlmHistorySummaryPort
+import com.sona.android.application.llm.LlmPolishMode
 import com.sona.android.application.llm.LlmSummary
 import com.sona.android.application.llm.LlmSummaryTemplate
 import com.sona.android.application.llm.LlmTaskKind
@@ -53,6 +55,15 @@ import com.sona.android.application.llm.LlmTaskPort
 import com.sona.android.application.llm.LlmTaskState
 import com.sona.android.application.llm.LlmTaskException
 import com.sona.android.application.llm.LlmFailureCategory
+import com.sona.android.application.vocabulary.DEFAULT_POLISH_PRESET_ID
+import com.sona.android.application.vocabulary.DEFAULT_SUMMARY_TEMPLATE_ID
+import com.sona.android.application.vocabulary.DEFAULT_TRANSLATION_LANGUAGE
+import com.sona.android.application.vocabulary.PolishCustomPreset
+import com.sona.android.application.vocabulary.SummaryCustomTemplate
+import com.sona.android.application.vocabulary.VocabularyConfigPort
+import com.sona.android.application.vocabulary.VocabularySettingsSnapshot
+import com.sona.android.application.vocabulary.YamlDictionaryCodec
+import com.sona.android.application.vocabulary.findTranslationLanguage
 import com.sona.android.application.library.TranscriptSnapshotReason
 import com.sona.android.application.recovery.TranscriptEditDraft
 import com.sona.android.application.recovery.TranscriptEditRecoveryPort
@@ -64,6 +75,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -84,6 +97,7 @@ sealed interface LibraryDetailUiState {
     data class Ready(
         val historyId: String,
         val segments: List<TranscriptSegment>,
+        val projectId: String? = null,
     ) : LibraryDetailUiState
 
     data class Failed(
@@ -140,9 +154,26 @@ data class LibraryLlmUiState(
     val summary: LlmSummary? = null,
     val task: LlmTaskState = LlmTaskState.Idle,
     val configurationAvailable: Boolean = false,
+    val summaryAvailable: Boolean = false,
+    val translationAvailable: Boolean = false,
+    val polishAvailable: Boolean = false,
+    val summaryEnabled: Boolean = true,
     val needsConfiguration: Boolean = false,
     val targetLanguage: String? = null,
     val targetLanguageName: String? = null,
+    val sourceLanguage: String? = null,
+    val selectedSummaryTemplateId: String = DEFAULT_SUMMARY_TEMPLATE_ID,
+    val summaryCustomTemplates: List<SummaryCustomTemplate> = emptyList(),
+    val selectedPolishPresetId: String = DEFAULT_POLISH_PRESET_ID,
+    val polishCustomPresets: List<PolishCustomPreset> = emptyList(),
+    val activePolishKeywords: String = "",
+)
+
+data class AiWorkspaceOptionsActions(
+    val onSelectSummaryTemplate: (String) -> Unit = {},
+    val onEditSummaryContent: (String) -> Unit = {},
+    val onSelectPolishPreset: (String) -> Unit = {},
+    val onSelectSourceLanguage: (String?) -> Unit = {},
 )
 
 class LibraryViewModel(
@@ -161,6 +192,7 @@ class LibraryViewModel(
     private val llmTasks: LlmTaskPort? = null,
     private val llmHistory: LlmHistorySummaryPort? = null,
     private val llmConfiguration: LlmConfigurationPort? = null,
+    private val vocabularyConfig: VocabularyConfigPort? = null,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(LibraryUiState())
     val state: StateFlow<LibraryUiState> = mutableState.asStateFlow()
@@ -221,9 +253,51 @@ class LibraryViewModel(
                 }
             }
         }
+        if (llmConfiguration != null) {
+            viewModelScope.launch {
+                merge(
+                    llmConfiguration.configuration.map {},
+                    llmConfiguration.serviceSettings.map {},
+                    llmConfiguration.credentialChanges.map {},
+                ).collect {
+                    suspend fun checkSlot(slot: LlmFeatureSlot): Boolean {
+                        val resolved = runCatching { llmConfiguration.resolveConfigForFeature(slot) }.getOrNull()
+                            ?: return false
+                        val key = runCatching { llmConfiguration.loadApiKey(resolved.providerId) }.getOrNull()
+                        return resolved.validate(key)
+                    }
+                    val summaryReady = checkSlot(LlmFeatureSlot.SUMMARY)
+                    val translationReady = checkSlot(LlmFeatureSlot.TRANSLATION)
+                    val polishReady = checkSlot(LlmFeatureSlot.POLISH)
+                    mutableState.update {
+                        it.copy(
+                            llm = it.llm.copy(
+                                configurationAvailable = summaryReady || translationReady || polishReady,
+                                summaryAvailable = summaryReady,
+                                translationAvailable = translationReady,
+                                polishAvailable = polishReady,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
         viewModelScope.launch {
-            llmConfiguration?.configuration?.collect { config ->
-                mutableState.update { it.copy(llm = it.llm.copy(configurationAvailable = config.configured)) }
+            vocabularyConfig?.settings?.collect { vocab ->
+                mutableState.update { state ->
+                    state.copy(
+                        llm = state.llm.copy(
+                            summaryEnabled = vocab.summaryEnabled,
+                            selectedSummaryTemplateId = vocab.summaryTemplateId,
+                            summaryCustomTemplates = vocab.summaryCustomTemplates,
+                            selectedPolishPresetId = vocab.polishPresetId,
+                            polishCustomPresets = vocab.polishCustomPresets,
+                            activePolishKeywords = vocab.combinedPolishKeywords().orEmpty(),
+                            targetLanguage = vocab.translationLanguage,
+                            targetLanguageName = findTranslationLanguage(vocab.translationLanguage)?.englishName,
+                        ),
+                    )
+                }
             }
         }
     }
@@ -238,8 +312,13 @@ class LibraryViewModel(
             }
             return
         }
+        val currentState = mutableState.value
+        val activeProjectId = (currentState.query.scope as? HistoryScope.Project)?.projectId
+        val activeProjectName = activeProjectId?.let { id ->
+            currentState.projects.firstOrNull { it.id == id }?.name
+        }
         viewModelScope.launch {
-            when (schedule(AudioImportSource(sourceLocator))) {
+            when (schedule(AudioImportSource(sourceLocator), projectId = activeProjectId, projectName = activeProjectName)) {
                 is ScheduleAudioImportOutcome.Scheduled -> Unit
                 ScheduleAudioImportOutcome.NeedsConfiguration -> mutableState.update {
                     it.copy(
@@ -310,6 +389,9 @@ class LibraryViewModel(
             mutableState.value.audioImport is AudioImportJobState.Running
         ) return
         val schedule = scheduleAudioRetranscription ?: return
+        val projectName = item.projectId?.let { id ->
+            mutableState.value.projects.firstOrNull { it.id == id }?.name
+        }
         viewModelScope.launch {
             when (
                 schedule(
@@ -317,6 +399,8 @@ class LibraryViewModel(
                     audioPath = item.audioPath,
                     displayName = item.title,
                     durationMillis = item.durationMillis,
+                    projectId = item.projectId,
+                    projectName = projectName,
                 )
             ) {
                 is ScheduleAudioImportOutcome.Scheduled -> Unit
@@ -490,6 +574,11 @@ class LibraryViewModel(
             it.copy(
                 detail = LibraryDetailUiState.Loading(historyId),
                 cloudTranscription = it.cloudTranscription.clearedOnReload(),
+                llm = it.llm.copy(
+                    summary = null,
+                    task = LlmTaskState.Idle,
+                    needsConfiguration = false,
+                ),
             )
         }
         detailJob = viewModelScope.launch {
@@ -502,9 +591,12 @@ class LibraryViewModel(
                     redoStack.clear()
                     mutableState.update { it.copy(editor = TranscriptEditorUiState()) }
                 }
+                val resolvedProjectId = mutableState.value.items.firstOrNull { it.historyId == historyId }?.projectId
+                    ?: runCatching { library.loadItem(historyId)?.projectId }.getOrNull()
+                if (generation != detailGeneration) return@launch
                 mutableState.update {
                     it.copy(
-                        detail = LibraryDetailUiState.Ready(historyId, segments),
+                        detail = LibraryDetailUiState.Ready(historyId, segments, projectId = resolvedProjectId),
                         llm = it.llm.copy(summary = runCatching { llmHistory?.loadSummary(historyId) }.getOrNull()),
                         snapshots = runCatching { library.listSnapshots(historyId) }.getOrDefault(emptyList()),
                         snapshotDetail = null,
@@ -523,6 +615,66 @@ class LibraryViewModel(
         }
     }
 
+    fun selectSummaryTemplate(templateId: String) {
+        mutableState.update { it.copy(llm = it.llm.copy(selectedSummaryTemplateId = templateId)) }
+        viewModelScope.launch {
+            runCatching { vocabularyConfig?.saveSummaryTemplateId(templateId) }
+        }
+    }
+
+    fun selectPolishPreset(presetId: String) {
+        mutableState.update { it.copy(llm = it.llm.copy(selectedPolishPresetId = presetId)) }
+        viewModelScope.launch {
+            runCatching { vocabularyConfig?.savePolishPresetId(presetId) }
+        }
+    }
+
+    fun selectSourceLanguage(languageCode: String?) {
+        mutableState.update { it.copy(llm = it.llm.copy(sourceLanguage = languageCode)) }
+    }
+
+    fun updateSummaryContent(content: String) {
+        val historyPort = llmHistory ?: return
+        val detail = mutableState.value.detail as? LibraryDetailUiState.Ready ?: return
+        val trimmed = content.trim()
+        if (trimmed.isEmpty()) return
+        val expectedGeneration = detailGeneration
+        val existing = mutableState.value.llm.summary
+        val updated = LlmSummary(
+            templateId = existing?.templateId ?: mutableState.value.llm.selectedSummaryTemplateId,
+            content = trimmed,
+            generatedAt = com.sona.android.application.llm.currentUtcIsoTimestamp(),
+            sourceFingerprint = existing?.sourceFingerprint.orEmpty(),
+        )
+        viewModelScope.launch {
+            runCatching { historyPort.saveSummary(detail.historyId, updated) }
+                .onSuccess {
+                    if (detailGeneration == expectedGeneration &&
+                        (mutableState.value.detail as? LibraryDetailUiState.Ready)?.historyId == detail.historyId
+                    ) {
+                        mutableState.update { it.copy(llm = it.llm.copy(summary = updated)) }
+                    }
+                }
+                .onFailure { error ->
+                    if (error is CancellationException) throw error
+                    if (detailGeneration == expectedGeneration &&
+                        (mutableState.value.detail as? LibraryDetailUiState.Ready)?.historyId == detail.historyId
+                    ) {
+                        mutableState.update {
+                            it.copy(llm = it.llm.copy(task = LlmTaskState.Failed(LlmTaskKind.SUMMARY, LlmFailureCategory.UNKNOWN)))
+                        }
+                    }
+                }
+        }
+    }
+
+    fun aiWorkspaceOptionsActions(): AiWorkspaceOptionsActions = AiWorkspaceOptionsActions(
+        onSelectSummaryTemplate = ::selectSummaryTemplate,
+        onEditSummaryContent = ::updateSummaryContent,
+        onSelectPolishPreset = ::selectPolishPreset,
+        onSelectSourceLanguage = ::selectSourceLanguage,
+    )
+
     fun summarizeCurrent() = runLlm(LlmTaskKind.SUMMARY)
     fun translateCurrent(targetLanguage: String, targetLanguageName: String? = null) = runLlm(LlmTaskKind.TRANSLATE, targetLanguage, targetLanguageName)
     fun polishCurrent() = runLlm(LlmTaskKind.POLISH)
@@ -539,46 +691,156 @@ class LibraryViewModel(
         val tasks = llmTasks ?: return
         val historyPort = llmHistory ?: return
         val detail = mutableState.value.detail as? LibraryDetailUiState.Ready ?: return
-        if (!mutableState.value.llm.configurationAvailable) {
+        val currentLlm = mutableState.value.llm
+        val normalizedTargetLanguage = targetLanguage?.trim()?.takeIf { it.isNotEmpty() }
+        if (kind == LlmTaskKind.TRANSLATE && normalizedTargetLanguage != null) {
+            val resolvedName = targetLanguageName ?: findTranslationLanguage(normalizedTargetLanguage)?.englishName
+            mutableState.update {
+                it.copy(
+                    llm = it.llm.copy(
+                        targetLanguage = normalizedTargetLanguage,
+                        targetLanguageName = resolvedName,
+                    ),
+                )
+            }
+            viewModelScope.launch {
+                runCatching { vocabularyConfig?.saveTranslationLanguage(normalizedTargetLanguage) }
+            }
+        }
+        val featureAvailable = when (kind) {
+            LlmTaskKind.SUMMARY -> currentLlm.summaryAvailable
+            LlmTaskKind.TRANSLATE -> currentLlm.translationAvailable
+            LlmTaskKind.POLISH -> currentLlm.polishAvailable
+        }
+        if (!featureAvailable) {
             mutableState.update { it.copy(llm = it.llm.copy(needsConfiguration = true, task = LlmTaskState.Failed(kind, LlmFailureCategory.NOT_CONFIGURED))) }
             return
         }
-        if (detail.segments.isEmpty() || mutableState.value.llm.task is LlmTaskState.Running) return
+        if (detail.segments.isEmpty() || currentLlm.task is LlmTaskState.Running) return
+        val expectedGeneration = detailGeneration
         val historyId = detail.historyId
-        mutableState.update { it.copy(llm = it.llm.copy(targetLanguage = targetLanguage ?: it.llm.targetLanguage, targetLanguageName = targetLanguageName ?: it.llm.targetLanguageName, task = LlmTaskState.Running(kind, com.sona.android.application.llm.LlmTaskProgress(0, 0)))) }
+        val initialProjectId = detail.projectId
+            ?: mutableState.value.items.firstOrNull { it.historyId == historyId }?.projectId
+        val vocabSnapshot = VocabularySettingsSnapshot(
+            polishPresetId = currentLlm.selectedPolishPresetId,
+            polishCustomPresets = currentLlm.polishCustomPresets,
+            polishKeywords = currentLlm.activePolishKeywords,
+            translationLanguage = normalizedTargetLanguage ?: currentLlm.targetLanguage ?: DEFAULT_TRANSLATION_LANGUAGE,
+            summaryEnabled = currentLlm.summaryEnabled,
+            summaryTemplateId = currentLlm.selectedSummaryTemplateId,
+            summaryCustomTemplates = currentLlm.summaryCustomTemplates,
+        )
+        mutableState.update {
+            it.copy(
+                llm = it.llm.copy(
+                    task = LlmTaskState.Running(kind, com.sona.android.application.llm.LlmTaskProgress(0, 0)),
+                ),
+            )
+        }
+        fun isStillViewingTarget(): Boolean =
+            detailGeneration == expectedGeneration &&
+                (mutableState.value.detail as? LibraryDetailUiState.Ready)?.historyId == historyId
+
         viewModelScope.launch {
             try {
-                val observer = LlmTaskObserver { state -> mutableState.update { it.copy(llm = it.llm.copy(task = state)) } }
+                val observer = LlmTaskObserver { state ->
+                    if (isStillViewingTarget()) {
+                        mutableState.update { it.copy(llm = it.llm.copy(task = state)) }
+                    }
+                }
                 when (kind) {
                     LlmTaskKind.SUMMARY -> {
-                        val summary = tasks.summarize(historyId, detail.segments, LlmSummaryTemplate(), observer)
+                        val template = vocabSnapshot.resolveSummaryTemplate(currentLlm.selectedSummaryTemplateId)
+                            .toLlmSummaryTemplate()
+                        val summary = tasks.summarize(historyId, detail.segments, template, observer)
                         if (summary.templateId.isBlank() || summary.content.isBlank() || summary.generatedAt.isBlank() || summary.sourceFingerprint.isBlank()) {
                             throw LlmTaskException(LlmFailureCategory.INVALID_RESPONSE)
                         }
                         historyPort.saveSummary(historyId, summary)
-                        mutableState.update { it.copy(llm = it.llm.copy(summary = summary, task = LlmTaskState.Succeeded(kind, summary.content))) }
+                        if (isStillViewingTarget()) {
+                            mutableState.update { it.copy(llm = it.llm.copy(summary = summary, task = LlmTaskState.Succeeded(kind, summary.content))) }
+                        }
                     }
                     LlmTaskKind.TRANSLATE -> {
-                        historyPort.createSnapshot(historyId, TranscriptSnapshotReason.TRANSLATE)
-                        val result = tasks.translate(historyId, detail.segments, targetLanguage.orEmpty(), targetLanguageName, observer)
+                        val projectId = initialProjectId
+                            ?: runCatching { library.loadItem(historyId)?.projectId }.getOrNull()
+                        val projectName = projectId?.let { pid ->
+                            mutableState.value.projects.firstOrNull { it.id == pid }?.name
+                        }
+                        val resolvedTerms = runCatching {
+                            vocabularyConfig?.resolveTermsForProject(projectId, projectName)
+                        }.getOrNull()
+                        val cleanKeywords = resolvedTerms?.hotwords
+                            ?.let(YamlDictionaryCodec::stripHotwordWeights)
+                            ?.joinToString("\n")
+                            ?.takeIf(String::isNotBlank)
+                        val resolvedTarget = normalizedTargetLanguage
+                            ?: currentLlm.targetLanguage
+                            ?: DEFAULT_TRANSLATION_LANGUAGE
+                        val resolvedTargetName = targetLanguageName
+                            ?: findTranslationLanguage(resolvedTarget)?.englishName
+                        val result = tasks.translate(
+                            historyId = historyId,
+                            segments = detail.segments,
+                            targetLanguage = resolvedTarget,
+                            targetLanguageName = resolvedTargetName,
+                            observer = observer,
+                            sourceLanguage = currentLlm.sourceLanguage,
+                            context = null,
+                            keywords = cleanKeywords,
+                            replacementSets = resolvedTerms?.replacementRuleSets.orEmpty(),
+                        )
                         validateLlmSegments(detail.segments, result, requireText = false, requireTranslation = true)
+                        historyPort.createSnapshot(historyId, TranscriptSnapshotReason.TRANSLATE)
                         historyPort.commitTranscript(historyId, detail.segments, result)
-                        mutableState.update { it.copy(detail = LibraryDetailUiState.Ready(historyId, result), llm = it.llm.copy(task = LlmTaskState.Succeeded(kind))) }
+                        val refreshedSnapshots = runCatching { library.listSnapshots(historyId) }.getOrNull()
+                        if (isStillViewingTarget()) {
+                            mutableState.update {
+                                val existingProjectId = (it.detail as? LibraryDetailUiState.Ready)?.projectId ?: projectId
+                                it.copy(
+                                    detail = LibraryDetailUiState.Ready(historyId, result, projectId = existingProjectId),
+                                    llm = it.llm.copy(task = LlmTaskState.Succeeded(kind)),
+                                    snapshots = refreshedSnapshots ?: it.snapshots,
+                                )
+                            }
+                        }
                     }
                     LlmTaskKind.POLISH -> {
-                        historyPort.createSnapshot(historyId, TranscriptSnapshotReason.POLISH)
-                        val result = tasks.polish(historyId, detail.segments, observer)
+                        val resolvedPreset = vocabSnapshot.resolvePolishPreset(currentLlm.selectedPolishPresetId)
+                        val result = tasks.polish(
+                            historyId = historyId,
+                            segments = detail.segments,
+                            observer = observer,
+                            context = resolvedPreset.context.takeIf { it.isNotBlank() },
+                            keywords = currentLlm.activePolishKeywords.takeIf { it.isNotBlank() },
+                            mode = resolvedPreset.mode,
+                        )
                         validateLlmSegments(detail.segments, result, requireText = true, requireTranslation = false)
+                        historyPort.createSnapshot(historyId, TranscriptSnapshotReason.POLISH)
                         historyPort.commitTranscript(historyId, detail.segments, result)
-                        mutableState.update { it.copy(detail = LibraryDetailUiState.Ready(historyId, result), llm = it.llm.copy(task = LlmTaskState.Succeeded(kind))) }
+                        val refreshedSnapshots = runCatching { library.listSnapshots(historyId) }.getOrNull()
+                        if (isStillViewingTarget()) {
+                            mutableState.update {
+                                val existingProjectId = (it.detail as? LibraryDetailUiState.Ready)?.projectId ?: initialProjectId
+                                it.copy(
+                                    detail = LibraryDetailUiState.Ready(historyId, result, projectId = existingProjectId),
+                                    llm = it.llm.copy(task = LlmTaskState.Succeeded(kind)),
+                                    snapshots = refreshedSnapshots ?: it.snapshots,
+                                )
+                            }
+                        }
                     }
                 }
                 refresh()
             } catch (error: CancellationException) { throw error
             } catch (error: LlmTaskException) {
-                mutableState.update { it.copy(llm = it.llm.copy(task = LlmTaskState.Failed(kind, error.category))) }
+                if (isStillViewingTarget()) {
+                    mutableState.update { it.copy(llm = it.llm.copy(task = LlmTaskState.Failed(kind, error.category))) }
+                }
             } catch (_: Exception) {
-                mutableState.update { it.copy(llm = it.llm.copy(task = LlmTaskState.Failed(kind, LlmFailureCategory.UNKNOWN))) }
+                if (isStillViewingTarget()) {
+                    mutableState.update { it.copy(llm = it.llm.copy(task = LlmTaskState.Failed(kind, LlmFailureCategory.UNKNOWN))) }
+                }
             }
         }
     }
@@ -774,8 +1036,10 @@ class LibraryViewModel(
                                     error = null,
                                 ).also { updated -> remainingSession = updated.takeIf { it.dirty } }
                             }
+                            val existingProjectId = (state.detail as? LibraryDetailUiState.Ready)
+                                ?.takeIf { it.historyId == historyId }?.projectId
                             state.copy(
-                                detail = LibraryDetailUiState.Ready(historyId, session.draftSegments),
+                                detail = LibraryDetailUiState.Ready(historyId, session.draftSegments, projectId = existingProjectId),
                                 editor = nextEditor,
                             )
                         }
@@ -1065,6 +1329,9 @@ class LibraryViewModel(
         mutableState.update {
             it.copy(cloudTranscription = CloudTranscriptionUiState.Running(item.historyId))
         }
+        val projectName = item.projectId?.let { id ->
+            mutableState.value.projects.firstOrNull { it.id == id }?.name
+        }
         viewModelScope.launch {
             val outcome = try {
                 transcribeRecordingWithCloud(
@@ -1073,6 +1340,8 @@ class LibraryViewModel(
                         audioPath = item.audioPath,
                         audioAvailable = item.audioAvailable,
                         isDraft = item.status == HistoryItemStatus.DRAFT,
+                        projectId = item.projectId,
+                        projectName = projectName,
                     ),
                 )
             } catch (error: CancellationException) {
@@ -1092,6 +1361,7 @@ class LibraryViewModel(
                             detail = LibraryDetailUiState.Ready(
                                 historyId = outcome.historyId,
                                 segments = outcome.segments,
+                                projectId = item.projectId,
                             ),
                             cloudTranscription = CloudTranscriptionUiState.Completed(
                                 outcome.historyId,
@@ -1135,6 +1405,7 @@ class LibraryViewModel(
             llmTasks: LlmTaskPort? = null,
             llmHistory: LlmHistorySummaryPort? = null,
             llmConfiguration: LlmConfigurationPort? = null,
+            vocabularyConfig: VocabularyConfigPort? = null,
         ): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
@@ -1156,6 +1427,7 @@ class LibraryViewModel(
                         llmTasks,
                         llmHistory,
                         llmConfiguration,
+                        vocabularyConfig,
                     ) as T
                 }
             }

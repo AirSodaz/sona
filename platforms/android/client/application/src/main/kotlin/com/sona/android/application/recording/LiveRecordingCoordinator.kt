@@ -22,6 +22,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.exp
+import com.sona.android.application.vocabulary.VocabularyConfigPort
+import com.sona.android.application.vocabulary.YamlDictionaryCodec
 import kotlin.math.sqrt
 
 class LiveRecordingCoordinator(
@@ -37,6 +39,7 @@ class LiveRecordingCoordinator(
     private val elapsedUpdateIntervalMillis: Long = 1_000,
     private val recognitionSettings: RecognitionSettingsResolverPort =
         OnlineRecognitionSettingsResolver,
+    private val vocabularyConfig: VocabularyConfigPort? = null,
 ) : LiveRecordingController {
     private val commandMutex = Mutex()
     private val mutableState = MutableStateFlow<LiveRecordingState>(LiveRecordingState.Idle)
@@ -111,12 +114,28 @@ class LiveRecordingCoordinator(
                         bitsPerSample = 16,
                     ),
                 )
+                val vocabularyTerms = try {
+                    vocabularyConfig?.resolveTermsForProject(projectId = null)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    null
+                }
+                val effectiveHotwords = when (engine) {
+                    is StreamingEngineConfig.Online -> vocabularyTerms?.hotwords
+                        ?.let(YamlDictionaryCodec::stripHotwordWeights)
+                        ?.joinToString("\n")
+                        ?.takeIf(String::isNotBlank)
+                    is StreamingEngineConfig.LocalSherpa -> vocabularyTerms?.hotwordsText
+                }
                 transcription = streamingTranscription.open(
                     StreamingTranscriptionRequest(
                         recordingId = recordingId,
                         engine = engine,
                         language = "auto",
                         enableItn = true,
+                        hotwords = effectiveHotwords,
+                        textReplacementSets = vocabularyTerms?.replacementRuleSets.orEmpty(),
                     ),
                 )
                 transcription.start()
