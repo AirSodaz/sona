@@ -73,8 +73,8 @@ import com.sona.android.app.ui.component.InsetGroupedCard
 import com.sona.android.app.ui.component.SettingsCategoryHeader
 import com.sona.android.app.ui.component.SingleLineSettingRow
 import com.sona.android.app.ui.component.SonaOptionItem
-import com.sona.android.app.ui.component.SonaSingleChoiceDialog
 import com.sona.android.app.ui.component.TwoLineItemDivider
+import com.sona.android.app.ui.liquid.SonaOptionSheet
 import com.sona.android.application.llm.DEFAULT_LLM_TEMPERATURE
 import com.sona.android.application.llm.LlmConfig
 import com.sona.android.application.llm.LlmCustomProvider
@@ -328,7 +328,7 @@ internal fun LlmSettingsPane(
     if (timeoutDialogOpen) {
         val options = listOf(30, 60, 120, 180, 300, 600)
         val current = state.serviceSettings.requestTimeoutSeconds
-        SonaSingleChoiceDialog(
+        SonaOptionSheet(
             title = stringResource(R.string.llm_request_timeout),
             options = options.map { SonaOptionItem(value = it, label = "${it}s") },
             selectedValue = current,

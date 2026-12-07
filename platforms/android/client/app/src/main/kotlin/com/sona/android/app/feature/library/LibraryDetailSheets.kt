@@ -1,0 +1,578 @@
+package com.sona.android.app.feature.library
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CloudSync
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.FileDownload
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Replay
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.sona.android.app.R
+import com.sona.android.app.ui.liquid.LiquidChip
+import com.sona.android.app.ui.liquid.LiquidPressCard
+import com.sona.android.app.ui.liquid.SonaFormSheet
+import com.sona.android.app.ui.liquid.SonaSnapSheet
+import com.sona.android.application.data.TranscriptExportFormat
+import com.sona.android.application.data.TranscriptExportMode
+import com.sona.android.application.library.HistoryItem
+import com.sona.android.application.library.ProjectRecord
+import com.sona.android.application.library.TranscriptSnapshot
+import com.sona.android.application.library.TranscriptSnapshotDetail
+
+@Composable
+internal fun DetailMoreActionsSheet(
+    item: HistoryItem?,
+    isTranscriptReady: Boolean,
+    operationInProgress: Boolean,
+    editorDirty: Boolean,
+    cloudRunning: Boolean,
+    onEditTitle: () -> Unit,
+    onExport: () -> Unit,
+    onOpenProjects: () -> Unit,
+    onOpenSnapshots: () -> Unit,
+    onRetranscribeCurrent: () -> Unit,
+    onCloudTranscribe: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    SonaSnapSheet(
+        onDismissRequest = onDismiss,
+        title = stringResource(R.string.action_more_options),
+    ) { dismissWithAnimation ->
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 440.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            DetailActionRow(
+                icon = Icons.Rounded.Edit,
+                label = stringResource(R.string.history_edit_title),
+                enabled = item != null && !operationInProgress,
+                onClick = {
+                    dismissWithAnimation()
+                    onEditTitle()
+                },
+            )
+            DetailActionRow(
+                icon = Icons.Rounded.FileDownload,
+                label = stringResource(R.string.history_export_transcript),
+                enabled = isTranscriptReady && !operationInProgress,
+                onClick = {
+                    dismissWithAnimation()
+                    onExport()
+                },
+            )
+            DetailActionRow(
+                icon = Icons.Rounded.FolderOpen,
+                label = stringResource(R.string.history_projects),
+                enabled = item != null && !operationInProgress,
+                onClick = {
+                    dismissWithAnimation()
+                    onOpenProjects()
+                },
+            )
+            DetailActionRow(
+                icon = Icons.Rounded.History,
+                label = stringResource(R.string.history_snapshots),
+                enabled = true,
+                onClick = {
+                    dismissWithAnimation()
+                    onOpenSnapshots()
+                },
+            )
+            if (item != null) {
+                DetailActionRow(
+                    icon = Icons.Rounded.Replay,
+                    label = stringResource(R.string.action_transcribe_current_engine),
+                    enabled = item.audioAvailable && !editorDirty,
+                    onClick = {
+                        dismissWithAnimation()
+                        onRetranscribeCurrent()
+                    },
+                )
+                DetailActionRow(
+                    icon = Icons.Rounded.CloudSync,
+                    label = stringResource(R.string.action_cloud_transcribe),
+                    enabled = item.audioAvailable && !editorDirty && !cloudRunning,
+                    onClick = {
+                        dismissWithAnimation()
+                        onCloudTranscribe()
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DetailActionRow(
+    icon: ImageVector,
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    LiquidPressCard(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(18.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(
+            width = 0.8.dp,
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+        ),
+        pressedScale = 0.985f,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 52.dp)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (enabled) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                },
+                modifier = Modifier.size(20.dp),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium,
+                color = if (enabled) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                },
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+internal fun DetailProjectPickerSheet(
+    selectedProjectId: String?,
+    projects: List<ProjectRecord>,
+    enabled: Boolean,
+    onSelectProject: (String?) -> Unit,
+    onCreateProject: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val entries: List<Pair<String?, String>> = listOf(
+        null to stringResource(R.string.history_scope_inbox),
+    ) + projects.map { it.id to it.name }
+
+    SonaSnapSheet(
+        onDismissRequest = onDismiss,
+        title = stringResource(R.string.history_projects),
+    ) { dismissWithAnimation ->
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 360.dp)
+                .verticalScroll(rememberScrollState())
+                .selectableGroup(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            entries.forEach { (projectId, label) ->
+                val selected = selectedProjectId == projectId
+                LiquidPressCard(
+                    enabled = enabled,
+                    shape = RoundedCornerShape(18.dp),
+                    containerColor = if (selected) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainer
+                    },
+                    contentColor = if (selected) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    border = if (selected) {
+                        null
+                    } else {
+                        BorderStroke(
+                            width = 0.8.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                        )
+                    },
+                    pressedScale = 0.985f,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .selectable(
+                            selected = selected,
+                            enabled = enabled,
+                            role = Role.RadioButton,
+                            onClick = {
+                                if (!selected) {
+                                    onSelectProject(projectId)
+                                }
+                                dismissWithAnimation()
+                            },
+                        ),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 52.dp)
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (selected) {
+                            Spacer(Modifier.width(12.dp))
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        FilledTonalButton(
+            onClick = {
+                dismissWithAnimation()
+                onCreateProject()
+            },
+            enabled = enabled,
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(stringResource(R.string.history_create_project))
+        }
+    }
+}
+
+@Composable
+internal fun DetailSnapshotsSheet(
+    snapshots: List<TranscriptSnapshot>,
+    onSelectSnapshot: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    SonaSnapSheet(
+        onDismissRequest = onDismiss,
+        title = stringResource(R.string.history_snapshots),
+    ) { dismissWithAnimation ->
+        if (snapshots.isEmpty()) {
+            Text(
+                text = stringResource(R.string.history_snapshot_empty),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(vertical = 8.dp),
+            )
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 380.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                snapshots.forEach { snapshot ->
+                    LiquidPressCard(
+                        onClick = {
+                            dismissWithAnimation()
+                            onSelectSnapshot(snapshot.id)
+                        },
+                        shape = RoundedCornerShape(18.dp),
+                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(
+                            width = 0.8.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                        ),
+                        pressedScale = 0.985f,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = stringResource(snapshot.reason.labelRes()),
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                text = formatLibraryTimestamp(snapshot.createdAtEpochMillis),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun DetailSnapshotPreviewSheet(
+    snapshot: TranscriptSnapshotDetail,
+    onDismiss: () -> Unit,
+) {
+    SonaSnapSheet(
+        onDismissRequest = onDismiss,
+        title = stringResource(
+            R.string.history_snapshot_title,
+            stringResource(snapshot.metadata.reason.labelRes()),
+        ),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(360.dp),
+        ) {
+            TranscriptStream(segments = snapshot.segments)
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun DetailExportSheet(
+    format: TranscriptExportFormat,
+    mode: TranscriptExportMode,
+    enabled: Boolean,
+    onFormatChanged: (TranscriptExportFormat) -> Unit,
+    onModeChanged: (TranscriptExportMode) -> Unit,
+    onDismiss: () -> Unit,
+    onExport: () -> Unit,
+) {
+    SonaSnapSheet(
+        onDismissRequest = onDismiss,
+        title = stringResource(R.string.history_export_transcript),
+    ) { dismissWithAnimation ->
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.history_export_format),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                TranscriptExportFormat.entries.forEach { value ->
+                    LiquidChip(
+                        label = value.name.lowercase(),
+                        selected = format == value,
+                        onClick = { onFormatChanged(value) },
+                        role = Role.RadioButton,
+                    )
+                }
+            }
+
+            Text(
+                text = stringResource(R.string.history_export_content),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                TranscriptExportMode.entries.forEach { value ->
+                    LiquidChip(
+                        label = stringResource(
+                            when (value) {
+                                TranscriptExportMode.ORIGINAL -> R.string.history_export_original
+                                TranscriptExportMode.TRANSLATION -> R.string.history_export_translation
+                                TranscriptExportMode.BILINGUAL -> R.string.history_export_bilingual
+                            },
+                        ),
+                        selected = mode == value,
+                        onClick = { onModeChanged(value) },
+                        role = Role.RadioButton,
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(4.dp))
+            Button(
+                enabled = enabled,
+                onClick = {
+                    dismissWithAnimation()
+                    onExport()
+                },
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(stringResource(R.string.action_export))
+            }
+        }
+    }
+}
+
+@Composable
+internal fun DetailTitleFormSheet(
+    value: String,
+    onValueChange: (String) -> Unit,
+    confirmEnabled: Boolean,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    SonaFormSheet(
+        title = stringResource(R.string.history_edit_title),
+        value = value,
+        onValueChange = onValueChange,
+        confirmText = stringResource(R.string.action_save),
+        confirmEnabled = confirmEnabled,
+        onConfirm = onConfirm,
+        onDismiss = onDismiss,
+    )
+}
+
+@Composable
+internal fun DetailCreateProjectFormSheet(
+    value: String,
+    onValueChange: (String) -> Unit,
+    confirmEnabled: Boolean,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    SonaFormSheet(
+        title = stringResource(R.string.history_create_project),
+        value = value,
+        onValueChange = onValueChange,
+        label = stringResource(R.string.history_project_name),
+        confirmText = stringResource(R.string.history_create_project),
+        confirmEnabled = confirmEnabled,
+        onConfirm = onConfirm,
+        onDismiss = onDismiss,
+    )
+}
+
+@Composable
+internal fun DetailUnsavedChangesDialog(
+    editor: TranscriptEditorUiState,
+    onSave: () -> Unit,
+    onDiscard: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    val exitErrorMessage = when (editor.error) {
+        TranscriptEditorError.INVALID_EDIT -> stringResource(R.string.transcript_edit_invalid)
+        TranscriptEditorError.SAVE_FAILED -> stringResource(R.string.transcript_edit_save_failed)
+        TranscriptEditorError.STALE_TRANSCRIPT -> stringResource(R.string.transcript_edit_conflict)
+        null -> null
+    }
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text(stringResource(R.string.transcript_unsaved_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(stringResource(R.string.transcript_unsaved_body))
+                if (exitErrorMessage != null) {
+                    Text(
+                        text = exitErrorMessage,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !editor.saving && editor.error != TranscriptEditorError.STALE_TRANSCRIPT,
+                onClick = onSave,
+            ) {
+                Text(stringResource(R.string.action_save))
+            }
+        },
+        dismissButton = {
+            Row {
+                TextButton(enabled = !editor.saving, onClick = onDiscard) {
+                    Text(stringResource(R.string.action_discard))
+                }
+                TextButton(onClick = onCancel) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        },
+    )
+}
+
+@Composable
+internal fun DetailLlmNotConfiguredDialog(
+    onConfigure: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text(stringResource(R.string.llm_not_configured)) },
+        text = { Text(stringResource(R.string.llm_configure_prompt)) },
+        confirmButton = {
+            TextButton(onClick = onConfigure) {
+                Text(stringResource(R.string.action_configure))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onCancel) {
+                Text(stringResource(R.string.action_cancel))
+            }
+        },
+    )
+}

@@ -12,6 +12,10 @@ HSPLcom/sona/android/app/ui/component/**;->**(**)**
 HSPLcom/sona/android/app/feature/library/LibraryScreenKt;->**(**)**
 HSPLcom/sona/android/app/feature/library/LibraryHeaderKt;->**(**)**
 HSPLcom/sona/android/app/feature/library/LibraryItemCardKt;->**(**)**
+HSPLcom/sona/android/app/feature/library/LibraryDetailScreenKt;->**(**)**
+HSPLcom/sona/android/app/feature/library/LibraryDetailPlayerKt;->**(**)**
+HSPLcom/sona/android/app/feature/recording/RecordScreenKt;->**(**)**
+HSPLcom/sona/android/app/feature/recording/RecordControlDeckKt;->**(**)**
 HSPLcom/sona/android/app/feature/settings/SettingsScreenKt;->**(**)**
 
 # Core Jetpack Compose & Material 3 startup / animation hot paths

@@ -71,6 +71,8 @@ import androidx.navigation.navArgument
 import com.sona.android.app.composition.LocalSonaViewModels
 import com.sona.android.app.composition.RecordingChromeState
 import com.sona.android.app.composition.SonaAppViewModels
+import com.sona.android.app.composition.withoutHighFrequencyTicks
+import com.sona.android.app.composition.withoutPlaybackTicks
 import com.sona.android.app.feature.library.LibraryDetailScreen
 import com.sona.android.app.feature.library.LibraryScreen
 import com.sona.android.app.feature.recording.RecordScreen
@@ -1094,7 +1096,12 @@ private fun LibraryTabRoute(
     isTabActive: Boolean,
     extraBottomPadding: Dp,
 ) {
-    val libraryState by viewModels.libraryViewModel.state.collectAsStateWithLifecycle()
+    val initialLibraryState = remember(viewModels) {
+        viewModels.libraryViewModel.state.value.withoutPlaybackTicks()
+    }
+    val libraryState by viewModels.libraryNonPlaybackFlow.collectAsStateWithLifecycle(
+        initialValue = initialLibraryState,
+    )
     val recognitionSettings by viewModels.recognitionSettingsViewModel.uiState.collectAsStateWithLifecycle()
     val aboutState by viewModels.aboutSettingsViewModel.state.collectAsStateWithLifecycle()
     val syncState by viewModels.syncSettingsViewModel.state.collectAsStateWithLifecycle()
@@ -1157,7 +1164,15 @@ private fun LibraryDetailRoute(
     onNavigateBack: () -> Unit,
     extraBottomPadding: Dp,
 ) {
-    val libraryState by viewModels.libraryViewModel.state.collectAsStateWithLifecycle()
+    val initialLibraryState = remember(viewModels) {
+        viewModels.libraryViewModel.state.value.withoutPlaybackTicks()
+    }
+    val libraryState by viewModels.libraryNonPlaybackFlow.collectAsStateWithLifecycle(
+        initialValue = initialLibraryState,
+    )
+    val playbackHistoryId by viewModels.libraryPlaybackHistoryIdFlow.collectAsStateWithLifecycle(
+        initialValue = null,
+    )
     val libraryVm = viewModels.libraryViewModel
 
     LibraryDetailScreen(
@@ -1179,7 +1194,8 @@ private fun LibraryDetailRoute(
         onLoadSnapshot = { snapshotId -> libraryVm.loadSnapshot(historyId, snapshotId) },
         onCloseSnapshot = libraryVm::closeSnapshot,
         onExportTranscript = libraryVm::exportTranscript,
-        playback = libraryState.playback,
+        playbackHistoryId = playbackHistoryId,
+        playbackFlow = viewModels.libraryPlaybackFlow,
         editor = libraryState.editor,
         llm = libraryState.llm,
         onSummarize = libraryVm::summarizeCurrent,
@@ -1235,13 +1251,20 @@ private fun RecordSheetHost(
     onMinimize: () -> Unit,
 ) {
     val bootstrapState by viewModels.bootstrapViewModel.bootstrapState.collectAsStateWithLifecycle()
-    val recordingState by viewModels.recordingViewModel.state.collectAsStateWithLifecycle()
+    val initialRecordingState = remember(viewModels) {
+        viewModels.recordingViewModel.state.value.withoutHighFrequencyTicks()
+    }
+    val recordingState by viewModels.recordingNonTickStateFlow.collectAsStateWithLifecycle(
+        initialValue = initialRecordingState,
+    )
     val onlineModelsState by viewModels.onlineModelsViewModel.uiState.collectAsStateWithLifecycle()
     val recognitionSettings by viewModels.recognitionSettingsViewModel.uiState.collectAsStateWithLifecycle()
 
     RecordScreen(
         bootstrapState = bootstrapState,
         recordingState = recordingState,
+        elapsedMillisFlow = viewModels.recordingElapsedMillisFlow,
+        audioBandsFlow = viewModels.recordingAudioBandsFlow,
         onlineModelsState = onlineModelsState,
         recognitionSettings = recognitionSettings,
         isExpanded = isExpanded,

@@ -5,6 +5,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.staticCompositionLocalOf
 import com.sona.android.app.feature.bootstrap.SonaBootstrapViewModel
 import com.sona.android.app.feature.library.AiWorkspaceOptionsActions
+import com.sona.android.app.feature.library.LibraryUiState
 import com.sona.android.app.feature.library.LibraryViewModel
 import com.sona.android.app.feature.recording.RecordingViewModel
 import com.sona.android.app.feature.settings.AboutSettingsViewModel
@@ -19,6 +20,8 @@ import com.sona.android.app.feature.settings.SyncExtendedActions
 import com.sona.android.app.feature.settings.SyncSettingsViewModel
 import com.sona.android.app.feature.settings.VocabularySettingsActions
 import com.sona.android.app.feature.settings.VocabularySettingsViewModel
+import com.sona.android.application.media.AudioPlaybackState
+import com.sona.android.application.recording.AudioEnergyBands
 import com.sona.android.application.recording.LiveRecordingState
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -46,6 +49,16 @@ data class SettingsRootSummary(
     val versionName: String = "",
     val hasUpdateBadge: Boolean = false,
 )
+
+internal fun LibraryUiState.withoutPlaybackTicks(): LibraryUiState =
+    copy(playback = AudioPlaybackState())
+
+internal fun LiveRecordingState.withoutHighFrequencyTicks(): LiveRecordingState =
+    if (this is LiveRecordingState.Recording) {
+        copy(elapsedMillis = 0L, audioBands = AudioEnergyBands())
+    } else {
+        this
+    }
 
 /**
  * Stable ViewModel and derived-flow registry scoped to [MainActivity], allowing each route and
@@ -93,6 +106,31 @@ internal class SonaAppViewModels(
     val recordingElapsedMillisFlow: Flow<Long> =
         recordingViewModel.state
             .map { (it as? LiveRecordingState.Recording)?.elapsedMillis ?: 0L }
+            .distinctUntilChanged()
+
+    val recordingAudioBandsFlow: Flow<AudioEnergyBands> =
+        recordingViewModel.state
+            .map { (it as? LiveRecordingState.Recording)?.audioBands ?: AudioEnergyBands() }
+            .distinctUntilChanged()
+
+    val recordingNonTickStateFlow: Flow<LiveRecordingState> =
+        recordingViewModel.state
+            .map { it.withoutHighFrequencyTicks() }
+            .distinctUntilChanged()
+
+    val libraryNonPlaybackFlow: Flow<LibraryUiState> =
+        libraryViewModel.state
+            .map { it.withoutPlaybackTicks() }
+            .distinctUntilChanged()
+
+    val libraryPlaybackFlow: Flow<AudioPlaybackState> =
+        libraryViewModel.state
+            .map { it.playback }
+            .distinctUntilChanged()
+
+    val libraryPlaybackHistoryIdFlow: Flow<String?> =
+        libraryViewModel.state
+            .map { it.playback.historyId }
             .distinctUntilChanged()
 
     val librarySelectionActiveFlow: Flow<Boolean> =

@@ -32,19 +32,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Colorize
-import androidx.compose.material.icons.rounded.DarkMode
-import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -70,8 +64,9 @@ import com.sona.android.app.ui.component.InsetGroupedCard
 import com.sona.android.app.ui.component.SingleLineSwitchRow
 import com.sona.android.app.ui.component.SonaOptionItem
 import com.sona.android.app.ui.component.SonaOptionSettingRow
-import com.sona.android.app.ui.component.SonaSingleChoiceDialog
 import com.sona.android.app.ui.component.TwoLineItemDivider
+import com.sona.android.app.ui.liquid.LiquidSegmentedControl
+import com.sona.android.app.ui.liquid.SonaOptionSheet
 import com.sona.android.app.ui.theme.SonaColorEngine
 import com.sona.android.app.ui.theme.resolveDarkTheme
 import com.sona.android.app.ui.theme.resolveSonaColorScheme
@@ -167,40 +162,16 @@ internal fun AppearanceSettingsPane(
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.padding(horizontal = 18.dp),
                     )
-                    SingleChoiceSegmentedButtonRow(
+                    LiquidSegmentedControl(
+                        items = ThemeMode.entries,
+                        selectedItem = state.themeMode,
+                        onItemSelected = onThemeModeChanged,
+                        labelProvider = { stringResource(it.labelRes()) },
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 18.dp),
-                    ) {
-                        val modes = ThemeMode.entries
-                        modes.forEachIndexed { index, mode ->
-                            SegmentedButton(
-                                selected = state.themeMode == mode,
-                                onClick = { onThemeModeChanged(mode) },
-                                enabled = controlsEnabled,
-                                shape = SegmentedButtonDefaults.itemShape(
-                                    index = index,
-                                    count = modes.size,
-                                ),
-                                icon = {
-                                    SegmentedButtonDefaults.Icon(active = state.themeMode == mode) {
-                                        Icon(
-                                            imageVector = mode.icon(),
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                    }
-                                },
-                                label = {
-                                    Text(
-                                        text = stringResource(mode.labelRes()),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                },
-                            )
-                        }
-                    }
+                        enabled = controlsEnabled,
+                    )
 
                     TwoLineItemDivider(startIndent = 18.dp)
 
@@ -284,7 +255,7 @@ internal fun AppearanceSettingsPane(
                 supportingText = stringResource(style.descriptionRes()),
             )
         }
-        SonaSingleChoiceDialog(
+        SonaOptionSheet(
             title = stringResource(R.string.appearance_palette_style_label),
             options = styleOptions,
             selectedValue = state.paletteStyle,
@@ -301,7 +272,7 @@ internal fun AppearanceSettingsPane(
                 supportingText = stringResource(level.descriptionRes()),
             )
         }
-        SonaSingleChoiceDialog(
+        SonaOptionSheet(
             title = stringResource(R.string.appearance_contrast_label),
             options = contrastOptions,
             selectedValue = state.contrastLevel,
@@ -554,12 +525,6 @@ internal fun ThemeMode.labelRes(): Int = when (this) {
     ThemeMode.FOLLOW_SYSTEM -> R.string.theme_mode_system
     ThemeMode.LIGHT -> R.string.theme_mode_light
     ThemeMode.DARK -> R.string.theme_mode_dark
-}
-
-internal fun ThemeMode.icon(): ImageVector = when (this) {
-    ThemeMode.FOLLOW_SYSTEM -> Icons.Rounded.BrightnessAuto
-    ThemeMode.LIGHT -> Icons.Rounded.LightMode
-    ThemeMode.DARK -> Icons.Rounded.DarkMode
 }
 
 @StringRes

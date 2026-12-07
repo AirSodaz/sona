@@ -32,9 +32,9 @@ import com.sona.android.app.ui.component.SingleLineSettingRow
 import com.sona.android.app.ui.component.SingleLineSwitchRow
 import com.sona.android.app.ui.component.SonaOptionItem
 import com.sona.android.app.ui.component.SonaOptionSettingRow
-import com.sona.android.app.ui.component.SonaSingleChoiceDialog
-import com.sona.android.app.ui.component.SonaTextInputDialog
 import com.sona.android.app.ui.component.TwoLineItemDivider
+import com.sona.android.app.ui.liquid.SonaFormSheet
+import com.sona.android.app.ui.liquid.SonaOptionSheet
 import com.sona.android.application.settings.DownloadUrlResolver
 import com.sona.android.application.settings.GitHubMirrorStrategy
 import com.sona.android.application.settings.HuggingFaceMirrorStrategy
@@ -166,7 +166,7 @@ internal fun NetworkSettingsPane(
     }
 
     if (githubMirrorDialogVisible) {
-        SonaSingleChoiceDialog(
+        SonaOptionSheet(
             title = stringResource(R.string.network_github_mirror),
             options = GitHubMirrorStrategy.entries.map { strategy ->
                 SonaOptionItem(
@@ -195,7 +195,7 @@ internal fun NetworkSettingsPane(
             mutableStateOf(state.settings.githubCustomMirrorUrl.orEmpty())
         }
         val valid = DownloadUrlResolver.normalizeCustomGitHubMirrorPrefix(draft) != null
-        SonaTextInputDialog(
+        SonaFormSheet(
             title = stringResource(R.string.network_github_custom_url),
             value = draft,
             onValueChange = { draft = it },
@@ -223,7 +223,7 @@ internal fun NetworkSettingsPane(
     }
 
     if (huggingfaceMirrorDialogVisible) {
-        SonaSingleChoiceDialog(
+        SonaOptionSheet(
             title = stringResource(R.string.network_hf_mirror),
             options = HuggingFaceMirrorStrategy.entries.map { strategy ->
                 SonaOptionItem(
@@ -252,7 +252,7 @@ internal fun NetworkSettingsPane(
             mutableStateOf(state.settings.huggingfaceCustomMirrorUrl.orEmpty())
         }
         val valid = DownloadUrlResolver.normalizeCustomHuggingFaceMirrorOrigin(draft) != null
-        SonaTextInputDialog(
+        SonaFormSheet(
             title = stringResource(R.string.network_hf_custom_url),
             value = draft,
             onValueChange = { draft = it },
@@ -280,7 +280,7 @@ internal fun NetworkSettingsPane(
     }
 
     if (meteredPolicyDialogVisible) {
-        SonaSingleChoiceDialog(
+        SonaOptionSheet(
             title = stringResource(R.string.network_metered_policy),
             options = MeteredDownloadPolicy.entries.map { policy ->
                 SonaOptionItem(

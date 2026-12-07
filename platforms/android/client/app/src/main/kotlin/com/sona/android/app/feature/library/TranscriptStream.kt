@@ -22,7 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -52,9 +52,25 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sona.android.app.R
+import com.sona.android.app.ui.liquid.SonaLiquidMotion
 import com.sona.android.application.recording.TranscriptSegment
 import java.util.Locale
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+
+internal fun findActiveTranscriptSegmentIndex(
+    segments: List<TranscriptSegment>,
+    positionMillis: Long?,
+): Int? {
+    val position = positionMillis ?: return null
+    return segments.indexOfFirst { segment ->
+        position >= (segment.startSeconds * 1_000).toLong() &&
+            position < (segment.endSeconds * 1_000).toLong()
+    }.takeIf { it >= 0 }
+}
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -63,6 +79,7 @@ internal fun TranscriptStream(
     modifier: Modifier = Modifier,
     editor: TranscriptEditorUiState? = null,
     playbackPositionMillis: Long? = null,
+    playbackPositionFlow: Flow<Long?>? = null,
     onSeek: (Long) -> Unit = {},
     onEditSegment: (String?) -> Unit = {},
     extraBottomPadding: Dp = 0.dp,
@@ -79,12 +96,15 @@ internal fun TranscriptStream(
     }
 
     val listState = rememberLazyListState()
-    val motionScheme = MaterialTheme.motionScheme
-    val activeIndex = playbackPositionMillis?.let { position ->
-        segments.indexOfFirst { segment ->
-            position >= (segment.startSeconds * 1_000).toLong() &&
-                    position < (segment.endSeconds * 1_000).toLong()
-        }.takeIf { it >= 0 }
+    val activeIndex = if (playbackPositionFlow != null) {
+        val observedIndex by remember(segments, playbackPositionFlow) {
+            playbackPositionFlow
+                .map { pos -> findActiveTranscriptSegmentIndex(segments, pos) }
+                .distinctUntilChanged()
+        }.collectAsStateWithLifecycle(initialValue = null)
+        observedIndex
+    } else {
+        findActiveTranscriptSegmentIndex(segments, playbackPositionMillis)
     }
     var followPlayback by remember { mutableStateOf(true) }
     val currentActiveIndex by rememberUpdatedState(activeIndex)
@@ -110,11 +130,8 @@ internal fun TranscriptStream(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(top = 8.dp, bottom = 8.dp + extraBottomPadding),
         ) {
-            items(segments, key = TranscriptSegment::id) { segment ->
-                val active = playbackPositionMillis?.let { position ->
-                    position >= (segment.startSeconds * 1_000).toLong() &&
-                            position < (segment.endSeconds * 1_000).toLong()
-                } == true
+            itemsIndexed(segments, key = { _, segment -> segment.id }) { index, segment ->
+                val active = activeIndex == index
                 val isEditingTarget =
                     editor?.active == true && editor.editingSegmentId == segment.id
 
@@ -124,6 +141,7 @@ internal fun TranscriptStream(
                         active -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
                         else -> Color.Transparent
                     },
+                    animationSpec = SonaLiquidMotion.effectsFast(),
                     label = "transcriptRowBg",
                 )
 
@@ -197,15 +215,26 @@ internal fun TranscriptStream(
                         }
                     }
 
-                    Text(
-                        text = highlightedSegmentText(
+                    if (playbackPositionFlow != null && active) {
+                        ActiveSegmentOriginalText(
                             segment = segment,
-                            playbackPositionMillis = playbackPositionMillis,
-                            highlightColor = MaterialTheme.colorScheme.primaryContainer,
-                        ),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
+                            playbackPositionFlow = playbackPositionFlow,
+                        )
+                    } else {
+                        Text(
+                            text = highlightedSegmentText(
+                                segment = segment,
+                                playbackPositionMillis = if (playbackPositionFlow == null) {
+                                    playbackPositionMillis
+                                } else {
+                                    null
+                                },
+                                highlightColor = MaterialTheme.colorScheme.primaryContainer,
+                            ),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
 
                     segment.translation?.takeIf(String::isNotBlank)?.let { translation ->
                         Row(
@@ -244,8 +273,8 @@ internal fun TranscriptStream(
 
         AnimatedVisibility(
             visible = !followPlayback && activeIndex != null && editor?.active != true,
-            enter = fadeIn(animationSpec = motionScheme.fastEffectsSpec()),
-            exit = fadeOut(animationSpec = motionScheme.fastEffectsSpec()),
+            enter = fadeIn(animationSpec = SonaLiquidMotion.effectsFast()),
+            exit = fadeOut(animationSpec = SonaLiquidMotion.effectsFast()),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(bottom = 12.dp),
@@ -264,6 +293,23 @@ internal fun TranscriptStream(
             }
         }
     }
+}
+
+@Composable
+private fun ActiveSegmentOriginalText(
+    segment: TranscriptSegment,
+    playbackPositionFlow: Flow<Long?>,
+) {
+    val positionMillis by playbackPositionFlow.collectAsStateWithLifecycle(initialValue = null)
+    Text(
+        text = highlightedSegmentText(
+            segment = segment,
+            playbackPositionMillis = positionMillis,
+            highlightColor = MaterialTheme.colorScheme.primaryContainer,
+        ),
+        style = MaterialTheme.typography.bodyLarge,
+        color = MaterialTheme.colorScheme.onSurface,
+    )
 }
 
 internal fun highlightedSegmentText(

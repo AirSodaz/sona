@@ -13,7 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,18 +27,15 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -57,13 +54,14 @@ import com.sona.android.app.feature.settings.AppLanguage
 import com.sona.android.app.feature.settings.TranslationLanguagePickerSheet
 import com.sona.android.app.feature.settings.polishPresetDisplayName
 import com.sona.android.app.feature.settings.summaryTemplateDisplayName
+import com.sona.android.app.ui.liquid.SonaSnapSheet
 import com.sona.android.application.llm.LlmFailureCategory
 import com.sona.android.application.llm.LlmTaskState
 import com.sona.android.application.vocabulary.BUILTIN_POLISH_PRESETS
 import com.sona.android.application.vocabulary.BUILTIN_SUMMARY_TEMPLATES
 import com.sona.android.application.vocabulary.findTranslationLanguage
 
-@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AiWorkspacePane(
     llm: LibraryLlmUiState,
@@ -423,43 +421,37 @@ internal fun AiWorkspacePane(
     }
 
     if (summaryEditOpen && summary != null) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         var draftContent by remember(summary) { mutableStateOf(summary) }
-        ModalBottomSheet(
+        SonaSnapSheet(
             onDismissRequest = { summaryEditOpen = false },
-            sheetState = sheetState,
-        ) {
+            title = stringResource(R.string.llm_summary_edit_title),
+        ) { dismissWithAnimation ->
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .imePadding()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text(
-                    text = stringResource(R.string.llm_summary_edit_title),
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold,
-                )
                 OutlinedTextField(
                     value = draftContent,
                     onValueChange = { draftContent = it },
                     minLines = 6,
                     maxLines = 14,
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Button(
                     onClick = {
                         optionsActions.onEditSummaryContent(draftContent)
-                        summaryEditOpen = false
+                        dismissWithAnimation()
                     },
                     enabled = draftContent.isNotBlank(),
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(stringResource(R.string.llm_save))
                 }
-                Spacer(Modifier.height(12.dp))
             }
         }
     }
