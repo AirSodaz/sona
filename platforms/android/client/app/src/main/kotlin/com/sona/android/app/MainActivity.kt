@@ -25,7 +25,6 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.sona.android.adapters.android.audio.EXTRA_AUDIO_IMPORT_HISTORY_ID
-import com.sona.android.adapters.android.sync.shouldTriggerForegroundResumeSync
 import com.sona.android.app.composition.SonaAppContainer
 import com.sona.android.app.composition.SonaAppViewModels
 import com.sona.android.app.feature.bootstrap.SonaBootstrapViewModel
@@ -66,7 +65,6 @@ class MainActivity : AppCompatActivity() {
     }
     private var pendingOpenHistoryId by mutableStateOf<String?>(null)
     private var onHostResumedInstallCheck: (() -> Unit)? = null
-    private var lastForegroundResumeSyncElapsedMs: Long? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -324,17 +322,11 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val status = runCatching { container.syncOperations.status() }.getOrNull() ?: return@launch
             val policy = runCatching { container.syncPolicy.load() }.getOrNull() ?: return@launch
-            val nowElapsed = SystemClock.elapsedRealtime()
-            if (shouldTriggerForegroundResumeSync(
-                    status = status,
-                    policy = policy,
-                    nowElapsedMs = nowElapsed,
-                    lastTriggeredElapsedMs = lastForegroundResumeSyncElapsedMs,
-                )
-            ) {
-                lastForegroundResumeSyncElapsedMs = nowElapsed
-                container.syncWork.scheduleAutoForeground(policy)
-            }
+            container.maybeScheduleForegroundResumeSync(
+                status = status,
+                policy = policy,
+                nowElapsedMs = SystemClock.elapsedRealtime(),
+            )
         }
     }
 

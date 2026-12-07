@@ -334,6 +334,14 @@ class OnlineModelsViewModelTest {
                 classifyOnlineModelTestError(java.net.SocketTimeoutException("connect timed out")),
             )
             assertEquals(
+                OnlineModelTestFailureCategory.NETWORK,
+                classifyOnlineModelTestError(IllegalStateException("网络连接失败: error sending request")),
+            )
+            assertEquals(
+                OnlineModelTestFailureCategory.AUTHENTICATION,
+                classifyOnlineModelTestError(java.io.IOException("HTTP 401 Unauthorized")),
+            )
+            assertEquals(
                 OnlineModelTestFailureCategory.CONFIGURATION,
                 classifyOnlineModelTestError(IllegalArgumentException("404 model not found")),
             )

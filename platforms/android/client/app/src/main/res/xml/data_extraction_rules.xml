@@ -5,11 +5,19 @@
         <exclude domain="file" path="logs/" />
         <exclude domain="file" path="recovery/" />
         <exclude domain="file" path="audio-import-jobs/" />
+        <exclude domain="file" path="api_temp/" />
+        <exclude domain="file" path="sona-analytics.db" />
+        <exclude domain="file" path="sona-analytics.db-wal" />
+        <exclude domain="file" path="sona-analytics.db-shm" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="models/" />
         <exclude domain="file" path="logs/" />
         <exclude domain="file" path="recovery/" />
         <exclude domain="file" path="audio-import-jobs/" />
+        <exclude domain="file" path="api_temp/" />
+        <exclude domain="file" path="sona-analytics.db" />
+        <exclude domain="file" path="sona-analytics.db-wal" />
+        <exclude domain="file" path="sona-analytics.db-shm" />
     </device-transfer>
 </data-extraction-rules>

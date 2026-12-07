@@ -45,6 +45,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -103,9 +104,11 @@ fun SonaSnapSheet(
     dismissible: Boolean = true,
     content: @Composable ColumnScope.(dismissWithAnimation: () -> Unit) -> Unit,
 ) {
+    val currentDismissible by rememberUpdatedState(dismissible)
+    val currentOnDismissRequest by rememberUpdatedState(onDismissRequest)
     val sheetState = rememberModalBottomSheetState(
         skipPartiallyExpanded = skipPartiallyExpanded,
-        confirmValueChange = { target -> dismissible || target != SheetValue.Hidden },
+        confirmValueChange = { target -> currentDismissible || target != SheetValue.Hidden },
     )
     val scope = rememberCoroutineScope()
     var isDismissing by remember { mutableStateOf(false) }
@@ -117,14 +120,14 @@ fun SonaSnapSheet(
             }.invokeOnCompletion {
                 isDismissing = false
                 if (!sheetState.isVisible) {
-                    onDismissRequest()
+                    currentOnDismissRequest()
                 }
             }
         }
     }
 
     ModalBottomSheet(
-        onDismissRequest = { if (dismissible) onDismissRequest() },
+        onDismissRequest = { if (currentDismissible) currentOnDismissRequest() },
         sheetState = sheetState,
         properties = ModalBottomSheetProperties(shouldDismissOnBackPress = dismissible),
         shape = SonaLiquidSheetDefaults.SheetShape,

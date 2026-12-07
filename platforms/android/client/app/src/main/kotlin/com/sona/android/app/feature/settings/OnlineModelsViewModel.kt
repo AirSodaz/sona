@@ -44,7 +44,7 @@ sealed interface OnlineModelTestState {
 }
 
 internal fun classifyOnlineModelTestError(error: Throwable): OnlineModelTestFailureCategory {
-    if (error is UnknownHostException || error is SocketTimeoutException || error is ConnectException || error is IOException) {
+    if (error is UnknownHostException || error is SocketTimeoutException || error is ConnectException) {
         return OnlineModelTestFailureCategory.NETWORK
     }
     val msg = error.message?.lowercase(Locale.ROOT).orEmpty()
@@ -57,11 +57,12 @@ internal fun classifyOnlineModelTestError(error: Throwable): OnlineModelTestFail
         "invalid_api_key" in msg ||
         "api key" in msg ||
         "authentication" in msg ||
-        "auth" in msg
+        Regex("\\bauth\\b").containsMatchIn(msg)
     ) {
         return OnlineModelTestFailureCategory.AUTHENTICATION
     }
     if (
+        error is IOException ||
         "timeout" in msg ||
         "timed out" in msg ||
         "network" in msg ||
@@ -73,7 +74,9 @@ internal fun classifyOnlineModelTestError(error: Throwable): OnlineModelTestFail
         "socket" in msg ||
         "502" in msg ||
         "503" in msg ||
-        "504" in msg
+        "504" in msg ||
+        "网络连接" in msg ||
+        "网络" in msg
     ) {
         return OnlineModelTestFailureCategory.NETWORK
     }

@@ -41,10 +41,20 @@ class AndroidSyncScheduler private constructor(
     init {
         policyPort?.policy
             ?.onEach { policy ->
-                val changed = currentPolicy != policy
+                val previous = currentPolicy
+                val changed = previous != policy
                 currentPolicy = policy
-                if (periodicScheduled && changed) {
-                    schedulePeriodic(policy)
+                if (changed) {
+                    if (!policy.autoSyncEnabled) {
+                        workManager.value.cancelUniqueWork(LOCAL_CHANGE_WORK)
+                        workManager.value.cancelUniqueWork(AUTO_FOREGROUND_WORK)
+                    } else if (previous.wifiOnly != policy.wifiOnly) {
+                        // Drop queued foreground work with stale network constraints so the next resume re-enqueues cleanly.
+                        workManager.value.cancelUniqueWork(AUTO_FOREGROUND_WORK)
+                    }
+                    if (periodicScheduled) {
+                        schedulePeriodic(policy)
+                    }
                 }
             }
             ?.launchIn(CoroutineScope(SupervisorJob() + Dispatchers.IO))
@@ -76,6 +86,7 @@ class AndroidSyncScheduler private constructor(
     override fun scheduleAfterLocalChange(policy: SyncPolicy) {
         currentPolicy = policy
         if (!policy.autoSyncEnabled) {
+            workManager.value.cancelUniqueWork(LOCAL_CHANGE_WORK)
             return
         }
         workManager.value.enqueueUniqueWork(
@@ -95,6 +106,7 @@ class AndroidSyncScheduler private constructor(
     override fun scheduleAutoForeground(policy: SyncPolicy) {
         currentPolicy = policy
         if (!policy.autoSyncEnabled) {
+            workManager.value.cancelUniqueWork(AUTO_FOREGROUND_WORK)
             return
         }
         workManager.value.enqueueUniqueWork(

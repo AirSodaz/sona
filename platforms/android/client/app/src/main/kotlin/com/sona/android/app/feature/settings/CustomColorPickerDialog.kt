@@ -137,11 +137,17 @@ internal fun CustomColorPickerDialog(
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val hueLabel = stringResource(R.string.custom_color_hue)
+    var pendingApplyArgb by remember { mutableStateOf<Int?>(null) }
 
     SonaSnapSheet(
         onDismissRequest = {
             keyboardController?.hide()
+            val argbToApply = pendingApplyArgb
+            pendingApplyArgb = null
             onDismiss()
+            if (argbToApply != null) {
+                onApply(argbToApply)
+            }
         },
         title = stringResource(R.string.custom_color_dialog_title),
     ) { dismissWithAnimation ->
@@ -420,7 +426,7 @@ internal fun CustomColorPickerDialog(
                 enabled = isHexValid,
                 onClick = {
                     keyboardController?.hide()
-                    onApply(currentColor.toArgb())
+                    pendingApplyArgb = currentColor.toArgb()
                     dismissWithAnimation()
                 },
                 shape = RoundedCornerShape(16.dp),

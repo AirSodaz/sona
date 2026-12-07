@@ -26,6 +26,7 @@ import com.sona.android.adapters.android.settings.AndroidRecognitionSettingsRepo
 import com.sona.android.adapters.android.llm.AndroidLlmCredentialStore
 import com.sona.android.adapters.android.sync.AndroidAppCredentialBridge
 import com.sona.android.adapters.android.sync.AndroidSyncSecretStore
+import com.sona.android.adapters.android.sync.shouldTriggerForegroundResumeSync
 import com.sona.android.adapters.android.system.AndroidMonotonicClock
 import com.sona.android.adapters.android.system.UuidRecordingIdPort
 import com.sona.android.adapters.uniffi.bootstrap.UniffiSonaBootstrapAdapter
@@ -247,6 +248,29 @@ class SonaAppContainer(context: Context) {
     val syncOperations: SyncPort = sync
     val syncWork: SyncSchedulerPort = syncScheduler
     val syncPolicy: SyncPolicyPort = syncPolicyRepository
+    private val foregroundSyncLock = Any()
+    private var lastForegroundResumeSyncElapsedMs: Long? = null
+
+    fun maybeScheduleForegroundResumeSync(
+        status: com.sona.android.application.sync.SyncStatus,
+        policy: com.sona.android.application.sync.SyncPolicy,
+        nowElapsedMs: Long,
+    ): Boolean {
+        synchronized(foregroundSyncLock) {
+            if (!shouldTriggerForegroundResumeSync(
+                    status = status,
+                    policy = policy,
+                    nowElapsedMs = nowElapsedMs,
+                    lastTriggeredElapsedMs = lastForegroundResumeSyncElapsedMs,
+                )
+            ) {
+                return false
+            }
+            lastForegroundResumeSyncElapsedMs = nowElapsedMs
+        }
+        syncWork.scheduleAutoForeground(policy)
+        return true
+    }
     val transcriptExports: TranscriptExportPort = transcriptExporter
     val fileTransfers: FileTransferPort = fileTransfer
     val projectWorkspace: ProjectWorkspacePort = projects

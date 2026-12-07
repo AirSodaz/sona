@@ -1197,7 +1197,10 @@ class LibraryViewModel(
 
     private suspend fun persistDraft(session: TranscriptEditorUiState) {
         val historyId = session.historyId ?: return
-        val title = mutableState.value.items.firstOrNull { it.historyId == historyId }?.title.orEmpty()
+        val title = (
+            mutableState.value.items.firstOrNull { it.historyId == historyId }
+                ?: mutableState.value.detailItem?.takeIf { it.historyId == historyId }
+            )?.title.orEmpty()
         try {
             editRecovery?.save(TranscriptEditDraft(
                 recoveryId = "transcript-edit-$historyId",
