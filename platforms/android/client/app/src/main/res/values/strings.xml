@@ -856,4 +856,8 @@
     <string name="llm_translate_source_language">Source language</string>
     <string name="llm_translate_source_auto">Auto-detect</string>
     <string name="llm_polish_mode_label">Polish preset</string>
+    <string name="action_edit">Edit</string>
+    <string name="vocabulary_invalid_weight">Weight must be a positive number</string>
+    <string name="llm_translate_with_target">%1$s (%2$s)</string>
+    <string name="llm_source_language_value">%1$s: %2$s</string>
 </resources>

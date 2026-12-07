@@ -127,4 +127,51 @@ class UniffiVocabularyConfigAdapterTest {
                     .jsonObject["enabled"]!!.jsonPrimitive.content.toBoolean(),
             )
         }
+
+    @Test
+    fun `preserves non-unified sets on yaml edit and reconciles sync updates into yaml while keeping projects`() =
+        runTest {
+            var storedJson: String? = """
+                {
+                  "polishPresetId": {"Builtin": "formal"},
+                  "dictionaryContent": "- OldWord\n\nprojects:\n  Mobile (id:p1):\n    - Compose",
+                  "hotwordSets": [
+                    {"id": "unified-hotwords", "name": "Unified Hotwords", "enabled": true, "rules": [{"id": "hw_0", "text": "SyncedWord"}]},
+                    {"id": "custom-hw", "name": "Custom", "enabled": true, "rules": [{"id": "hw_c", "text": "ExtraHotword"}]}
+                  ],
+                  "textReplacementSets": [
+                    {"id": "unified-replacements", "name": "Unified Replacements", "enabled": true, "ignoreCase": false, "rules": []},
+                    {"id": "custom-rep", "name": "CaseInsensitive", "enabled": true, "ignoreCase": true, "rules": [{"id": "r1", "from": "sona", "to": "Sona"}]}
+                  ]
+                }
+            """.trimIndent()
+            val store = UniffiAppConfigStore(
+                appDataDir = "/data/test",
+                onLocalChange = {},
+                bindings = object : UniffiAppConfigBindings {
+                    override fun loadConfigJson(appDataDir: String): String? = storedJson
+                    override fun saveConfigJson(appDataDir: String, configJson: String) {
+                        storedJson = configJson
+                    }
+                },
+            )
+            val adapter = UniffiVocabularyConfigAdapter(store)
+
+            adapter.reconcileAfterSync()
+            val snapshotAfterSync = adapter.currentSettings()
+            assertEquals("formal", snapshotAfterSync.polishPresetId)
+            assertTrue(snapshotAfterSync.dictionaryContent.contains("- SyncedWord"))
+            assertFalse(snapshotAfterSync.dictionaryContent.contains("- OldWord"))
+            assertTrue(snapshotAfterSync.dictionaryContent.contains("Mobile (id:p1):"))
+            assertTrue(snapshotAfterSync.dictionaryContent.contains("- Compose"))
+
+            // Editing YAML preserves custom-hw and custom-rep
+            adapter.addDictionaryTerm(DictionaryTermInput(text = "NewLocal"), DictionaryScopeTarget.Global)
+            val afterLocalEdit = adapter.currentSettings()
+            assertTrue(afterLocalEdit.hotwordSets.any { it.id == "custom-hw" })
+            assertTrue(afterLocalEdit.textReplacementSets.any { it.id == "custom-rep" && it.ignoreCase })
+            val resolved = adapter.resolveTermsForProject("p1")
+            assertTrue("ExtraHotword" in resolved.hotwords)
+            assertTrue(resolved.replacementRuleSets.any { it.id == "custom-rep" && it.ignoreCase })
+        }
 }

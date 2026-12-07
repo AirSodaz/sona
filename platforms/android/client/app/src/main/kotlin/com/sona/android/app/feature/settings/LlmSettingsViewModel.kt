@@ -131,6 +131,7 @@ data class LlmSettingsActions(
     val onDeleteCustomProvider: (String) -> Unit = {},
     val onSaveTimeoutSeconds: (Int) -> Unit = {},
     val onClearAll: () -> Unit = {},
+    val onDismissError: () -> Unit = {},
 )
 
 class LlmSettingsViewModel(
@@ -186,7 +187,12 @@ class LlmSettingsViewModel(
         onDeleteCustomProvider = ::deleteCustomProvider,
         onSaveTimeoutSeconds = ::saveRequestTimeoutSeconds,
         onClearAll = ::clearAll,
+        onDismissError = ::dismissError,
     )
+
+    fun dismissError() {
+        mutableState.update { it.copy(errorMessage = null) }
+    }
 
     fun openFeatureBinding(slot: LlmFeatureSlot) {
         mutableState.update { it.copy(editingFeatureSlot = slot, errorMessage = null) }
@@ -296,13 +302,19 @@ class LlmSettingsViewModel(
     fun clearEditingProviderApiKey() {
         val providerId = mutableState.value.editingProviderId ?: return
         viewModelScope.launch {
-            repository.clearProviderApiKey(providerId)
-            mutableState.update {
-                it.copy(
-                    draftApiKey = "",
-                    hasStoredApiKey = false,
-                    clearStoredApiKey = false,
-                )
+            try {
+                repository.clearProviderApiKey(providerId)
+                mutableState.update {
+                    it.copy(
+                        draftApiKey = "",
+                        hasStoredApiKey = false,
+                        clearStoredApiKey = false,
+                    )
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                mutableState.update { it.copy(errorMessage = error.message) }
             }
         }
     }
@@ -416,8 +428,13 @@ class LlmSettingsViewModel(
 
     fun removeModel(entryId: String) {
         viewModelScope.launch {
-            runCatching { repository.removeModel(entryId) }
-                .onFailure { if (it is CancellationException) throw it }
+            try {
+                repository.removeModel(entryId)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                mutableState.update { it.copy(errorMessage = error.message) }
+            }
         }
     }
 
@@ -431,19 +448,33 @@ class LlmSettingsViewModel(
                 val apiKey = current.draftApiKey.ifBlank { repository.loadApiKey(providerId).orEmpty() }
                 val models = catalog.fetchProviderModels(providerId, current.draftProviderSetting, apiKey)
                 mutableState.update {
-                    it.copy(
-                        fetchingModels = false,
-                        discoveredModels = models,
-                        testModelDraft = it.testModelDraft.ifBlank { models.firstOrNull()?.model.orEmpty() },
-                    )
+                    if (it.editingProviderId == providerId) {
+                        it.copy(
+                            fetchingModels = false,
+                            discoveredModels = models,
+                            testModelDraft = it.testModelDraft.ifBlank { models.firstOrNull()?.model.orEmpty() },
+                        )
+                    } else {
+                        it
+                    }
                 }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: LlmTaskException) {
-                mutableState.update { it.copy(fetchingModels = false, fetchModelsError = error.category) }
+                mutableState.update {
+                    if (it.editingProviderId == providerId) {
+                        it.copy(fetchingModels = false, fetchModelsError = error.category)
+                    } else {
+                        it
+                    }
+                }
             } catch (_: Exception) {
                 mutableState.update {
-                    it.copy(fetchingModels = false, fetchModelsError = LlmFailureCategory.UNKNOWN)
+                    if (it.editingProviderId == providerId) {
+                        it.copy(fetchingModels = false, fetchModelsError = LlmFailureCategory.UNKNOWN)
+                    } else {
+                        it
+                    }
                 }
             }
         }
@@ -559,15 +590,26 @@ class LlmSettingsViewModel(
                     } else {
                         existing.apiPath
                     }
+                    val updatedSetting = existing.copy(
+                        apiHost = apiHost.ifBlank { existing.apiHost },
+                        apiPath = updatedApiPath,
+                    )
                     repository.updateCustomProvider(id, name, strategy)
                     repository.saveProviderConfiguration(
                         providerId = id,
-                        setting = existing.copy(
-                            apiHost = apiHost.ifBlank { existing.apiHost },
-                            apiPath = updatedApiPath,
-                        ),
+                        setting = updatedSetting,
                         apiKey = apiKey.takeIf { it.isNotBlank() },
                     )
+                    mutableState.update {
+                        if (it.editingProviderId == id) {
+                            it.copy(
+                                draftProviderSetting = updatedSetting,
+                                hasStoredApiKey = it.hasStoredApiKey || apiKey.isNotBlank(),
+                            )
+                        } else {
+                            it
+                        }
+                    }
                     id
                 }
                 mutableState.update {
@@ -612,14 +654,19 @@ class LlmSettingsViewModel(
     fun saveRequestTimeoutSeconds(seconds: Int) {
         viewModelScope.launch {
             val clamped = seconds.coerceIn(10, 600)
-            runCatching { repository.saveRequestTimeoutSeconds(clamped) }
-                .onFailure { if (it is CancellationException) throw it }
+            try {
+                repository.saveRequestTimeoutSeconds(clamped)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                mutableState.update { it.copy(errorMessage = error.message) }
+            }
         }
     }
 
     fun clearAll() {
         viewModelScope.launch {
-            mutableState.update { it.copy(saving = true) }
+            mutableState.update { it.copy(saving = true, errorMessage = null) }
             try {
                 repository.clear()
                 mutableState.update {
@@ -627,6 +674,15 @@ class LlmSettingsViewModel(
                         saving = false,
                         editingProviderId = null,
                         editingFeatureSlot = null,
+                        addCustomProviderSheetVisible = false,
+                        editingCustomProvider = null,
+                        draftProviderSetting = LlmProviderSetting(),
+                        draftApiKey = "",
+                        clearStoredApiKey = false,
+                        discoveredModels = emptyList(),
+                        fetchModelsError = null,
+                        manualModelInput = "",
+                        testModelDraft = "",
                         testStates = emptyMap(),
                         hasStoredApiKey = false,
                     )

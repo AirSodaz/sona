@@ -193,10 +193,12 @@ private fun JsonObjectBuilder.putCommonStreamingOptions(
         )
         put("dropFinalDotSegments", true)
     })
-    val mergedHotwords = listOfNotNull(
-        localHotwords?.trim()?.takeIf(String::isNotEmpty),
-        request.hotwords?.trim()?.takeIf(String::isNotEmpty),
-    ).distinct().joinToString("\n").takeIf { it.isNotEmpty() }
+    val mergedHotwords = listOfNotNull(localHotwords, request.hotwords)
+        .flatMap { it.replace("\r\n", "\n").replace("\r", "\n").split("\n") }
+        .mapNotNull { it.trim().takeIf(String::isNotEmpty) }
+        .distinct()
+        .joinToString("\n")
+        .takeIf { it.isNotEmpty() }
     if (mergedHotwords == null) {
         put("hotwords", JsonNull)
     } else {

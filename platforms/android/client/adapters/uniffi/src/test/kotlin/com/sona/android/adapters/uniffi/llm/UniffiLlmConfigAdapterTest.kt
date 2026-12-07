@@ -10,6 +10,7 @@ import com.sona.android.application.llm.LlmModelEntry
 import com.sona.android.application.llm.LlmModelMetadata
 import com.sona.android.application.llm.LlmProvider
 import com.sona.android.application.llm.LlmProviderSetting
+import com.sona.android.application.llm.LlmReasoningMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -138,7 +139,7 @@ class UniffiLlmConfigAdapterTest {
             assertEquals("/v1/responses", summaryCfg.apiPath)
             assertEquals(0.2f, summaryCfg.temperature)
             assertEquals(true, summaryCfg.reasoningEnabled)
-            assertEquals("4096", summaryCfg.reasoningLevel)
+            assertEquals("high", summaryCfg.reasoningLevel)
             assertEquals(90L, summaryCfg.timeoutSeconds)
             assertEquals("sk-custom", credStore.loadApiKey(custom.id))
 
@@ -154,6 +155,72 @@ class UniffiLlmConfigAdapterTest {
             assertNull(adapter.resolveConfigForFeature(LlmFeatureSlot.SUMMARY))
             assertNull(credStore.loadApiKey(custom.id))
             assertFalse(adapter.serviceSettings.first().customProviders.containsKey(custom.id))
+        }
+
+    @Test
+    fun `respects reasoningMode effort vs budget and preserves desktop model metadata`() =
+        runTest {
+            var storedJson: String? = """
+                {
+                  "llmSettings": {
+                    "providers": {
+                      "anthropic": { "apiHost": "https://api.anthropic.com", "desktopExtra": "keep-me" }
+                    },
+                    "models": {
+                      "anthropic::claude-3-7": {
+                        "id": "anthropic::claude-3-7",
+                        "provider": "anthropic",
+                        "model": "claude-3-7",
+                        "source": "provider",
+                        "metadataOverrides": { "contextWindow": 200000 },
+                        "metadata": {
+                          "supportsReasoning": true,
+                          "reasoningMode": { "type": "budget", "defaultBudget": 2048 },
+                          "metadataSources": ["models.dev"]
+                        }
+                      }
+                    }
+                  }
+                }
+            """.trimIndent()
+            val store = UniffiAppConfigStore(
+                appDataDir = "/data/test",
+                onLocalChange = {},
+                bindings = object : UniffiAppConfigBindings {
+                    override fun loadConfigJson(appDataDir: String): String? = storedJson
+                    override fun saveConfigJson(appDataDir: String, configJson: String) {
+                        storedJson = configJson
+                    }
+                },
+            )
+            val credStore = FakeCredentialStore()
+            val adapter = UniffiLlmConfigAdapter(
+                appConfigStore = store,
+                credentialStore = credStore,
+                catalogLoader = UniffiLlmProviderCatalogLoader {
+                    listOf(LlmProvider(id = "anthropic", apiHost = "https://api.anthropic.com", strategy = "ANTHROPIC"))
+                },
+            )
+            adapter.saveFeatureBinding(
+                slot = LlmFeatureSlot.SUMMARY,
+                binding = LlmFeatureBinding(
+                    modelId = "anthropic::claude-3-7",
+                    reasoningEnabled = true,
+                    reasoningLevel = "high",
+                    reasoningBudget = 4096,
+                ),
+            )
+            val resolved = adapter.resolveConfigForFeature(LlmFeatureSlot.SUMMARY)
+            assertEquals("4096", resolved?.reasoningLevel)
+
+            val savedRoot = Json.parseToJsonElement(storedJson!!).jsonObject["llmSettings"]!!.jsonObject
+            assertEquals(
+                "keep-me",
+                savedRoot["providers"]!!.jsonObject["anthropic"]!!.jsonObject["desktopExtra"]!!.jsonPrimitive.content,
+            )
+            val savedModel = savedRoot["models"]!!.jsonObject["anthropic::claude-3-7"]!!.jsonObject
+            assertTrue(savedModel.containsKey("metadataOverrides"))
+            assertTrue(savedModel["metadata"]!!.jsonObject.containsKey("metadataSources"))
         }
 
     @Test

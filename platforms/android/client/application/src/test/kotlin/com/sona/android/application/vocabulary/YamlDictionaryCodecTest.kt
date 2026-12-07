@@ -114,4 +114,32 @@ class YamlDictionaryCodecTest {
         assertTrue(added.contains("# Keep this comment"))
         assertTrue(added.contains("- DeepSeek"))
     }
+
+    @Test
+    fun normalizesCrlfWeightsMultipleArrowsAndSyncsGlobalTermsPreservingProjects() {
+        val crlf = "- localhost:8080\r\n- Sona :2.0\r\n- a -> b -> c\r\nprojects:\r\n  Old Name (id:p1):\r\n    - Whisper\r\n"
+        val parsed = YamlDictionaryCodec.parse(crlf)
+        assertEquals(listOf("localhost:8080", "Sona :2.0"), parsed.globalTerms.map { it.text })
+        assertEquals("localhost:8080" to null, YamlDictionaryCodec.extractHotwordWeight("localhost:8080"))
+        assertEquals(listOf("localhost:8080", "Sona"), YamlDictionaryCodec.stripHotwordWeights(listOf("localhost:8080", "Sona :2.0")))
+
+        val diagnostics = YamlDictionaryCodec.validate(crlf)
+        assertTrue(diagnostics.any { it.line == 3 && it.severity == DictionaryDiagnosticSeverity.ERROR })
+
+        val formatted = YamlDictionaryCodec.format(
+            crlf,
+            knownProjects = listOf(KnownProjectRef(id = "p1", name = "Renamed Project")),
+        )
+        assertTrue(formatted.contains("Renamed Project (id:p1):"))
+
+        val synced = YamlDictionaryCodec.syncGlobalTerms(
+            existingContent = formatted,
+            hotwordSets = listOf(HotwordRuleSet("unified-hotwords", "Unified", true, listOf(HotwordRule("1", "DeepSeek :1.5")))),
+            textReplacementSets = listOf(TextReplacementSet("unified-replacements", "Unified", true, false, listOf(TextReplacementRule("1", "k8s", "Kubernetes")))),
+        )
+        assertTrue(synced.contains("- DeepSeek :1.5"))
+        assertTrue(synced.contains("- k8s -> Kubernetes"))
+        assertTrue(synced.contains("Renamed Project (id:p1):"))
+        assertTrue(synced.contains("    - Whisper"))
+    }
 }

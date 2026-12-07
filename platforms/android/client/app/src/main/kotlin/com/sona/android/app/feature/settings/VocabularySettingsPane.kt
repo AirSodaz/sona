@@ -109,6 +109,11 @@ internal fun VocabularySettingsPane(
     ) {
         Spacer(Modifier.height(8.dp))
 
+        state.errorMessage?.takeIf { it.isNotBlank() }?.let { message ->
+            SettingsErrorBanner(message = message, onDismiss = actions.onDismissError)
+            Spacer(Modifier.height(12.dp))
+        }
+
         // Section 1: Unified Dictionary
         SettingsCategoryHeader(title = stringResource(R.string.vocabulary_dictionary_header))
         InsetGroupedCard {
@@ -119,7 +124,9 @@ internal fun VocabularySettingsPane(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     FilterChip(
@@ -324,6 +331,8 @@ internal fun VocabularySettingsPane(
             draft = state.yamlDraft,
             diagnostics = state.yamlDraftDiagnostics,
             saving = state.saving,
+            errorMessage = state.errorMessage,
+            onDismissError = actions.onDismissError,
             onDraftChanged = actions.onYamlDraftChanged,
             onFormat = actions.onFormatYamlDraft,
             onSave = actions.onSaveYamlDraft,
@@ -337,6 +346,8 @@ internal fun VocabularySettingsPane(
             output = state.replacementTestOutput,
             selectedProjectId = state.replacementTestScopeProjectId,
             projects = state.projects,
+            errorMessage = state.errorMessage,
+            onDismissError = actions.onDismissError,
             onInputChanged = actions.onReplacementTestInputChanged,
             onScopeChanged = actions.onReplacementTestScopeChanged,
             onRun = actions.onRunReplacementTest,
@@ -563,6 +574,12 @@ private fun DictionaryTermEditorSheet(
                 }
             }
 
+            val trimmedWeight = weightText.trim()
+            val parsedWeight = trimmedWeight.toDoubleOrNull()
+            val isWeightValid = isReplacement ||
+                trimmedWeight.isEmpty() ||
+                (parsedWeight != null && parsedWeight.isFinite() && parsedWeight > 0.0)
+
             if (!isReplacement) {
                 OutlinedTextField(
                     value = hotwordText,
@@ -576,6 +593,12 @@ private fun DictionaryTermEditorSheet(
                     onValueChange = { weightText = it },
                     label = { Text(stringResource(R.string.vocabulary_hotword_weight_label)) },
                     placeholder = { Text("2.0") },
+                    isError = !isWeightValid,
+                    supportingText = if (!isWeightValid) {
+                        { Text(stringResource(R.string.vocabulary_invalid_weight)) }
+                    } else {
+                        null
+                    },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier.fillMaxWidth(),
@@ -600,11 +623,11 @@ private fun DictionaryTermEditorSheet(
             val canSave = if (isReplacement) {
                 fromText.isNotBlank() && toText.isNotBlank()
             } else {
-                hotwordText.isNotBlank()
+                hotwordText.isNotBlank() && isWeightValid
             }
             Button(
                 onClick = {
-                    val weight = weightText.trim().toDoubleOrNull()?.takeIf { it > 0.0 }
+                    val weight = parsedWeight?.takeIf { it.isFinite() && it > 0.0 }
                     onSave(
                         DictionaryTermInput(
                             text = hotwordText.trim(),
@@ -643,6 +666,8 @@ private fun YamlDictionaryEditorSheet(
     draft: String,
     diagnostics: List<com.sona.android.application.vocabulary.DictionaryDiagnostic>,
     saving: Boolean,
+    errorMessage: String?,
+    onDismissError: () -> Unit,
     onDraftChanged: (String) -> Unit,
     onFormat: () -> Unit,
     onSave: () -> Unit,
@@ -671,6 +696,10 @@ private fun YamlDictionaryEditorSheet(
                 TextButton(onClick = onFormat) {
                     Text(stringResource(R.string.vocabulary_yaml_format))
                 }
+            }
+
+            errorMessage?.takeIf { it.isNotBlank() }?.let { message ->
+                SettingsErrorBanner(message = message, onDismiss = onDismissError)
             }
 
             OutlinedTextField(
@@ -722,6 +751,8 @@ private fun ReplacementTesterSheet(
     output: String,
     selectedProjectId: String?,
     projects: List<ProjectRecord>,
+    errorMessage: String?,
+    onDismissError: () -> Unit,
     onInputChanged: (String) -> Unit,
     onScopeChanged: (String?) -> Unit,
     onRun: () -> Unit,
@@ -742,6 +773,10 @@ private fun ReplacementTesterSheet(
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold,
             )
+
+            errorMessage?.takeIf { it.isNotBlank() }?.let { message ->
+                SettingsErrorBanner(message = message, onDismiss = onDismissError)
+            }
 
             Row(
                 modifier = Modifier
@@ -848,7 +883,12 @@ private fun PolishPresetsSheet(
                         draftName = preset.name
                         draftContext = preset.context
                     },
-                    onDelete = { onDeleteCustom(preset.id) },
+                    onDelete = {
+                        if (editingPreset?.id == preset.id) {
+                            editingPreset = null
+                        }
+                        onDeleteCustom(preset.id)
+                    },
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
             }
@@ -948,7 +988,12 @@ private fun PolishKeywordSetsSheet(
                         draftName = set.name
                         draftKeywords = set.keywords
                     },
-                    onDelete = { onDeleteSet(set.id) },
+                    onDelete = {
+                        if (editingSet?.id == set.id) {
+                            editingSet = null
+                        }
+                        onDeleteSet(set.id)
+                    },
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
             }
@@ -1054,7 +1099,12 @@ private fun SummaryTemplatesSheet(
                         draftName = tpl.name
                         draftInstructions = tpl.instructions
                     },
-                    onDelete = { onDeleteCustom(tpl.id) },
+                    onDelete = {
+                        if (editingTemplate?.id == tpl.id) {
+                            editingTemplate = null
+                        }
+                        onDeleteCustom(tpl.id)
+                    },
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
             }
@@ -1161,14 +1211,18 @@ private fun PresetRow(
         }
         if (onEdit != null) {
             IconButton(onClick = onEdit) {
-                Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(
+                    Icons.Rounded.Edit,
+                    contentDescription = stringResource(R.string.action_edit),
+                    modifier = Modifier.size(18.dp),
+                )
             }
         }
         if (onDelete != null) {
             IconButton(onClick = onDelete) {
                 Icon(
                     Icons.Rounded.DeleteOutline,
-                    contentDescription = null,
+                    contentDescription = stringResource(R.string.action_delete),
                     tint = MaterialTheme.colorScheme.error,
                     modifier = Modifier.size(18.dp),
                 )

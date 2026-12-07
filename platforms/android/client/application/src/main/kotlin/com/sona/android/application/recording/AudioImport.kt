@@ -1,5 +1,6 @@
 package com.sona.android.application.recording
 
+import com.sona.android.application.vocabulary.YamlDictionaryCodec
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -34,6 +35,7 @@ data class AudioImportJob(
     val target: AudioImportTarget,
     val engine: AudioImportEngine,
     val projectId: String? = null,
+    val projectName: String? = null,
 )
 
 enum class AudioImportStage {
@@ -182,7 +184,11 @@ class ScheduleAudioImport(
     private val recordingIds: RecordingIdPort,
     private val jobs: AudioImportJobPort,
 ) {
-    suspend operator fun invoke(source: AudioImportSource): ScheduleAudioImportOutcome {
+    suspend operator fun invoke(
+        source: AudioImportSource,
+        projectId: String? = null,
+        projectName: String? = null,
+    ): ScheduleAudioImportOutcome {
         if (source.locator.isBlank()) return ScheduleAudioImportOutcome.Failed
         return try {
             val settings = recognitionSettings.load()
@@ -206,6 +212,8 @@ class ScheduleAudioImport(
                 id = recordingIds.nextRecordingId(),
                 target = AudioImportTarget.NewImport(source),
                 engine = engine,
+                projectId = projectId?.trim()?.takeIf(String::isNotEmpty),
+                projectName = projectName?.trim()?.takeIf(String::isNotEmpty),
             )
             jobs.enqueue(job)
             ScheduleAudioImportOutcome.Scheduled(job.id)
@@ -228,6 +236,8 @@ class ScheduleAudioRetranscription(
         audioPath: String,
         displayName: String,
         durationMillis: Long,
+        projectId: String? = null,
+        projectName: String? = null,
     ): ScheduleAudioImportOutcome {
         if (historyId.isBlank() || audioPath.isBlank()) return ScheduleAudioImportOutcome.Failed
         return try {
@@ -257,6 +267,8 @@ class ScheduleAudioRetranscription(
                     durationMillis = durationMillis,
                 ),
                 engine = engine,
+                projectId = projectId?.trim()?.takeIf(String::isNotEmpty),
+                projectName = projectName?.trim()?.takeIf(String::isNotEmpty),
             )
             jobs.enqueue(job)
             ScheduleAudioImportOutcome.Scheduled(job.id)
@@ -334,7 +346,7 @@ class RunAudioImport(
         val rawSegments = try {
             when (val engine = job.engine) {
                 is AudioImportEngine.Local -> transcribeLocal(job, engine, prepared)
-                is AudioImportEngine.Online -> transcribeOnline(engine, prepared)
+                is AudioImportEngine.Online -> transcribeOnline(job, engine, prepared)
             }
         } catch (error: CancellationException) {
             cleanupNewImport(job)
@@ -356,7 +368,11 @@ class RunAudioImport(
         }
         val segments = if (rawSegments.isNotEmpty() && vocabularyConfig != null) {
             try {
-                vocabularyConfig.applyTextReplacementsToSegments(rawSegments, projectId = job.projectId)
+                vocabularyConfig.applyTextReplacementsToSegments(
+                    segments = rawSegments,
+                    projectId = job.projectId,
+                    projectName = job.projectName,
+                )
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
@@ -420,6 +436,7 @@ class RunAudioImport(
     }
 
     private suspend fun transcribeOnline(
+        job: AudioImportJob,
         engine: AudioImportEngine.Online,
         prepared: PreparedImportedAudio,
     ): List<TranscriptSegment> {
@@ -429,6 +446,19 @@ class RunAudioImport(
             providerId = engine.providerId,
             modelId = engine.modelId,
         )
+        val resolvedHotwords = try {
+            vocabularyConfig?.resolveTermsForProject(
+                projectId = job.projectId,
+                projectName = job.projectName,
+            )?.hotwords
+                ?.let(YamlDictionaryCodec::stripHotwordWeights)
+                ?.joinToString("\n")
+                ?.takeIf(String::isNotBlank)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            null
+        }
         return onlineTranscription.transcribe(
             OnlineBatchTranscriptionRequest(
                 audioPath = prepared.sourcePath,
@@ -436,6 +466,7 @@ class RunAudioImport(
                 credential = credential,
                 language = "auto",
                 config = effectiveConfig,
+                hotwords = resolvedHotwords,
             ),
         ).segments
     }
@@ -449,16 +480,21 @@ class RunAudioImport(
             ?.takeIf { it.supports(AsrMode.BATCH) }
             ?: throw AudioImportPortException(AudioImportFailure.CONFIGURATION)
         val resolvedHotwords = try {
-            vocabularyConfig?.resolveTermsForProject(projectId = job.projectId)?.hotwordsText
+            vocabularyConfig?.resolveTermsForProject(
+                projectId = job.projectId,
+                projectName = job.projectName,
+            )?.hotwordsText
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
             null
         }
-        val mergedHotwords = listOfNotNull(
-            model.config.hotwords?.trim()?.takeIf(String::isNotEmpty),
-            resolvedHotwords?.trim()?.takeIf(String::isNotEmpty),
-        ).distinct().joinToString("\n").takeIf { it.isNotEmpty() }
+        val mergedHotwords = listOfNotNull(model.config.hotwords, resolvedHotwords)
+            .flatMap { it.replace("\r\n", "\n").replace("\r", "\n").split("\n") }
+            .mapNotNull { it.trim().takeIf(String::isNotEmpty) }
+            .distinct()
+            .joinToString("\n")
+            .takeIf { it.isNotEmpty() }
         return localTranscription.transcribe(
             LocalBatchTranscriptionRequest(
                 audioPath = prepared.normalizedWavPath,

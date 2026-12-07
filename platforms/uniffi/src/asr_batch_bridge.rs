@@ -95,6 +95,7 @@ pub struct FfiOnlineAsrDynamicBatchRequest {
     pub api_key: Arc<FfiOnlineAsrApiKey>,
     pub language: String,
     pub enable_itn: bool,
+    pub hotwords: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -299,6 +300,7 @@ pub(crate) fn build_core_request(
         api_key: request.api_key.clone(),
         language: request.language.clone(),
         enable_itn: false,
+        hotwords: None,
     })
 }
 
@@ -323,7 +325,12 @@ pub(crate) fn build_dynamic_core_request(
             enable_itn: request.enable_itn,
             normalization_options: TranscriptNormalizationOptions::default(),
             postprocess_options: TranscriptPostprocessOptions::default(),
-            hotwords: None,
+            hotwords: request
+                .hotwords
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string),
             speaker_processing: None,
             engine_config: AsrEngineConfig::Online {
                 provider: OnlineAsrProviderRequest {
@@ -374,6 +381,7 @@ pub(crate) async fn transcribe_online_asr_batch_with_config(
 
 fn compile_text_replacement_postprocessor(
     rule_sets_json: &str,
+    drop_final_dot_segments: bool,
 ) -> SonaCoreBindingResult<TranscriptPostprocessor> {
     let rule_sets: Vec<TranscriptTextReplacementRuleSet> = if rule_sets_json.trim().is_empty() {
         Vec::new()
@@ -382,7 +390,7 @@ fn compile_text_replacement_postprocessor(
     };
     TranscriptPostprocessor::compile(TranscriptPostprocessOptions {
         text_replacement_sets: rule_sets,
-        drop_final_dot_segments: false,
+        drop_final_dot_segments,
     })
     .map_err(|error| invalid_input(error.to_string()))
 }
@@ -391,7 +399,7 @@ pub(crate) fn apply_text_replacements_v1(
     text: String,
     rule_sets_json: String,
 ) -> SonaCoreBindingResult<String> {
-    let postprocessor = compile_text_replacement_postprocessor(&rule_sets_json)?;
+    let postprocessor = compile_text_replacement_postprocessor(&rule_sets_json, false)?;
     Ok(postprocessor.apply_text_replacements(&text))
 }
 
@@ -399,7 +407,7 @@ pub(crate) fn apply_text_replacements_to_segments_v1(
     segments: Vec<FfiTranscriptSegment>,
     rule_sets_json: String,
 ) -> SonaCoreBindingResult<Vec<FfiTranscriptSegment>> {
-    let postprocessor = compile_text_replacement_postprocessor(&rule_sets_json)?;
+    let postprocessor = compile_text_replacement_postprocessor(&rule_sets_json, true)?;
     let core_segments = history_transcript_segments_from_ffi(segments)
         .map_err(|error| invalid_input(error.to_string()))?;
     let processed = postprocessor.process_segments(core_segments);
@@ -542,9 +550,11 @@ mod tests {
             api_key: FfiOnlineAsrApiKey::new("real-secret".to_string()),
             language: "en".to_string(),
             enable_itn: true,
+            hotwords: Some("Sona\nDeepSeek".to_string()),
         };
         let core = build_dynamic_core_request(&req).expect("dynamic batch request");
         assert!(core.request.enable_itn);
+        assert_eq!(core.request.hotwords.as_deref(), Some("Sona\nDeepSeek"));
         let AsrEngineConfig::Online { provider } = core.request.engine_config else {
             panic!("expected online engine");
         };
@@ -660,21 +670,38 @@ mod tests {
                 .expect("text replacement");
         assert_eq!(replaced_text, "Sona uses GPUI");
 
-        let segments = vec![FfiTranscriptSegment {
-            id: "seg-1".to_string(),
-            text: "hello sona".to_string(),
-            start: 0.0,
-            end: 1.0,
-            is_final: true,
-            timing: None,
-            tokens: None,
-            timestamps: None,
-            durations: None,
-            translation: None,
-            draft_translation: None,
-            speaker: None,
-            speaker_attribution: None,
-        }];
+        let segments = vec![
+            FfiTranscriptSegment {
+                id: "seg-1".to_string(),
+                text: "hello sona".to_string(),
+                start: 0.0,
+                end: 1.0,
+                is_final: true,
+                timing: None,
+                tokens: None,
+                timestamps: None,
+                durations: None,
+                translation: None,
+                draft_translation: None,
+                speaker: None,
+                speaker_attribution: None,
+            },
+            FfiTranscriptSegment {
+                id: "seg-2".to_string(),
+                text: ".".to_string(),
+                start: 1.0,
+                end: 1.2,
+                is_final: true,
+                timing: None,
+                tokens: None,
+                timestamps: None,
+                durations: None,
+                translation: None,
+                draft_translation: None,
+                speaker: None,
+                speaker_attribution: None,
+            },
+        ];
         let replaced_segments = apply_text_replacements_to_segments_v1(segments, rules_json)
             .expect("segment replacement");
         assert_eq!(replaced_segments.len(), 1);

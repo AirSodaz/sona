@@ -1,6 +1,7 @@
 package com.sona.android.app.feature.settings
 
 import androidx.annotation.StringRes
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -22,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
@@ -79,6 +81,7 @@ import com.sona.android.application.llm.LlmFailureCategory
 import com.sona.android.application.llm.LlmFeatureBinding
 import com.sona.android.application.llm.LlmFeatureSlot
 import com.sona.android.application.llm.LlmModelMetadata
+import com.sona.android.application.llm.LlmProviderCatalog
 import com.sona.android.application.llm.LlmProviderCategory
 import com.sona.android.application.llm.LlmProviderDescriptor
 import com.sona.android.application.llm.LlmReasoningLevel
@@ -120,6 +123,11 @@ internal fun LlmSettingsPane(
     ) {
         Spacer(Modifier.height(8.dp))
 
+        state.errorMessage?.takeIf { it.isNotBlank() }?.let { message ->
+            SettingsErrorBanner(message = message, onDismiss = actions.onDismissError)
+            Spacer(Modifier.height(12.dp))
+        }
+
         // Group 1: Feature Bindings (Polish, Translation, Summary)
         SettingsCategoryHeader(title = stringResource(R.string.llm_bindings_header))
         InsetGroupedCard {
@@ -128,10 +136,16 @@ internal fun LlmSettingsPane(
                 val binding = state.serviceSettings.selections.bindingFor(slot)
                 val entry = binding.modelId?.let { state.serviceSettings.models[it] }
                 val summaryValue = if (entry != null) {
-                    val temp = binding.temperature ?: DEFAULT_LLM_TEMPERATURE
-                    val tempText = "%.1f".format(java.util.Locale.US, temp)
-                    val providerLabel = state.descriptorFor(entry.provider)?.displayName ?: entry.provider
-                    "${entry.model} ($providerLabel · $tempText)"
+                    val descriptor = state.descriptorFor(entry.provider)
+                    val providerLabel = llmProviderDisplayName(entry.provider, descriptor?.displayName ?: entry.provider)
+                    val isTranslationOnly = LlmProviderCatalog.isTranslationOnlyProvider(entry.provider)
+                    if (isTranslationOnly) {
+                        providerLabel
+                    } else {
+                        val temp = binding.temperature ?: DEFAULT_LLM_TEMPERATURE
+                        val tempText = "%.1f".format(java.util.Locale.US, temp)
+                        "${entry.model} ($providerLabel · $tempText)"
+                    }
                 } else {
                     stringResource(R.string.llm_not_bound)
                 }
@@ -258,6 +272,9 @@ internal fun LlmSettingsPane(
             slot = slot,
             binding = state.serviceSettings.selections.bindingFor(slot),
             availableModels = state.availableModelsForFeature(slot),
+            saving = state.saving,
+            errorMessage = state.errorMessage,
+            onDismissError = actions.onDismissError,
             providerLabel = { providerId ->
                 state.descriptorFor(providerId)?.displayName ?: providerId
             },
@@ -285,6 +302,10 @@ internal fun LlmSettingsPane(
         CustomProviderSheet(
             existing = state.editingCustomProvider,
             existingSetting = state.editingCustomProvider?.id?.let { state.serviceSettings.providers[it] },
+            hasStoredApiKey = state.editingCustomProvider?.id?.let { it in state.configuredCredentialIds } == true,
+            saving = state.saving,
+            errorMessage = state.errorMessage,
+            onDismissError = actions.onDismissError,
             onSave = actions.onSaveCustomProvider,
             onDelete = state.editingCustomProvider?.let { custom ->
                 { actions.onDeleteCustomProvider(custom.id) }
@@ -363,6 +384,9 @@ private fun FeatureBindingSheet(
     slot: LlmFeatureSlot,
     binding: LlmFeatureBinding,
     availableModels: List<com.sona.android.application.llm.LlmModelEntry>,
+    saving: Boolean,
+    errorMessage: String?,
+    onDismissError: () -> Unit,
     providerLabel: (String) -> String,
     onSave: (LlmFeatureBinding) -> Unit,
     onDismiss: () -> Unit,
@@ -392,6 +416,10 @@ private fun FeatureBindingSheet(
                 fontWeight = FontWeight.SemiBold,
             )
 
+            errorMessage?.takeIf { it.isNotBlank() }?.let { message ->
+                SettingsErrorBanner(message = message, onDismiss = onDismissError)
+            }
+
             if (availableModels.isEmpty()) {
                 Text(
                     text = stringResource(R.string.llm_configure_prompt),
@@ -420,12 +448,16 @@ private fun FeatureBindingSheet(
                 }
             }
 
-            if (slot != LlmFeatureSlot.TRANSLATION || selectedModelId?.let { id ->
+            val showLlmParams = if (slot != LlmFeatureSlot.TRANSLATION) {
+                true
+            } else {
+                selectedModelId?.let { id ->
                     availableModels.firstOrNull { it.id == id }?.let {
-                        !com.sona.android.application.llm.LlmProviderCatalog.isTranslationOnlyProvider(it.provider)
+                        !LlmProviderCatalog.isTranslationOnlyProvider(it.provider)
                     }
-                } != false
-            ) {
+                } == true
+            }
+            if (showLlmParams) {
                 // Temperature
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -501,6 +533,7 @@ private fun FeatureBindingSheet(
                         ),
                     )
                 },
+                enabled = !saving,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(stringResource(R.string.llm_save))
@@ -546,9 +579,16 @@ private fun ProviderConfigSheet(
                 )
                 if (customProvider != null) {
                     IconButton(onClick = { actions.onOpenAddCustomProvider(customProvider) }) {
-                        Icon(Icons.Rounded.Edit, contentDescription = null)
+                        Icon(
+                            Icons.Rounded.Edit,
+                            contentDescription = stringResource(R.string.llm_edit_custom_provider),
+                        )
                     }
                 }
+            }
+
+            state.errorMessage?.takeIf { it.isNotBlank() }?.let { message ->
+                SettingsErrorBanner(message = message, onDismiss = actions.onDismissError)
             }
 
             if (descriptor.editableApiHost) {
@@ -642,7 +682,7 @@ private fun ProviderConfigSheet(
                                 IconButton(onClick = actions.onClearStoredApiKey) {
                                     Icon(
                                         imageVector = Icons.Rounded.DeleteOutline,
-                                        contentDescription = null,
+                                        contentDescription = stringResource(R.string.action_delete),
                                         tint = MaterialTheme.colorScheme.error,
                                     )
                                 }
@@ -737,16 +777,13 @@ private fun ProviderConfigSheet(
                                     )
                                 },
                                 trailingIcon = {
-                                    IconButton(
-                                        onClick = { actions.onRemoveModel(entry.id) },
-                                        modifier = Modifier.size(18.dp),
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.DeleteOutline,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(14.dp),
-                                        )
-                                    }
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = stringResource(R.string.action_delete_model),
+                                        modifier = Modifier
+                                            .size(18.dp)
+                                            .clickable { actions.onRemoveModel(entry.id) },
+                                    )
                                 },
                             )
                         }
@@ -790,6 +827,7 @@ private fun ProviderConfigSheet(
             }
 
             val hasTestTarget = descriptor.category == LlmProviderCategory.TRANSLATION ||
+                descriptor.supportsModelListing ||
                 state.testModelDraft.isNotBlank() ||
                 configuredModels.isNotEmpty()
             Row(
@@ -831,6 +869,10 @@ private fun ProviderConfigSheet(
 private fun CustomProviderSheet(
     existing: LlmCustomProvider?,
     existingSetting: com.sona.android.application.llm.LlmProviderSetting?,
+    hasStoredApiKey: Boolean,
+    saving: Boolean,
+    errorMessage: String?,
+    onDismissError: () -> Unit,
     onSave: (id: String?, name: String, strategy: LlmCustomProviderStrategy, apiHost: String, apiKey: String) -> Unit,
     onDelete: (() -> Unit)?,
     onDismiss: () -> Unit,
@@ -842,6 +884,7 @@ private fun CustomProviderSheet(
     }
     var apiHost by remember(existing) { mutableStateOf(existingSetting?.apiHost.orEmpty()) }
     var apiKey by remember(existing) { mutableStateOf("") }
+    var apiKeyVisible by rememberSaveable(existing?.id ?: "new") { mutableStateOf(false) }
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
@@ -859,6 +902,10 @@ private fun CustomProviderSheet(
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold,
             )
+
+            errorMessage?.takeIf { it.isNotBlank() }?.let { message ->
+                SettingsErrorBanner(message = message, onDismiss = onDismissError)
+            }
 
             OutlinedTextField(
                 value = name,
@@ -899,15 +946,35 @@ private fun CustomProviderSheet(
             OutlinedTextField(
                 value = apiKey,
                 onValueChange = { apiKey = it },
-                label = { Text(stringResource(R.string.llm_api_key)) },
-                visualTransformation = PasswordVisualTransformation(),
+                label = {
+                    Text(
+                        stringResource(
+                            if (hasStoredApiKey && apiKey.isEmpty()) {
+                                R.string.llm_api_key_stored
+                            } else {
+                                R.string.llm_api_key
+                            },
+                        ),
+                    )
+                },
+                visualTransformation = if (apiKeyVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    IconButton(onClick = { apiKeyVisible = !apiKeyVisible }) {
+                        Icon(
+                            imageVector = if (apiKeyVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                            contentDescription = stringResource(
+                                if (apiKeyVisible) R.string.llm_hide_api_key else R.string.llm_show_api_key,
+                            ),
+                        )
+                    }
+                },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
 
             Button(
                 onClick = { onSave(existing?.id, name.trim(), strategy, apiHost.trim(), apiKey) },
-                enabled = name.isNotBlank() && apiHost.isNotBlank(),
+                enabled = !saving && name.isNotBlank() && apiHost.isNotBlank(),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(stringResource(R.string.llm_save))
@@ -918,6 +985,41 @@ private fun CustomProviderSheet(
                 }
             }
             Spacer(Modifier.height(12.dp))
+        }
+    }
+}
+
+@Composable
+internal fun SettingsErrorBanner(
+    message: String,
+    onDismiss: () -> Unit,
+) {
+    Card(
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.errorContainer,
+            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 14.dp, top = 8.dp, bottom = 8.dp, end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Rounded.ErrorOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(onClick = onDismiss) {
+                Icon(
+                    Icons.Rounded.Close,
+                    contentDescription = stringResource(R.string.action_dismiss),
+                    modifier = Modifier.size(18.dp),
+                )
+            }
         }
     }
 }

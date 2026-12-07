@@ -10,7 +10,7 @@ object YamlDictionaryCodec {
         Regex("^(\\s{1,4})(?:[\"']?(.*?)[\"']?)(?:\\s*\\((?:id:)?([a-zA-Z0-9_-]+)\\))?\\s*:\\s*$")
     private val PROJECT_HEADER_VALIDATE_REGEX =
         Regex("^(\\s{1,4})(?:[\"']?(.*?)[\"']?)(?:\\s*\\((?:id:)?([a-zA-Z0-9_-]+)\\))?\\s*(:?)\\s*$")
-    private val HOTWORD_WEIGHT_REGEX = Regex("^(.*?)\\s*:([0-9.]+)$")
+    private val HOTWORD_WEIGHT_REGEX = Regex("^(.*?)\\s+:([0-9]+(?:\\.[0-9]+)?)$")
 
     fun isVoiceTypingScopeId(id: String?): Boolean {
         val normalized = id?.trim()?.lowercase().orEmpty()
@@ -47,11 +47,26 @@ object YamlDictionaryCodec {
         return text.trim() to null
     }
 
+    fun stripHotwordWeights(hotwords: List<String>): List<String> =
+        hotwords
+            .flatMap { it.replace("\r\n", "\n").replace("\r", "\n").split("\n") }
+            .mapNotNull { line ->
+                val trimmed = line.trim()
+                if (trimmed.isEmpty()) null else extractHotwordWeight(trimmed).first.takeIf { it.isNotEmpty() }
+            }
+            .distinct()
+
     fun formatHotwordWithWeight(word: String, weight: Double?): String {
-        val trimmed = word.trim()
+        val trimmed = word.replace("\r", " ").replace("\n", " ").trim()
         if (trimmed.isEmpty()) return ""
-        if (weight != null && !weight.isNaN() && weight > 0.0) {
-            return "$trimmed :${"%.1f".format(java.util.Locale.US, weight)}"
+        if (weight != null && weight.isFinite() && weight > 0.0) {
+            val oneDecimal = "%.1f".format(java.util.Locale.US, weight)
+            val formatted = if (oneDecimal == "0.0") {
+                "%.2f".format(java.util.Locale.US, weight)
+            } else {
+                oneDecimal
+            }
+            return "$trimmed :$formatted"
         }
         return trimmed
     }
@@ -60,8 +75,9 @@ object YamlDictionaryCodec {
         content: String,
         knownProjects: List<KnownProjectRef> = emptyList(),
     ): ParsedYamlDictionary {
-        if (content.isBlank()) return ParsedYamlDictionary()
-        val lines = content.split("\n")
+        val normalizedContent = normalizeNewlines(content)
+        if (normalizedContent.isBlank()) return ParsedYamlDictionary()
+        val lines = normalizedContent.split("\n")
         val globalTerms = mutableListOf<DictionaryTerm>()
         val projects = mutableListOf<DictionaryProjectSection>()
         var inProjectsSection = false
@@ -119,6 +135,10 @@ object YamlDictionaryCodec {
                     }
                     continue
                 }
+                if (!trimmed.startsWith("-")) {
+                    currentProject = null
+                }
+                continue
             }
 
             if (trimmed.startsWith("-")) {
@@ -135,10 +155,13 @@ object YamlDictionaryCodec {
     private fun parseTermLine(trimmedLine: String, lineNum: Int): DictionaryTerm? {
         val content = trimmedLine.removePrefix("-").trim()
         if (content.isEmpty()) return null
-        if (ARROW_REGEX.containsMatchIn(content)) {
+        val arrowCount = ARROW_REGEX.findAll(content).count()
+        if (arrowCount > 1) return null
+        if (arrowCount == 1) {
             val parts = content.split(ARROW_REGEX, limit = 2)
             val from = parts.getOrNull(0)?.trim().orEmpty()
             val to = parts.getOrNull(1)?.trim().orEmpty()
+            if (from.isEmpty() || to.isEmpty()) return null
             return DictionaryTerm(
                 raw = trimmedLine,
                 text = to,
@@ -160,9 +183,10 @@ object YamlDictionaryCodec {
         content: String,
         knownProjects: List<KnownProjectRef> = emptyList(),
     ): List<DictionaryDiagnostic> {
-        if (content.isBlank()) return emptyList()
+        val normalizedContent = normalizeNewlines(content)
+        if (normalizedContent.isBlank()) return emptyList()
         val diagnostics = mutableListOf<DictionaryDiagnostic>()
-        val lines = content.split("\n")
+        val lines = normalizedContent.split("\n")
         var inProjectsSection = false
         var currentProjectKey: String? = null
         val seenGlobalTerms = mutableSetOf<String>()
@@ -212,7 +236,11 @@ object YamlDictionaryCodec {
                             )
                         }
                     }
-                    currentProjectKey = rawName.ifEmpty { explicitId ?: "unknown" }
+                    currentProjectKey = if (hasColon) {
+                        rawName.ifEmpty { explicitId ?: "unknown" }
+                    } else {
+                        "__invalid_header_$lineNum"
+                    }
                     seenProjectTerms.putIfAbsent(currentProjectKey, mutableSetOf())
                     continue
                 }
@@ -258,8 +286,8 @@ object YamlDictionaryCodec {
         seenSet: MutableSet<String>,
         diagnostics: MutableList<DictionaryDiagnostic>,
     ) {
-        val term = parseTermLine(trimmedLine, lineNum)
-        if (term == null) {
+        val content = trimmedLine.removePrefix("-").trim()
+        if (content.isEmpty()) {
             diagnostics += DictionaryDiagnostic(
                 line = lineNum,
                 message = "Empty list item.",
@@ -267,9 +295,19 @@ object YamlDictionaryCodec {
             )
             return
         }
-        if (term.isReplacement) {
-            val from = term.from.orEmpty()
-            val to = term.to.orEmpty()
+        val arrowCount = ARROW_REGEX.findAll(content).count()
+        if (arrowCount > 1) {
+            diagnostics += DictionaryDiagnostic(
+                line = lineNum,
+                message = "Multiple replacement arrows found. Only one \"->\" or \"=>\" is allowed per line.",
+                severity = DictionaryDiagnosticSeverity.ERROR,
+            )
+            return
+        }
+        if (arrowCount == 1) {
+            val parts = content.split(ARROW_REGEX, limit = 2)
+            val from = parts.getOrNull(0)?.trim().orEmpty()
+            val to = parts.getOrNull(1)?.trim().orEmpty()
             if (from.isEmpty() || to.isEmpty()) {
                 diagnostics += DictionaryDiagnostic(
                     line = lineNum,
@@ -286,15 +324,15 @@ object YamlDictionaryCodec {
                     severity = DictionaryDiagnosticSeverity.WARNING,
                 )
             }
-        } else {
-            val key = "hw:${term.text.lowercase()}"
-            if (!seenSet.add(key)) {
-                diagnostics += DictionaryDiagnostic(
-                    line = lineNum,
-                    message = "Duplicate hotword \"${term.text}\"",
-                    severity = DictionaryDiagnosticSeverity.WARNING,
-                )
-            }
+            return
+        }
+        val key = "hw:${content.lowercase()}"
+        if (!seenSet.add(key)) {
+            diagnostics += DictionaryDiagnostic(
+                line = lineNum,
+                message = "Duplicate hotword \"$content\"",
+                severity = DictionaryDiagnosticSeverity.WARNING,
+            )
         }
     }
 
@@ -312,7 +350,7 @@ object YamlDictionaryCodec {
                 rule.text.trim().takeIf { it.isNotEmpty() }?.let(globalWords::add)
             }
         }
-        val globalReplacements = mutableListOf<Pair<String, String>>()
+        val globalReplacements = linkedSetOf<Pair<String, String>>()
         textReplacementSets.forEach { set ->
             set.rules.forEach { rule ->
                 val from = rule.from.trim()
@@ -359,11 +397,67 @@ object YamlDictionaryCodec {
         return lines.joinToString("\n")
     }
 
+    fun syncGlobalTerms(
+        existingContent: String,
+        hotwordSets: List<HotwordRuleSet>,
+        textReplacementSets: List<TextReplacementSet>,
+    ): String {
+        val parsed = parse(existingContent)
+        val lines = mutableListOf<String>()
+        lines += "# Global Vocabulary & Replacements"
+
+        val globalWords = linkedSetOf<String>()
+        hotwordSets.forEach { set ->
+            set.rules.forEach { rule ->
+                rule.text.trim().takeIf { it.isNotEmpty() }?.let(globalWords::add)
+            }
+        }
+        val globalReplacements = linkedSetOf<Pair<String, String>>()
+        textReplacementSets.forEach { set ->
+            set.rules.forEach { rule ->
+                val from = rule.from.trim()
+                val to = rule.to.trim()
+                if (from.isNotEmpty() && to.isNotEmpty()) {
+                    globalReplacements += from to to
+                }
+            }
+        }
+
+        if (globalWords.isEmpty() && globalReplacements.isEmpty()) {
+            lines += "# - Sona"
+            lines += "# - DeepSeek"
+            lines += "# - 苦伯内提斯 -> Kubernetes"
+        } else {
+            globalWords.forEach { lines += "- $it" }
+            globalReplacements.forEach { (from, to) -> lines += "- $from -> $to" }
+        }
+
+        if (parsed.projects.isNotEmpty()) {
+            lines += ""
+            lines += "# Project Specific Terms & Replacements"
+            lines += "projects:"
+            parsed.projects.forEach { section ->
+                val isVoiceTyping = isVoiceTypingScope(section.projectId, section.projectName)
+                val header = when {
+                    isVoiceTyping -> "  $VOICE_TYPING_SCOPE_NAME (id:$VOICE_TYPING_SCOPE_ID):"
+                    !section.projectId.isNullOrBlank() -> "  ${section.projectName} (id:${section.projectId}):"
+                    else -> "  ${section.projectName}:"
+                }
+                lines += header
+                section.terms.forEach { term ->
+                    lines += formatTermLine(term, indent = "    ")
+                }
+            }
+        }
+        return lines.joinToString("\n")
+    }
+
     fun format(
         content: String,
         knownProjects: List<KnownProjectRef> = emptyList(),
     ): String {
-        val parsed = parse(content, knownProjects)
+        val normalizedContent = normalizeNewlines(content)
+        val parsed = parse(normalizedContent, knownProjects)
         val lines = mutableListOf<String>()
         lines += "# Global Vocabulary & Replacements"
 
@@ -383,10 +477,15 @@ object YamlDictionaryCodec {
             lines += "projects:"
             parsed.projects.forEach { section ->
                 val isVoiceTyping = isVoiceTypingScope(section.projectId, section.projectName)
+                val resolvedName = if (!section.projectId.isNullOrBlank() && !isVoiceTyping) {
+                    knownProjects.firstOrNull { it.id == section.projectId }?.name ?: section.projectName
+                } else {
+                    section.projectName
+                }
                 val header = when {
                     isVoiceTyping -> "  $VOICE_TYPING_SCOPE_NAME (id:$VOICE_TYPING_SCOPE_ID):"
-                    !section.projectId.isNullOrBlank() -> "  ${section.projectName} (id:${section.projectId}):"
-                    else -> "  ${section.projectName}:"
+                    !section.projectId.isNullOrBlank() -> "  $resolvedName (id:${section.projectId}):"
+                    else -> "  $resolvedName:"
                 }
                 lines += header
                 section.terms.forEach { term ->
@@ -411,23 +510,24 @@ object YamlDictionaryCodec {
         scope: DictionaryScopeTarget,
         knownProjects: List<KnownProjectRef> = emptyList(),
     ): String {
-        val newTerm = buildTerm(input) ?: return content
+        val normalizedContent = normalizeNewlines(content)
+        val newTerm = buildTerm(input) ?: return normalizedContent
         val entry = formatTermContent(newTerm)
-        val parsed = parse(content, knownProjects)
-        val isEssentiallyEmpty = content.isBlank() ||
-            content.lines().all { line ->
+        val parsed = parse(normalizedContent, knownProjects)
+        val isEssentiallyEmpty = normalizedContent.isBlank() ||
+            normalizedContent.lines().all { line ->
                 val t = line.trim()
                 t.isEmpty() || t.startsWith("#")
             }
 
         if (scope is DictionaryScopeTarget.Global) {
             if (parsed.globalTerms.any { isSameTerm(it, newTerm) }) {
-                return content
+                return normalizedContent
             }
             if (isEssentiallyEmpty) {
                 return "# Global Vocabulary & Replacements\n$entry"
             }
-            val lines = content.split("\n").toMutableList()
+            val lines = normalizedContent.split("\n").toMutableList()
             val projectsIdx = lines.indexOfFirst { it.trim() == "projects:" || it.trim() == "projects" }
             if (projectsIdx >= 0) {
                 val insertAt = if (projectsIdx > 0 && lines[projectsIdx - 1].trim().startsWith("#")) {
@@ -439,13 +539,13 @@ object YamlDictionaryCodec {
                 lines.add(insertAt, entry)
                 return lines.joinToString("\n")
             }
-            return "${content.trimEnd()}\n$entry"
+            return "${normalizedContent.trimEnd()}\n$entry"
         }
 
         val (targetId, targetName) = when (scope) {
             DictionaryScopeTarget.VoiceTyping -> VOICE_TYPING_SCOPE_ID to VOICE_TYPING_SCOPE_NAME
             is DictionaryScopeTarget.Project -> scope.id.trim() to scope.name.trim()
-            DictionaryScopeTarget.Global -> return content
+            DictionaryScopeTarget.Global -> return normalizedContent
         }
         val headerLine = formatProjectHeader(targetId, targetName)
 
@@ -454,10 +554,10 @@ object YamlDictionaryCodec {
         }
 
         val existingProj = findProjectSection(parsed, targetId, targetName)
-        val lines = content.split("\n").toMutableList()
+        val lines = normalizedContent.split("\n").toMutableList()
         if (existingProj != null) {
             if (existingProj.terms.any { isSameTerm(it, newTerm) }) {
-                return content
+                return normalizedContent
             }
             val insertAfterIdx = existingProj.terms.lastOrNull()?.line ?: existingProj.line
             lines.add(insertAfterIdx.coerceIn(0, lines.size), "    $entry")
@@ -484,9 +584,10 @@ object YamlDictionaryCodec {
         scope: DictionaryScopeTarget,
         knownProjects: List<KnownProjectRef> = emptyList(),
     ): String {
-        val newTerm = buildTerm(newInput) ?: return content
-        val parsed = parse(content, knownProjects)
-        val lines = content.split("\n").toMutableList()
+        val normalizedContent = normalizeNewlines(content)
+        val newTerm = buildTerm(newInput) ?: return normalizedContent
+        val parsed = parse(normalizedContent, knownProjects)
+        val lines = normalizedContent.split("\n").toMutableList()
         val matched = when (scope) {
             DictionaryScopeTarget.Global -> parsed.globalTerms.firstOrNull { matchesTarget(it, oldTarget) }
             DictionaryScopeTarget.VoiceTyping -> findProjectSection(
@@ -506,7 +607,7 @@ object YamlDictionaryCodec {
             lines[lineNum - 1] = "$indent${formatTermContent(newTerm)}"
             return lines.joinToString("\n")
         }
-        val removed = removeTerm(content, oldTarget, scope, knownProjects)
+        val removed = removeTerm(normalizedContent, oldTarget, scope, knownProjects)
         return addTerm(removed, newInput, scope, knownProjects)
     }
 
@@ -516,10 +617,11 @@ object YamlDictionaryCodec {
         scope: DictionaryScopeTarget,
         knownProjects: List<KnownProjectRef> = emptyList(),
     ): String {
-        val parsed = parse(content, knownProjects)
-        val lines = content.split("\n").toMutableList()
+        val normalizedContent = normalizeNewlines(content)
+        val parsed = parse(normalizedContent, knownProjects)
+        val lines = normalizedContent.split("\n").toMutableList()
         if (scope is DictionaryScopeTarget.Global) {
-            val matched = parsed.globalTerms.firstOrNull { matchesTarget(it, target) } ?: return content
+            val matched = parsed.globalTerms.firstOrNull { matchesTarget(it, target) } ?: return normalizedContent
             if (matched.line in 1..lines.size) {
                 lines.removeAt(matched.line - 1)
             }
@@ -529,11 +631,11 @@ object YamlDictionaryCodec {
         val (targetId, targetName) = when (scope) {
             DictionaryScopeTarget.VoiceTyping -> VOICE_TYPING_SCOPE_ID to VOICE_TYPING_SCOPE_NAME
             is DictionaryScopeTarget.Project -> scope.id.trim() to scope.name.trim()
-            DictionaryScopeTarget.Global -> return content
+            DictionaryScopeTarget.Global -> return normalizedContent
         }
-        val section = findProjectSection(parsed, targetId, targetName) ?: return content
-        val matched = section.terms.firstOrNull { matchesTarget(it, target) } ?: return content
-        if (matched.line !in 1..lines.size) return content
+        val section = findProjectSection(parsed, targetId, targetName) ?: return normalizedContent
+        val matched = section.terms.firstOrNull { matchesTarget(it, target) } ?: return normalizedContent
+        if (matched.line !in 1..lines.size) return normalizedContent
 
         lines.removeAt(matched.line - 1)
         if (section.terms.size == 1 && section.line in 1..lines.size) {
@@ -674,14 +776,20 @@ object YamlDictionaryCodec {
         }
     }
 
+    private fun normalizeNewlines(content: String): String =
+        content.replace("\r\n", "\n").replace("\r", "\n")
+
     private fun buildTerm(input: DictionaryTermInput): DictionaryTerm? =
         if (input.isReplacement) {
-            val from = input.from.trim()
-            val to = input.to.trim()
+            val from = input.from.replace("\r", " ").replace("\n", " ").trim()
+            val to = input.to.replace("\r", " ").replace("\n", " ").trim()
             if (from.isEmpty() || to.isEmpty()) null
             else DictionaryTerm(raw = "- $from -> $to", text = to, from = from, to = to, isReplacement = true)
         } else {
-            val formatted = formatHotwordWithWeight(input.text, input.weight)
+            val cleanedInput = input.text.replace("\r", " ").replace("\n", " ").trim()
+            val (baseWord, embeddedWeight) = extractHotwordWeight(cleanedInput)
+            val effectiveWeight = input.weight ?: embeddedWeight
+            val formatted = formatHotwordWithWeight(baseWord, effectiveWeight)
             if (formatted.isEmpty()) null
             else DictionaryTerm(raw = "- $formatted", text = formatted, isReplacement = false)
         }

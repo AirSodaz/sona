@@ -843,4 +843,8 @@
     <string name="llm_translate_source_language">元の言語</string>
     <string name="llm_translate_source_auto">自動検出</string>
     <string name="llm_polish_mode_label">整形プリセット</string>
+    <string name="action_edit">編集</string>
+    <string name="vocabulary_invalid_weight">重みは正の数値を入力してください</string>
+    <string name="llm_translate_with_target">%1$s (%2$s)</string>
+    <string name="llm_source_language_value">%1$s: %2$s</string>
 </resources>

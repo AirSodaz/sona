@@ -23,6 +23,7 @@ import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.exp
 import com.sona.android.application.vocabulary.VocabularyConfigPort
+import com.sona.android.application.vocabulary.YamlDictionaryCodec
 import kotlin.math.sqrt
 
 class LiveRecordingCoordinator(
@@ -120,13 +121,20 @@ class LiveRecordingCoordinator(
                 } catch (_: Exception) {
                     null
                 }
+                val effectiveHotwords = when (engine) {
+                    is StreamingEngineConfig.Online -> vocabularyTerms?.hotwords
+                        ?.let(YamlDictionaryCodec::stripHotwordWeights)
+                        ?.joinToString("\n")
+                        ?.takeIf(String::isNotBlank)
+                    is StreamingEngineConfig.LocalSherpa -> vocabularyTerms?.hotwordsText
+                }
                 transcription = streamingTranscription.open(
                     StreamingTranscriptionRequest(
                         recordingId = recordingId,
                         engine = engine,
                         language = "auto",
                         enableItn = true,
-                        hotwords = vocabularyTerms?.hotwordsText,
+                        hotwords = effectiveHotwords,
                         textReplacementSets = vocabularyTerms?.replacementRuleSets.orEmpty(),
                     ),
                 )

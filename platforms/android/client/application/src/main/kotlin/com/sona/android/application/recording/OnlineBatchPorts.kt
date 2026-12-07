@@ -145,6 +145,7 @@ data class OnlineBatchTranscriptionRequest(
     val language: String,
     val config: OnlineAsrProviderConfig = OnlineAsrProviderConfig(),
     val enableItn: Boolean = false,
+    val hotwords: String? = null,
 )
 
 data class OnlineBatchTranscriptionResult(

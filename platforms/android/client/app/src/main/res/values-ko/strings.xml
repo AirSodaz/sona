@@ -843,4 +843,8 @@
     <string name="llm_translate_source_language">원본 언어</string>
     <string name="llm_translate_source_auto">자동 감지</string>
     <string name="llm_polish_mode_label">다듬기 프리셋</string>
+    <string name="action_edit">편집</string>
+    <string name="vocabulary_invalid_weight">가중치는 양수여야 합니다</string>
+    <string name="llm_translate_with_target">%1$s (%2$s)</string>
+    <string name="llm_source_language_value">%1$s: %2$s</string>
 </resources>

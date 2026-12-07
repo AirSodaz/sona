@@ -158,4 +158,45 @@ class UniffiLlmCatalogAdapterTest {
             assertEquals(LlmFailureCategory.AUTHENTICATION, error.category)
         }
     }
+
+    @Test
+    fun `connection test without model uses listModels when supported and rejects when unsupported`() = runTest {
+        var listedModels = false
+        val catalogAdapter = UniffiLlmCatalogAdapter(
+            configurationPort = createConfigAdapter(),
+            bindings = object : UniffiLlmRuntimeBindings {
+                override suspend fun listModels(request: FfiLlmModelsRequestV1): List<FfiLlmModelSummary> {
+                    listedModels = true
+                    return emptyList()
+                }
+                override suspend fun describeModel(config: FfiLlmConfig): FfiLlmModelSummary? = null
+                override suspend fun complete(request: FfiLlmCompletionRequestV1): FfiLlmCompletionResponse {
+                    fail("complete should not be called without a model")
+                    throw IllegalStateException()
+                }
+            },
+            secretFactory = { FfiSecret(NoHandle) },
+        )
+
+        val latency = catalogAdapter.testProviderConnection(
+            providerId = "open_ai",
+            setting = LlmProviderSetting(apiHost = "https://api.openai.com"),
+            model = "",
+            apiKey = "sk-test",
+        )
+        assertTrue(listedModels)
+        assertTrue(latency >= 0L)
+
+        try {
+            catalogAdapter.testProviderConnection(
+                providerId = "anthropic",
+                setting = LlmProviderSetting(apiHost = "https://api.anthropic.com"),
+                model = "",
+                apiKey = "sk-test",
+            )
+            fail("Expected NOT_CONFIGURED when model listing is unsupported and model is blank")
+        } catch (error: LlmTaskException) {
+            assertEquals(LlmFailureCategory.NOT_CONFIGURED, error.category)
+        }
+    }
 }

@@ -189,15 +189,19 @@ class LlmSettingsViewModelTest {
             val customId = vm.state.value.serviceSettings.customProviders.keys.single()
             assertEquals("/v1/chat/completions", vm.state.value.serviceSettings.providers[customId]?.apiPath)
 
+            vm.openProvider(customId)
+            advanceUntilIdle()
             vm.saveCustomProvider(
                 id = customId,
                 name = "GW",
                 strategy = LlmCustomProviderStrategy.OPENAI_RESPONSES,
-                apiHost = "https://gw.example.com",
+                apiHost = "https://gw2.example.com",
                 apiKey = "",
             )
             advanceUntilIdle()
             assertEquals("/v1/responses", vm.state.value.serviceSettings.providers[customId]?.apiPath)
+            assertEquals("/v1/responses", vm.state.value.draftProviderSetting.apiPath)
+            assertEquals("https://gw2.example.com", vm.state.value.draftProviderSetting.apiHost)
         }
 }
 

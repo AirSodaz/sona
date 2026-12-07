@@ -25,6 +25,7 @@ import com.sona.android.application.vocabulary.VocabularyConfigPort
 import com.sona.android.application.vocabulary.VocabularySettingsSnapshot
 import com.sona.android.application.vocabulary.YamlDictionaryCodec
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -140,6 +141,7 @@ data class VocabularySettingsActions(
     val onUpsertSummaryCustomTemplate: (SummaryCustomTemplate) -> Unit = {},
     val onDeleteSummaryCustomTemplate: (String) -> Unit = {},
     val onRefreshProjects: () -> Unit = {},
+    val onDismissError: () -> Unit = {},
 )
 
 class VocabularySettingsViewModel(
@@ -149,6 +151,7 @@ class VocabularySettingsViewModel(
 
     private val mutableState = MutableStateFlow(VocabularySettingsUiState())
     val state: StateFlow<VocabularySettingsUiState> = mutableState.asStateFlow()
+    private var replacementTestJob: Job? = null
 
     init {
         refreshProjects()
@@ -194,7 +197,12 @@ class VocabularySettingsViewModel(
         onUpsertSummaryCustomTemplate = ::upsertSummaryCustomTemplate,
         onDeleteSummaryCustomTemplate = ::deleteSummaryCustomTemplate,
         onRefreshProjects = ::refreshProjects,
+        onDismissError = ::dismissError,
     )
+
+    fun dismissError() {
+        mutableState.update { it.copy(errorMessage = null) }
+    }
 
     fun refreshProjects() {
         val workspace = projectWorkspace ?: return
@@ -203,8 +211,14 @@ class VocabularySettingsViewModel(
                 val projects = workspace.listProjects()
                 mutableState.update { current ->
                     val refs = projects.map { KnownProjectRef(id = it.id, name = it.name) }
+                    val nextFilter = when (val filter = current.scopeFilter) {
+                        is VocabularyScopeFilter.Project ->
+                            if (projects.any { it.id == filter.id }) filter else VocabularyScopeFilter.All
+                        else -> filter
+                    }
                     current.copy(
                         projects = projects,
+                        scopeFilter = nextFilter,
                         parsedDictionary = YamlDictionaryCodec.parse(current.settings.dictionaryContent, refs),
                         diagnostics = YamlDictionaryCodec.validate(current.settings.dictionaryContent, refs),
                     )
@@ -242,8 +256,10 @@ class VocabularySettingsViewModel(
             if (oldScope == newScope) {
                 vocabularyConfig.updateDictionaryTerm(oldTarget, newInput, newScope, refs)
             } else {
-                vocabularyConfig.removeDictionaryTerm(oldTarget, oldScope, refs)
-                vocabularyConfig.addDictionaryTerm(newInput, newScope, refs)
+                val currentContent = vocabularyConfig.currentSettings().dictionaryContent
+                val removed = YamlDictionaryCodec.removeTerm(currentContent, oldTarget, oldScope, refs)
+                val updated = YamlDictionaryCodec.addTerm(removed, newInput, newScope, refs)
+                vocabularyConfig.updateDictionaryContent(updated, refs)
             }
         }
     }
@@ -321,6 +337,7 @@ class VocabularySettingsViewModel(
     }
 
     fun runReplacementTest() {
+        replacementTestJob?.cancel()
         val current = mutableState.value
         val input = current.replacementTestInput
         if (input.isEmpty()) {
@@ -330,19 +347,29 @@ class VocabularySettingsViewModel(
         val projectId = current.replacementTestScopeProjectId
         val projectName = current.projects.firstOrNull { it.id == projectId }?.name
             ?: if (projectId == VOICE_TYPING_SCOPE_ID) VOICE_TYPING_SCOPE_NAME else null
-        viewModelScope.launch {
+        replacementTestJob = viewModelScope.launch {
             mutableState.update { it.copy(replacementTestRunning = true) }
             try {
                 val output = vocabularyConfig.testTextReplacements(input, projectId, projectName)
-                mutableState.update { it.copy(replacementTestOutput = output, replacementTestRunning = false) }
+                mutableState.update {
+                    if (it.replacementTestInput == input && it.replacementTestScopeProjectId == projectId) {
+                        it.copy(replacementTestOutput = output, replacementTestRunning = false)
+                    } else {
+                        it
+                    }
+                }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
                 mutableState.update {
-                    it.copy(
-                        replacementTestRunning = false,
-                        errorMessage = error.message,
-                    )
+                    if (it.replacementTestInput == input && it.replacementTestScopeProjectId == projectId) {
+                        it.copy(
+                            replacementTestRunning = false,
+                            errorMessage = error.message,
+                        )
+                    } else {
+                        it
+                    }
                 }
             }
         }

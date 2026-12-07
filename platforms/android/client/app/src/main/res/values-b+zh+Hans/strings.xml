@@ -843,4 +843,8 @@
     <string name="llm_translate_source_language">源语言</string>
     <string name="llm_translate_source_auto">自动识别</string>
     <string name="llm_polish_mode_label">润色预设</string>
+    <string name="action_edit">编辑</string>
+    <string name="vocabulary_invalid_weight">权重必须为正数</string>
+    <string name="llm_translate_with_target">%1$s (%2$s)</string>
+    <string name="llm_source_language_value">%1$s: %2$s</string>
 </resources>

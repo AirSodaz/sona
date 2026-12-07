@@ -222,6 +222,9 @@ class MainActivity : AppCompatActivity() {
                     vocabularySettingsViewModel.refreshProjects()
                 }
             }
+            LaunchedEffect(libraryState.projects) {
+                vocabularySettingsViewModel.refreshProjects()
+            }
             val activityLifecycleOwner = LocalLifecycleOwner.current
             val currentSyncState by rememberUpdatedState(syncState)
             val currentCanPoll by rememberUpdatedState(!recordingState.isCaptureActive() && !libraryState.editor.active)

@@ -21,6 +21,7 @@ class UniffiOnlineBatchTranscriptionAdapter internal constructor(
                 credential = request.credential,
                 language = request.language,
                 enableItn = request.enableItn,
+                hotwords = request.hotwords,
             ),
         )
         return OnlineBatchTranscriptionResult(

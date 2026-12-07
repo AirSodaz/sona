@@ -55,26 +55,37 @@ class UniffiOnlineAsrConfigAdapter constructor(
             val sonaConfig = if (rawConfig.isNotEmpty()) {
                 rawConfig
             } else {
-                buildJsonObject { put("configVersion", 7) }
+                buildJsonObject { put("configVersion", 10) }
             }
             val existingAsr = sonaConfig["asr"] as? JsonObject ?: defaultAsrObject()
             val existingProviders = existingAsr["providers"] as? JsonObject ?: buildJsonObject {}
             val existingOnline = existingProviders["online"] as? JsonObject ?: buildJsonObject {}
 
-            val currentConfig = existingOnline[normalizedId]
-                ?.let { it as? JsonObject }
+            val legacyEntry = existingOnline.entries
+                .firstOrNull { (key, value) ->
+                    value is JsonObject &&
+                        key != normalizedId &&
+                        OnlineAsrProviderIds.normalizeLegacyId(key) == normalizedId
+                }
+            val existingProviderObj = (existingOnline[normalizedId] as? JsonObject)
+                ?: (legacyEntry?.value as? JsonObject)
+            val currentConfig = existingProviderObj
                 ?.let(::parseProviderConfig)
                 ?: OnlineAsrProviderConfig()
             val updatedConfig = transform(currentConfig)
 
             val updatedOnline = buildJsonObject {
                 existingOnline.forEach { (key, value) ->
-                    if (key != normalizedId) put(key, value)
+                    if (key != normalizedId &&
+                        OnlineAsrProviderIds.normalizeLegacyId(key) != normalizedId
+                    ) {
+                        put(key, value)
+                    }
                 }
                 put(
                     normalizedId,
                     serializeProviderConfig(
-                        existingObj = existingOnline[normalizedId] as? JsonObject,
+                        existingObj = existingProviderObj,
                         config = updatedConfig,
                     ),
                 )

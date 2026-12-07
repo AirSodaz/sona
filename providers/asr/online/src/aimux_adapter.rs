@@ -139,7 +139,7 @@ fn non_empty_hotword_lines(request: &AsrTranscriptionRequest) -> Vec<&str> {
         .hotwords
         .as_deref()
         .into_iter()
-        .flat_map(str::lines)
+        .flat_map(|value| value.split(['\n', ',']))
         .map(str::trim)
         .filter(|w| !w.is_empty())
         .collect()
@@ -196,7 +196,10 @@ fn build_asr_provider_options(
                 .as_deref()
                 .filter(|value| !value.trim().is_empty())
             {
-                opts.insert("hotwords".to_string(), Value::String(hotwords.to_string()));
+                opts.insert(
+                    "hotwords".to_string(),
+                    Value::String(hotwords.replace('\n', ", ")),
+                );
             }
             po.insert("volcengine".to_string(), opts);
         }

@@ -1,6 +1,7 @@
 package com.sona.android.application.recording
 
 import com.sona.android.application.vocabulary.VocabularyConfigPort
+import com.sona.android.application.vocabulary.YamlDictionaryCodec
 import kotlin.math.roundToLong
 import kotlinx.coroutines.CancellationException
 
@@ -18,6 +19,7 @@ data class CloudTranscriptionRequest(
     val audioAvailable: Boolean,
     val isDraft: Boolean,
     val projectId: String? = null,
+    val projectName: String? = null,
 )
 
 sealed interface CloudTranscriptionOutcome {
@@ -88,6 +90,21 @@ class TranscribeRecordingWithCloud(
             modelId = batchSelection?.modelId,
         )
 
+        val resolvedTerms = try {
+            vocabularyConfig?.resolveTermsForProject(
+                projectId = request.projectId,
+                projectName = request.projectName,
+            )
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            null
+        }
+        val onlineHotwords = resolvedTerms?.hotwords
+            ?.let(YamlDictionaryCodec::stripHotwordWeights)
+            ?.joinToString("\n")
+            ?.takeIf(String::isNotBlank)
+
         val result = try {
             transcription.transcribe(
                 OnlineBatchTranscriptionRequest(
@@ -96,6 +113,7 @@ class TranscribeRecordingWithCloud(
                     credential = active.credential,
                     language = language,
                     config = providerConfig,
+                    hotwords = onlineHotwords,
                 ),
             )
         } catch (error: CancellationException) {
@@ -113,6 +131,7 @@ class TranscribeRecordingWithCloud(
                 vocabularyConfig.applyTextReplacementsToSegments(
                     segments = result.segments,
                     projectId = request.projectId,
+                    projectName = request.projectName,
                 )
             } catch (error: CancellationException) {
                 throw error

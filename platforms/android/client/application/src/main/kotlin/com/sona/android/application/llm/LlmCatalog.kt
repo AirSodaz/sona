@@ -85,6 +85,14 @@ data class LlmCustomProvider(
     val createdAt: String = "",
 )
 
+data class LlmReasoningMode(
+    val type: String,
+    val defaultLevel: String? = null,
+    val defaultBudget: Int? = null,
+    val minBudget: Int? = null,
+    val maxBudget: Int? = null,
+)
+
 data class LlmModelMetadata(
     val displayName: String? = null,
     val inputPrice: Double? = null,
@@ -101,6 +109,12 @@ data class LlmModelMetadata(
     val supportsReasoning: Boolean? = null,
     val supportsStructuredOutput: Boolean? = null,
     val supportsPromptCaching: Boolean? = null,
+    val supportsTemperature: Boolean? = null,
+    val reasoningMode: LlmReasoningMode? = null,
+    val tokenLimitKey: String? = null,
+    val supportedThinkingLevels: List<String>? = null,
+    val inputModalities: List<String>? = null,
+    val outputModalities: List<String>? = null,
 )
 
 data class LlmDiscoveredModel(
@@ -176,7 +190,7 @@ data class LlmServiceSettings(
 
 const val DEFAULT_LLM_PROVIDER_ID = "google_translate_free"
 const val DEFAULT_LLM_TIMEOUT_SECONDS = 180
-const val DEFAULT_LLM_TEMPERATURE = 0.3f
+const val DEFAULT_LLM_TEMPERATURE = 0.7f
 
 object LlmProviderCatalog {
     val TRANSLATION_ONLY_DESCRIPTORS: List<LlmProviderDescriptor> = listOf(
@@ -404,9 +418,11 @@ object LlmProviderCatalog {
         if (normalized.isEmpty()) return null
         TRANSLATION_ONLY_DESCRIPTORS.firstOrNull { it.id == normalized }?.let { return it }
         customProviders[normalized]?.let { return descriptorForCustom(it) }
-        builtinProviders.firstOrNull {
-            it.id == normalized || normalized in it.aliases
-        }?.let { return descriptorForBuiltinLlm(it) }
+        builtinProviders
+            .filterNot { it.id.equals("local", ignoreCase = true) }
+            .firstOrNull {
+                it.id == normalized || normalized in it.aliases
+            }?.let { return descriptorForBuiltinLlm(it) }
         return null
     }
 

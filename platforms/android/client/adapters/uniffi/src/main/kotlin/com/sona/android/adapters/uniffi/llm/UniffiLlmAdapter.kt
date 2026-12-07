@@ -111,31 +111,31 @@ class UniffiLlmAdapter internal constructor(
         observer: LlmTaskObserver,
     ): LlmSummary {
         val taskId = "android-summary-$historyId"
-        val ffiConfig = resolveFfiConfig(LlmFeatureSlot.SUMMARY)
-        val request = FfiSummarizeTranscriptRequest(
-            taskId = taskId,
-            config = ffiConfig,
-            template = FfiSummaryTemplateConfig(template.id, template.name, template.instructions),
-            segments = segments.map {
-                FfiSummarySegmentInput(it.id, it.text, it.startSeconds.toFloat(), it.endSeconds.toFloat(), it.isFinal)
-            },
-            chunkCharBudget = 1200uL,
-        )
-        val final = try {
-            callLlm { bindings.runSummary(request, observer(observer)) }
+        return try {
+            val ffiConfig = resolveFfiConfig(LlmFeatureSlot.SUMMARY)
+            val request = FfiSummarizeTranscriptRequest(
+                taskId = taskId,
+                config = ffiConfig,
+                template = FfiSummaryTemplateConfig(template.id, template.name, template.instructions),
+                segments = segments.map {
+                    FfiSummarySegmentInput(it.id, it.text, it.startSeconds.toFloat(), it.endSeconds.toFloat(), it.isFinal)
+                },
+                chunkCharBudget = 1200uL,
+            )
+            val final = callLlm { bindings.runSummary(request, observer(observer)) }
+            parseJsonOrThrowInvalidResponse {
+                val payload = json.parseToJsonElement(final.resultJson).jsonObject
+                val content = payload["content"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                    ?: throw LlmTaskException(LlmFailureCategory.INVALID_RESPONSE)
+                val generatedAt = payload["generatedAt"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                    ?: currentUtcIsoTimestamp()
+                val sourceFingerprint = payload["sourceFingerprint"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                    ?: sha256(segments.joinToString("\n") { "${it.id}:${it.text}" })
+                LlmSummary(template.id, content, generatedAt, sourceFingerprint)
+            }
         } catch (error: LlmTaskException) {
             observer.onState(com.sona.android.application.llm.LlmTaskState.Failed(com.sona.android.application.llm.LlmTaskKind.SUMMARY, error.category))
             throw error
-        }
-        return parseJsonOrThrowInvalidResponse {
-            val payload = json.parseToJsonElement(final.resultJson).jsonObject
-            val content = payload["content"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                ?: throw LlmTaskException(LlmFailureCategory.INVALID_RESPONSE)
-            val generatedAt = payload["generatedAt"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                ?: currentUtcIsoTimestamp()
-            val sourceFingerprint = payload["sourceFingerprint"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                ?: sha256(segments.joinToString("\n") { "${it.id}:${it.text}" })
-            LlmSummary(template.id, content, generatedAt, sourceFingerprint)
         }
     }
 
@@ -151,38 +151,38 @@ class UniffiLlmAdapter internal constructor(
         replacementSets: List<TextReplacementSet>,
     ): List<TranscriptSegment> {
         val taskId = "android-translate-$historyId"
-        val ffiConfig = resolveFfiConfig(LlmFeatureSlot.TRANSLATION)
-        val replacementsJson = replacementSets
-            .takeIf { it.isNotEmpty() }
-            ?.let { UniffiVocabularyConfigAdapter.serializeReplacementSets(it).toString() }
-        val request = FfiTranslateSegmentsRequest(
-            taskId = taskId,
-            config = ffiConfig,
-            segments = segments.map { FfiLlmSegmentInput(it.id, it.text) },
-            chunkSize = 80uL,
-            targetLanguage = targetLanguage,
-            targetLanguageName = targetLanguageName,
-            context = context?.trim()?.takeIf { it.isNotEmpty() },
-            keywords = keywords?.trim()?.takeIf { it.isNotEmpty() },
-            sourceLanguage = sourceLanguage?.trim()?.takeIf { it.isNotEmpty() },
-            postProcessReplacementsJson = replacementsJson,
-        )
-        val final = try {
-            callLlm { bindings.runTranslate(request, observer(observer)) }
+        return try {
+            val ffiConfig = resolveFfiConfig(LlmFeatureSlot.TRANSLATION)
+            val replacementsJson = replacementSets
+                .takeIf { it.isNotEmpty() }
+                ?.let { UniffiVocabularyConfigAdapter.serializeReplacementSets(it).toString() }
+            val request = FfiTranslateSegmentsRequest(
+                taskId = taskId,
+                config = ffiConfig,
+                segments = segments.map { FfiLlmSegmentInput(it.id, it.text) },
+                chunkSize = 80uL,
+                targetLanguage = targetLanguage,
+                targetLanguageName = targetLanguageName,
+                context = context?.trim()?.takeIf { it.isNotEmpty() },
+                keywords = keywords?.trim()?.takeIf { it.isNotEmpty() },
+                sourceLanguage = sourceLanguage?.trim()?.takeIf { it.isNotEmpty() },
+                postProcessReplacementsJson = replacementsJson,
+            )
+            val final = callLlm { bindings.runTranslate(request, observer(observer)) }
+            val byId = parseJsonOrThrowInvalidResponse {
+                json.parseToJsonElement(final.resultJson).jsonArray.associate {
+                    val item = it.jsonObject
+                    item.getValue("id").jsonPrimitive.content to item.getValue("translation").jsonPrimitive.content
+                }
+            }
+            segments.map { segment ->
+                val translated = byId[segment.id]?.takeIf { it.isNotBlank() }
+                    ?: throw LlmTaskException(LlmFailureCategory.INVALID_RESPONSE)
+                segment.copy(translation = translated)
+            }
         } catch (error: LlmTaskException) {
             observer.onState(com.sona.android.application.llm.LlmTaskState.Failed(com.sona.android.application.llm.LlmTaskKind.TRANSLATE, error.category))
             throw error
-        }
-        val byId = parseJsonOrThrowInvalidResponse {
-            json.parseToJsonElement(final.resultJson).jsonArray.associate {
-                val item = it.jsonObject
-                item.getValue("id").jsonPrimitive.content to item.getValue("translation").jsonPrimitive.content
-            }
-        }
-        return segments.map { segment ->
-            val translated = byId[segment.id]?.takeIf { it.isNotBlank() }
-                ?: throw LlmTaskException(LlmFailureCategory.INVALID_RESPONSE)
-            segment.copy(translation = translated)
         }
     }
 
@@ -195,32 +195,32 @@ class UniffiLlmAdapter internal constructor(
         mode: LlmPolishMode?,
     ): List<TranscriptSegment> {
         val taskId = "android-polish-$historyId"
-        val ffiConfig = resolveFfiConfig(LlmFeatureSlot.POLISH)
-        val request = FfiPolishSegmentsRequest(
-            taskId = taskId,
-            config = ffiConfig,
-            segments = segments.map { FfiLlmSegmentInput(it.id, it.text) },
-            chunkSize = 80uL,
-            context = context?.trim()?.takeIf { it.isNotEmpty() },
-            keywords = keywords?.trim()?.takeIf { it.isNotEmpty() },
-            mode = mode?.toFfi(),
-        )
-        val final = try {
-            callLlm { bindings.runPolish(request, observer(observer)) }
+        return try {
+            val ffiConfig = resolveFfiConfig(LlmFeatureSlot.POLISH)
+            val request = FfiPolishSegmentsRequest(
+                taskId = taskId,
+                config = ffiConfig,
+                segments = segments.map { FfiLlmSegmentInput(it.id, it.text) },
+                chunkSize = 80uL,
+                context = context?.trim()?.takeIf { it.isNotEmpty() },
+                keywords = keywords?.trim()?.takeIf { it.isNotEmpty() },
+                mode = mode?.toFfi(),
+            )
+            val final = callLlm { bindings.runPolish(request, observer(observer)) }
+            val byId = parseJsonOrThrowInvalidResponse {
+                json.parseToJsonElement(final.resultJson).jsonArray.associate {
+                    val item = it.jsonObject
+                    item.getValue("id").jsonPrimitive.content to item.getValue("text").jsonPrimitive.content
+                }
+            }
+            segments.map { segment ->
+                val polished = byId[segment.id]?.takeIf { it.isNotBlank() }
+                    ?: throw LlmTaskException(LlmFailureCategory.INVALID_RESPONSE)
+                segment.copy(text = polished)
+            }
         } catch (error: LlmTaskException) {
             observer.onState(com.sona.android.application.llm.LlmTaskState.Failed(com.sona.android.application.llm.LlmTaskKind.POLISH, error.category))
             throw error
-        }
-        val byId = parseJsonOrThrowInvalidResponse {
-            json.parseToJsonElement(final.resultJson).jsonArray.associate {
-                val item = it.jsonObject
-                item.getValue("id").jsonPrimitive.content to item.getValue("text").jsonPrimitive.content
-            }
-        }
-        return segments.map { segment ->
-            val polished = byId[segment.id]?.takeIf { it.isNotBlank() }
-                ?: throw LlmTaskException(LlmFailureCategory.INVALID_RESPONSE)
-            segment.copy(text = polished)
         }
     }
 
@@ -335,10 +335,25 @@ internal fun ffiStrategyFor(value: String): FfiLlmProviderStrategy {
         "OPEN_AI", "OPENAI" -> FfiLlmProviderStrategy.OPEN_AI
         "OPEN_AI_RESPONSES", "OPENAI_RESPONSES" -> FfiLlmProviderStrategy.OPEN_AI_RESPONSES
         "AZURE_OPEN_AI", "AZURE_OPENAI" -> FfiLlmProviderStrategy.AZURE_OPEN_AI
+        "DEEPSEEK", "DEEP_SEEK" -> FfiLlmProviderStrategy.DEEP_SEEK
+        "MOONSHOT", "MOONSHOT_AI" -> FfiLlmProviderStrategy.MOONSHOT_AI
+        "SILICONFLOW", "SILICON_FLOW" -> FfiLlmProviderStrategy.SILICON_FLOW
+        "MINIMAX", "MINIMAX_GLOBAL" -> FfiLlmProviderStrategy.MINIMAX_GLOBAL
         "OPENROUTER", "OPEN_ROUTER" -> FfiLlmProviderStrategy.OPEN_ROUTER
+        "XAI", "X_AI" -> FfiLlmProviderStrategy.X_AI
+        "MISTRAL", "MISTRAL_AI" -> FfiLlmProviderStrategy.MISTRAL_AI
+        "ZHIPU", "GLM", "CHATGLM" -> FfiLlmProviderStrategy.CHATGLM
+        "GITHUB_COPILOT", "COPILOT" -> FfiLlmProviderStrategy.COPILOT
+        "TOGETHER_AI", "TOGETHER" -> FfiLlmProviderStrategy.TOGETHER
+        "01AI", "YI", "LINGYIWANWU" -> FfiLlmProviderStrategy.LINGYIWANWU
+        "BEDROCK", "AMAZON_BEDROCK" -> FfiLlmProviderStrategy.AMAZON_BEDROCK
+        "CLOUDFLARE", "CLOUDFLARE_WORKERS", "CLOUDFLARE_WORKERS_AI" -> FfiLlmProviderStrategy.CLOUDFLARE_WORKERS_AI
         "HUGGINGFACE", "HUGGING_FACE" -> FfiLlmProviderStrategy.HUGGING_FACE
+        "NVIDIA", "NVIDIA_NIM" -> FfiLlmProviderStrategy.NVIDIA_NIM
+        "FIREWORKS_AI", "FIREWORKS" -> FfiLlmProviderStrategy.FIREWORKS
         "DEEPINFRA", "DEEP_INFRA" -> FfiLlmProviderStrategy.DEEP_INFRA
-        "FRIENDLIAI", "FRIENDLI_AI" -> FfiLlmProviderStrategy.FRIENDLI_AI
+        "NOVITA_AI", "NOVITA" -> FfiLlmProviderStrategy.NOVITA
+        "FRIENDLI", "FRIENDLIAI", "FRIENDLI_AI" -> FfiLlmProviderStrategy.FRIENDLI_AI
         "OPEN_AI_COMPATIBLE", "OPENAI_COMPATIBLE" -> FfiLlmProviderStrategy.OPEN_AI_COMPATIBLE
         "OPEN_AI_COMPATIBLE_CUSTOM_PATH", "OPENAI_COMPATIBLE_CUSTOM_PATH" -> FfiLlmProviderStrategy.OPEN_AI_COMPATIBLE_CUSTOM_PATH
         else -> runCatching { FfiLlmProviderStrategy.valueOf(normalized) }
@@ -346,19 +361,34 @@ internal fun ffiStrategyFor(value: String): FfiLlmProviderStrategy {
     }
 }
 
-fun resolveLlmStrategy(providerId: String): String = when (providerId.lowercase()) {
+fun resolveLlmStrategy(providerId: String): String = when (providerId.trim().lowercase()) {
     "open_ai", "openai" -> "OPEN_AI"
     "anthropic" -> "ANTHROPIC"
     "ollama" -> "OLLAMA"
     "gemini" -> "GEMINI"
+    "deep_seek", "deepseek" -> "DEEP_SEEK"
+    "moonshot_ai", "moonshot" -> "MOONSHOT_AI"
+    "moonshot_cn" -> "MOONSHOT_CN"
+    "silicon_flow", "siliconflow" -> "SILICON_FLOW"
+    "minimax_global", "minimax" -> "MINIMAX_GLOBAL"
     "azure_openai", "azure_open_ai" -> "AZURE_OPEN_AI"
     "open_ai_responses", "openai_responses" -> "OPEN_AI_RESPONSES"
     "openrouter", "open_router" -> "OPEN_ROUTER"
+    "x_ai", "xai" -> "X_AI"
+    "mistral_ai", "mistral" -> "MISTRAL_AI"
+    "chatglm", "zhipu", "glm" -> "CHATGLM"
+    "together", "together_ai" -> "TOGETHER"
+    "lingyiwanwu", "01ai", "yi" -> "LINGYIWANWU"
+    "amazon_bedrock", "bedrock" -> "AMAZON_BEDROCK"
+    "cloudflare_workers_ai", "cloudflare", "cloudflare_workers" -> "CLOUDFLARE_WORKERS_AI"
     "huggingface", "hugging_face" -> "HUGGING_FACE"
+    "nvidia_nim", "nvidia" -> "NVIDIA_NIM"
+    "fireworks", "fireworks_ai" -> "FIREWORKS"
     "deepinfra", "deep_infra" -> "DEEP_INFRA"
-    "friendliai", "friendli_ai" -> "FRIENDLI_AI"
+    "novita", "novita_ai" -> "NOVITA"
+    "friendliai", "friendli_ai", "friendli" -> "FRIENDLI_AI"
     "perplexity" -> "PERPLEXITY"
-    "copilot" -> "COPILOT"
+    "copilot", "github_copilot" -> "COPILOT"
     "google_translate" -> "GOOGLE_TRANSLATE"
     "google_translate_free" -> "GOOGLE_TRANSLATE_FREE"
     "deepl" -> "DEEPL"
@@ -369,7 +399,7 @@ fun resolveLlmStrategy(providerId: String): String = when (providerId.lowercase(
     "youdao_translate" -> "YOUDAO_TRANSLATE"
     "open_ai_compatible_custom_path", "openai_compatible_custom_path" -> "OPEN_AI_COMPATIBLE_CUSTOM_PATH"
     else -> {
-        val candidate = providerId.uppercase().replace('-', '_')
+        val candidate = providerId.trim().uppercase().replace('-', '_')
         if (runCatching { FfiLlmProviderStrategy.valueOf(candidate) }.isSuccess) {
             candidate
         } else {
@@ -392,12 +422,13 @@ fun loadLlmProviders(): List<LlmProvider> = llmProviders().map {
 fun mapLlmFailure(error: Throwable): LlmFailureCategory {
     if (error is SonaCoreBindingException.LlmRuntime) {
         return when (error.code.lowercase()) {
-            "authentication", "unauthorized", "invalid_api_key" -> LlmFailureCategory.AUTHENTICATION
+            "authentication", "unauthorized", "invalid_api_key", "permission" -> LlmFailureCategory.AUTHENTICATION
             "rate_limited", "rate_limit" -> LlmFailureCategory.RATE_LIMITED
-            "network", "timeout", "provider_unavailable" -> LlmFailureCategory.NETWORK
-            "invalid_response", "incomplete" -> LlmFailureCategory.INVALID_RESPONSE
-            "unsupported" -> LlmFailureCategory.UNSUPPORTED
+            "network", "timeout", "provider_unavailable", "unavailable" -> LlmFailureCategory.NETWORK
+            "invalid_response", "incomplete", "protocol" -> LlmFailureCategory.INVALID_RESPONSE
+            "unsupported", "unsupported_capability" -> LlmFailureCategory.UNSUPPORTED
             "not_configured" -> LlmFailureCategory.NOT_CONFIGURED
+            "invalid_request" -> LlmFailureCategory.INVALID_RESPONSE
             else -> LlmFailureCategory.UNKNOWN
         }
     }

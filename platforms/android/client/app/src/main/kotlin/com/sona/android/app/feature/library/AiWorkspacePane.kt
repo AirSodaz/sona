@@ -128,7 +128,11 @@ internal fun AiWorkspacePane(
                 Spacer(Modifier.width(4.dp))
                 Text(
                     text = if (currentTargetName.isNotBlank()) {
-                        "${stringResource(R.string.llm_translate)} ($currentTargetName)"
+                        stringResource(
+                            R.string.llm_translate_with_target,
+                            stringResource(R.string.llm_translate),
+                            currentTargetName,
+                        )
                     } else {
                         stringResource(R.string.llm_translate)
                     },
@@ -223,7 +227,13 @@ internal fun AiWorkspacePane(
                         onClick = { sourcePickerOpen = true },
                         enabled = actionsEnabled,
                         label = {
-                            Text("${stringResource(R.string.llm_translate_source_language)}: $currentSourceName")
+                            Text(
+                                stringResource(
+                                    R.string.llm_source_language_value,
+                                    stringResource(R.string.llm_translate_source_language),
+                                    currentSourceName,
+                                ),
+                            )
                         },
                     )
                 }
@@ -423,6 +433,7 @@ internal fun AiWorkspacePane(
                 modifier = Modifier
                     .fillMaxWidth()
                     .imePadding()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {

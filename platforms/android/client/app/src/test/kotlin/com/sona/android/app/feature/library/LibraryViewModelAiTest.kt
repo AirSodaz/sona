@@ -174,6 +174,21 @@ class LibraryViewModelAiTest {
             advanceUntilIdle()
             assertEquals(LlmPolishMode.FORMAL, llmTasks.lastPolishMode)
             assertEquals("UniFFI", llmTasks.lastPolishKeywords)
+
+            // AI Workspace selections persist back to VocabularyConfigPort, and external updates propagate
+            assertEquals("tpl-custom", vocabConfig.settingsFlow.value.summaryTemplateId)
+            assertEquals("formal", vocabConfig.settingsFlow.value.polishPresetId)
+            assertEquals("ja", vocabConfig.settingsFlow.value.translationLanguage)
+
+            vocabConfig.saveTranslationLanguage("ko")
+            advanceUntilIdle()
+            assertEquals("ko", vm.state.value.llm.targetLanguage)
+
+            // Switching to another recording clears previous LLM task banner and needsConfiguration flag
+            vm.loadTranscript("h-2")
+            advanceUntilIdle()
+            assertEquals(com.sona.android.application.llm.LlmTaskState.Idle, vm.state.value.llm.task)
+            assertFalse(vm.state.value.llm.needsConfiguration)
         }
 }
 
@@ -273,7 +288,7 @@ private class FakeFeatureLlmConfigurationPort : LlmConfigurationPort {
 }
 
 private class FakeVocabPort : VocabularyConfigPort {
-    override val settings: Flow<VocabularySettingsSnapshot> = MutableStateFlow(
+    val settingsFlow = MutableStateFlow(
         VocabularySettingsSnapshot(
             polishPresetId = "clean",
             polishCustomPresets = listOf(PolishCustomPreset("p-custom", "Custom", "Formal context")),
@@ -284,20 +299,27 @@ private class FakeVocabPort : VocabularyConfigPort {
             summaryCustomTemplates = listOf(SummaryCustomTemplate("tpl-custom", "Brief", "Bullet instructions")),
         ),
     )
+    override val settings: Flow<VocabularySettingsSnapshot> = settingsFlow
 
-    override suspend fun currentSettings() = VocabularySettingsSnapshot()
+    override suspend fun currentSettings() = settingsFlow.value
     override suspend fun updateDictionaryContent(content: String, knownProjects: List<KnownProjectRef>) {}
     override suspend fun addDictionaryTerm(input: DictionaryTermInput, scope: DictionaryScopeTarget, knownProjects: List<KnownProjectRef>) {}
     override suspend fun updateDictionaryTerm(oldTarget: DictionaryTermTarget, newInput: DictionaryTermInput, scope: DictionaryScopeTarget, knownProjects: List<KnownProjectRef>) {}
     override suspend fun removeDictionaryTerm(target: DictionaryTermTarget, scope: DictionaryScopeTarget, knownProjects: List<KnownProjectRef>) {}
-    override suspend fun savePolishPresetId(presetId: String) {}
+    override suspend fun savePolishPresetId(presetId: String) {
+        settingsFlow.value = settingsFlow.value.copy(polishPresetId = presetId)
+    }
     override suspend fun upsertPolishCustomPreset(preset: PolishCustomPreset) {}
     override suspend fun deletePolishCustomPreset(id: String) {}
     override suspend fun upsertPolishKeywordSet(keywordSet: PolishKeywordSet) {}
     override suspend fun deletePolishKeywordSet(id: String) {}
-    override suspend fun saveTranslationLanguage(languageCode: String) {}
+    override suspend fun saveTranslationLanguage(languageCode: String) {
+        settingsFlow.value = settingsFlow.value.copy(translationLanguage = languageCode)
+    }
     override suspend fun saveSummaryEnabled(enabled: Boolean) {}
-    override suspend fun saveSummaryTemplateId(templateId: String) {}
+    override suspend fun saveSummaryTemplateId(templateId: String) {
+        settingsFlow.value = settingsFlow.value.copy(summaryTemplateId = templateId)
+    }
     override suspend fun upsertSummaryCustomTemplate(template: SummaryCustomTemplate) {}
     override suspend fun deleteSummaryCustomTemplate(id: String) {}
     override suspend fun resolveTermsForProject(projectId: String?, projectName: String?) =

@@ -43,12 +43,14 @@ data class LlmConfig(
         } else {
             model
         }
+        val hasPlaceholderBraces = '{' in trimmedBaseUrl || '}' in trimmedBaseUrl
         val effectiveUrlValid = if (providerId.equals("amazon_bedrock", ignoreCase = true) ||
             strategy.equals("AMAZON_BEDROCK", ignoreCase = true)
         ) {
-            trimmedBaseUrl.isNotEmpty() || !apiRegion.isNullOrBlank()
+            !hasPlaceholderBraces && (trimmedBaseUrl.isNotEmpty() || !apiRegion.isNullOrBlank())
         } else {
-            trimmedBaseUrl.startsWith("https://") || trimmedBaseUrl.startsWith("http://")
+            !hasPlaceholderBraces &&
+                (trimmedBaseUrl.startsWith("https://") || trimmedBaseUrl.startsWith("http://"))
         }
         return providerId.isNotBlank() &&
             strategy.isNotBlank() &&

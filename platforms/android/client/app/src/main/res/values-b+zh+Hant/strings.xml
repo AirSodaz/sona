@@ -765,7 +765,7 @@
     <string name="vocabulary_test_run">執行替換測試</string>
     <string name="vocabulary_empty_terms">此作用域下尚無詞條。</string>
     <string name="vocabulary_polish_header">AI 潤飾與關鍵字</string>
-    <string name="vocabulary_polish_preset">預設潤飾預設</string>
+    <string name="vocabulary_polish_preset">預設潤飾風格</string>
     <string name="vocabulary_polish_add_preset">新增自訂預設</string>
     <string name="vocabulary_polish_preset_clean">清晰口語</string>
     <string name="vocabulary_polish_preset_verbatim">逐字保留</string>
@@ -843,4 +843,8 @@
     <string name="llm_translate_source_language">來源語言</string>
     <string name="llm_translate_source_auto">自動辨識</string>
     <string name="llm_polish_mode_label">潤飾預設</string>
+    <string name="action_edit">編輯</string>
+    <string name="vocabulary_invalid_weight">權重必須為正數</string>
+    <string name="llm_translate_with_target">%1$s (%2$s)</string>
+    <string name="llm_source_language_value">%1$s: %2$s</string>
 </resources>

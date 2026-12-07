@@ -3,6 +3,7 @@ package com.sona.android.adapters.uniffi.llm
 import com.sona.android.application.llm.LlmConfig
 import com.sona.android.application.llm.LlmConfigurationPort
 import com.sona.android.application.llm.LlmDiscoveredModel
+import com.sona.android.application.llm.LlmFailureCategory
 import com.sona.android.application.llm.LlmModelMetadata
 import com.sona.android.application.llm.LlmProviderCatalog
 import com.sona.android.application.llm.LlmProviderSetting
@@ -99,8 +100,17 @@ class UniffiLlmCatalogAdapter internal constructor(
         model: String,
         apiKey: String,
     ): Long = withContext(Dispatchers.IO) {
-        val effectiveModel = model.trim().ifEmpty { providerId }
-        val ffiConfig = buildRuntimeConfig(providerId, setting, effectiveModel, apiKey)
+        val trimmedModel = model.trim()
+        if (trimmedModel.isEmpty()) {
+            val descriptor = resolveDescriptor(providerId)
+            if (descriptor?.supportsModelListing == true) {
+                return@withContext measureTimeMillis {
+                    fetchProviderModels(providerId, setting, apiKey)
+                }
+            }
+            throw LlmTaskException(LlmFailureCategory.NOT_CONFIGURED)
+        }
+        val ffiConfig = buildRuntimeConfig(providerId, setting, trimmedModel, apiKey)
         runRuntimeCall {
             measureTimeMillis {
                 bindings.complete(

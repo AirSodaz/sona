@@ -27,12 +27,13 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import uniffi.sona_uniffi_bind.FfiTranscriptSegment
 import uniffi.sona_uniffi_bind.applyTextReplacementsToSegmentsV1
@@ -71,6 +72,55 @@ class UniffiVocabularyConfigAdapter internal constructor(
 
     suspend fun refreshFromStore() {
         appConfigStore.reload()
+    }
+
+    suspend fun reconcileAfterSync() {
+        appConfigStore.updateLocalOnly { root ->
+            if ("hotwordSets" !in root && "textReplacementSets" !in root) {
+                return@updateLocalOnly root
+            }
+            val hotwordSets = parseHotwordSets(root["hotwordSets"] as? JsonArray)
+            val replacementSets = parseReplacementSets(root["textReplacementSets"] as? JsonArray)
+            val rawContent = root["dictionaryContent"].asStringOrEmpty()
+            val unifiedHotwords = hotwordSets.firstOrNull { it.id == UNIFIED_HOTWORDS_ID }
+            val unifiedReplacements = replacementSets.firstOrNull { it.id == UNIFIED_REPLACEMENTS_ID }
+            if (unifiedHotwords == null && unifiedReplacements == null && rawContent.isBlank()) {
+                return@updateLocalOnly root
+            }
+            val parsed = YamlDictionaryCodec.parse(rawContent)
+            val currentGlobalWords = parsed.globalTerms
+                .filter { !it.isReplacement && it.text.isNotBlank() }
+                .map { it.text.trim() }
+            val currentGlobalReplacements = parsed.globalTerms.mapNotNull { term ->
+                val from = term.from?.trim().orEmpty()
+                val to = term.to?.trim().orEmpty()
+                if (term.isReplacement && from.isNotEmpty() && to.isNotEmpty()) from to to else null
+            }
+            val syncedWords = unifiedHotwords?.takeIf { it.enabled }?.rules
+                ?.mapNotNull { it.text.trim().takeIf(String::isNotEmpty) }
+                .orEmpty()
+            val syncedReplacements = unifiedReplacements?.takeIf { it.enabled }?.rules
+                ?.mapNotNull { rule ->
+                    val from = rule.from.trim()
+                    val to = rule.to.trim()
+                    if (from.isNotEmpty() && to.isNotEmpty()) from to to else null
+                }
+                .orEmpty()
+            if (currentGlobalWords == syncedWords && currentGlobalReplacements == syncedReplacements) {
+                return@updateLocalOnly root
+            }
+            val nextContent = YamlDictionaryCodec.syncGlobalTerms(
+                existingContent = rawContent,
+                hotwordSets = listOfNotNull(unifiedHotwords?.takeIf { it.enabled }),
+                textReplacementSets = listOfNotNull(unifiedReplacements?.takeIf { it.enabled }),
+            )
+            buildJsonObject {
+                root.forEach { (key, value) ->
+                    if (key != "dictionaryContent") put(key, value)
+                }
+                put("dictionaryContent", nextContent)
+            }
+        }
     }
 
     override suspend fun currentSettings(): VocabularySettingsSnapshot =
@@ -238,13 +288,13 @@ class UniffiVocabularyConfigAdapter internal constructor(
     ): ResolvedVocabularyTerms {
         val snapshot = currentSettings()
         val extraSets = snapshot.textReplacementSets.filter {
-            it.enabled && it.id != "unified-replacements" && it.rules.isNotEmpty()
+            it.enabled && it.id != UNIFIED_REPLACEMENTS_ID && it.rules.isNotEmpty()
         }
         if (snapshot.dictionaryContent.isNotBlank()) {
             val parsed = YamlDictionaryCodec.parse(snapshot.dictionaryContent)
             val yamlResolved = YamlDictionaryCodec.getTermsForProject(parsed, projectId, projectName)
             val extraHotwords = snapshot.hotwordSets
-                .filter { it.enabled && it.id != "unified-hotwords" }
+                .filter { it.enabled && it.id != UNIFIED_HOTWORDS_ID }
                 .flatMap { set -> set.rules.mapNotNull { it.text.trim().takeIf(String::isNotEmpty) } }
             val mergedHotwords = (yamlResolved.hotwords + extraHotwords).distinct()
             return ResolvedVocabularyTerms(
@@ -300,8 +350,10 @@ class UniffiVocabularyConfigAdapter internal constructor(
         mutateWithSnapshot { snapshot ->
             val updatedContent = transform(snapshot.dictionaryContent)
             val parsed = YamlDictionaryCodec.parse(updatedContent, knownProjects)
-            val syncedHotwords = YamlDictionaryCodec.toHotwordSets(parsed)
-            val syncedReplacements = YamlDictionaryCodec.toTextReplacementSets(parsed)
+            val syncedHotwords = YamlDictionaryCodec.toHotwordSets(parsed) +
+                snapshot.hotwordSets.filterNot { it.id == UNIFIED_HOTWORDS_ID }
+            val syncedReplacements = YamlDictionaryCodec.toTextReplacementSets(parsed) +
+                snapshot.textReplacementSets.filterNot { it.id == UNIFIED_REPLACEMENTS_ID }
             listOf(
                 "dictionaryContent" to JsonPrimitiveString(updatedContent),
                 "hotwordSets" to serializeHotwordSets(syncedHotwords),
@@ -347,11 +399,13 @@ class UniffiVocabularyConfigAdapter internal constructor(
     private fun parseVocabularySettings(root: JsonObject): VocabularySettingsSnapshot {
         val hotwordSets = parseHotwordSets(root["hotwordSets"] as? JsonArray)
         val replacementSets = parseReplacementSets(root["textReplacementSets"] as? JsonArray)
-        val rawContent = root["dictionaryContent"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val rawContent = root["dictionaryContent"].asStringOrEmpty()
+        val unifiedHotwords = hotwordSets.filter { it.id == UNIFIED_HOTWORDS_ID && it.enabled && it.rules.isNotEmpty() }
+        val unifiedReplacements = replacementSets.filter { it.id == UNIFIED_REPLACEMENTS_ID && it.enabled && it.rules.isNotEmpty() }
         val effectiveContent = if (rawContent.isBlank() &&
-            (hotwordSets.any { it.rules.isNotEmpty() } || replacementSets.any { it.rules.isNotEmpty() })
+            (unifiedHotwords.isNotEmpty() || unifiedReplacements.isNotEmpty())
         ) {
-            YamlDictionaryCodec.serialize(hotwordSets, replacementSets)
+            YamlDictionaryCodec.serialize(unifiedHotwords, unifiedReplacements)
         } else {
             rawContent
         }
@@ -359,16 +413,14 @@ class UniffiVocabularyConfigAdapter internal constructor(
             dictionaryContent = effectiveContent,
             hotwordSets = hotwordSets,
             textReplacementSets = replacementSets,
-            polishPresetId = root["polishPresetId"]?.jsonPrimitive?.contentOrNull
-                ?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_POLISH_PRESET_ID,
+            polishPresetId = extractLegacyId(root["polishPresetId"]) ?: DEFAULT_POLISH_PRESET_ID,
             polishCustomPresets = parsePolishPresets(root["polishCustomPresets"] as? JsonArray),
-            polishKeywords = root["polishKeywords"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            polishKeywords = root["polishKeywords"].asStringOrEmpty(),
             polishKeywordSets = parsePolishKeywordSets(root["polishKeywordSets"] as? JsonArray),
-            translationLanguage = root["translationLanguage"]?.jsonPrimitive?.contentOrNull
+            translationLanguage = root["translationLanguage"].asStringOrNull()
                 ?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_TRANSLATION_LANGUAGE,
-            summaryEnabled = root["summaryEnabled"]?.jsonPrimitive?.booleanOrNull ?: true,
-            summaryTemplateId = root["summaryTemplateId"]?.jsonPrimitive?.contentOrNull
-                ?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_SUMMARY_TEMPLATE_ID,
+            summaryEnabled = root["summaryEnabled"].asBooleanOrNull() ?: true,
+            summaryTemplateId = extractLegacyId(root["summaryTemplateId"]) ?: DEFAULT_SUMMARY_TEMPLATE_ID,
             summaryCustomTemplates = parseSummaryTemplates(root["summaryCustomTemplates"] as? JsonArray),
         )
     }
@@ -376,14 +428,14 @@ class UniffiVocabularyConfigAdapter internal constructor(
     private fun parseHotwordSets(array: JsonArray?): List<HotwordRuleSet> =
         array.orEmpty().mapNotNull { element ->
             val obj = element as? JsonObject ?: return@mapNotNull null
-            val id = obj["id"]?.jsonPrimitive?.contentOrNull?.trim()?.ifEmpty { null } ?: return@mapNotNull null
-            val name = obj["name"]?.jsonPrimitive?.contentOrNull ?: id
-            val enabled = obj["enabled"]?.jsonPrimitive?.booleanOrNull ?: true
+            val id = obj["id"].asStringOrNull()?.trim()?.ifEmpty { null } ?: return@mapNotNull null
+            val name = obj["name"].asStringOrNull() ?: id
+            val enabled = obj["enabled"].asBooleanOrNull() ?: true
             val rules = (obj["rules"] as? JsonArray).orEmpty().mapIndexedNotNull { idx, item ->
                 val ruleObj = item as? JsonObject ?: return@mapIndexedNotNull null
-                val text = ruleObj["text"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf(String::isNotEmpty)
+                val text = ruleObj["text"].asStringOrNull()?.trim()?.takeIf(String::isNotEmpty)
                     ?: return@mapIndexedNotNull null
-                val ruleId = ruleObj["id"]?.jsonPrimitive?.contentOrNull ?: "hw_$idx"
+                val ruleId = ruleObj["id"].asStringOrNull() ?: "hw_$idx"
                 HotwordRule(id = ruleId, text = text)
             }
             HotwordRuleSet(id = id, name = name, enabled = enabled, rules = rules)
@@ -392,16 +444,16 @@ class UniffiVocabularyConfigAdapter internal constructor(
     private fun parseReplacementSets(array: JsonArray?): List<TextReplacementSet> =
         array.orEmpty().mapNotNull { element ->
             val obj = element as? JsonObject ?: return@mapNotNull null
-            val id = obj["id"]?.jsonPrimitive?.contentOrNull?.trim()?.ifEmpty { null } ?: return@mapNotNull null
-            val name = obj["name"]?.jsonPrimitive?.contentOrNull ?: id
-            val enabled = obj["enabled"]?.jsonPrimitive?.booleanOrNull ?: true
-            val ignoreCase = obj["ignoreCase"]?.jsonPrimitive?.booleanOrNull ?: false
+            val id = obj["id"].asStringOrNull()?.trim()?.ifEmpty { null } ?: return@mapNotNull null
+            val name = obj["name"].asStringOrNull() ?: id
+            val enabled = obj["enabled"].asBooleanOrNull() ?: true
+            val ignoreCase = obj["ignoreCase"].asBooleanOrNull() ?: false
             val rules = (obj["rules"] as? JsonArray).orEmpty().mapIndexedNotNull { idx, item ->
                 val ruleObj = item as? JsonObject ?: return@mapIndexedNotNull null
-                val from = ruleObj["from"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf(String::isNotEmpty)
+                val from = ruleObj["from"].asStringOrNull()?.trim()?.takeIf(String::isNotEmpty)
                     ?: return@mapIndexedNotNull null
-                val to = ruleObj["to"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                val ruleId = ruleObj["id"]?.jsonPrimitive?.contentOrNull ?: "rep_$idx"
+                val to = ruleObj["to"].asStringOrEmpty().trim()
+                val ruleId = ruleObj["id"].asStringOrNull() ?: "rep_$idx"
                 TextReplacementRule(id = ruleId, from = from, to = to)
             }
             TextReplacementSet(id = id, name = name, enabled = enabled, ignoreCase = ignoreCase, rules = rules)
@@ -410,35 +462,51 @@ class UniffiVocabularyConfigAdapter internal constructor(
     private fun parsePolishPresets(array: JsonArray?): List<PolishCustomPreset> =
         array.orEmpty().mapNotNull { element ->
             val obj = element as? JsonObject ?: return@mapNotNull null
-            val id = obj["id"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf(String::isNotEmpty) ?: return@mapNotNull null
-            val context = obj["context"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-            if (context.isEmpty()) return@mapNotNull null
-            val name = obj["name"]?.jsonPrimitive?.contentOrNull?.trim()?.ifEmpty { null } ?: id
+            val id = obj["id"].asStringOrNull()?.trim()?.takeIf(String::isNotEmpty) ?: return@mapNotNull null
+            val context = obj["context"].asStringOrEmpty().trim()
+            val name = obj["name"].asStringOrNull()?.trim()?.ifEmpty { null } ?: id
             PolishCustomPreset(id = id, name = name, context = context)
         }
 
     private fun parsePolishKeywordSets(array: JsonArray?): List<PolishKeywordSet> =
         array.orEmpty().mapNotNull { element ->
             val obj = element as? JsonObject ?: return@mapNotNull null
-            val id = obj["id"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf(String::isNotEmpty) ?: return@mapNotNull null
-            val name = obj["name"]?.jsonPrimitive?.contentOrNull?.trim()?.ifEmpty { null } ?: id
-            val enabled = obj["enabled"]?.jsonPrimitive?.booleanOrNull ?: true
-            val keywords = obj["keywords"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-            if (keywords.isEmpty()) return@mapNotNull null
+            val id = obj["id"].asStringOrNull()?.trim()?.takeIf(String::isNotEmpty) ?: return@mapNotNull null
+            val name = obj["name"].asStringOrNull()?.trim()?.ifEmpty { null } ?: id
+            val enabled = obj["enabled"].asBooleanOrNull() ?: true
+            val keywords = obj["keywords"].asStringOrEmpty().trim()
             PolishKeywordSet(id = id, name = name, keywords = keywords, enabled = enabled)
         }
 
     private fun parseSummaryTemplates(array: JsonArray?): List<SummaryCustomTemplate> =
         array.orEmpty().mapNotNull { element ->
             val obj = element as? JsonObject ?: return@mapNotNull null
-            val id = obj["id"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf(String::isNotEmpty) ?: return@mapNotNull null
-            val instructions = obj["instructions"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-            if (instructions.isEmpty()) return@mapNotNull null
-            val name = obj["name"]?.jsonPrimitive?.contentOrNull?.trim()?.ifEmpty { null } ?: id
+            val id = obj["id"].asStringOrNull()?.trim()?.takeIf(String::isNotEmpty) ?: return@mapNotNull null
+            val instructions = obj["instructions"].asStringOrEmpty().trim()
+            val name = obj["name"].asStringOrNull()?.trim()?.ifEmpty { null } ?: id
             SummaryCustomTemplate(id = id, name = name, instructions = instructions)
         }
 
+    private fun extractLegacyId(element: JsonElement?): String? {
+        element.asStringOrNull()?.trim()?.takeIf(String::isNotEmpty)?.let { return it }
+        val obj = element as? JsonObject ?: return null
+        val candidate = obj["Builtin"].asStringOrNull() ?: obj["Custom"].asStringOrNull()
+        return candidate?.trim()?.takeIf(String::isNotEmpty)
+    }
+
+    private fun JsonElement?.asStringOrNull(): String? =
+        (this as? JsonPrimitive)?.contentOrNull
+
+    private fun JsonElement?.asStringOrEmpty(): String =
+        asStringOrNull().orEmpty()
+
+    private fun JsonElement?.asBooleanOrNull(): Boolean? =
+        (this as? JsonPrimitive)?.booleanOrNull
+
     companion object {
+        private const val UNIFIED_HOTWORDS_ID = "unified-hotwords"
+        private const val UNIFIED_REPLACEMENTS_ID = "unified-replacements"
+
         internal fun serializeHotwordSets(sets: List<HotwordRuleSet>): JsonArray = buildJsonArray {
             sets.forEach { set ->
                 add(

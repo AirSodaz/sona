@@ -177,6 +177,7 @@ class SonaAppContainer(context: Context) {
         appDataDir = appDataDir,
         onSyncDataChanged = {
             appConfigStore.reloadConfig()
+            vocabularyConfigAdapter.reconcileAfterSync()
             _syncDataChangedEvents.tryEmit(Unit)
         },
     )

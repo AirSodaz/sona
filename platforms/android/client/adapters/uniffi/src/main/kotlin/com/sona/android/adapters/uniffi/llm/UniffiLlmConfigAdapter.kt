@@ -17,6 +17,7 @@ import com.sona.android.application.llm.LlmModelMetadata
 import com.sona.android.application.llm.LlmProvider
 import com.sona.android.application.llm.LlmProviderCatalog
 import com.sona.android.application.llm.LlmProviderSetting
+import com.sona.android.application.llm.LlmReasoningMode
 import com.sona.android.application.llm.LlmServiceSettings
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -101,42 +102,84 @@ class UniffiLlmConfigAdapter internal constructor(
     }
 
     override suspend fun save(config: LlmConfig, apiKey: String) {
-        val normalizedId = config.providerId.trim()
+        val normalizedId = canonicalProviderId(config.providerId)
         require(normalizedId.isNotEmpty()) { "Provider ID must not be empty." }
-        val setting = LlmProviderSetting(
-            apiHost = config.baseUrl.trim(),
-            apiPath = config.apiPath?.trim()?.takeIf { it.isNotEmpty() },
-            apiVersion = config.apiVersion?.trim()?.takeIf { it.isNotEmpty() },
-            appId = config.appId?.trim()?.takeIf { it.isNotEmpty() },
-            apiRegion = config.apiRegion?.trim()?.takeIf { it.isNotEmpty() },
-        )
-        saveProviderConfiguration(
-            providerId = normalizedId,
-            setting = setting,
-            apiKey = apiKey,
-            clearApiKey = apiKey.isBlank(),
+        if (apiKey.isBlank()) {
+            credentialStore.clearProviderApiKey(normalizedId)
+        } else {
+            credentialStore.saveProviderApiKey(normalizedId, apiKey.trim())
+        }
+        val sanitizedSetting = sanitizeProviderSetting(
+            normalizedId,
+            LlmProviderSetting(
+                apiHost = config.baseUrl.trim(),
+                apiPath = config.apiPath?.trim()?.takeIf { it.isNotEmpty() },
+                apiVersion = config.apiVersion?.trim()?.takeIf { it.isNotEmpty() },
+                appId = config.appId?.trim()?.takeIf { it.isNotEmpty() },
+                apiRegion = config.apiRegion?.trim()?.takeIf { it.isNotEmpty() },
+            ),
         )
         val trimmedModel = config.model.trim()
-        if (trimmedModel.isNotEmpty()) {
-            val entryId = modelEntryId(normalizedId, trimmedModel)
-            upsertProviderModels(
-                providerId = normalizedId,
-                entries = listOf(LlmModelEntry(id = entryId, provider = normalizedId, model = trimmedModel)),
-            )
-            val existing = currentServiceSettings()
-            LlmFeatureSlot.entries.forEach { slot ->
+        mutateLlmSettings { current ->
+            val canonical = canonicalProviderId(config.providerId, current.customProviders)
+            val nextProviders = current.providers.toMutableMap().apply {
+                put(canonical, sanitizedSetting)
+            }
+            val nextModels = current.models.toMutableMap()
+            val nextOrder = current.modelOrder.toMutableList()
+            var nextSelections = current.selections
+            val targetEntryId = when {
+                trimmedModel.isNotEmpty() -> {
+                    val entryId = modelEntryId(canonical, trimmedModel)
+                    val existingMeta = nextModels[entryId]?.metadata
+                    nextModels[entryId] = LlmModelEntry(
+                        id = entryId,
+                        provider = canonical,
+                        model = trimmedModel,
+                        metadata = existingMeta,
+                    )
+                    if (entryId !in nextOrder) {
+                        nextOrder += entryId
+                    }
+                    entryId
+                }
+                LlmProviderCatalog.isTranslationOnlyProvider(canonical) &&
+                    current.modelsForProvider(canonical).isEmpty() -> {
+                    val entryId = modelEntryId(canonical, canonical)
+                    nextModels[entryId] = LlmModelEntry(
+                        id = entryId,
+                        provider = canonical,
+                        model = canonical,
+                        source = "builtin",
+                    )
+                    if (entryId !in nextOrder) {
+                        nextOrder += entryId
+                    }
+                    entryId
+                }
+                else -> null
+            }
+            if (targetEntryId != null) {
                 val descriptor = LlmProviderCatalog.findDescriptor(
-                    normalizedId,
+                    canonical,
                     cachedBuiltinProviders,
-                    existing.customProviders,
+                    current.customProviders,
                 )
-                if (descriptor == null || descriptor.supportsFeature(slot)) {
-                    val currentBinding = existing.selections.bindingFor(slot)
-                    saveFeatureBinding(slot, currentBinding.copy(modelId = entryId))
+                LlmFeatureSlot.entries.forEach { slot ->
+                    if (descriptor == null || descriptor.supportsFeature(slot)) {
+                        val currentBinding = nextSelections.bindingFor(slot)
+                        nextSelections = nextSelections.withBinding(slot, currentBinding.copy(modelId = targetEntryId))
+                    }
                 }
             }
+            current.copy(
+                activeProvider = canonical,
+                providers = nextProviders,
+                models = nextModels,
+                modelOrder = nextOrder,
+                selections = nextSelections,
+            )
         }
-        setActiveProvider(normalizedId)
     }
 
     override suspend fun saveProviderConfiguration(
@@ -145,7 +188,7 @@ class UniffiLlmConfigAdapter internal constructor(
         apiKey: String?,
         clearApiKey: Boolean,
     ) {
-        val normalizedId = providerId.trim()
+        val normalizedId = canonicalProviderId(providerId)
         require(normalizedId.isNotEmpty()) { "Provider ID must not be empty." }
 
         if (clearApiKey) {
@@ -156,30 +199,31 @@ class UniffiLlmConfigAdapter internal constructor(
 
         val sanitizedSetting = sanitizeProviderSetting(normalizedId, setting)
         mutateLlmSettings { current ->
+            val canonical = canonicalProviderId(providerId, current.customProviders)
             val updatedProviders = current.providers.toMutableMap().apply {
-                put(normalizedId, sanitizedSetting)
+                put(canonical, sanitizedSetting)
             }
-            val updatedModels = if (LlmProviderCatalog.isTranslationOnlyProvider(normalizedId) &&
-                current.modelsForProvider(normalizedId).isEmpty()
+            val updatedModels = if (LlmProviderCatalog.isTranslationOnlyProvider(canonical) &&
+                current.modelsForProvider(canonical).isEmpty()
             ) {
-                val entryId = modelEntryId(normalizedId, normalizedId)
+                val entryId = modelEntryId(canonical, canonical)
                 current.models + (entryId to LlmModelEntry(
                     id = entryId,
-                    provider = normalizedId,
-                    model = normalizedId,
+                    provider = canonical,
+                    model = canonical,
                     source = "builtin",
                 ))
             } else {
                 current.models
             }
             val updatedOrder = if (updatedModels.size > current.models.size) {
-                val addedId = modelEntryId(normalizedId, normalizedId)
+                val addedId = modelEntryId(canonical, canonical)
                 (current.modelOrder + addedId).distinct()
             } else {
                 current.modelOrder
             }
             current.copy(
-                activeProvider = normalizedId,
+                activeProvider = canonical,
                 providers = updatedProviders,
                 models = updatedModels,
                 modelOrder = updatedOrder,
@@ -194,27 +238,29 @@ class UniffiLlmConfigAdapter internal constructor(
     }
 
     override suspend fun setActiveProvider(providerId: String) {
-        val normalized = providerId.trim()
+        val normalized = canonicalProviderId(providerId)
         if (normalized.isEmpty()) return
         mutateLlmSettings { current ->
-            current.copy(activeProvider = normalized)
+            val canonical = canonicalProviderId(providerId, current.customProviders)
+            current.copy(activeProvider = canonical)
         }
     }
 
     override suspend fun upsertProviderModels(providerId: String, entries: List<LlmModelEntry>) {
-        val normalizedId = providerId.trim()
-        if (normalizedId.isEmpty()) return
+        val trimmed = providerId.trim()
+        if (trimmed.isEmpty()) return
         mutateLlmSettings { current ->
+            val canonical = canonicalProviderId(trimmed, current.customProviders)
             val nextModels = current.models.toMutableMap()
             val nextOrder = current.modelOrder.toMutableList()
             entries.forEach { rawEntry ->
                 val modelName = rawEntry.model.trim()
                 if (modelName.isNotEmpty()) {
-                    val id = rawEntry.id.trim().ifEmpty { modelEntryId(normalizedId, modelName) }
+                    val id = rawEntry.id.trim().ifEmpty { modelEntryId(canonical, modelName) }
                     val existingMeta = nextModels[id]?.metadata
                     nextModels[id] = rawEntry.copy(
                         id = id,
-                        provider = normalizedId,
+                        provider = canonical,
                         model = modelName,
                         metadata = rawEntry.metadata ?: existingMeta,
                     )
@@ -260,11 +306,7 @@ class UniffiLlmConfigAdapter internal constructor(
             .trim('-')
             .ifEmpty { "provider" }
         val defaultSetting = setting.copy(
-            apiPath = setting.apiPath ?: when (strategy) {
-                LlmCustomProviderStrategy.OPENAI_RESPONSES -> "/v1/responses"
-                LlmCustomProviderStrategy.OPENAI_COMPATIBLE -> "/v1/chat/completions"
-                else -> null
-            },
+            apiPath = setting.apiPath ?: defaultApiPathForStrategy(strategy),
         )
         var createdProvider: LlmCustomProvider? = null
         mutateLlmSettings { current ->
@@ -286,7 +328,7 @@ class UniffiLlmConfigAdapter internal constructor(
             current.copy(
                 activeProvider = candidateId,
                 customProviders = current.customProviders + (candidateId to custom),
-                providers = current.providers + (candidateId to defaultSetting),
+                providers = current.providers + (candidateId to sanitizeProviderSetting(candidateId, defaultSetting)),
             )
         }
         val custom = checkNotNull(createdProvider)
@@ -307,7 +349,24 @@ class UniffiLlmConfigAdapter internal constructor(
         mutateLlmSettings { current ->
             val existing = current.customProviders[normalizedId] ?: return@mutateLlmSettings current
             val updated = existing.copy(name = trimmedName, strategy = strategy)
-            current.copy(customProviders = current.customProviders + (normalizedId to updated))
+            val currentSetting = current.providers[normalizedId] ?: LlmProviderSetting()
+            val updatedProviders = if (existing.strategy != strategy) {
+                val oldDefaultPath = defaultApiPathForStrategy(existing.strategy)
+                val newDefaultPath = defaultApiPathForStrategy(strategy)
+                val currentPath = currentSetting.apiPath?.trim()?.takeIf { it.isNotEmpty() }
+                val nextPath = if (currentPath == null || currentPath == oldDefaultPath) {
+                    newDefaultPath
+                } else {
+                    currentPath
+                }
+                current.providers + (normalizedId to currentSetting.copy(apiPath = nextPath))
+            } else {
+                current.providers
+            }
+            current.copy(
+                customProviders = current.customProviders + (normalizedId to updated),
+                providers = updatedProviders,
+            )
         }
     }
 
@@ -360,17 +419,17 @@ class UniffiLlmConfigAdapter internal constructor(
     }
 
     override suspend fun loadApiKey(providerId: String): String? =
-        credentialStore.loadApiKey(providerId)
+        credentialStore.loadApiKey(canonicalProviderId(providerId))
 
     override suspend fun listConfiguredProviderIds(): Set<String> =
         credentialStore.listConfiguredProviderIds()
 
     override suspend fun saveProviderApiKey(providerId: String, apiKey: String) {
-        credentialStore.saveProviderApiKey(providerId, apiKey)
+        credentialStore.saveProviderApiKey(canonicalProviderId(providerId), apiKey)
     }
 
     override suspend fun clearProviderApiKey(providerId: String) {
-        credentialStore.clearProviderApiKey(providerId)
+        credentialStore.clearProviderApiKey(canonicalProviderId(providerId))
     }
 
     override suspend fun clear() {
@@ -428,13 +487,23 @@ class UniffiLlmConfigAdapter internal constructor(
             descriptor != null && !descriptor.editableApiHost -> descriptor.defaultApiHost
             else -> providerSetting.apiHost.ifBlank { descriptor?.defaultApiHost.orEmpty() }
         }
+        val isBudgetMode = entry.metadata?.reasoningMode?.type == "budget"
         val effectiveReasoningEnabled = binding.reasoningEnabled
         val effectiveReasoningLevel = if (effectiveReasoningEnabled == true) {
-            binding.reasoningBudget?.takeIf { it > 0 }?.toString()
-                ?: binding.reasoningLevel?.takeIf { it.isNotBlank() }
-                ?: "medium"
+            if (isBudgetMode) {
+                binding.reasoningBudget?.takeIf { it > 0 }?.toString()
+                    ?: binding.reasoningLevel?.takeIf { it.isNotBlank() }
+                    ?: "medium"
+            } else {
+                binding.reasoningLevel?.takeIf { it.isNotBlank() } ?: "medium"
+            }
         } else {
             null
+        }
+        val effectiveTemperature = if (entry.metadata?.supportsTemperature == false) {
+            null
+        } else {
+            binding.temperature ?: DEFAULT_LLM_TEMPERATURE
         }
 
         return LlmConfig(
@@ -447,7 +516,7 @@ class UniffiLlmConfigAdapter internal constructor(
             configured = true,
             appId = providerSetting.appId,
             apiRegion = providerSetting.apiRegion,
-            temperature = binding.temperature ?: DEFAULT_LLM_TEMPERATURE,
+            temperature = effectiveTemperature,
             reasoningEnabled = effectiveReasoningEnabled,
             reasoningLevel = effectiveReasoningLevel,
             timeoutSeconds = settings.requestTimeoutSeconds.toLong(),
@@ -474,10 +543,16 @@ class UniffiLlmConfigAdapter internal constructor(
             ?: descriptor?.let(LlmProviderCatalog::createDefaultProviderSetting)
             ?: LlmProviderSetting()
         val firstModel = LlmProviderCatalog.defaultModelForProvider(activeId, settings)
+        val effectiveBaseUrl = when {
+            activeId == "google_translate_free" ->
+                "https://translate.googleapis.com/translate_a/single"
+            descriptor != null && !descriptor.editableApiHost -> descriptor.defaultApiHost
+            else -> providerSetting.apiHost.ifBlank { descriptor?.defaultApiHost.orEmpty() }
+        }
         return LlmConfig(
             providerId = activeId,
             strategy = descriptor?.strategy ?: "open_ai_compatible",
-            baseUrl = providerSetting.apiHost.ifBlank { descriptor?.defaultApiHost.orEmpty() },
+            baseUrl = effectiveBaseUrl,
             model = firstModel,
             apiPath = providerSetting.apiPath ?: descriptor?.defaultApiPath,
             apiVersion = providerSetting.apiVersion ?: descriptor?.defaultApiVersion,
@@ -591,6 +666,17 @@ class UniffiLlmConfigAdapter internal constructor(
 
     private fun parseMetadata(obj: JsonObject?): LlmModelMetadata? {
         if (obj == null) return null
+        val reasoningModeObj = obj["reasoningMode"] as? JsonObject
+        val reasoningMode = reasoningModeObj?.get("type")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            ?.let { type ->
+                LlmReasoningMode(
+                    type = type,
+                    defaultLevel = reasoningModeObj["defaultLevel"]?.jsonPrimitive?.contentOrNull,
+                    defaultBudget = reasoningModeObj["defaultBudget"]?.jsonPrimitive?.intOrNull,
+                    minBudget = reasoningModeObj["minBudget"]?.jsonPrimitive?.intOrNull,
+                    maxBudget = reasoningModeObj["maxBudget"]?.jsonPrimitive?.intOrNull,
+                )
+            }
         return LlmModelMetadata(
             displayName = obj["displayName"]?.jsonPrimitive?.contentOrNull,
             inputPrice = obj["inputPrice"]?.jsonPrimitive?.doubleOrNull,
@@ -607,6 +693,15 @@ class UniffiLlmConfigAdapter internal constructor(
             supportsReasoning = obj["supportsReasoning"]?.jsonPrimitive?.booleanOrNull,
             supportsStructuredOutput = obj["supportsStructuredOutput"]?.jsonPrimitive?.booleanOrNull,
             supportsPromptCaching = obj["supportsPromptCaching"]?.jsonPrimitive?.booleanOrNull,
+            supportsTemperature = obj["supportsTemperature"]?.jsonPrimitive?.booleanOrNull,
+            reasoningMode = reasoningMode,
+            tokenLimitKey = obj["tokenLimitKey"]?.jsonPrimitive?.contentOrNull,
+            supportedThinkingLevels = (obj["supportedThinkingLevels"] as? JsonArray)
+                ?.mapNotNull { it.jsonPrimitive.contentOrNull?.takeIf(String::isNotBlank) },
+            inputModalities = (obj["inputModalities"] as? JsonArray)
+                ?.mapNotNull { it.jsonPrimitive.contentOrNull?.takeIf(String::isNotBlank) },
+            outputModalities = (obj["outputModalities"] as? JsonArray)
+                ?.mapNotNull { it.jsonPrimitive.contentOrNull?.takeIf(String::isNotBlank) },
         )
     }
 
@@ -618,13 +713,18 @@ class UniffiLlmConfigAdapter internal constructor(
             if (key !in KNOWN_LLM_SETTINGS_KEYS) put(key, value)
         }
         put("activeProvider", settings.activeProvider)
+        val existingCustomProviders = existingObj["customProviders"] as? JsonObject
         put(
             "customProviders",
             buildJsonObject {
                 settings.customProviders.forEach { (id, custom) ->
+                    val existingEntry = existingCustomProviders?.get(id) as? JsonObject
                     put(
                         id,
                         buildJsonObject {
+                            existingEntry?.forEach { (key, value) ->
+                                if (key !in KNOWN_CUSTOM_PROVIDER_KEYS) put(key, value)
+                            }
                             put("id", custom.id)
                             put("name", custom.name)
                             put("strategy", custom.strategy.wireValue)
@@ -634,13 +734,18 @@ class UniffiLlmConfigAdapter internal constructor(
                 }
             },
         )
+        val existingProviders = existingObj["providers"] as? JsonObject
         put(
             "providers",
             buildJsonObject {
                 settings.providers.forEach { (providerId, setting) ->
+                    val existingEntry = existingProviders?.get(providerId) as? JsonObject
                     put(
                         providerId,
                         buildJsonObject {
+                            existingEntry?.forEach { (key, value) ->
+                                if (key !in KNOWN_PROVIDER_SETTING_KEYS) put(key, value)
+                            }
                             put("apiHost", setting.apiHost)
                             put("apiKey", "")
                             setting.apiPath?.let { put("apiPath", it) }
@@ -652,19 +757,25 @@ class UniffiLlmConfigAdapter internal constructor(
                 }
             },
         )
+        val existingModels = existingObj["models"] as? JsonObject
         put(
             "models",
             buildJsonObject {
                 settings.models.forEach { (entryId, entry) ->
+                    val existingEntry = existingModels?.get(entryId) as? JsonObject
+                    val existingMeta = existingEntry?.get("metadata") as? JsonObject
                     put(
                         entryId,
                         buildJsonObject {
+                            existingEntry?.forEach { (key, value) ->
+                                if (key !in KNOWN_MODEL_ENTRY_KEYS) put(key, value)
+                            }
                             put("id", entry.id)
                             put("provider", entry.provider)
                             put("model", entry.model)
                             put("source", entry.source)
                             entry.metadata?.let { meta ->
-                                put("metadata", serializeMetadata(meta))
+                                put("metadata", serializeMetadata(existingMeta, meta))
                             }
                         },
                     )
@@ -702,7 +813,13 @@ class UniffiLlmConfigAdapter internal constructor(
         binding.reasoningBudget?.let { put("${prefix}ReasoningBudget", it) }
     }
 
-    private fun serializeMetadata(meta: LlmModelMetadata): JsonObject = buildJsonObject {
+    private fun serializeMetadata(
+        existingObj: JsonObject?,
+        meta: LlmModelMetadata,
+    ): JsonObject = buildJsonObject {
+        existingObj?.forEach { (key, value) ->
+            if (key !in KNOWN_METADATA_KEYS) put(key, value)
+        }
         meta.displayName?.let { put("displayName", it) }
         meta.inputPrice?.let { put("inputPrice", it) }
         meta.outputPrice?.let { put("outputPrice", it) }
@@ -718,6 +835,48 @@ class UniffiLlmConfigAdapter internal constructor(
         meta.supportsReasoning?.let { put("supportsReasoning", it) }
         meta.supportsStructuredOutput?.let { put("supportsStructuredOutput", it) }
         meta.supportsPromptCaching?.let { put("supportsPromptCaching", it) }
+        meta.supportsTemperature?.let { put("supportsTemperature", it) }
+        meta.reasoningMode?.let { rm ->
+            put(
+                "reasoningMode",
+                buildJsonObject {
+                    put("type", rm.type)
+                    rm.defaultLevel?.let { put("defaultLevel", it) }
+                    rm.defaultBudget?.let { put("defaultBudget", it) }
+                    rm.minBudget?.let { put("minBudget", it) }
+                    rm.maxBudget?.let { put("maxBudget", it) }
+                },
+            )
+        }
+        meta.tokenLimitKey?.let { put("tokenLimitKey", it) }
+        meta.supportedThinkingLevels?.let { levels ->
+            put("supportedThinkingLevels", buildJsonArray { levels.forEach { add(JsonPrimitive(it)) } })
+        }
+        meta.inputModalities?.let { list ->
+            put("inputModalities", buildJsonArray { list.forEach { add(JsonPrimitive(it)) } })
+        }
+        meta.outputModalities?.let { list ->
+            put("outputModalities", buildJsonArray { list.forEach { add(JsonPrimitive(it)) } })
+        }
+    }
+
+    private fun canonicalProviderId(
+        rawProviderId: String,
+        customProviders: Map<String, LlmCustomProvider> = emptyMap(),
+    ): String {
+        val trimmed = rawProviderId.trim()
+        if (trimmed.isEmpty()) return ""
+        return LlmProviderCatalog.findDescriptor(
+            providerId = trimmed,
+            builtinProviders = cachedBuiltinProviders,
+            customProviders = customProviders,
+        )?.id ?: trimmed
+    }
+
+    private fun defaultApiPathForStrategy(strategy: LlmCustomProviderStrategy): String? = when (strategy) {
+        LlmCustomProviderStrategy.OPENAI_RESPONSES -> "/v1/responses"
+        LlmCustomProviderStrategy.OPENAI_COMPATIBLE -> "/v1/chat/completions"
+        else -> null
     }
 
     companion object {
@@ -731,6 +890,43 @@ class UniffiLlmConfigAdapter internal constructor(
             "models",
             "modelOrder",
             "selections",
+        )
+
+        private val KNOWN_CUSTOM_PROVIDER_KEYS = setOf("id", "name", "strategy", "createdAt")
+
+        private val KNOWN_PROVIDER_SETTING_KEYS = setOf(
+            "apiHost",
+            "apiKey",
+            "apiPath",
+            "apiVersion",
+            "appId",
+            "apiRegion",
+        )
+
+        private val KNOWN_MODEL_ENTRY_KEYS = setOf("id", "provider", "model", "source", "metadata")
+
+        private val KNOWN_METADATA_KEYS = setOf(
+            "displayName",
+            "inputPrice",
+            "outputPrice",
+            "cacheReadPrice",
+            "cacheWritePrice",
+            "contextWindow",
+            "maxOutputTokens",
+            "knowledgeCutoff",
+            "releaseDate",
+            "lastUpdated",
+            "supportsMultimodal",
+            "supportsTools",
+            "supportsReasoning",
+            "supportsStructuredOutput",
+            "supportsPromptCaching",
+            "supportsTemperature",
+            "reasoningMode",
+            "tokenLimitKey",
+            "supportedThinkingLevels",
+            "inputModalities",
+            "outputModalities",
         )
 
         private val KNOWN_SELECTION_KEYS = setOf(
