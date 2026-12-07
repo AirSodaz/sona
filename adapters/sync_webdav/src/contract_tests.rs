@@ -30,7 +30,11 @@ struct ServerData {
     next_etag: u64,
     redirect_location: Option<String>,
     omit_get_etag: bool,
+    omit_head_etag: bool,
     omit_put_etag: bool,
+    ignore_put_if_none_match: bool,
+    conflict_on_missing_if_match: bool,
+    unquoted_etags: bool,
     fail_with_503_count: usize,
 }
 
@@ -138,6 +142,8 @@ impl TestServer {
             list_cache: std::sync::Arc::new(parking_lot::Mutex::new(
                 std::collections::HashMap::new(),
             )),
+            conditional_create_support: Arc::new(AtomicU8::new(CONDITIONAL_CREATE_UNKNOWN)),
+            etag_quoting: Arc::new(AtomicU8::new(ETAG_QUOTING_AUTO)),
         }
     }
 }
@@ -200,7 +206,8 @@ async fn webdav_handler(
             let data = state.0.lock().unwrap();
             match data.objects.get(&path) {
                 Some((bytes, etag)) => {
-                    let headers = if data.omit_get_etag {
+                    let omit_etag = data.omit_get_etag || (method == "HEAD" && data.omit_head_etag);
+                    let headers = if omit_etag {
                         Vec::new()
                     } else {
                         vec![("etag", etag.as_str())]
@@ -224,7 +231,8 @@ async fn webdav_handler(
             let (etag, omit_put_etag) = {
                 let mut data = state.0.lock().unwrap();
                 let existing_etag = data.objects.get(&path).map(|(_, etag)| etag.clone());
-                if header(&headers, "if-none-match").as_deref() == Some("*")
+                if !data.ignore_put_if_none_match
+                    && header(&headers, "if-none-match").as_deref() == Some("*")
                     && existing_etag.is_some()
                 {
                     return response(
@@ -234,13 +242,20 @@ async fn webdav_handler(
                         None,
                     );
                 }
-                if let Some(expected) = header(&headers, "if-match")
-                    && existing_etag.as_deref() != Some(expected.as_str())
-                {
-                    return response(StatusCode::PRECONDITION_FAILED, &[], Body::empty(), None);
+                if let Some(expected) = header(&headers, "if-match") {
+                    if existing_etag.is_none() && data.conflict_on_missing_if_match {
+                        return response(StatusCode::CONFLICT, &[], Body::empty(), None);
+                    }
+                    if existing_etag.as_deref() != Some(expected.as_str()) {
+                        return response(StatusCode::PRECONDITION_FAILED, &[], Body::empty(), None);
+                    }
                 }
                 data.next_etag += 1;
-                let etag = format!("\"etag-{}\"", data.next_etag);
+                let etag = if data.unquoted_etags {
+                    format!("etag-{}", data.next_etag)
+                } else {
+                    format!("\"etag-{}\"", data.next_etag)
+                };
                 data.objects.insert(path.clone(), (body, etag.clone()));
                 (etag, data.omit_put_etag)
             };
@@ -714,5 +729,116 @@ async fn webdav_status_401_and_403_return_object_store_auth() {
     assert!(
         matches!(list_err, sona_core::sync::SyncError::ObjectStoreAuth(_)),
         "expected ObjectStoreAuth on 403 PROPFIND, got: {list_err:?}"
+    );
+}
+
+#[tokio::test]
+async fn server_ignoring_if_none_match_wildcard_uses_preflight_guard_and_still_enforces_cas() {
+    let server = TestServer::start().await;
+    {
+        let mut data = server.state.0.lock().unwrap();
+        data.ignore_put_if_none_match = true;
+        data.omit_put_etag = true;
+        data.omit_head_etag = true;
+        data.conflict_on_missing_if_match = true;
+        data.unquoted_etags = true;
+    }
+    let store = server.store(Duration::from_secs(2));
+
+    let capabilities = store.probe().await.unwrap();
+    assert!(capabilities.conditional_create);
+    assert!(capabilities.compare_and_swap);
+    assert!(capabilities.delete);
+
+    let key = SyncObjectKey::parse("sona-sync/v1/vault-a/manifest.sync").unwrap();
+    let first_etag = match store
+        .put_if_absent(&key, Bytes::from_static(b"initial"))
+        .await
+        .unwrap()
+    {
+        SyncPutResult::Created { etag: Some(etag) } => etag,
+        other => panic!("unexpected create result: {other:?}"),
+    };
+
+    // Even though the server ignores If-None-Match: *, pre-flight HEAD/PROPFIND prevents overwrite.
+    let duplicate = store
+        .put_if_absent(&key, Bytes::from_static(b"overwrite-attempt"))
+        .await
+        .unwrap();
+    assert!(matches!(duplicate, SyncPutResult::AlreadyExists { .. }));
+    assert_eq!(
+        store.get(&key).await.unwrap().unwrap().bytes.as_ref(),
+        b"initial"
+    );
+
+    // Unprobed restored store instance must also guard against overwriting existing keys.
+    let restored_store = server.store(Duration::from_secs(2));
+    let duplicate_cas_none = restored_store
+        .compare_and_swap(&key, None, Bytes::from_static(b"cas-none-overwrite"))
+        .await
+        .unwrap();
+    assert!(matches!(
+        duplicate_cas_none,
+        SyncPutResult::AlreadyExists { .. }
+    ));
+    assert_eq!(
+        restored_store
+            .get(&key)
+            .await
+            .unwrap()
+            .unwrap()
+            .bytes
+            .as_ref(),
+        b"initial"
+    );
+
+    // CAS with mismatched ETag still returns Conflict, and matching ETag succeeds.
+    assert!(matches!(
+        store
+            .compare_and_swap(&key, Some("\"wrong\""), Bytes::from_static(b"bad"))
+            .await
+            .unwrap(),
+        SyncPutResult::Conflict { .. }
+    ));
+    let updated_etag = match store
+        .compare_and_swap(&key, Some(&first_etag), Bytes::from_static(b"updated"))
+        .await
+        .unwrap()
+    {
+        SyncPutResult::Created { etag: Some(etag) } => etag,
+        other => panic!("unexpected CAS update result: {other:?}"),
+    };
+
+    // Deleting the object then calling CAS with the stale ETag returns Conflict on 409.
+    assert_eq!(
+        store.delete(&key, Some(&updated_etag)).await.unwrap(),
+        SyncDeleteResult::Deleted
+    );
+    assert!(matches!(
+        store
+            .compare_and_swap(&key, Some(&updated_etag), Bytes::from_static(b"stale"))
+            .await
+            .unwrap(),
+        SyncPutResult::Conflict { current_etag: None }
+    ));
+}
+
+#[tokio::test]
+async fn compliant_server_skips_preflight_head_after_probe_confirms_if_none_match() {
+    let server = TestServer::start().await;
+    let store = server.store(Duration::from_secs(2));
+    store.probe().await.unwrap();
+    server.state.0.lock().unwrap().requests.clear();
+
+    let key = SyncObjectKey::parse("sona-sync/v1/vault-fast/file.sync").unwrap();
+    store
+        .put_if_absent(&key, Bytes::from_static(b"fast-path"))
+        .await
+        .unwrap();
+
+    let requests = server.state.0.lock().unwrap().requests.clone();
+    assert!(
+        !requests.iter().any(|req| req.method == "HEAD"),
+        "compliant servers must not issue extra HEAD requests after probe() confirms If-None-Match: *"
     );
 }

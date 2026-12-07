@@ -13,6 +13,7 @@ use sona_core::sync::{
 use sona_sync::{SyncProvider, SyncProviderFactory};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 use url::Url;
 
@@ -30,6 +31,12 @@ const LIST_CACHE_TTL: Duration = Duration::from_secs(60);
 const MAX_LIST_CACHE_ENTRIES: usize = 8;
 const MAX_OBJECT_BYTES: usize = 72 * 1024 * 1024;
 const MAX_RATE_LIMIT_RETRIES: usize = 2;
+const CONDITIONAL_CREATE_UNKNOWN: u8 = 0;
+const CONDITIONAL_CREATE_SUPPORTED: u8 = 1;
+const CONDITIONAL_CREATE_UNSUPPORTED: u8 = 2;
+const ETAG_QUOTING_AUTO: u8 = 0;
+const ETAG_QUOTING_QUOTED: u8 = 1;
+const ETAG_QUOTING_RAW: u8 = 2;
 
 #[derive(Clone)]
 struct CachedListSnapshot {
@@ -177,6 +184,8 @@ pub struct WebDavObjectStore {
     root_url: Url,
     known_collections: Arc<RwLock<HashSet<String>>>,
     list_cache: Arc<parking_lot::Mutex<HashMap<String, CachedListSnapshot>>>,
+    conditional_create_support: Arc<AtomicU8>,
+    etag_quoting: Arc<AtomicU8>,
 }
 
 impl WebDavObjectStore {
@@ -239,6 +248,8 @@ impl WebDavObjectStore {
             root_url,
             known_collections: Arc::new(RwLock::new(HashSet::new())),
             list_cache: Arc::new(parking_lot::Mutex::new(HashMap::new())),
+            conditional_create_support: Arc::new(AtomicU8::new(CONDITIONAL_CREATE_UNKNOWN)),
+            etag_quoting: Arc::new(AtomicU8::new(ETAG_QUOTING_AUTO)),
         })
     }
 
@@ -549,8 +560,13 @@ impl SyncObjectStore for WebDavObjectStore {
         );
         self.ensure_collection(&self.root_url).await?;
         let key = SyncObjectKey::parse(format!(".sona-sync-probe/{}", uuid::Uuid::new_v4()))?;
+        self.ensure_parent_collection(&key).await?;
         let created = self
-            .put_if_absent(&key, Bytes::from_static(b"probe-a"))
+            .put(
+                &key,
+                Some((IF_NONE_MATCH, "*")),
+                Bytes::from_static(b"probe-a"),
+            )
             .await?;
         let created_etag = match created {
             SyncPutResult::Created { etag: Some(etag) } => etag,
@@ -563,22 +579,37 @@ impl SyncObjectStore for WebDavObjectStore {
             _ => return Err(store_error("WebDAV sync probe object already exists.")),
         };
         let result = async {
-            match self
-                .put_if_absent(&key, Bytes::from_static(b"probe-conflict"))
+            let (expected_probe_bytes, active_etag) = match self
+                .put(
+                    &key,
+                    Some((IF_NONE_MATCH, "*")),
+                    Bytes::from_static(b"probe-conflict"),
+                )
                 .await?
             {
-                SyncPutResult::AlreadyExists { .. } | SyncPutResult::Conflict { .. } => {}
-                SyncPutResult::Created { .. } => {
-                    return Err(store_error(
-                        "WebDAV server does not enforce conditional creation (If-None-Match: *).",
-                    ));
+                SyncPutResult::AlreadyExists { .. } | SyncPutResult::Conflict { .. } => {
+                    self.conditional_create_support
+                        .store(CONDITIONAL_CREATE_SUPPORTED, Ordering::Relaxed);
+                    (b"probe-a".as_slice(), created_etag)
                 }
-            }
+                SyncPutResult::Created { etag } => {
+                    self.conditional_create_support
+                        .store(CONDITIONAL_CREATE_UNSUPPORTED, Ordering::Relaxed);
+                    log::warn!(
+                        "[SyncWebDAV] Server at {} does not enforce If-None-Match: *; falling back to pre-flight existence check for conditional creation.",
+                        sona_core::runtime::logging::redacted_endpoint(self.root_url.as_str())
+                    );
+                    let updated_etag = etag.ok_or_else(|| {
+                        store_error("WebDAV server must return ETag values for sync objects.")
+                    })?;
+                    (b"probe-conflict".as_slice(), updated_etag)
+                }
+            };
             let object = self
                 .get(&key)
                 .await?
                 .ok_or_else(|| store_error("WebDAV sync probe object could not be read."))?;
-            if object.bytes.as_ref() != b"probe-a" {
+            if object.bytes.as_ref() != expected_probe_bytes {
                 return Err(store_error(
                     "WebDAV sync probe object changed after upload.",
                 ));
@@ -599,7 +630,7 @@ impl SyncObjectStore for WebDavObjectStore {
                 }
             }
             let updated = self
-                .compare_and_swap(&key, Some(&created_etag), Bytes::from_static(b"probe-b"))
+                .compare_and_swap(&key, Some(&active_etag), Bytes::from_static(b"probe-b"))
                 .await?;
             let updated_etag = match updated {
                 SyncPutResult::Created { etag: Some(etag) } => etag,
@@ -836,8 +867,8 @@ impl SyncObjectStore for WebDavObjectStore {
                 .get(url.clone())
                 .basic_auth(&self.config.username, Some(&self.config.password));
             if let Some(expected_etag) = if_none_match {
-                let normalized = normalize_conditional_etag(expected_etag);
-                request = request.header(IF_NONE_MATCH, normalized);
+                let formatted = self.format_conditional_etag(expected_etag);
+                request = request.header(IF_NONE_MATCH, formatted);
             }
             let response = request.send().await.map_err(|error| {
                 store_error(format!(
@@ -937,6 +968,15 @@ impl SyncObjectStore for WebDavObjectStore {
         bytes: Bytes,
     ) -> Result<SyncPutResult, SyncError> {
         self.ensure_parent_collection(key).await?;
+        // Servers such as Jianguoyun ignore `If-None-Match: *` on PUT and silently overwrite.
+        // Skip the extra HEAD only after `probe()` confirms native server enforcement.
+        if self.conditional_create_support.load(Ordering::Relaxed) != CONDITIONAL_CREATE_SUPPORTED
+            && let Some(existing) = self.head(key).await?
+        {
+            return Ok(SyncPutResult::AlreadyExists {
+                etag: existing.etag,
+            });
+        }
         self.put(key, Some((IF_NONE_MATCH, "*")), bytes).await
     }
 
@@ -946,13 +986,33 @@ impl SyncObjectStore for WebDavObjectStore {
         expected_etag: Option<&str>,
         bytes: Bytes,
     ) -> Result<SyncPutResult, SyncError> {
+        let Some(etag) = expected_etag else {
+            return self.put_if_absent(key, bytes).await;
+        };
         self.ensure_parent_collection(key).await?;
-        let normalized_etag = expected_etag.map(normalize_conditional_etag);
-        let condition = normalized_etag
-            .as_deref()
-            .map(|etag| (IF_MATCH, etag))
-            .or(Some((IF_NONE_MATCH, "*")));
-        self.put(key, condition, bytes).await
+        let primary = self.format_conditional_etag(etag);
+        let outcome = self
+            .put(key, Some((IF_MATCH, primary.as_str())), bytes.clone())
+            .await?;
+        if matches!(outcome, SyncPutResult::Conflict { .. })
+            && self.etag_quoting.load(Ordering::Relaxed) == ETAG_QUOTING_AUTO
+            && is_bare_etag(etag)
+            && let Ok(Some(meta)) = self.head(key).await
+            && meta.etag.as_deref() == Some(etag)
+        {
+            let alternate = if primary == etag {
+                self.etag_quoting
+                    .store(ETAG_QUOTING_QUOTED, Ordering::Relaxed);
+                normalize_conditional_etag(etag)
+            } else {
+                self.etag_quoting.store(ETAG_QUOTING_RAW, Ordering::Relaxed);
+                etag.to_string()
+            };
+            return self
+                .put(key, Some((IF_MATCH, alternate.as_str())), bytes)
+                .await;
+        }
+        Ok(outcome)
     }
 
     async fn delete(
@@ -961,14 +1021,14 @@ impl SyncObjectStore for WebDavObjectStore {
         expected_etag: Option<&str>,
     ) -> Result<SyncDeleteResult, SyncError> {
         let url = build_object_url(&self.root_url, key)?;
-        let normalized_etag = expected_etag.map(normalize_conditional_etag);
+        let formatted_etag = expected_etag.map(|etag| self.format_conditional_etag(etag));
         let client = self.client()?;
         let mut attempts = 0;
         let response = loop {
             let mut request = client
                 .delete(url.clone())
                 .basic_auth(&self.config.username, Some(&self.config.password));
-            if let Some(etag) = normalized_etag.as_deref() {
+            if let Some(etag) = formatted_etag.as_deref() {
                 request = request.header(IF_MATCH, etag);
             }
             let response = request.send().await.map_err(|error| {
@@ -1003,6 +1063,15 @@ impl SyncObjectStore for WebDavObjectStore {
 }
 
 impl WebDavObjectStore {
+    fn format_conditional_etag(&self, etag: &str) -> String {
+        match self.etag_quoting.load(Ordering::Relaxed) {
+            ETAG_QUOTING_RAW => etag.to_string(),
+            ETAG_QUOTING_QUOTED => normalize_conditional_etag(etag),
+            _ if is_jianguoyun_host(&self.server_url) => etag.to_string(),
+            _ => normalize_conditional_etag(etag),
+        }
+    }
+
     async fn put(
         &self,
         key: &SyncObjectKey,
@@ -1085,6 +1154,16 @@ impl WebDavObjectStore {
                 }
             }
             status @ (StatusCode::NOT_FOUND | StatusCode::CONFLICT) => {
+                if status == StatusCode::CONFLICT
+                    && condition
+                        .as_ref()
+                        .is_some_and(|(name, _)| *name == IF_MATCH)
+                    && let Ok(parent) = self.parent_collection_url(key)
+                    && self.probe_collection(parent).await.unwrap_or(false)
+                    && self.head(key).await.ok().flatten().is_none()
+                {
+                    return Ok(SyncPutResult::Conflict { current_etag: None });
+                }
                 if let Ok(parent) = self.parent_collection_url(key) {
                     self.evict_known_collection_and_ancestors(&parent);
                 }
@@ -1133,8 +1212,17 @@ impl WebDavObjectStore {
     }
 }
 
+fn is_bare_etag(etag: &str) -> bool {
+    etag != "*" && !etag.starts_with('"') && !etag.starts_with("W/\"")
+}
+
+fn is_jianguoyun_host(url: &Url) -> bool {
+    let host = url.host_str().unwrap_or("").to_ascii_lowercase();
+    host == "jianguoyun.com" || host.ends_with(".jianguoyun.com")
+}
+
 fn normalize_conditional_etag(etag: &str) -> String {
-    if etag == "*" || etag.starts_with('"') || etag.starts_with("W/\"") {
+    if !is_bare_etag(etag) {
         etag.to_string()
     } else {
         format!("\"{etag}\"")
