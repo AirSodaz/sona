@@ -68,9 +68,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -110,6 +107,7 @@ import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeWriter
 import com.sona.android.app.R
 import com.sona.android.app.ui.component.SonaCardDefaults
+import com.sona.android.app.ui.liquid.LiquidSegmentedControl
 import com.sona.android.application.sync.DiscoveredVaultSummary
 import com.sona.android.application.sync.PairingBundle
 import com.sona.android.application.sync.PairingSecretMode
@@ -609,38 +607,26 @@ internal fun PairNewDeviceDialog(
                 }
 
                 if (onCreatePairingBundle != null) {
-                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                        SegmentedButton(
-                            selected = secretMode == PairingSecretMode.PIN,
-                            onClick = {
-                                if (secretMode != PairingSecretMode.PIN) {
-                                    secretMode = PairingSecretMode.PIN
-                                    onConsumePairingBundle()
-                                }
-                            },
-                            enabled = !busy,
-                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                            contentPadding = SyncSegmentedButtonContentPadding,
-                            icon = {},
-                        ) {
-                            SyncSegmentedButtonLabel(stringResource(R.string.sync_pairing_mode_pin))
-                        }
-                        SegmentedButton(
-                            selected = secretMode == PairingSecretMode.MASTER_PASSWORD,
-                            onClick = {
-                                if (secretMode != PairingSecretMode.MASTER_PASSWORD) {
-                                    secretMode = PairingSecretMode.MASTER_PASSWORD
-                                    onConsumePairingBundle()
-                                }
-                            },
-                            enabled = !busy,
-                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                            contentPadding = SyncSegmentedButtonContentPadding,
-                            icon = {},
-                        ) {
-                            SyncSegmentedButtonLabel(stringResource(R.string.sync_pairing_mode_master))
-                        }
-                    }
+                    LiquidSegmentedControl(
+                        items = listOf(PairingSecretMode.PIN, PairingSecretMode.MASTER_PASSWORD),
+                        selectedItem = secretMode,
+                        onItemSelected = { mode ->
+                            if (secretMode != mode) {
+                                secretMode = mode
+                                onConsumePairingBundle()
+                            }
+                        },
+                        labelProvider = { mode ->
+                            stringResource(
+                                if (mode == PairingSecretMode.PIN) {
+                                    R.string.sync_pairing_mode_pin
+                                } else {
+                                    R.string.sync_pairing_mode_master
+                                },
+                            )
+                        },
+                        enabled = !busy,
+                    )
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),

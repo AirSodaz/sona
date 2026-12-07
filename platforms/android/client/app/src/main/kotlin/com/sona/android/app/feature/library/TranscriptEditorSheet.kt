@@ -5,7 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -19,19 +19,16 @@ import androidx.compose.material.icons.automirrored.rounded.CallSplit
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -47,6 +44,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
+import com.sona.android.app.ui.liquid.SonaSnapSheet
 import com.sona.android.application.recording.TranscriptSegment
 import kotlin.math.abs
 
@@ -55,7 +53,6 @@ import kotlin.math.abs
  * interactive visual split positioning (slider + live two-part preview),
  * merge with next, and delete.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun TranscriptEditorSheet(
     segment: TranscriptSegment,
@@ -104,17 +101,14 @@ internal fun TranscriptEditorSheet(
         }
     }
 
-    ModalBottomSheet(
+    SonaSnapSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-    ) {
+    ) { dismissWithAnimation ->
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
+                .heightIn(max = 520.dp)
+                .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Row(
@@ -144,7 +138,7 @@ internal fun TranscriptEditorSheet(
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
-                IconButton(onClick = onDismiss) {
+                IconButton(onClick = dismissWithAnimation) {
                     Icon(Icons.Rounded.Close, stringResource(R.string.action_close))
                 }
             }

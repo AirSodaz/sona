@@ -67,7 +67,7 @@ import com.sona.android.app.R
 import com.sona.android.app.ui.component.InsetGroupedCard
 import com.sona.android.app.ui.component.SingleLineSettingRow
 import com.sona.android.app.ui.component.SonaOptionItem
-import com.sona.android.app.ui.component.SonaSingleChoiceDialog
+import com.sona.android.app.ui.liquid.SonaOptionSheet
 import com.sona.android.app.ui.theme.LocalSonaSemanticColors
 import com.sona.android.app.ui.theme.SonaColorEngine
 import com.sona.android.app.ui.theme.SonaSemanticColors
@@ -277,7 +277,7 @@ internal fun AboutSettingsPane(
                 label = stringResource(mirror.labelRes()),
             )
         }
-        SonaSingleChoiceDialog(
+        SonaOptionSheet(
             title = stringResource(R.string.network_github_mirror),
             options = options,
             selectedValue = state.githubMirror,

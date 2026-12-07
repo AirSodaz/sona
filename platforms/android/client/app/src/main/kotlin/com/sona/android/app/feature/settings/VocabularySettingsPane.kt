@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -31,20 +30,16 @@ import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -53,6 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -66,6 +62,9 @@ import com.sona.android.app.ui.component.SettingsCategoryHeader
 import com.sona.android.app.ui.component.SingleLineSettingRow
 import com.sona.android.app.ui.component.SingleLineSwitchRow
 import com.sona.android.app.ui.component.TwoLineItemDivider
+import com.sona.android.app.ui.liquid.LiquidChip
+import com.sona.android.app.ui.liquid.LiquidSegmentedControl
+import com.sona.android.app.ui.liquid.SonaSnapSheet
 import com.sona.android.application.library.ProjectRecord
 import com.sona.android.application.vocabulary.BUILTIN_POLISH_PRESETS
 import com.sona.android.application.vocabulary.BUILTIN_SUMMARY_TEMPLATES
@@ -80,7 +79,7 @@ import com.sona.android.application.vocabulary.VOICE_TYPING_SCOPE_ID
 import com.sona.android.application.vocabulary.YamlDictionaryCodec
 import com.sona.android.application.vocabulary.findTranslationLanguage
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun VocabularySettingsPane(
     state: VocabularySettingsUiState,
@@ -129,23 +128,26 @@ internal fun VocabularySettingsPane(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    FilterChip(
+                    LiquidChip(
+                        label = stringResource(R.string.vocabulary_add_term),
                         selected = false,
                         onClick = { addTermDialogOpen = true },
-                        label = { Text(stringResource(R.string.vocabulary_add_term)) },
                         leadingIcon = { Icon(Icons.Rounded.Add, null, Modifier.size(16.dp)) },
+                        role = Role.Button,
                     )
-                    FilterChip(
+                    LiquidChip(
+                        label = stringResource(R.string.vocabulary_yaml_editor),
                         selected = false,
                         onClick = actions.onOpenYamlEditor,
-                        label = { Text(stringResource(R.string.vocabulary_yaml_editor)) },
                         leadingIcon = { Icon(Icons.Rounded.Code, null, Modifier.size(16.dp)) },
+                        role = Role.Button,
                     )
-                    FilterChip(
+                    LiquidChip(
+                        label = stringResource(R.string.vocabulary_replacement_tester),
                         selected = false,
                         onClick = actions.onOpenReplacementTester,
-                        label = { Text(stringResource(R.string.vocabulary_replacement_tester)) },
                         leadingIcon = { Icon(Icons.Rounded.PlayArrow, null, Modifier.size(16.dp)) },
+                        role = Role.Button,
                     )
                 }
 
@@ -155,28 +157,28 @@ internal fun VocabularySettingsPane(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    FilterChip(
+                    LiquidChip(
+                        label = stringResource(R.string.vocabulary_scope_all),
                         selected = state.scopeFilter is VocabularyScopeFilter.All,
                         onClick = { actions.onSelectScopeFilter(VocabularyScopeFilter.All) },
-                        label = { Text(stringResource(R.string.vocabulary_scope_all)) },
                     )
-                    FilterChip(
+                    LiquidChip(
+                        label = stringResource(R.string.vocabulary_scope_global),
                         selected = state.scopeFilter is VocabularyScopeFilter.Global,
                         onClick = { actions.onSelectScopeFilter(VocabularyScopeFilter.Global) },
-                        label = { Text(stringResource(R.string.vocabulary_scope_global)) },
                     )
-                    FilterChip(
+                    LiquidChip(
+                        label = stringResource(R.string.vocabulary_scope_voice_typing),
                         selected = state.scopeFilter is VocabularyScopeFilter.VoiceTyping,
                         onClick = { actions.onSelectScopeFilter(VocabularyScopeFilter.VoiceTyping) },
-                        label = { Text(stringResource(R.string.vocabulary_scope_voice_typing)) },
                     )
                     state.projects.forEach { project ->
-                        FilterChip(
+                        LiquidChip(
+                            label = project.name,
                             selected = (state.scopeFilter as? VocabularyScopeFilter.Project)?.id == project.id,
                             onClick = {
                                 actions.onSelectScopeFilter(VocabularyScopeFilter.Project(project.id, project.name))
                             },
-                            label = { Text(project.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         )
                     }
                 }
@@ -489,7 +491,7 @@ private fun DictionaryTermRow(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DictionaryTermEditorSheet(
     editingItem: VisualDictionaryTerm?,
@@ -499,7 +501,6 @@ private fun DictionaryTermEditorSheet(
     onDelete: (() -> Unit)?,
     onDismiss: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val initialTerm = editingItem?.term
     val (initialWord, initialWeight) = remember(editingItem) {
         if (initialTerm != null && !initialTerm.isReplacement) {
@@ -516,35 +517,31 @@ private fun DictionaryTermEditorSheet(
     var toText by remember(editingItem) { mutableStateOf(initialTerm?.to.orEmpty()) }
     var selectedScope by remember(editingItem) { mutableStateOf(editingItem?.scope ?: defaultScope) }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    SonaSnapSheet(
+        onDismissRequest = onDismiss,
+        title = stringResource(
+            if (editingItem == null) R.string.vocabulary_add_term else R.string.vocabulary_edit_term,
+        ),
+        skipPartiallyExpanded = true,
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp),
+                .heightIn(max = 520.dp)
+                .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                text = stringResource(
-                    if (editingItem == null) R.string.vocabulary_add_term else R.string.vocabulary_edit_term,
-                ),
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.SemiBold,
-            )
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = !isReplacement,
-                    onClick = { isReplacement = false },
-                    label = { Text(stringResource(R.string.vocabulary_type_hotword)) },
-                )
-                FilterChip(
-                    selected = isReplacement,
-                    onClick = { isReplacement = true },
-                    label = { Text(stringResource(R.string.vocabulary_type_replacement)) },
-                )
-            }
+            LiquidSegmentedControl(
+                items = listOf(false, true),
+                selectedItem = isReplacement,
+                onItemSelected = { isReplacement = it },
+                labelProvider = { replacement ->
+                    stringResource(
+                        if (replacement) R.string.vocabulary_type_replacement else R.string.vocabulary_type_hotword,
+                    )
+                },
+            )
 
             Text(
                 text = stringResource(R.string.vocabulary_scope_label),
@@ -555,21 +552,21 @@ private fun DictionaryTermEditorSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                FilterChip(
+                LiquidChip(
+                    label = stringResource(R.string.vocabulary_scope_global),
                     selected = selectedScope is DictionaryScopeTarget.Global,
                     onClick = { selectedScope = DictionaryScopeTarget.Global },
-                    label = { Text(stringResource(R.string.vocabulary_scope_global)) },
                 )
-                FilterChip(
+                LiquidChip(
+                    label = stringResource(R.string.vocabulary_scope_voice_typing),
                     selected = selectedScope is DictionaryScopeTarget.VoiceTyping,
                     onClick = { selectedScope = DictionaryScopeTarget.VoiceTyping },
-                    label = { Text(stringResource(R.string.vocabulary_scope_voice_typing)) },
                 )
                 projects.forEach { project ->
-                    FilterChip(
+                    LiquidChip(
+                        label = project.name,
                         selected = (selectedScope as? DictionaryScopeTarget.Project)?.id == project.id,
                         onClick = { selectedScope = DictionaryScopeTarget.Project(project.id, project.name) },
-                        label = { Text(project.name) },
                     )
                 }
             }
@@ -660,7 +657,6 @@ private fun DictionaryTermEditorSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun YamlDictionaryEditorSheet(
     draft: String,
@@ -673,30 +669,23 @@ private fun YamlDictionaryEditorSheet(
     onSave: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    SonaSnapSheet(
+        onDismissRequest = onDismiss,
+        title = stringResource(R.string.vocabulary_yaml_editor),
+        trailingAction = {
+            TextButton(onClick = onFormat) {
+                Text(stringResource(R.string.vocabulary_yaml_format))
+            }
+        },
+        skipPartiallyExpanded = true,
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp),
+                .heightIn(max = 520.dp)
+                .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = stringResource(R.string.vocabulary_yaml_editor),
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                TextButton(onClick = onFormat) {
-                    Text(stringResource(R.string.vocabulary_yaml_format))
-                }
-            }
 
             errorMessage?.takeIf { it.isNotBlank() }?.let { message ->
                 SettingsErrorBanner(message = message, onDismiss = onDismissError)
@@ -744,7 +733,6 @@ private fun YamlDictionaryEditorSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ReplacementTesterSheet(
     input: String,
@@ -758,21 +746,18 @@ private fun ReplacementTesterSheet(
     onRun: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    SonaSnapSheet(
+        onDismissRequest = onDismiss,
+        title = stringResource(R.string.vocabulary_replacement_tester),
+        skipPartiallyExpanded = true,
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp),
+                .heightIn(max = 520.dp)
+                .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                text = stringResource(R.string.vocabulary_replacement_tester),
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.SemiBold,
-            )
 
             errorMessage?.takeIf { it.isNotBlank() }?.let { message ->
                 SettingsErrorBanner(message = message, onDismiss = onDismissError)
@@ -784,21 +769,21 @@ private fun ReplacementTesterSheet(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                FilterChip(
+                LiquidChip(
+                    label = stringResource(R.string.vocabulary_scope_global),
                     selected = selectedProjectId == null,
                     onClick = { onScopeChanged(null) },
-                    label = { Text(stringResource(R.string.vocabulary_scope_global)) },
                 )
-                FilterChip(
+                LiquidChip(
+                    label = stringResource(R.string.vocabulary_scope_voice_typing),
                     selected = selectedProjectId == VOICE_TYPING_SCOPE_ID,
                     onClick = { onScopeChanged(VOICE_TYPING_SCOPE_ID) },
-                    label = { Text(stringResource(R.string.vocabulary_scope_voice_typing)) },
                 )
                 projects.forEach { project ->
-                    FilterChip(
+                    LiquidChip(
+                        label = project.name,
                         selected = selectedProjectId == project.id,
                         onClick = { onScopeChanged(project.id) },
-                        label = { Text(project.name) },
                     )
                 }
             }
@@ -830,7 +815,6 @@ private fun ReplacementTesterSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PolishPresetsSheet(
     selectedPresetId: String,
@@ -840,25 +824,22 @@ private fun PolishPresetsSheet(
     onDeleteCustom: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var editingPreset by remember { mutableStateOf<PolishCustomPreset?>(null) }
     var draftName by remember { mutableStateOf("") }
     var draftContext by remember { mutableStateOf("") }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    SonaSnapSheet(
+        onDismissRequest = onDismiss,
+        title = stringResource(R.string.vocabulary_polish_preset),
+        skipPartiallyExpanded = true,
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp),
+                .heightIn(max = 520.dp)
+                .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(
-                text = stringResource(R.string.vocabulary_polish_preset),
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.SemiBold,
-            )
 
             BUILTIN_POLISH_PRESETS.forEach { preset ->
                 val selected = preset.id == selectedPresetId
@@ -943,7 +924,6 @@ private fun PolishPresetsSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PolishKeywordSetsSheet(
     keywordSets: List<PolishKeywordSet>,
@@ -951,25 +931,22 @@ private fun PolishKeywordSetsSheet(
     onDeleteSet: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var editingSet by remember { mutableStateOf<PolishKeywordSet?>(null) }
     var draftName by remember { mutableStateOf("") }
     var draftKeywords by remember { mutableStateOf("") }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    SonaSnapSheet(
+        onDismissRequest = onDismiss,
+        title = stringResource(R.string.vocabulary_polish_keyword_sets),
+        skipPartiallyExpanded = true,
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp),
+                .heightIn(max = 520.dp)
+                .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(
-                text = stringResource(R.string.vocabulary_polish_keyword_sets),
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.SemiBold,
-            )
 
             keywordSets.forEach { set ->
                 PresetRow(
@@ -1048,7 +1025,6 @@ private fun PolishKeywordSetsSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SummaryTemplatesSheet(
     selectedTemplateId: String,
@@ -1058,25 +1034,22 @@ private fun SummaryTemplatesSheet(
     onDeleteCustom: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var editingTemplate by remember { mutableStateOf<SummaryCustomTemplate?>(null) }
     var draftName by remember { mutableStateOf("") }
     var draftInstructions by remember { mutableStateOf("") }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    SonaSnapSheet(
+        onDismissRequest = onDismiss,
+        title = stringResource(R.string.vocabulary_default_summary_template),
+        skipPartiallyExpanded = true,
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp),
+                .heightIn(max = 520.dp)
+                .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(
-                text = stringResource(R.string.vocabulary_default_summary_template),
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.SemiBold,
-            )
 
             BUILTIN_SUMMARY_TEMPLATES.forEach { tpl ->
                 PresetRow(

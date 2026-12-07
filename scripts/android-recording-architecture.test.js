@@ -132,7 +132,7 @@ test('Android local ASR catalog, managed downloads, and recording startup are wi
   assert.match(catalog, /"batch" -> AsrMode\.BATCH/u);
   assert.doesNotMatch(settingsPane, /OpenDocumentTree|DocumentFile|FolderOpen/u);
   assert.doesNotMatch(recordScreen, /SegmentedButton|RecognitionEngine/u);
-  assert.match(settingsPane, /FilterChip/u);
+  assert.match(settingsPane, /LiquidChip/u);
   assert.match(container, /AndroidRecognitionSettingsRepository/u);
 });
 
@@ -246,6 +246,10 @@ test('Android cloud batch transcription is wired end to end behind its own crede
     'app', 'kotlin', 'com', 'sona', 'android', 'app', 'feature', 'library',
     'LibraryDetailScreen.kt',
   );
+  const detailSheets = clientSource(
+    'app', 'kotlin', 'com', 'sona', 'android', 'app', 'feature', 'library',
+    'LibraryDetailSheets.kt',
+  );
 
   // The use case owns the persistence rules the surfaces must not re-decide.
   assert.match(useCase, /class TranscribeRecordingWithCloud/u);
@@ -283,7 +287,7 @@ test('Android cloud batch transcription is wired end to end behind its own crede
   assert.match(settingsPane, /PasswordVisualTransformation/u);
   assert.doesNotMatch(settingsPane, /rememberSaveable\(\) \{ mutableStateOf\(""\) \}/u);
   assert.match(detailScreen, /onTranscribeWithCloud/u);
-  assert.match(detailScreen, /enabled = item\.audioAvailable/u);
+  assert.match(detailSheets, /item\.audioAvailable/u);
 });
 
 test('Android recording composition preserves foreground-service, permission, and credential boundaries', () => {

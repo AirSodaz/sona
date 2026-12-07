@@ -853,4 +853,13 @@
     <string name="llm_search_models">搜索模型</string>
     <string name="llm_show_all_models">显示全部（%1$d）</string>
     <string name="llm_invalid_base_url">请输入有效的 http(s):// 地址，并替换 {占位符}</string>
+    <string name="local_model_mode_all">全部</string>
+    <string name="local_model_mode_streaming">实时</string>
+    <string name="local_model_mode_batch">文件</string>
+    <string name="local_model_browse_catalog">浏览模型库</string>
+    <string name="local_model_empty_mode_filter">当前筛选下暂无模型。</string>
+    <string name="local_model_device_cpu">%1$d 核</string>
+    <string name="local_model_device_ram">%1$s 内存</string>
+    <string name="local_model_device_free">可用 %1$s</string>
+    <string name="playback_preparing">正在准备音频…</string>
 </resources>

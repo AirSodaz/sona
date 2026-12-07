@@ -1,0 +1,26 @@
+# Baseline Profile for Sona Android Client
+# Covers cold-start initialization, Compose Runtime/UI/Foundation/Material3 hot paths,
+# adaptive navigation dock, Library, and Settings root list.
+
+HSPLcom/sona/android/app/SonaApplication;->**(**)**
+HSPLcom/sona/android/app/MainActivity;->**(**)**
+HSPLcom/sona/android/app/composition/**;->**(**)**
+HSPLcom/sona/android/app/navigation/**;->**(**)**
+HSPLcom/sona/android/app/ui/liquid/**;->**(**)**
+HSPLcom/sona/android/app/ui/theme/**;->**(**)**
+HSPLcom/sona/android/app/ui/component/**;->**(**)**
+HSPLcom/sona/android/app/feature/library/LibraryScreenKt;->**(**)**
+HSPLcom/sona/android/app/feature/library/LibraryHeaderKt;->**(**)**
+HSPLcom/sona/android/app/feature/library/LibraryItemCardKt;->**(**)**
+HSPLcom/sona/android/app/feature/library/LibraryDetailScreenKt;->**(**)**
+HSPLcom/sona/android/app/feature/library/LibraryDetailPlayerKt;->**(**)**
+HSPLcom/sona/android/app/feature/recording/RecordScreenKt;->**(**)**
+HSPLcom/sona/android/app/feature/recording/RecordControlDeckKt;->**(**)**
+HSPLcom/sona/android/app/feature/settings/SettingsScreenKt;->**(**)**
+
+# Core Jetpack Compose & Material 3 startup / animation hot paths
+HSPLandroidx/compose/runtime/**;->**(**)**
+HSPLandroidx/compose/ui/**;->**(**)**
+HSPLandroidx/compose/foundation/**;->**(**)**
+HSPLandroidx/compose/animation/**;->**(**)**
+HSPLandroidx/compose/material3/**;->**(**)**

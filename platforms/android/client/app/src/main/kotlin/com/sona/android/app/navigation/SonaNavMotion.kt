@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MotionScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -52,7 +53,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
-import androidx.compose.ui.zIndex
 import androidx.navigation.NavBackStackEntry
 import kotlin.math.exp
 
@@ -964,23 +964,28 @@ internal fun resolvePeerTabLayerStates(
 /**
  * Hosts a peer root tab layer whose composition stays alive while keeping hidden layers unplaced
  * (`isPlaced == false`) so they neither draw nor intercept sibling pointer hit-testing.
+ * Reads [layerStateProvider] strictly in layout, pointer, and derived visibility phases to avoid
+ * per-frame recompositions during animated or scrubbed transitions.
  */
 @Composable
 internal fun PeerTabLayerContainer(
-    layerState: PeerTabLayerState,
+    layerStateProvider: () -> PeerTabLayerState,
     graphicsLayerBlock: GraphicsLayerScope.() -> Unit,
     content: @Composable () -> Unit,
 ) {
-    val currentPlaced by rememberUpdatedState(layerState.placed)
+    val currentProvider by rememberUpdatedState(layerStateProvider)
+    val hideFromAccessibility by remember {
+        derivedStateOf { currentProvider().hideFromAccessibility }
+    }
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .zIndex(layerState.zIndex)
             .layout { measurable, constraints ->
                 val placeable = measurable.measure(constraints)
+                val state = currentProvider()
                 layout(placeable.width, placeable.height) {
-                    if (currentPlaced) {
-                        placeable.place(0, 0)
+                    if (state.placed) {
+                        placeable.place(0, 0, zIndex = state.zIndex)
                     }
                 }
             },
@@ -989,9 +994,9 @@ internal fun PeerTabLayerContainer(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer(block = graphicsLayerBlock)
-                .blockPointerEventsWhen { layerState.pointerBlocked }
+                .blockPointerEventsWhen { currentProvider().pointerBlocked }
                 .then(
-                    if (layerState.hideFromAccessibility) {
+                    if (hideFromAccessibility) {
                         Modifier.semantics { hideFromAccessibility() }
                     } else {
                         Modifier
@@ -1001,6 +1006,20 @@ internal fun PeerTabLayerContainer(
             content()
         }
     }
+}
+
+@Composable
+internal fun PeerTabLayerContainer(
+    layerState: PeerTabLayerState,
+    graphicsLayerBlock: GraphicsLayerScope.() -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val currentState by rememberUpdatedState(layerState)
+    PeerTabLayerContainer(
+        layerStateProvider = { currentState },
+        graphicsLayerBlock = graphicsLayerBlock,
+        content = content,
+    )
 }
 
 internal enum class RootDestinationAction {

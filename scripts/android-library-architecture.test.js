@@ -83,6 +83,10 @@ test('Android composition owns library loading and detail navigation', () => {
     'app', 'kotlin', 'com', 'sona', 'android', 'app', 'feature', 'library',
     'LibraryScreen.kt',
   );
+  const itemCard = clientSource(
+    'app', 'kotlin', 'com', 'sona', 'android', 'app', 'feature', 'library',
+    'LibraryItemCard.kt',
+  );
 
   assert.match(container, /val recordingLibrary: HistoryWorkspacePort = history/u);
   assert.match(activity, /LibraryViewModel\.factory\(\s*library = container\.recordingLibrary,/u);
@@ -91,8 +95,8 @@ test('Android composition owns library loading and detail navigation', () => {
   assert.match(viewModel, /LibraryListError\.LOAD_FAILED/u);
   assert.doesNotMatch(viewModel, /Throwable|\.message/u);
   assert.match(screen, /LazyColumn/u);
-  assert.match(screen, /HistoryItemStatus\.DRAFT/u);
-  assert.match(screen, /item\.title\.ifBlank/u);
+  assert.match(itemCard, /HistoryItemStatus\.DRAFT/u);
+  assert.match(itemCard, /item\.title\.ifBlank/u);
   assert.doesNotMatch(screen, /OpenDocument/u);
 });
 

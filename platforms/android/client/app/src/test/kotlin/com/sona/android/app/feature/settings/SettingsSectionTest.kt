@@ -99,4 +99,49 @@ class SettingsSectionTest {
         assertNotEquals(EnterTransition.None, twoPaneTransition.targetContentEnter)
         assertNotEquals(ExitTransition.None, twoPaneTransition.initialContentExit)
     }
+
+    @Test
+    fun `single-pane settings stack policy pushes, deduplicates, resets, and pops cleanly`() {
+        val initial = SettingsSinglePaneStackPolicy.push(
+            stack = emptyList(),
+            target = SettingsSection.LOCAL_MODELS,
+            resetStack = true,
+        )
+        assertEquals(listOf(SettingsSection.LOCAL_MODELS), initial)
+
+        // Deduplicate consecutive identical pushes
+        val deduped = SettingsSinglePaneStackPolicy.push(
+            stack = initial,
+            target = SettingsSection.LOCAL_MODELS,
+            resetStack = false,
+        )
+        assertEquals(listOf(SettingsSection.LOCAL_MODELS), deduped)
+
+        // Push 2-deep (e.g. LocalModels -> OnlineModels)
+        val nested = SettingsSinglePaneStackPolicy.push(
+            stack = deduped,
+            target = SettingsSection.ONLINE_MODELS,
+            resetStack = false,
+        )
+        assertEquals(
+            listOf(SettingsSection.LOCAL_MODELS, SettingsSection.ONLINE_MODELS),
+            nested,
+        )
+
+        // Reset replaces stack
+        val reset = SettingsSinglePaneStackPolicy.push(
+            stack = nested,
+            target = SettingsSection.ABOUT,
+            resetStack = true,
+        )
+        assertEquals(listOf(SettingsSection.ABOUT), reset)
+
+        // Pop steps down cleanly
+        assertEquals(
+            listOf(SettingsSection.LOCAL_MODELS),
+            SettingsSinglePaneStackPolicy.pop(nested),
+        )
+        assertEquals(emptyList<SettingsSection>(), SettingsSinglePaneStackPolicy.pop(initial))
+        assertEquals(emptyList<SettingsSection>(), SettingsSinglePaneStackPolicy.pop(emptyList()))
+    }
 }

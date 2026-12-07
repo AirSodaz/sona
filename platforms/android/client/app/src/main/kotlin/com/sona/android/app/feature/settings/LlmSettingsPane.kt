@@ -11,7 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -36,12 +36,9 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
@@ -49,7 +46,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -73,8 +69,10 @@ import com.sona.android.app.ui.component.InsetGroupedCard
 import com.sona.android.app.ui.component.SettingsCategoryHeader
 import com.sona.android.app.ui.component.SingleLineSettingRow
 import com.sona.android.app.ui.component.SonaOptionItem
-import com.sona.android.app.ui.component.SonaSingleChoiceDialog
 import com.sona.android.app.ui.component.TwoLineItemDivider
+import com.sona.android.app.ui.liquid.LiquidChip
+import com.sona.android.app.ui.liquid.SonaOptionSheet
+import com.sona.android.app.ui.liquid.SonaSnapSheet
 import com.sona.android.application.llm.DEFAULT_LLM_TEMPERATURE
 import com.sona.android.application.llm.LlmConfig
 import com.sona.android.application.llm.LlmCustomProvider
@@ -90,7 +88,7 @@ import com.sona.android.application.llm.LlmProviderDescriptor
 import com.sona.android.application.llm.LlmReasoningLevel
 import kotlin.math.roundToInt
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun LlmSettingsPane(
     state: LlmSettingsUiState,
@@ -328,7 +326,7 @@ internal fun LlmSettingsPane(
     if (timeoutDialogOpen) {
         val options = listOf(30, 60, 120, 180, 300, 600)
         val current = state.serviceSettings.requestTimeoutSeconds
-        SonaSingleChoiceDialog(
+        SonaOptionSheet(
             title = stringResource(R.string.llm_request_timeout),
             options = options.map { SonaOptionItem(value = it, label = "${it}s") },
             selectedValue = current,
@@ -389,7 +387,7 @@ private fun ProviderSummaryRow(
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FeatureBindingSheet(
     slot: LlmFeatureSlot,
@@ -402,7 +400,6 @@ private fun FeatureBindingSheet(
     onSave: (LlmFeatureBinding) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedModelId by remember(binding) { mutableStateOf(binding.modelId) }
     var temperatureEnabled by remember(binding) { mutableStateOf(binding.temperature != null) }
     var temperatureValue by remember(binding) {
@@ -431,20 +428,18 @@ private fun FeatureBindingSheet(
         trimmedBudget.isEmpty() ||
         (parsedBudget != null && parsedBudget in minBudget..maxBudget)
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    SonaSnapSheet(
+        onDismissRequest = onDismiss,
+        title = featureSlotTitle(slot),
+        skipPartiallyExpanded = true,
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp),
+                .heightIn(max = 520.dp)
+                .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                text = featureSlotTitle(slot),
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.SemiBold,
-            )
 
             errorMessage?.takeIf { it.isNotBlank() }?.let { message ->
                 SettingsErrorBanner(message = message, onDismiss = onDismissError)
@@ -461,19 +456,20 @@ private fun FeatureBindingSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    FilterChip(
+                    LiquidChip(
+                        label = stringResource(R.string.llm_not_bound),
                         selected = selectedModelId == null,
                         onClick = {
                             selectedModelId = null
                             temperatureEnabled = false
                             reasoningEnabled = false
                         },
-                        label = { Text(stringResource(R.string.llm_not_bound)) },
                     )
                     availableModels.forEach { entry ->
                         val pName = llmProviderDisplayName(entry.provider, providerLabel(entry.provider))
                         val label = if (entry.model == entry.provider) pName else "${entry.model} · $pName"
-                        FilterChip(
+                        LiquidChip(
+                            label = label,
                             selected = selectedModelId == entry.id,
                             onClick = {
                                 if (selectedModelId != entry.id) {
@@ -500,7 +496,6 @@ private fun FeatureBindingSheet(
                                     }
                                 }
                             },
-                            label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         )
                     }
                 }
@@ -604,10 +599,10 @@ private fun FeatureBindingSheet(
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 supportedLevels.forEach { level ->
-                                    FilterChip(
+                                    LiquidChip(
+                                        label = reasoningLevelLabel(level),
                                         selected = activeLevel == level.wireValue,
                                         onClick = { reasoningLevel = level.wireValue },
-                                        label = { Text(reasoningLevelLabel(level)) },
                                     )
                                 }
                             }
@@ -654,7 +649,7 @@ private fun FeatureBindingSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ProviderConfigSheet(
     descriptor: LlmProviderDescriptor,
@@ -663,42 +658,34 @@ private fun ProviderConfigSheet(
     configuredModels: List<com.sona.android.application.llm.LlmModelEntry>,
     actions: LlmSettingsActions,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var apiKeyVisible by rememberSaveable(descriptor.id) { mutableStateOf(false) }
     var discoveredModelSearch by rememberSaveable(descriptor.id) { mutableStateOf("") }
     var showAllDiscovered by rememberSaveable(descriptor.id) { mutableStateOf(false) }
     val setting = state.draftProviderSetting
     val testState = state.testStates[descriptor.id]
 
-    ModalBottomSheet(onDismissRequest = actions.onDismissProvider, sheetState = sheetState) {
+    SonaSnapSheet(
+        onDismissRequest = actions.onDismissProvider,
+        title = llmProviderDisplayName(descriptor.id, descriptor.displayName),
+        trailingAction = customProvider?.let { custom ->
+            {
+                IconButton(onClick = { actions.onOpenAddCustomProvider(custom) }) {
+                    Icon(
+                        Icons.Rounded.Edit,
+                        contentDescription = stringResource(R.string.llm_edit_custom_provider),
+                    )
+                }
+            }
+        },
+        skipPartiallyExpanded = true,
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp),
+                .heightIn(max = 540.dp)
+                .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = llmProviderDisplayName(descriptor.id, descriptor.displayName),
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f),
-                )
-                if (customProvider != null) {
-                    IconButton(onClick = { actions.onOpenAddCustomProvider(customProvider) }) {
-                        Icon(
-                            Icons.Rounded.Edit,
-                            contentDescription = stringResource(R.string.llm_edit_custom_provider),
-                        )
-                    }
-                }
-            }
 
             state.errorMessage?.takeIf { it.isNotBlank() }?.let { message ->
                 SettingsErrorBanner(message = message, onDismiss = actions.onDismissError)
@@ -893,16 +880,10 @@ private fun ProviderConfigSheet(
                     ) {
                         configuredModels.forEach { entry ->
                             val badges = capabilitySummary(entry.metadata)
-                            FilterChip(
+                            LiquidChip(
+                                label = if (badges.isNotEmpty()) "${entry.model} ($badges)" else entry.model,
                                 selected = true,
                                 onClick = { actions.onTestModelChanged(entry.model) },
-                                label = {
-                                    Text(
-                                        text = if (badges.isNotEmpty()) "${entry.model} ($badges)" else entry.model,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                },
                                 trailingIcon = {
                                     Icon(
                                         imageVector = Icons.Rounded.DeleteOutline,
@@ -949,10 +930,10 @@ private fun ProviderConfigSheet(
                     ) {
                         visibleDiscovered.forEach { discovered ->
                             val enabled = discovered.model in configuredSet
-                            FilterChip(
+                            LiquidChip(
+                                label = discovered.model,
                                 selected = enabled,
                                 onClick = { actions.onToggleDiscoveredModel(discovered, !enabled) },
-                                label = { Text(discovered.model, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                 leadingIcon = if (enabled) {
                                     { Icon(Icons.Rounded.Check, null, Modifier.size(14.dp)) }
                                 } else {
@@ -1020,7 +1001,7 @@ private fun ProviderConfigSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CustomProviderSheet(
     existing: LlmCustomProvider?,
@@ -1033,7 +1014,6 @@ private fun CustomProviderSheet(
     onDelete: (() -> Unit)?,
     onDismiss: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var name by remember(existing) { mutableStateOf(existing?.name.orEmpty()) }
     var strategy by remember(existing) {
         mutableStateOf(existing?.strategy ?: LlmCustomProviderStrategy.OPENAI_COMPATIBLE)
@@ -1042,22 +1022,20 @@ private fun CustomProviderSheet(
     var apiKey by remember(existing) { mutableStateOf("") }
     var apiKeyVisible by rememberSaveable(existing?.id ?: "new") { mutableStateOf(false) }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    SonaSnapSheet(
+        onDismissRequest = onDismiss,
+        title = stringResource(
+            if (existing == null) R.string.llm_add_custom_provider else R.string.llm_edit_custom_provider,
+        ),
+        skipPartiallyExpanded = true,
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp),
+                .heightIn(max = 520.dp)
+                .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                text = stringResource(
-                    if (existing == null) R.string.llm_add_custom_provider else R.string.llm_edit_custom_provider,
-                ),
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.SemiBold,
-            )
 
             errorMessage?.takeIf { it.isNotBlank() }?.let { message ->
                 SettingsErrorBanner(message = message, onDismiss = onDismissError)
@@ -1081,10 +1059,10 @@ private fun CustomProviderSheet(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 LlmCustomProviderStrategy.entries.forEach { option ->
-                    FilterChip(
+                    LiquidChip(
+                        label = customStrategyLabel(option),
                         selected = strategy == option,
                         onClick = { strategy = option },
-                        label = { Text(customStrategyLabel(option)) },
                     )
                 }
             }

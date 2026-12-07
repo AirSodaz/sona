@@ -54,16 +54,12 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -93,6 +89,8 @@ import com.sona.android.app.ui.component.SingleLineSettingRow
 import com.sona.android.app.ui.component.SonaCardDefaults
 import com.sona.android.app.ui.component.SonaSwitch
 import com.sona.android.app.ui.component.TwoLineItemDivider
+import com.sona.android.app.ui.liquid.LiquidChip
+import com.sona.android.app.ui.liquid.LiquidSegmentedControl
 import com.sona.android.app.ui.theme.LocalSonaSemanticColors
 import com.sona.android.application.sync.SyncActivityOutcome
 import com.sona.android.application.sync.SyncActivityTrigger
@@ -617,13 +615,13 @@ internal fun SyncConnectedSection(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         listOf(1L, 3L, 6L, 12L, 24L).forEach { hours ->
-                            FilterChip(
+                            LiquidChip(
+                                label = stringResource(R.string.sync_interval_hours_value, hours.toInt()),
                                 selected = state.syncPolicy.periodicIntervalHours == hours,
                                 onClick = {
                                     onUpdateSyncPolicy(state.syncPolicy.copy(periodicIntervalHours = hours))
                                 },
                                 enabled = !state.busy,
-                                label = { Text(stringResource(R.string.sync_interval_hours_value, hours.toInt())) },
                             )
                         }
                     }
@@ -1014,28 +1012,21 @@ internal fun SyncConnectedSection(
             fontWeight = FontWeight.Medium,
         )
 
-        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-            SegmentedButton(
-                selected = passwordChangeMode == "password",
-                onClick = { passwordChangeMode = "password" },
-                enabled = !state.busy && !isSyncing,
-                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                contentPadding = SyncSegmentedButtonContentPadding,
-                icon = {},
-            ) {
-                SyncSegmentedButtonLabel(stringResource(R.string.sync_change_password_mode_current))
-            }
-            SegmentedButton(
-                selected = passwordChangeMode == "recovery",
-                onClick = { passwordChangeMode = "recovery" },
-                enabled = !state.busy && !isSyncing,
-                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                contentPadding = SyncSegmentedButtonContentPadding,
-                icon = {},
-            ) {
-                SyncSegmentedButtonLabel(stringResource(R.string.sync_change_password_mode_recovery))
-            }
-        }
+        LiquidSegmentedControl(
+            items = listOf("password", "recovery"),
+            selectedItem = passwordChangeMode,
+            onItemSelected = { passwordChangeMode = it },
+            labelProvider = { mode ->
+                stringResource(
+                    if (mode == "recovery") {
+                        R.string.sync_change_password_mode_recovery
+                    } else {
+                        R.string.sync_change_password_mode_current
+                    },
+                )
+            },
+            enabled = !state.busy && !isSyncing,
+        )
 
         val canUpdatePassword = currentPasswordInput.isNotBlank() &&
             nextPasswordInput.isNotBlank() &&
@@ -1266,28 +1257,21 @@ internal fun SyncConnectedSection(
                         text = stringResource(R.string.sync_v4_upgrade_confirm_desc),
                         style = MaterialTheme.typography.bodySmall,
                     )
-                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                        SegmentedButton(
-                            selected = upgradeSecretMode == "password",
-                            onClick = { upgradeSecretMode = "password" },
-                            enabled = !state.busy,
-                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                            contentPadding = SyncSegmentedButtonContentPadding,
-                            icon = {},
-                        ) {
-                            SyncSegmentedButtonLabel(stringResource(R.string.sync_use_master_password))
-                        }
-                        SegmentedButton(
-                            selected = upgradeSecretMode == "recovery",
-                            onClick = { upgradeSecretMode = "recovery" },
-                            enabled = !state.busy,
-                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                            contentPadding = SyncSegmentedButtonContentPadding,
-                            icon = {},
-                        ) {
-                            SyncSegmentedButtonLabel(stringResource(R.string.sync_recovery_key))
-                        }
-                    }
+                    LiquidSegmentedControl(
+                        items = listOf("password", "recovery"),
+                        selectedItem = upgradeSecretMode,
+                        onItemSelected = { upgradeSecretMode = it },
+                        labelProvider = { mode ->
+                            stringResource(
+                                if (mode == "recovery") {
+                                    R.string.sync_recovery_key
+                                } else {
+                                    R.string.sync_use_master_password
+                                },
+                            )
+                        },
+                        enabled = !state.busy,
+                    )
                     SecretField(
                         value = upgradePasswordInput,
                         onChange = { upgradePasswordInput = it },

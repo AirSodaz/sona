@@ -21,6 +21,8 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -48,8 +50,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,16 +74,19 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -97,11 +105,15 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
 import androidx.window.core.layout.WindowSizeClass
 import com.sona.android.app.R
+import com.sona.android.app.composition.RecordingChromeState
 import com.sona.android.app.feature.recording.formatRecordingTimer
+import com.sona.android.app.ui.liquid.SonaLiquidMotion
 import com.sona.android.app.ui.theme.LocalSonaSemanticColors
 import com.sona.android.application.recording.LiveRecordingState
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 
 enum class SonaNavigationChromeMode {
@@ -156,13 +168,19 @@ internal object SonaAdaptiveNavigationPolicy {
         isSelectionActive: Boolean,
         isRecordingActive: Boolean,
     ): Boolean = isRecordingActive ||
-            (route?.substringBefore('?') == SonaDestination.LIBRARY.route && !isSelectionActive)
+        (route?.substringBefore('?') == SonaDestination.LIBRARY.route && !isSelectionActive)
+
+    fun canDragDockTabs(
+        isAtRootShell: Boolean,
+        settingsSinglePaneDetailActive: Boolean,
+        isCreateOverlayActive: Boolean,
+    ): Boolean = isAtRootShell && !settingsSinglePaneDetailActive && !isCreateOverlayActive
 }
 
 internal fun LiveRecordingState.isCaptureActive(): Boolean =
     this is LiveRecordingState.Preparing ||
-            this is LiveRecordingState.Recording ||
-            this is LiveRecordingState.Stopping
+        this is LiveRecordingState.Recording ||
+        this is LiveRecordingState.Stopping
 
 @Immutable
 internal data class NavItemAppearance(
@@ -261,7 +279,6 @@ internal fun rememberSlidingIndicatorRectProvider(
             return@LaunchedEffect
         }
         if (lastSelectedIndex == selectedIndex) {
-            // Layout resize/re-measure without tab change: keep snapped on current tab bounds.
             fromRect = target
             toRect = target
             leadingAnim.snapTo(1f)
@@ -318,14 +335,19 @@ internal fun Modifier.sonaSlidingPillIndicatorBackground(
     indicatorRectProvider: () -> Rect?,
     indicatorColor: Color,
     cornerRadius: Dp = 22.dp,
+    stretchScaleProvider: () -> Pair<Float, Float> = { 1f to 1f },
 ): Modifier = drawBehind {
     val rect = indicatorRectProvider() ?: return@drawBehind
     if (rect.width > 0.5f && rect.height > 0.5f) {
+        val (scaleX, scaleY) = stretchScaleProvider()
+        val w = rect.width * scaleX
+        val h = rect.height * scaleY
+        val center = rect.center
         val radiusPx = cornerRadius.toPx()
         drawRoundRect(
             color = indicatorColor,
-            topLeft = rect.topLeft,
-            size = rect.size,
+            topLeft = Offset(center.x - w * 0.5f, center.y - h * 0.5f),
+            size = Size(w, h),
             cornerRadius = CornerRadius(radiusPx, radiusPx),
         )
     }
@@ -333,7 +355,7 @@ internal fun Modifier.sonaSlidingPillIndicatorBackground(
 
 @Composable
 internal fun SonaAdaptiveActionRowOrColumnLayout(
-    revealProgress: Float,
+    revealProgressProvider: () -> Float,
     itemSpacing: Dp,
     isHorizontal: Boolean,
     actionBeforeNav: Boolean,
@@ -343,6 +365,7 @@ internal fun SonaAdaptiveActionRowOrColumnLayout(
 ) {
     val density = LocalDensity.current
     val spacingPx = with(density) { itemSpacing.roundToPx() }
+    val currentRevealProvider by rememberUpdatedState(revealProgressProvider)
     Layout(
         contents = listOf(navContent, actionContent),
         modifier = modifier,
@@ -351,7 +374,7 @@ internal fun SonaAdaptiveActionRowOrColumnLayout(
         val actionPlaceable = actionMeasurables.first().measure(
             constraints.copy(minWidth = 0, minHeight = 0),
         )
-        val p = revealProgress.coerceIn(0f, 1f)
+        val p = currentRevealProvider().coerceIn(0f, 1f)
         if (isHorizontal) {
             val actionSlotWidth = (actionPlaceable.width * p).roundToInt()
             val gapPx = (spacingPx * p).roundToInt()
@@ -598,23 +621,47 @@ internal fun SonaNavigationPillItem(
     }
 }
 
+@Composable
+private fun RecordingTimerText(
+    elapsedMillisFlow: Flow<Long>,
+    verticalActiveLayout: Boolean,
+) {
+    val elapsedMillis by elapsedMillisFlow.collectAsState(initial = 0L)
+    val timerTextStyle = if (verticalActiveLayout) {
+        MaterialTheme.typography.labelMedium
+    } else {
+        MaterialTheme.typography.titleMedium
+    }.copy(fontFeatureSettings = "tnum")
+    Text(
+        text = formatRecordingTimer(elapsedMillis),
+        style = timerTextStyle,
+        fontWeight = FontWeight.Bold,
+        maxLines = 1,
+        softWrap = false,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun SonaCreateActionButton(
-    recordingState: LiveRecordingState,
+    recordingChrome: RecordingChromeState,
     hideButton: Boolean,
     onClick: () -> Unit,
     onBoundsChanged: (Rect) -> Unit,
     modifier: Modifier = Modifier,
+    elapsedMillisFlow: Flow<Long> = emptyFlow(),
     timerHorizontalPadding: Dp = SonaNavChromeTokens.TimerHorizontalPadding,
     shadowElevation: Dp = SonaNavChromeTokens.Elevation,
     verticalActiveLayout: Boolean = false,
+    enableQuickSelectDrag: Boolean = false,
+    onQuickSelectDragStart: () -> Unit = {},
+    onQuickSelectDragMove: (Offset) -> Unit = {},
+    onQuickSelectDragEnd: () -> Unit = {},
 ) {
-    val isActive = recordingState.isCaptureActive()
-    val isBusy = recordingState is LiveRecordingState.Preparing ||
-            recordingState is LiveRecordingState.Stopping
-    val isPaused = (recordingState as? LiveRecordingState.Recording)?.isPaused == true
-    val elapsedMillis = (recordingState as? LiveRecordingState.Recording)?.elapsedMillis ?: 0L
+    val isActive = recordingChrome.isActive
+    val isBusy = recordingChrome.isBusy
+    val isPaused = recordingChrome.isPaused
     val motionScheme = MaterialTheme.motionScheme
     val colors = rememberCaptureCapsuleColors(
         isActive = isActive,
@@ -627,6 +674,13 @@ internal fun SonaCreateActionButton(
         stringResource(R.string.create_action_description)
     }
 
+    var buttonCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val viewConfig = LocalViewConfiguration.current
+    val currentEnableQuickSelect by rememberUpdatedState(enableQuickSelectDrag && !isActive && !hideButton)
+    val currentOnDragStart by rememberUpdatedState(onQuickSelectDragStart)
+    val currentOnDragMove by rememberUpdatedState(onQuickSelectDragMove)
+    val currentOnDragEnd by rememberUpdatedState(onQuickSelectDragEnd)
+
     Surface(
         onClick = onClick,
         enabled = !hideButton,
@@ -636,7 +690,39 @@ internal fun SonaCreateActionButton(
                 minHeight = SonaNavChromeTokens.CreateButtonSize,
             )
             .onGloballyPositioned { coordinates ->
+                buttonCoords = coordinates
                 onBoundsChanged(coordinates.boundsInRoot())
+            }
+            .pointerInput(viewConfig) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    if (!currentEnableQuickSelect) return@awaitEachGesture
+                    var dragActive = false
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val change = event.changes.firstOrNull { it.id == down.id }
+                            ?: event.changes.firstOrNull()
+                        if (change == null || !change.pressed) {
+                            if (dragActive) {
+                                event.changes.forEach { it.consume() }
+                                currentOnDragEnd()
+                            }
+                            break
+                        }
+                        val deltaY = change.position.y - down.position.y
+                        if (!dragActive && deltaY < -viewConfig.touchSlop) {
+                            dragActive = true
+                            currentOnDragStart()
+                        }
+                        if (dragActive) {
+                            event.changes.forEach { it.consume() }
+                            val coords = buttonCoords
+                            if (coords != null && coords.isAttached) {
+                                currentOnDragMove(coords.localToRoot(change.position))
+                            }
+                        }
+                    }
+                }
             }
             .graphicsLayer { alpha = if (hideButton) 0f else 1f }
             .shadow(
@@ -695,21 +781,6 @@ internal fun SonaCreateActionButton(
                             )
                         }
                     }
-                    val timerTextStyle = if (verticalActiveLayout) {
-                        MaterialTheme.typography.labelMedium
-                    } else {
-                        MaterialTheme.typography.titleMedium
-                    }.copy(fontFeatureSettings = "tnum")
-                    val timerText: @Composable () -> Unit = {
-                        Text(
-                            text = formatRecordingTimer(elapsedMillis),
-                            style = timerTextStyle,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
                     if (verticalActiveLayout) {
                         Column(
                             modifier = Modifier
@@ -725,7 +796,10 @@ internal fun SonaCreateActionButton(
                             ),
                         ) {
                             statusIndicator()
-                            timerText()
+                            RecordingTimerText(
+                                elapsedMillisFlow = elapsedMillisFlow,
+                                verticalActiveLayout = true,
+                            )
                         }
                     } else {
                         Row(
@@ -739,7 +813,10 @@ internal fun SonaCreateActionButton(
                             ),
                         ) {
                             statusIndicator()
-                            timerText()
+                            RecordingTimerText(
+                                elapsedMillisFlow = elapsedMillisFlow,
+                                verticalActiveLayout = false,
+                            )
                         }
                     }
                 } else {
@@ -858,6 +935,20 @@ internal object SonaCreateMenuGeometry {
             }
         }
     }
+
+    /**
+     * Resolves which create-menu option (`0` = Live Recording, `1` = Batch Transcription) lies
+     * under [pointerInRoot] when the user holds and drags upward from the `+` capsule.
+     */
+    fun resolveDragQuickSelectOption(
+        pointerInRoot: Offset,
+        targetRect: Rect,
+    ): Int? {
+        if (targetRect.width <= 0f || targetRect.height <= 0f) return null
+        if (!targetRect.contains(pointerInRoot)) return null
+        val midY = (targetRect.top + targetRect.bottom) * 0.5f
+        return if (pointerInRoot.y < midY) 0 else 1
+    }
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -872,6 +963,8 @@ internal fun SonaCreateMenuOverlay(
     onStartLiveRecording: () -> Unit,
     onStartBatchTranscription: () -> Unit,
     modifier: Modifier = Modifier,
+    highlightedOptionIndex: Int? = null,
+    onTargetMenuRectChanged: (Rect?) -> Unit = {},
 ) {
     var actionDispatched by remember { mutableStateOf(false) }
     var isPredictiveScrubbing by remember { mutableStateOf(false) }
@@ -923,13 +1016,18 @@ internal fun SonaCreateMenuOverlay(
         }
     }
 
-    val progress = morphProgress.value
-    val isOverlayActive = expanded || morphProgress.isRunning || progress > 0.002f
+    val isOverlayActive by remember(expanded, morphProgress) {
+        derivedStateOf { expanded || morphProgress.isRunning || morphProgress.value > 0.002f }
+    }
 
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
     var overlayOriginInRoot by remember { mutableStateOf(Offset.Zero) }
     val scrimInteractionSource = remember { MutableInteractionSource() }
+
+    DisposableEffect(Unit) {
+        onDispose { onTargetMenuRectChanged(null) }
+    }
 
     Box(
         modifier = modifier
@@ -944,35 +1042,35 @@ internal fun SonaCreateMenuOverlay(
         )
 
         if (isOverlayActive && relativeAnchor != null) {
-            val clampedProgress = progress.coerceIn(0f, 1f)
-            val scrimAlpha = 0.28f * clampedProgress
             val closeDesc = stringResource(R.string.create_menu_close_description)
             val openDesc = stringResource(R.string.create_action_description)
 
-            if (scrimAlpha > 0.001f) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = scrimAlpha))
-                        .then(
-                            if (expanded) {
-                                Modifier.clickable(
-                                    interactionSource = scrimInteractionSource,
-                                    indication = null,
-                                    onClickLabel = closeDesc,
-                                    onClick = onDismiss,
-                                )
-                            } else {
-                                Modifier
-                            },
-                        ),
-                )
-            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawBehind {
+                        val p = morphProgress.value.coerceIn(0f, 1f)
+                        val scrimAlpha = 0.28f * p
+                        if (scrimAlpha > 0.001f) {
+                            drawRect(color = Color.Black.copy(alpha = scrimAlpha))
+                        }
+                    }
+                    .then(
+                        if (expanded) {
+                            Modifier.clickable(
+                                interactionSource = scrimInteractionSource,
+                                indication = null,
+                                onClickLabel = closeDesc,
+                                onClick = onDismiss,
+                            )
+                        } else {
+                            Modifier
+                        },
+                    ),
+            )
 
             val menuGapPx = with(density) { 12.dp.toPx() }
             val screenEdgePaddingPx = with(density) { 16.dp.roundToPx() }
-            val shadowBufferDp = 20.dp
-            val shadowBufferPx = with(density) { shadowBufferDp.roundToPx() }
             val idleCornerRadius = SonaNavChromeTokens.IdleCreateCornerRadius
             val expandedCornerRadius = SonaNavChromeTokens.ExpandedCreateCornerRadius
             val anchorElevation = SonaNavChromeTokens.Elevation
@@ -983,34 +1081,70 @@ internal fun SonaCreateMenuOverlay(
             val surfaceContainerHighColor = MaterialTheme.colorScheme.surfaceContainerHigh
             val outlineVariantColor = MaterialTheme.colorScheme.outlineVariant
 
-            val cardAlpha = ((progress - 0.01f) / 0.16f).coerceIn(0f, 1f)
-            val detachShadowFactor = ((progress - 0.12f) / 0.38f).coerceIn(0f, 1f)
-            if (cardAlpha > 0.005f) {
-                val contentReveal = ((progress - 0.18f) / 0.65f).coerceIn(0f, 1f)
-                val canTriggerMenuItem = !actionDispatched && (expanded || progress > 0.45f)
-                val cardCornerRadius = lerp(idleCornerRadius, 24.dp, clampedProgress)
-                val borderAlpha = ((progress - 0.28f) / 0.72f).coerceIn(0f, 1f) * 0.45f
-                val cardShadowElevation = 8.dp * detachShadowFactor
-                val flowOffsetPx = with(density) { (12.dp * (1f - contentReveal)).toPx() }
-                val contentShiftX = when (placement) {
-                    SonaCreateMenuPlacement.ABOVE_END -> 0f
-                    SonaCreateMenuPlacement.END_TOP ->
-                        if (layoutDirection == LayoutDirection.Rtl) flowOffsetPx else -flowOffsetPx
-                }
-                val contentShiftY = when (placement) {
-                    SonaCreateMenuPlacement.ABOVE_END -> flowOffsetPx
-                    SonaCreateMenuPlacement.END_TOP -> 0f
-                }
-                val innerScale = lerp(0.92f, 1f, contentReveal)
+            val canTriggerMenuItem by remember(expanded, actionDispatched, morphProgress) {
+                derivedStateOf { !actionDispatched && (expanded || morphProgress.value > 0.45f) }
+            }
 
-                SubcomposeLayout(modifier = Modifier.fillMaxSize()) { constraints ->
-                    val maxMenuWidthPx = (constraints.maxWidth - screenEdgePaddingPx * 2)
-                        .coerceAtLeast(0)
-                    val maxMenuHeightPx = (constraints.maxHeight - screenEdgePaddingPx * 2)
-                        .coerceAtLeast(0)
-                    val contentPlaceables = subcompose("menuContent") {
+            val toggleDesc = if (expanded) closeDesc else openDesc
+            val toggleCanClick = expanded || !actionDispatched
+            val anchorWidthDp = with(density) { relativeAnchor.width.toDp() }
+            val anchorHeightDp = with(density) { relativeAnchor.height.toDp() }
+            val currentOnTargetRect by rememberUpdatedState(onTargetMenuRectChanged)
+
+            val toggleCornerShape = rememberDynamicRoundedCornerShape(
+                key = idleCornerRadius,
+            ) {
+                val p = morphProgress.value.coerceIn(0f, 1f)
+                lerp(idleCornerRadius, expandedCornerRadius, p).toPx()
+            }
+
+            Layout(
+                modifier = Modifier.fillMaxSize(),
+                contents = listOf(
+                    // 0: Morphing card chrome (pure draw-phase surface & border, zero recomposition)
+                    {
+                        val cardCornerShape = rememberDynamicRoundedCornerShape(idleCornerRadius) {
+                            val p = morphProgress.value.coerceIn(0f, 1f)
+                            lerp(idleCornerRadius, 24.dp, p).toPx()
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    val progress = morphProgress.value
+                                    val cardAlpha = ((progress - 0.01f) / 0.16f).coerceIn(0f, 1f)
+                                    val detachShadowFactor = ((progress - 0.12f) / 0.38f).coerceIn(0f, 1f)
+                                    alpha = cardAlpha
+                                    shape = cardCornerShape
+                                    clip = true
+                                    shadowElevation = (8.dp * detachShadowFactor).toPx()
+                                }
+                                .drawBehind {
+                                    val progress = morphProgress.value
+                                    val cardAlpha = ((progress - 0.01f) / 0.16f).coerceIn(0f, 1f)
+                                    if (cardAlpha <= 0.005f) return@drawBehind
+                                    val clamped = progress.coerceIn(0f, 1f)
+                                    val cornerPx = lerp(idleCornerRadius, 24.dp, clamped).toPx()
+                                    drawRoundRect(
+                                        color = surfaceContainerHighColor,
+                                        cornerRadius = CornerRadius(cornerPx, cornerPx),
+                                    )
+                                    val borderAlpha = ((progress - 0.28f) / 0.72f).coerceIn(0f, 1f) * 0.45f
+                                    if (borderAlpha > 0.01f) {
+                                        drawRoundRect(
+                                            color = outlineVariantColor.copy(alpha = borderAlpha),
+                                            cornerRadius = CornerRadius(cornerPx, cornerPx),
+                                            style = Stroke(width = 0.8.dp.toPx()),
+                                        )
+                                    }
+                                },
+                        )
+                    },
+                    // 1: Menu items (composed once, animated in draw phase)
+                    {
                         SonaCreateMenuCardContent(
                             enabled = canTriggerMenuItem,
+                            highlightedOptionIndex = highlightedOptionIndex,
                             onStartLiveRecording = {
                                 if (!actionDispatched) {
                                     actionDispatched = true
@@ -1024,175 +1158,180 @@ internal fun SonaCreateMenuOverlay(
                                 }
                             },
                             modifier = Modifier.graphicsLayer {
+                                val progress = morphProgress.value
+                                val contentReveal = ((progress - 0.18f) / 0.65f).coerceIn(0f, 1f)
+                                val flowOffsetPx = (12.dp * (1f - contentReveal)).toPx()
+                                val shiftX = when (placement) {
+                                    SonaCreateMenuPlacement.ABOVE_END -> 0f
+                                    SonaCreateMenuPlacement.END_TOP ->
+                                        if (layoutDirection == LayoutDirection.Rtl) flowOffsetPx else -flowOffsetPx
+                                }
+                                val shiftY = when (placement) {
+                                    SonaCreateMenuPlacement.ABOVE_END -> flowOffsetPx
+                                    SonaCreateMenuPlacement.END_TOP -> 0f
+                                }
+                                val innerScale = lerp(0.92f, 1f, contentReveal)
                                 alpha = contentReveal
                                 scaleX = innerScale
                                 scaleY = innerScale
-                                translationX = contentShiftX
-                                translationY = contentShiftY
+                                translationX = shiftX
+                                translationY = shiftY
                             },
                         )
-                    }.map { measurable ->
-                        measurable.measure(
-                            Constraints(
-                                minWidth = 0,
-                                maxWidth = maxMenuWidthPx,
-                                minHeight = 0,
-                                maxHeight = maxMenuHeightPx,
+                    },
+                    // 2: Rotating '+' / 'x' anchor toggle button
+                    {
+                        Surface(
+                            onClick = {
+                                if (expanded) {
+                                    onDismiss()
+                                } else if (!actionDispatched) {
+                                    onReopen()
+                                }
+                            },
+                            enabled = toggleCanClick,
+                            modifier = Modifier
+                                .size(width = anchorWidthDp, height = anchorHeightDp)
+                                .graphicsLayer {
+                                    val p = morphProgress.value.coerceIn(0f, 1f)
+                                    shape = toggleCornerShape
+                                    clip = true
+                                    shadowElevation = anchorElevation.toPx()
+                                }
+                                .drawBehind {
+                                    val p = morphProgress.value.coerceIn(0f, 1f)
+                                    drawRect(
+                                        color = lerp(
+                                            primaryColor,
+                                            expandedToggleContainerColor,
+                                            p,
+                                        ),
+                                    )
+                                }
+                                .semantics { contentDescription = toggleDesc },
+                            shape = toggleCornerShape,
+                            color = Color.Transparent,
+                            contentColor = onPrimaryColor,
+                            shadowElevation = 0.dp,
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.graphicsLayer {
+                                    rotationZ = 45f * morphProgress.value.coerceIn(0f, 1f)
+                                },
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = null,
+                                    tint = onPrimaryColor,
+                                    modifier = Modifier
+                                        .size(24.dp)
+                                        .graphicsLayer {
+                                            alpha = 1f - morphProgress.value.coerceIn(0f, 1f)
+                                        },
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = null,
+                                    tint = expandedToggleContentColor,
+                                    modifier = Modifier
+                                        .size(24.dp)
+                                        .graphicsLayer {
+                                            alpha = morphProgress.value.coerceIn(0f, 1f)
+                                        },
+                                )
+                            }
+                        }
+                    },
+                ),
+            ) { (chromeMeasurables, contentMeasurables, toggleMeasurables), constraints ->
+                val maxMenuWidthPx = (constraints.maxWidth - screenEdgePaddingPx * 2).coerceAtLeast(0)
+                val maxMenuHeightPx = (constraints.maxHeight - screenEdgePaddingPx * 2).coerceAtLeast(0)
+                val contentPlaceable = contentMeasurables.first().measure(
+                    Constraints(
+                        minWidth = 0,
+                        maxWidth = maxMenuWidthPx,
+                        minHeight = 0,
+                        maxHeight = maxMenuHeightPx,
+                    ),
+                )
+                val targetWidthPx = contentPlaceable.width.toFloat()
+                val targetHeightPx = contentPlaceable.height.toFloat()
+                val targetRect = SonaCreateMenuGeometry.resolveTargetRect(
+                    anchorRect = relativeAnchor,
+                    cardWidthPx = targetWidthPx,
+                    cardHeightPx = targetHeightPx,
+                    placement = placement,
+                    layoutDirection = layoutDirection,
+                    viewportWidthPx = constraints.maxWidth.toFloat(),
+                    viewportHeightPx = constraints.maxHeight.toFloat(),
+                    menuGapPx = menuGapPx,
+                    screenEdgePaddingPx = screenEdgePaddingPx.toFloat(),
+                )
+                currentOnTargetRect(
+                    targetRect.translate(
+                        translateX = overlayOriginInRoot.x,
+                        translateY = overlayOriginInRoot.y,
+                    ),
+                )
+
+                val progress = morphProgress.value
+                val currentRect = SonaCreateMenuGeometry.interpolateMorphRect(
+                    anchorRect = relativeAnchor,
+                    targetRect = targetRect,
+                    progress = progress,
+                    placement = placement,
+                    layoutDirection = layoutDirection,
+                )
+                val chromePlaceable = chromeMeasurables.first().measure(
+                    Constraints.fixed(
+                        width = currentRect.width.roundToInt().coerceAtLeast(0),
+                        height = currentRect.height.roundToInt().coerceAtLeast(0),
+                    ),
+                )
+                val togglePlaceable = toggleMeasurables.first().measure(
+                    constraints.copy(minWidth = 0, minHeight = 0),
+                )
+
+                val contentX = (currentRect.left + (currentRect.width - targetWidthPx) / 2f).roundToInt()
+                val contentY = (currentRect.top + (currentRect.height - targetHeightPx) / 2f).roundToInt()
+                val cardCornerRadius = lerp(idleCornerRadius, 24.dp, progress.coerceIn(0f, 1f))
+                val contentReveal = ((progress - 0.18f) / 0.65f).coerceIn(0f, 1f)
+
+                val clipShape = object : Shape {
+                    override fun createOutline(
+                        size: Size,
+                        layoutDirection: LayoutDirection,
+                        density: Density,
+                    ): Outline {
+                        val localLeft = currentRect.left - contentX
+                        val localTop = currentRect.top - contentY
+                        val radiusPx = with(density) { cardCornerRadius.toPx() }
+                        return Outline.Rounded(
+                            RoundRect(
+                                left = localLeft,
+                                top = localTop,
+                                right = localLeft + currentRect.width,
+                                bottom = localTop + currentRect.height,
+                                cornerRadius = CornerRadius(radiusPx, radiusPx),
                             ),
                         )
                     }
-
-                    val targetWidthPx = contentPlaceables.maxOfOrNull { it.width }?.toFloat() ?: 0f
-                    val targetHeightPx =
-                        contentPlaceables.maxOfOrNull { it.height }?.toFloat() ?: 0f
-                    val targetRect = SonaCreateMenuGeometry.resolveTargetRect(
-                        anchorRect = relativeAnchor,
-                        cardWidthPx = targetWidthPx,
-                        cardHeightPx = targetHeightPx,
-                        placement = placement,
-                        layoutDirection = layoutDirection,
-                        viewportWidthPx = constraints.maxWidth.toFloat(),
-                        viewportHeightPx = constraints.maxHeight.toFloat(),
-                        menuGapPx = menuGapPx,
-                        screenEdgePaddingPx = screenEdgePaddingPx.toFloat(),
-                    )
-                    val currentRect = SonaCreateMenuGeometry.interpolateMorphRect(
-                        anchorRect = relativeAnchor,
-                        targetRect = targetRect,
-                        progress = progress,
-                        placement = placement,
-                        layoutDirection = layoutDirection,
-                    )
-                    val currentWidthDp = currentRect.width.toDp()
-                    val currentHeightDp = currentRect.height.toDp()
-
-                    val chromePlaceables = subcompose("menuChrome") {
-                        Surface(
-                            modifier = Modifier
-                                .padding(shadowBufferDp)
-                                .size(width = currentWidthDp, height = currentHeightDp)
-                                .graphicsLayer { alpha = cardAlpha },
-                            shape = RoundedCornerShape(cardCornerRadius),
-                            color = surfaceContainerHighColor,
-                            tonalElevation = 4.dp * cardAlpha,
-                            shadowElevation = cardShadowElevation,
-                            border = if (borderAlpha > 0.01f) {
-                                BorderStroke(
-                                    width = 0.8.dp,
-                                    color = outlineVariantColor.copy(alpha = borderAlpha),
-                                )
-                            } else {
-                                null
-                            },
-                        ) {}
-                    }.map { measurable ->
-                        measurable.measure(Constraints())
-                    }
-
-                    val contentX = (currentRect.left + (currentRect.width - targetWidthPx) / 2f)
-                        .roundToInt()
-                    val contentY = (currentRect.top + (currentRect.height - targetHeightPx) / 2f)
-                        .roundToInt()
-                    val clipShape = object : Shape {
-                        override fun createOutline(
-                            size: Size,
-                            layoutDirection: LayoutDirection,
-                            density: Density,
-                        ): Outline {
-                            val localLeft = currentRect.left - contentX
-                            val localTop = currentRect.top - contentY
-                            val radiusPx = with(density) { cardCornerRadius.toPx() }
-                            return Outline.Rounded(
-                                RoundRect(
-                                    left = localLeft,
-                                    top = localTop,
-                                    right = localLeft + currentRect.width,
-                                    bottom = localTop + currentRect.height,
-                                    cornerRadius = CornerRadius(radiusPx, radiusPx),
-                                ),
-                            )
-                        }
-                    }
-
-                    layout(constraints.maxWidth, constraints.maxHeight) {
-                        chromePlaceables.forEach { placeable ->
-                            placeable.place(
-                                x = currentRect.left.roundToInt() - shadowBufferPx,
-                                y = currentRect.top.roundToInt() - shadowBufferPx,
-                            )
-                        }
-                        if (contentReveal > 0.005f) {
-                            contentPlaceables.forEach { placeable ->
-                                placeable.placeWithLayer(x = contentX, y = contentY) {
-                                    clip = true
-                                    shape = clipShape
-                                }
-                            }
-                        }
-                    }
                 }
-            }
 
-            val anchorWidthDp = with(density) { relativeAnchor.width.toDp() }
-            val anchorHeightDp = with(density) { relativeAnchor.height.toDp() }
-            val toggleDesc = if (expanded) closeDesc else openDesc
-            val buttonRotation = 45f * clampedProgress
-            val toggleShape = RoundedCornerShape(
-                lerp(idleCornerRadius, expandedCornerRadius, clampedProgress),
-            )
-            val buttonContainerColor = lerp(
-                primaryColor,
-                expandedToggleContainerColor,
-                clampedProgress,
-            )
-            val buttonContentColor = lerp(
-                onPrimaryColor,
-                expandedToggleContentColor,
-                clampedProgress,
-            )
-            val toggleCanClick = expanded || !actionDispatched
-
-            Layout(
-                modifier = Modifier.fillMaxSize(),
-                content = {
-                    Surface(
-                        onClick = {
-                            if (expanded) {
-                                onDismiss()
-                            } else if (!actionDispatched) {
-                                onReopen()
-                            }
-                        },
-                        enabled = toggleCanClick,
-                        modifier = Modifier
-                            .size(width = anchorWidthDp, height = anchorHeightDp)
-                            .shadow(
-                                elevation = anchorElevation,
-                                shape = toggleShape,
-                                clip = false,
-                            )
-                            .semantics { contentDescription = toggleDesc },
-                        shape = toggleShape,
-                        color = buttonContainerColor,
-                        contentColor = buttonContentColor,
-                        shadowElevation = 0.dp,
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.Add,
-                                contentDescription = null,
-                                modifier = Modifier
-                                    .size(24.dp)
-                                    .graphicsLayer { rotationZ = buttonRotation },
-                            )
+                layout(constraints.maxWidth, constraints.maxHeight) {
+                    if (((progress - 0.01f) / 0.16f).coerceIn(0f, 1f) > 0.005f) {
+                        chromePlaceable.place(
+                            x = currentRect.left.roundToInt(),
+                            y = currentRect.top.roundToInt(),
+                        )
+                    }
+                    if (contentReveal > 0.005f) {
+                        contentPlaceable.placeWithLayer(x = contentX, y = contentY) {
+                            clip = true
+                            shape = clipShape
                         }
                     }
-                },
-            ) { measurables, constraints ->
-                val togglePlaceable = measurables.first().measure(
-                    constraints.copy(minWidth = 0, minHeight = 0),
-                )
-                layout(constraints.maxWidth, constraints.maxHeight) {
                     // Place in physical root-relative coordinates so RTL mirroring does not flip X.
                     togglePlaceable.place(
                         x = relativeAnchor.left.roundToInt(),
@@ -1207,6 +1346,7 @@ internal fun SonaCreateMenuOverlay(
 @Composable
 private fun SonaCreateMenuCardContent(
     enabled: Boolean,
+    highlightedOptionIndex: Int?,
     onStartLiveRecording: () -> Unit,
     onStartBatchTranscription: () -> Unit,
     modifier: Modifier = Modifier,
@@ -1222,6 +1362,7 @@ private fun SonaCreateMenuCardContent(
             label = stringResource(R.string.create_option_live_recording),
             badgeContainerColor = MaterialTheme.colorScheme.primaryContainer,
             badgeContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            highlighted = highlightedOptionIndex == 0,
             enabled = enabled,
             onClick = onStartLiveRecording,
         )
@@ -1230,6 +1371,7 @@ private fun SonaCreateMenuCardContent(
             label = stringResource(R.string.create_option_batch_transcription),
             badgeContainerColor = MaterialTheme.colorScheme.secondaryContainer,
             badgeContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            highlighted = highlightedOptionIndex == 1,
             enabled = enabled,
             onClick = onStartBatchTranscription,
         )
@@ -1242,17 +1384,38 @@ private fun SonaCreateMenuItem(
     label: String,
     badgeContainerColor: Color,
     badgeContentColor: Color,
+    highlighted: Boolean,
     enabled: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val itemShape = RoundedCornerShape(16.dp)
+    val bgColor by animateColorAsState(
+        targetValue = if (highlighted) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+        } else {
+            Color.Transparent
+        },
+        animationSpec = SonaLiquidMotion.effectsFast(),
+        label = "createMenuItemBg",
+    )
+    val scaleState = animateFloatAsState(
+        targetValue = if (highlighted) 1.03f else 1f,
+        animationSpec = SonaLiquidMotion.spatialSnappy(),
+        label = "createMenuItemScale",
+    )
     Row(
         modifier = modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 52.dp)
+            .graphicsLayer {
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
+            }
             .clip(itemShape)
+            .background(bgColor)
             .clickable(
                 enabled = enabled,
                 interactionSource = interactionSource,

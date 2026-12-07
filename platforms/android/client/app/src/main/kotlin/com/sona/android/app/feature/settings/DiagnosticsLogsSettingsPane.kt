@@ -53,8 +53,8 @@ import com.sona.android.app.ui.component.InsetGroupedCard
 import com.sona.android.app.ui.component.SingleLineSettingRow
 import com.sona.android.app.ui.component.SonaOptionItem
 import com.sona.android.app.ui.component.SonaOptionSettingRow
-import com.sona.android.app.ui.component.SonaSingleChoiceDialog
 import com.sona.android.app.ui.component.TwoLineItemDivider
+import com.sona.android.app.ui.liquid.SonaOptionSheet
 import com.sona.android.application.settings.AppLogLevel
 import java.util.Locale
 import kotlinx.coroutines.delay
@@ -309,7 +309,7 @@ internal fun DiagnosticsLogsSettingsPane(
                 label = stringResource(level.labelRes()),
             )
         }
-        SonaSingleChoiceDialog(
+        SonaOptionSheet(
             title = stringResource(R.string.general_log_level),
             options = options,
             selectedValue = state.settings.logLevel,
