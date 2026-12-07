@@ -324,8 +324,8 @@ private class FakeVocabPort : VocabularyConfigPort {
     override suspend fun deleteSummaryCustomTemplate(id: String) {}
     override suspend fun resolveTermsForProject(projectId: String?, projectName: String?) =
         ResolvedVocabularyTerms(
-            hotwords = listOf("Sona"),
-            hotwordsText = "Sona",
+            hotwords = listOf("Sona :2.0"),
+            hotwordsText = "Sona :2.0",
             replacementRuleSets = listOf(
                 TextReplacementSet(
                     id = "s1",

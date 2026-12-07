@@ -847,4 +847,9 @@
     <string name="vocabulary_invalid_weight">權重必須為正數</string>
     <string name="llm_translate_with_target">%1$s (%2$s)</string>
     <string name="llm_source_language_value">%1$s: %2$s</string>
+    <string name="llm_reasoning_budget">思考 Token 預算</string>
+    <string name="llm_reasoning_budget_range">範圍：%1$d–%2$d tokens</string>
+    <string name="llm_builtin_reasoning_hint">內建深度思考（無需額外設定）</string>
+    <string name="llm_search_models">搜尋模型</string>
+    <string name="llm_show_all_models">顯示全部（%1$d）</string>
 </resources>

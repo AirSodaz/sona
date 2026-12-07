@@ -18,9 +18,12 @@ import uniffi.sona_uniffi_bind.FfiLlmCompletionResponse
 import uniffi.sona_uniffi_bind.FfiLlmConfig
 import uniffi.sona_uniffi_bind.FfiLlmExecutionMetadata
 import uniffi.sona_uniffi_bind.FfiLlmGenerateSourceV1
+import uniffi.sona_uniffi_bind.FfiLlmModality
 import uniffi.sona_uniffi_bind.FfiLlmModelSummary
 import uniffi.sona_uniffi_bind.FfiLlmModelsRequestV1
+import uniffi.sona_uniffi_bind.FfiLlmReasoningMode
 import uniffi.sona_uniffi_bind.FfiLlmResponseFormatKind
+import uniffi.sona_uniffi_bind.FfiLlmThinkingLevel
 import uniffi.sona_uniffi_bind.FfiSecret
 import uniffi.sona_uniffi_bind.NoHandle
 import uniffi.sona_uniffi_bind.SonaCoreBindingException
@@ -79,14 +82,20 @@ class UniffiLlmCatalogAdapterTest {
                             knowledgeCutoff = null,
                             releaseDate = null,
                             lastUpdated = null,
-                            inputModalities = emptyList(),
-                            outputModalities = emptyList(),
+                            inputModalities = listOf(FfiLlmModality.TEXT, FfiLlmModality.IMAGE),
+                            outputModalities = listOf(FfiLlmModality.TEXT),
                             supportsMultimodal = true,
                             supportsTools = true,
                             supportsReasoning = false,
+                            supportsTemperature = true,
                             supportsStructuredOutput = true,
                             supportsPromptCaching = true,
                             metadataSources = emptyList(),
+                            reasoningMode = FfiLlmReasoningMode.Effort(
+                                supportedLevels = listOf(FfiLlmThinkingLevel.Low, FfiLlmThinkingLevel.High),
+                            ),
+                            tokenLimitKey = "max_completion_tokens",
+                            supportedThinkingLevels = listOf(FfiLlmThinkingLevel.Low, FfiLlmThinkingLevel.High),
                         ),
                     )
                 }
@@ -118,7 +127,15 @@ class UniffiLlmCatalogAdapterTest {
         )
         assertEquals(1, models.size)
         assertEquals("gpt-4.1", models.single().model)
-        assertEquals(1_000_000L, models.single().metadata?.contextWindow)
+        val meta = models.single().metadata!!
+        assertEquals(1_000_000L, meta.contextWindow)
+        assertEquals(true, meta.supportsTemperature)
+        assertEquals("max_completion_tokens", meta.tokenLimitKey)
+        assertEquals("effort", meta.reasoningMode?.type)
+        assertEquals(listOf("low", "high"), meta.reasoningMode?.supportedLevels)
+        assertEquals(listOf("low", "high"), meta.supportedThinkingLevels)
+        assertEquals(listOf("text", "image"), meta.inputModalities)
+        assertEquals(listOf("text"), meta.outputModalities)
         assertEquals("open_ai", capturedModelsReq?.providerId)
 
         val elapsed = catalogAdapter.testProviderConnection(

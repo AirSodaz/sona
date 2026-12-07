@@ -12,6 +12,7 @@ import com.sona.android.application.llm.LlmCustomProviderStrategy
 import com.sona.android.application.llm.LlmFeatureBinding
 import com.sona.android.application.llm.LlmFeatureSelections
 import com.sona.android.application.llm.LlmFeatureSlot
+import com.sona.android.application.llm.LlmModelCapabilities
 import com.sona.android.application.llm.LlmModelEntry
 import com.sona.android.application.llm.LlmModelMetadata
 import com.sona.android.application.llm.LlmProvider
@@ -262,7 +263,7 @@ class UniffiLlmConfigAdapter internal constructor(
                         id = id,
                         provider = canonical,
                         model = modelName,
-                        metadata = rawEntry.metadata ?: existingMeta,
+                        metadata = rawEntry.metadata?.mergeWith(existingMeta) ?: existingMeta,
                     )
                     if (id !in nextOrder) {
                         nextOrder += id
@@ -487,20 +488,23 @@ class UniffiLlmConfigAdapter internal constructor(
             descriptor != null && !descriptor.editableApiHost -> descriptor.defaultApiHost
             else -> providerSetting.apiHost.ifBlank { descriptor?.defaultApiHost.orEmpty() }
         }
-        val isBudgetMode = entry.metadata?.reasoningMode?.type == "budget"
-        val effectiveReasoningEnabled = binding.reasoningEnabled
+        val supportsReasoning = LlmModelCapabilities.supportsReasoning(entry)
+        val reasoningMode = entry.metadata?.reasoningMode
+        val effectiveReasoningEnabled = if (supportsReasoning) binding.reasoningEnabled else null
         val effectiveReasoningLevel = if (effectiveReasoningEnabled == true) {
-            if (isBudgetMode) {
-                binding.reasoningBudget?.takeIf { it > 0 }?.toString()
+            when (reasoningMode?.type) {
+                "none" -> null
+                "budget" -> (binding.reasoningBudget?.takeIf { it > 0 } ?: reasoningMode.defaultBudget)
+                    ?.toString()
                     ?: binding.reasoningLevel?.takeIf { it.isNotBlank() }
-                    ?: "medium"
-            } else {
-                binding.reasoningLevel?.takeIf { it.isNotBlank() } ?: "medium"
+                    ?: LlmModelCapabilities.defaultReasoningLevel(entry)
+                else -> binding.reasoningLevel?.takeIf { it.isNotBlank() }
+                    ?: LlmModelCapabilities.defaultReasoningLevel(entry)
             }
         } else {
             null
         }
-        val effectiveTemperature = if (entry.metadata?.supportsTemperature == false) {
+        val effectiveTemperature = if (!LlmModelCapabilities.supportsTemperature(entry)) {
             null
         } else {
             binding.temperature ?: DEFAULT_LLM_TEMPERATURE
@@ -671,10 +675,17 @@ class UniffiLlmConfigAdapter internal constructor(
             ?.let { type ->
                 LlmReasoningMode(
                     type = type,
-                    defaultLevel = reasoningModeObj["defaultLevel"]?.jsonPrimitive?.contentOrNull,
-                    defaultBudget = reasoningModeObj["defaultBudget"]?.jsonPrimitive?.intOrNull,
-                    minBudget = reasoningModeObj["minBudget"]?.jsonPrimitive?.intOrNull,
-                    maxBudget = reasoningModeObj["maxBudget"]?.jsonPrimitive?.intOrNull,
+                    defaultLevel = (reasoningModeObj["default_level"] ?: reasoningModeObj["defaultLevel"])
+                        ?.jsonPrimitive?.contentOrNull,
+                    defaultBudget = (reasoningModeObj["default_budget"] ?: reasoningModeObj["defaultBudget"])
+                        ?.jsonPrimitive?.intOrNull,
+                    minBudget = (reasoningModeObj["min_budget"] ?: reasoningModeObj["minBudget"])
+                        ?.jsonPrimitive?.intOrNull,
+                    maxBudget = (reasoningModeObj["max_budget"] ?: reasoningModeObj["maxBudget"])
+                        ?.jsonPrimitive?.intOrNull,
+                    supportedLevels = parseThinkingLevelList(
+                        reasoningModeObj["supported_levels"] ?: reasoningModeObj["supportedLevels"],
+                    ),
                 )
             }
         return LlmModelMetadata(
@@ -696,13 +707,23 @@ class UniffiLlmConfigAdapter internal constructor(
             supportsTemperature = obj["supportsTemperature"]?.jsonPrimitive?.booleanOrNull,
             reasoningMode = reasoningMode,
             tokenLimitKey = obj["tokenLimitKey"]?.jsonPrimitive?.contentOrNull,
-            supportedThinkingLevels = (obj["supportedThinkingLevels"] as? JsonArray)
-                ?.mapNotNull { it.jsonPrimitive.contentOrNull?.takeIf(String::isNotBlank) },
+            supportedThinkingLevels = parseThinkingLevelList(obj["supportedThinkingLevels"]),
             inputModalities = (obj["inputModalities"] as? JsonArray)
                 ?.mapNotNull { it.jsonPrimitive.contentOrNull?.takeIf(String::isNotBlank) },
             outputModalities = (obj["outputModalities"] as? JsonArray)
                 ?.mapNotNull { it.jsonPrimitive.contentOrNull?.takeIf(String::isNotBlank) },
         )
+    }
+
+    private fun parseThinkingLevelList(element: kotlinx.serialization.json.JsonElement?): List<String>? {
+        val array = element as? JsonArray ?: return null
+        return array.mapNotNull { item ->
+            when (item) {
+                is JsonPrimitive -> item.contentOrNull?.trim()?.takeIf(String::isNotEmpty)
+                is JsonObject -> item["mode"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf(String::isNotEmpty)
+                else -> null
+            }
+        }
     }
 
     private fun serializeLlmSettings(
@@ -837,26 +858,39 @@ class UniffiLlmConfigAdapter internal constructor(
         meta.supportsPromptCaching?.let { put("supportsPromptCaching", it) }
         meta.supportsTemperature?.let { put("supportsTemperature", it) }
         meta.reasoningMode?.let { rm ->
+            val existingRm = existingObj?.get("reasoningMode") as? JsonObject
             put(
                 "reasoningMode",
                 buildJsonObject {
+                    existingRm?.forEach { (key, value) ->
+                        if (key !in KNOWN_REASONING_MODE_KEYS) put(key, value)
+                    }
                     put("type", rm.type)
-                    rm.defaultLevel?.let { put("defaultLevel", it) }
-                    rm.defaultBudget?.let { put("defaultBudget", it) }
-                    rm.minBudget?.let { put("minBudget", it) }
-                    rm.maxBudget?.let { put("maxBudget", it) }
+                    rm.defaultLevel?.let { put("default_level", it) }
+                    rm.defaultBudget?.let { put("default_budget", it) }
+                    rm.minBudget?.let { put("min_budget", it) }
+                    rm.maxBudget?.let { put("max_budget", it) }
+                    rm.supportedLevels?.let { levels ->
+                        put("supported_levels", serializeThinkingLevelList(levels))
+                    }
                 },
             )
         }
         meta.tokenLimitKey?.let { put("tokenLimitKey", it) }
         meta.supportedThinkingLevels?.let { levels ->
-            put("supportedThinkingLevels", buildJsonArray { levels.forEach { add(JsonPrimitive(it)) } })
+            put("supportedThinkingLevels", serializeThinkingLevelList(levels))
         }
         meta.inputModalities?.let { list ->
             put("inputModalities", buildJsonArray { list.forEach { add(JsonPrimitive(it)) } })
         }
         meta.outputModalities?.let { list ->
             put("outputModalities", buildJsonArray { list.forEach { add(JsonPrimitive(it)) } })
+        }
+    }
+
+    private fun serializeThinkingLevelList(levels: List<String>): JsonArray = buildJsonArray {
+        levels.forEach { level ->
+            add(buildJsonObject { put("mode", level) })
         }
     }
 
@@ -927,6 +961,20 @@ class UniffiLlmConfigAdapter internal constructor(
             "supportedThinkingLevels",
             "inputModalities",
             "outputModalities",
+        )
+
+        private val KNOWN_REASONING_MODE_KEYS = setOf(
+            "type",
+            "default_level",
+            "defaultLevel",
+            "default_budget",
+            "defaultBudget",
+            "min_budget",
+            "minBudget",
+            "max_budget",
+            "maxBudget",
+            "supported_levels",
+            "supportedLevels",
         )
 
         private val KNOWN_SELECTION_KEYS = setOf(

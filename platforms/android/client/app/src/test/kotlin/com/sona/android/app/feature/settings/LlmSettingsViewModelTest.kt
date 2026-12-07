@@ -203,6 +203,29 @@ class LlmSettingsViewModelTest {
             assertEquals("/v1/responses", vm.state.value.draftProviderSetting.apiPath)
             assertEquals("https://gw2.example.com", vm.state.value.draftProviderSetting.apiHost)
         }
+
+    @Test
+    fun `persists draft host and api key when adding model directly`() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val repo = FakeLlmConfigurationPort(defaultProviders)
+            val runtime = FakeRuntimeCatalogPort()
+            val vm = LlmSettingsViewModel(repo, runtime)
+            advanceUntilIdle()
+
+            vm.openProvider("open_ai")
+            advanceUntilIdle()
+            vm.updateProviderSetting(LlmProviderSetting(apiHost = "https://custom-oa.example.com"))
+            vm.updateDraftApiKey("sk-draft-1")
+            vm.updateManualModelInput("gpt-4.1")
+            vm.addManualModel()
+            advanceUntilIdle()
+
+            assertEquals("https://custom-oa.example.com", vm.state.value.serviceSettings.providers["open_ai"]?.apiHost)
+            assertEquals("sk-draft-1", repo.loadApiKey("open_ai"))
+            assertEquals("", vm.state.value.draftApiKey)
+            assertTrue(vm.state.value.hasStoredApiKey)
+            assertTrue(vm.state.value.serviceSettings.models.containsKey("open_ai::gpt-4.1"))
+        }
 }
 
 private class FakeLlmConfigurationPort(

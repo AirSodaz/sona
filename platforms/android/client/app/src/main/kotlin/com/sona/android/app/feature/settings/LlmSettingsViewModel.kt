@@ -325,20 +325,8 @@ class LlmSettingsViewModel(
         viewModelScope.launch {
             mutableState.update { it.copy(saving = true, saved = false, errorMessage = null) }
             try {
-                repository.saveProviderConfiguration(
-                    providerId = providerId,
-                    setting = current.draftProviderSetting,
-                    apiKey = current.draftApiKey.takeIf { it.isNotBlank() },
-                    clearApiKey = current.clearStoredApiKey,
-                )
-                mutableState.update {
-                    it.copy(
-                        saving = false,
-                        saved = true,
-                        draftApiKey = "",
-                        hasStoredApiKey = it.hasStoredApiKey || current.draftApiKey.isNotBlank(),
-                    )
-                }
+                persistDraftProviderConfiguration(current, providerId, forceSave = true)
+                mutableState.update { it.copy(saving = false, saved = true) }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -364,15 +352,12 @@ class LlmSettingsViewModel(
         )
         viewModelScope.launch {
             try {
-                // Ensure provider exists before/alongside model addition.
-                if (!current.serviceSettings.providers.containsKey(providerId)) {
-                    repository.saveProviderConfiguration(providerId, current.draftProviderSetting)
-                }
+                val effectiveApiKey = current.draftApiKey.ifBlank { repository.loadApiKey(providerId).orEmpty() }
+                persistDraftProviderConfiguration(current, providerId, forceSave = false)
                 repository.upsertProviderModels(providerId, listOf(entry))
                 val updatedMeta = runtimeCatalog?.let { catalog ->
-                    val key = current.draftApiKey.ifBlank { repository.loadApiKey(providerId).orEmpty() }
                     runCatching {
-                        catalog.describeModel(providerId, current.draftProviderSetting, modelName, key)
+                        catalog.describeModel(providerId, current.draftProviderSetting, modelName, effectiveApiKey)
                     }.getOrNull()
                 }
                 if (updatedMeta != null) {
@@ -399,9 +384,7 @@ class LlmSettingsViewModel(
         viewModelScope.launch {
             try {
                 if (enabled) {
-                    if (!current.serviceSettings.providers.containsKey(providerId)) {
-                        repository.saveProviderConfiguration(providerId, current.draftProviderSetting)
-                    }
+                    persistDraftProviderConfiguration(current, providerId, forceSave = false)
                     repository.upsertProviderModels(
                         providerId,
                         listOf(
@@ -422,6 +405,44 @@ class LlmSettingsViewModel(
                 throw error
             } catch (error: Exception) {
                 mutableState.update { it.copy(errorMessage = error.message) }
+            }
+        }
+    }
+
+    private suspend fun persistDraftProviderConfiguration(
+        current: LlmSettingsUiState,
+        providerId: String,
+        forceSave: Boolean,
+    ) {
+        val existingSetting = current.serviceSettings.providers[providerId]
+        val hasPendingChanges = existingSetting == null ||
+            existingSetting != current.draftProviderSetting ||
+            current.draftApiKey.isNotBlank() ||
+            current.clearStoredApiKey
+        if (!forceSave && !hasPendingChanges) {
+            return
+        }
+        val keyInput = current.draftApiKey.takeIf { it.isNotBlank() }
+        val cleared = current.clearStoredApiKey && keyInput == null
+        repository.saveProviderConfiguration(
+            providerId = providerId,
+            setting = current.draftProviderSetting,
+            apiKey = keyInput,
+            clearApiKey = current.clearStoredApiKey,
+        )
+        mutableState.update {
+            if (it.editingProviderId == providerId) {
+                it.copy(
+                    draftApiKey = "",
+                    clearStoredApiKey = false,
+                    hasStoredApiKey = when {
+                        keyInput != null -> true
+                        cleared -> false
+                        else -> it.hasStoredApiKey
+                    },
+                )
+            } else {
+                it
             }
         }
     }

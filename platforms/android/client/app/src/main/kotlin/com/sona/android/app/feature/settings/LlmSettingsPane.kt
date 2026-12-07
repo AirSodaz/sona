@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -80,6 +81,7 @@ import com.sona.android.application.llm.LlmCustomProviderStrategy
 import com.sona.android.application.llm.LlmFailureCategory
 import com.sona.android.application.llm.LlmFeatureBinding
 import com.sona.android.application.llm.LlmFeatureSlot
+import com.sona.android.application.llm.LlmModelCapabilities
 import com.sona.android.application.llm.LlmModelMetadata
 import com.sona.android.application.llm.LlmProviderCatalog
 import com.sona.android.application.llm.LlmProviderCategory
@@ -100,19 +102,23 @@ internal fun LlmSettingsPane(
 
     val catalog = state.catalog
     val configuredProviders = remember(catalog, state.serviceSettings, state.configuredCredentialIds) {
-        catalog.filter { state.isProviderConfigured(it) }
+        catalog.filter { it.id != "google_translate_free" && state.isProviderConfigured(it) }
     }
-    val customCatalog = remember(catalog) {
-        catalog.filter { it.isCustom }
+    val configuredIds = remember(configuredProviders) {
+        configuredProviders.mapTo(mutableSetOf()) { it.id }
     }
-    val unconfiguredBuiltinLlm = remember(catalog, configuredProviders) {
-        val configuredIds = configuredProviders.mapTo(mutableSetOf()) { it.id }
+    val customCatalog = remember(catalog, configuredIds) {
+        catalog.filter { it.isCustom && it.id !in configuredIds }
+    }
+    val unconfiguredBuiltinLlm = remember(catalog, configuredIds) {
         catalog.filter {
             !it.isCustom && it.category == LlmProviderCategory.LLM && it.id !in configuredIds
         }
     }
-    val translationProviders = remember(catalog) {
-        catalog.filter { !it.isCustom && it.category == LlmProviderCategory.TRANSLATION }
+    val translationProviders = remember(catalog, configuredIds) {
+        catalog.filter {
+            !it.isCustom && it.category == LlmProviderCategory.TRANSLATION && it.id !in configuredIds
+        }
     }
 
     Column(
@@ -141,6 +147,8 @@ internal fun LlmSettingsPane(
                     val isTranslationOnly = LlmProviderCatalog.isTranslationOnlyProvider(entry.provider)
                     if (isTranslationOnly) {
                         providerLabel
+                    } else if (!LlmModelCapabilities.supportsTemperature(entry)) {
+                        "${entry.model} ($providerLabel)"
                     } else {
                         val temp = binding.temperature ?: DEFAULT_LLM_TEMPERATURE
                         val tempText = "%.1f".format(java.util.Locale.US, temp)
@@ -207,20 +215,22 @@ internal fun LlmSettingsPane(
         Spacer(Modifier.height(22.dp))
 
         // Group 4: Translation-only Providers
-        SettingsCategoryHeader(title = stringResource(R.string.llm_providers_translation_header))
-        InsetGroupedCard {
-            translationProviders.forEachIndexed { index, descriptor ->
-                if (index > 0) TwoLineItemDivider(startIndent = 18.dp)
-                ProviderSummaryRow(
-                    descriptor = descriptor,
-                    modelCount = if (state.isProviderConfigured(descriptor)) 1 else 0,
-                    testState = state.testStates[descriptor.id],
-                    onClick = { actions.onOpenProvider(descriptor.id) },
-                )
+        if (translationProviders.isNotEmpty()) {
+            SettingsCategoryHeader(title = stringResource(R.string.llm_providers_translation_header))
+            InsetGroupedCard {
+                translationProviders.forEachIndexed { index, descriptor ->
+                    if (index > 0) TwoLineItemDivider(startIndent = 18.dp)
+                    ProviderSummaryRow(
+                        descriptor = descriptor,
+                        modelCount = if (state.isProviderConfigured(descriptor)) 1 else 0,
+                        testState = state.testStates[descriptor.id],
+                        onClick = { actions.onOpenProvider(descriptor.id) },
+                    )
+                }
             }
-        }
 
-        Spacer(Modifier.height(22.dp))
+            Spacer(Modifier.height(22.dp))
+        }
 
         // Group 5: Built-in Remote LLM Providers
         if (unconfiguredBuiltinLlm.isNotEmpty()) {
@@ -401,11 +411,30 @@ private fun FeatureBindingSheet(
     var reasoningLevel by remember(binding) {
         mutableStateOf(binding.reasoningLevel ?: LlmReasoningLevel.MEDIUM.wireValue)
     }
+    var reasoningBudgetText by remember(binding) {
+        mutableStateOf(binding.reasoningBudget?.toString().orEmpty())
+    }
+
+    val selectedEntry = selectedModelId?.let { id -> availableModels.firstOrNull { it.id == id } }
+    val supportsTemperature = LlmModelCapabilities.supportsTemperature(selectedEntry)
+    val supportsReasoning = LlmModelCapabilities.supportsReasoning(selectedEntry)
+    val reasoningMode = selectedEntry?.metadata?.reasoningMode
+    val supportedLevels = LlmModelCapabilities.supportedReasoningLevels(selectedEntry)
+    val isBudgetMode = reasoningMode?.type == "budget"
+    val minBudget = reasoningMode?.minBudget ?: 1024
+    val maxBudget = reasoningMode?.maxBudget ?: 65536
+    val defaultBudget = reasoningMode?.defaultBudget ?: 8192
+    val trimmedBudget = reasoningBudgetText.trim()
+    val parsedBudget = trimmedBudget.toIntOrNull()
+    val isBudgetValid = !supportsReasoning || !reasoningEnabled || !isBudgetMode ||
+        trimmedBudget.isEmpty() ||
+        (parsedBudget != null && parsedBudget in minBudget..maxBudget)
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -433,7 +462,11 @@ private fun FeatureBindingSheet(
                 ) {
                     FilterChip(
                         selected = selectedModelId == null,
-                        onClick = { selectedModelId = null },
+                        onClick = {
+                            selectedModelId = null
+                            temperatureEnabled = false
+                            reasoningEnabled = false
+                        },
                         label = { Text(stringResource(R.string.llm_not_bound)) },
                     )
                     availableModels.forEach { entry ->
@@ -441,23 +474,38 @@ private fun FeatureBindingSheet(
                         val label = if (entry.model == entry.provider) pName else "${entry.model} · $pName"
                         FilterChip(
                             selected = selectedModelId == entry.id,
-                            onClick = { selectedModelId = entry.id },
+                            onClick = {
+                                if (selectedModelId != entry.id) {
+                                    selectedModelId = entry.id
+                                    if (!LlmModelCapabilities.supportsTemperature(entry)) {
+                                        temperatureEnabled = false
+                                    }
+                                    if (!LlmModelCapabilities.supportsReasoning(entry)) {
+                                        reasoningEnabled = false
+                                    } else {
+                                        val nextSupported = LlmModelCapabilities.supportedReasoningLevels(entry)
+                                        if (nextSupported.none { it.wireValue == reasoningLevel }) {
+                                            reasoningLevel = LlmModelCapabilities.defaultReasoningLevel(entry)
+                                        }
+                                        val nextMode = entry.metadata?.reasoningMode
+                                        if (nextMode?.type == "budget") {
+                                            val currentBudget = reasoningBudgetText.trim().toIntOrNull()
+                                            val nextMin = nextMode.minBudget ?: 1024
+                                            val nextMax = nextMode.maxBudget ?: 65536
+                                            if (currentBudget == null || currentBudget !in nextMin..nextMax) {
+                                                reasoningBudgetText = (nextMode.defaultBudget ?: 8192).toString()
+                                            }
+                                        }
+                                    }
+                                }
+                            },
                             label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         )
                     }
                 }
             }
 
-            val showLlmParams = if (slot != LlmFeatureSlot.TRANSLATION) {
-                true
-            } else {
-                selectedModelId?.let { id ->
-                    availableModels.firstOrNull { it.id == id }?.let {
-                        !LlmProviderCatalog.isTranslationOnlyProvider(it.provider)
-                    }
-                } == true
-            }
-            if (showLlmParams) {
+            if (supportsTemperature) {
                 // Temperature
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -485,7 +533,9 @@ private fun FeatureBindingSheet(
                         steps = 19,
                     )
                 }
+            }
 
+            if (supportsReasoning) {
                 // Reasoning
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -498,25 +548,68 @@ private fun FeatureBindingSheet(
                     )
                     Switch(
                         checked = reasoningEnabled,
-                        onCheckedChange = { reasoningEnabled = it },
+                        onCheckedChange = { enabled ->
+                            reasoningEnabled = enabled
+                            if (enabled && isBudgetMode && reasoningBudgetText.isBlank()) {
+                                reasoningBudgetText = defaultBudget.toString()
+                            }
+                        },
                     )
                 }
                 if (reasoningEnabled) {
-                    Text(
-                        text = stringResource(R.string.llm_reasoning_level),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        LlmReasoningLevel.entries.forEach { level ->
-                            FilterChip(
-                                selected = reasoningLevel == level.wireValue,
-                                onClick = { reasoningLevel = level.wireValue },
-                                label = { Text(reasoningLevelLabel(level)) },
+                    when (reasoningMode?.type) {
+                        "none" -> {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.llm_builtin_reasoning_hint),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                )
+                            }
+                        }
+                        "budget" -> {
+                            OutlinedTextField(
+                                value = reasoningBudgetText,
+                                onValueChange = { reasoningBudgetText = it },
+                                label = { Text(stringResource(R.string.llm_reasoning_budget)) },
+                                placeholder = { Text(defaultBudget.toString()) },
+                                isError = !isBudgetValid,
+                                supportingText = {
+                                    Text(stringResource(R.string.llm_reasoning_budget_range, minBudget, maxBudget))
+                                },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.fillMaxWidth(),
                             )
+                        }
+                        else -> {
+                            val activeLevel = if (supportedLevels.any { it.wireValue == reasoningLevel }) {
+                                reasoningLevel
+                            } else {
+                                LlmModelCapabilities.defaultReasoningLevel(selectedEntry)
+                            }
+                            Text(
+                                text = stringResource(R.string.llm_reasoning_level),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                supportedLevels.forEach { level ->
+                                    FilterChip(
+                                        selected = activeLevel == level.wireValue,
+                                        onClick = { reasoningLevel = level.wireValue },
+                                        label = { Text(reasoningLevelLabel(level)) },
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -524,16 +617,33 @@ private fun FeatureBindingSheet(
 
             Button(
                 onClick = {
+                    val effectiveTemp = if (supportsTemperature && temperatureEnabled) temperatureValue else null
+                    val effectiveReasoning = if (supportsReasoning) reasoningEnabled else null
+                    val effectiveBudget = if (effectiveReasoning == true && isBudgetMode) {
+                        parsedBudget?.takeIf { it > 0 } ?: defaultBudget
+                    } else {
+                        null
+                    }
+                    val effectiveLevel = if (effectiveReasoning == true && reasoningMode?.type != "none" && !isBudgetMode) {
+                        if (supportedLevels.any { it.wireValue == reasoningLevel }) {
+                            reasoningLevel
+                        } else {
+                            LlmModelCapabilities.defaultReasoningLevel(selectedEntry)
+                        }
+                    } else {
+                        null
+                    }
                     onSave(
                         binding.copy(
                             modelId = selectedModelId,
-                            temperature = if (temperatureEnabled) temperatureValue else null,
-                            reasoningEnabled = reasoningEnabled,
-                            reasoningLevel = if (reasoningEnabled) reasoningLevel else null,
+                            temperature = effectiveTemp,
+                            reasoningEnabled = effectiveReasoning,
+                            reasoningLevel = effectiveLevel,
+                            reasoningBudget = effectiveBudget,
                         ),
                     )
                 },
-                enabled = !saving,
+                enabled = !saving && isBudgetValid,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(stringResource(R.string.llm_save))
@@ -554,6 +664,8 @@ private fun ProviderConfigSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var apiKeyVisible by rememberSaveable(descriptor.id) { mutableStateOf(false) }
+    var discoveredModelSearch by rememberSaveable(descriptor.id) { mutableStateOf("") }
+    var showAllDiscovered by rememberSaveable(descriptor.id) { mutableStateOf(false) }
     val setting = state.draftProviderSetting
     val testState = state.testStates[descriptor.id]
 
@@ -792,11 +904,35 @@ private fun ProviderConfigSheet(
 
                 if (state.discoveredModels.isNotEmpty()) {
                     val configuredSet = configuredModels.mapTo(mutableSetOf()) { it.model }
+                    if (state.discoveredModels.size > 8) {
+                        OutlinedTextField(
+                            value = discoveredModelSearch,
+                            onValueChange = { discoveredModelSearch = it },
+                            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                            placeholder = { Text(stringResource(R.string.llm_search_models)) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    val query = discoveredModelSearch.trim().lowercase()
+                    val filteredDiscovered = if (query.isEmpty()) {
+                        state.discoveredModels
+                    } else {
+                        state.discoveredModels.filter { item ->
+                            item.model.lowercase().contains(query) ||
+                                item.metadata?.displayName?.lowercase()?.contains(query) == true
+                        }
+                    }
+                    val visibleDiscovered = if (showAllDiscovered || query.isNotEmpty()) {
+                        filteredDiscovered
+                    } else {
+                        filteredDiscovered.take(30)
+                    }
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        state.discoveredModels.take(30).forEach { discovered ->
+                        visibleDiscovered.forEach { discovered ->
                             val enabled = discovered.model in configuredSet
                             FilterChip(
                                 selected = enabled,
@@ -808,6 +944,11 @@ private fun ProviderConfigSheet(
                                     null
                                 },
                             )
+                        }
+                    }
+                    if (!showAllDiscovered && query.isEmpty() && filteredDiscovered.size > 30) {
+                        TextButton(onClick = { showAllDiscovered = true }) {
+                            Text(stringResource(R.string.llm_show_all_models, filteredDiscovered.size))
                         }
                     }
                 }

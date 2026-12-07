@@ -15,6 +15,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
@@ -113,16 +115,16 @@ class UniffiLlmConfigAdapterTest {
                 providerId = custom.id,
                 entries = listOf(
                     LlmModelEntry(
-                        id = UniffiLlmConfigAdapter.modelEntryId(custom.id, "o3-mini"),
+                        id = UniffiLlmConfigAdapter.modelEntryId(custom.id, "gemini-2.5-pro"),
                         provider = custom.id,
-                        model = "o3-mini",
+                        model = "gemini-2.5-pro",
                     ),
                 ),
             )
             adapter.saveFeatureBinding(
                 slot = LlmFeatureSlot.SUMMARY,
                 binding = LlmFeatureBinding(
-                    modelId = UniffiLlmConfigAdapter.modelEntryId(custom.id, "o3-mini"),
+                    modelId = UniffiLlmConfigAdapter.modelEntryId(custom.id, "gemini-2.5-pro"),
                     temperature = 0.2f,
                     reasoningEnabled = true,
                     reasoningLevel = "high",
@@ -134,7 +136,7 @@ class UniffiLlmConfigAdapterTest {
             val summaryCfg = adapter.resolveConfigForFeature(LlmFeatureSlot.SUMMARY)
             assertNotNull(summaryCfg)
             assertEquals(custom.id, summaryCfg!!.providerId)
-            assertEquals("o3-mini", summaryCfg.model)
+            assertEquals("gemini-2.5-pro", summaryCfg.model)
             assertEquals("openai_responses", summaryCfg.strategy)
             assertEquals("/v1/responses", summaryCfg.apiPath)
             assertEquals(0.2f, summaryCfg.temperature)
@@ -175,7 +177,16 @@ class UniffiLlmConfigAdapterTest {
                         "metadataOverrides": { "contextWindow": 200000 },
                         "metadata": {
                           "supportsReasoning": true,
-                          "reasoningMode": { "type": "budget", "defaultBudget": 2048 },
+                          "supportsTemperature": false,
+                          "reasoningMode": {
+                            "type": "budget",
+                            "min_budget": 1024,
+                            "max_budget": 32000,
+                            "default_budget": 2048,
+                            "extraRmField": "keep-rm"
+                          },
+                          "supportedThinkingLevels": [{"mode": "low"}, {"mode": "high"}],
+                          "tokenLimitKey": "max_tokens",
                           "metadataSources": ["models.dev"]
                         }
                       }
@@ -205,13 +216,28 @@ class UniffiLlmConfigAdapterTest {
                 slot = LlmFeatureSlot.SUMMARY,
                 binding = LlmFeatureBinding(
                     modelId = "anthropic::claude-3-7",
+                    temperature = 0.7f,
                     reasoningEnabled = true,
                     reasoningLevel = "high",
                     reasoningBudget = 4096,
                 ),
             )
+            // Partial refresh without reasoningMode/supportsTemperature must merge, not wipe synced fields
+            adapter.upsertProviderModels(
+                providerId = "anthropic",
+                entries = listOf(
+                    LlmModelEntry(
+                        id = "anthropic::claude-3-7",
+                        provider = "anthropic",
+                        model = "claude-3-7",
+                        source = "provider",
+                        metadata = LlmModelMetadata(contextWindow = 200_000L),
+                    ),
+                ),
+            )
             val resolved = adapter.resolveConfigForFeature(LlmFeatureSlot.SUMMARY)
             assertEquals("4096", resolved?.reasoningLevel)
+            assertNull(resolved?.temperature)
 
             val savedRoot = Json.parseToJsonElement(storedJson!!).jsonObject["llmSettings"]!!.jsonObject
             assertEquals(
@@ -220,7 +246,18 @@ class UniffiLlmConfigAdapterTest {
             )
             val savedModel = savedRoot["models"]!!.jsonObject["anthropic::claude-3-7"]!!.jsonObject
             assertTrue(savedModel.containsKey("metadataOverrides"))
-            assertTrue(savedModel["metadata"]!!.jsonObject.containsKey("metadataSources"))
+            val savedMeta = savedModel["metadata"]!!.jsonObject
+            assertTrue(savedMeta.containsKey("metadataSources"))
+            val savedRm = savedMeta["reasoningMode"]!!.jsonObject
+            assertEquals("budget", savedRm["type"]!!.jsonPrimitive.content)
+            assertEquals(1024, savedRm["min_budget"]!!.jsonPrimitive.intOrNull)
+            assertEquals(32000, savedRm["max_budget"]!!.jsonPrimitive.intOrNull)
+            assertEquals(2048, savedRm["default_budget"]!!.jsonPrimitive.intOrNull)
+            assertEquals("keep-rm", savedRm["extraRmField"]!!.jsonPrimitive.content)
+            assertEquals(
+                "low",
+                savedMeta["supportedThinkingLevels"]!!.jsonArray.first().jsonObject["mode"]!!.jsonPrimitive.content,
+            )
         }
 
     @Test
@@ -246,5 +283,79 @@ class UniffiLlmConfigAdapterTest {
             assertNull(adapter.resolveConfigForFeature(LlmFeatureSlot.SUMMARY))
             assertNull(adapter.resolveConfigForFeature(LlmFeatureSlot.TRANSLATION))
             assertNull(adapter.resolveConfigForFeature(LlmFeatureSlot.POLISH))
+        }
+
+    @Test
+    fun `gates unsupported reasoning or temperature and handles builtin none reasoning mode`() =
+        runTest {
+            var storedJson: String? = null
+            val store = UniffiAppConfigStore(
+                appDataDir = "/data/test",
+                onLocalChange = {},
+                bindings = object : UniffiAppConfigBindings {
+                    override fun loadConfigJson(appDataDir: String): String? = storedJson
+                    override fun saveConfigJson(appDataDir: String, configJson: String) {
+                        storedJson = configJson
+                    }
+                },
+            )
+            val adapter = UniffiLlmConfigAdapter(
+                appConfigStore = store,
+                credentialStore = FakeCredentialStore(),
+                catalogLoader = UniffiLlmProviderCatalogLoader {
+                    listOf(
+                        LlmProvider("open_ai", apiHost = "https://api.openai.com", strategy = "OPEN_AI"),
+                        LlmProvider("deep_seek", apiHost = "https://api.deepseek.com", strategy = "DEEP_SEEK"),
+                    )
+                },
+            )
+            adapter.upsertProviderModels(
+                providerId = "open_ai",
+                entries = listOf(
+                    LlmModelEntry(id = "open_ai::gpt-4o", provider = "open_ai", model = "gpt-4o"),
+                ),
+            )
+            adapter.saveFeatureBinding(
+                slot = LlmFeatureSlot.POLISH,
+                binding = LlmFeatureBinding(
+                    modelId = "open_ai::gpt-4o",
+                    temperature = 0.5f,
+                    reasoningEnabled = true,
+                    reasoningLevel = "high",
+                ),
+            )
+            val polishCfg = adapter.resolveConfigForFeature(LlmFeatureSlot.POLISH)
+            assertEquals(0.5f, polishCfg?.temperature)
+            assertNull(polishCfg?.reasoningEnabled)
+            assertNull(polishCfg?.reasoningLevel)
+
+            adapter.upsertProviderModels(
+                providerId = "deep_seek",
+                entries = listOf(
+                    LlmModelEntry(
+                        id = "deep_seek::deepseek-reasoner",
+                        provider = "deep_seek",
+                        model = "deepseek-reasoner",
+                        metadata = LlmModelMetadata(
+                            supportsReasoning = true,
+                            supportsTemperature = false,
+                            reasoningMode = com.sona.android.application.llm.LlmReasoningMode(type = "none"),
+                        ),
+                    ),
+                ),
+            )
+            adapter.saveFeatureBinding(
+                slot = LlmFeatureSlot.SUMMARY,
+                binding = LlmFeatureBinding(
+                    modelId = "deep_seek::deepseek-reasoner",
+                    temperature = 0.9f,
+                    reasoningEnabled = true,
+                    reasoningLevel = "high",
+                ),
+            )
+            val summaryCfg = adapter.resolveConfigForFeature(LlmFeatureSlot.SUMMARY)
+            assertNull(summaryCfg?.temperature)
+            assertEquals(true, summaryCfg?.reasoningEnabled)
+            assertNull(summaryCfg?.reasoningLevel)
         }
 }

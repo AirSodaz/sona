@@ -59,4 +59,39 @@ class LlmCatalogTest {
         )
         assertNotNull(LlmProviderCatalog.findDescriptor("custom-1", builtins, custom))
     }
+
+    @Test
+    fun infersModelCapabilitiesAndMergesMetadataPreservingSyncedFields() {
+        val reasoningEntry = LlmModelEntry(
+            id = "open_ai::o3-mini",
+            provider = "open_ai",
+            model = "o3-mini",
+        )
+        assertTrue(LlmModelCapabilities.supportsReasoning(reasoningEntry))
+        assertFalse(LlmModelCapabilities.supportsTemperature(reasoningEntry))
+        assertEquals(
+            listOf(LlmReasoningLevel.LOW, LlmReasoningLevel.MEDIUM, LlmReasoningLevel.HIGH),
+            LlmModelCapabilities.supportedReasoningLevels(reasoningEntry),
+        )
+
+        val chatEntry = LlmModelEntry(
+            id = "open_ai::gpt-4o",
+            provider = "open_ai",
+            model = "gpt-4o",
+        )
+        assertFalse(LlmModelCapabilities.supportsReasoning(chatEntry))
+        assertTrue(LlmModelCapabilities.supportsTemperature(chatEntry))
+
+        val synced = LlmModelMetadata(
+            supportsTemperature = false,
+            reasoningMode = LlmReasoningMode(type = "budget", minBudget = 1024, maxBudget = 32000, defaultBudget = 4096),
+            tokenLimitKey = "max_completion_tokens",
+        )
+        val refreshed = LlmModelMetadata(contextWindow = 200_000L)
+        val merged = refreshed.mergeWith(synced)
+        assertEquals(200_000L, merged.contextWindow)
+        assertEquals(false, merged.supportsTemperature)
+        assertEquals(4096, merged.reasoningMode?.defaultBudget)
+        assertEquals("max_completion_tokens", merged.tokenLimitKey)
+    }
 }

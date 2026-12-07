@@ -847,4 +847,9 @@
     <string name="vocabulary_invalid_weight">重みは正の数値を入力してください</string>
     <string name="llm_translate_with_target">%1$s (%2$s)</string>
     <string name="llm_source_language_value">%1$s: %2$s</string>
+    <string name="llm_reasoning_budget">思考トークン上限</string>
+    <string name="llm_reasoning_budget_range">範囲：%1$d〜%2$d トークン</string>
+    <string name="llm_builtin_reasoning_hint">組み込みの深い推論（設定不要）</string>
+    <string name="llm_search_models">モデルを検索</string>
+    <string name="llm_show_all_models">すべて表示（%1$d）</string>
 </resources>

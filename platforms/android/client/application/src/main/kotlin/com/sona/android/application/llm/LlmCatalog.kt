@@ -91,6 +91,7 @@ data class LlmReasoningMode(
     val defaultBudget: Int? = null,
     val minBudget: Int? = null,
     val maxBudget: Int? = null,
+    val supportedLevels: List<String>? = null,
 )
 
 data class LlmModelMetadata(
@@ -115,7 +116,42 @@ data class LlmModelMetadata(
     val supportedThinkingLevels: List<String>? = null,
     val inputModalities: List<String>? = null,
     val outputModalities: List<String>? = null,
-)
+) {
+    /**
+     * Merges newly discovered metadata with previously persisted/synced metadata so
+     * partial refreshes never erase Desktop-synced fields such as `reasoningMode` or
+     * `supportsTemperature`.
+     */
+    fun mergeWith(fallback: LlmModelMetadata?): LlmModelMetadata {
+        if (fallback == null) return this
+        return LlmModelMetadata(
+            displayName = displayName ?: fallback.displayName,
+            inputPrice = inputPrice ?: fallback.inputPrice,
+            outputPrice = outputPrice ?: fallback.outputPrice,
+            cacheReadPrice = cacheReadPrice ?: fallback.cacheReadPrice,
+            cacheWritePrice = cacheWritePrice ?: fallback.cacheWritePrice,
+            contextWindow = contextWindow ?: fallback.contextWindow,
+            maxOutputTokens = maxOutputTokens ?: fallback.maxOutputTokens,
+            knowledgeCutoff = knowledgeCutoff ?: fallback.knowledgeCutoff,
+            releaseDate = releaseDate ?: fallback.releaseDate,
+            lastUpdated = lastUpdated ?: fallback.lastUpdated,
+            supportsMultimodal = supportsMultimodal ?: fallback.supportsMultimodal,
+            supportsTools = supportsTools ?: fallback.supportsTools,
+            supportsReasoning = supportsReasoning ?: fallback.supportsReasoning,
+            supportsStructuredOutput = supportsStructuredOutput ?: fallback.supportsStructuredOutput,
+            supportsPromptCaching = supportsPromptCaching ?: fallback.supportsPromptCaching,
+            supportsTemperature = supportsTemperature ?: fallback.supportsTemperature,
+            reasoningMode = reasoningMode ?: fallback.reasoningMode,
+            tokenLimitKey = tokenLimitKey ?: fallback.tokenLimitKey,
+            supportedThinkingLevels = supportedThinkingLevels?.takeIf { it.isNotEmpty() }
+                ?: fallback.supportedThinkingLevels,
+            inputModalities = inputModalities?.takeIf { it.isNotEmpty() }
+                ?: fallback.inputModalities,
+            outputModalities = outputModalities?.takeIf { it.isNotEmpty() }
+                ?: fallback.outputModalities,
+        )
+    }
+}
 
 data class LlmDiscoveredModel(
     val model: String,
@@ -447,5 +483,140 @@ object LlmProviderCatalog {
         } else {
             ""
         }
+    }
+}
+
+object LlmModelCapabilities {
+    private fun coreModelName(model: String): String {
+        val lower = model.trim().lowercase()
+        return lower.substringAfterLast('/').replace('.', '-')
+    }
+
+    fun supportsReasoning(entry: LlmModelEntry?): Boolean {
+        if (entry == null) return false
+        val modelName = entry.model.trim()
+        if (modelName.isEmpty()) return false
+        entry.metadata?.supportsReasoning?.let { return it }
+        if (LlmProviderCatalog.isTranslationOnlyProvider(entry.provider)) return false
+        val core = coreModelName(modelName)
+        return core.startsWith("o1") ||
+            core.startsWith("o3") ||
+            core.startsWith("o4") ||
+            core.startsWith("gpt-5") ||
+            core.startsWith("gpt-6") ||
+            core.contains("deepseek-reasoner") ||
+            core.contains("deepseek-r1") ||
+            core.contains("claude-3-7") ||
+            core.contains("claude-opus-5") ||
+            core.contains("claude-5") ||
+            core.contains("claude-sonnet-5") ||
+            core.contains("claude-fable-5") ||
+            core.contains("claude-sonnet-4") ||
+            core.contains("claude-opus-4") ||
+            core.contains("claude-4") ||
+            core.contains("gemini-2-5") ||
+            core.contains("gemini-3") ||
+            core.contains("gemma-4") ||
+            core.contains("qwq") ||
+            core.contains("qwen3") ||
+            core.contains("qwen-3") ||
+            core.contains("thinking") ||
+            core.contains("reasoner")
+    }
+
+    fun supportsTemperature(entry: LlmModelEntry?): Boolean {
+        if (entry == null) return false
+        val modelName = entry.model.trim()
+        if (modelName.isEmpty()) return false
+        entry.metadata?.supportsTemperature?.let { return it }
+        if (LlmProviderCatalog.isTranslationOnlyProvider(entry.provider)) return false
+        val core = coreModelName(modelName)
+        return !(
+            core.startsWith("o1") ||
+                core.startsWith("o3") ||
+                core.startsWith("o4") ||
+                core.startsWith("gpt-5") ||
+                core.startsWith("gpt-6") ||
+                core.contains("deepseek-reasoner") ||
+                core.contains("deepseek-r1") ||
+                core.contains("claude-opus-5") ||
+                core.contains("claude-5") ||
+                core.contains("claude-sonnet-5") ||
+                core.contains("claude-fable-5") ||
+                core.contains("claude-sonnet-4-6") ||
+                core.contains("claude-opus-4-6") ||
+                core.contains("claude-3-7") ||
+                core.contains("claude-4-5") ||
+                core.contains("qwq") ||
+                core.contains("reasoner")
+            )
+    }
+
+    fun supportedReasoningLevels(entry: LlmModelEntry?): List<LlmReasoningLevel> {
+        val mode = entry?.metadata?.reasoningMode
+        val modeLevels = mode?.supportedLevels
+            ?.takeIf { mode.type == "effort" || mode.type == "hybrid" }
+            ?.mapNotNull { LlmReasoningLevel.fromWire(it) }
+            .orEmpty()
+        if (modeLevels.isNotEmpty()) return modeLevels
+
+        val metaLevels = entry?.metadata?.supportedThinkingLevels
+            ?.mapNotNull { LlmReasoningLevel.fromWire(it) }
+            .orEmpty()
+        if (metaLevels.isNotEmpty()) return metaLevels
+
+        val core = coreModelName(entry?.model.orEmpty())
+        return when {
+            core.contains("claude-opus-5") ||
+                core.contains("claude-5") ||
+                core.contains("claude-sonnet-5") ||
+                core.contains("claude-fable-5") ||
+                core.contains("claude-sonnet-4-6") ||
+                core.contains("claude-opus-4-6") ||
+                core.contains("qwen3") ||
+                core.contains("qwen-3") -> listOf(
+                LlmReasoningLevel.LOW,
+                LlmReasoningLevel.MEDIUM,
+                LlmReasoningLevel.HIGH,
+                LlmReasoningLevel.XHIGH,
+                LlmReasoningLevel.MAX,
+            )
+            core.contains("claude-3-7") ||
+                core.contains("claude-sonnet-4-5") ||
+                core.contains("claude-opus-4-5") ||
+                core.contains("gemini-2-5") ||
+                core.contains("gemini-3") -> listOf(
+                LlmReasoningLevel.MINIMAL,
+                LlmReasoningLevel.LOW,
+                LlmReasoningLevel.MEDIUM,
+                LlmReasoningLevel.HIGH,
+                LlmReasoningLevel.XHIGH,
+                LlmReasoningLevel.MAX,
+            )
+            core.startsWith("o1") || core.startsWith("o3") || core.startsWith("o4") -> listOf(
+                LlmReasoningLevel.LOW,
+                LlmReasoningLevel.MEDIUM,
+                LlmReasoningLevel.HIGH,
+            )
+            else -> listOf(
+                LlmReasoningLevel.LOW,
+                LlmReasoningLevel.MEDIUM,
+                LlmReasoningLevel.HIGH,
+                LlmReasoningLevel.XHIGH,
+                LlmReasoningLevel.MAX,
+            )
+        }
+    }
+
+    fun defaultReasoningLevel(entry: LlmModelEntry?): String {
+        val modeDefault = LlmReasoningLevel.fromWire(entry?.metadata?.reasoningMode?.defaultLevel)?.wireValue
+        val supported = supportedReasoningLevels(entry)
+        if (modeDefault != null && supported.any { it.wireValue == modeDefault }) {
+            return modeDefault
+        }
+        return (supported.firstOrNull { it == LlmReasoningLevel.MEDIUM }
+            ?: supported.getOrNull(1)
+            ?: supported.firstOrNull()
+            ?: LlmReasoningLevel.MEDIUM).wireValue
     }
 }

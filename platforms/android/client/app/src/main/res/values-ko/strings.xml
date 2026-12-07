@@ -847,4 +847,9 @@
     <string name="vocabulary_invalid_weight">가중치는 양수여야 합니다</string>
     <string name="llm_translate_with_target">%1$s (%2$s)</string>
     <string name="llm_source_language_value">%1$s: %2$s</string>
+    <string name="llm_reasoning_budget">추론 토큰 예산</string>
+    <string name="llm_reasoning_budget_range">범위: %1$d–%2$d 토큰</string>
+    <string name="llm_builtin_reasoning_hint">내장 심층 추론(별도 설정 불필요)</string>
+    <string name="llm_search_models">모델 검색</string>
+    <string name="llm_show_all_models">전체 보기(%1$d)</string>
 </resources>

@@ -2,7 +2,7 @@ use crate::{FfiLlmConfig, FfiLlmGenerateSourceV1};
 use sona_core::llm::provider_protocol::{LlmModality, LlmModelMetadataSource, LlmModelSummary};
 use sona_core::llm::runtime::{
     LlmCapabilityPolicy, LlmCompletionOptions, LlmCompletionRequest, LlmPromptCachePolicy,
-    LlmResponseFormat,
+    LlmResponseFormat, ReasoningMode, ThinkingLevel,
 };
 use sona_core::llm::runtime::{LlmCompletionResponse, LlmExecutionMetadata, LlmResponseFormatKind};
 use sona_core::llm::usage::TokenUsage;
@@ -55,6 +55,36 @@ pub enum FfiLlmModelMetadataSource {
     ModelsDev,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiLlmThinkingLevel {
+    None,
+    Auto,
+    Minimal,
+    Low,
+    Medium,
+    High,
+    Xhigh,
+    Max,
+    Budget { value: u32 },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiLlmReasoningMode {
+    None,
+    Effort {
+        supported_levels: Vec<FfiLlmThinkingLevel>,
+    },
+    Budget {
+        min_budget: u32,
+        max_budget: u32,
+        default_budget: u32,
+    },
+    Hybrid {
+        supported_levels: Vec<FfiLlmThinkingLevel>,
+        default_budget: u32,
+    },
+}
+
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct FfiLlmModelSummary {
     pub model: String,
@@ -73,9 +103,13 @@ pub struct FfiLlmModelSummary {
     pub supports_multimodal: Option<bool>,
     pub supports_tools: Option<bool>,
     pub supports_reasoning: Option<bool>,
+    pub supports_temperature: Option<bool>,
     pub supports_structured_output: Option<bool>,
     pub supports_prompt_caching: Option<bool>,
     pub metadata_sources: Vec<FfiLlmModelMetadataSource>,
+    pub reasoning_mode: Option<FfiLlmReasoningMode>,
+    pub token_limit_key: Option<String>,
+    pub supported_thinking_levels: Vec<FfiLlmThinkingLevel>,
 }
 
 pub fn llm_completion_response_to_ffi(response: LlmCompletionResponse) -> FfiLlmCompletionResponse {
@@ -113,12 +147,20 @@ pub fn llm_model_summary_to_ffi(model: LlmModelSummary) -> FfiLlmModelSummary {
         supports_multimodal: model.supports_multimodal,
         supports_tools: model.supports_tools,
         supports_reasoning: model.supports_reasoning,
+        supports_temperature: model.supports_temperature,
         supports_structured_output: model.supports_structured_output,
         supports_prompt_caching: model.supports_prompt_caching,
         metadata_sources: model
             .metadata_sources
             .into_iter()
             .map(llm_metadata_source_to_ffi)
+            .collect(),
+        reasoning_mode: model.reasoning_mode.map(llm_reasoning_mode_to_ffi),
+        token_limit_key: model.token_limit_key,
+        supported_thinking_levels: model
+            .supported_thinking_levels
+            .into_iter()
+            .map(llm_thinking_level_to_ffi)
             .collect(),
     }
 }
@@ -165,6 +207,51 @@ fn llm_metadata_source_to_ffi(source: LlmModelMetadataSource) -> FfiLlmModelMeta
     match source {
         LlmModelMetadataSource::Provider => FfiLlmModelMetadataSource::Provider,
         LlmModelMetadataSource::ModelsDev => FfiLlmModelMetadataSource::ModelsDev,
+    }
+}
+
+fn llm_thinking_level_to_ffi(level: ThinkingLevel) -> FfiLlmThinkingLevel {
+    match level {
+        ThinkingLevel::None => FfiLlmThinkingLevel::None,
+        ThinkingLevel::Auto => FfiLlmThinkingLevel::Auto,
+        ThinkingLevel::Minimal => FfiLlmThinkingLevel::Minimal,
+        ThinkingLevel::Low => FfiLlmThinkingLevel::Low,
+        ThinkingLevel::Medium => FfiLlmThinkingLevel::Medium,
+        ThinkingLevel::High => FfiLlmThinkingLevel::High,
+        ThinkingLevel::Xhigh => FfiLlmThinkingLevel::Xhigh,
+        ThinkingLevel::Max => FfiLlmThinkingLevel::Max,
+        ThinkingLevel::Budget(value) => FfiLlmThinkingLevel::Budget { value },
+    }
+}
+
+fn llm_reasoning_mode_to_ffi(mode: ReasoningMode) -> FfiLlmReasoningMode {
+    match mode {
+        ReasoningMode::None => FfiLlmReasoningMode::None,
+        ReasoningMode::Effort { supported_levels } => FfiLlmReasoningMode::Effort {
+            supported_levels: supported_levels
+                .into_iter()
+                .map(llm_thinking_level_to_ffi)
+                .collect(),
+        },
+        ReasoningMode::Budget {
+            min_budget,
+            max_budget,
+            default_budget,
+        } => FfiLlmReasoningMode::Budget {
+            min_budget,
+            max_budget,
+            default_budget,
+        },
+        ReasoningMode::Hybrid {
+            supported_levels,
+            default_budget,
+        } => FfiLlmReasoningMode::Hybrid {
+            supported_levels: supported_levels
+                .into_iter()
+                .map(llm_thinking_level_to_ffi)
+                .collect(),
+            default_budget,
+        },
     }
 }
 
@@ -340,5 +427,38 @@ mod tests {
         }));
 
         assert!(error.is_err());
+    }
+
+    #[test]
+    fn model_summary_maps_reasoning_mode_temperature_and_thinking_levels() {
+        let summary = LlmModelSummary {
+            model: "claude-sonnet-4-5".to_string(),
+            supports_temperature: Some(false),
+            supports_reasoning: Some(true),
+            reasoning_mode: Some(ReasoningMode::Budget {
+                min_budget: 1024,
+                max_budget: 32000,
+                default_budget: 8192,
+            }),
+            token_limit_key: Some("max_tokens".to_string()),
+            supported_thinking_levels: vec![ThinkingLevel::Low, ThinkingLevel::High],
+            ..Default::default()
+        };
+
+        let ffi = llm_model_summary_to_ffi(summary);
+        assert_eq!(ffi.supports_temperature, Some(false));
+        assert_eq!(ffi.token_limit_key.as_deref(), Some("max_tokens"));
+        assert_eq!(
+            ffi.reasoning_mode,
+            Some(FfiLlmReasoningMode::Budget {
+                min_budget: 1024,
+                max_budget: 32000,
+                default_budget: 8192,
+            })
+        );
+        assert_eq!(
+            ffi.supported_thinking_levels,
+            vec![FfiLlmThinkingLevel::Low, FfiLlmThinkingLevel::High]
+        );
     }
 }

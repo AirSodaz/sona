@@ -7,6 +7,7 @@ import com.sona.android.application.llm.LlmFailureCategory
 import com.sona.android.application.llm.LlmModelMetadata
 import com.sona.android.application.llm.LlmProviderCatalog
 import com.sona.android.application.llm.LlmProviderSetting
+import com.sona.android.application.llm.LlmReasoningMode
 import com.sona.android.application.llm.LlmRuntimeCatalogPort
 import com.sona.android.application.llm.LlmTaskException
 import kotlin.system.measureTimeMillis
@@ -20,10 +21,13 @@ import uniffi.sona_uniffi_bind.FfiLlmCompletionRequestV1
 import uniffi.sona_uniffi_bind.FfiLlmCompletionResponse
 import uniffi.sona_uniffi_bind.FfiLlmConfig
 import uniffi.sona_uniffi_bind.FfiLlmGenerateSourceV1
+import uniffi.sona_uniffi_bind.FfiLlmModality
 import uniffi.sona_uniffi_bind.FfiLlmModelSummary
 import uniffi.sona_uniffi_bind.FfiLlmModelsRequestV1
 import uniffi.sona_uniffi_bind.FfiLlmPromptCachePolicyV1
+import uniffi.sona_uniffi_bind.FfiLlmReasoningMode
 import uniffi.sona_uniffi_bind.FfiLlmResponseFormatV1
+import uniffi.sona_uniffi_bind.FfiLlmThinkingLevel
 import uniffi.sona_uniffi_bind.FfiSecret
 import uniffi.sona_uniffi_bind.completeLlmV1
 import uniffi.sona_uniffi_bind.describeLlmModelV1
@@ -201,4 +205,56 @@ private fun FfiLlmModelSummary.toMetadata(): LlmModelMetadata = LlmModelMetadata
     supportsReasoning = supportsReasoning,
     supportsStructuredOutput = supportsStructuredOutput,
     supportsPromptCaching = supportsPromptCaching,
+    supportsTemperature = supportsTemperature,
+    reasoningMode = reasoningMode?.toApplication(),
+    tokenLimitKey = tokenLimitKey,
+    supportedThinkingLevels = supportedThinkingLevels
+        .mapNotNull { it.toEffortWireOrNull() }
+        .takeIf { it.isNotEmpty() },
+    inputModalities = inputModalities
+        .map { it.toWireValue() }
+        .takeIf { it.isNotEmpty() },
+    outputModalities = outputModalities
+        .map { it.toWireValue() }
+        .takeIf { it.isNotEmpty() },
 )
+
+private fun FfiLlmModality.toWireValue(): String = when (this) {
+    FfiLlmModality.TEXT -> "text"
+    FfiLlmModality.IMAGE -> "image"
+    FfiLlmModality.AUDIO -> "audio"
+    FfiLlmModality.VIDEO -> "video"
+    FfiLlmModality.PDF -> "pdf"
+}
+
+private fun FfiLlmThinkingLevel.toEffortWireOrNull(): String? = when (this) {
+    FfiLlmThinkingLevel.Minimal -> "minimal"
+    FfiLlmThinkingLevel.Low -> "low"
+    FfiLlmThinkingLevel.Medium -> "medium"
+    FfiLlmThinkingLevel.High -> "high"
+    FfiLlmThinkingLevel.Xhigh -> "xhigh"
+    FfiLlmThinkingLevel.Max -> "max"
+    FfiLlmThinkingLevel.None,
+    FfiLlmThinkingLevel.Auto,
+    is FfiLlmThinkingLevel.Budget,
+    -> null
+}
+
+private fun FfiLlmReasoningMode.toApplication(): LlmReasoningMode = when (this) {
+    FfiLlmReasoningMode.None -> LlmReasoningMode(type = "none")
+    is FfiLlmReasoningMode.Effort -> LlmReasoningMode(
+        type = "effort",
+        supportedLevels = supportedLevels.mapNotNull { it.toEffortWireOrNull() },
+    )
+    is FfiLlmReasoningMode.Budget -> LlmReasoningMode(
+        type = "budget",
+        defaultBudget = defaultBudget.toInt(),
+        minBudget = minBudget.toInt(),
+        maxBudget = maxBudget.toInt(),
+    )
+    is FfiLlmReasoningMode.Hybrid -> LlmReasoningMode(
+        type = "hybrid",
+        defaultBudget = defaultBudget.toInt(),
+        supportedLevels = supportedLevels.mapNotNull { it.toEffortWireOrNull() },
+    )
+}

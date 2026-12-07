@@ -62,6 +62,7 @@ import com.sona.android.application.vocabulary.PolishCustomPreset
 import com.sona.android.application.vocabulary.SummaryCustomTemplate
 import com.sona.android.application.vocabulary.VocabularyConfigPort
 import com.sona.android.application.vocabulary.VocabularySettingsSnapshot
+import com.sona.android.application.vocabulary.YamlDictionaryCodec
 import com.sona.android.application.vocabulary.findTranslationLanguage
 import com.sona.android.application.library.TranscriptSnapshotReason
 import com.sona.android.application.recovery.TranscriptEditDraft
@@ -762,6 +763,10 @@ class LibraryViewModel(
                         val resolvedTerms = runCatching {
                             vocabularyConfig?.resolveTermsForProject(projectId, projectName)
                         }.getOrNull()
+                        val cleanKeywords = resolvedTerms?.hotwords
+                            ?.let(YamlDictionaryCodec::stripHotwordWeights)
+                            ?.joinToString("\n")
+                            ?.takeIf(String::isNotBlank)
                         val resolvedTarget = normalizedTargetLanguage
                             ?: currentLlm.targetLanguage
                             ?: DEFAULT_TRANSLATION_LANGUAGE
@@ -775,7 +780,7 @@ class LibraryViewModel(
                             observer = observer,
                             sourceLanguage = currentLlm.sourceLanguage,
                             context = null,
-                            keywords = resolvedTerms?.hotwordsText,
+                            keywords = cleanKeywords,
                             replacementSets = resolvedTerms?.replacementRuleSets.orEmpty(),
                         )
                         validateLlmSegments(detail.segments, result, requireText = false, requireTranslation = true)
