@@ -110,4 +110,83 @@ class SonaLiquidMotionTest {
             ),
         )
     }
+
+    @Test
+    fun `computeConnectedSegmentCorners morphs inner corners to outer pill on selection`() {
+        val leftUnselected = SonaLiquidMotion.computeConnectedSegmentCorners(
+            index = 0,
+            count = 3,
+            selectedProgress = 0f,
+        )
+        assertEquals(22f, leftUnselected.startDp, 0.001f)
+        assertEquals(10f, leftUnselected.endDp, 0.001f)
+
+        val midUnselected = SonaLiquidMotion.computeConnectedSegmentCorners(
+            index = 1,
+            count = 3,
+            selectedProgress = 0f,
+        )
+        assertEquals(10f, midUnselected.startDp, 0.001f)
+        assertEquals(10f, midUnselected.endDp, 0.001f)
+
+        val midHalfSelected = SonaLiquidMotion.computeConnectedSegmentCorners(
+            index = 1,
+            count = 3,
+            selectedProgress = 0.5f,
+        )
+        assertEquals(16f, midHalfSelected.startDp, 0.001f)
+        assertEquals(16f, midHalfSelected.endDp, 0.001f)
+
+        val midSelected = SonaLiquidMotion.computeConnectedSegmentCorners(
+            index = 1,
+            count = 3,
+            selectedProgress = 1f,
+        )
+        assertEquals(22f, midSelected.startDp, 0.001f)
+        assertEquals(22f, midSelected.endDp, 0.001f)
+    }
+
+    @Test
+    fun `computeElasticPressTransform swells symmetrically on lift and stretches along pull`() {
+        assertEquals(0f, SonaLiquidMotion.computeElasticPressGrowth(0f, 10f), 0.0001f)
+        val identity = SonaLiquidMotion.computeElasticPressTransform(
+            lift = 1f,
+            pullX = 4f,
+            pullY = -2f,
+            widthPx = 0f,
+            heightPx = 40f,
+            maxGrowthPx = 10f,
+        )
+        assertEquals(1f, identity.scaleX, 0.0001f)
+        assertEquals(1f, identity.scaleY, 0.0001f)
+
+        val pressed = SonaLiquidMotion.computeElasticPressTransform(
+            lift = 1f,
+            pullX = 8f,
+            pullY = 0f,
+            widthPx = 100f,
+            heightPx = 40f,
+            maxGrowthPx = 10f,
+        )
+        assertEquals(1.1f * 1.04f, pressed.scaleX, 0.0001f)
+        assertEquals(1.1f, pressed.scaleY, 0.0001f)
+        assertEquals(8f, pressed.translationX, 0.0001f)
+        assertEquals(0f, pressed.translationY, 0.0001f)
+    }
+
+    @Test
+    fun `computeJellyStretchTarget and jellyStretchScales preserve liquid squash and stretch`() {
+        val travel = SonaLiquidMotion.computeJellyStretchTarget(velocitySlotsPerSec = 4f)
+        assertTrue(travel > 0f && travel <= SonaLiquidMotion.JELLY_MAX_STRETCH)
+        val (travelScaleX, travelScaleY) = SonaLiquidMotion.jellyStretchScales(travel)
+        assertTrue(travelScaleX > 1f && travelScaleY < 1f)
+
+        val brake = SonaLiquidMotion.computeJellyStretchTarget(
+            velocitySlotsPerSec = 0f,
+            brakingSlotsPerSec2 = 30f,
+        )
+        assertTrue(brake < 0f && brake >= -SonaLiquidMotion.JELLY_MAX_SQUASH)
+        val (brakeScaleX, brakeScaleY) = SonaLiquidMotion.jellyStretchScales(brake)
+        assertTrue(brakeScaleX < 1f && brakeScaleY > 1f)
+    }
 }

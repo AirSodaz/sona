@@ -3,6 +3,7 @@ package com.sona.android.app.navigation
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -230,6 +231,8 @@ fun SonaFloatingDock(
 
             var isScrubbing by remember { mutableStateOf(false) }
             val scrubProgressAnim = remember { Animatable(selectedIndex.toFloat()) }
+            val jellyStretchAnim = remember { Animatable(0f) }
+            var previousSelectedIndex by remember { mutableIntStateOf(selectedIndex) }
             var scrubVelocityPx by remember { mutableFloatStateOf(0f) }
             var lastCrossedIndex by remember { mutableIntStateOf(selectedIndex) }
             val scope = rememberCoroutineScope()
@@ -247,6 +250,26 @@ fun SonaFloatingDock(
                 if (!isScrubbing) {
                     lastCrossedIndex = selectedIndex
                     scrubProgressAnim.snapTo(selectedIndex.toFloat())
+                }
+            }
+
+            LaunchedEffect(selectedIndex) {
+                if (previousSelectedIndex != selectedIndex && !isScrubbing) {
+                    previousSelectedIndex = selectedIndex
+                    jellyStretchAnim.animateTo(
+                        targetValue = 0.14f,
+                        animationSpec = tween(durationMillis = 85),
+                    )
+                    jellyStretchAnim.animateTo(
+                        targetValue = -0.08f,
+                        animationSpec = tween(durationMillis = 75),
+                    )
+                    jellyStretchAnim.animateTo(
+                        targetValue = 0f,
+                        animationSpec = SonaLiquidMotion.jellyWobbleSpring(),
+                    )
+                } else {
+                    previousSelectedIndex = selectedIndex
                 }
             }
 
@@ -290,12 +313,7 @@ fun SonaFloatingDock(
 
             val stretchScaleProvider: () -> Pair<Float, Float> = remember {
                 {
-                    if (isScrubbing || scrubProgressAnim.isRunning) {
-                        val v = if (isScrubbing) scrubVelocityPx else scrubProgressAnim.velocity * 900f
-                        SonaLiquidMotion.liquidStretchScale(v)
-                    } else {
-                        1f to 1f
-                    }
+                    SonaLiquidMotion.jellyStretchScales(jellyStretchAnim.value)
                 }
             }
 
@@ -398,6 +416,14 @@ fun SonaFloatingDock(
                                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 }
                                                 scrubVelocityPx = velocityTracker.calculateVelocity().x * dirSign
+                                                val velSlots = if (span > 0f) scrubVelocityPx / span else 0f
+                                                val jellyTarget = SonaLiquidMotion.computeJellyStretchTarget(velSlots)
+                                                scope.launch {
+                                                    jellyStretchAnim.animateTo(
+                                                        targetValue = jellyTarget,
+                                                        animationSpec = SonaLiquidMotion.jellyWobbleSpring(),
+                                                    )
+                                                }
                                                 scope.launch { scrubProgressAnim.snapTo(visualP) }
                                                 currentOnTabScrubProgress(clamped)
                                             }
@@ -422,6 +448,16 @@ fun SonaFloatingDock(
                                             scrubProgressAnim.animateTo(
                                                 targetValue = targetIdx.toFloat(),
                                                 animationSpec = SonaLiquidMotion.spatialSnappy(),
+                                            )
+                                        }
+                                        scope.launch {
+                                            jellyStretchAnim.animateTo(
+                                                targetValue = -0.08f,
+                                                animationSpec = tween(durationMillis = 70),
+                                            )
+                                            jellyStretchAnim.animateTo(
+                                                targetValue = 0f,
+                                                animationSpec = SonaLiquidMotion.jellyWobbleSpring(),
                                             )
                                         }
                                     }

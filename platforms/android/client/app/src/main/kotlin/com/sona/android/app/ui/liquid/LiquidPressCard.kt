@@ -1,10 +1,14 @@
 package com.sona.android.app.ui.liquid
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -21,18 +25,33 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Draw-phase tactile press micro-scaling driven by [SonaLiquidMotion.pressSpring].
@@ -53,6 +72,111 @@ fun Modifier.liquidPressFeedback(
         val s = scaleState.value
         scaleX = s
         scaleY = s
+    }
+}
+
+/**
+ * Draw-phase FlClash-style elastic jelly press: swells outward on press, follows slight finger
+ * drag with hyperbolic rubber-band stretch, and always completes a soft droplet pop on quick tap
+ * without consuming pointer events or interfering with parent scrolling.
+ */
+@Composable
+fun Modifier.liquidElasticPress(
+    enabled: Boolean = true,
+    maxGrowth: Dp = 10.dp,
+    onPressStart: (() -> Unit)? = null,
+): Modifier {
+    val lift = remember { Animatable(0f) }
+    val pullX = remember { Animatable(0f) }
+    val pullY = remember { Animatable(0f) }
+    var measuredSize by remember { mutableStateOf(IntSize.Zero) }
+    var gestureSeq by remember { mutableIntStateOf(0) }
+    val scope = rememberCoroutineScope()
+    val touchSlop = LocalViewConfiguration.current.touchSlop
+    val currentOnPressStart by rememberUpdatedState(onPressStart)
+
+    return this
+        .onSizeChanged { measuredSize = it }
+        .pointerInput(enabled) {
+            if (!enabled) return@pointerInput
+            awaitEachGesture {
+                val down = awaitFirstDown(
+                    requireUnconsumed = false,
+                    pass = PointerEventPass.Initial,
+                )
+                val mySeq = ++gestureSeq
+                currentOnPressStart?.invoke()
+                val swellJob = scope.launch {
+                    lift.animateTo(1f, SonaLiquidMotion.elasticPressSpring())
+                }
+                var cancelledByParent = false
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Main)
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if (!change.pressed) {
+                        break
+                    }
+                    val delta = change.position - down.position
+                    if (change.isConsumed && delta.getDistance() > touchSlop) {
+                        cancelledByParent = true
+                        break
+                    }
+                    val minSide = minOf(measuredSize.width, measuredSize.height).toFloat()
+                    if (minSide > 0f) {
+                        val limit = minSide * (7f / 32f)
+                        val rx = SonaLiquidMotion.liquidRubberBand(delta.x, limit)
+                        val ry = SonaLiquidMotion.liquidRubberBand(delta.y, limit)
+                        scope.launch {
+                            pullX.animateTo(rx, SonaLiquidMotion.elasticTrackSpring())
+                        }
+                        scope.launch {
+                            pullY.animateTo(ry, SonaLiquidMotion.elasticTrackSpring())
+                        }
+                    }
+                }
+                scope.launch { pullX.animateTo(0f, SonaLiquidMotion.elasticPressSpring()) }
+                scope.launch { pullY.animateTo(0f, SonaLiquidMotion.elasticPressSpring()) }
+                scope.launch {
+                    releaseElasticPress(
+                        swellJob = swellJob,
+                        lift = lift,
+                        cancelledByParent = cancelledByParent,
+                        shouldContinue = { gestureSeq == mySeq },
+                    )
+                }
+            }
+        }
+        .graphicsLayer {
+            val t = SonaLiquidMotion.computeElasticPressTransform(
+                lift = lift.value,
+                pullX = pullX.value,
+                pullY = pullY.value,
+                widthPx = size.width,
+                heightPx = size.height,
+                maxGrowthPx = maxGrowth.toPx(),
+            )
+            scaleX = t.scaleX
+            scaleY = t.scaleY
+            translationX = t.translationX
+            translationY = t.translationY
+        }
+}
+
+private suspend fun releaseElasticPress(
+    swellJob: Job,
+    lift: Animatable<Float, AnimationVector1D>,
+    cancelledByParent: Boolean,
+    shouldContinue: () -> Boolean,
+) {
+    if (!shouldContinue()) return
+    if (!cancelledByParent && lift.value < 0.88f) {
+        withTimeoutOrNull(140L) {
+            snapshotFlow { lift.value }.first { it >= 0.88f || !shouldContinue() }
+        }
+    }
+    swellJob.cancel()
+    if (shouldContinue()) {
+        lift.animateTo(0f, SonaLiquidMotion.elasticPressSpring())
     }
 }
 
@@ -110,8 +234,9 @@ fun LiquidPressCard(
 }
 
 /**
- * Fluid tonal pill chip with FlClash-inspired inverted active contrast, tactile press spring,
- * optional icons, optional count badge, and optional long-click.
+ * Fluid tonal pill chip modeled after FlClash's `Chip`: uses theme `primary` / `onPrimary`
+ * contrast when selected, elastic jelly press deformation, optional icons, optional count badge,
+ * and optional long-click.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -130,18 +255,18 @@ fun LiquidChip(
     val interactionSource = remember { MutableInteractionSource() }
     val containerColor by animateColorAsState(
         targetValue = if (selected) {
-            MaterialTheme.colorScheme.inverseSurface
+            MaterialTheme.colorScheme.primary
         } else {
-            MaterialTheme.colorScheme.surfaceContainerLow
+            MaterialTheme.colorScheme.surfaceContainerHigh
         },
         animationSpec = SonaLiquidMotion.effectsFast(),
         label = "liquidChipBg",
     )
     val contentColor by animateColorAsState(
         targetValue = if (selected) {
-            MaterialTheme.colorScheme.inverseOnSurface
+            MaterialTheme.colorScheme.onPrimary
         } else {
-            MaterialTheme.colorScheme.onSurfaceVariant
+            MaterialTheme.colorScheme.onSurface
         },
         animationSpec = SonaLiquidMotion.effectsFast(),
         label = "liquidChipFg",
@@ -155,16 +280,15 @@ fun LiquidChip(
             null
         } else {
             BorderStroke(
-                width = 0.8.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.36f),
+                width = 0.6.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.24f),
             )
         },
         modifier = modifier
             .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
-            .liquidPressFeedback(
-                interactionSource = interactionSource,
+            .liquidElasticPress(
                 enabled = enabled,
-                pressedScale = 0.96f,
+                maxGrowth = 10.dp,
             )
             .clip(CircleShape)
             .combinedClickable(
@@ -203,11 +327,15 @@ fun LiquidChip(
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = if (selected) {
-                        contentColor.copy(alpha = 0.16f)
+                        contentColor.copy(alpha = 0.18f)
                     } else {
                         MaterialTheme.colorScheme.surfaceContainerHighest
                     },
-                    contentColor = contentColor,
+                    contentColor = if (selected) {
+                        contentColor
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                 ) {
                     Text(
                         text = "$count",
