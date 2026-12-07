@@ -1,8 +1,12 @@
 package com.sona.android.app.feature.library
 
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.result.contract.ActivityResultContract
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
@@ -91,6 +95,7 @@ internal fun LibraryDetailScreen(
     item: HistoryItem?,
     detail: LibraryDetailUiState,
     cloudTranscription: CloudTranscriptionUiState,
+    retranscribeInProgress: Boolean = false,
     projects: List<ProjectRecord>,
     snapshots: List<TranscriptSnapshot>,
     snapshotDetail: TranscriptSnapshotDetail?,
@@ -263,7 +268,16 @@ internal fun LibraryDetailScreen(
     }
 
     val exportLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("*/*"),
+        object : ActivityResultContract<Pair<String, String>, Uri?>() {
+            override fun createIntent(context: Context, input: Pair<String, String>): Intent =
+                Intent(Intent.ACTION_CREATE_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType(input.first)
+                    .putExtra(Intent.EXTRA_TITLE, input.second)
+
+            override fun parseResult(resultCode: Int, intent: Intent?): Uri? =
+                if (resultCode == Activity.RESULT_OK) intent?.data else null
+        },
     ) { uri ->
         val selection = pendingExport
         pendingExport = null
@@ -279,7 +293,11 @@ internal fun LibraryDetailScreen(
             operationInProgress = operationInProgress,
             editorDirty = editor.dirty,
             cloudRunning = cloudTranscription is CloudTranscriptionUiState.Running,
-            onEditTitle = { titleEditorVisible = true },
+            retranscribeRunning = retranscribeInProgress,
+            onEditTitle = {
+                titleInput = item?.title.orEmpty()
+                titleEditorVisible = true
+            },
             onExport = { exportSheetVisible = true },
             onOpenProjects = { projectSheetVisible = true },
             onOpenSnapshots = { snapshotsSheetVisible = true },
@@ -298,7 +316,10 @@ internal fun LibraryDetailScreen(
                 onUpdateTitle(titleInput.trim())
                 titleEditorVisible = false
             },
-            onDismiss = { titleEditorVisible = false },
+            onDismiss = {
+                titleInput = item?.title.orEmpty()
+                titleEditorVisible = false
+            },
         )
     }
 
@@ -312,7 +333,10 @@ internal fun LibraryDetailScreen(
                 projectNameInput = ""
                 projectCreatorVisible = false
             },
-            onDismiss = { projectCreatorVisible = false },
+            onDismiss = {
+                projectNameInput = ""
+                projectCreatorVisible = false
+            },
         )
     }
 
@@ -324,6 +348,7 @@ internal fun LibraryDetailScreen(
             onSelectProject = onUpdateProject,
             onCreateProject = {
                 projectSheetVisible = false
+                projectNameInput = ""
                 projectCreatorVisible = true
             },
             onDismiss = { projectSheetVisible = false },
@@ -348,7 +373,9 @@ internal fun LibraryDetailScreen(
             onDismiss = { exportSheetVisible = false },
             onExport = {
                 pendingExport = exportFormat to exportMode
-                exportLauncher.launch(transcriptFileName(item?.title, exportFormat))
+                exportLauncher.launch(
+                    transcriptExportMimeType(exportFormat) to transcriptFileName(item?.title, exportFormat),
+                )
             },
         )
     }
@@ -412,6 +439,7 @@ internal fun LibraryDetailScreen(
                             Column(
                                 modifier = Modifier
                                     .clickable(enabled = item != null && !operationInProgress) {
+                                        titleInput = item?.title.orEmpty()
                                         titleEditorVisible = true
                                     }
                                     .padding(horizontal = 4.dp),
@@ -637,9 +665,14 @@ internal fun LibraryDetailScreen(
     }
 }
 
-private fun transcriptFileName(title: String?, format: TranscriptExportFormat): String {
-    val stem = title.orEmpty().trim().ifBlank { "sona-transcript" }
-        .replace(Regex("[^A-Za-z0-9._ -]"), "_")
+internal fun transcriptFileName(title: String?, format: TranscriptExportFormat): String {
+    val sanitized = title.orEmpty()
+        .trim()
+        .replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_")
+        .replace(Regex("\\s+"), " ")
+        .trim('.', ' ')
+        .take(120)
+    val stem = sanitized.ifBlank { "sona-transcript" }
     val extension = when (format) {
         TranscriptExportFormat.JSON -> "json"
         TranscriptExportFormat.TXT -> "txt"
@@ -648,6 +681,14 @@ private fun transcriptFileName(title: String?, format: TranscriptExportFormat): 
         TranscriptExportFormat.MARKDOWN -> "md"
     }
     return "$stem.$extension"
+}
+
+internal fun transcriptExportMimeType(format: TranscriptExportFormat): String = when (format) {
+    TranscriptExportFormat.JSON -> "application/json"
+    TranscriptExportFormat.TXT -> "text/plain"
+    TranscriptExportFormat.SRT -> "application/x-subrip"
+    TranscriptExportFormat.VTT -> "text/vtt"
+    TranscriptExportFormat.MARKDOWN -> "text/markdown"
 }
 
 @Composable

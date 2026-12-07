@@ -798,6 +798,8 @@ interface SyncSchedulerPort {
     fun schedulePeriodic(policy: SyncPolicy) = schedulePeriodic()
     fun scheduleAfterLocalChange()
     fun scheduleAfterLocalChange(policy: SyncPolicy) = scheduleAfterLocalChange()
+    fun scheduleAutoForeground() = Unit
+    fun scheduleAutoForeground(policy: SyncPolicy) = scheduleAutoForeground()
     fun scheduleImmediate()
     fun scheduleImmediate(policy: SyncPolicy) = scheduleImmediate()
     fun cancelAll()

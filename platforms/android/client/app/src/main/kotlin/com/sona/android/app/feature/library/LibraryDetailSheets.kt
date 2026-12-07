@@ -34,6 +34,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -67,6 +68,7 @@ internal fun DetailMoreActionsSheet(
     operationInProgress: Boolean,
     editorDirty: Boolean,
     cloudRunning: Boolean,
+    retranscribeRunning: Boolean = false,
     onEditTitle: () -> Unit,
     onExport: () -> Unit,
     onOpenProjects: () -> Unit,
@@ -127,13 +129,13 @@ internal fun DetailMoreActionsSheet(
                 DetailActionRow(
                     icon = Icons.Rounded.Replay,
                     label = stringResource(R.string.action_transcribe_current_engine),
-                    enabled = actionsReady && item.audioAvailable && !editorDirty,
+                    enabled = actionsReady && item.audioAvailable && !editorDirty && !retranscribeRunning,
                     onClick = { dispatchAfterDismiss(onRetranscribeCurrent) },
                 )
                 DetailActionRow(
                     icon = Icons.Rounded.CloudSync,
                     label = stringResource(R.string.action_cloud_transcribe),
-                    enabled = actionsReady && item.audioAvailable && !editorDirty && !cloudRunning,
+                    enabled = actionsReady && item.audioAvailable && !editorDirty && !cloudRunning && !retranscribeRunning,
                     onClick = { dispatchAfterDismiss(onCloudTranscribe) },
                 )
             }
@@ -559,19 +561,44 @@ internal fun DetailLlmNotConfiguredDialog(
     onConfigure: () -> Unit,
     onCancel: () -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = onCancel,
-        title = { Text(stringResource(R.string.llm_not_configured)) },
-        text = { Text(stringResource(R.string.llm_configure_prompt)) },
-        confirmButton = {
-            TextButton(onClick = onConfigure) {
-                Text(stringResource(R.string.action_configure))
+    var pendingConfigure by remember { mutableStateOf(false) }
+    SonaSnapSheet(
+        onDismissRequest = {
+            if (pendingConfigure) {
+                pendingConfigure = false
+                onConfigure()
+            } else {
+                onCancel()
             }
         },
-        dismissButton = {
-            TextButton(onClick = onCancel) {
+        title = stringResource(R.string.llm_not_configured),
+    ) { dismissWithAnimation ->
+        Text(
+            text = stringResource(R.string.llm_configure_prompt),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            OutlinedButton(
+                onClick = dismissWithAnimation,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.weight(1f),
+            ) {
                 Text(stringResource(R.string.action_cancel))
             }
-        },
-    )
+            Button(
+                onClick = {
+                    pendingConfigure = true
+                    dismissWithAnimation()
+                },
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(stringResource(R.string.action_configure))
+            }
+        }
+    }
 }

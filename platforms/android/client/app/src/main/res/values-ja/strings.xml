@@ -862,4 +862,22 @@
     <string name="local_model_device_ram">%1$s RAM</string>
     <string name="local_model_device_free">空き %1$s</string>
     <string name="playback_preparing">音声を準備中…</string>
+    <string name="sync_open_app_settings">アプリ設定を開く</string>
+    <string name="sync_qr_camera_unavailable">カメラプレビューを開始できませんでした。QR 画像の読み込みまたはペアリングコードの貼り付けをお試しください。</string>
+    <string name="online_model_test_error_missing_credential">先に API キーを入力または保存してください。</string>
+    <string name="online_model_test_error_auth">認証に失敗しました。API キーをご確認ください。</string>
+    <string name="online_model_test_error_network">ネットワークエラーです。接続をご確認のうえ再試行してください。</string>
+    <string name="online_model_test_error_config">設定エラーです。エンドポイント、モデル、リソース ID をご確認ください。</string>
+    <string name="online_field_streaming_endpoint">ストリーミングエンドポイント</string>
+    <string name="online_field_batch_resource_id">バッチリソース ID</string>
+    <string name="online_field_streaming_resource_id">ストリーミングリソース ID</string>
+    <string name="online_field_region">リージョン</string>
+    <string name="online_field_cluster">クラスター</string>
+    <string name="online_field_app_id">アプリ ID</string>
+    <string name="online_field_project_id">プロジェクト ID</string>
+    <string name="online_field_custom_param">カスタムパラメーター</string>
+    <plurals name="general_diag_cores">
+        <item quantity="other">%1$d コア</item>
+    </plurals>
+    <string name="general_diag_device_summary">%1$s · %2$s（%3$s、%4$s）</string>
 </resources>

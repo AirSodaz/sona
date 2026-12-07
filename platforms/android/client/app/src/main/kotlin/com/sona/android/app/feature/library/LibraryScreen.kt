@@ -187,7 +187,10 @@ internal fun LibraryScreen(
                 newProjectName = ""
                 createProjectSheetVisible = false
             },
-            onDismiss = { createProjectSheetVisible = false },
+            onDismiss = {
+                newProjectName = ""
+                createProjectSheetVisible = false
+            },
         )
     }
 
@@ -335,7 +338,10 @@ internal fun LibraryScreen(
                 onSearchChanged = onSearchChanged,
                 onOpenFilters = { filterSheetVisible = true },
                 onScopeChanged = onScopeChanged,
-                onOpenCreateProject = { createProjectSheetVisible = true },
+                onOpenCreateProject = {
+                    newProjectName = ""
+                    createProjectSheetVisible = true
+                },
                 onManageProject = { project ->
                     renameProjectName = project.name
                     managedProject = project

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="models/" />
+        <exclude domain="file" path="logs/" />
+        <exclude domain="file" path="recovery/" />
+        <exclude domain="file" path="audio-import-jobs/" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="models/" />
+        <exclude domain="file" path="logs/" />
+        <exclude domain="file" path="recovery/" />
+        <exclude domain="file" path="audio-import-jobs/" />
+    </device-transfer>
+</data-extraction-rules>

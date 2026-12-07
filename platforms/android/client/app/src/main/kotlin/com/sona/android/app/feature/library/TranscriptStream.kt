@@ -277,7 +277,7 @@ internal fun TranscriptStream(
             exit = fadeOut(animationSpec = SonaLiquidMotion.effectsFast()),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 12.dp),
+                .padding(bottom = extraBottomPadding + 12.dp),
         ) {
             FilledTonalButton(
                 onClick = { followPlayback = true },

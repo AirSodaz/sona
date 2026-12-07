@@ -20,6 +20,7 @@ import com.sona.android.application.sync.SyncPolicy
 import com.sona.android.application.sync.SyncPolicyPort
 import com.sona.android.application.sync.SyncPort
 import com.sona.android.application.sync.SyncSchedulerPort
+import com.sona.android.application.sync.SyncStatus
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -34,9 +35,18 @@ class AndroidSyncScheduler private constructor(
     @Volatile
     private var currentPolicy: SyncPolicy = SyncPolicy()
 
+    @Volatile
+    private var periodicScheduled: Boolean = false
+
     init {
         policyPort?.policy
-            ?.onEach { currentPolicy = it }
+            ?.onEach { policy ->
+                val changed = currentPolicy != policy
+                currentPolicy = policy
+                if (periodicScheduled && changed) {
+                    schedulePeriodic(policy)
+                }
+            }
             ?.launchIn(CoroutineScope(SupervisorJob() + Dispatchers.IO))
     }
 
@@ -44,6 +54,7 @@ class AndroidSyncScheduler private constructor(
 
     override fun schedulePeriodic(policy: SyncPolicy) {
         currentPolicy = policy
+        periodicScheduled = true
         if (!policy.autoSyncEnabled) {
             workManager.value.cancelUniqueWork(PERIODIC_WORK)
             return
@@ -79,6 +90,24 @@ class AndroidSyncScheduler private constructor(
         )
     }
 
+    override fun scheduleAutoForeground() = scheduleAutoForeground(currentPolicy)
+
+    override fun scheduleAutoForeground(policy: SyncPolicy) {
+        currentPolicy = policy
+        if (!policy.autoSyncEnabled) {
+            return
+        }
+        workManager.value.enqueueUniqueWork(
+            AUTO_FOREGROUND_WORK,
+            ExistingWorkPolicy.KEEP,
+            OneTimeWorkRequestBuilder<SyncWorker>()
+                .setConstraints(syncNetworkConstraints(policy.wifiOnly))
+                .setInputData(Data.Builder().putString(KEY_TRIGGER, SyncActivityTrigger.AUTO.name).build())
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+                .build(),
+        )
+    }
+
     override fun scheduleImmediate() = scheduleImmediate(currentPolicy)
 
     override fun scheduleImmediate(policy: SyncPolicy) {
@@ -94,8 +123,10 @@ class AndroidSyncScheduler private constructor(
     }
 
     override fun cancelAll() {
+        periodicScheduled = false
         workManager.value.cancelUniqueWork(PERIODIC_WORK)
         workManager.value.cancelUniqueWork(LOCAL_CHANGE_WORK)
+        workManager.value.cancelUniqueWork(AUTO_FOREGROUND_WORK)
         workManager.value.cancelUniqueWork(MANUAL_WORK)
     }
 
@@ -174,8 +205,33 @@ class SyncWorkerFactory(private val sync: SyncPort) : WorkerFactory() {
 
 private const val PERIODIC_WORK = "sona-sync-periodic"
 private const val LOCAL_CHANGE_WORK = "sona-sync-local-change"
+private const val AUTO_FOREGROUND_WORK = "sona-sync-auto-foreground"
 private const val MANUAL_WORK = "sona-sync-manual"
 private const val KEY_TRIGGER = "sync_trigger"
+internal const val FOREGROUND_RESUME_SYNC_DEBOUNCE_MS = 30_000L
+
+fun shouldTriggerForegroundResumeSync(
+    status: SyncStatus,
+    policy: SyncPolicy,
+    nowElapsedMs: Long,
+    lastTriggeredElapsedMs: Long?,
+    minIntervalMs: Long = FOREGROUND_RESUME_SYNC_DEBOUNCE_MS,
+): Boolean {
+    if (!policy.autoSyncEnabled) return false
+    if (status.state in setOf(
+            SyncLifecycleState.DISABLED,
+            SyncLifecycleState.LOCKED,
+            SyncLifecycleState.PAUSED,
+            SyncLifecycleState.SYNCING,
+        )
+    ) {
+        return false
+    }
+    if (status.state == SyncLifecycleState.ERROR && status.lastError?.retryable != true) {
+        return false
+    }
+    return lastTriggeredElapsedMs == null || (nowElapsedMs - lastTriggeredElapsedMs) >= minIntervalMs
+}
 
 internal fun syncNetworkConstraints(wifiOnly: Boolean = false) = Constraints.Builder()
     .setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)

@@ -289,6 +289,29 @@ class LibraryViewModelTest {
     }
 
     @Test
+    fun `loadTranscript populates detailItem via loadItem when absent from loaded page`() = runTest {
+        val offPageItem = item("history-offpage").copy(
+            title = "会议纪要",
+            projectId = "proj-1",
+            audioAvailable = true,
+        )
+        val port = FakeLibraryPort().apply {
+            transcripts["history-offpage"] = listOf(segment("seg-1"))
+            loadedItems["history-offpage"] = offPageItem
+        }
+        val viewModel = libraryViewModel(port)
+
+        viewModel.loadTranscript("history-offpage")
+        advanceUntilIdle()
+
+        assertEquals(offPageItem, viewModel.state.value.detailItem)
+        assertEquals(
+            LibraryDetailUiState.Ready("history-offpage", listOf(segment("seg-1")), projectId = "proj-1"),
+            viewModel.state.value.detail,
+        )
+    }
+
+    @Test
     fun `late media source resolution cannot replace the current detail playback`() = runTest {
         val oldSource = PendingResult<HistoryMediaSource?>()
         val currentSource = PendingResult<HistoryMediaSource?>()
@@ -753,6 +776,7 @@ class LibraryViewModelTest {
         val pageRequests = mutableListOf<Pair<Int, Int>>()
         val queries = mutableListOf<HistoryWorkspaceQuery>()
         val transcripts = mutableMapOf<String, List<TranscriptSegment>>()
+        val loadedItems = mutableMapOf<String, HistoryItem>()
         val pendingTranscripts = mutableMapOf<String, PendingResult<List<TranscriptSegment>>>()
         val transcriptRequests = mutableListOf<String>()
         var pageFailure: Throwable? = null
@@ -774,6 +798,8 @@ class LibraryViewModelTest {
             pendingTranscripts[historyId]?.let { return it.await() }
             return transcripts.getValue(historyId)
         }
+
+        override suspend fun loadItem(historyId: String): HistoryItem? = loadedItems[historyId]
 
         override suspend fun updateTitle(historyId: String, title: String) = Unit
         override suspend fun updateProjectAssignment(ids: List<String>, projectId: String?) {

@@ -32,8 +32,10 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -98,9 +100,13 @@ fun SonaSnapSheet(
     title: String? = null,
     trailingAction: (@Composable () -> Unit)? = null,
     skipPartiallyExpanded: Boolean = true,
+    dismissible: Boolean = true,
     content: @Composable ColumnScope.(dismissWithAnimation: () -> Unit) -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = skipPartiallyExpanded)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = skipPartiallyExpanded,
+        confirmValueChange = { target -> dismissible || target != SheetValue.Hidden },
+    )
     val scope = rememberCoroutineScope()
     var isDismissing by remember { mutableStateOf(false) }
     val dismissWithAnimation: () -> Unit = {
@@ -118,13 +124,18 @@ fun SonaSnapSheet(
     }
 
     ModalBottomSheet(
-        onDismissRequest = onDismissRequest,
+        onDismissRequest = { if (dismissible) onDismissRequest() },
         sheetState = sheetState,
+        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = dismissible),
         shape = SonaLiquidSheetDefaults.SheetShape,
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         contentColor = MaterialTheme.colorScheme.onSurface,
         tonalElevation = 4.dp,
-        dragHandle = { SonaLiquidDragHandle() },
+        dragHandle = if (dismissible) {
+            { SonaLiquidDragHandle() }
+        } else {
+            null
+        },
         contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
         modifier = modifier,
     ) {

@@ -148,6 +148,7 @@ data class LibraryUiState(
     val playback: AudioPlaybackState = AudioPlaybackState(),
     val editor: TranscriptEditorUiState = TranscriptEditorUiState(),
     val llm: LibraryLlmUiState = LibraryLlmUiState(),
+    val detailItem: HistoryItem? = null,
 )
 
 data class LibraryLlmUiState(
@@ -382,11 +383,15 @@ class LibraryViewModel(
     }
 
     fun transcribeWithCurrentEngine(item: HistoryItem) {
+        val itemImportActive = mutableState.value.audioImportQueue.tasks.any { task ->
+            task.historyId == item.historyId &&
+                (task.status == AudioImportTaskStatus.QUEUED || task.status == AudioImportTaskStatus.RUNNING)
+        }
         if (
             mutableState.value.editor.dirty ||
             !item.audioAvailable ||
             item.audioPath.isBlank() ||
-            mutableState.value.audioImport is AudioImportJobState.Running
+            itemImportActive
         ) return
         val schedule = scheduleAudioRetranscription ?: return
         val projectName = item.projectId?.let { id ->
@@ -456,6 +461,10 @@ class LibraryViewModel(
                 val nextHasMore = page.hasMore && page.items.isNotEmpty()
                 mutableState.update { state ->
                     val nextProjects = loadedProjects ?: state.projects
+                    val refreshedDetailItem = state.detailItem?.let { currentDetailItem ->
+                        nextItems.firstOrNull { it.historyId == currentDetailItem.historyId }
+                            ?: currentDetailItem
+                    }
                     if (
                         state.items == nextItems &&
                         state.hasMore == nextHasMore &&
@@ -467,7 +476,8 @@ class LibraryViewModel(
                         state.inboxCount == page.counts.inbox &&
                         state.trashCount == page.counts.trash &&
                         state.projectCounts == page.counts.byProjectId &&
-                        state.projects == nextProjects
+                        state.projects == nextProjects &&
+                        state.detailItem == refreshedDetailItem
                     ) {
                         state
                     } else {
@@ -483,6 +493,7 @@ class LibraryViewModel(
                             trashCount = page.counts.trash,
                             projectCounts = page.counts.byProjectId,
                             projects = nextProjects,
+                            detailItem = refreshedDetailItem,
                         )
                     }
                 }
@@ -573,6 +584,8 @@ class LibraryViewModel(
         mutableState.update {
             it.copy(
                 detail = LibraryDetailUiState.Loading(historyId),
+                detailItem = it.items.firstOrNull { item -> item.historyId == historyId }
+                    ?: it.detailItem?.takeIf { item -> item.historyId == historyId },
                 cloudTranscription = it.cloudTranscription.clearedOnReload(),
                 llm = it.llm.copy(
                     summary = null,
@@ -592,12 +605,14 @@ class LibraryViewModel(
                     redoStack.clear()
                     mutableState.update { it.copy(editor = TranscriptEditorUiState()) }
                 }
-                val resolvedProjectId = mutableState.value.items.firstOrNull { it.historyId == historyId }?.projectId
-                    ?: runCatching { library.loadItem(historyId)?.projectId }.getOrNull()
+                val resolvedItem = mutableState.value.items.firstOrNull { it.historyId == historyId }
+                    ?: runCatching { library.loadItem(historyId) }.getOrNull()
+                val resolvedProjectId = resolvedItem?.projectId
                 if (generation != detailGeneration) return@launch
                 mutableState.update {
                     it.copy(
                         detail = LibraryDetailUiState.Ready(historyId, segments, projectId = resolvedProjectId),
+                        detailItem = resolvedItem ?: it.detailItem?.takeIf { item -> item.historyId == historyId },
                         llm = it.llm.copy(summary = runCatching { llmHistory?.loadSummary(historyId) }.getOrNull()),
                         snapshots = runCatching { library.listSnapshots(historyId) }.getOrDefault(emptyList()),
                         snapshotDetail = null,
@@ -1238,9 +1253,27 @@ class LibraryViewModel(
 
     fun updateTitle(historyId: String, title: String) = mutateWorkspace {
         library.updateTitle(historyId, title)
+        mutableState.update { state ->
+            val currentDetail = state.detailItem?.takeIf { it.historyId == historyId }
+            if (currentDetail != null) {
+                state.copy(detailItem = currentDetail.copy(title = title))
+            } else {
+                state
+            }
+        }
     }
     fun updateItemProject(historyId: String, projectId: String?) = mutateWorkspace {
         library.updateProjectAssignment(listOf(historyId), projectId)
+        mutableState.update { state ->
+            val currentDetail = state.detailItem?.takeIf { it.historyId == historyId }
+            val nextDetailState = (state.detail as? LibraryDetailUiState.Ready)
+                ?.takeIf { it.historyId == historyId }
+                ?.copy(projectId = projectId)
+            state.copy(
+                detail = nextDetailState ?: state.detail,
+                detailItem = currentDetail?.copy(projectId = projectId) ?: state.detailItem,
+            )
+        }
     }
 
     fun createProject(name: String) = mutateWorkspace {
@@ -1367,6 +1400,8 @@ class LibraryViewModel(
                                 segments = outcome.segments,
                                 projectId = item.projectId,
                             ),
+                            detailItem = (it.detailItem?.takeIf { d -> d.historyId == outcome.historyId } ?: item)
+                                .copy(status = HistoryItemStatus.COMPLETE),
                             cloudTranscription = CloudTranscriptionUiState.Completed(
                                 outcome.historyId,
                             ),

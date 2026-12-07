@@ -23,6 +23,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Translate
@@ -36,6 +37,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -78,6 +80,14 @@ internal fun AiWorkspacePane(
     var targetPickerOpen by remember { mutableStateOf(false) }
     var sourcePickerOpen by remember { mutableStateOf(false) }
     var summaryEditOpen by remember { mutableStateOf(false) }
+    var summaryCopied by remember { mutableStateOf(false) }
+
+    LaunchedEffect(summaryCopied) {
+        if (summaryCopied) {
+            kotlinx.coroutines.delay(2_500L)
+            summaryCopied = false
+        }
+    }
 
     val running = llm.task is LlmTaskState.Running
     val actionsEnabled = !editorDirty && !running
@@ -335,11 +345,19 @@ internal fun AiWorkspacePane(
                                     clipboardManager?.setPrimaryClip(
                                         ClipData.newPlainText("Sona Summary", summary),
                                     )
+                                    summaryCopied = true
                                 },
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.ContentCopy,
-                                    contentDescription = stringResource(R.string.action_copy),
+                                    imageVector = if (summaryCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                    contentDescription = stringResource(
+                                        if (summaryCopied) R.string.sync_copied else R.string.action_copy,
+                                    ),
+                                    tint = if (summaryCopied) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
                                     modifier = Modifier.size(20.dp),
                                 )
                             }

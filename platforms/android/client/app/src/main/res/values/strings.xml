@@ -875,4 +875,23 @@
     <string name="local_model_device_ram">%1$s RAM</string>
     <string name="local_model_device_free">%1$s free</string>
     <string name="playback_preparing">Preparing audio…</string>
+    <string name="sync_open_app_settings">Open app settings</string>
+    <string name="sync_qr_camera_unavailable">Camera preview could not be started. Try importing a QR image or pasting the pairing code.</string>
+    <string name="online_model_test_error_missing_credential">Enter or save an API key first.</string>
+    <string name="online_model_test_error_auth">Authentication failed. Check your API key.</string>
+    <string name="online_model_test_error_network">Network error. Check your connection and try again.</string>
+    <string name="online_model_test_error_config">Configuration error. Check the endpoint, model, and resource ID.</string>
+    <string name="online_field_streaming_endpoint">Streaming endpoint</string>
+    <string name="online_field_batch_resource_id">Batch resource ID</string>
+    <string name="online_field_streaming_resource_id">Streaming resource ID</string>
+    <string name="online_field_region">Region</string>
+    <string name="online_field_cluster">Cluster</string>
+    <string name="online_field_app_id">App ID</string>
+    <string name="online_field_project_id">Project ID</string>
+    <string name="online_field_custom_param">Custom parameter</string>
+    <plurals name="general_diag_cores">
+        <item quantity="one">%1$d core</item>
+        <item quantity="other">%1$d cores</item>
+    </plurals>
+    <string name="general_diag_device_summary">%1$s · %2$s (%3$s, %4$s)</string>
 </resources>

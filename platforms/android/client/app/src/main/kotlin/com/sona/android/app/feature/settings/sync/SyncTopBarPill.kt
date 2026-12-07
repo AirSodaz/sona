@@ -19,15 +19,14 @@ import androidx.compose.material.icons.rounded.PauseCircleOutline
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.WarningAmber
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -42,6 +41,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
 import com.sona.android.app.feature.settings.SyncSettingsUiState
+import com.sona.android.app.ui.liquid.SonaSnapSheet
 import com.sona.android.application.sync.SyncLifecycleState
 
 @Composable
@@ -153,9 +153,25 @@ internal fun SyncTopBarPill(
                 lastErr.message.contains("401", ignoreCase = true) ||
                 lastErr.message.contains("403", ignoreCase = true)
             )
-        AlertDialog(
-            onDismissRequest = { dialogVisible = false },
-            icon = {
+        val sheetTitle = if (hasConflicts) {
+            pluralStringResource(
+                R.plurals.sync_pill_conflicts_short,
+                status.conflictCount.toInt(),
+                status.conflictCount.toInt(),
+            )
+        } else {
+            stringResource(status.state.labelRes())
+        }
+        var pendingAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+        SonaSnapSheet(
+            onDismissRequest = {
+                dialogVisible = false
+                val action = pendingAction
+                pendingAction = null
+                action?.invoke()
+            },
+            title = sheetTitle,
+            trailingAction = {
                 Icon(
                     imageVector = when {
                         isError -> Icons.Rounded.CloudOff
@@ -164,90 +180,89 @@ internal fun SyncTopBarPill(
                         else -> Icons.Rounded.CloudSync
                     },
                     contentDescription = null,
+                    tint = if (isError || isLocked) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    },
                 )
             },
-            title = {
+        ) { dismissWithAnimation ->
+            Text(
+                text = stringResource(
+                    R.string.sync_quick_status_summary,
+                    formatFriendlySyncTime(status.lastSuccessAtEpochMillis, R.string.sync_never),
+                    status.pendingOperationCount.toInt(),
+                ),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            if (hasConflicts) {
                 Text(
-                    text = when {
-                        hasConflicts -> pluralStringResource(
-                            R.plurals.sync_pill_conflicts_short,
-                            status.conflictCount.toInt(),
-                            status.conflictCount.toInt(),
-                        )
-                        else -> stringResource(status.state.labelRes())
-                    },
+                    text = stringResource(R.string.sync_quick_conflicts_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.tertiary,
                 )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = stringResource(
-                            R.string.sync_quick_status_summary,
-                            formatFriendlySyncTime(status.lastSuccessAtEpochMillis, R.string.sync_never),
-                            status.pendingOperationCount.toInt(),
-                        ),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    if (hasConflicts) {
-                        Text(
-                            text = stringResource(R.string.sync_quick_conflicts_hint),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.tertiary,
-                        )
-                    }
-                    if (lastErr != null) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                text = if (isAuthErr) {
-                                    stringResource(R.string.sync_auth_error_repair_hint)
-                                } else if (lastErr.code.equals("rate_limited", ignoreCase = true)) {
-                                    stringResource(R.string.sync_rate_limit_hint)
-                                } else {
-                                    lastErr.message
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.padding(10.dp),
-                            )
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        dialogVisible = false
-                        onOpenSyncSettings()
-                    },
+            }
+            if (lastErr != null) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(stringResource(R.string.sync_open_settings_action))
+                    Text(
+                        text = if (isAuthErr) {
+                            stringResource(R.string.sync_auth_error_repair_hint)
+                        } else if (lastErr.code.equals("rate_limited", ignoreCase = true)) {
+                            stringResource(R.string.sync_rate_limit_hint)
+                        } else {
+                            lastErr.message
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(12.dp),
+                    )
                 }
-            },
-            dismissButton = {
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 if (status.state != SyncLifecycleState.LOCKED && !isPaused) {
-                    TextButton(
+                    OutlinedButton(
                         onClick = {
-                            dialogVisible = false
-                            onRunNow()
+                            pendingAction = onRunNow
+                            dismissWithAnimation()
                         },
                         enabled = !syncState.busy && !isSyncing,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.weight(1f),
                     ) {
                         Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(stringResource(R.string.sync_now))
                     }
                 } else {
-                    TextButton(onClick = { dialogVisible = false }) {
+                    OutlinedButton(
+                        onClick = dismissWithAnimation,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
                         Text(stringResource(R.string.action_close))
                     }
                 }
-            },
-        )
+                Button(
+                    onClick = {
+                        pendingAction = onOpenSyncSettings
+                        dismissWithAnimation()
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(stringResource(R.string.sync_open_settings_action))
+                }
+            }
+        }
     }
 }

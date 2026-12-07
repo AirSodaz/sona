@@ -55,6 +55,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -226,34 +227,66 @@ internal fun LocalModelsSettingsPane(
 
     state.pendingMeteredDownloadModelId?.let { modelId ->
         val modelName = state.catalogModels.firstOrNull { it.id == modelId }?.displayName ?: modelId
-        AlertDialog(
-            onDismissRequest = onDismissMeteredDownloadDialogs,
-            title = { Text(stringResource(R.string.network_metered_confirm_title)) },
-            text = { Text(stringResource(R.string.network_metered_confirm_model_message, modelName)) },
-            confirmButton = {
-                TextButton(onClick = onConfirmMeteredDownload) {
-                    Text(stringResource(R.string.action_download_model))
+        var pendingConfirm by remember { mutableStateOf(false) }
+        SonaSnapSheet(
+            onDismissRequest = {
+                if (pendingConfirm) {
+                    pendingConfirm = false
+                    onConfirmMeteredDownload()
+                } else {
+                    onDismissMeteredDownloadDialogs()
                 }
             },
-            dismissButton = {
-                TextButton(onClick = onDismissMeteredDownloadDialogs) {
+            title = stringResource(R.string.network_metered_confirm_title),
+        ) { dismissWithAnimation ->
+            Text(
+                text = stringResource(R.string.network_metered_confirm_model_message, modelName),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedButton(
+                    onClick = dismissWithAnimation,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
                     Text(stringResource(R.string.action_cancel))
                 }
-            },
-        )
+                Button(
+                    onClick = {
+                        pendingConfirm = true
+                        dismissWithAnimation()
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(stringResource(R.string.action_download_model))
+                }
+            }
+        }
     }
 
     if (state.meteredDownloadBlocked) {
-        AlertDialog(
+        SonaSnapSheet(
             onDismissRequest = onDismissMeteredDownloadDialogs,
-            title = { Text(stringResource(R.string.network_metered_blocked_title)) },
-            text = { Text(stringResource(R.string.network_metered_blocked_message)) },
-            confirmButton = {
-                TextButton(onClick = onDismissMeteredDownloadDialogs) {
-                    Text(stringResource(R.string.action_dismiss))
-                }
-            },
-        )
+            title = stringResource(R.string.network_metered_blocked_title),
+        ) { dismissWithAnimation ->
+            Text(
+                text = stringResource(R.string.network_metered_blocked_message),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Button(
+                onClick = dismissWithAnimation,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(stringResource(R.string.action_dismiss))
+            }
+        }
     }
 
     Column(

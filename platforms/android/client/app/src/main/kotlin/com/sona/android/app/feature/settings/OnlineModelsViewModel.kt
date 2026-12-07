@@ -17,6 +17,11 @@ import com.sona.android.application.recording.OnlineAsrProviderDescriptor
 import com.sona.android.application.recording.OnlineAsrProviderIds
 import com.sona.android.application.recording.OnlineBatchCredential
 import com.sona.android.application.recording.RecognitionSettingsPort
+import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -24,10 +29,69 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+enum class OnlineModelTestFailureCategory {
+    MISSING_CREDENTIAL,
+    AUTHENTICATION,
+    NETWORK,
+    CONFIGURATION,
+    UNKNOWN,
+}
+
 sealed interface OnlineModelTestState {
     data object Testing : OnlineModelTestState
     data class Success(val latencyMs: Long) : OnlineModelTestState
-    data class Error(val message: String?) : OnlineModelTestState
+    data class Error(val category: OnlineModelTestFailureCategory) : OnlineModelTestState
+}
+
+internal fun classifyOnlineModelTestError(error: Throwable): OnlineModelTestFailureCategory {
+    if (error is UnknownHostException || error is SocketTimeoutException || error is ConnectException || error is IOException) {
+        return OnlineModelTestFailureCategory.NETWORK
+    }
+    val msg = error.message?.lowercase(Locale.ROOT).orEmpty()
+    if (
+        "401" in msg ||
+        "403" in msg ||
+        "unauthorized" in msg ||
+        "forbidden" in msg ||
+        "invalid api key" in msg ||
+        "invalid_api_key" in msg ||
+        "api key" in msg ||
+        "authentication" in msg ||
+        "auth" in msg
+    ) {
+        return OnlineModelTestFailureCategory.AUTHENTICATION
+    }
+    if (
+        "timeout" in msg ||
+        "timed out" in msg ||
+        "network" in msg ||
+        "connect" in msg ||
+        "unreachable" in msg ||
+        "dns" in msg ||
+        "ssl" in msg ||
+        "tls" in msg ||
+        "socket" in msg ||
+        "502" in msg ||
+        "503" in msg ||
+        "504" in msg
+    ) {
+        return OnlineModelTestFailureCategory.NETWORK
+    }
+    if (
+        error is IllegalArgumentException ||
+        "400" in msg ||
+        "404" in msg ||
+        "not found" in msg ||
+        "model" in msg ||
+        "endpoint" in msg ||
+        "url" in msg ||
+        "resource" in msg ||
+        "config" in msg ||
+        "invalid" in msg
+    ) {
+        return OnlineModelTestFailureCategory.CONFIGURATION
+    }
+    return OnlineModelTestFailureCategory.UNKNOWN
 }
 
 data class OnlineModelsUiState(
@@ -295,7 +359,7 @@ class OnlineModelsViewModel(
                 if (credential == null || credential.apiKey.isBlank()) {
                     mutableUiState.update {
                         it.copy(
-                            testStates = it.testStates + (key to OnlineModelTestState.Error(null)),
+                            testStates = it.testStates + (key to OnlineModelTestState.Error(OnlineModelTestFailureCategory.MISSING_CREDENTIAL)),
                         )
                     }
                     return@launch
@@ -313,7 +377,7 @@ class OnlineModelsViewModel(
             } catch (error: Exception) {
                 mutableUiState.update {
                     it.copy(
-                        testStates = it.testStates + (key to OnlineModelTestState.Error(error.message)),
+                        testStates = it.testStates + (key to OnlineModelTestState.Error(classifyOnlineModelTestError(error))),
                     )
                 }
             }

@@ -3,6 +3,7 @@ package com.sona.android.app
 import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -24,6 +25,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.sona.android.adapters.android.audio.EXTRA_AUDIO_IMPORT_HISTORY_ID
+import com.sona.android.adapters.android.sync.shouldTriggerForegroundResumeSync
 import com.sona.android.app.composition.SonaAppContainer
 import com.sona.android.app.composition.SonaAppViewModels
 import com.sona.android.app.feature.bootstrap.SonaBootstrapViewModel
@@ -64,6 +66,7 @@ class MainActivity : AppCompatActivity() {
     }
     private var pendingOpenHistoryId by mutableStateOf<String?>(null)
     private var onHostResumedInstallCheck: (() -> Unit)? = null
+    private var lastForegroundResumeSyncElapsedMs: Long? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -319,15 +322,18 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         onHostResumedInstallCheck?.invoke()
         lifecycleScope.launch {
-            val syncState = runCatching { container.syncOperations.status().state }.getOrNull()
-            if (syncState != null && syncState !in setOf(
-                    SyncLifecycleState.DISABLED,
-                    SyncLifecycleState.LOCKED,
-                    SyncLifecycleState.PAUSED,
-                    SyncLifecycleState.SYNCING,
+            val status = runCatching { container.syncOperations.status() }.getOrNull() ?: return@launch
+            val policy = runCatching { container.syncPolicy.load() }.getOrNull() ?: return@launch
+            val nowElapsed = SystemClock.elapsedRealtime()
+            if (shouldTriggerForegroundResumeSync(
+                    status = status,
+                    policy = policy,
+                    nowElapsedMs = nowElapsed,
+                    lastTriggeredElapsedMs = lastForegroundResumeSyncElapsedMs,
                 )
             ) {
-                container.syncWork.scheduleImmediate()
+                lastForegroundResumeSyncElapsedMs = nowElapsed
+                container.syncWork.scheduleAutoForeground(policy)
             }
         }
     }

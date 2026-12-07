@@ -432,7 +432,9 @@ internal fun SonaApp(
                 isSelectionActive = isLibrarySelectionActive,
                 isRecordingActive = isRecordingActive,
             )
-            val onImportAudioClick: () -> Unit = { audioPicker.launch(arrayOf("audio/*")) }
+            val onImportAudioClick: () -> Unit = {
+                audioPicker.launch(arrayOf("audio/*", "video/*", "application/ogg"))
+            }
             val onCreateClick: () -> Unit = {
                 if (isRecordingActive) {
                     createMenuExpanded = false
@@ -1175,11 +1177,20 @@ private fun LibraryDetailRoute(
     )
     val libraryVm = viewModels.libraryViewModel
 
+    val resolvedItem = libraryState.items.firstOrNull { it.historyId == historyId }
+        ?: libraryState.detailItem?.takeIf { it.historyId == historyId }
+    val retranscribeInProgress = libraryState.audioImportQueue.tasks.any { task ->
+        task.historyId == historyId &&
+            (task.status == com.sona.android.application.recording.AudioImportTaskStatus.QUEUED ||
+                task.status == com.sona.android.application.recording.AudioImportTaskStatus.RUNNING)
+    }
+
     LibraryDetailScreen(
         historyId = historyId,
-        item = libraryState.items.firstOrNull { it.historyId == historyId },
+        item = resolvedItem,
         detail = libraryState.detail,
         cloudTranscription = libraryState.cloudTranscription,
+        retranscribeInProgress = retranscribeInProgress,
         projects = libraryState.projects,
         snapshots = libraryState.snapshots,
         snapshotDetail = libraryState.snapshotDetail,

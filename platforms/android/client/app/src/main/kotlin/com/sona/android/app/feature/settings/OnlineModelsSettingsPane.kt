@@ -215,7 +215,7 @@ internal fun OnlineModelsSettingsPane(
             title = onlineProviderDisplayName(sheetProvider.id),
             trailingAction = sheetProvider.consoleUrl?.takeIf { it.isNotBlank() }?.let { url ->
                 {
-                    TextButton(onClick = { uriHandler.openUri(url) }) {
+                    TextButton(onClick = { runCatching { uriHandler.openUri(url) } }) {
                         Text(stringResource(R.string.online_provider_get_api_key))
                         Spacer(Modifier.width(4.dp))
                         Icon(
@@ -625,9 +625,20 @@ private fun OnlineProviderConfigSheetContent(
                                     )
                                 }
                                 is OnlineModelTestState.Error -> {
+                                    val errorRes = when (testState.category) {
+                                        OnlineModelTestFailureCategory.MISSING_CREDENTIAL ->
+                                            R.string.online_model_test_error_missing_credential
+                                        OnlineModelTestFailureCategory.AUTHENTICATION ->
+                                            R.string.online_model_test_error_auth
+                                        OnlineModelTestFailureCategory.NETWORK ->
+                                            R.string.online_model_test_error_network
+                                        OnlineModelTestFailureCategory.CONFIGURATION ->
+                                            R.string.online_model_test_error_config
+                                        OnlineModelTestFailureCategory.UNKNOWN ->
+                                            R.string.online_model_test_failed
+                                    }
                                     Text(
-                                        text = testState.message?.takeIf { it.isNotBlank() }
-                                            ?: stringResource(R.string.online_model_test_failed),
+                                        text = stringResource(errorRes),
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.error,
                                     )
@@ -730,7 +741,14 @@ private fun isOnlineModelSelected(
 @Composable
 private fun onlineFieldLabel(fieldName: String): String = when (fieldName) {
     "batchEndpoint", "endpoint" -> stringResource(R.string.online_field_endpoint)
-    else -> fieldName
+    "streamingEndpoint" -> stringResource(R.string.online_field_streaming_endpoint)
+    "batchResourceId" -> stringResource(R.string.online_field_batch_resource_id)
+    "streamingResourceId" -> stringResource(R.string.online_field_streaming_resource_id)
+    "region" -> stringResource(R.string.online_field_region)
+    "cluster" -> stringResource(R.string.online_field_cluster)
+    "appId" -> stringResource(R.string.online_field_app_id)
+    "projectId" -> stringResource(R.string.online_field_project_id)
+    else -> stringResource(R.string.online_field_custom_param)
 }
 
 @Composable

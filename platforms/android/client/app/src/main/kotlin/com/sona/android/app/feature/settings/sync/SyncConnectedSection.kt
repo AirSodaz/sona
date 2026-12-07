@@ -91,6 +91,8 @@ import com.sona.android.app.ui.component.SonaSwitch
 import com.sona.android.app.ui.component.TwoLineItemDivider
 import com.sona.android.app.ui.liquid.LiquidChip
 import com.sona.android.app.ui.liquid.LiquidSegmentedControl
+import com.sona.android.app.ui.liquid.SonaFormSheet
+import com.sona.android.app.ui.liquid.SonaSnapSheet
 import com.sona.android.app.ui.theme.LocalSonaSemanticColors
 import com.sona.android.application.sync.SyncActivityOutcome
 import com.sona.android.application.sync.SyncActivityTrigger
@@ -1213,95 +1215,80 @@ internal fun SyncConnectedSection(
         var nameDraft by remember(currentDevice?.displayName) {
             mutableStateOf(currentDevice?.displayName.orEmpty())
         }
-        AlertDialog(
-            onDismissRequest = { showRenameDeviceDialog = false },
-            title = { Text(stringResource(R.string.sync_rename_device_title)) },
-            text = {
-                OutlinedTextField(
-                    value = nameDraft,
-                    onValueChange = { nameDraft = it },
-                    label = { Text(stringResource(R.string.sync_device_name_label)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val trimmed = nameDraft.trim()
-                        if (trimmed.isNotEmpty()) {
-                            onRenameCurrentDevice(trimmed)
-                            showRenameDeviceDialog = false
-                        }
-                    },
-                    enabled = nameDraft.trim().isNotEmpty() && !state.busy,
-                ) {
-                    Text(stringResource(R.string.action_save))
+        SonaFormSheet(
+            title = stringResource(R.string.sync_rename_device_title),
+            value = nameDraft,
+            onValueChange = { nameDraft = it },
+            confirmText = stringResource(R.string.action_save),
+            onConfirm = {
+                val trimmed = nameDraft.trim()
+                if (trimmed.isNotEmpty()) {
+                    onRenameCurrentDevice(trimmed)
+                    showRenameDeviceDialog = false
                 }
             },
-            dismissButton = {
-                TextButton(onClick = { showRenameDeviceDialog = false }) {
-                    Text(stringResource(R.string.action_cancel))
-                }
-            },
+            onDismiss = { showRenameDeviceDialog = false },
+            label = stringResource(R.string.sync_device_name_label),
+            confirmEnabled = nameDraft.trim().isNotEmpty() && !state.busy,
         )
     }
 
     if (showUpgradeVaultDialog) {
-        AlertDialog(
-            onDismissRequest = { showUpgradeVaultDialog = false },
-            title = { Text(stringResource(R.string.sync_v4_upgrade_title)) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = stringResource(R.string.sync_v4_upgrade_confirm_desc),
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    LiquidSegmentedControl(
-                        items = listOf("password", "recovery"),
-                        selectedItem = upgradeSecretMode,
-                        onItemSelected = { upgradeSecretMode = it },
-                        labelProvider = { mode ->
-                            stringResource(
-                                if (mode == "recovery") {
-                                    R.string.sync_recovery_key
-                                } else {
-                                    R.string.sync_use_master_password
-                                },
-                            )
-                        },
-                        enabled = !state.busy,
-                    )
-                    SecretField(
-                        value = upgradePasswordInput,
-                        onChange = { upgradePasswordInput = it },
-                        labelRes = if (upgradeSecretMode == "recovery") R.string.sync_recovery_key else R.string.sync_master_password,
-                        enabled = !state.busy,
-                        monospace = upgradeSecretMode == "recovery",
-                        imeAction = ImeAction.Done,
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        if (upgradePasswordInput.isNotEmpty()) {
-                            val pwd = upgradePasswordInput
-                            showUpgradeVaultDialog = false
-                            onUpgradeCurrentVault(pwd)
-                        }
+        SonaSnapSheet(
+            onDismissRequest = { if (!state.busy) showUpgradeVaultDialog = false },
+            title = stringResource(R.string.sync_v4_upgrade_title),
+            dismissible = !state.busy,
+        ) { dismissWithAnimation ->
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = stringResource(R.string.sync_v4_upgrade_confirm_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                LiquidSegmentedControl(
+                    items = listOf("password", "recovery"),
+                    selectedItem = upgradeSecretMode,
+                    onItemSelected = { upgradeSecretMode = it },
+                    labelProvider = { mode ->
+                        stringResource(
+                            if (mode == "recovery") {
+                                R.string.sync_recovery_key
+                            } else {
+                                R.string.sync_use_master_password
+                            },
+                        )
                     },
-                    enabled = upgradePasswordInput.isNotEmpty() && !state.busy,
+                    enabled = !state.busy,
+                )
+                SecretField(
+                    value = upgradePasswordInput,
+                    onChange = { upgradePasswordInput = it },
+                    labelRes = if (upgradeSecretMode == "recovery") R.string.sync_recovery_key else R.string.sync_master_password,
+                    enabled = !state.busy,
+                    monospace = upgradeSecretMode == "recovery",
+                    imeAction = ImeAction.Done,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 ) {
-                    Text(stringResource(R.string.sync_v4_upgrade_action))
+                    TextButton(onClick = dismissWithAnimation, enabled = !state.busy) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
+                    Button(
+                        onClick = {
+                            if (upgradePasswordInput.isNotEmpty()) {
+                                val pwd = upgradePasswordInput
+                                showUpgradeVaultDialog = false
+                                onUpgradeCurrentVault(pwd)
+                            }
+                        },
+                        enabled = upgradePasswordInput.isNotEmpty() && !state.busy,
+                    ) {
+                        Text(stringResource(R.string.sync_v4_upgrade_action))
+                    }
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { showUpgradeVaultDialog = false }) {
-                    Text(stringResource(R.string.action_cancel))
-                }
-            },
-        )
+            }
+        }
     }
 
     deviceToRevoke?.let { dev ->
