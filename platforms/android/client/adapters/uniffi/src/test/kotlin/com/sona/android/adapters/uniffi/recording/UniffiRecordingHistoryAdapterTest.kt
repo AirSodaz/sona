@@ -261,6 +261,21 @@ class UniffiRecordingHistoryAdapterTest {
         assertFalse(observedThread.get().isNullOrBlank())
     }
 
+    @Test
+    fun `loadItem maps single history record including projectId`() = runTest {
+        val bindings = FakeHistoryBindings().apply {
+            singleItemResponse = itemRecord(projectId = "proj-deep")
+        }
+        val adapter = UniffiRecordingHistoryAdapter(
+            appDataDir = "C:/app-data",
+            bindings = bindings,
+        )
+
+        val item = adapter.loadItem("history-1")
+        assertEquals("history-1", item?.historyId)
+        assertEquals("proj-deep", item?.projectId)
+    }
+
     private fun fullSegment() = TranscriptSegment(
         id = "segment-1",
         text = "hello",
@@ -302,6 +317,7 @@ class UniffiRecordingHistoryAdapterTest {
             audioAbsolutePath = "C:/app-data/history/history-1.wav",
         )
         var queryResponse = queryResult(itemRecord())
+        var singleItemResponse: FfiHistoryItemRecordV1? = null
         var transcriptResponse: List<FfiTranscriptSegment>? = listOf(fullSegment().toFfi())
 
         override suspend fun createLiveDraft(
@@ -343,6 +359,11 @@ class UniffiRecordingHistoryAdapterTest {
             queryRequest = request
             return queryResponse
         }
+
+        override suspend fun getHistoryItem(
+            appDataDir: String,
+            historyId: String,
+        ): FfiHistoryItemRecordV1? = singleItemResponse
 
         override suspend fun loadTranscript(
             appDataDir: String,
@@ -400,6 +421,7 @@ class UniffiRecordingHistoryAdapterTest {
             status: FfiHistoryItemStatusV1 = FfiHistoryItemStatusV1.DRAFT,
             audioPath: String = "history-1.wav",
             audioStatus: FfiHistoryAudioStatusV1 = FfiHistoryAudioStatusV1.AVAILABLE,
+            projectId: String? = "project-1",
         ) = FfiHistoryItemRecordV1(
             id = "history-1",
             timestamp = timestamp,
@@ -412,7 +434,7 @@ class UniffiRecordingHistoryAdapterTest {
             icon = null,
             kind = FfiHistoryItemKindV1.RECORDING,
             searchContent = "",
-            projectId = "project-1",
+            projectId = projectId,
             deletedAt = null,
             status = status,
             draftSource = FfiHistoryDraftSourceV1.LIVE_RECORD,

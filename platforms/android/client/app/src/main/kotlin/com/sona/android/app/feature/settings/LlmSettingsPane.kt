@@ -76,6 +76,7 @@ import com.sona.android.app.ui.component.SonaOptionItem
 import com.sona.android.app.ui.component.SonaSingleChoiceDialog
 import com.sona.android.app.ui.component.TwoLineItemDivider
 import com.sona.android.application.llm.DEFAULT_LLM_TEMPERATURE
+import com.sona.android.application.llm.LlmConfig
 import com.sona.android.application.llm.LlmCustomProvider
 import com.sona.android.application.llm.LlmCustomProviderStrategy
 import com.sona.android.application.llm.LlmFailureCategory
@@ -704,12 +705,26 @@ private fun ProviderConfigSheet(
             }
 
             if (descriptor.editableApiHost) {
+                val effectiveHost = setting.apiHost.trim().ifEmpty { descriptor.defaultApiHost }
+                val showBaseUrlError = (setting.apiHost.isNotBlank() || descriptor.defaultApiHost.isNotBlank()) &&
+                    !LlmConfig.isEndpointValid(
+                        providerId = descriptor.id,
+                        strategy = descriptor.strategy,
+                        baseUrl = effectiveHost,
+                        apiRegion = setting.apiRegion,
+                    )
                 OutlinedTextField(
                     value = setting.apiHost,
                     onValueChange = { actions.onUpdateProviderSetting(setting.copy(apiHost = it)) },
                     label = { Text(stringResource(R.string.llm_base_url)) },
                     placeholder = {
                         descriptor.apiHostPlaceholder.takeIf { it.isNotBlank() }?.let { Text(it) }
+                    },
+                    isError = showBaseUrlError,
+                    supportingText = if (showBaseUrlError) {
+                        { Text(stringResource(R.string.llm_invalid_base_url)) }
+                    } else {
+                        null
                     },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
@@ -1074,11 +1089,23 @@ private fun CustomProviderSheet(
                 }
             }
 
+            val customHostInvalid = apiHost.isNotBlank() &&
+                !LlmConfig.isEndpointValid(
+                    providerId = existing?.id ?: "custom",
+                    strategy = strategy.wireValue,
+                    baseUrl = apiHost,
+                )
             OutlinedTextField(
                 value = apiHost,
                 onValueChange = { apiHost = it },
                 label = { Text(stringResource(R.string.llm_base_url)) },
                 placeholder = { Text("https://api.example.com/v1") },
+                isError = customHostInvalid,
+                supportingText = if (customHostInvalid) {
+                    { Text(stringResource(R.string.llm_invalid_base_url)) }
+                } else {
+                    null
+                },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 modifier = Modifier.fillMaxWidth(),

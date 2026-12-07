@@ -48,6 +48,19 @@ pub(crate) async fn list_history_items_v1(
     .await
 }
 
+pub(crate) async fn get_history_item_v1(
+    context: impl Into<ContextSource>,
+    history_id: String,
+) -> SonaCoreBindingResult<Option<FfiHistoryItemRecordV1>> {
+    validate_nonblank_input("history ID", &history_id)?;
+    let context = context.into();
+    run_blocking(move || {
+        with_typed_service(context, |service| service.get_item(&history_id))
+            .map(|item| item.map(Into::into))
+    })
+    .await
+}
+
 pub(crate) async fn query_history_workspace_json(
     context: impl Into<ContextSource>,
     request_json: String,
@@ -317,7 +330,7 @@ fn history_typed_query_error(error: HistoryQueryError) -> SonaCoreBindingError {
 #[cfg(test)]
 mod tests {
     use super::{
-        list_history_items_json, list_history_transcript_snapshots_json,
+        get_history_item_v1, list_history_items_json, list_history_transcript_snapshots_json,
         load_history_transcript_json, load_history_transcript_snapshot_json,
         query_history_workspace_json,
     };
@@ -427,6 +440,17 @@ mod tests {
         );
 
         assert_eq!(items[0]["id"], history_id);
+        let fetched_item = get_history_item_v1(app_data_dir(&dir), history_id.clone())
+            .await
+            .unwrap()
+            .expect("item should exist");
+        assert_eq!(fetched_item.id, history_id);
+        assert!(
+            get_history_item_v1(app_data_dir(&dir), "missing-id".to_string())
+                .await
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(workspace["filteredItemCount"], 1);
         assert_eq!(transcript[0]["text"], "Hello mobile history");
         assert_eq!(snapshots[0]["id"], snapshot_id);

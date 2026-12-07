@@ -865,4 +865,5 @@
     <string name="llm_builtin_reasoning_hint">Built-in deep thinking (no configuration required)</string>
     <string name="llm_search_models">Search models</string>
     <string name="llm_show_all_models">Show all (%1$d)</string>
+    <string name="llm_invalid_base_url">Enter a valid http(s):// URL without {placeholder} tokens</string>
 </resources>

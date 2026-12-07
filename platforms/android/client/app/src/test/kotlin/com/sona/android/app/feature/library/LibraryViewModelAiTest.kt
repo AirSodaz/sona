@@ -184,11 +184,16 @@ class LibraryViewModelAiTest {
             advanceUntilIdle()
             assertEquals("ko", vm.state.value.llm.targetLanguage)
 
-            // Switching to another recording clears previous LLM task banner and needsConfiguration flag
+            // Switching to another recording not in current items list resolves projectId via loadItem()
             vm.loadTranscript("h-2")
             advanceUntilIdle()
             assertEquals(com.sona.android.application.llm.LlmTaskState.Idle, vm.state.value.llm.task)
             assertFalse(vm.state.value.llm.needsConfiguration)
+            assertEquals("proj-remote", (vm.state.value.detail as LibraryDetailUiState.Ready).projectId)
+
+            vm.translateCurrent("ja", "Japanese")
+            advanceUntilIdle()
+            assertEquals("proj-remote", vocabConfig.lastResolvedProjectId)
         }
 }
 
@@ -221,6 +226,19 @@ private class FakeHistoryWorkspace(
             counts = HistoryWorkspaceCounts(1L, 0L, mapOf("proj-1" to 1L)),
         )
     }
+    override suspend fun loadItem(historyId: String): HistoryItem? = if (historyId == "h-2") {
+        HistoryItem(
+            historyId = "h-2",
+            title = "Deep Linked",
+            timestampEpochMillis = 0L,
+            durationMillis = 1000L,
+            previewText = "raw sona",
+            status = HistoryItemStatus.COMPLETE,
+            kind = HistoryItemKind.RECORDING,
+            projectId = "proj-remote",
+            audioAvailable = false,
+        )
+    } else null
     override suspend fun loadTranscript(historyId: String): List<TranscriptSegment> = segments
     override suspend fun listSnapshots(historyId: String): List<TranscriptSnapshot> = emptyList()
     override suspend fun loadSnapshot(historyId: String, snapshotId: String) = null
@@ -322,8 +340,10 @@ private class FakeVocabPort : VocabularyConfigPort {
     }
     override suspend fun upsertSummaryCustomTemplate(template: SummaryCustomTemplate) {}
     override suspend fun deleteSummaryCustomTemplate(id: String) {}
-    override suspend fun resolveTermsForProject(projectId: String?, projectName: String?) =
-        ResolvedVocabularyTerms(
+    var lastResolvedProjectId: String? = null
+    override suspend fun resolveTermsForProject(projectId: String?, projectName: String?): ResolvedVocabularyTerms {
+        lastResolvedProjectId = projectId
+        return ResolvedVocabularyTerms(
             hotwords = listOf("Sona :2.0"),
             hotwordsText = "Sona :2.0",
             replacementRuleSets = listOf(
@@ -336,6 +356,7 @@ private class FakeVocabPort : VocabularyConfigPort {
                 ),
             ),
         )
+    }
     override suspend fun testTextReplacements(text: String, projectId: String?, projectName: String?) = text
     override suspend fun applyTextReplacementsToSegments(segments: List<TranscriptSegment>, projectId: String?, projectName: String?) = segments
 }

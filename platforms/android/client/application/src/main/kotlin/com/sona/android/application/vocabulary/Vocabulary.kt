@@ -448,6 +448,23 @@ interface VocabularyConfigPort {
         knownProjects: List<KnownProjectRef> = emptyList(),
     )
 
+    suspend fun moveDictionaryTerm(
+        oldTarget: DictionaryTermTarget,
+        oldScope: DictionaryScopeTarget,
+        newInput: DictionaryTermInput,
+        newScope: DictionaryScopeTarget,
+        knownProjects: List<KnownProjectRef> = emptyList(),
+    ) {
+        if (oldScope == newScope) {
+            updateDictionaryTerm(oldTarget, newInput, newScope, knownProjects)
+        } else {
+            val currentContent = currentSettings().dictionaryContent
+            val removed = YamlDictionaryCodec.removeTerm(currentContent, oldTarget, oldScope, knownProjects)
+            val updated = YamlDictionaryCodec.addTerm(removed, newInput, newScope, knownProjects)
+            updateDictionaryContent(updated, knownProjects)
+        }
+    }
+
     suspend fun removeDictionaryTerm(
         target: DictionaryTermTarget,
         scope: DictionaryScopeTarget,

@@ -84,7 +84,7 @@ class UniffiVocabularyConfigAdapter internal constructor(
             val rawContent = root["dictionaryContent"].asStringOrEmpty()
             val unifiedHotwords = hotwordSets.firstOrNull { it.id == UNIFIED_HOTWORDS_ID }
             val unifiedReplacements = replacementSets.firstOrNull { it.id == UNIFIED_REPLACEMENTS_ID }
-            if (unifiedHotwords == null && unifiedReplacements == null && rawContent.isBlank()) {
+            if (unifiedHotwords == null && unifiedReplacements == null) {
                 return@updateLocalOnly root
             }
             val parsed = YamlDictionaryCodec.parse(rawContent)
@@ -96,23 +96,33 @@ class UniffiVocabularyConfigAdapter internal constructor(
                 val to = term.to?.trim().orEmpty()
                 if (term.isReplacement && from.isNotEmpty() && to.isNotEmpty()) from to to else null
             }
-            val syncedWords = unifiedHotwords?.takeIf { it.enabled }?.rules
-                ?.mapNotNull { it.text.trim().takeIf(String::isNotEmpty) }
-                .orEmpty()
-            val syncedReplacements = unifiedReplacements?.takeIf { it.enabled }?.rules
-                ?.mapNotNull { rule ->
+            val targetHotwordSets = if (unifiedHotwords != null) {
+                listOfNotNull(unifiedHotwords.takeIf { it.enabled })
+            } else {
+                YamlDictionaryCodec.toHotwordSets(parsed)
+            }
+            val targetReplacementSets = if (unifiedReplacements != null) {
+                listOfNotNull(unifiedReplacements.takeIf { it.enabled })
+            } else {
+                YamlDictionaryCodec.toTextReplacementSets(parsed)
+            }
+            val syncedWords = targetHotwordSets
+                .flatMap { it.rules }
+                .mapNotNull { it.text.trim().takeIf(String::isNotEmpty) }
+            val syncedReplacements = targetReplacementSets
+                .flatMap { it.rules }
+                .mapNotNull { rule ->
                     val from = rule.from.trim()
                     val to = rule.to.trim()
                     if (from.isNotEmpty() && to.isNotEmpty()) from to to else null
                 }
-                .orEmpty()
             if (currentGlobalWords == syncedWords && currentGlobalReplacements == syncedReplacements) {
                 return@updateLocalOnly root
             }
             val nextContent = YamlDictionaryCodec.syncGlobalTerms(
                 existingContent = rawContent,
-                hotwordSets = listOfNotNull(unifiedHotwords?.takeIf { it.enabled }),
-                textReplacementSets = listOfNotNull(unifiedReplacements?.takeIf { it.enabled }),
+                hotwordSets = targetHotwordSets,
+                textReplacementSets = targetReplacementSets,
             )
             buildJsonObject {
                 root.forEach { (key, value) ->
@@ -162,6 +172,39 @@ class UniffiVocabularyConfigAdapter internal constructor(
                 scope = scope,
                 knownProjects = knownProjects,
             )
+        }
+    }
+
+    override suspend fun moveDictionaryTerm(
+        oldTarget: DictionaryTermTarget,
+        oldScope: DictionaryScopeTarget,
+        newInput: DictionaryTermInput,
+        newScope: DictionaryScopeTarget,
+        knownProjects: List<KnownProjectRef>,
+    ) {
+        updateDictionaryWithTransform(knownProjects) { currentContent ->
+            if (oldScope == newScope) {
+                YamlDictionaryCodec.updateTerm(
+                    content = currentContent,
+                    oldTarget = oldTarget,
+                    newInput = newInput,
+                    scope = newScope,
+                    knownProjects = knownProjects,
+                )
+            } else {
+                val removed = YamlDictionaryCodec.removeTerm(
+                    content = currentContent,
+                    target = oldTarget,
+                    scope = oldScope,
+                    knownProjects = knownProjects,
+                )
+                YamlDictionaryCodec.addTerm(
+                    content = removed,
+                    input = newInput,
+                    scope = newScope,
+                    knownProjects = knownProjects,
+                )
+            }
         }
     }
 

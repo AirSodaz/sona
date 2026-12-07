@@ -97,6 +97,7 @@ sealed interface LibraryDetailUiState {
     data class Ready(
         val historyId: String,
         val segments: List<TranscriptSegment>,
+        val projectId: String? = null,
     ) : LibraryDetailUiState
 
     data class Failed(
@@ -590,9 +591,12 @@ class LibraryViewModel(
                     redoStack.clear()
                     mutableState.update { it.copy(editor = TranscriptEditorUiState()) }
                 }
+                val resolvedProjectId = mutableState.value.items.firstOrNull { it.historyId == historyId }?.projectId
+                    ?: runCatching { library.loadItem(historyId)?.projectId }.getOrNull()
+                if (generation != detailGeneration) return@launch
                 mutableState.update {
                     it.copy(
-                        detail = LibraryDetailUiState.Ready(historyId, segments),
+                        detail = LibraryDetailUiState.Ready(historyId, segments, projectId = resolvedProjectId),
                         llm = it.llm.copy(summary = runCatching { llmHistory?.loadSummary(historyId) }.getOrNull()),
                         snapshots = runCatching { library.listSnapshots(historyId) }.getOrDefault(emptyList()),
                         snapshotDetail = null,
@@ -715,10 +719,8 @@ class LibraryViewModel(
         if (detail.segments.isEmpty() || currentLlm.task is LlmTaskState.Running) return
         val expectedGeneration = detailGeneration
         val historyId = detail.historyId
-        val projectId = mutableState.value.items.firstOrNull { it.historyId == historyId }?.projectId
-        val projectName = projectId?.let { pid ->
-            mutableState.value.projects.firstOrNull { it.id == pid }?.name
-        }
+        val initialProjectId = detail.projectId
+            ?: mutableState.value.items.firstOrNull { it.historyId == historyId }?.projectId
         val vocabSnapshot = VocabularySettingsSnapshot(
             polishPresetId = currentLlm.selectedPolishPresetId,
             polishCustomPresets = currentLlm.polishCustomPresets,
@@ -760,6 +762,11 @@ class LibraryViewModel(
                         }
                     }
                     LlmTaskKind.TRANSLATE -> {
+                        val projectId = initialProjectId
+                            ?: runCatching { library.loadItem(historyId)?.projectId }.getOrNull()
+                        val projectName = projectId?.let { pid ->
+                            mutableState.value.projects.firstOrNull { it.id == pid }?.name
+                        }
                         val resolvedTerms = runCatching {
                             vocabularyConfig?.resolveTermsForProject(projectId, projectName)
                         }.getOrNull()
@@ -789,8 +796,9 @@ class LibraryViewModel(
                         val refreshedSnapshots = runCatching { library.listSnapshots(historyId) }.getOrNull()
                         if (isStillViewingTarget()) {
                             mutableState.update {
+                                val existingProjectId = (it.detail as? LibraryDetailUiState.Ready)?.projectId ?: projectId
                                 it.copy(
-                                    detail = LibraryDetailUiState.Ready(historyId, result),
+                                    detail = LibraryDetailUiState.Ready(historyId, result, projectId = existingProjectId),
                                     llm = it.llm.copy(task = LlmTaskState.Succeeded(kind)),
                                     snapshots = refreshedSnapshots ?: it.snapshots,
                                 )
@@ -813,8 +821,9 @@ class LibraryViewModel(
                         val refreshedSnapshots = runCatching { library.listSnapshots(historyId) }.getOrNull()
                         if (isStillViewingTarget()) {
                             mutableState.update {
+                                val existingProjectId = (it.detail as? LibraryDetailUiState.Ready)?.projectId ?: initialProjectId
                                 it.copy(
-                                    detail = LibraryDetailUiState.Ready(historyId, result),
+                                    detail = LibraryDetailUiState.Ready(historyId, result, projectId = existingProjectId),
                                     llm = it.llm.copy(task = LlmTaskState.Succeeded(kind)),
                                     snapshots = refreshedSnapshots ?: it.snapshots,
                                 )
@@ -1027,8 +1036,10 @@ class LibraryViewModel(
                                     error = null,
                                 ).also { updated -> remainingSession = updated.takeIf { it.dirty } }
                             }
+                            val existingProjectId = (state.detail as? LibraryDetailUiState.Ready)
+                                ?.takeIf { it.historyId == historyId }?.projectId
                             state.copy(
-                                detail = LibraryDetailUiState.Ready(historyId, session.draftSegments),
+                                detail = LibraryDetailUiState.Ready(historyId, session.draftSegments, projectId = existingProjectId),
                                 editor = nextEditor,
                             )
                         }
@@ -1350,6 +1361,7 @@ class LibraryViewModel(
                             detail = LibraryDetailUiState.Ready(
                                 historyId = outcome.historyId,
                                 segments = outcome.segments,
+                                projectId = item.projectId,
                             ),
                             cloudTranscription = CloudTranscriptionUiState.Completed(
                                 outcome.historyId,

@@ -86,6 +86,7 @@ data class TranscriptSnapshotDetail(
 
 interface HistoryWorkspacePort {
     suspend fun query(request: HistoryWorkspaceQuery): HistoryWorkspacePage
+    suspend fun loadItem(historyId: String): HistoryItem? = null
     suspend fun loadTranscript(historyId: String): List<TranscriptSegment>
     suspend fun updateTitle(historyId: String, title: String)
     suspend fun updateProjectAssignment(ids: List<String>, projectId: String?)

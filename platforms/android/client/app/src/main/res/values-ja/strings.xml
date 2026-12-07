@@ -852,4 +852,5 @@
     <string name="llm_builtin_reasoning_hint">組み込みの深い推論（設定不要）</string>
     <string name="llm_search_models">モデルを検索</string>
     <string name="llm_show_all_models">すべて表示（%1$d）</string>
+    <string name="llm_invalid_base_url">有効な http(s):// URL を入力し、{プレースホルダー} を置き換えてください</string>
 </resources>

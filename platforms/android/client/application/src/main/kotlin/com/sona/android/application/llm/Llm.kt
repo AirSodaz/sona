@@ -37,31 +37,39 @@ data class LlmConfig(
         providerId.lowercase() in APP_ID_REQUIRED_PROVIDERS
 
     fun validate(apiKey: String?): Boolean {
-        val trimmedBaseUrl = baseUrl.trim()
         val effectiveModel = if (providerId.lowercase() in TRANSLATION_NO_MODEL_PROVIDERS) {
             model.ifBlank { providerId }
         } else {
             model
         }
-        val hasPlaceholderBraces = '{' in trimmedBaseUrl || '}' in trimmedBaseUrl
-        val effectiveUrlValid = if (providerId.equals("amazon_bedrock", ignoreCase = true) ||
-            strategy.equals("AMAZON_BEDROCK", ignoreCase = true)
-        ) {
-            !hasPlaceholderBraces && (trimmedBaseUrl.isNotEmpty() || !apiRegion.isNullOrBlank())
-        } else {
-            !hasPlaceholderBraces &&
-                (trimmedBaseUrl.startsWith("https://") || trimmedBaseUrl.startsWith("http://"))
-        }
         return providerId.isNotBlank() &&
             strategy.isNotBlank() &&
-            effectiveUrlValid &&
+            isEndpointValid(providerId, strategy, baseUrl, apiRegion) &&
             effectiveModel.isNotBlank() &&
             (!requiresAppId() || !appId.isNullOrBlank()) &&
             (!requiresApiKey() || !apiKey.isNullOrBlank())
     }
 
-    private companion object {
-        val KEYLESS_PROVIDERS = setOf(
+    companion object {
+        fun isEndpointValid(
+            providerId: String,
+            strategy: String,
+            baseUrl: String,
+            apiRegion: String? = null,
+        ): Boolean {
+            val trimmedBaseUrl = baseUrl.trim()
+            val hasPlaceholderBraces = '{' in trimmedBaseUrl || '}' in trimmedBaseUrl
+            if (hasPlaceholderBraces) return false
+            return if (providerId.equals("amazon_bedrock", ignoreCase = true) ||
+                strategy.equals("AMAZON_BEDROCK", ignoreCase = true)
+            ) {
+                trimmedBaseUrl.isNotEmpty() || !apiRegion.isNullOrBlank()
+            } else {
+                trimmedBaseUrl.startsWith("https://") || trimmedBaseUrl.startsWith("http://")
+            }
+        }
+
+        private val KEYLESS_PROVIDERS = setOf(
             "ollama",
             "local",
             "lm_studio",

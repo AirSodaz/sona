@@ -174,4 +174,65 @@ class UniffiVocabularyConfigAdapterTest {
             assertTrue("ExtraHotword" in resolved.hotwords)
             assertTrue(resolved.replacementRuleSets.any { it.id == "custom-rep" && it.ignoreCase })
         }
+
+    @Test
+    fun `reconcileAfterSync preserves global dictionary when unified sets are absent and handles partial unified updates`() =
+        runTest {
+            var storedJson: String? = """
+                {
+                  "dictionaryContent": "- LocalWord\n- old -> new",
+                  "hotwordSets": [
+                    {"id": "custom-hw", "name": "Custom", "enabled": true, "rules": [{"id": "c1", "text": "CustomWord"}]}
+                  ],
+                  "textReplacementSets": []
+                }
+            """.trimIndent()
+            val store = UniffiAppConfigStore(
+                appDataDir = "/data/test",
+                onLocalChange = {},
+                bindings = object : UniffiAppConfigBindings {
+                    override fun loadConfigJson(appDataDir: String): String? = storedJson
+                    override fun saveConfigJson(appDataDir: String, configJson: String) {
+                        storedJson = configJson
+                    }
+                },
+            )
+            val adapter = UniffiVocabularyConfigAdapter(store)
+
+            // Neither unified-hotwords nor unified-replacements is present -> dictionaryContent must stay intact
+            adapter.reconcileAfterSync()
+            val afterMissingUnified = adapter.currentSettings()
+            assertTrue(afterMissingUnified.dictionaryContent.contains("- LocalWord"))
+            assertTrue(afterMissingUnified.dictionaryContent.contains("- old -> new"))
+
+            // Only unified-hotwords is present -> hotwords update, replacements stay intact
+            storedJson = """
+                {
+                  "dictionaryContent": "- LocalWord\n- old -> new",
+                  "hotwordSets": [
+                    {"id": "unified-hotwords", "name": "Unified Hotwords", "enabled": true, "rules": [{"id": "hw_0", "text": "SyncedOnly"}]}
+                  ],
+                  "textReplacementSets": []
+                }
+            """.trimIndent()
+            adapter.refreshFromStore()
+            adapter.reconcileAfterSync()
+            val afterPartial = adapter.currentSettings()
+            assertTrue(afterPartial.dictionaryContent.contains("- SyncedOnly"))
+            assertFalse(afterPartial.dictionaryContent.contains("- LocalWord"))
+            assertTrue(afterPartial.dictionaryContent.contains("- old -> new"))
+
+            // Atomic cross-scope move
+            adapter.moveDictionaryTerm(
+                oldTarget = com.sona.android.application.vocabulary.DictionaryTermTarget(text = "SyncedOnly"),
+                oldScope = DictionaryScopeTarget.Global,
+                newInput = DictionaryTermInput(text = "MovedTerm"),
+                newScope = DictionaryScopeTarget.Project("p1", "Mobile"),
+                knownProjects = listOf(KnownProjectRef("p1", "Mobile")),
+            )
+            val afterMove = adapter.currentSettings()
+            assertFalse(afterMove.dictionaryContent.lines().any { it.trim() == "- SyncedOnly" })
+            assertTrue(afterMove.dictionaryContent.contains("Mobile (id:p1):"))
+            assertTrue(afterMove.dictionaryContent.contains("- MovedTerm"))
+        }
 }

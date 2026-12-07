@@ -252,15 +252,13 @@ class VocabularySettingsViewModel(
         newScope: DictionaryScopeTarget,
     ) {
         mutate {
-            val refs = mutableState.value.knownProjectRefs
-            if (oldScope == newScope) {
-                vocabularyConfig.updateDictionaryTerm(oldTarget, newInput, newScope, refs)
-            } else {
-                val currentContent = vocabularyConfig.currentSettings().dictionaryContent
-                val removed = YamlDictionaryCodec.removeTerm(currentContent, oldTarget, oldScope, refs)
-                val updated = YamlDictionaryCodec.addTerm(removed, newInput, newScope, refs)
-                vocabularyConfig.updateDictionaryContent(updated, refs)
-            }
+            vocabularyConfig.moveDictionaryTerm(
+                oldTarget = oldTarget,
+                oldScope = oldScope,
+                newInput = newInput,
+                newScope = newScope,
+                knownProjects = mutableState.value.knownProjectRefs,
+            )
         }
     }
 

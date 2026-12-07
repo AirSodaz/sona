@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.sona.android.application.llm.DEFAULT_LLM_PROVIDER_ID
 import com.sona.android.application.llm.DEFAULT_LLM_TEMPERATURE
 import com.sona.android.application.llm.DEFAULT_LLM_TIMEOUT_SECONDS
+import com.sona.android.application.llm.LlmConfig
 import com.sona.android.application.llm.LlmConfigurationPort
 import com.sona.android.application.llm.LlmCustomProvider
 import com.sona.android.application.llm.LlmCustomProviderStrategy
@@ -69,10 +70,17 @@ data class LlmSettingsUiState(
         val hasAppId = !descriptor.requiresAppId || !setting?.appId.isNullOrBlank()
         val hasModels = descriptor.category == com.sona.android.application.llm.LlmProviderCategory.TRANSLATION ||
             serviceSettings.modelsForProvider(descriptor.id).isNotEmpty()
-        val hasEndpoint = !descriptor.editableApiHost ||
-            !setting?.apiHost.isNullOrBlank() ||
-            descriptor.defaultApiHost.isNotBlank() ||
-            (descriptor.supportsRegion && !setting?.apiRegion.isNullOrBlank())
+        val effectiveHost = if (!descriptor.editableApiHost) {
+            descriptor.defaultApiHost
+        } else {
+            setting?.apiHost?.trim()?.ifEmpty { descriptor.defaultApiHost } ?: descriptor.defaultApiHost
+        }
+        val hasEndpoint = LlmConfig.isEndpointValid(
+            providerId = descriptor.id,
+            strategy = descriptor.strategy,
+            baseUrl = effectiveHost,
+            apiRegion = setting?.apiRegion,
+        )
         return hasSecret && hasAppId && hasEndpoint && (setting != null || descriptor.id == "google_translate_free" || hasModels)
     }
 

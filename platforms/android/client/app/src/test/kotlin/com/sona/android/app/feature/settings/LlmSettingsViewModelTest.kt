@@ -226,6 +226,37 @@ class LlmSettingsViewModelTest {
             assertTrue(vm.state.value.hasStoredApiKey)
             assertTrue(vm.state.value.serviceSettings.models.containsKey("open_ai::gpt-4.1"))
         }
+
+    @Test
+    fun `rejects placeholder base urls like cloudflare account_id in isProviderConfigured`() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val providers = defaultProviders + LlmProvider(
+                id = "cloudflare_workers_ai",
+                apiHost = "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1",
+                strategy = "CLOUDFLARE_WORKERS_AI",
+            )
+            val repo = FakeLlmConfigurationPort(providers)
+            val vm = LlmSettingsViewModel(repo)
+            advanceUntilIdle()
+
+            vm.openProvider("cloudflare_workers_ai")
+            advanceUntilIdle()
+            vm.updateDraftApiKey("cf-secret")
+            vm.saveEditingProvider()
+            advanceUntilIdle()
+
+            val descriptor = vm.state.value.descriptorFor("cloudflare_workers_ai")!!
+            assertFalse(vm.state.value.isProviderConfigured(descriptor))
+
+            vm.updateProviderSetting(
+                vm.state.value.draftProviderSetting.copy(
+                    apiHost = "https://api.cloudflare.com/client/v4/accounts/acct-123/ai/v1",
+                ),
+            )
+            vm.saveEditingProvider()
+            advanceUntilIdle()
+            assertTrue(vm.state.value.isProviderConfigured(descriptor))
+        }
 }
 
 private class FakeLlmConfigurationPort(

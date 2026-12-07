@@ -852,4 +852,5 @@
     <string name="llm_builtin_reasoning_hint">內建深度思考（無需額外設定）</string>
     <string name="llm_search_models">搜尋模型</string>
     <string name="llm_show_all_models">顯示全部（%1$d）</string>
+    <string name="llm_invalid_base_url">請輸入有效的 http(s):// 位址，並替換 {預留位置}</string>
 </resources>

@@ -1027,6 +1027,14 @@ pub async fn list_history_items_v1(
 }
 
 #[uniffi::export(async_runtime = "tokio")]
+pub async fn get_history_item_v1(
+    app_data_dir: String,
+    history_id: String,
+) -> SonaCoreBindingResult<Option<FfiHistoryItemRecordV1>> {
+    history_query_bridge::get_history_item_v1(app_data_dir, history_id).await
+}
+
+#[uniffi::export(async_runtime = "tokio")]
 pub async fn query_history_workspace_json(
     app_data_dir: String,
     request_json: String,
