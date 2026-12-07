@@ -24,6 +24,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -49,6 +50,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.consumeAsFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -95,6 +100,15 @@ fun Modifier.liquidElasticPress(
     val touchSlop = LocalViewConfiguration.current.touchSlop
     val currentOnPressStart by rememberUpdatedState(onPressStart)
 
+    LaunchedEffect(enabled) {
+        if (!enabled) {
+            gestureSeq += 1
+            lift.snapTo(0f)
+            pullX.snapTo(0f)
+            pullY.snapTo(0f)
+        }
+    }
+
     return this
         .onSizeChanged { measuredSize = it }
         .pointerInput(enabled) {
@@ -109,40 +123,57 @@ fun Modifier.liquidElasticPress(
                 val swellJob = scope.launch {
                     lift.animateTo(1f, SonaLiquidMotion.elasticPressSpring())
                 }
-                var cancelledByParent = false
-                while (true) {
-                    val event = awaitPointerEvent(PointerEventPass.Main)
-                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                    if (!change.pressed) {
-                        break
-                    }
-                    val delta = change.position - down.position
-                    if (change.isConsumed && delta.getDistance() > touchSlop) {
-                        cancelledByParent = true
-                        break
-                    }
-                    val minSide = minOf(measuredSize.width, measuredSize.height).toFloat()
-                    if (minSide > 0f) {
-                        val limit = minSide * (7f / 32f)
-                        val rx = SonaLiquidMotion.liquidRubberBand(delta.x, limit)
-                        val ry = SonaLiquidMotion.liquidRubberBand(delta.y, limit)
-                        scope.launch {
-                            pullX.animateTo(rx, SonaLiquidMotion.elasticTrackSpring())
-                        }
-                        scope.launch {
-                            pullY.animateTo(ry, SonaLiquidMotion.elasticTrackSpring())
+                val pullChannel = Channel<Pair<Float, Float>>(Channel.CONFLATED)
+                val pullJob = scope.launch {
+                    pullChannel.consumeAsFlow().collectLatest { (rx, ry) ->
+                        coroutineScope {
+                            launch { pullX.animateTo(rx, SonaLiquidMotion.elasticTrackSpring()) }
+                            launch { pullY.animateTo(ry, SonaLiquidMotion.elasticTrackSpring()) }
                         }
                     }
                 }
-                scope.launch { pullX.animateTo(0f, SonaLiquidMotion.elasticPressSpring()) }
-                scope.launch { pullY.animateTo(0f, SonaLiquidMotion.elasticPressSpring()) }
-                scope.launch {
-                    releaseElasticPress(
-                        swellJob = swellJob,
-                        lift = lift,
-                        cancelledByParent = cancelledByParent,
-                        shouldContinue = { gestureSeq == mySeq },
-                    )
+                var cancelledByParent = false
+                try {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Main)
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            break
+                        }
+                        val delta = change.position - down.position
+                        if (change.isConsumed && delta.getDistance() > touchSlop) {
+                            cancelledByParent = true
+                            break
+                        }
+                        val minSide = minOf(measuredSize.width, measuredSize.height).toFloat()
+                        if (minSide > 0f) {
+                            val limit = minSide * (7f / 32f)
+                            val rx = SonaLiquidMotion.liquidRubberBand(delta.x, limit)
+                            val ry = SonaLiquidMotion.liquidRubberBand(delta.y, limit)
+                            pullChannel.trySend(rx to ry)
+                        }
+                    }
+                } finally {
+                    pullChannel.close()
+                    pullJob.cancel()
+                    scope.launch {
+                        if (gestureSeq == mySeq) {
+                            pullX.animateTo(0f, SonaLiquidMotion.elasticPressSpring())
+                        }
+                    }
+                    scope.launch {
+                        if (gestureSeq == mySeq) {
+                            pullY.animateTo(0f, SonaLiquidMotion.elasticPressSpring())
+                        }
+                    }
+                    scope.launch {
+                        releaseElasticPress(
+                            swellJob = swellJob,
+                            lift = lift,
+                            cancelledByParent = cancelledByParent,
+                            shouldContinue = { gestureSeq == mySeq },
+                        )
+                    }
                 }
             }
         }

@@ -37,6 +37,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -71,10 +75,23 @@ internal fun DetailMoreActionsSheet(
     onCloudTranscribe: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    var pendingAfterDismiss by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val actionsReady = pendingAfterDismiss == null
     SonaSnapSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            val followUp = pendingAfterDismiss
+            pendingAfterDismiss = null
+            onDismiss()
+            followUp?.invoke()
+        },
         title = stringResource(R.string.action_more_options),
     ) { dismissWithAnimation ->
+        val dispatchAfterDismiss: (() -> Unit) -> Unit = { action ->
+            if (pendingAfterDismiss == null) {
+                pendingAfterDismiss = action
+                dismissWithAnimation()
+            }
+        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -85,57 +102,39 @@ internal fun DetailMoreActionsSheet(
             DetailActionRow(
                 icon = Icons.Rounded.Edit,
                 label = stringResource(R.string.history_edit_title),
-                enabled = item != null && !operationInProgress,
-                onClick = {
-                    dismissWithAnimation()
-                    onEditTitle()
-                },
+                enabled = actionsReady && item != null && !operationInProgress,
+                onClick = { dispatchAfterDismiss(onEditTitle) },
             )
             DetailActionRow(
                 icon = Icons.Rounded.FileDownload,
                 label = stringResource(R.string.history_export_transcript),
-                enabled = isTranscriptReady && !operationInProgress,
-                onClick = {
-                    dismissWithAnimation()
-                    onExport()
-                },
+                enabled = actionsReady && isTranscriptReady && !operationInProgress,
+                onClick = { dispatchAfterDismiss(onExport) },
             )
             DetailActionRow(
                 icon = Icons.Rounded.FolderOpen,
                 label = stringResource(R.string.history_projects),
-                enabled = item != null && !operationInProgress,
-                onClick = {
-                    dismissWithAnimation()
-                    onOpenProjects()
-                },
+                enabled = actionsReady && item != null && !operationInProgress,
+                onClick = { dispatchAfterDismiss(onOpenProjects) },
             )
             DetailActionRow(
                 icon = Icons.Rounded.History,
                 label = stringResource(R.string.history_snapshots),
-                enabled = true,
-                onClick = {
-                    dismissWithAnimation()
-                    onOpenSnapshots()
-                },
+                enabled = actionsReady,
+                onClick = { dispatchAfterDismiss(onOpenSnapshots) },
             )
             if (item != null) {
                 DetailActionRow(
                     icon = Icons.Rounded.Replay,
                     label = stringResource(R.string.action_transcribe_current_engine),
-                    enabled = item.audioAvailable && !editorDirty,
-                    onClick = {
-                        dismissWithAnimation()
-                        onRetranscribeCurrent()
-                    },
+                    enabled = actionsReady && item.audioAvailable && !editorDirty,
+                    onClick = { dispatchAfterDismiss(onRetranscribeCurrent) },
                 )
                 DetailActionRow(
                     icon = Icons.Rounded.CloudSync,
                     label = stringResource(R.string.action_cloud_transcribe),
-                    enabled = item.audioAvailable && !editorDirty && !cloudRunning,
-                    onClick = {
-                        dismissWithAnimation()
-                        onCloudTranscribe()
-                    },
+                    enabled = actionsReady && item.audioAvailable && !editorDirty && !cloudRunning,
+                    onClick = { dispatchAfterDismiss(onCloudTranscribe) },
                 )
             }
         }

@@ -84,6 +84,7 @@ import com.sona.android.app.feature.settings.RecognitionSettingsUiState
 import com.sona.android.app.feature.settings.SyncSettingsUiState
 import com.sona.android.app.navigation.SonaNavMotion
 import com.sona.android.app.ui.liquid.SonaLiquidMotion
+import com.sona.android.app.ui.liquid.rememberSonaCollapsibleHeaderState
 import com.sona.android.application.library.HistoryDateFilter
 import com.sona.android.application.library.HistoryFilterType
 import com.sona.android.application.library.HistoryItem
@@ -262,7 +263,7 @@ internal fun LibraryScreen(
             }
     }
 
-    val headerCollapseState = rememberLibraryHeaderCollapseState()
+    val headerCollapseState = rememberSonaCollapsibleHeaderState()
     val isSelecting = state.selectedIds.isNotEmpty()
     val hasActiveFilter = state.query.query.isNotBlank() || activeFilterCount > 0
     val selectionBackScope = rememberCoroutineScope()

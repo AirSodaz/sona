@@ -39,8 +39,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -99,12 +102,17 @@ fun SonaSnapSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = skipPartiallyExpanded)
     val scope = rememberCoroutineScope()
+    var isDismissing by remember { mutableStateOf(false) }
     val dismissWithAnimation: () -> Unit = {
-        scope.launch {
-            sheetState.hide()
-        }.invokeOnCompletion {
-            if (!sheetState.isVisible) {
-                onDismissRequest()
+        if (!isDismissing) {
+            isDismissing = true
+            scope.launch {
+                sheetState.hide()
+            }.invokeOnCompletion {
+                isDismissing = false
+                if (!sheetState.isVisible) {
+                    onDismissRequest()
+                }
             }
         }
     }
@@ -176,6 +184,7 @@ fun <T> SonaOptionSheet(
         title = title,
         modifier = modifier,
     ) { dismissWithAnimation ->
+        var selectionLocked by remember { mutableStateOf(false) }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -186,17 +195,21 @@ fun <T> SonaOptionSheet(
         ) {
             options.forEach { option ->
                 val selected = hasSelection && option.value == selectedValue
+                val itemEnabled = option.enabled && !selectionLocked
                 val itemModifier = Modifier
                     .fillMaxWidth()
                     .then(
                         if (hasSelection) {
                             Modifier.selectable(
                                 selected = selected,
-                                enabled = option.enabled,
+                                enabled = itemEnabled,
                                 role = Role.RadioButton,
                                 onClick = {
-                                    onSelect(option.value)
-                                    dismissWithAnimation()
+                                    if (!selectionLocked) {
+                                        selectionLocked = true
+                                        onSelect(option.value)
+                                        dismissWithAnimation()
+                                    }
                                 },
                             )
                         } else {
@@ -209,11 +222,14 @@ fun <T> SonaOptionSheet(
                         null
                     } else {
                         {
-                            onSelect(option.value)
-                            dismissWithAnimation()
+                            if (!selectionLocked) {
+                                selectionLocked = true
+                                onSelect(option.value)
+                                dismissWithAnimation()
+                            }
                         }
                     },
-                    enabled = option.enabled,
+                    enabled = itemEnabled,
                     shape = RoundedCornerShape(18.dp),
                     containerColor = if (selected) {
                         MaterialTheme.colorScheme.primaryContainer
@@ -314,6 +330,7 @@ fun SonaFormSheet(
         val focusManager = LocalFocusManager.current
         val keyboardController = LocalSoftwareKeyboardController.current
         val focusRequester = remember { FocusRequester() }
+        var submitted by remember { mutableStateOf(false) }
 
         LaunchedEffect(Unit) {
             focusRequester.requestFocus()
@@ -332,7 +349,8 @@ fun SonaFormSheet(
                 onDone = {
                     keyboardController?.hide()
                     focusManager.clearFocus()
-                    if (confirmEnabled) {
+                    if (confirmEnabled && !submitted) {
+                        submitted = true
                         onConfirm()
                     }
                 },
@@ -359,10 +377,14 @@ fun SonaFormSheet(
             }
             Button(
                 onClick = {
-                    keyboardController?.hide()
-                    onConfirm()
+                    if (!submitted) {
+                        submitted = true
+                        keyboardController?.hide()
+                        focusManager.clearFocus()
+                        onConfirm()
+                    }
                 },
-                enabled = confirmEnabled,
+                enabled = confirmEnabled && !submitted,
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.weight(1f),
             ) {

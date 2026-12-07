@@ -50,22 +50,16 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -80,62 +74,11 @@ import com.sona.android.app.R
 import com.sona.android.app.feature.settings.SyncSettingsUiState
 import com.sona.android.app.feature.settings.sync.SyncTopBarPill
 import com.sona.android.app.ui.liquid.LiquidChip
+import com.sona.android.app.ui.liquid.SonaCollapsibleHeaderState
 import com.sona.android.app.ui.liquid.SonaLiquidMotion
+import com.sona.android.app.ui.liquid.sonaCollapsibleHeader
 import com.sona.android.application.library.HistoryScope
 import com.sona.android.application.library.ProjectRecord
-import kotlin.math.roundToInt
-
-/**
- * Lightweight nested-scroll state that smoothly collapses the compact 52.dp title row while
- * keeping the permanent search pill and scope strip visible.
- */
-@Stable
-internal class LibraryHeaderCollapseState(
-    private val maxCollapsePx: Float,
-) {
-    var collapseOffsetPx by mutableFloatStateOf(0f)
-        private set
-
-    val nestedScrollConnection: NestedScrollConnection = object : NestedScrollConnection {
-        override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-            if (maxCollapsePx <= 0f) return Offset.Zero
-            val dy = available.y
-            if (dy < 0f && collapseOffsetPx < maxCollapsePx) {
-                val previous = collapseOffsetPx
-                val next = (previous - dy).coerceIn(0f, maxCollapsePx)
-                collapseOffsetPx = next
-                return Offset(0f, previous - next)
-            }
-            return Offset.Zero
-        }
-
-        override fun onPostScroll(
-            consumed: Offset,
-            available: Offset,
-            source: NestedScrollSource,
-        ): Offset {
-            if (maxCollapsePx <= 0f) return Offset.Zero
-            val dy = available.y
-            if (dy > 0f && collapseOffsetPx > 0f) {
-                val previous = collapseOffsetPx
-                val next = (previous - dy).coerceIn(0f, maxCollapsePx)
-                collapseOffsetPx = next
-                return Offset(0f, previous - next)
-            }
-            return Offset.Zero
-        }
-    }
-
-    fun expandImmediately() {
-        collapseOffsetPx = 0f
-    }
-}
-
-@Composable
-internal fun rememberLibraryHeaderCollapseState(): LibraryHeaderCollapseState {
-    val maxCollapsePx = with(LocalDensity.current) { 52.dp.toPx() }
-    return remember(maxCollapsePx) { LibraryHeaderCollapseState(maxCollapsePx) }
-}
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -152,7 +95,7 @@ internal fun LibraryHeader(
     projectCounts: Map<String, Long>,
     hasActiveFilter: Boolean,
     syncState: SyncSettingsUiState?,
-    collapseState: LibraryHeaderCollapseState,
+    collapseState: SonaCollapsibleHeaderState,
     selectionBackProgress: Animatable<Float, AnimationVector1D>,
     selectionBackEdge: Int,
     onSearchChanged: (String) -> Unit,
@@ -212,25 +155,7 @@ internal fun LibraryHeader(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .layout { measurable, constraints ->
-                            val placeable = measurable.measure(constraints)
-                            val collapsedH = (placeable.height - collapseState.collapseOffsetPx)
-                                .roundToInt()
-                                .coerceIn(0, placeable.height)
-                            layout(placeable.width, collapsedH) {
-                                if (collapsedH > 0) {
-                                    placeable.placeRelativeWithLayer(0, 0) {
-                                        val frac = if (placeable.height > 0) {
-                                            collapsedH.toFloat() / placeable.height.toFloat()
-                                        } else {
-                                            1f
-                                        }
-                                        alpha = frac
-                                        translationY = -(placeable.height - collapsedH) * 0.35f
-                                    }
-                                }
-                            }
-                        }
+                        .sonaCollapsibleHeader(collapseState)
                         .height(52.dp)
                         .padding(start = 20.dp, end = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,

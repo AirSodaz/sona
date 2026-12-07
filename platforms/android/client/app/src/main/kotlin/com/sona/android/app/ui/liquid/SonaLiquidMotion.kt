@@ -123,6 +123,28 @@ internal object SonaLiquidMotion {
         }
     }
 
+    /**
+     * Computes the positive pixel span between the first and last dock slot centers regardless of
+     * layout direction (in RTL the last slot has a smaller X coordinate than the first).
+     */
+    fun computeDockScrubSpanPx(
+        firstSlotCenterX: Float,
+        lastSlotCenterX: Float,
+    ): Float = abs(lastSlotCenterX - firstSlotCenterX).coerceAtLeast(1f)
+
+    /**
+     * Converts a raw pointer X delta or velocity into tab-progression units along the dock axis.
+     * In RTL, dragging left (`deltaX < 0`) advances from slot `0` (right) toward slot `N - 1` (left).
+     */
+    fun computeDockScrubDeltaProgress(
+        deltaX: Float,
+        spanPx: Float,
+        isRtl: Boolean,
+    ): Float {
+        val dirSign = if (isRtl) -1f else 1f
+        return (deltaX * dirSign) / spanPx.coerceAtLeast(1f)
+    }
+
     internal data class ElasticPressTransform(
         val scaleX: Float,
         val scaleY: Float,

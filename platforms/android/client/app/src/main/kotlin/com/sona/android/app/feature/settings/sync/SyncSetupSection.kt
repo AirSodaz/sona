@@ -63,9 +63,9 @@ import com.sona.android.app.feature.settings.SyncSettingsUiState
 import com.sona.android.app.ui.component.InsetGroupedCard
 import com.sona.android.app.ui.component.SonaOptionItem
 import com.sona.android.app.ui.component.SonaOptionSettingRow
-import com.sona.android.app.ui.component.SonaSingleChoiceDialog
 import com.sona.android.app.ui.component.TwoLineItemDivider
 import com.sona.android.app.ui.liquid.LiquidSegmentedControl
+import com.sona.android.app.ui.liquid.SonaOptionSheet
 import com.sona.android.application.sync.S3SyncProvider
 import com.sona.android.application.sync.S3_PROVIDER_PRESETS
 import com.sona.android.application.sync.SYNC_PROVIDER_PRESETS
@@ -1105,7 +1105,7 @@ internal fun SyncSetupSection(
     }
 
     if (webDavPresetDialogVisible) {
-        SonaSingleChoiceDialog(
+        SonaOptionSheet(
             title = stringResource(R.string.sync_preset_label),
             options = SYNC_PROVIDER_PRESETS.map { preset ->
                 SonaOptionItem(
@@ -1131,7 +1131,7 @@ internal fun SyncSetupSection(
     }
 
     if (s3PresetDialogVisible) {
-        SonaSingleChoiceDialog(
+        SonaOptionSheet(
             title = stringResource(R.string.sync_s3_provider_label),
             options = S3_PROVIDER_PRESETS.map { preset ->
                 SonaOptionItem(

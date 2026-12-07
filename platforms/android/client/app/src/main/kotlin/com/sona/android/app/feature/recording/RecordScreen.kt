@@ -114,6 +114,8 @@ import com.sona.android.application.recording.LiveRecordingState
 import com.sona.android.application.recording.StreamingStatus
 import com.sona.android.application.recording.TranscriptSegment
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
@@ -463,6 +465,8 @@ internal fun RecordScreen(
                     velocityTracker.addPosition(down.uptimeMillis, down.position)
                     var currentDragY = sheetDragOffsetY.value
                     var started = false
+                    val dragChannel = Channel<Float>(Channel.CONFLATED)
+                    var dragSnapJob: Job? = null
                     val dragStart =
                         awaitVerticalTouchSlopOrCancellation(down.id) { change, overSlop ->
                             if (overSlop > 0f) {
@@ -470,21 +474,30 @@ internal fun RecordScreen(
                                 started = true
                                 velocityTracker.addPosition(change.uptimeMillis, change.position)
                                 currentDragY = (currentDragY + overSlop).coerceAtLeast(0f)
-                                sheetCoroutineScope.launch {
-                                    sheetDragOffsetY.snapTo(currentDragY)
+                                dragSnapJob = sheetCoroutineScope.launch {
+                                    for (y in dragChannel) {
+                                        sheetDragOffsetY.snapTo(y)
+                                    }
                                 }
+                                dragChannel.trySend(currentDragY)
                             }
                         }
-                    if (!started || dragStart == null) return@awaitEachGesture
+                    if (!started || dragStart == null) {
+                        dragChannel.close()
+                        return@awaitEachGesture
+                    }
 
-                    val completed = verticalDrag(dragStart.id) { dragChange ->
-                        val deltaY = dragChange.positionChange().y
-                        dragChange.consume()
-                        velocityTracker.addPosition(dragChange.uptimeMillis, dragChange.position)
-                        currentDragY = (currentDragY + deltaY).coerceAtLeast(0f)
-                        sheetCoroutineScope.launch {
-                            sheetDragOffsetY.snapTo(currentDragY)
+                    val completed = try {
+                        verticalDrag(dragStart.id) { dragChange ->
+                            val deltaY = dragChange.positionChange().y
+                            dragChange.consume()
+                            velocityTracker.addPosition(dragChange.uptimeMillis, dragChange.position)
+                            currentDragY = (currentDragY + deltaY).coerceAtLeast(0f)
+                            dragChannel.trySend(currentDragY)
                         }
+                    } finally {
+                        dragChannel.close()
+                        dragSnapJob?.cancel()
                     }
                     val velocityY = if (completed) velocityTracker.calculateVelocity().y else 0f
                     if (

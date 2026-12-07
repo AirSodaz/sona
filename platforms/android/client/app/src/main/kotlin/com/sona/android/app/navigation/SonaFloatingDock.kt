@@ -64,7 +64,10 @@ import com.sona.android.app.composition.RecordingChromeState
 import com.sona.android.app.ui.liquid.SonaLiquidMotion
 import kotlin.math.floor
 import kotlin.math.round
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.consumeAsFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 
@@ -230,6 +233,7 @@ fun SonaFloatingDock(
             )
 
             var isScrubbing by remember { mutableStateOf(false) }
+            var isSnapAnimating by remember { mutableStateOf(false) }
             val scrubProgressAnim = remember { Animatable(selectedIndex.toFloat()) }
             val jellyStretchAnim = remember { Animatable(0f) }
             var previousSelectedIndex by remember { mutableIntStateOf(selectedIndex) }
@@ -246,15 +250,15 @@ fun SonaFloatingDock(
             val currentOnTabScrubProgress by rememberUpdatedState(onTabScrubProgress)
             val currentOnTabScrubEnd by rememberUpdatedState(onTabScrubEnd)
 
-            LaunchedEffect(selectedIndex, isScrubbing) {
-                if (!isScrubbing) {
+            LaunchedEffect(selectedIndex, isScrubbing, isSnapAnimating) {
+                if (!isScrubbing && !isSnapAnimating) {
                     lastCrossedIndex = selectedIndex
                     scrubProgressAnim.snapTo(selectedIndex.toFloat())
                 }
             }
 
             LaunchedEffect(selectedIndex) {
-                if (previousSelectedIndex != selectedIndex && !isScrubbing) {
+                if (previousSelectedIndex != selectedIndex && !isScrubbing && !isSnapAnimating) {
                     previousSelectedIndex = selectedIndex
                     jellyStretchAnim.animateTo(
                         targetValue = 0.14f,
@@ -278,7 +282,7 @@ fun SonaFloatingDock(
                 destinations.size,
             ) {
                 {
-                    if (!isScrubbing && !scrubProgressAnim.isRunning) {
+                    if (!isScrubbing && !isSnapAnimating && !scrubProgressAnim.isRunning) {
                         tapIndicatorRectProvider()
                     } else {
                         val maxIdx = (currentDestinations.size - 1).coerceAtLeast(0)
@@ -363,6 +367,18 @@ fun SonaFloatingDock(
                                         var startIdx = currentSelectedIndex
                                         var rawProgress = startIdx.toFloat()
                                         var started = false
+                                        val isRtl = layoutDirection == LayoutDirection.Rtl
+                                        val dirSign = if (isRtl) -1f else 1f
+                                        val scrubChannel = Channel<Float>(Channel.CONFLATED)
+                                        val jellyChannel = Channel<Float>(Channel.CONFLATED)
+                                        var scrubMoveJob: kotlinx.coroutines.Job? = null
+                                        var jellyMoveJob: kotlinx.coroutines.Job? = null
+
+                                        fun visualProgressFor(raw: Float, maxIdx: Float): Float = when {
+                                            raw < 0f -> SonaLiquidMotion.liquidRubberBand(raw, 0.22f)
+                                            raw > maxIdx -> maxIdx + SonaLiquidMotion.liquidRubberBand(raw - maxIdx, 0.22f)
+                                            else -> raw
+                                        }
 
                                         val dragStart = awaitHorizontalTouchSlopOrCancellation(down.id) { change, overSlop ->
                                             val firstRect = slotBounds[0]
@@ -370,67 +386,89 @@ fun SonaFloatingDock(
                                             if (firstRect != null && lastRect != null) {
                                                 change.consume()
                                                 started = true
+                                                isSnapAnimating = false
                                                 isScrubbing = true
                                                 startIdx = currentSelectedIndex
                                                 lastCrossedIndex = startIdx
                                                 currentOnTabScrubStart()
                                                 velocityTracker.addPosition(change.uptimeMillis, change.position)
 
-                                                val span = (lastRect.center.x - firstRect.center.x)
-                                                    .let { if (it == 0f) 1f else it }
-                                                val dirSign = if (layoutDirection == LayoutDirection.Rtl) -1f else 1f
-                                                val maxIdx = (currentDestinations.size - 1).toFloat()
-                                                rawProgress = startIdx.toFloat() + (overSlop * dirSign) / span
-                                                val visualP = when {
-                                                    rawProgress < 0f -> SonaLiquidMotion.liquidRubberBand(rawProgress, 0.22f)
-                                                    rawProgress > maxIdx -> maxIdx + SonaLiquidMotion.liquidRubberBand(rawProgress - maxIdx, 0.22f)
-                                                    else -> rawProgress
+                                                scrubMoveJob = scope.launch {
+                                                    for (visualP in scrubChannel) {
+                                                        scrubProgressAnim.snapTo(visualP)
+                                                    }
                                                 }
-                                                scope.launch { scrubProgressAnim.snapTo(visualP) }
+                                                jellyMoveJob = scope.launch {
+                                                    jellyChannel.consumeAsFlow().collectLatest { target ->
+                                                        jellyStretchAnim.animateTo(
+                                                            targetValue = target,
+                                                            animationSpec = SonaLiquidMotion.jellyWobbleSpring(),
+                                                        )
+                                                    }
+                                                }
+
+                                                val span = SonaLiquidMotion.computeDockScrubSpanPx(
+                                                    firstSlotCenterX = firstRect.center.x,
+                                                    lastSlotCenterX = lastRect.center.x,
+                                                )
+                                                val maxIdx = (currentDestinations.size - 1).toFloat()
+                                                rawProgress = startIdx.toFloat() + SonaLiquidMotion.computeDockScrubDeltaProgress(
+                                                    deltaX = overSlop,
+                                                    spanPx = span,
+                                                    isRtl = isRtl,
+                                                )
+                                                scrubChannel.trySend(visualProgressFor(rawProgress, maxIdx))
                                                 currentOnTabScrubProgress(rawProgress.coerceIn(0f, maxIdx))
                                             }
                                         }
-                                        if (!started || dragStart == null) return@awaitEachGesture
+                                        if (!started || dragStart == null) {
+                                            scrubChannel.close()
+                                            jellyChannel.close()
+                                            return@awaitEachGesture
+                                        }
 
                                         val maxIdx = (currentDestinations.size - 1).toFloat()
-                                        val completed = horizontalDrag(dragStart.id) { dragChange ->
-                                            val deltaX = dragChange.positionChange().x
-                                            dragChange.consume()
-                                            velocityTracker.addPosition(dragChange.uptimeMillis, dragChange.position)
-                                            val firstRect = slotBounds[0]
-                                            val lastRect = slotBounds[currentDestinations.size - 1]
-                                            if (firstRect != null && lastRect != null) {
-                                                val span = (lastRect.center.x - firstRect.center.x)
-                                                    .let { if (it == 0f) 1f else it }
-                                                val dirSign = if (layoutDirection == LayoutDirection.Rtl) -1f else 1f
-                                                rawProgress += (deltaX * dirSign) / span
-                                                val visualP = when {
-                                                    rawProgress < 0f -> SonaLiquidMotion.liquidRubberBand(rawProgress, 0.22f)
-                                                    rawProgress > maxIdx -> maxIdx + SonaLiquidMotion.liquidRubberBand(rawProgress - maxIdx, 0.22f)
-                                                    else -> rawProgress
-                                                }
-                                                val clamped = rawProgress.coerceIn(0f, maxIdx)
-                                                val nearest = round(clamped).toInt().coerceIn(0, currentDestinations.size - 1)
-                                                if (nearest != lastCrossedIndex) {
-                                                    lastCrossedIndex = nearest
-                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                }
-                                                scrubVelocityPx = velocityTracker.calculateVelocity().x * dirSign
-                                                val velSlots = if (span > 0f) scrubVelocityPx / span else 0f
-                                                val jellyTarget = SonaLiquidMotion.computeJellyStretchTarget(velSlots)
-                                                scope.launch {
-                                                    jellyStretchAnim.animateTo(
-                                                        targetValue = jellyTarget,
-                                                        animationSpec = SonaLiquidMotion.jellyWobbleSpring(),
+                                        val completed = try {
+                                            horizontalDrag(dragStart.id) { dragChange ->
+                                                val deltaX = dragChange.positionChange().x
+                                                dragChange.consume()
+                                                velocityTracker.addPosition(dragChange.uptimeMillis, dragChange.position)
+                                                val firstRect = slotBounds[0]
+                                                val lastRect = slotBounds[currentDestinations.size - 1]
+                                                if (firstRect != null && lastRect != null) {
+                                                    val span = SonaLiquidMotion.computeDockScrubSpanPx(
+                                                        firstSlotCenterX = firstRect.center.x,
+                                                        lastSlotCenterX = lastRect.center.x,
                                                     )
+                                                    rawProgress += SonaLiquidMotion.computeDockScrubDeltaProgress(
+                                                        deltaX = deltaX,
+                                                        spanPx = span,
+                                                        isRtl = isRtl,
+                                                    )
+                                                    val visualP = visualProgressFor(rawProgress, maxIdx)
+                                                    val clamped = rawProgress.coerceIn(0f, maxIdx)
+                                                    val nearest = round(clamped).toInt().coerceIn(0, currentDestinations.size - 1)
+                                                    if (nearest != lastCrossedIndex) {
+                                                        lastCrossedIndex = nearest
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    }
+                                                    scrubVelocityPx = velocityTracker.calculateVelocity().x * dirSign
+                                                    val velSlots = scrubVelocityPx / span
+                                                    val jellyTarget = SonaLiquidMotion.computeJellyStretchTarget(velSlots)
+                                                    jellyChannel.trySend(jellyTarget)
+                                                    scrubChannel.trySend(visualP)
+                                                    currentOnTabScrubProgress(clamped)
                                                 }
-                                                scope.launch { scrubProgressAnim.snapTo(visualP) }
-                                                currentOnTabScrubProgress(clamped)
                                             }
+                                        } finally {
+                                            scrubChannel.close()
+                                            jellyChannel.close()
+                                            scrubMoveJob?.cancel()
+                                            jellyMoveJob?.cancel()
                                         }
 
                                         val rawVel = if (completed) velocityTracker.calculateVelocity().x else 0f
-                                        val dirVel = if (layoutDirection == LayoutDirection.Rtl) -rawVel else rawVel
+                                        val dirVel = rawVel * dirSign
                                         val velocityThresholdPx = with(density) {
                                             SonaLiquidMotion.DOCK_SNAP_VELOCITY_THRESHOLD_DP.dp.toPx()
                                         }
@@ -441,14 +479,19 @@ fun SonaFloatingDock(
                                             startTabIndex = startIdx,
                                             tabCount = currentDestinations.size,
                                         )
+                                        isSnapAnimating = true
                                         isScrubbing = false
                                         scrubVelocityPx = 0f
                                         currentOnTabScrubEnd(rawProgress.coerceIn(0f, maxIdx), dirVel, startIdx)
                                         scope.launch {
-                                            scrubProgressAnim.animateTo(
-                                                targetValue = targetIdx.toFloat(),
-                                                animationSpec = SonaLiquidMotion.spatialSnappy(),
-                                            )
+                                            try {
+                                                scrubProgressAnim.animateTo(
+                                                    targetValue = targetIdx.toFloat(),
+                                                    animationSpec = SonaLiquidMotion.spatialSnappy(),
+                                                )
+                                            } finally {
+                                                isSnapAnimating = false
+                                            }
                                         }
                                         scope.launch {
                                             jellyStretchAnim.animateTo(

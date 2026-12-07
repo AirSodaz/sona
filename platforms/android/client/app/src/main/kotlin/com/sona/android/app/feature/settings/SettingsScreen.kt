@@ -51,7 +51,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,14 +62,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.hideFromAccessibility
@@ -104,9 +99,11 @@ import com.sona.android.app.ui.component.TwoLineItemDivider
 import com.sona.android.app.ui.liquid.SonaLiquidMotion
 import com.sona.android.app.ui.liquid.SonaOptionSheet
 import com.sona.android.app.ui.liquid.liquidPressFeedback
+import com.sona.android.app.ui.liquid.rememberSonaCollapsibleHeaderState
+import com.sona.android.app.ui.liquid.sonaCollapsibleHeader
 import com.sona.android.application.recording.AsrSelectionSlot
 import kotlin.coroutines.cancellation.CancellationException
-import kotlin.math.roundToInt
+import kotlin.math.abs
 import kotlinx.coroutines.launch
 
 /**
@@ -373,6 +370,14 @@ internal fun SettingsScreen(
                     isPopAnimation = false
                     renderedDetailStack = parsedDetailStack
                     stackDepthProgress.snapTo(targetDepth.toFloat())
+                }
+
+                abs(stackDepthProgress.value - targetDepth.toFloat()) > 0.001f -> {
+                    isPopAnimation = false
+                    stackDepthProgress.animateTo(
+                        targetValue = targetDepth.toFloat(),
+                        animationSpec = SonaLiquidMotion.spatialExpressive(),
+                    )
                 }
             }
         }
@@ -677,62 +682,20 @@ internal fun SettingsRootList(
         )
     }
 
-    val maxCollapsePx = with(LocalDensity.current) { 48.dp.toPx() }
-    var collapseOffsetPx by remember(maxCollapsePx) { mutableFloatStateOf(0f) }
-    val nestedScrollConnection = remember(maxCollapsePx) {
-        object : NestedScrollConnection {
-            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                val dy = available.y
-                if (dy < 0f && collapseOffsetPx < maxCollapsePx) {
-                    val prev = collapseOffsetPx
-                    val next = (prev - dy).coerceIn(0f, maxCollapsePx)
-                    collapseOffsetPx = next
-                    return Offset(0f, prev - next)
-                }
-                return Offset.Zero
-            }
-
-            override fun onPostScroll(
-                consumed: Offset,
-                available: Offset,
-                source: NestedScrollSource,
-            ): Offset {
-                val dy = available.y
-                if (dy > 0f && collapseOffsetPx > 0f) {
-                    val prev = collapseOffsetPx
-                    val next = (prev - dy).coerceIn(0f, maxCollapsePx)
-                    collapseOffsetPx = next
-                    return Offset(0f, prev - next)
-                }
-                return Offset.Zero
-            }
-        }
-    }
+    val headerCollapseState = rememberSonaCollapsibleHeaderState(maxHeight = 48.dp)
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
-            .nestedScroll(nestedScrollConnection),
+            .nestedScroll(headerCollapseState.nestedScrollConnection),
     ) {
         // Compact collapsible header reclaiming vertical space for grouped settings cards
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .layout { measurable, constraints ->
-                    val placeable = measurable.measure(constraints)
-                    val h = (placeable.height - collapseOffsetPx).roundToInt().coerceIn(0, placeable.height)
-                    layout(placeable.width, h) {
-                        if (h > 0) {
-                            placeable.placeRelativeWithLayer(0, 0) {
-                                val frac = if (placeable.height > 0) h.toFloat() / placeable.height else 1f
-                                alpha = frac
-                                translationY = -(placeable.height - h) * 0.35f
-                            }
-                        }
-                    }
-                }
+                .sonaCollapsibleHeader(headerCollapseState)
                 .height(52.dp)
                 .padding(horizontal = 20.dp),
             contentAlignment = Alignment.CenterStart,

@@ -13,7 +13,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -36,17 +36,14 @@ import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -79,6 +76,7 @@ import com.sona.android.app.ui.component.SingleLineSettingRow
 import com.sona.android.app.ui.component.SonaSwitch
 import com.sona.android.app.ui.component.TwoLineItemDivider
 import com.sona.android.app.ui.liquid.LiquidChip
+import com.sona.android.app.ui.liquid.SonaSnapSheet
 import com.sona.android.application.recording.AsrMode
 import com.sona.android.application.recording.AsrModelSelection
 import com.sona.android.application.recording.AsrSelectionSlot
@@ -87,7 +85,6 @@ import com.sona.android.application.recording.OnlineAsrProviderConfig
 import com.sona.android.application.recording.OnlineAsrProviderDescriptor
 import com.sona.android.application.recording.OnlineAsrProviderIds
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun OnlineModelsSettingsPane(
     state: OnlineModelsUiState,
@@ -207,15 +204,29 @@ internal fun OnlineModelsSettingsPane(
 
     val sheetProvider = activeSheetProviderId?.let { state.providerById(it) }
     if (sheetProvider != null) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
+        val uriHandler = LocalUriHandler.current
+        SonaSnapSheet(
             onDismissRequest = {
                 activeSheetProviderId = null
                 if (requestCloudCredentialFocus) {
                     onCloudCredentialFocusConsumed()
                 }
             },
-            sheetState = sheetState,
+            title = onlineProviderDisplayName(sheetProvider.id),
+            trailingAction = sheetProvider.consoleUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                {
+                    TextButton(onClick = { uriHandler.openUri(url) }) {
+                        Text(stringResource(R.string.online_provider_get_api_key))
+                        Spacer(Modifier.width(4.dp))
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            },
+            skipPartiallyExpanded = true,
         ) {
             OnlineProviderConfigSheetContent(
                 provider = sheetProvider,
@@ -275,7 +286,6 @@ private fun OnlineProviderConfigSheetContent(
     onTestModelConnection: (String, String) -> Unit,
     onSelectModel: (AsrSelectionSlot, AsrModelSelection?) -> Unit,
 ) {
-    val uriHandler = LocalUriHandler.current
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val apiKeyFocusRequester = remember { FocusRequester() }
@@ -297,35 +307,10 @@ private fun OnlineProviderConfigSheetContent(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .imePadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp)
-            .padding(bottom = 28.dp),
+            .heightIn(max = 540.dp)
+            .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = onlineProviderDisplayName(provider.id),
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.weight(1f),
-            )
-            provider.consoleUrl?.takeIf { it.isNotBlank() }?.let { url ->
-                TextButton(onClick = { uriHandler.openUri(url) }) {
-                    Text(stringResource(R.string.online_provider_get_api_key))
-                    Spacer(Modifier.width(4.dp))
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-            }
-        }
 
         // Credentials & Endpoint Config
         InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {

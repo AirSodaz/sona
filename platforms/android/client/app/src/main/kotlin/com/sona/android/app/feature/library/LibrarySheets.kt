@@ -19,6 +19,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -168,21 +172,30 @@ internal fun LibraryProjectFormSheet(
     onDismiss: () -> Unit,
     onRequestDelete: (() -> Unit)? = null,
 ) {
+    var pendingDeleteAfterDismiss by remember { mutableStateOf<(() -> Unit)?>(null) }
     SonaFormSheet(
         title = title,
         value = value,
         onValueChange = onValueChange,
         label = stringResource(R.string.history_project_name),
         confirmText = confirmText,
-        confirmEnabled = confirmEnabled,
+        confirmEnabled = confirmEnabled && pendingDeleteAfterDismiss == null,
         onConfirm = onConfirm,
-        onDismiss = onDismiss,
+        onDismiss = {
+            val followUp = pendingDeleteAfterDismiss
+            pendingDeleteAfterDismiss = null
+            onDismiss()
+            followUp?.invoke()
+        },
         extraContent = onRequestDelete?.let { deleteAction ->
             { dismissWithAnimation ->
                 TextButton(
+                    enabled = pendingDeleteAfterDismiss == null,
                     onClick = {
-                        dismissWithAnimation()
-                        deleteAction()
+                        if (pendingDeleteAfterDismiss == null) {
+                            pendingDeleteAfterDismiss = deleteAction
+                            dismissWithAnimation()
+                        }
                     },
                 ) {
                     Icon(

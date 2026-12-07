@@ -189,4 +189,29 @@ class SonaLiquidMotionTest {
         val (brakeScaleX, brakeScaleY) = SonaLiquidMotion.jellyStretchScales(brake)
         assertTrue(brakeScaleX < 1f && brakeScaleY > 1f)
     }
+
+    @Test
+    fun `computeDockScrubSpanPx and delta progress work symmetrically in LTR and RTL`() {
+        // LTR: slot 0 at x=100, slot 1 at x=300
+        val ltrSpan = SonaLiquidMotion.computeDockScrubSpanPx(100f, 300f)
+        assertEquals(200f, ltrSpan, 0.001f)
+        assertEquals(
+            0.25f,
+            SonaLiquidMotion.computeDockScrubDeltaProgress(deltaX = 50f, spanPx = ltrSpan, isRtl = false),
+            0.001f,
+        )
+
+        // RTL: slot 0 on right at x=300, slot 1 on left at x=100
+        val rtlSpan = SonaLiquidMotion.computeDockScrubSpanPx(300f, 100f)
+        assertEquals(200f, rtlSpan, 0.001f)
+        // Dragging left (deltaX = -50) advances from slot 0 toward slot 1 (+0.25)
+        assertEquals(
+            0.25f,
+            SonaLiquidMotion.computeDockScrubDeltaProgress(deltaX = -50f, spanPx = rtlSpan, isRtl = true),
+            0.001f,
+        )
+
+        // Zero-width degenerate guard
+        assertEquals(1f, SonaLiquidMotion.computeDockScrubSpanPx(150f, 150f), 0.001f)
+    }
 }
