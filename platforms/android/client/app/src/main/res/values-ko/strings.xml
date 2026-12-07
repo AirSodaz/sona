@@ -853,4 +853,13 @@
     <string name="llm_search_models">모델 검색</string>
     <string name="llm_show_all_models">전체 보기(%1$d)</string>
     <string name="llm_invalid_base_url">유효한 http(s):// URL을 입력하고 {자리 표시자}를 바꾸세요</string>
+    <string name="local_model_mode_all">전체</string>
+    <string name="local_model_mode_streaming">실시간</string>
+    <string name="local_model_mode_batch">파일</string>
+    <string name="local_model_browse_catalog">모델 둘러보기</string>
+    <string name="local_model_empty_mode_filter">이 모드에 맞는 모델이 없습니다.</string>
+    <string name="local_model_device_cpu">%1$d코어</string>
+    <string name="local_model_device_ram">%1$s RAM</string>
+    <string name="local_model_device_free">여유 %1$s</string>
+    <string name="playback_preparing">오디오 준비 중…</string>
 </resources>

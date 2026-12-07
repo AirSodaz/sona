@@ -106,4 +106,13 @@ class TranscriptPlaybackSyncTest {
         assertSame(LiveRecordingState.Idle, LiveRecordingState.Idle.withoutHighFrequencyTicks())
         assertSame(preparing, preparing.withoutHighFrequencyTicks())
     }
+
+    @Test
+    fun `computeScrubPositionMillis clamps coordinates and guards invalid track or duration`() {
+        assertEquals(0L, computeScrubPositionMillis(100f, 0f, 10_000L))
+        assertEquals(0L, computeScrubPositionMillis(100f, 200f, 0L))
+        assertEquals(0L, computeScrubPositionMillis(-50f, 200f, 10_000L))
+        assertEquals(5_000L, computeScrubPositionMillis(100f, 200f, 10_000L))
+        assertEquals(10_000L, computeScrubPositionMillis(350f, 200f, 10_000L))
+    }
 }

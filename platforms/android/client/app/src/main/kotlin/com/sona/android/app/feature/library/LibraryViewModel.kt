@@ -581,6 +581,7 @@ class LibraryViewModel(
                 ),
             )
         }
+        preparePlayback(historyId)
         detailJob = viewModelScope.launch {
             try {
                 val segments = library.loadTranscript(historyId)
@@ -602,7 +603,6 @@ class LibraryViewModel(
                         snapshotDetail = null,
                     )
                 }
-                preparePlayback(historyId)
                 restoreDraft(historyId, segments)
             } catch (error: CancellationException) {
                 throw error
@@ -897,8 +897,12 @@ class LibraryViewModel(
         val generation = ++playbackGeneration
         playbackPrepareJob = viewModelScope.launch {
             val source = runCatching { sourcePort.resolve(historyId) }.getOrNull()
-            val currentDetail = mutableState.value.detail as? LibraryDetailUiState.Ready
-            if (generation != playbackGeneration || currentDetail?.historyId != historyId) return@launch
+            val activeHistoryId = when (val detail = mutableState.value.detail) {
+                is LibraryDetailUiState.Loading -> detail.historyId
+                is LibraryDetailUiState.Ready -> detail.historyId
+                else -> null
+            }
+            if (generation != playbackGeneration || activeHistoryId != historyId) return@launch
             if (source != null) playback.prepare(historyId, source.nativePath) else playback.release()
         }
     }

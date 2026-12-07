@@ -866,4 +866,13 @@
     <string name="llm_search_models">Search models</string>
     <string name="llm_show_all_models">Show all (%1$d)</string>
     <string name="llm_invalid_base_url">Enter a valid http(s):// URL without {placeholder} tokens</string>
+    <string name="local_model_mode_all">All</string>
+    <string name="local_model_mode_streaming">Live</string>
+    <string name="local_model_mode_batch">File</string>
+    <string name="local_model_browse_catalog">Browse models</string>
+    <string name="local_model_empty_mode_filter">No models match this mode.</string>
+    <string name="local_model_device_cpu" tools:ignore="PluralsCandidate">%1$d cores</string>
+    <string name="local_model_device_ram">%1$s RAM</string>
+    <string name="local_model_device_free">%1$s free</string>
+    <string name="playback_preparing">Preparing audio…</string>
 </resources>

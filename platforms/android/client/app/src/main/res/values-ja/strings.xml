@@ -853,4 +853,13 @@
     <string name="llm_search_models">モデルを検索</string>
     <string name="llm_show_all_models">すべて表示（%1$d）</string>
     <string name="llm_invalid_base_url">有効な http(s):// URL を入力し、{プレースホルダー} を置き換えてください</string>
+    <string name="local_model_mode_all">すべて</string>
+    <string name="local_model_mode_streaming">リアルタイム</string>
+    <string name="local_model_mode_batch">ファイル</string>
+    <string name="local_model_browse_catalog">モデル一覧を見る</string>
+    <string name="local_model_empty_mode_filter">このモードに一致するモデルはありません。</string>
+    <string name="local_model_device_cpu">%1$d コア</string>
+    <string name="local_model_device_ram">%1$s RAM</string>
+    <string name="local_model_device_free">空き %1$s</string>
+    <string name="playback_preparing">音声を準備中…</string>
 </resources>
