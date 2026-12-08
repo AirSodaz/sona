@@ -61,9 +61,9 @@ dependencies = [
 
 [[package]]
 name = "aimux-core"
-version = "0.8.0"
+version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "af4167b96a580e6110a6698914302aa1e1301d7680368ecca99b03922bed3868"
+checksum = "293610acd532bc369924d5fbebdf94aa32d4de3fcbe0486a2c163ac2ff5ffdb8"
 dependencies = [
  "aimux-provider",
  "aimux-provider-utils",
@@ -86,9 +86,9 @@ dependencies = [
 
 [[package]]
 name = "aimux-provider"
-version = "0.8.0"
+version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a981d24bff950580576b9f8f1e0a5d4dac2b9ca7595d0b99f86ca2853e31ac15"
+checksum = "594998f4b9ffe9edba8c17b27cdf28e6a0c7e767cd91ab275588aa26609960ae"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -107,9 +107,9 @@ dependencies = [
 
 [[package]]
 name = "aimux-provider-utils"
-version = "0.8.0"
+version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "06e67e3c6b6d76a0bfcd2fcca76678a47f84f2fd5593ffc53363fbbadfd03204"
+checksum = "9199dfaa373be2f0c8927567fdc749df9d48a42841b19a885d0ed3919f5e2b10"
 dependencies = [
  "aimux-provider",
  "async-stream",
@@ -141,9 +141,9 @@ dependencies = [
 
 [[package]]
 name = "aimux-providers"
-version = "0.8.0"
+version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "976b6a8f950787657174ef2efc390f70caae99755aa9da052cad0adbe31bcb27"
+checksum = "4a4586bea21a3c73779b3d8aa728d392b78e0548d5487bd546d5cd7ba9a6ad00"
 dependencies = [
  "aimux-core",
  "aimux-provider",

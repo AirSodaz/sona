@@ -73,9 +73,9 @@ sona-uniffi-bindgen = { path = "tools/uniffi_bindgen" }
 sona-vad = { path = "providers/asr/local/vad" }
 
 # External shared dependencies
-aimux-provider = "0.8.0"
-aimux-provider-utils = "0.8.0"
-aimux-providers = "0.8.0"
+aimux-provider = "0.8.1"
+aimux-provider-utils = "0.8.1"
+aimux-providers = "0.8.1"
 argon2 = "0.6"
 async-trait = "0.1"
 axum = "0.8"
