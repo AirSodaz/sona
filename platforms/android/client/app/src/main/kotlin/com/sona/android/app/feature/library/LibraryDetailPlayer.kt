@@ -13,6 +13,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -34,6 +35,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Forward5
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay5
@@ -72,12 +75,12 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -126,6 +129,8 @@ internal fun DetailBottomWorkspaceBar(
     modifier: Modifier = Modifier,
     fallbackDurationMillis: Long = 0L,
     isPlaybackReady: Boolean = true,
+    playerCollapsed: Boolean = false,
+    onPlayerCollapsedChanged: (Boolean) -> Unit = {},
 ) {
     val bottomDockInsetsModifier = if (extraBottomPadding > 0.dp) {
         Modifier.padding(bottom = extraBottomPadding)
@@ -198,11 +203,8 @@ internal fun DetailBottomWorkspaceBar(
                 when (mode) {
                     2 -> Column(modifier = Modifier.fillMaxWidth()) {
                         if (hasAudioPlayer) {
-                            val playback by playbackFlow.collectAsStateWithLifecycle(
-                                initialValue = AudioPlaybackState(),
-                            )
-                            CompactProofreadAudioBar(
-                                state = playback,
+                            ProofreadAudioBarHost(
+                                playbackFlow = playbackFlow,
                                 fallbackDurationMillis = fallbackDurationMillis,
                                 isPlaybackReady = isPlaybackReady,
                                 onToggle = onTogglePlayback,
@@ -222,20 +224,71 @@ internal fun DetailBottomWorkspaceBar(
                         val playback by playbackFlow.collectAsStateWithLifecycle(
                             initialValue = AudioPlaybackState(),
                         )
-                        DockedAudioPlayer(
-                            state = playback,
-                            fallbackDurationMillis = fallbackDurationMillis,
-                            isPlaybackReady = isPlaybackReady,
-                            onToggle = onTogglePlayback,
-                            onSeek = onSeekPlayback,
-                            onSkip = onSkipPlayback,
-                            onSetSpeed = onSetPlaybackSpeed,
-                        )
+                        AnimatedContent(
+                            targetState = playerCollapsed,
+                            transitionSpec = {
+                                (
+                                    fadeIn(animationSpec = SonaLiquidMotion.effectsFast()) +
+                                        scaleIn(
+                                            initialScale = 0.96f,
+                                            animationSpec = SonaLiquidMotion.spatialSnappy(),
+                                        )
+                                    ) togetherWith (
+                                    fadeOut(animationSpec = SonaLiquidMotion.effectsFast()) +
+                                        scaleOut(
+                                            targetScale = 0.96f,
+                                            animationSpec = SonaLiquidMotion.spatialSnappy(),
+                                        )
+                                    )
+                            },
+                            label = "playerCollapsedTransition",
+                        ) { collapsed ->
+                            if (collapsed) {
+                                CollapsedAudioMiniPill(
+                                    state = playback,
+                                    fallbackDurationMillis = fallbackDurationMillis,
+                                    isPlaybackReady = isPlaybackReady,
+                                    onToggle = onTogglePlayback,
+                                    onExpand = { onPlayerCollapsedChanged(false) },
+                                )
+                            } else {
+                                DockedAudioPlayer(
+                                    state = playback,
+                                    fallbackDurationMillis = fallbackDurationMillis,
+                                    isPlaybackReady = isPlaybackReady,
+                                    onToggle = onTogglePlayback,
+                                    onSeek = onSeekPlayback,
+                                    onSkip = onSkipPlayback,
+                                    onSetSpeed = onSetPlaybackSpeed,
+                                    onCollapse = { onPlayerCollapsedChanged(true) },
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun ProofreadAudioBarHost(
+    playbackFlow: Flow<AudioPlaybackState>,
+    fallbackDurationMillis: Long,
+    isPlaybackReady: Boolean,
+    onToggle: () -> Unit,
+    onSkip: (Long) -> Unit,
+) {
+    val playback by playbackFlow.collectAsStateWithLifecycle(
+        initialValue = AudioPlaybackState(),
+    )
+    CompactProofreadAudioBar(
+        state = playback,
+        fallbackDurationMillis = fallbackDurationMillis,
+        isPlaybackReady = isPlaybackReady,
+        onToggle = onToggle,
+        onSkip = onSkip,
+    )
 }
 
 @Composable
@@ -354,6 +407,147 @@ private fun CompactProofreadAudioBar(
 }
 
 @Composable
+private fun CollapsedAudioMiniPill(
+    state: AudioPlaybackState,
+    fallbackDurationMillis: Long,
+    isPlaybackReady: Boolean,
+    onToggle: () -> Unit,
+    onExpand: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val effectiveDuration = if (state.durationMillis > 0L) {
+        state.durationMillis
+    } else {
+        fallbackDurationMillis.coerceAtLeast(0L)
+    }
+    val position = state.positionMillis.coerceIn(0L, effectiveDuration.coerceAtLeast(1L))
+    val playbackReady = isPlaybackReady &&
+        state.status != AudioPlaybackStatus.Idle &&
+        state.status != AudioPlaybackStatus.Preparing &&
+        state.status !is AudioPlaybackStatus.Failed
+    val controlsEnabled = playbackReady
+    val isPlaying = state.status == AudioPlaybackStatus.Playing
+    val playInteraction = remember { MutableInteractionSource() }
+    val cornerRadius by animateDpAsState(
+        targetValue = if (isPlaying) 12.dp else 18.dp,
+        animationSpec = SonaLiquidMotion.spatialExpressive(),
+        label = "collapsedMiniPlayShape",
+    )
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        tonalElevation = 3.dp,
+        shadowElevation = 3.dp,
+        border = BorderStroke(
+            width = 0.8.dp,
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f),
+        ),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = stringResource(R.string.playback_expand_player),
+                    onClick = onExpand,
+                ),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 6.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clickable(
+                            interactionSource = playInteraction,
+                            indication = null,
+                            enabled = controlsEnabled,
+                            role = Role.Button,
+                            onClickLabel = stringResource(
+                                if (isPlaying) R.string.playback_pause else R.string.playback_play,
+                            ),
+                            onClick = onToggle,
+                        )
+                        .liquidPressFeedback(
+                            interactionSource = playInteraction,
+                            enabled = controlsEnabled,
+                            pressedScale = 0.91f,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(cornerRadius),
+                        color = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (!playbackReady && state.status !is AudioPlaybackStatus.Failed) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    contentDescription = stringResource(
+                                        if (isPlaying) R.string.playback_pause else R.string.playback_play,
+                                    ),
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Text(
+                    text = "${formatMediaTime(position)} / ${formatMediaTime(effectiveDuration)}",
+                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+
+                Text(
+                    text = formatPlaybackSpeed(state.speed),
+                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowUp,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+
+            if (effectiveDuration > 0L) {
+                val fraction = (position.toFloat() / effectiveDuration.toFloat()).coerceIn(0f, 1f)
+                LinearProgressIndicator(
+                    progress = { fraction },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.5.dp)
+                        .clip(RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp)),
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun DockedAudioPlayer(
     state: AudioPlaybackState,
     fallbackDurationMillis: Long,
@@ -362,6 +556,7 @@ private fun DockedAudioPlayer(
     onSeek: (Long) -> Unit,
     onSkip: (Long) -> Unit,
     onSetSpeed: (Float) -> Unit,
+    onCollapse: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val effectiveDuration = if (state.durationMillis > 0L) {
@@ -628,13 +823,17 @@ private fun DockedAudioPlayer(
                     modifier = Modifier.widthIn(min = 60.dp),
                     contentAlignment = Alignment.CenterEnd,
                 ) {
-                    val remaining = (effectiveDuration - displayedPosition).coerceAtLeast(0L)
-                    Text(
-                        text = "-${formatMediaTime(remaining)}",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.End,
-                    )
+                    IconButton(
+                        onClick = onCollapse,
+                        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = stringResource(R.string.playback_collapse_player),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
                 }
             }
 

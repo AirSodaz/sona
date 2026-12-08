@@ -882,6 +882,7 @@ private fun SettingsDetailPane(
                         onCustomSeedColorChanged = appearanceVm::setCustomSeedColor,
                         onPaletteStyleChanged = appearanceVm::setPaletteStyle,
                         onContrastLevelChanged = appearanceVm::setContrastLevel,
+                        onReadingPreferencesChanged = appearanceVm::updateReadingPreferences,
                         extraBottomPadding = extraBottomPadding,
                         modifier = contentModifier,
                     )

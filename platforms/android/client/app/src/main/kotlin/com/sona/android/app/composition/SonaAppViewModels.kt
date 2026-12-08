@@ -10,6 +10,7 @@ import com.sona.android.app.feature.library.LibraryViewModel
 import com.sona.android.app.feature.recording.RecordingViewModel
 import com.sona.android.app.feature.settings.AboutSettingsViewModel
 import com.sona.android.app.feature.settings.AppLanguage
+import com.sona.android.app.feature.settings.AppearanceSettingsUiState
 import com.sona.android.app.feature.settings.AppearanceSettingsViewModel
 import com.sona.android.app.feature.settings.GeneralDiagnosticsViewModel
 import com.sona.android.app.feature.settings.LlmSettingsActions
@@ -23,6 +24,7 @@ import com.sona.android.app.feature.settings.VocabularySettingsViewModel
 import com.sona.android.application.media.AudioPlaybackState
 import com.sona.android.application.recording.AudioEnergyBands
 import com.sona.android.application.recording.LiveRecordingState
+import com.sona.android.application.settings.ReadingPreferences
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -141,6 +143,16 @@ internal class SonaAppViewModels(
     val libraryEditorDirtyFlow: Flow<Boolean> =
         libraryViewModel.state
             .map { it.editor.dirty }
+            .distinctUntilChanged()
+
+    val themeAppearanceFlow: Flow<AppearanceSettingsUiState> =
+        appearanceSettingsViewModel.state
+            .map { it.withoutReadingPreferences() }
+            .distinctUntilChanged()
+
+    val readingPreferencesFlow: Flow<ReadingPreferences> =
+        appearanceSettingsViewModel.state
+            .map { it.readingPreferences }
             .distinctUntilChanged()
 
     val settingsRootSummaryFlow: Flow<SettingsRootSummary> =

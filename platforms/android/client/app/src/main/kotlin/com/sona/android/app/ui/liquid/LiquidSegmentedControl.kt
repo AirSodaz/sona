@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
@@ -59,6 +60,13 @@ fun <T> LiquidSegmentedControl(
 
     val selectedIndex = items.indexOf(selectedItem).coerceAtLeast(0)
     var lastPressedIndex by remember { mutableIntStateOf(selectedIndex) }
+    val compactDensity = items.size >= 4
+    val itemHorizontalPadding = if (compactDensity) 4.dp else 8.dp
+    val labelStyle = if (compactDensity) {
+        MaterialTheme.typography.labelMedium
+    } else {
+        MaterialTheme.typography.labelLarge
+    }
     val unselectedContainer = MaterialTheme.colorScheme.surfaceContainerHigh
     val selectedContainer = MaterialTheme.colorScheme.primary
     val unselectedContent = MaterialTheme.colorScheme.onSurfaceVariant
@@ -146,11 +154,12 @@ fun <T> LiquidSegmentedControl(
                         onClick = { if (!isSelected) onItemSelected(item) },
                     )
                     .semantics { selected = isSelected }
-                    .padding(horizontal = 8.dp),
+                    .padding(horizontal = itemHorizontalPadding),
                 contentAlignment = Alignment.Center,
             ) {
                 LiquidSegmentLabel(
                     label = label,
+                    textStyle = labelStyle,
                     progressProvider = { selectProgressState.value },
                     unselectedContent = unselectedContent,
                     selectedContent = selectedContent,
@@ -163,13 +172,14 @@ fun <T> LiquidSegmentedControl(
 @Composable
 private fun LiquidSegmentLabel(
     label: String,
+    textStyle: TextStyle,
     progressProvider: () -> Float,
     unselectedContent: Color,
     selectedContent: Color,
 ) {
     Text(
         text = label,
-        style = MaterialTheme.typography.labelLarge,
+        style = textStyle,
         fontWeight = FontWeight.SemiBold,
         color = lerp(unselectedContent, selectedContent, progressProvider()),
         maxLines = 1,

@@ -219,8 +219,13 @@ class MainActivity : AppCompatActivity() {
                 )
             }
 
-            // Root collects only lightweight appearance state; all other domains subscribe at route/leaf scope.
-            val appearanceState by appearanceSettingsViewModel.state.collectAsStateWithLifecycle()
+            // Root collects only theme appearance state; readingPreferences and all other domains subscribe at route/leaf scope.
+            val initialThemeAppearance = remember(appViewModels) {
+                appearanceSettingsViewModel.state.value.withoutReadingPreferences()
+            }
+            val appearanceState by appViewModels.themeAppearanceFlow.collectAsStateWithLifecycle(
+                initialValue = initialThemeAppearance,
+            )
             val resolvedDarkTheme = resolveDarkTheme(
                 themeMode = appearanceState.themeMode,
                 systemIsDark = isSystemInDarkTheme(),
