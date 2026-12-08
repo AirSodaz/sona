@@ -792,6 +792,7 @@ class LibraryViewModelTest {
     fun `cancelLlm cancels running LLM task and resets task state to Idle`() = runTest {
         val port = FakeLibraryPort().apply {
             transcripts["history-1"] = listOf(segment("segment-1"))
+            pages += page(emptyList(), false)
         }
         var taskCancelled = false
         val llmTasks = object : LlmTaskPort {
@@ -861,6 +862,11 @@ class LibraryViewModelTest {
         viewModel.summarizeCurrent()
         runCurrent()
 
+        assertTrue(viewModel.state.value.llm.task is LlmTaskState.Running)
+
+        viewModel.updateTitle("history-1", "Renamed")
+        runCurrent()
+        assertFalse(taskCancelled)
         assertTrue(viewModel.state.value.llm.task is LlmTaskState.Running)
 
         viewModel.cancelLlm()

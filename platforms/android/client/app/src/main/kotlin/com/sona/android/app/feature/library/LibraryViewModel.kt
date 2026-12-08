@@ -1207,7 +1207,12 @@ class LibraryViewModel(
         llmJob = null
         lastCoalescedEditKey = null
         releasePlayback()
-        mutableState.update { it.copy(editor = TranscriptEditorUiState()) }
+        mutableState.update {
+            it.copy(
+                editor = TranscriptEditorUiState(),
+                llm = if (it.llm.task is LlmTaskState.Running) it.llm.copy(task = LlmTaskState.Idle) else it.llm,
+            )
+        }
         return true
     }
 
@@ -1465,8 +1470,7 @@ class LibraryViewModel(
     private fun mutateWorkspace(operation: suspend () -> Unit) {
         if (mutableState.value.operationInProgress) return
         mutableState.update { it.copy(operationInProgress = true, operationError = false) }
-        llmJob?.cancel()
-        llmJob = viewModelScope.launch {
+        viewModelScope.launch {
             try {
                 operation()
                 refresh()
