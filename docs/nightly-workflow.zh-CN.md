@@ -43,9 +43,10 @@ Nightly Release 工作流用于每天自动构建、签名、打包并发布 Son
 * **调用可复用工作流**: [.github/workflows/android-client.yml](../.github/workflows/android-client.yml)（`ubuntu-22.04`）
 * **目的**: 编译并验证 `arm64-v8a` 与 `x86_64` 架构的 Android 客户端 APK。
 * **关键步骤**:
-  1. 配置 Java 17、Android SDK（`platforms;android-37.0`、`ndk;29.0.14206865`）、Rust Android 目标（`aarch64-linux-android`、`x86_64-linux-android`）、`sccache` 与 `sherpa-onnx` 库。
-  2. 传入 `SONA_ANDROID_CHANNEL=nightly`、`SONA_ANDROID_VERSION_NAME=${{ needs.prepare.outputs.version }}` 与 `SONA_ANDROID_VERSION_CODE=${{ github.run_number }}` 执行 `pnpm run verify:android-client`。
-  3. 上传 `app-arm64-v8a-debug.apk`、`app-x86_64-debug.apk`、`app-arm64-v8a-release-unsigned.apk` 与 `app-x86_64-release-unsigned.apk`。
+  1. 配置 Java 17、Android SDK（`platforms;android-37.2`、`ndk;29.0.14206865`）、Rust Android 目标（`aarch64-linux-android`、`x86_64-linux-android`）、`sccache` 与 `sherpa-onnx` 库。
+  2. 从仓库 Secrets 配置并校验相互独立的 Android Release 与 Debug 签名密钥库（若同一组 Secrets 仅配置了部分字段则会立即失败）。
+  3. 传入 `SONA_ANDROID_CHANNEL=nightly`、`SONA_ANDROID_VERSION_NAME=${{ needs.prepare.outputs.version }}` 与 `SONA_ANDROID_VERSION_CODE=${{ github.run_number }}` 执行 `pnpm run verify:android-client`。
+  4. 上传 `app-arm64-v8a-debug.apk`、`app-x86_64-debug.apk` 以及签名后的 `app-arm64-v8a-release.apk` / `app-x86_64-release.apk`（未配置 Release 密钥时回退为 `*-release-unsigned.apk`）。
 
 ### 4. `build-tauri`
 * **调用可复用工作流**: [.github/workflows/desktop-client.yml](../.github/workflows/desktop-client.yml)（`macos-latest`, `ubuntu-22.04`, `windows-latest`）
@@ -80,3 +81,5 @@ Nightly Release 工作流用于每天自动构建、签名、打包并发布 Son
 1. **`TAURI_SIGNING_PRIVATE_KEY`**: 由 Tauri CLI 生成的私钥，用于对应用程序安装包进行签名。
 2. **`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`**: 用于保护 Tauri 签名私钥的密码短语。
 3. **`github.token` / `GH_TOKEN`**: GitHub Actions 自动提供的内置 Token，用于执行 API 请求（如移动标签、读取文件）和上传发布资源。
+4. **Android Release 签名密钥**（`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`）：用于签名正式版 `app-<abi>-release.apk` 的固定 PKCS12 密钥库与凭据（对应 `android-update.json` 中的 `signing: "release"`）。若 4 项均未配置，Release 产物将回退为 `*-release-unsigned.apk`。
+5. **Android Debug 签名密钥**（`ANDROID_DEBUG_KEYSTORE_BASE64`、`ANDROID_DEBUG_KEYSTORE_PASSWORD`、`ANDROID_DEBUG_KEY_ALIAS`、`ANDROID_DEBUG_KEY_PASSWORD`）：与 Release 密钥隔离的固定调试密钥库与凭据，用于在多次 CI 构建间保持 `app-<abi>-debug.apk` 签名一致。若 4 项均未配置，则回退为 Gradle 默认生成的调试密钥。

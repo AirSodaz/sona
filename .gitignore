@@ -50,3 +50,8 @@ docs/superpowers
 target/
 target_*
 temp_*
+
+# Android signing keystores
+*.jks
+*.keystore
+*.p12

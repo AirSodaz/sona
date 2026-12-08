@@ -94,24 +94,76 @@ jobs:
           version: ${{ env.SHERPA_ONNX_VERSION }}
           tag: ${{ env.SHERPA_ONNX_TAG }}
 
-      - name: Configure Android release signing
+      - name: Configure Android signing
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_DEBUG_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
+          ANDROID_DEBUG_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_DEBUG_KEYSTORE_PASSWORD }}
+          ANDROID_DEBUG_KEY_ALIAS: ${{ secrets.ANDROID_DEBUG_KEY_ALIAS }}
+          ANDROID_DEBUG_KEY_PASSWORD: ${{ secrets.ANDROID_DEBUG_KEY_PASSWORD }}
         run: |
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
-            KEYSTORE_FILE="$RUNNER_TEMP/sona-release.jks"
-            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
-            echo "SONA_ANDROID_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
-            echo "SONA_ANDROID_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
-            echo "SONA_ANDROID_KEY_ALIAS=$ANDROID_KEY_ALIAS" >> "$GITHUB_ENV"
-            echo "SONA_ANDROID_KEY_PASSWORD=$ANDROID_KEY_PASSWORD" >> "$GITHUB_ENV"
-            echo "Configured Android release signing keystore."
-          else
-            echo "Android release signing secrets not set; release APK will remain unsigned."
-          fi
+          set -euo pipefail
+
+          configure_keystore() {
+            local kind="$1"
+            local env_prefix="$2"
+            local out_file="$3"
+            local b64="$4"
+            local store_pass="$5"
+            local key_alias="$6"
+            local key_pass="$7"
+
+            local count=0
+            if [ -n "$b64" ]; then count=$((count + 1)); fi
+            if [ -n "$store_pass" ]; then count=$((count + 1)); fi
+            if [ -n "$key_alias" ]; then count=$((count + 1)); fi
+            if [ -n "$key_pass" ]; then count=$((count + 1)); fi
+
+            if [ "$count" -eq 0 ]; then
+              echo "Android ${kind} signing secrets not set; using default ${kind} behavior."
+              return 0
+            fi
+
+            if [ "$count" -ne 4 ]; then
+              echo "::error::Incomplete Android ${kind} signing secrets: all 4 secrets for ${kind} must be set together."
+              exit 1
+            fi
+
+            printf '%s' "$b64" | tr -d '[:space:]' | base64 --decode > "$out_file"
+            chmod 600 "$out_file"
+
+            KEYTOOL_STOREPASS="$store_pass" keytool -list \
+              -keystore "$out_file" \
+              -storepass:env KEYTOOL_STOREPASS \
+              -alias "$key_alias" >/dev/null
+
+            echo "${env_prefix}_KEYSTORE_PATH=$out_file" >> "$GITHUB_ENV"
+            echo "${env_prefix}_KEYSTORE_PASSWORD=$store_pass" >> "$GITHUB_ENV"
+            echo "${env_prefix}_KEY_ALIAS=$key_alias" >> "$GITHUB_ENV"
+            echo "${env_prefix}_KEY_PASSWORD=$key_pass" >> "$GITHUB_ENV"
+            echo "Configured and verified Android ${kind} signing keystore."
+          }
+
+          configure_keystore \
+            "release" \
+            "SONA_ANDROID" \
+            "$RUNNER_TEMP/sona-release.jks" \
+            "$ANDROID_KEYSTORE_BASE64" \
+            "$ANDROID_KEYSTORE_PASSWORD" \
+            "$ANDROID_KEY_ALIAS" \
+            "$ANDROID_KEY_PASSWORD"
+
+          configure_keystore \
+            "debug" \
+            "SONA_ANDROID_DEBUG" \
+            "$RUNNER_TEMP/sona-debug.jks" \
+            "$ANDROID_DEBUG_KEYSTORE_BASE64" \
+            "$ANDROID_DEBUG_KEYSTORE_PASSWORD" \
+            "$ANDROID_DEBUG_KEY_ALIAS" \
+            "$ANDROID_DEBUG_KEY_PASSWORD"
 
       - name: Build and verify Android client
         env:

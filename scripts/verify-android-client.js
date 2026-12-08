@@ -15,12 +15,34 @@ const managedGradleRunner = path.join(repoRoot, 'scripts', 'run-managed-gradle.j
 const defaultAndroidAbis = ['arm64-v8a', 'x86_64'];
 const supportedAndroidAbis = new Set(defaultAndroidAbis);
 const buildRelease = process.env.SONA_ANDROID_BUILD_RELEASE === 'true';
-const hasReleaseSigning = [
+const releaseSigningEnvNames = [
   'SONA_ANDROID_KEYSTORE_PATH',
   'SONA_ANDROID_KEYSTORE_PASSWORD',
   'SONA_ANDROID_KEY_ALIAS',
   'SONA_ANDROID_KEY_PASSWORD',
-].every((name) => Boolean(process.env[name]?.trim()));
+];
+const debugSigningEnvNames = [
+  'SONA_ANDROID_DEBUG_KEYSTORE_PATH',
+  'SONA_ANDROID_DEBUG_KEYSTORE_PASSWORD',
+  'SONA_ANDROID_DEBUG_KEY_ALIAS',
+  'SONA_ANDROID_DEBUG_KEY_PASSWORD',
+];
+
+function resolveSigningConfigured(kind, envNames) {
+  const presentCount = envNames.filter((name) => Boolean(process.env[name]?.trim())).length;
+  if (presentCount === 0) {
+    return false;
+  }
+  if (presentCount !== envNames.length) {
+    throw new Error(
+      `Incomplete Android ${kind} signing configuration; set all of: ${envNames.join(', ')}`,
+    );
+  }
+  return true;
+}
+
+const hasReleaseSigning = resolveSigningConfigured('release', releaseSigningEnvNames);
+resolveSigningConfigured('debug', debugSigningEnvNames);
 const apkVariants = [
   { outputDir: 'debug', fileSuffix: 'debug' },
 ];
