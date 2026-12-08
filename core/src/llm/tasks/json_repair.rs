@@ -1,6 +1,6 @@
 //! JSON repair for partial or malformed LLM responses.
 //!
-//! Port of `fix-json.ts` from the Vercel AI SDK and aimux-core.
+//! Port of `fix-json.ts` from the Vercel AI SDK and aimux-provider.
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum FixState {

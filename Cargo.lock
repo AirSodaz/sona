@@ -3387,7 +3387,7 @@ dependencies = [
  "jni-sys 0.3.1",
  "log",
  "thiserror 1.0.69",
- "walkdir 2.5.1",
+ "walkdir",
  "windows-sys 0.45.0",
 ]
 
@@ -3404,7 +3404,7 @@ dependencies = [
  "log",
  "simd_cesu8",
  "thiserror 2.0.21",
- "walkdir 2.5.1",
+ "walkdir",
  "windows-link 0.2.1",
 ]
 
@@ -3806,7 +3806,7 @@ dependencies = [
  "cmake",
  "find_cuda_helper",
  "glob",
- "walkdir 2.5.1",
+ "walkdir",
 ]
 
 [[package]]
@@ -4151,7 +4151,7 @@ dependencies = [
  "notify-types",
  "objc2-core-foundation",
  "objc2-core-services",
- "walkdir 2.5.1",
+ "walkdir",
  "windows-sys 0.61.2",
  "xxhash-rust",
 ]
@@ -6462,7 +6462,7 @@ dependencies = [
  "tower",
  "tower-http 0.7.1",
  "uuid",
- "walkdir 3.0.0",
+ "walkdir",
 ]
 
 [[package]]
@@ -6747,7 +6747,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "uuid",
- "walkdir 3.0.0",
+ "walkdir",
 ]
 
 [[package]]
@@ -6786,7 +6786,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "uuid",
- "walkdir 3.0.0",
+ "walkdir",
 ]
 
 [[package]]
@@ -7568,7 +7568,7 @@ dependencies = [
  "strsim",
  "tauri-utils",
  "tauri-winres",
- "walkdir 2.5.1",
+ "walkdir",
 ]
 
 [[package]]
@@ -7592,7 +7592,7 @@ dependencies = [
  "tauri-utils",
  "thiserror 2.0.21",
  "uuid",
- "walkdir 2.5.1",
+ "walkdir",
 ]
 
 [[package]]
@@ -7622,7 +7622,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tauri-utils",
- "walkdir 2.5.1",
+ "walkdir",
 ]
 
 [[package]]
@@ -7983,7 +7983,7 @@ dependencies = [
  "url",
  "urlpattern",
  "uuid",
- "walkdir 2.5.1",
+ "walkdir",
 ]
 
 [[package]]
@@ -8954,18 +8954,6 @@ checksum = "b42e295b7452c4604982280d8586001fcad9b8b201cac67bca9771e7a7475403"
 dependencies = [
  "same-file",
  "winapi-util",
-]
-
-[[package]]
-name = "walkdir"
-version = "3.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "05d7cdb816457d06cd03c1acc71e66b07779ebd36f79365ba39d11f67e2f4886"
-dependencies = [
- "cc",
- "libc",
- "same-file",
- "windows-sys 0.101.0",
 ]
 
 [[package]]
