@@ -144,18 +144,18 @@ internal fun LibraryScreen(
     extraBottomPadding: Dp = 0.dp,
 ) {
     val listState = rememberLazyListState()
-    var purgeConfirmationVisible by remember { mutableStateOf(false) }
+    var purgeConfirmationVisible by rememberSaveable { mutableStateOf(false) }
     var projectMenuVisible by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(state.selectedIds.isNotEmpty(), state.query.scope) {
         if (state.selectedIds.isEmpty() || state.query.scope == HistoryScope.Trash) {
             projectMenuVisible = false
         }
     }
-    var filterSheetVisible by remember { mutableStateOf(false) }
-    var createProjectSheetVisible by remember { mutableStateOf(false) }
-    var newProjectName by remember { mutableStateOf("") }
+    var filterSheetVisible by rememberSaveable { mutableStateOf(false) }
+    var createProjectSheetVisible by rememberSaveable { mutableStateOf(false) }
+    var newProjectName by rememberSaveable { mutableStateOf("") }
     var managedProject by remember { mutableStateOf<ProjectRecord?>(null) }
-    var renameProjectName by remember { mutableStateOf("") }
+    var renameProjectName by rememberSaveable { mutableStateOf("") }
     var deleteProjectConfirmation by remember { mutableStateOf<ProjectRecord?>(null) }
 
     val activeFilterCount = listOf(

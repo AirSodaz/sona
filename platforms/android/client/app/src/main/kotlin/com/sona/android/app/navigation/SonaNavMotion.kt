@@ -345,9 +345,12 @@ internal fun AnimatedContentTransitionScope<NavBackStackEntry>.isPeerTabTransiti
 /**
  * Shared Axis X forward enter for sub-pages (M3 Expressive spatial + effects springs).
  */
-internal fun sonaSubPageEnterFromRight(): EnterTransition =
+internal fun sonaSubPageEnterFromRight(isRtl: Boolean = false): EnterTransition =
     slideInHorizontally(
-        initialOffsetX = { fullWidth -> (fullWidth * SonaNavMotion.ENTER_OFFSET_FRACTION).toInt() },
+        initialOffsetX = { fullWidth ->
+            val rtlSign = if (isRtl) -1 else 1
+            (fullWidth * SonaNavMotion.ENTER_OFFSET_FRACTION * rtlSign).toInt()
+        },
         animationSpec = SonaNavMotion.spatialSpringSpec(),
     ) + fadeIn(
         animationSpec = SonaNavMotion.effectsSpringSpec(),
@@ -372,9 +375,12 @@ internal fun sonaSubPageEnterFromLeft(
 /**
  * Shared Axis X forward exit for underlying parent pages (recedes slightly with subtle scale).
  */
-internal fun sonaSubPageExitToLeft(): ExitTransition =
+internal fun sonaSubPageExitToLeft(isRtl: Boolean = false): ExitTransition =
     slideOutHorizontally(
-        targetOffsetX = { fullWidth -> -(fullWidth * SonaNavMotion.EXIT_OFFSET_FRACTION).toInt() },
+        targetOffsetX = { fullWidth ->
+            val rtlSign = if (isRtl) -1 else 1
+            -(fullWidth * SonaNavMotion.EXIT_OFFSET_FRACTION * rtlSign).toInt()
+        },
         animationSpec = SonaNavMotion.spatialSpringSpec(),
     ) + scaleOut(
         targetScale = SonaNavMotion.PREDICTIVE_BACK_UNDERLYING_SCALE,
@@ -421,34 +427,47 @@ internal fun sonaTwoPaneSectionTransition(): ContentTransform =
 /**
  * Directional Shared Axis X for intra-screen workspace tabs (e.g. Transcript <-> AI Summary).
  */
-internal fun sonaDirectionalPaneTransition(direction: NavMotionDirection): ContentTransform =
-    when (direction) {
+internal fun sonaDirectionalPaneTransition(
+    direction: NavMotionDirection,
+    isRtl: Boolean = false,
+): ContentTransform {
+    val rtlSign = if (isRtl) -1 else 1
+    return when (direction) {
         NavMotionDirection.FORWARD -> (
                 slideInHorizontally(
-                    initialOffsetX = { fullWidth -> (fullWidth * SonaNavMotion.DETAIL_TAB_OFFSET_FRACTION).toInt() },
+                    initialOffsetX = { fullWidth ->
+                        (fullWidth * SonaNavMotion.DETAIL_TAB_OFFSET_FRACTION * rtlSign).toInt()
+                    },
                     animationSpec = SonaNavMotion.fastSpatialSpringSpec(),
                 ) + fadeIn(animationSpec = SonaNavMotion.effectsSpringSpec())
                 ) togetherWith (
                 slideOutHorizontally(
-                    targetOffsetX = { fullWidth -> -(fullWidth * SonaNavMotion.DETAIL_TAB_OFFSET_FRACTION).toInt() },
+                    targetOffsetX = { fullWidth ->
+                        -(fullWidth * SonaNavMotion.DETAIL_TAB_OFFSET_FRACTION * rtlSign).toInt()
+                    },
                     animationSpec = SonaNavMotion.fastSpatialSpringSpec(),
                 ) + fadeOut(animationSpec = SonaNavMotion.fastEffectsSpringSpec())
                 )
 
         NavMotionDirection.BACKWARD -> (
                 slideInHorizontally(
-                    initialOffsetX = { fullWidth -> -(fullWidth * SonaNavMotion.DETAIL_TAB_OFFSET_FRACTION).toInt() },
+                    initialOffsetX = { fullWidth ->
+                        -(fullWidth * SonaNavMotion.DETAIL_TAB_OFFSET_FRACTION * rtlSign).toInt()
+                    },
                     animationSpec = SonaNavMotion.fastSpatialSpringSpec(),
                 ) + fadeIn(animationSpec = SonaNavMotion.effectsSpringSpec())
                 ) togetherWith (
                 slideOutHorizontally(
-                    targetOffsetX = { fullWidth -> (fullWidth * SonaNavMotion.DETAIL_TAB_OFFSET_FRACTION).toInt() },
+                    targetOffsetX = { fullWidth ->
+                        (fullWidth * SonaNavMotion.DETAIL_TAB_OFFSET_FRACTION * rtlSign).toInt()
+                    },
                     animationSpec = SonaNavMotion.fastSpatialSpringSpec(),
                 ) + fadeOut(animationSpec = SonaNavMotion.fastEffectsSpringSpec())
                 )
 
         NavMotionDirection.NONE -> EnterTransition.None togetherWith ExitTransition.None
     }
+}
 
 /**
  * M3 Expressive FadeThrough for intra-pane lifecycle state transitions (e.g. Sync setup <-> locked <-> connected).
@@ -479,6 +498,7 @@ internal fun resolvePeerTabTransitionStyle(
 internal fun peerTabEnterTransition(
     direction: NavMotionDirection,
     useRailNavigation: Boolean = false,
+    isRtl: Boolean = false,
 ): EnterTransition = when (resolvePeerTabTransitionStyle(direction, useRailNavigation)) {
     PeerTabTransitionStyle.NONE -> EnterTransition.None
     PeerTabTransitionStyle.VERTICAL_FADE_THROUGH -> fadeIn(
@@ -491,7 +511,8 @@ internal fun peerTabEnterTransition(
     )
 
     PeerTabTransitionStyle.HORIZONTAL_SLIDE -> {
-        val sign = if (direction == NavMotionDirection.FORWARD) 1 else -1
+        val rtlSign = if (isRtl) -1 else 1
+        val sign = (if (direction == NavMotionDirection.FORWARD) 1 else -1) * rtlSign
         slideInHorizontally(
             initialOffsetX = { fullWidth ->
                 (fullWidth * SonaNavMotion.PEER_TAB_OFFSET_FRACTION * sign).toInt()
@@ -506,6 +527,7 @@ internal fun peerTabEnterTransition(
 internal fun peerTabExitTransition(
     direction: NavMotionDirection,
     useRailNavigation: Boolean = false,
+    isRtl: Boolean = false,
 ): ExitTransition = when (resolvePeerTabTransitionStyle(direction, useRailNavigation)) {
     PeerTabTransitionStyle.NONE -> ExitTransition.None
     PeerTabTransitionStyle.VERTICAL_FADE_THROUGH -> fadeOut(
@@ -518,7 +540,8 @@ internal fun peerTabExitTransition(
     )
 
     PeerTabTransitionStyle.HORIZONTAL_SLIDE -> {
-        val sign = if (direction == NavMotionDirection.FORWARD) -1 else 1
+        val rtlSign = if (isRtl) -1 else 1
+        val sign = (if (direction == NavMotionDirection.FORWARD) -1 else 1) * rtlSign
         slideOutHorizontally(
             targetOffsetX = { fullWidth ->
                 (fullWidth * SonaNavMotion.PEER_TAB_OFFSET_FRACTION * sign).toInt()
@@ -533,6 +556,7 @@ internal fun peerTabExitTransition(
 internal fun AnimatedContentTransitionScope<NavBackStackEntry>.sonaEnterTransition(
     useRailNavigation: Boolean = false,
     forcePeerTab: Boolean = false,
+    isRtl: Boolean = false,
     sectionArgResolver: (NavBackStackEntry) -> String? = {
         it.arguments?.getString(SETTINGS_SECTION_ARGUMENT)
     },
@@ -543,11 +567,12 @@ internal fun AnimatedContentTransitionScope<NavBackStackEntry>.sonaEnterTransiti
             fallbackDirection = resolveMotionDirection(isPop = false, sectionArgResolver = sectionArgResolver),
             isPop = false,
         )
-        return peerTabEnterTransition(peerDirection, useRailNavigation = useRailNavigation)
+        return peerTabEnterTransition(peerDirection, useRailNavigation = useRailNavigation, isRtl = isRtl)
     }
+    val enterLeftOffset = if (isRtl) SonaNavMotion.EXIT_OFFSET_FRACTION else -SonaNavMotion.EXIT_OFFSET_FRACTION
     return when (resolveMotionDirection(isPop = false, sectionArgResolver = sectionArgResolver)) {
-        NavMotionDirection.FORWARD -> sonaSubPageEnterFromRight()
-        NavMotionDirection.BACKWARD -> sonaSubPageEnterFromLeft()
+        NavMotionDirection.FORWARD -> sonaSubPageEnterFromRight(isRtl = isRtl)
+        NavMotionDirection.BACKWARD -> sonaSubPageEnterFromLeft(offsetFraction = enterLeftOffset)
         NavMotionDirection.NONE -> EnterTransition.None
     }
 }
@@ -555,6 +580,7 @@ internal fun AnimatedContentTransitionScope<NavBackStackEntry>.sonaEnterTransiti
 internal fun AnimatedContentTransitionScope<NavBackStackEntry>.sonaExitTransition(
     useRailNavigation: Boolean = false,
     forcePeerTab: Boolean = false,
+    isRtl: Boolean = false,
     sectionArgResolver: (NavBackStackEntry) -> String? = {
         it.arguments?.getString(SETTINGS_SECTION_ARGUMENT)
     },
@@ -565,11 +591,16 @@ internal fun AnimatedContentTransitionScope<NavBackStackEntry>.sonaExitTransitio
             fallbackDirection = resolveMotionDirection(isPop = false, sectionArgResolver = sectionArgResolver),
             isPop = false,
         )
-        return peerTabExitTransition(peerDirection, useRailNavigation = useRailNavigation)
+        return peerTabExitTransition(peerDirection, useRailNavigation = useRailNavigation, isRtl = isRtl)
     }
+    val exitRightSign = if (isRtl) -1f else 1f
+    val exitOrigin = TransformOrigin(if (isRtl) 0.25f else 0.75f, 0.5f)
     return when (resolveMotionDirection(isPop = false, sectionArgResolver = sectionArgResolver)) {
-        NavMotionDirection.FORWARD -> sonaSubPageExitToLeft()
-        NavMotionDirection.BACKWARD -> sonaSubPageExitToRight()
+        NavMotionDirection.FORWARD -> sonaSubPageExitToLeft(isRtl = isRtl)
+        NavMotionDirection.BACKWARD -> sonaSubPageExitToRight(
+            directionSign = exitRightSign,
+            transformOrigin = exitOrigin,
+        )
         NavMotionDirection.NONE -> ExitTransition.None
     }
 }
@@ -577,6 +608,7 @@ internal fun AnimatedContentTransitionScope<NavBackStackEntry>.sonaExitTransitio
 internal fun AnimatedContentTransitionScope<NavBackStackEntry>.sonaPopEnterTransition(
     useRailNavigation: Boolean = false,
     forcePeerTab: Boolean = false,
+    isRtl: Boolean = false,
     sectionArgResolver: (NavBackStackEntry) -> String? = {
         it.arguments?.getString(SETTINGS_SECTION_ARGUMENT)
     },
@@ -587,12 +619,13 @@ internal fun AnimatedContentTransitionScope<NavBackStackEntry>.sonaPopEnterTrans
             fallbackDirection = resolveMotionDirection(isPop = true, sectionArgResolver = sectionArgResolver),
             isPop = true,
         )
-        return peerTabEnterTransition(peerDirection, useRailNavigation = useRailNavigation)
+        return peerTabEnterTransition(peerDirection, useRailNavigation = useRailNavigation, isRtl = isRtl)
     }
+    val enterLeftOffset = if (isRtl) SonaNavMotion.EXIT_OFFSET_FRACTION else -SonaNavMotion.EXIT_OFFSET_FRACTION
     return when (resolveMotionDirection(isPop = true, sectionArgResolver = sectionArgResolver)) {
         NavMotionDirection.BACKWARD,
         NavMotionDirection.FORWARD,
-            -> sonaSubPageEnterFromLeft()
+            -> sonaSubPageEnterFromLeft(offsetFraction = enterLeftOffset)
 
         NavMotionDirection.NONE -> EnterTransition.None
     }
@@ -601,6 +634,7 @@ internal fun AnimatedContentTransitionScope<NavBackStackEntry>.sonaPopEnterTrans
 internal fun AnimatedContentTransitionScope<NavBackStackEntry>.sonaPopExitTransition(
     useRailNavigation: Boolean = false,
     forcePeerTab: Boolean = false,
+    isRtl: Boolean = false,
     sectionArgResolver: (NavBackStackEntry) -> String? = {
         it.arguments?.getString(SETTINGS_SECTION_ARGUMENT)
     },
@@ -611,12 +645,17 @@ internal fun AnimatedContentTransitionScope<NavBackStackEntry>.sonaPopExitTransi
             fallbackDirection = resolveMotionDirection(isPop = true, sectionArgResolver = sectionArgResolver),
             isPop = true,
         )
-        return peerTabExitTransition(peerDirection, useRailNavigation = useRailNavigation)
+        return peerTabExitTransition(peerDirection, useRailNavigation = useRailNavigation, isRtl = isRtl)
     }
+    val exitRightSign = if (isRtl) -1f else 1f
+    val exitOrigin = TransformOrigin(if (isRtl) 0.25f else 0.75f, 0.5f)
     return when (resolveMotionDirection(isPop = true, sectionArgResolver = sectionArgResolver)) {
         NavMotionDirection.BACKWARD,
         NavMotionDirection.FORWARD,
-            -> sonaSubPageExitToRight()
+            -> sonaSubPageExitToRight(
+            directionSign = exitRightSign,
+            transformOrigin = exitOrigin,
+        )
 
         NavMotionDirection.NONE -> ExitTransition.None
     }

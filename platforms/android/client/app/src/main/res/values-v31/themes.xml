@@ -2,5 +2,6 @@
 <resources>
     <style name="Theme.Sona" parent="Theme.Sona.Base">
         <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:windowSplashScreenBackground">#FCFBF9</item>
     </style>
 </resources>

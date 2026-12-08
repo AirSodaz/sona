@@ -46,15 +46,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -151,24 +154,24 @@ internal fun LibraryDetailScreen(
     val resolvedDetail = detail.forHistory(historyId)
     val fallbackTitle = stringResource(R.string.library_detail_heading)
 
-    var selectedTab by remember { mutableStateOf(DetailWorkspaceTab.TRANSCRIPT) }
-    var moreActionsSheetVisible by remember { mutableStateOf(false) }
-    var projectSheetVisible by remember { mutableStateOf(false) }
-    var snapshotsSheetVisible by remember { mutableStateOf(false) }
-    var titleEditorVisible by remember { mutableStateOf(false) }
-    var titleInput by remember(
+    var selectedTab by rememberSaveable { mutableStateOf(DetailWorkspaceTab.TRANSCRIPT) }
+    var moreActionsSheetVisible by rememberSaveable { mutableStateOf(false) }
+    var projectSheetVisible by rememberSaveable { mutableStateOf(false) }
+    var snapshotsSheetVisible by rememberSaveable { mutableStateOf(false) }
+    var titleEditorVisible by rememberSaveable { mutableStateOf(false) }
+    var titleInput by rememberSaveable(
         item?.historyId,
         item?.title,
     ) { mutableStateOf(item?.title.orEmpty()) }
-    var projectCreatorVisible by remember { mutableStateOf(false) }
-    var projectNameInput by remember { mutableStateOf("") }
-    var exportSheetVisible by remember { mutableStateOf(false) }
-    var exportFormat by remember { mutableStateOf(TranscriptExportFormat.TXT) }
-    var exportMode by remember { mutableStateOf(TranscriptExportMode.ORIGINAL) }
+    var projectCreatorVisible by rememberSaveable { mutableStateOf(false) }
+    var projectNameInput by rememberSaveable { mutableStateOf("") }
+    var exportSheetVisible by rememberSaveable { mutableStateOf(false) }
+    var exportFormat by rememberSaveable { mutableStateOf(TranscriptExportFormat.TXT) }
+    var exportMode by rememberSaveable { mutableStateOf(TranscriptExportMode.ORIGINAL) }
     var pendingExport by remember {
         mutableStateOf<Pair<TranscriptExportFormat, TranscriptExportMode>?>(null)
     }
-    var exitPending by remember { mutableStateOf(false) }
+    var exitPending by rememberSaveable { mutableStateOf(false) }
 
     val isEditingThis = editor.active && editor.historyId == historyId
 
@@ -593,6 +596,7 @@ internal fun LibraryDetailScreen(
                             } else {
                                 DetailWorkspaceTab.TRANSCRIPT
                             }
+                        val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
                         AnimatedContent(
                             targetState = activeWorkspaceTab,
                             transitionSpec = {
@@ -601,7 +605,7 @@ internal fun LibraryDetailScreen(
                                     targetState.ordinal < initialState.ordinal -> NavMotionDirection.BACKWARD
                                     else -> NavMotionDirection.NONE
                                 }
-                                sonaDirectionalPaneTransition(direction)
+                                sonaDirectionalPaneTransition(direction, isRtl = isRtl)
                             },
                             label = "detailWorkspaceTab",
                             modifier = Modifier.fillMaxSize(),

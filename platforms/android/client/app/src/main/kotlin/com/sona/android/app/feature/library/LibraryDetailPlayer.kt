@@ -533,7 +533,7 @@ private fun DockedAudioPlayer(
                         enabled = controlsEnabled,
                         interactionSource = replayInteraction,
                         modifier = Modifier
-                            .defaultMinSize(minWidth = 42.dp, minHeight = 42.dp)
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .liquidPressFeedback(
                                 interactionSource = replayInteraction,
                                 enabled = controlsEnabled,
@@ -609,7 +609,7 @@ private fun DockedAudioPlayer(
                         enabled = controlsEnabled,
                         interactionSource = forwardInteraction,
                         modifier = Modifier
-                            .defaultMinSize(minWidth = 42.dp, minHeight = 42.dp)
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .liquidPressFeedback(
                                 interactionSource = forwardInteraction,
                                 enabled = controlsEnabled,

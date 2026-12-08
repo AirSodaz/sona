@@ -63,16 +63,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -246,6 +249,10 @@ internal fun SettingsScreen(
             }
         }
 
+        val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+        val enterLeftOffset = if (isRtl) SonaNavMotion.EXIT_OFFSET_FRACTION else -SonaNavMotion.EXIT_OFFSET_FRACTION
+        val exitRightSign = if (isRtl) -1f else 1f
+        val exitOrigin = TransformOrigin(if (isRtl) 0.25f else 0.75f, 0.5f)
         NavigableListDetailPaneScaffold(
             modifier = Modifier
                 .fillMaxSize()
@@ -253,8 +260,8 @@ internal fun SettingsScreen(
             navigator = navigator,
             listPane = {
                 AnimatedPane(
-                    enterTransition = sonaSubPageEnterFromLeft(),
-                    exitTransition = sonaSubPageExitToLeft(),
+                    enterTransition = sonaSubPageEnterFromLeft(offsetFraction = enterLeftOffset),
+                    exitTransition = sonaSubPageExitToLeft(isRtl = isRtl),
                     boundsAnimationSpec = SonaNavMotion.boundsSpringSpec(),
                 ) {
                     SettingsRootList(
@@ -275,8 +282,10 @@ internal fun SettingsScreen(
             },
             detailPane = {
                 AnimatedPane(
-                    enterTransition = sonaSubPageEnterFromRight(),
+                    enterTransition = sonaSubPageEnterFromRight(isRtl = isRtl),
                     exitTransition = sonaSubPageExitToRight(
+                        directionSign = exitRightSign,
+                        transformOrigin = exitOrigin,
                         fadeSpec = SonaNavMotion.predictivePopFadeOutSpec(),
                     ),
                     boundsAnimationSpec = SonaNavMotion.boundsSpringSpec(),
@@ -686,7 +695,7 @@ internal fun SettingsRootList(
         )
     }
 
-    val headerCollapseState = rememberSonaCollapsibleHeaderState(maxHeight = 48.dp)
+    val headerCollapseState = rememberSonaCollapsibleHeaderState()
 
     Column(
         modifier = Modifier
@@ -1056,12 +1065,14 @@ private fun SettingsDetailPane(
         }
 
     if (isTwoPane) {
+        val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
         AnimatedContent(
             targetState = section,
             transitionSpec = {
                 resolveSettingsDetailSectionTransition(
                     isTwoPane = true,
                     allowSinglePaneSectionTransition = false,
+                    isRtl = isRtl,
                 )
             },
             label = "settingsDetailSection",
@@ -1107,19 +1118,27 @@ internal fun resolveSettingsDetailSectionTransition(
     isTwoPane: Boolean,
     allowSinglePaneSectionTransition: Boolean,
     direction: NavMotionDirection = NavMotionDirection.FORWARD,
-): ContentTransform = when {
-    isTwoPane -> sonaTwoPaneSectionTransition()
-    allowSinglePaneSectionTransition && direction == NavMotionDirection.BACKWARD ->
-        (sonaSubPageEnterFromLeft() togetherWith sonaSubPageExitToRight(
-            fadeSpec = SonaNavMotion.predictivePopFadeOutSpec(),
-        )).apply {
-            targetContentZIndex = -1f
-        }
+    isRtl: Boolean = false,
+): ContentTransform {
+    val enterLeftOffset = if (isRtl) SonaNavMotion.EXIT_OFFSET_FRACTION else -SonaNavMotion.EXIT_OFFSET_FRACTION
+    val exitRightSign = if (isRtl) -1f else 1f
+    val exitOrigin = TransformOrigin(if (isRtl) 0.25f else 0.75f, 0.5f)
+    return when {
+        isTwoPane -> sonaTwoPaneSectionTransition()
+        allowSinglePaneSectionTransition && direction == NavMotionDirection.BACKWARD ->
+            (sonaSubPageEnterFromLeft(offsetFraction = enterLeftOffset) togetherWith sonaSubPageExitToRight(
+                directionSign = exitRightSign,
+                transformOrigin = exitOrigin,
+                fadeSpec = SonaNavMotion.predictivePopFadeOutSpec(),
+            )).apply {
+                targetContentZIndex = -1f
+            }
 
-    allowSinglePaneSectionTransition ->
-        (sonaSubPageEnterFromRight() togetherWith sonaSubPageExitToLeft()).apply {
-            targetContentZIndex = 1f
-        }
+        allowSinglePaneSectionTransition ->
+            (sonaSubPageEnterFromRight(isRtl = isRtl) togetherWith sonaSubPageExitToLeft(isRtl = isRtl)).apply {
+                targetContentZIndex = 1f
+            }
 
-    else -> EnterTransition.None togetherWith ExitTransition.None
+        else -> EnterTransition.None togetherWith ExitTransition.None
+    }
 }

@@ -70,6 +70,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -77,6 +78,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
 import com.sona.android.app.feature.bootstrap.SonaBootstrapUiState
@@ -379,6 +381,7 @@ internal fun LocalModelsSettingsPane(
                 },
             )
 
+            val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
             AnimatedContent(
                 targetState = selectedTab,
                 transitionSpec = {
@@ -387,7 +390,7 @@ internal fun LocalModelsSettingsPane(
                         targetState.ordinal < initialState.ordinal -> NavMotionDirection.BACKWARD
                         else -> NavMotionDirection.NONE
                     }
-                    sonaDirectionalPaneTransition(direction)
+                    sonaDirectionalPaneTransition(direction, isRtl = isRtl)
                 },
                 label = "localModelsTabBody",
             ) { tab ->

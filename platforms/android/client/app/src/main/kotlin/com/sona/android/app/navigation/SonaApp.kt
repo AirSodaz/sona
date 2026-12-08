@@ -55,9 +55,11 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -662,6 +664,7 @@ internal fun SonaApp(
                                 )
                             }
 
+                            val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
                             NavHost(
                                 navController = navController,
                                 startDestination = SonaDestination.LIBRARY.route,
@@ -670,6 +673,7 @@ internal fun SonaApp(
                                     sonaEnterTransition(
                                         useRailNavigation = useRailNavigation,
                                         forcePeerTab = dockTabTransitionActive,
+                                        isRtl = isRtl,
                                         sectionArgResolver = resolveEffectiveSectionArg,
                                     )
                                 },
@@ -677,6 +681,7 @@ internal fun SonaApp(
                                     sonaExitTransition(
                                         useRailNavigation = useRailNavigation,
                                         forcePeerTab = dockTabTransitionActive,
+                                        isRtl = isRtl,
                                         sectionArgResolver = resolveEffectiveSectionArg,
                                     )
                                 },
@@ -684,6 +689,7 @@ internal fun SonaApp(
                                     sonaPopEnterTransition(
                                         useRailNavigation = useRailNavigation,
                                         forcePeerTab = dockTabTransitionActive,
+                                        isRtl = isRtl,
                                         sectionArgResolver = resolveEffectiveSectionArg,
                                     )
                                 },
@@ -691,6 +697,7 @@ internal fun SonaApp(
                                     sonaPopExitTransition(
                                         useRailNavigation = useRailNavigation,
                                         forcePeerTab = dockTabTransitionActive,
+                                        isRtl = isRtl,
                                         sectionArgResolver = resolveEffectiveSectionArg,
                                     )
                                 },
@@ -765,12 +772,13 @@ internal fun SonaApp(
                                                 },
                                                 graphicsLayerBlock = {
                                                     val tabP = peerTabProgress.value.coerceIn(0f, 1f)
+                                                    val rtlSign = if (isRtl) -1f else 1f
                                                     if (useRailNavigation) {
                                                         translationY =
                                                             -size.height * SonaNavMotion.PEER_TAB_VERTICAL_EXIT_FRACTION * tabP
                                                     } else {
                                                         translationX =
-                                                            -size.width * SonaNavMotion.PEER_TAB_OFFSET_FRACTION * tabP
+                                                            -size.width * SonaNavMotion.PEER_TAB_OFFSET_FRACTION * tabP * rtlSign
                                                     }
                                                     alpha = (1f - tabP).coerceIn(0f, 1f)
                                                 },
@@ -803,12 +811,13 @@ internal fun SonaApp(
                                                     },
                                                     graphicsLayerBlock = {
                                                         val tabP = peerTabProgress.value.coerceIn(0f, 1f)
+                                                        val rtlSign = if (isRtl) -1f else 1f
                                                         if (useRailNavigation) {
                                                             translationY =
                                                                 size.height * SonaNavMotion.PEER_TAB_VERTICAL_ENTER_FRACTION * (1f - tabP)
                                                         } else {
                                                             translationX =
-                                                                size.width * SonaNavMotion.PEER_TAB_OFFSET_FRACTION * (1f - tabP)
+                                                                size.width * SonaNavMotion.PEER_TAB_OFFSET_FRACTION * (1f - tabP) * rtlSign
                                                         }
                                                         alpha = tabP
                                                     },
