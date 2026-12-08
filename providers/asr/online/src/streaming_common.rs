@@ -83,7 +83,7 @@ fn shared_tls_client_config() -> Result<Arc<rustls::ClientConfig>, io::Error> {
         use rustls_platform_verifier::BuilderVerifierExt as _;
         let provider = rustls::crypto::CryptoProvider::get_default()
             .cloned()
-            .unwrap_or_else(|| Arc::new(rustls::crypto::ring::default_provider()));
+            .unwrap_or_else(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()));
         let config = rustls::ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .map_err(|e| format!("Failed to configure TLS protocol versions: {e}"))?
