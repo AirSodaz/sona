@@ -44,6 +44,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -316,6 +318,7 @@ fun LiquidChip(
             )
         },
         modifier = modifier
+            .semantics { this.selected = selected }
             .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
             .liquidElasticPress(
                 enabled = enabled,

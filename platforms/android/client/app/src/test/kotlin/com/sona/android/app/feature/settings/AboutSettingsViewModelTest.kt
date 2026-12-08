@@ -355,7 +355,7 @@ class AboutSettingsViewModelTest {
                 return "/cache/sona-update-$versionCode.apk"
             }
 
-            override fun findCachedApk(release: AppReleaseInfo, supportedAbis: List<String>) = null
+            override suspend fun findCachedApk(release: AppReleaseInfo, supportedAbis: List<String>) = null
             override suspend fun cleanupStaleUpdates(currentVersionCode: Int) = Unit
             override suspend fun clearCachedUpdates(): Long = 0L
         }
@@ -428,7 +428,7 @@ class AboutSettingsViewModelTest {
             return "/cache/sona-update-$versionCode.apk"
         }
 
-        override fun findCachedApk(release: AppReleaseInfo, supportedAbis: List<String>) = null
+        override suspend fun findCachedApk(release: AppReleaseInfo, supportedAbis: List<String>) = null
         override suspend fun cleanupStaleUpdates(currentVersionCode: Int) {
             cleanupCalls += 1
         }

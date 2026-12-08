@@ -7,6 +7,9 @@ import com.sona.android.application.recovery.RecoveryResolution
 import com.sona.android.application.recovery.RecoverySnapshot
 import com.sona.android.application.recovery.RecoverySource
 import com.sona.android.application.recovery.RecoveryStage
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import uniffi.sona_uniffi_bind.FfiRecoveredQueueItemV1
 import uniffi.sona_uniffi_bind.FfiRecoveryItemInputV1
 import uniffi.sona_uniffi_bind.FfiRecoveryItemStageV1
@@ -18,21 +21,29 @@ import uniffi.sona_uniffi_bind.loadRecoverySnapshotV1
 import uniffi.sona_uniffi_bind.persistRecoveryQueueSnapshotV1
 import uniffi.sona_uniffi_bind.saveRecoverySnapshotV1
 
-class UniffiRecoveryAdapter(private val appDataDir: String) : RecoveryPort {
+class UniffiRecoveryAdapter(
+    private val appDataDir: String,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+) : RecoveryPort {
     init { require(appDataDir.isNotBlank()) { "Recovery app data directory must not be blank." } }
-    override suspend fun load(): RecoverySnapshot = loadRecoverySnapshotV1(appDataDir).toApplication()
+    override suspend fun load(): RecoverySnapshot = withContext(ioDispatcher) {
+        loadRecoverySnapshotV1(appDataDir).toApplication()
+    }
 
-    override suspend fun save(items: List<RecoveryItemInput>): RecoverySnapshot =
+    override suspend fun save(items: List<RecoveryItemInput>): RecoverySnapshot = withContext(ioDispatcher) {
         saveRecoverySnapshotV1(appDataDir, items.map(RecoveryItemInput::toFfi)).toApplication()
+    }
 
     override suspend fun persistQueue(
         items: List<RecoveryItemInput>,
         resolvedIds: List<String>,
-    ): RecoverySnapshot = persistRecoveryQueueSnapshotV1(
-        appDataDir,
-        items.map(RecoveryItemInput::toFfi),
-        resolvedIds,
-    ).toApplication()
+    ): RecoverySnapshot = withContext(ioDispatcher) {
+        persistRecoveryQueueSnapshotV1(
+            appDataDir,
+            items.map(RecoveryItemInput::toFfi),
+            resolvedIds,
+        ).toApplication()
+    }
 }
 
 internal fun RecoveryItemInput.toFfi() = FfiRecoveryItemInputV1(

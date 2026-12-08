@@ -55,6 +55,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -74,6 +75,7 @@ import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -368,7 +370,11 @@ private fun DockedAudioPlayer(
         fallbackDurationMillis.coerceAtLeast(0L)
     }
     val position = state.positionMillis.coerceIn(0L, effectiveDuration.coerceAtLeast(1L))
-    val controlsEnabled = isPlaybackReady && state.status !is AudioPlaybackStatus.Failed
+    val playbackReady = isPlaybackReady &&
+        state.status != AudioPlaybackStatus.Idle &&
+        state.status != AudioPlaybackStatus.Preparing &&
+        state.status !is AudioPlaybackStatus.Failed
+    val controlsEnabled = playbackReady
     val sliderEnabled = controlsEnabled && effectiveDuration > 0L
     val isPlaying = state.status == AudioPlaybackStatus.Playing
 
@@ -468,7 +474,7 @@ private fun DockedAudioPlayer(
                     },
                     fontWeight = if (isScrubbing) FontWeight.SemiBold else FontWeight.Normal,
                 )
-                if (!isPlaybackReady && state.status !is AudioPlaybackStatus.Failed) {
+                if (!playbackReady && state.status !is AudioPlaybackStatus.Failed) {
                     Text(
                         text = stringResource(R.string.playback_preparing),
                         style = MaterialTheme.typography.labelSmall,
@@ -495,12 +501,14 @@ private fun DockedAudioPlayer(
                 ) {
                     Surface(
                         onClick = { speedSheetVisible = true },
+                        enabled = controlsEnabled,
                         interactionSource = speedInteraction,
                         shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerHighest,
                         contentColor = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.liquidPressFeedback(
                             interactionSource = speedInteraction,
+                            enabled = controlsEnabled,
                             pressedScale = 0.93f,
                         ),
                     ) {
@@ -525,7 +533,7 @@ private fun DockedAudioPlayer(
                         enabled = controlsEnabled,
                         interactionSource = replayInteraction,
                         modifier = Modifier
-                            .defaultMinSize(minWidth = 42.dp, minHeight = 42.dp)
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .liquidPressFeedback(
                                 interactionSource = replayInteraction,
                                 enabled = controlsEnabled,
@@ -555,7 +563,7 @@ private fun DockedAudioPlayer(
                             ),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            if (!isPlaybackReady && state.status !is AudioPlaybackStatus.Failed) {
+                            if (!playbackReady && state.status !is AudioPlaybackStatus.Failed) {
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(20.dp),
                                     strokeWidth = 2.2.dp,
@@ -601,7 +609,7 @@ private fun DockedAudioPlayer(
                         enabled = controlsEnabled,
                         interactionSource = forwardInteraction,
                         modifier = Modifier
-                            .defaultMinSize(minWidth = 42.dp, minHeight = 42.dp)
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .liquidPressFeedback(
                                 interactionSource = forwardInteraction,
                                 enabled = controlsEnabled,
@@ -671,6 +679,10 @@ private fun LiquidAudioScrubBar(
     modifier: Modifier = Modifier,
 ) {
     val haptic = LocalHapticFeedback.current
+    val latestDurationMillis by rememberUpdatedState(durationMillis)
+    val latestOnScrubChange by rememberUpdatedState(onScrubChange)
+    val latestOnScrubFinished by rememberUpdatedState(onScrubFinished)
+    val latestOnScrubCancelled by rememberUpdatedState(onScrubCancelled)
     var trackWidthPx by remember { mutableFloatStateOf(0f) }
     val trackHeight by animateDpAsState(
         targetValue = if (isScrubbing) 8.dp else 4.dp,
@@ -719,30 +731,48 @@ private fun LiquidAudioScrubBar(
                     current = displayedPositionMillis.toFloat(),
                     range = 0f..durationMillis.coerceAtLeast(0L).toFloat(),
                 )
+                setProgress { targetValue ->
+                    val maxDuration = latestDurationMillis
+                    if (!enabled || maxDuration <= 0L) return@setProgress false
+                    val clamped = targetValue.toLong().coerceIn(0L, maxDuration)
+                    latestOnScrubFinished(clamped)
+                    true
+                }
             }
-            .pointerInput(enabled, durationMillis) {
-                if (!enabled || durationMillis <= 0L) return@pointerInput
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
                 awaitEachGesture {
+                    val activeDuration = latestDurationMillis
+                    if (activeDuration <= 0L) return@awaitEachGesture
                     val down = awaitFirstDown(requireUnconsumed = false)
                     if (trackWidthPx <= 0f) return@awaitEachGesture
-                    var currentPos = computeScrubPositionMillis(down.position.x, trackWidthPx, durationMillis)
+                    var currentPos = computeScrubPositionMillis(down.position.x, trackWidthPx, activeDuration)
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onScrubChange(currentPos)
+                    latestOnScrubChange(currentPos)
                     down.consume()
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) {
+                    var finished = false
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            val updatedDuration = latestDurationMillis
+                            if (updatedDuration <= 0L) break
+                            if (!change.pressed) {
+                                change.consume()
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                latestOnScrubFinished(currentPos.coerceIn(0L, updatedDuration))
+                                finished = true
+                                return@awaitEachGesture
+                            }
+                            currentPos = computeScrubPositionMillis(change.position.x, trackWidthPx, updatedDuration)
+                            latestOnScrubChange(currentPos)
                             change.consume()
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onScrubFinished(currentPos)
-                            return@awaitEachGesture
                         }
-                        currentPos = computeScrubPositionMillis(change.position.x, trackWidthPx, durationMillis)
-                        onScrubChange(currentPos)
-                        change.consume()
+                    } finally {
+                        if (!finished) {
+                            latestOnScrubCancelled()
+                        }
                     }
-                    onScrubCancelled()
                 }
             },
     ) {

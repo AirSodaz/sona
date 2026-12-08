@@ -47,7 +47,6 @@ import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.WarningAmber
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
@@ -55,6 +54,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -70,6 +70,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -77,6 +78,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
 import com.sona.android.app.feature.bootstrap.SonaBootstrapUiState
@@ -86,6 +88,7 @@ import com.sona.android.app.notification.SonaNotificationChannels
 import com.sona.android.app.ui.liquid.LiquidChip
 import com.sona.android.app.ui.liquid.LiquidPressCard
 import com.sona.android.app.ui.liquid.LiquidSegmentedControl
+import com.sona.android.app.ui.liquid.SonaConfirmSheet
 import com.sona.android.app.ui.liquid.SonaLiquidMotion
 import com.sona.android.app.ui.liquid.SonaSnapSheet
 import com.sona.android.app.ui.liquid.liquidPressFeedback
@@ -133,6 +136,7 @@ internal fun LocalModelsSettingsPane(
     onDeleteModel: (String) -> Unit,
     onRefreshCatalog: () -> Unit,
     modifier: Modifier = Modifier,
+    onCancelDownload: () -> Unit = {},
     onConfirmMeteredDownload: () -> Unit = {},
     onDismissMeteredDownloadDialogs: () -> Unit = {},
     extraBottomPadding: Dp = 0.dp,
@@ -202,58 +206,81 @@ internal fun LocalModelsSettingsPane(
 
     pendingDeleteModelId?.let { modelId ->
         val modelName = state.installedModels.firstOrNull { it.id == modelId }?.displayName.orEmpty()
-        AlertDialog(
-            onDismissRequest = { pendingDeleteModelId = null },
-            title = { Text(stringResource(R.string.local_model_delete_title)) },
-            text = { Text(stringResource(R.string.local_model_delete_message, modelName)) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        pendingDeleteModelId = null
-                        onDeleteModel(modelId)
-                    },
-                ) {
-                    Text(stringResource(R.string.action_delete))
-                }
+        SonaConfirmSheet(
+            title = stringResource(R.string.local_model_delete_title),
+            message = stringResource(R.string.local_model_delete_message, modelName),
+            confirmText = stringResource(R.string.action_delete),
+            destructive = true,
+            onConfirm = {
+                pendingDeleteModelId = null
+                onDeleteModel(modelId)
             },
-            dismissButton = {
-                TextButton(onClick = { pendingDeleteModelId = null }) {
-                    Text(stringResource(R.string.action_cancel))
-                }
-            },
+            onDismiss = { pendingDeleteModelId = null },
         )
     }
 
     state.pendingMeteredDownloadModelId?.let { modelId ->
         val modelName = state.catalogModels.firstOrNull { it.id == modelId }?.displayName ?: modelId
-        AlertDialog(
-            onDismissRequest = onDismissMeteredDownloadDialogs,
-            title = { Text(stringResource(R.string.network_metered_confirm_title)) },
-            text = { Text(stringResource(R.string.network_metered_confirm_model_message, modelName)) },
-            confirmButton = {
-                TextButton(onClick = onConfirmMeteredDownload) {
-                    Text(stringResource(R.string.action_download_model))
+        var pendingConfirm by remember { mutableStateOf(false) }
+        SonaSnapSheet(
+            onDismissRequest = {
+                if (pendingConfirm) {
+                    pendingConfirm = false
+                    onConfirmMeteredDownload()
+                } else {
+                    onDismissMeteredDownloadDialogs()
                 }
             },
-            dismissButton = {
-                TextButton(onClick = onDismissMeteredDownloadDialogs) {
+            title = stringResource(R.string.network_metered_confirm_title),
+        ) { dismissWithAnimation ->
+            Text(
+                text = stringResource(R.string.network_metered_confirm_model_message, modelName),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedButton(
+                    onClick = dismissWithAnimation,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
                     Text(stringResource(R.string.action_cancel))
                 }
-            },
-        )
+                Button(
+                    onClick = {
+                        pendingConfirm = true
+                        dismissWithAnimation()
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(stringResource(R.string.action_download_model))
+                }
+            }
+        }
     }
 
     if (state.meteredDownloadBlocked) {
-        AlertDialog(
+        SonaSnapSheet(
             onDismissRequest = onDismissMeteredDownloadDialogs,
-            title = { Text(stringResource(R.string.network_metered_blocked_title)) },
-            text = { Text(stringResource(R.string.network_metered_blocked_message)) },
-            confirmButton = {
-                TextButton(onClick = onDismissMeteredDownloadDialogs) {
-                    Text(stringResource(R.string.action_dismiss))
-                }
-            },
-        )
+            title = stringResource(R.string.network_metered_blocked_title),
+        ) { dismissWithAnimation ->
+            Text(
+                text = stringResource(R.string.network_metered_blocked_message),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Button(
+                onClick = dismissWithAnimation,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(stringResource(R.string.action_dismiss))
+            }
+        }
     }
 
     Column(
@@ -335,6 +362,7 @@ internal fun LocalModelsSettingsPane(
                 ActiveDownloadBanner(
                     modelName = downloadingModel?.displayName ?: state.downloadingModelId.orEmpty(),
                     progress = state.downloadProgress,
+                    onCancel = onCancelDownload,
                 )
             }
 
@@ -353,6 +381,7 @@ internal fun LocalModelsSettingsPane(
                 },
             )
 
+            val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
             AnimatedContent(
                 targetState = selectedTab,
                 transitionSpec = {
@@ -361,7 +390,7 @@ internal fun LocalModelsSettingsPane(
                         targetState.ordinal < initialState.ordinal -> NavMotionDirection.BACKWARD
                         else -> NavMotionDirection.NONE
                     }
-                    sonaDirectionalPaneTransition(direction)
+                    sonaDirectionalPaneTransition(direction, isRtl = isRtl)
                 },
                 label = "localModelsTabBody",
             ) { tab ->
@@ -593,6 +622,7 @@ private fun ActiveDownloadBanner(
     modelName: String,
     progress: LocalAsrDownloadProgress?,
     modifier: Modifier = Modifier,
+    onCancel: (() -> Unit)? = null,
 ) {
     val rawFraction = if (progress != null && progress.totalBytes > 0) {
         (progress.downloadedBytes.toFloat() / progress.totalBytes).coerceIn(0f, 1f)
@@ -642,6 +672,11 @@ private fun ActiveDownloadBanner(
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary,
                     )
+                }
+                if (onCancel != null) {
+                    TextButton(onClick = onCancel) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
                 }
             }
 

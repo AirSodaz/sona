@@ -80,6 +80,14 @@ class GeneralSettingsTest {
             "https://gh.example.com/",
             DownloadUrlResolver.normalizeCustomGitHubMirrorPrefix("HTTPS://gh.example.com"),
         )
+        assertEquals(
+            null,
+            DownloadUrlResolver.normalizeCustomGitHubMirrorPrefix("http://gh.example.com"),
+        )
+        assertEquals(
+            null,
+            DownloadUrlResolver.normalizeCustomHuggingFaceMirrorOrigin("http://hf.example.com"),
+        )
     }
 
     @Test

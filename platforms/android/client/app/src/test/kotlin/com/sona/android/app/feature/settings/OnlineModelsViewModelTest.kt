@@ -297,6 +297,60 @@ class OnlineModelsViewModelTest {
             assertNull(recognition.current.batchSelection)
         }
 
+    @Test
+    fun `testModelConnection classifies errors without exposing raw exception text`() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val credentials = TestOnlineBatchCredentialSettingsPort()
+            val secretLeakError = IllegalStateException("HTTP 401 Unauthorized for secret sk-live-secret")
+            val viewModel = OnlineModelsViewModel(
+                credentialSettings = credentials,
+                credentialResolver = object : BatchCredentialResolverPort {
+                    override suspend fun loadActive() = null
+                    override suspend fun load(providerId: String) = null
+                },
+                catalogPort = OnlineAsrCatalogPort { defaultProviders() },
+                configPort = TestOnlineAsrConfigPort(),
+                connectionTestPort = OnlineAsrConnectionTestPort { _, _, _ -> throw secretLeakError },
+            )
+            advanceUntilIdle()
+
+            viewModel.testModelConnection("openai-whisper", "whisper-1")
+            advanceUntilIdle()
+            assertEquals(
+                OnlineModelTestState.Error(OnlineModelTestFailureCategory.MISSING_CREDENTIAL),
+                viewModel.uiState.value.testStates["openai-whisper::whisper-1"],
+            )
+
+            viewModel.openProvider("openai-whisper")
+            viewModel.onApiKeyInputChanged("sk-live-secret")
+            viewModel.testModelConnection("openai-whisper", "whisper-1")
+            advanceUntilIdle()
+            assertEquals(
+                OnlineModelTestState.Error(OnlineModelTestFailureCategory.AUTHENTICATION),
+                viewModel.uiState.value.testStates["openai-whisper::whisper-1"],
+            )
+            assertEquals(
+                OnlineModelTestFailureCategory.NETWORK,
+                classifyOnlineModelTestError(java.net.SocketTimeoutException("connect timed out")),
+            )
+            assertEquals(
+                OnlineModelTestFailureCategory.NETWORK,
+                classifyOnlineModelTestError(IllegalStateException("网络连接失败: error sending request")),
+            )
+            assertEquals(
+                OnlineModelTestFailureCategory.AUTHENTICATION,
+                classifyOnlineModelTestError(java.io.IOException("HTTP 401 Unauthorized")),
+            )
+            assertEquals(
+                OnlineModelTestFailureCategory.CONFIGURATION,
+                classifyOnlineModelTestError(IllegalArgumentException("404 model not found")),
+            )
+            assertEquals(
+                OnlineModelTestFailureCategory.UNKNOWN,
+                classifyOnlineModelTestError(RuntimeException("unexpected failure")),
+            )
+        }
+
     private fun createViewModel(
         credentials: TestOnlineBatchCredentialSettingsPort = TestOnlineBatchCredentialSettingsPort(),
         configs: TestOnlineAsrConfigPort = TestOnlineAsrConfigPort(),

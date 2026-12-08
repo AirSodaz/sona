@@ -53,7 +53,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -100,6 +99,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
@@ -626,7 +626,7 @@ private fun RecordingTimerText(
     elapsedMillisFlow: Flow<Long>,
     verticalActiveLayout: Boolean,
 ) {
-    val elapsedMillis by elapsedMillisFlow.collectAsState(initial = 0L)
+    val elapsedMillis by elapsedMillisFlow.collectAsStateWithLifecycle(initialValue = 0L)
     val timerTextStyle = if (verticalActiveLayout) {
         MaterialTheme.typography.labelMedium
     } else {
@@ -1097,6 +1097,40 @@ internal fun SonaCreateMenuOverlay(
                 val p = morphProgress.value.coerceIn(0f, 1f)
                 lerp(idleCornerRadius, expandedCornerRadius, p).toPx()
             }
+            val lastReportedTargetRect = remember {
+                object {
+                    var rect: Rect? = null
+                }
+            }
+            val clipBoundsState = remember {
+                object {
+                    var left = 0f
+                    var top = 0f
+                    var right = 0f
+                    var bottom = 0f
+                    var radiusPx = 0f
+                }
+            }
+            val clipShape = remember(clipBoundsState) {
+                object : Shape {
+                    override fun createOutline(
+                        size: Size,
+                        layoutDirection: LayoutDirection,
+                        density: Density,
+                    ): Outline = Outline.Rounded(
+                        RoundRect(
+                            left = clipBoundsState.left,
+                            top = clipBoundsState.top,
+                            right = clipBoundsState.right,
+                            bottom = clipBoundsState.bottom,
+                            cornerRadius = CornerRadius(
+                                clipBoundsState.radiusPx,
+                                clipBoundsState.radiusPx,
+                            ),
+                        ),
+                    )
+                }
+            }
 
             Layout(
                 modifier = Modifier.fillMaxSize(),
@@ -1268,12 +1302,14 @@ internal fun SonaCreateMenuOverlay(
                     menuGapPx = menuGapPx,
                     screenEdgePaddingPx = screenEdgePaddingPx.toFloat(),
                 )
-                currentOnTargetRect(
-                    targetRect.translate(
-                        translateX = overlayOriginInRoot.x,
-                        translateY = overlayOriginInRoot.y,
-                    ),
+                val rootTargetRect = targetRect.translate(
+                    translateX = overlayOriginInRoot.x,
+                    translateY = overlayOriginInRoot.y,
                 )
+                if (lastReportedTargetRect.rect != rootTargetRect) {
+                    lastReportedTargetRect.rect = rootTargetRect
+                    currentOnTargetRect(rootTargetRect)
+                }
 
                 val progress = morphProgress.value
                 val currentRect = SonaCreateMenuGeometry.interpolateMorphRect(
@@ -1298,27 +1334,6 @@ internal fun SonaCreateMenuOverlay(
                 val cardCornerRadius = lerp(idleCornerRadius, 24.dp, progress.coerceIn(0f, 1f))
                 val contentReveal = ((progress - 0.18f) / 0.65f).coerceIn(0f, 1f)
 
-                val clipShape = object : Shape {
-                    override fun createOutline(
-                        size: Size,
-                        layoutDirection: LayoutDirection,
-                        density: Density,
-                    ): Outline {
-                        val localLeft = currentRect.left - contentX
-                        val localTop = currentRect.top - contentY
-                        val radiusPx = with(density) { cardCornerRadius.toPx() }
-                        return Outline.Rounded(
-                            RoundRect(
-                                left = localLeft,
-                                top = localTop,
-                                right = localLeft + currentRect.width,
-                                bottom = localTop + currentRect.height,
-                                cornerRadius = CornerRadius(radiusPx, radiusPx),
-                            ),
-                        )
-                    }
-                }
-
                 layout(constraints.maxWidth, constraints.maxHeight) {
                     if (((progress - 0.01f) / 0.16f).coerceIn(0f, 1f) > 0.005f) {
                         chromePlaceable.place(
@@ -1327,6 +1342,11 @@ internal fun SonaCreateMenuOverlay(
                         )
                     }
                     if (contentReveal > 0.005f) {
+                        clipBoundsState.left = currentRect.left - contentX
+                        clipBoundsState.top = currentRect.top - contentY
+                        clipBoundsState.right = clipBoundsState.left + currentRect.width
+                        clipBoundsState.bottom = clipBoundsState.top + currentRect.height
+                        clipBoundsState.radiusPx = cardCornerRadius.toPx()
                         contentPlaceable.placeWithLayer(x = contentX, y = contentY) {
                             clip = true
                             shape = clipShape

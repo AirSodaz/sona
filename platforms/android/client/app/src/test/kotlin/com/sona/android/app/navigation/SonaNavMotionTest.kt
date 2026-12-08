@@ -596,4 +596,36 @@ class SonaNavMotionTest {
             ),
         )
     }
+
+    @Test
+    fun `rtl mode resolves directional pane, peer tab, and settings detail transitions`() {
+        val rtlPane = sonaDirectionalPaneTransition(NavMotionDirection.FORWARD, isRtl = true)
+        val ltrPane = sonaDirectionalPaneTransition(NavMotionDirection.FORWARD, isRtl = false)
+        assertTrue(rtlPane.targetContentEnter != EnterTransition.None)
+        assertTrue(rtlPane.targetContentEnter != ltrPane.targetContentEnter)
+        assertTrue(rtlPane.initialContentExit != ltrPane.initialContentExit)
+
+        val rtlPeerEnter = peerTabEnterTransition(NavMotionDirection.FORWARD, isRtl = true)
+        val ltrPeerEnter = peerTabEnterTransition(NavMotionDirection.FORWARD, isRtl = false)
+        val rtlPeerExit = peerTabExitTransition(NavMotionDirection.FORWARD, isRtl = true)
+        val ltrPeerExit = peerTabExitTransition(NavMotionDirection.FORWARD, isRtl = false)
+        assertTrue(rtlPeerEnter != ltrPeerEnter)
+        assertTrue(rtlPeerExit != ltrPeerExit)
+
+        val rtlSettingsForward = com.sona.android.app.feature.settings.resolveSettingsDetailSectionTransition(
+            isTwoPane = false,
+            allowSinglePaneSectionTransition = true,
+            direction = NavMotionDirection.FORWARD,
+            isRtl = true,
+        )
+        val ltrSettingsForward = com.sona.android.app.feature.settings.resolveSettingsDetailSectionTransition(
+            isTwoPane = false,
+            allowSinglePaneSectionTransition = true,
+            direction = NavMotionDirection.FORWARD,
+            isRtl = false,
+        )
+        assertEquals(1f, rtlSettingsForward.targetContentZIndex, 0.0001f)
+        assertTrue(rtlSettingsForward.targetContentEnter != ltrSettingsForward.targetContentEnter)
+        assertTrue(rtlSettingsForward.initialContentExit != ltrSettingsForward.initialContentExit)
+    }
 }

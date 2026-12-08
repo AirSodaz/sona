@@ -862,4 +862,22 @@
     <string name="local_model_device_ram">%1$s 内存</string>
     <string name="local_model_device_free">可用 %1$s</string>
     <string name="playback_preparing">正在准备音频…</string>
+    <string name="sync_open_app_settings">打开应用设置</string>
+    <string name="sync_qr_camera_unavailable">无法启动相机预览，请尝试导入二维码图片或粘贴配对码。</string>
+    <string name="online_model_test_error_missing_credential">请先输入或保存 API 密钥。</string>
+    <string name="online_model_test_error_auth">认证失败，请检查 API 密钥是否正确。</string>
+    <string name="online_model_test_error_network">网络异常，请检查网络连接后重试。</string>
+    <string name="online_model_test_error_config">配置有误，请检查端点、模型或资源 ID。</string>
+    <string name="online_field_streaming_endpoint">流式端点</string>
+    <string name="online_field_batch_resource_id">批处理资源 ID</string>
+    <string name="online_field_streaming_resource_id">流式资源 ID</string>
+    <string name="online_field_region">区域</string>
+    <string name="online_field_cluster">集群</string>
+    <string name="online_field_app_id">应用 ID</string>
+    <string name="online_field_project_id">项目 ID</string>
+    <string name="online_field_custom_param">自定义参数</string>
+    <plurals name="general_diag_cores">
+        <item quantity="other">%1$d 核</item>
+    </plurals>
+    <string name="general_diag_device_summary">%1$s · %2$s（%3$s，%4$s）</string>
 </resources>

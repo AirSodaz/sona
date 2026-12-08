@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class AndroidAudioPlaybackAdapter private constructor(context: Context) : AudioPlaybackPort {
     private val appContext = context.applicationContext
@@ -30,18 +31,30 @@ class AndroidAudioPlaybackAdapter private constructor(context: Context) : AudioP
     override val state: StateFlow<AudioPlaybackState> = mutableState.asStateFlow()
     private var player: ExoPlayer? = null
     private var positionJob: Job? = null
+    private var prepareGeneration: Int = 0
+    private var preferredSpeed: Float = 1f
 
     override suspend fun prepare(historyId: String, nativePath: String) {
         release()
-        val source = runCatching { File(nativePath).canonicalFile }.getOrNull()
-        if (historyId.isBlank() || source?.isFile != true) {
+        val generation = ++prepareGeneration
+        val source = withContext(Dispatchers.IO) {
+            runCatching { File(nativePath).canonicalFile }
+                .getOrNull()
+                ?.takeIf(File::isFile)
+        }
+        if (generation != prepareGeneration) return
+        if (historyId.isBlank() || source == null) {
             mutableState.value = AudioPlaybackState(
                 historyId = historyId.takeIf(String::isNotBlank),
                 status = AudioPlaybackStatus.Failed(AudioPlaybackFailure.UNAVAILABLE),
             )
             return
         }
-        mutableState.value = AudioPlaybackState(historyId, AudioPlaybackStatus.Preparing)
+        mutableState.value = AudioPlaybackState(
+            historyId = historyId,
+            status = AudioPlaybackStatus.Preparing,
+            speed = preferredSpeed,
+        )
         val created = runCatching { ExoPlayer.Builder(appContext).build() }.getOrElse {
             mutableState.value = AudioPlaybackState(
                 historyId = historyId,
@@ -61,6 +74,7 @@ class AndroidAudioPlaybackAdapter private constructor(context: Context) : AudioP
             created.setHandleAudioBecomingNoisy(true)
             created.addListener(listener)
             created.setMediaItem(MediaItem.fromUri(source.toURI().toString()))
+            created.setPlaybackSpeed(preferredSpeed)
             created.prepare()
         }.onFailure {
             created.removeListener(listener)
@@ -98,17 +112,19 @@ class AndroidAudioPlaybackAdapter private constructor(context: Context) : AudioP
 
     override fun setSpeed(speed: Float) {
         if (speed !in SUPPORTED_SPEEDS) return
+        preferredSpeed = speed
         player?.setPlaybackSpeed(speed)
         mutableState.value = mutableState.value.copy(speed = speed)
     }
 
     override fun release() {
+        prepareGeneration += 1
         positionJob?.cancel()
         positionJob = null
         player?.removeListener(listener)
         player?.release()
         player = null
-        mutableState.value = AudioPlaybackState()
+        mutableState.value = AudioPlaybackState(speed = preferredSpeed)
     }
 
     private val listener = object : Player.Listener {

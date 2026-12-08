@@ -6,22 +6,29 @@ import com.sona.android.application.data.TranscriptExportMode
 import com.sona.android.application.data.TranscriptExportPort
 import com.sona.android.application.data.TranscriptExportRequest
 import com.sona.android.application.data.TranscriptExportResult
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import uniffi.sona_uniffi_bind.FfiExportFormatV1
 import uniffi.sona_uniffi_bind.FfiExportModeV1
 import uniffi.sona_uniffi_bind.FfiExportTranscriptFileRequestV1
 import uniffi.sona_uniffi_bind.exportTranscriptFileV1
 
-class UniffiTranscriptExportAdapter : TranscriptExportPort {
+class UniffiTranscriptExportAdapter(
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+) : TranscriptExportPort {
     override suspend fun export(request: TranscriptExportRequest): TranscriptExportResult {
         require(request.outputPath.isNotBlank()) { "Export output path must not be blank." }
-        val result = exportTranscriptFileV1(
-            FfiExportTranscriptFileRequestV1(
-                segments = request.segments.map { it.toFfi() },
-                format = request.format.toFfi(),
-                mode = request.mode.toFfi(),
-                outputPath = request.outputPath,
-            ),
-        )
+        val result = withContext(ioDispatcher) {
+            exportTranscriptFileV1(
+                FfiExportTranscriptFileRequestV1(
+                    segments = request.segments.map { it.toFfi() },
+                    format = request.format.toFfi(),
+                    mode = request.mode.toFfi(),
+                    outputPath = request.outputPath,
+                ),
+            )
+        }
         return TranscriptExportResult(result.outputPath, result.bytesWritten.toLongChecked("Export size"))
     }
 }

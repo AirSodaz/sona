@@ -281,17 +281,31 @@ class AndroidBatchCredentialRepository internal constructor(
     private suspend fun encrypt(
         providerId: String,
         plaintext: ByteArray,
-    ): CredentialEnvelope = try {
-        ciphers.cipherFor(providerId).encrypt(plaintext)
-    } catch (error: CancellationException) {
-        throw error
-    } catch (error: CredentialCipherException) {
-        if (error.kind == CredentialCipherFailureKind.PERMANENT) {
-            cleanupInvalidSlot(providerId)
+    ): CredentialEnvelope {
+        val plaintextCopy = plaintext.copyOf()
+        try {
+            return try {
+                ciphers.cipherFor(providerId).encrypt(plaintextCopy)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: CredentialCipherException) {
+                if (error.kind != CredentialCipherFailureKind.PERMANENT) {
+                    throw failure(CredentialErrorCode.STORAGE_UNAVAILABLE)
+                }
+                cleanupInvalidSlot(providerId)
+                try {
+                    ciphers.cipherFor(providerId).encrypt(plaintextCopy)
+                } catch (retryError: CancellationException) {
+                    throw retryError
+                } catch (_: Exception) {
+                    throw failure(CredentialErrorCode.STORAGE_UNAVAILABLE)
+                }
+            } catch (_: Exception) {
+                throw failure(CredentialErrorCode.STORAGE_UNAVAILABLE)
+            }
+        } finally {
+            plaintextCopy.fill(0)
         }
-        throw failure(CredentialErrorCode.STORAGE_UNAVAILABLE)
-    } catch (_: Exception) {
-        throw failure(CredentialErrorCode.STORAGE_UNAVAILABLE)
     }
 
     private suspend fun cleanupInvalidSlot(providerId: String) {

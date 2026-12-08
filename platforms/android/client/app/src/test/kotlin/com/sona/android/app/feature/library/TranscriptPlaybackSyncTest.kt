@@ -1,5 +1,6 @@
 package com.sona.android.app.feature.library
 
+import androidx.compose.ui.graphics.Color
 import com.sona.android.app.composition.withoutHighFrequencyTicks
 import com.sona.android.app.composition.withoutPlaybackTicks
 import com.sona.android.application.media.AudioPlaybackState
@@ -9,6 +10,10 @@ import com.sona.android.application.recording.AudioInputStatus
 import com.sona.android.application.recording.LiveRecordingState
 import com.sona.android.application.recording.StreamingStatus
 import com.sona.android.application.recording.TranscriptSegment
+import com.sona.android.application.recording.TranscriptTiming
+import com.sona.android.application.recording.TranscriptTimingLevel
+import com.sona.android.application.recording.TranscriptTimingSource
+import com.sona.android.application.recording.TranscriptTimingUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -95,6 +100,7 @@ class TranscriptPlaybackSyncTest {
         val stripped = original.withoutHighFrequencyTicks() as LiveRecordingState.Recording
 
         assertEquals(0L, stripped.elapsedMillis)
+        assertEquals(0f, stripped.rmsLevel)
         assertEquals(AudioEnergyBands(), stripped.audioBands)
         assertEquals("rec-1", stripped.recordingId)
         assertEquals(sampleSegments, stripped.segments)
@@ -114,5 +120,46 @@ class TranscriptPlaybackSyncTest {
         assertEquals(0L, computeScrubPositionMillis(-50f, 200f, 10_000L))
         assertEquals(5_000L, computeScrubPositionMillis(100f, 200f, 10_000L))
         assertEquals(10_000L, computeScrubPositionMillis(350f, 200f, 10_000L))
+    }
+
+    @Test
+    fun `highlightedSegmentText tracks cumulative offset for repeated words`() {
+        val segment = TranscriptSegment(
+            id = "seg-rep",
+            text = "the cat and the dog",
+            startSeconds = 0.0,
+            endSeconds = 5.0,
+            isFinal = true,
+            timing = TranscriptTiming(
+                level = TranscriptTimingLevel.TOKEN,
+                source = TranscriptTimingSource.MODEL,
+                units = listOf(
+                    TranscriptTimingUnit("the", 0.0, 1.0),
+                    TranscriptTimingUnit("cat", 1.0, 2.0),
+                    TranscriptTimingUnit("and", 2.0, 3.0),
+                    TranscriptTimingUnit("the", 3.0, 4.0),
+                    TranscriptTimingUnit("dog", 4.0, 5.0),
+                ),
+            ),
+        )
+
+        val annotated = highlightedSegmentText(
+            segment = segment,
+            playbackPositionMillis = 3_500L,
+            highlightColor = Color.Yellow,
+        )
+
+        assertEquals(1, annotated.spanStyles.size)
+        val span = annotated.spanStyles.single()
+        assertEquals(12, span.start)
+        assertEquals(15, span.end)
+    }
+
+    @Test
+    fun `formatMediaTime formats hours only at or above one hour`() {
+        assertEquals("0:00", formatMediaTime(0L))
+        assertEquals("59:59", formatMediaTime(3_599_000L))
+        assertEquals("1:00:00", formatMediaTime(3_600_000L))
+        assertEquals("1:01:05", formatMediaTime(3_665_000L))
     }
 }

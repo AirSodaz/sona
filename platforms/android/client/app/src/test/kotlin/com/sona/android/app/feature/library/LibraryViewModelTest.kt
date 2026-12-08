@@ -27,6 +27,17 @@ import com.sona.android.application.library.HistoryMediaSourcePort
 import com.sona.android.application.library.TranscriptEditOperation
 import com.sona.android.application.library.TranscriptEditorPort
 import com.sona.android.application.library.TranscriptSnapshotReason
+import com.sona.android.application.llm.LlmConfig
+import com.sona.android.application.llm.LlmConfigurationPort
+import com.sona.android.application.llm.LlmFeatureSlot
+import com.sona.android.application.llm.LlmHistorySummaryPort
+import com.sona.android.application.llm.LlmPolishMode
+import com.sona.android.application.llm.LlmProvider
+import com.sona.android.application.llm.LlmSummary
+import com.sona.android.application.llm.LlmSummaryTemplate
+import com.sona.android.application.llm.LlmTaskObserver
+import com.sona.android.application.llm.LlmTaskPort
+import com.sona.android.application.llm.LlmTaskState
 import com.sona.android.application.media.AudioPlaybackPort
 import com.sona.android.application.media.AudioPlaybackState
 import com.sona.android.application.recovery.TranscriptEditDraft
@@ -50,6 +61,10 @@ import com.sona.android.application.recording.RecordingDraft
 import com.sona.android.application.recording.RecordingHistoryPort
 import com.sona.android.application.recording.TranscribeRecordingWithCloud
 import com.sona.android.application.recording.TranscriptSegment
+import com.sona.android.application.vocabulary.TextReplacementSet
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -286,6 +301,29 @@ class LibraryViewModelTest {
         )
         assertFalse(viewModel.state.value.toString().contains(sensitiveMessage))
         assertEquals(listOf("history-1", "history-2"), port.transcriptRequests)
+    }
+
+    @Test
+    fun `loadTranscript populates detailItem via loadItem when absent from loaded page`() = runTest {
+        val offPageItem = item("history-offpage").copy(
+            title = "会议纪要",
+            projectId = "proj-1",
+            audioAvailable = true,
+        )
+        val port = FakeLibraryPort().apply {
+            transcripts["history-offpage"] = listOf(segment("seg-1"))
+            loadedItems["history-offpage"] = offPageItem
+        }
+        val viewModel = libraryViewModel(port)
+
+        viewModel.loadTranscript("history-offpage")
+        advanceUntilIdle()
+
+        assertEquals(offPageItem, viewModel.state.value.detailItem)
+        assertEquals(
+            LibraryDetailUiState.Ready("history-offpage", listOf(segment("seg-1")), projectId = "proj-1"),
+            viewModel.state.value.detail,
+        )
     }
 
     @Test
@@ -662,6 +700,67 @@ class LibraryViewModelTest {
     }
 
     @Test
+    fun `rapid text edits coalesce undo within window and split after window`() = runTest {
+        val port = FakeLibraryPort().apply { transcripts["history-1"] = listOf(segment("segment-1")) }
+        val editor = FakeTranscriptEditor()
+        val viewModel = libraryViewModel(port, editor = editor)
+        var now = 1_000L
+        viewModel.editClockMillis = { now }
+
+        viewModel.loadTranscript("history-1")
+        advanceUntilIdle()
+        viewModel.startEditing("history-1", "segment-1")
+
+        viewModel.updateSegmentText("segment-1", "H")
+        now += 100L
+        viewModel.updateSegmentText("segment-1", "He")
+        now += 100L
+        viewModel.updateSegmentText("segment-1", "Hey")
+
+        assertEquals("Hey", viewModel.state.value.editor.draftSegments.single().text)
+
+        now += LibraryViewModel.EDIT_UNDO_COALESCE_WINDOW_MILLIS + 1L
+        viewModel.updateSegmentText("segment-1", "Hey there")
+        assertEquals("Hey there", viewModel.state.value.editor.draftSegments.single().text)
+
+        viewModel.undoEdit()
+        assertEquals("Hey", viewModel.state.value.editor.draftSegments.single().text)
+        viewModel.undoEdit()
+        assertEquals("Hello", viewModel.state.value.editor.draftSegments.single().text)
+    }
+
+    @Test
+    fun `scoped releasePlayback does not release a newer recording player`() = runTest {
+        val port = FakeLibraryPort().apply {
+            transcripts["history-1"] = listOf(segment("segment-1"))
+            transcripts["history-2"] = listOf(segment("segment-2"))
+        }
+        val playback = FakeAudioPlayback()
+        val mediaSources = object : HistoryMediaSourcePort {
+            override suspend fun resolve(historyId: String) = HistoryMediaSource("/tmp/$historyId.wav")
+        }
+        val viewModel = libraryViewModel(port, mediaSources = mediaSources, playback = playback)
+
+        viewModel.loadTranscript("history-1")
+        advanceUntilIdle()
+        viewModel.preparePlayback("history-1")
+        advanceUntilIdle()
+
+        viewModel.loadTranscript("history-2")
+        advanceUntilIdle()
+        viewModel.preparePlayback("history-2")
+        advanceUntilIdle()
+
+        val releasesBeforeStaleDispose = playback.releaseCount
+        viewModel.releasePlayback("history-1")
+        assertEquals(releasesBeforeStaleDispose, playback.releaseCount)
+        assertEquals("history-2", playback.state.value.historyId)
+
+        viewModel.releasePlayback("history-2")
+        assertEquals(releasesBeforeStaleDispose + 1, playback.releaseCount)
+    }
+
+    @Test
     fun `refreshSilently does not trigger pull-to-refresh indicator when items already exist`() = runTest {
         val port = FakeLibraryPort().apply {
             val initial = page(listOf(item("history-1")), hasMore = false)
@@ -689,6 +788,94 @@ class LibraryViewModelTest {
         assertFalse(viewModel.state.value.isRefreshing)
     }
 
+    @Test
+    fun `cancelLlm cancels running LLM task and resets task state to Idle`() = runTest {
+        val port = FakeLibraryPort().apply {
+            transcripts["history-1"] = listOf(segment("segment-1"))
+            pages += page(emptyList(), false)
+        }
+        var taskCancelled = false
+        val llmTasks = object : LlmTaskPort {
+            override suspend fun summarize(
+                historyId: String,
+                segments: List<TranscriptSegment>,
+                template: LlmSummaryTemplate,
+                observer: LlmTaskObserver,
+            ): LlmSummary = suspendCancellableCoroutine { continuation ->
+                continuation.invokeOnCancellation { taskCancelled = true }
+            }
+
+            override suspend fun translate(
+                historyId: String,
+                segments: List<TranscriptSegment>,
+                targetLanguage: String,
+                targetLanguageName: String?,
+                observer: LlmTaskObserver,
+                sourceLanguage: String?,
+                context: String?,
+                keywords: String?,
+                replacementSets: List<TextReplacementSet>,
+            ): List<TranscriptSegment> = segments
+
+            override suspend fun polish(
+                historyId: String,
+                segments: List<TranscriptSegment>,
+                observer: LlmTaskObserver,
+                context: String?,
+                keywords: String?,
+                mode: LlmPolishMode?,
+            ): List<TranscriptSegment> = segments
+        }
+        val config = LlmConfig(configured = true)
+        val llmConfigPort = object : LlmConfigurationPort {
+            override val providers: Flow<List<LlmProvider>> = emptyFlow()
+            override val configuration: Flow<LlmConfig> = MutableStateFlow(config)
+            override suspend fun save(config: LlmConfig, apiKey: String) = Unit
+            override suspend fun loadApiKey(): String = "secret"
+            override suspend fun loadApiKey(providerId: String): String = "secret"
+            override suspend fun listConfiguredProviderIds(): Set<String> = setOf(config.providerId)
+            override suspend fun saveProviderApiKey(providerId: String, apiKey: String) = Unit
+            override suspend fun clearProviderApiKey(providerId: String) = Unit
+            override suspend fun clear() = Unit
+            override suspend fun resolveConfigForFeature(slot: LlmFeatureSlot): LlmConfig = config
+        }
+        val llmHistoryPort = object : LlmHistorySummaryPort {
+            override suspend fun loadSummary(historyId: String): LlmSummary? = null
+            override suspend fun saveSummary(historyId: String, summary: LlmSummary) = Unit
+            override suspend fun deleteSummary(historyId: String) = Unit
+            override suspend fun createSnapshot(historyId: String, reason: TranscriptSnapshotReason) = Unit
+            override suspend fun commitTranscript(
+                historyId: String,
+                baseSegments: List<TranscriptSegment>,
+                segments: List<TranscriptSegment>,
+            ) = Unit
+        }
+        val viewModel = libraryViewModel(
+            port = port,
+            llmTasks = llmTasks,
+            llmHistory = llmHistoryPort,
+            llmConfiguration = llmConfigPort,
+        )
+
+        viewModel.loadTranscript("history-1")
+        advanceUntilIdle()
+        viewModel.summarizeCurrent()
+        runCurrent()
+
+        assertTrue(viewModel.state.value.llm.task is LlmTaskState.Running)
+
+        viewModel.updateTitle("history-1", "Renamed")
+        runCurrent()
+        assertFalse(taskCancelled)
+        assertTrue(viewModel.state.value.llm.task is LlmTaskState.Running)
+
+        viewModel.cancelLlm()
+        advanceUntilIdle()
+
+        assertTrue(taskCancelled)
+        assertEquals(LlmTaskState.Idle, viewModel.state.value.llm.task)
+    }
+
     private fun libraryViewModel(
         port: HistoryWorkspacePort,
         transcribe: TranscribeRecordingWithCloud = TranscribeRecordingWithCloud(
@@ -702,6 +889,9 @@ class LibraryViewModelTest {
         editRecovery: TranscriptEditRecoveryPort? = null,
         mediaSources: HistoryMediaSourcePort? = null,
         playback: AudioPlaybackPort = FakeAudioPlayback(),
+        llmTasks: LlmTaskPort? = null,
+        llmHistory: LlmHistorySummaryPort? = null,
+        llmConfiguration: LlmConfigurationPort? = null,
     ) = LibraryViewModel(
         library = port,
         transcribeRecordingWithCloud = transcribe,
@@ -712,6 +902,9 @@ class LibraryViewModelTest {
         editRecovery = editRecovery,
         mediaSources = mediaSources,
         playback = playback,
+        llmTasks = llmTasks,
+        llmHistory = llmHistory,
+        llmConfiguration = llmConfiguration,
     )
 
     private fun activeCredential() = ActiveBatchCredential(
@@ -753,6 +946,7 @@ class LibraryViewModelTest {
         val pageRequests = mutableListOf<Pair<Int, Int>>()
         val queries = mutableListOf<HistoryWorkspaceQuery>()
         val transcripts = mutableMapOf<String, List<TranscriptSegment>>()
+        val loadedItems = mutableMapOf<String, HistoryItem>()
         val pendingTranscripts = mutableMapOf<String, PendingResult<List<TranscriptSegment>>>()
         val transcriptRequests = mutableListOf<String>()
         var pageFailure: Throwable? = null
@@ -774,6 +968,8 @@ class LibraryViewModelTest {
             pendingTranscripts[historyId]?.let { return it.await() }
             return transcripts.getValue(historyId)
         }
+
+        override suspend fun loadItem(historyId: String): HistoryItem? = loadedItems[historyId]
 
         override suspend fun updateTitle(historyId: String, title: String) = Unit
         override suspend fun updateProjectAssignment(ids: List<String>, projectId: String?) {
@@ -879,9 +1075,11 @@ class LibraryViewModelTest {
     private class FakeAudioPlayback : AudioPlaybackPort {
         override val state = MutableStateFlow(AudioPlaybackState())
         val prepared = mutableListOf<Pair<String, String>>()
+        var releaseCount: Int = 0
 
         override suspend fun prepare(historyId: String, nativePath: String) {
             prepared += historyId to nativePath
+            state.value = AudioPlaybackState(historyId = historyId)
         }
 
         override fun play() = Unit
@@ -889,7 +1087,10 @@ class LibraryViewModelTest {
         override fun seekTo(positionMillis: Long) = Unit
         override fun seekBy(deltaMillis: Long) = Unit
         override fun setSpeed(speed: Float) = Unit
-        override fun release() = Unit
+        override fun release() {
+            releaseCount += 1
+            state.value = AudioPlaybackState()
+        }
     }
 
     private class FakeTranscriptEditor : TranscriptEditorPort {

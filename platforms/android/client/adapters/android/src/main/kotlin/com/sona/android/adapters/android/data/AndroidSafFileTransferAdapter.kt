@@ -6,7 +6,11 @@ import android.net.Uri
 import com.sona.android.application.data.FileTransferPort
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 class AndroidSafFileTransferAdapter private constructor(
@@ -21,7 +25,9 @@ class AndroidSafFileTransferAdapter private constructor(
         val destination = File.createTempFile("sona-backup-", ".tar.bz2", importDir)
         try {
             context.contentResolver.openInputStream(uri)?.use { input ->
-                destination.outputStream().use(input::copyTo)
+                destination.outputStream().use { output ->
+                    copyWithCancellation(input, output)
+                }
             } ?: throw IOException("Unable to open backup source.")
             destination.absolutePath
         } catch (error: Throwable) {
@@ -35,8 +41,10 @@ class AndroidSafFileTransferAdapter private constructor(
             val source = managedFile(stagedPath)
             require(source.isFile) { "Export staging file does not exist." }
             val uri = requireContentUri(destinationUri)
-            context.contentResolver.openOutputStream(uri, "w")?.use { output ->
-                source.inputStream().use { it.copyTo(output) }
+            openTruncatedOutputStream(uri)?.use { output ->
+                source.inputStream().use { input ->
+                    copyWithCancellation(input, output)
+                }
             } ?: throw IOException("Unable to open export destination.")
             Unit
         }
@@ -58,9 +66,27 @@ class AndroidSafFileTransferAdapter private constructor(
 
     override suspend fun publishText(text: String, destinationUri: String) = withContext(Dispatchers.IO) {
         val uri = requireContentUri(destinationUri)
-        context.contentResolver.openOutputStream(uri, "w")?.bufferedWriter(Charsets.UTF_8)?.use {
+        openTruncatedOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use {
             it.write(text)
         } ?: throw IOException("Unable to open text export destination.")
+    }
+
+    private fun openTruncatedOutputStream(uri: Uri): OutputStream? = try {
+        context.contentResolver.openOutputStream(uri, "wt")
+    } catch (_: IllegalArgumentException) {
+        context.contentResolver.openOutputStream(uri, "w")
+    }
+
+    private suspend fun copyWithCancellation(input: InputStream, output: OutputStream) {
+        val buffer = ByteArray(64 * 1024)
+        while (true) {
+            coroutineContext.ensureActive()
+            val read = input.read(buffer)
+            if (read < 0) break
+            if (read > 0) {
+                output.write(buffer, 0, read)
+            }
+        }
     }
 
     private fun managedFile(path: String): File {

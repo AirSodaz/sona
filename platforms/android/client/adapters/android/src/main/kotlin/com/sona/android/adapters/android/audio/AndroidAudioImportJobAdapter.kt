@@ -42,6 +42,8 @@ import com.sona.android.application.recording.OnlineAsrProviderIds
 import com.sona.android.application.recording.RunAudioImport
 import com.sona.android.application.recording.RunAudioImportOutcome
 import com.sona.android.application.recovery.RecoveryItemInput
+import com.sona.android.application.recovery.RecoveryResolution
+import com.sona.android.application.recovery.RecoverySource
 import com.sona.android.application.recovery.RecoveryStage
 import com.sona.android.adapters.android.recovery.RecoveryCoordinator
 import com.sona.android.adapters.android.data.isFileWithinRoot
@@ -61,6 +63,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -116,14 +119,26 @@ class AndroidAudioImportJobAdapter private constructor(
                             Intent.FLAG_GRANT_READ_URI_PERMISSION,
                         )
                     }
-                    val name = displayName(uri) ?: "Imported audio"
+                    val name = target.displayName?.takeIf(String::isNotBlank)
+                        ?: displayName(uri)
+                        ?: "Imported audio"
                     val staged = stageRecoverySource(job.id, uri, name)
                     persistedJob = job.copy(
-                        target = AudioImportTarget.NewImport(AudioImportSource(staged.absolutePath)),
+                        target = AudioImportTarget.NewImport(
+                            source = AudioImportSource(staged.absolutePath),
+                            displayName = name,
+                        ),
                     )
                     name
                 } else {
-                    File(target.source.locator).name.takeIf(String::isNotBlank)
+                    val resolvedName = target.displayName?.takeIf(String::isNotBlank)
+                        ?: File(target.source.locator).name.takeIf(String::isNotBlank)
+                    if (target.displayName.isNullOrBlank() && resolvedName != null) {
+                        persistedJob = job.copy(
+                            target = target.copy(displayName = resolvedName),
+                        )
+                    }
+                    resolvedName
                 }
             }
             is AudioImportTarget.ExistingRecording -> target.displayName
@@ -158,13 +173,26 @@ class AndroidAudioImportJobAdapter private constructor(
         refreshSignal.tryEmit(Unit)
     }
 
+    fun onWorkerSlotFinished(finishedJobId: String) {
+        ioScope.launch {
+            runCatching {
+                withTimeoutOrNull(5_000L) {
+                    workManager.value.getWorkInfosByTagFlow(finishedJobId)
+                        .first { infos -> infos.isEmpty() || infos.all { it.state.isFinished } }
+                }
+                reconcileAndSchedule()
+            }
+        }
+    }
+
     private suspend fun reconcileAndScheduleLocked() {
         val snapshot = recovery.load()
         val active = SLOT_WORK_NAMES.flatMap { workManager.value.getWorkInfosForUniqueWork(it).get() }
             .filter { !it.state.isFinished }
         val activeJobIds = active.mapNotNull { it.jobId() }.toSet()
         snapshot.items
-            .filter { it.resolution == com.sona.android.application.recovery.RecoveryResolution.PENDING }
+            .filter { it.source == RecoverySource.BATCH_IMPORT }
+            .filter { it.resolution == RecoveryResolution.PENDING }
             .filter { it.id !in activeJobIds && (it.lastError == null || it.retryable) }
             .sortedBy { it.updatedAtEpochMillis }
             .take((SLOT_WORK_NAMES.size - active.size).coerceAtLeast(0))
@@ -199,7 +227,11 @@ class AndroidAudioImportJobAdapter private constructor(
             .map { info -> info.toAudioImportTask(snapshot.items.firstOrNull { it.id == info.jobId() }) }
         val known = workTasks.map { it.jobId }.toSet()
         val recoveryTasks = snapshot.items
-            .filter { it.resolution == com.sona.android.application.recovery.RecoveryResolution.PENDING && it.id !in known }
+            .filter {
+                it.source == RecoverySource.BATCH_IMPORT &&
+                    it.resolution == RecoveryResolution.PENDING &&
+                    it.id !in known
+            }
             .map { it.toAudioImportTask() }
         return AudioImportQueueState((workTasks + recoveryTasks).distinctBy(AudioImportTask::jobId))
     }
@@ -247,13 +279,14 @@ class AndroidAudioImportJobAdapter private constructor(
 class AudioImportWorkerFactory(
     private val runAudioImport: RunAudioImport,
     private val recovery: RecoveryCoordinator,
+    private val onSlotFinished: ((String) -> Unit)? = null,
 ) : WorkerFactory() {
     override fun createWorker(
         appContext: Context,
         workerClassName: String,
         workerParameters: WorkerParameters,
     ): ListenableWorker? = if (workerClassName == AudioImportWorker::class.java.name) {
-        AudioImportWorker(appContext, workerParameters, runAudioImport, recovery)
+        AudioImportWorker(appContext, workerParameters, runAudioImport, recovery, onSlotFinished)
     } else {
         null
     }
@@ -264,16 +297,33 @@ class AudioImportWorker internal constructor(
     params: WorkerParameters,
     private val runAudioImport: RunAudioImport,
     private val recovery: RecoveryCoordinator,
+    private val onSlotFinished: ((String) -> Unit)? = null,
 ) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result {
         val job = inputData.toAudioImportJob()
             ?: return Result.failure(failureData(AudioImportFailure.INVALID_SOURCE, null))
         trySetForeground(AudioImportStage.STAGING, null, job.id)
         val displayName = inputData.getString(KEY_DISPLAY_NAME)
+            ?: (job.target as? AudioImportTarget.NewImport)?.displayName
+        var lastStage: AudioImportStage? = null
+        var lastPercent: Int? = null
+        var lastEmitMillis = 0L
         val progress = AudioImportProgressListener { stage, percent ->
-            setProgress(progressData(job, displayName, stage, percent))
-            trySetForeground(stage, percent, job.id)
-            recovery.upsert(job.toRecoveryInput(displayName, stage.toRecoveryStage(), (percent ?: 0) / 100.0))
+            val nowMillis = System.nanoTime() / 1_000_000L
+            val stageChanged = stage != lastStage
+            val boundaryPercent = percent == 0 || percent == 100
+            val throttled = !stageChanged && (
+                percent == lastPercent ||
+                    (!boundaryPercent && (nowMillis - lastEmitMillis) < PROGRESS_EMIT_MIN_INTERVAL_MS)
+                )
+            if (!throttled) {
+                lastStage = stage
+                lastPercent = percent
+                lastEmitMillis = nowMillis
+                setProgress(progressData(job, displayName, stage, percent))
+                trySetForeground(stage, percent, job.id)
+                recovery.upsert(job.toRecoveryInput(displayName, stage.toRecoveryStage(), (percent ?: 0) / 100.0))
+            }
         }
         return try {
             when (
@@ -329,13 +379,15 @@ class AudioImportWorker internal constructor(
             withContext(NonCancellable) {
                 val stillPending = recovery.load().items.any {
                     it.id == job.id &&
-                        it.resolution == com.sona.android.application.recovery.RecoveryResolution.PENDING
+                        it.resolution == RecoveryResolution.PENDING
                 }
                 if (!stillPending && job.id.matches(Regex("[A-Za-z0-9-]{1,64}"))) {
                     File(applicationContext.filesDir, "recovery/import-sources/${job.id}").deleteRecursively()
                 }
             }
             throw error
+        } finally {
+            onSlotFinished?.invoke(job.id)
         }
     }
 
@@ -502,6 +554,7 @@ internal fun AudioImportJob.toRecoveryPayload(): String = buildJsonObject {
             is AudioImportTarget.NewImport -> {
                 put("target", "new")
                 put("source", value.source.locator)
+                value.displayName?.takeIf(String::isNotBlank)?.let { put("displayName", it) }
             }
             is AudioImportTarget.ExistingRecording -> {
                 put("target", "existing")
@@ -530,7 +583,10 @@ internal fun recoveryPayloadToJob(payload: String): AudioImportJob? = runCatchin
         ?: return@runCatching null
     val id = value.getValue("id").jsonPrimitive.content
     val target = when (value.getValue("target").jsonPrimitive.content) {
-        "new" -> AudioImportTarget.NewImport(AudioImportSource(value.getValue("source").jsonPrimitive.content))
+        "new" -> AudioImportTarget.NewImport(
+            source = AudioImportSource(value.getValue("source").jsonPrimitive.content),
+            displayName = value["displayName"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
+        )
         "existing" -> AudioImportTarget.ExistingRecording(
             historyId = value.getValue("historyId").jsonPrimitive.content,
             audioPath = value.getValue("audioPath").jsonPrimitive.content,
@@ -570,15 +626,21 @@ private fun deleteRecoverySource(context: Context, path: String) {
 }
 
 internal fun AudioImportJob.toWorkData(displayName: String?): Data {
+    val resolvedDisplayName = displayName ?: (target as? AudioImportTarget.NewImport)?.displayName
     val builder = Data.Builder()
         .putString(KEY_JOB_ID, id)
-        .putString(KEY_DISPLAY_NAME, displayName)
+        .putString(KEY_DISPLAY_NAME, resolvedDisplayName)
         .putString(KEY_PROJECT_ID, projectId)
         .putString(KEY_PROJECT_NAME, projectName)
     when (val jobTarget = target) {
         is AudioImportTarget.NewImport -> builder
             .putString(KEY_TARGET, TARGET_NEW)
             .putString(KEY_SOURCE_LOCATOR, jobTarget.source.locator)
+            .apply {
+                jobTarget.displayName?.takeIf(String::isNotBlank)?.let {
+                    putString(KEY_SOURCE_DISPLAY_NAME, it)
+                }
+            }
         is AudioImportTarget.ExistingRecording -> builder
             .putString(KEY_TARGET, TARGET_EXISTING)
             .putString(KEY_HISTORY_ID, jobTarget.historyId)
@@ -605,9 +667,10 @@ internal fun Data.toAudioImportJob(): AudioImportJob? {
     val jobId = getString(KEY_JOB_ID)?.takeIf { it.isNotBlank() } ?: return null
     val target = when (getString(KEY_TARGET)) {
         TARGET_NEW -> AudioImportTarget.NewImport(
-            AudioImportSource(
+            source = AudioImportSource(
                 getString(KEY_SOURCE_LOCATOR)?.takeIf { it.isNotBlank() } ?: return null,
             ),
+            displayName = getString(KEY_SOURCE_DISPLAY_NAME)?.takeIf { it.isNotBlank() },
         )
         TARGET_EXISTING -> AudioImportTarget.ExistingRecording(
             historyId = getString(KEY_HISTORY_ID)?.takeIf { it.isNotBlank() } ?: return null,
@@ -705,7 +768,7 @@ private fun WorkInfo.toAudioImportTask(recovery: com.sona.android.application.re
     }
     return AudioImportTask(
         jobId = jobId,
-        displayName = progress.getString(KEY_DISPLAY_NAME),
+        displayName = progress.getString(KEY_DISPLAY_NAME) ?: recovery?.historyTitle ?: recovery?.filename,
         historyId = outputData.getString(KEY_HISTORY_ID) ?: recovery?.historyId,
         status = status,
         stage = stage,
@@ -767,6 +830,7 @@ private fun AudioImportStage.notificationTextRes(): Int = when (this) {
 private val SLOT_WORK_NAMES = listOf("sona-audio-import-slot-0", "sona-audio-import-slot-1")
 private const val KEY_JOB_ID = "job_id"
 private const val KEY_SOURCE_LOCATOR = "source_locator"
+private const val KEY_SOURCE_DISPLAY_NAME = "source_display_name"
 private const val KEY_TARGET = "target"
 private const val KEY_DISPLAY_NAME = "display_name"
 private const val KEY_ENGINE = "engine"
@@ -786,6 +850,7 @@ private const val ENGINE_ONLINE = "online"
 private const val TARGET_NEW = "new"
 private const val TARGET_EXISTING = "existing"
 private const val MAX_RETRY_ATTEMPTS = 3
+private const val PROGRESS_EMIT_MIN_INTERVAL_MS = 250L
 private const val NO_PROGRESS = -1
 private const val NOTIFICATION_CHANNEL_ID = "audio_imports"
 private const val FOREGROUND_NOTIFICATION_ID_BASE = 40_000

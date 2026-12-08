@@ -70,18 +70,21 @@ class UniffiLlmCatalogAdapter internal constructor(
         val baseUrl = effectiveBaseUrl(descriptor?.defaultApiHost, descriptor?.editableApiHost, setting.apiHost)
         val strategy = ffiStrategyFor(descriptor?.strategy ?: resolveLlmStrategy(providerId))
         runRuntimeCall {
-            bindings.listModels(
-                FfiLlmModelsRequestV1(
-                    providerId = providerId,
-                    strategy = strategy,
-                    baseUrl = baseUrl,
-                    apiKey = secretFactory(apiKey),
-                ),
-            ).map { summary ->
-                LlmDiscoveredModel(
-                    model = summary.model,
-                    metadata = summary.toMetadata(),
-                )
+            val request = FfiLlmModelsRequestV1(
+                providerId = providerId,
+                strategy = strategy,
+                baseUrl = baseUrl,
+                apiKey = secretFactory(apiKey),
+            )
+            try {
+                bindings.listModels(request).map { summary ->
+                    LlmDiscoveredModel(
+                        model = summary.model,
+                        metadata = summary.toMetadata(),
+                    )
+                }
+            } finally {
+                request.destroy()
             }
         }
     }
@@ -94,7 +97,11 @@ class UniffiLlmCatalogAdapter internal constructor(
     ): LlmModelMetadata? = withContext(Dispatchers.IO) {
         val ffiConfig = buildRuntimeConfig(providerId, setting, model, apiKey)
         runRuntimeCall {
-            bindings.describeModel(ffiConfig)?.toMetadata()
+            try {
+                bindings.describeModel(ffiConfig)?.toMetadata()
+            } finally {
+                ffiConfig.destroy()
+            }
         }
     }
 
@@ -115,25 +122,33 @@ class UniffiLlmCatalogAdapter internal constructor(
             throw LlmTaskException(LlmFailureCategory.NOT_CONFIGURED)
         }
         val ffiConfig = buildRuntimeConfig(providerId, setting, trimmedModel, apiKey)
+        val request = try {
+            FfiLlmCompletionRequestV1(
+                config = ffiConfig,
+                systemPrompt = null,
+                input = "Reply with OK.",
+                options = FfiLlmCompletionOptionsV1(
+                    temperature = 0.0f,
+                    maxOutputTokens = 16uL,
+                    reasoningEnabled = false,
+                    reasoningLevel = null,
+                    responseFormat = FfiLlmResponseFormatV1.Text,
+                    promptCache = FfiLlmPromptCachePolicyV1.DISABLED,
+                    capabilityPolicy = FfiLlmCapabilityPolicyV1.COMPATIBLE,
+                ),
+                source = FfiLlmGenerateSourceV1.CONNECTION_TEST,
+            )
+        } catch (error: Throwable) {
+            ffiConfig.destroy()
+            throw error
+        }
         runRuntimeCall {
-            measureTimeMillis {
-                bindings.complete(
-                    FfiLlmCompletionRequestV1(
-                        config = ffiConfig,
-                        systemPrompt = null,
-                        input = "Reply with OK.",
-                        options = FfiLlmCompletionOptionsV1(
-                            temperature = 0.0f,
-                            maxOutputTokens = 16uL,
-                            reasoningEnabled = false,
-                            reasoningLevel = null,
-                            responseFormat = FfiLlmResponseFormatV1.Text,
-                            promptCache = FfiLlmPromptCachePolicyV1.DISABLED,
-                            capabilityPolicy = FfiLlmCapabilityPolicyV1.COMPATIBLE,
-                        ),
-                        source = FfiLlmGenerateSourceV1.CONNECTION_TEST,
-                    ),
-                )
+            try {
+                measureTimeMillis {
+                    bindings.complete(request)
+                }
+            } finally {
+                request.destroy()
             }
         }
     }

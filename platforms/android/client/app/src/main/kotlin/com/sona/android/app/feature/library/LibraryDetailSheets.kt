@@ -29,11 +29,11 @@ import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Replay
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -67,6 +67,7 @@ internal fun DetailMoreActionsSheet(
     operationInProgress: Boolean,
     editorDirty: Boolean,
     cloudRunning: Boolean,
+    retranscribeRunning: Boolean = false,
     onEditTitle: () -> Unit,
     onExport: () -> Unit,
     onOpenProjects: () -> Unit,
@@ -127,13 +128,13 @@ internal fun DetailMoreActionsSheet(
                 DetailActionRow(
                     icon = Icons.Rounded.Replay,
                     label = stringResource(R.string.action_transcribe_current_engine),
-                    enabled = actionsReady && item.audioAvailable && !editorDirty,
+                    enabled = actionsReady && item.audioAvailable && !editorDirty && !retranscribeRunning,
                     onClick = { dispatchAfterDismiss(onRetranscribeCurrent) },
                 )
                 DetailActionRow(
                     icon = Icons.Rounded.CloudSync,
                     label = stringResource(R.string.action_cloud_transcribe),
-                    enabled = actionsReady && item.audioAvailable && !editorDirty && !cloudRunning,
+                    enabled = actionsReady && item.audioAvailable && !editorDirty && !cloudRunning && !retranscribeRunning,
                     onClick = { dispatchAfterDismiss(onCloudTranscribe) },
                 )
             }
@@ -518,40 +519,50 @@ internal fun DetailUnsavedChangesDialog(
         TranscriptEditorError.STALE_TRANSCRIPT -> stringResource(R.string.transcript_edit_conflict)
         null -> null
     }
-    AlertDialog(
+    SonaSnapSheet(
         onDismissRequest = onCancel,
-        title = { Text(stringResource(R.string.transcript_unsaved_title)) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(stringResource(R.string.transcript_unsaved_body))
-                if (exitErrorMessage != null) {
-                    Text(
-                        text = exitErrorMessage,
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-            }
-        },
-        confirmButton = {
+        title = stringResource(R.string.transcript_unsaved_title),
+    ) { dismissWithAnimation ->
+        Text(
+            text = stringResource(R.string.transcript_unsaved_body),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (exitErrorMessage != null) {
+            Text(
+                text = exitErrorMessage,
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        Spacer(Modifier.height(2.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             TextButton(
+                enabled = !editor.saving,
+                onClick = onDiscard,
+            ) {
+                Text(stringResource(R.string.action_discard), color = MaterialTheme.colorScheme.error)
+            }
+            Spacer(Modifier.weight(1f))
+            OutlinedButton(
+                onClick = dismissWithAnimation,
+                shape = RoundedCornerShape(16.dp),
+            ) {
+                Text(stringResource(R.string.action_cancel))
+            }
+            Button(
                 enabled = !editor.saving && editor.error != TranscriptEditorError.STALE_TRANSCRIPT,
                 onClick = onSave,
+                shape = RoundedCornerShape(16.dp),
             ) {
                 Text(stringResource(R.string.action_save))
             }
-        },
-        dismissButton = {
-            Row {
-                TextButton(enabled = !editor.saving, onClick = onDiscard) {
-                    Text(stringResource(R.string.action_discard))
-                }
-                TextButton(onClick = onCancel) {
-                    Text(stringResource(R.string.action_cancel))
-                }
-            }
-        },
-    )
+        }
+    }
 }
 
 @Composable
@@ -559,19 +570,44 @@ internal fun DetailLlmNotConfiguredDialog(
     onConfigure: () -> Unit,
     onCancel: () -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = onCancel,
-        title = { Text(stringResource(R.string.llm_not_configured)) },
-        text = { Text(stringResource(R.string.llm_configure_prompt)) },
-        confirmButton = {
-            TextButton(onClick = onConfigure) {
-                Text(stringResource(R.string.action_configure))
+    var pendingConfigure by remember { mutableStateOf(false) }
+    SonaSnapSheet(
+        onDismissRequest = {
+            if (pendingConfigure) {
+                pendingConfigure = false
+                onConfigure()
+            } else {
+                onCancel()
             }
         },
-        dismissButton = {
-            TextButton(onClick = onCancel) {
+        title = stringResource(R.string.llm_not_configured),
+    ) { dismissWithAnimation ->
+        Text(
+            text = stringResource(R.string.llm_configure_prompt),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            OutlinedButton(
+                onClick = dismissWithAnimation,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.weight(1f),
+            ) {
                 Text(stringResource(R.string.action_cancel))
             }
-        },
-    )
+            Button(
+                onClick = {
+                    pendingConfigure = true
+                    dismissWithAnimation()
+                },
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(stringResource(R.string.action_configure))
+            }
+        }
+    }
 }

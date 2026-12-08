@@ -23,6 +23,7 @@ import java.security.MessageDigest
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -68,7 +69,7 @@ class AndroidAppUpdateAdapter internal constructor(
         throw (lastError ?: IOException("Failed to fetch update manifest"))
     }
 
-    private fun fetchManifestUtf8(manifestUrl: String): String {
+    private suspend fun fetchManifestUtf8(manifestUrl: String): String {
         return withConnectionFollowingRedirects(
             initialUrl = URL(manifestUrl),
             configure = { connection ->
@@ -277,7 +278,7 @@ class AndroidAppUpdateAdapter internal constructor(
         )
     }
 
-    private fun <T> withConnectionFollowingRedirects(
+    private suspend fun <T> withConnectionFollowingRedirects(
         initialUrl: URL,
         configure: (HttpURLConnection) -> Unit,
         consume: (HttpURLConnection, Int) -> T,
@@ -285,10 +286,15 @@ class AndroidAppUpdateAdapter internal constructor(
         var currentUrl = initialUrl
         for (redirectCount in 0..MAX_REDIRECTS) {
             val scheme = currentUrl.protocol.lowercase()
-            if (scheme != "http" && scheme != "https") {
+            if (scheme != "https") {
                 throw IOException("Unsupported URL scheme for update request")
             }
             val connection = connectionFactory(currentUrl)
+            val cancelHandle = coroutineContext[Job]?.invokeOnCompletion { cause ->
+                if (cause != null) {
+                    runCatching { connection.disconnect() }
+                }
+            }
             var nextUrl: URL? = null
             try {
                 connection.instanceFollowRedirects = false
@@ -312,6 +318,7 @@ class AndroidAppUpdateAdapter internal constructor(
                     return consume(connection, responseCode)
                 }
             } finally {
+                cancelHandle?.dispose()
                 connection.disconnect()
             }
             currentUrl = nextUrl
@@ -319,14 +326,14 @@ class AndroidAppUpdateAdapter internal constructor(
         throw IOException("Too many redirects while contacting update server")
     }
 
-    override fun findCachedApk(
+    override suspend fun findCachedApk(
         release: AppReleaseInfo,
         supportedAbis: List<String>,
-    ): Pair<AppApkAsset, String>? {
-        val asset = release.selectAssetForAbis(supportedAbis) ?: return null
+    ): Pair<AppApkAsset, String>? = withContext(ioDispatcher) {
+        val asset = release.selectAssetForAbis(supportedAbis) ?: return@withContext null
         val file = apkFile(release.versionCode, asset.abi)
-        if (!file.isFile) return null
-        return if (verifyFileSha256(file, asset.sha256)) {
+        if (!file.isFile) return@withContext null
+        if (verifyFileSha256(file, asset.sha256)) {
             asset to file.absolutePath
         } else {
             file.delete()
@@ -475,6 +482,8 @@ internal fun parseUpdateManifest(
     )
 }
 
+private val ABI_REGEX = Regex("[A-Za-z0-9_-]{1,32}")
+
 private fun parseAssets(assetsObj: JsonObject): Map<String, AppApkAsset> {
     val result = linkedMapOf<String, AppApkAsset>()
     for ((abi, element) in assetsObj) {
@@ -482,7 +491,7 @@ private fun parseAssets(assetsObj: JsonObject): Map<String, AppApkAsset> {
         val url = obj["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         val sha256 = obj["sha256"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase().orEmpty()
         val sizeBytes = obj["sizeBytes"]?.jsonPrimitive?.longOrNull ?: 0L
-        if (abi.isNotBlank() &&
+        if (abi.matches(ABI_REGEX) &&
             url.startsWith("https://") &&
             sha256.matches(Regex("[0-9a-f]{64}")) &&
             sizeBytes > 0L

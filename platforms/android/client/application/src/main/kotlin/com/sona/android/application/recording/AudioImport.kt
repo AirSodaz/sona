@@ -12,7 +12,10 @@ data class AudioImportSource(
 )
 
 sealed interface AudioImportTarget {
-    data class NewImport(val source: AudioImportSource) : AudioImportTarget
+    data class NewImport(
+        val source: AudioImportSource,
+        val displayName: String? = null,
+    ) : AudioImportTarget
 
     data class ExistingRecording(
         val historyId: String,
@@ -163,6 +166,7 @@ data class SaveImportedRecordingRequest(
     val normalizedWavPath: String,
     val durationMillis: Long,
     val segments: List<TranscriptSegment>,
+    val projectId: String? = null,
 )
 
 interface ImportedRecordingHistoryPort {
@@ -393,13 +397,17 @@ class RunAudioImport(
             progress.onProgress(AudioImportStage.SAVING, null)
             val historyId = when (target) {
                 is AudioImportTarget.NewImport -> {
+                    val resolvedDisplayName = target.displayName
+                        ?.takeIf(String::isNotBlank)
+                        ?: prepared.displayName
                     history.saveImported(
                         SaveImportedRecordingRequest(
                             historyId = job.id,
-                            displayName = prepared.displayName,
+                            displayName = resolvedDisplayName,
                             normalizedWavPath = prepared.normalizedWavPath,
                             durationMillis = prepared.durationMillis,
                             segments = segments,
+                            projectId = job.projectId,
                         ),
                     )
                     transcoder.cleanup(job.id)

@@ -1,14 +1,19 @@
 package com.sona.android.app.feature.settings.sync
 
 import android.Manifest
+import android.app.Activity
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.ImageDecoder
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import android.view.ViewGroup
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -20,11 +25,15 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.set
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,6 +45,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -56,9 +66,7 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -73,10 +81,13 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -93,9 +104,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
@@ -108,6 +119,8 @@ import com.google.zxing.qrcode.QRCodeWriter
 import com.sona.android.app.R
 import com.sona.android.app.ui.component.SonaCardDefaults
 import com.sona.android.app.ui.liquid.LiquidSegmentedControl
+import com.sona.android.app.ui.liquid.SonaConfirmSheet
+import com.sona.android.app.ui.liquid.SonaSnapSheet
 import com.sona.android.application.sync.DiscoveredVaultSummary
 import com.sona.android.application.sync.PairingBundle
 import com.sona.android.application.sync.PairingSecretMode
@@ -122,6 +135,9 @@ import com.sona.android.application.sync.WebDavSyncProvider
 import com.sona.android.application.sync.decodeSyncPairingToken
 import com.sona.android.application.sync.isEncryptedPairingToken
 import com.sona.android.application.sync.validateSyncServerUrl
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -150,33 +166,38 @@ internal fun ImportPairingCodeDialog(
     val keyboardController = LocalSoftwareKeyboardController.current
 
     var showLiveQrScanner by remember { mutableStateOf(false) }
+    val coroutineScope = rememberCoroutineScope()
 
     val qrImageLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent(),
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        val decoded = runCatching {
-            val bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, _, _ ->
-                    decoder.isMutableRequired = false
-                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        coroutineScope.launch {
+            val decoded = runCatching {
+                withContext(Dispatchers.IO) {
+                    decodeSampledBitmap(context, uri, maxDimensionPx = 1024)?.let { bitmap ->
+                        try {
+                            decodeQrCodeFromBitmap(bitmap)
+                        } finally {
+                            if (!bitmap.isRecycled) {
+                                bitmap.recycle()
+                            }
+                        }
+                    }
                 }
-            } else {
-                context.contentResolver.openInputStream(uri)?.use(BitmapFactory::decodeStream)
             }
-            bitmap?.let(::decodeQrCodeFromBitmap)
+            decoded.fold(
+                onSuccess = { text ->
+                    if (text.isNullOrBlank()) {
+                        pairingTokenError = qrEmptyMessage
+                    } else {
+                        pairingTokenInput = text.trim()
+                        pairingTokenError = null
+                    }
+                },
+                onFailure = { pairingTokenError = qrFailedMessage },
+            )
         }
-        decoded.fold(
-            onSuccess = { text ->
-                if (text.isNullOrBlank()) {
-                    pairingTokenError = qrEmptyMessage
-                } else {
-                    pairingTokenInput = text.trim()
-                    pairingTokenError = null
-                }
-            },
-            onFailure = { pairingTokenError = qrFailedMessage },
-        )
     }
 
     var hasCameraPermission by remember {
@@ -185,14 +206,36 @@ internal fun ImportPairingCodeDialog(
                 PackageManager.PERMISSION_GRANTED,
         )
     }
+    var cameraPermissionPermanentlyDenied by remember { mutableStateOf(false) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val granted = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.CAMERA,
+                ) == PackageManager.PERMISSION_GRANTED
+                hasCameraPermission = granted
+                if (granted) {
+                    cameraPermissionPermanentlyDenied = false
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
         hasCameraPermission = granted
         if (granted) {
+            cameraPermissionPermanentlyDenied = false
             showLiveQrScanner = true
         } else {
             pairingTokenError = cameraPermissionDeniedMessage
+            val activity = context.findActivity()
+            cameraPermissionPermanentlyDenied = activity != null &&
+                !ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.CAMERA)
         }
     }
 
@@ -221,138 +264,168 @@ internal fun ImportPairingCodeDialog(
         }
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.sync_pairing_modal_title)) },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(
-                    text = stringResource(R.string.sync_pairing_modal_desc),
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                OutlinedTextField(
-                    value = pairingTokenInput,
-                    onValueChange = {
-                        pairingTokenInput = it
-                        pairingTokenError = null
+    SonaSnapSheet(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = stringResource(R.string.sync_pairing_modal_title),
+        dismissible = !busy,
+    ) { dismissWithAnimation ->
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 460.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.sync_pairing_modal_desc),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            OutlinedTextField(
+                value = pairingTokenInput,
+                onValueChange = {
+                    pairingTokenInput = it
+                    pairingTokenError = null
+                },
+                label = { Text(stringResource(R.string.sync_pairing_token_label)) },
+                placeholder = { Text("sonasync://v3?data=...") },
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Uri,
+                    autoCorrectEnabled = false,
+                    imeAction = if (isEncryptedV3) ImeAction.Next else ImeAction.Done,
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = {
+                        keyboardController?.hide()
+                        focusManager.clearFocus()
+                        if (pairingTokenInput.isNotBlank()) submitImport()
                     },
-                    label = { Text(stringResource(R.string.sync_pairing_token_label)) },
-                    placeholder = { Text("sonasync://v3?data=...") },
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Uri,
-                        autoCorrectEnabled = false,
-                        imeAction = if (isEncryptedV3) ImeAction.Next else ImeAction.Done,
-                    ),
-                    keyboardActions = KeyboardActions(
-                        onDone = {
-                            keyboardController?.hide()
-                            focusManager.clearFocus()
-                            if (pairingTokenInput.isNotBlank()) submitImport()
-                        },
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                    maxLines = 4,
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            val clip = clipboard?.primaryClip?.takeIf { it.itemCount > 0 }
-                                ?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
-                            if (clip.isNotEmpty()) {
-                                pairingTokenInput = clip
-                                pairingTokenError = null
-                            }
-                        },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    ) {
-                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(stringResource(R.string.sync_paste_from_clipboard))
-                    }
-                    OutlinedButton(
-                        onClick = { qrImageLauncher.launch("image/*") },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    ) {
-                        Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(stringResource(R.string.sync_import_qr_image))
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            if (hasCameraPermission) {
-                                showLiveQrScanner = true
-                            } else {
-                                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                            }
-                        },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    ) {
-                        Icon(Icons.Rounded.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(stringResource(R.string.sync_scan_qr_camera))
-                    }
-                }
-                if (isEncryptedV3) {
-                    OutlinedTextField(
-                        value = pairingSecretInput,
-                        onValueChange = {
-                            pairingSecretInput = it
+                ),
+                modifier = Modifier.fillMaxWidth(),
+                maxLines = 4,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        val clip = clipboard?.primaryClip?.takeIf { it.itemCount > 0 }
+                            ?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
+                        if (clip.isNotEmpty()) {
+                            pairingTokenInput = clip
                             pairingTokenError = null
-                        },
-                        label = { Text(stringResource(R.string.sync_pairing_secret_label)) },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Password,
-                            autoCorrectEnabled = false,
-                            imeAction = ImeAction.Done,
-                        ),
-                    )
-                    OutlinedTextField(
-                        value = overrideProviderSecretInput,
-                        onValueChange = { overrideProviderSecretInput = it },
-                        label = { Text(stringResource(R.string.sync_pairing_override_secret_label)) },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Password,
-                            autoCorrectEnabled = false,
-                            imeAction = ImeAction.Done,
-                        ),
-                    )
-                }
-                (pairingTokenError ?: externalError)?.let { err ->
-                    Text(text = err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        }
+                    },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                 ) {
-                    Icon(
-                        Icons.Rounded.Info,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        text = stringResource(
-                            if (isEncryptedV3) R.string.sync_pairing_v3_security_note else R.string.sync_pairing_security_note,
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(stringResource(R.string.sync_paste_from_clipboard))
+                }
+                OutlinedButton(
+                    onClick = { qrImageLauncher.launch("image/*") },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                    Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(stringResource(R.string.sync_import_qr_image))
+                }
+                OutlinedButton(
+                    onClick = {
+                        val granted = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.CAMERA,
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (granted) {
+                            hasCameraPermission = true
+                            cameraPermissionPermanentlyDenied = false
+                            showLiveQrScanner = true
+                        } else {
+                            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                        }
+                    },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                    Icon(Icons.Rounded.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(stringResource(R.string.sync_scan_qr_camera))
+                }
+                if (cameraPermissionPermanentlyDenied && !hasCameraPermission) {
+                    OutlinedButton(
+                        onClick = {
+                            val intent = Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.fromParts("package", context.packageName, null),
+                            )
+                            runCatching { context.startActivity(intent) }
+                        },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        Text(stringResource(R.string.sync_open_app_settings))
+                    }
                 }
             }
-        },
-        confirmButton = {
+            if (isEncryptedV3) {
+                OutlinedTextField(
+                    value = pairingSecretInput,
+                    onValueChange = {
+                        pairingSecretInput = it
+                        pairingTokenError = null
+                    },
+                    label = { Text(stringResource(R.string.sync_pairing_secret_label)) },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false,
+                        imeAction = ImeAction.Done,
+                    ),
+                )
+                OutlinedTextField(
+                    value = overrideProviderSecretInput,
+                    onValueChange = { overrideProviderSecretInput = it },
+                    label = { Text(stringResource(R.string.sync_pairing_override_secret_label)) },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false,
+                        imeAction = ImeAction.Done,
+                    ),
+                )
+            }
+            (pairingTokenError ?: externalError)?.let { err ->
+                Text(text = err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    Icons.Rounded.Info,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = stringResource(
+                        if (isEncryptedV3) R.string.sync_pairing_v3_security_note else R.string.sync_pairing_security_note,
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+        ) {
+            TextButton(onClick = dismissWithAnimation, enabled = !busy) {
+                Text(stringResource(R.string.action_cancel))
+            }
             Button(
                 onClick = submitImport,
                 enabled = !busy && pairingTokenInput.isNotBlank() && (!isEncryptedV3 || pairingSecretInput.isNotBlank()),
@@ -363,13 +436,8 @@ internal fun ImportPairingCodeDialog(
                     ),
                 )
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.action_cancel))
-            }
-        },
-    )
+        }
+    }
 
     if (showLiveQrScanner) {
         SyncLiveQrScannerDialog(
@@ -397,12 +465,14 @@ private fun SyncLiveQrScannerDialog(
                 mapOf(
                     DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
                     DecodeHintType.TRY_HARDER to true,
+                    DecodeHintType.ALSO_INVERTED to true,
                 ),
             )
         }
     }
-    var scanHandled by remember { mutableStateOf(false) }
+    val scanHandled = remember { AtomicBoolean(false) }
     var disposed by remember { mutableStateOf(false) }
+    var cameraError by remember { mutableStateOf(false) }
     var activeCameraProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
 
     androidx.compose.runtime.DisposableEffect(Unit) {
@@ -413,35 +483,37 @@ private fun SyncLiveQrScannerDialog(
         }
     }
 
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 6.dp,
+    SonaSnapSheet(
+        onDismissRequest = onDismiss,
+        title = stringResource(R.string.sync_scan_qr_camera),
+    ) { dismissWithAnimation ->
+        Column(
             modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Column(
-                modifier = Modifier.padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
+            Text(
+                text = stringResource(R.string.sync_scan_qr_live_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(280.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = stringResource(R.string.sync_scan_qr_camera),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = stringResource(R.string.sync_scan_qr_live_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(280.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerHighest),
-                ) {
+                if (cameraError) {
+                    Text(
+                        text = stringResource(R.string.sync_qr_camera_unavailable),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(16.dp),
+                    )
+                } else {
                     AndroidView(
                         factory = { ctx ->
                             val previewView = PreviewView(ctx).apply {
@@ -451,55 +523,64 @@ private fun SyncLiveQrScannerDialog(
                                 )
                                 scaleType = PreviewView.ScaleType.FILL_CENTER
                             }
-                            val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
-                            cameraProviderFuture.addListener(
-                                {
-                                    if (disposed) return@addListener
-                                    val cameraProvider = runCatching { cameraProviderFuture.get() }.getOrNull()
-                                        ?: return@addListener
-                                    activeCameraProvider = cameraProvider
-                                    val preview = Preview.Builder().build().also {
-                                        it.surfaceProvider = previewView.surfaceProvider
-                                    }
-                                    val analysis = ImageAnalysis.Builder()
-                                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                                        .build()
-                                    analysis.setAnalyzer(cameraExecutor) { imageProxy ->
-                                        if (!scanHandled) {
-                                            val decoded = decodeQrFromImageProxy(imageProxy, reader)
-                                            if (!decoded.isNullOrBlank()) {
-                                                scanHandled = true
-                                                ContextCompat.getMainExecutor(ctx).execute {
-                                                    onScanned(decoded)
+                            runCatching {
+                                val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
+                                cameraProviderFuture.addListener(
+                                    {
+                                        if (disposed) return@addListener
+                                        val cameraProvider = runCatching { cameraProviderFuture.get() }.getOrNull()
+                                        if (cameraProvider == null) {
+                                            cameraError = true
+                                            return@addListener
+                                        }
+                                        activeCameraProvider = cameraProvider
+                                        val preview = Preview.Builder().build().also {
+                                            it.surfaceProvider = previewView.surfaceProvider
+                                        }
+                                        val analysis = ImageAnalysis.Builder()
+                                            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                                            .build()
+                                        analysis.setAnalyzer(cameraExecutor) { imageProxy ->
+                                            if (!scanHandled.get()) {
+                                                val decoded = decodeQrFromImageProxy(imageProxy, reader)
+                                                if (!decoded.isNullOrBlank() && scanHandled.compareAndSet(false, true)) {
+                                                    ContextCompat.getMainExecutor(ctx).execute {
+                                                        onScanned(decoded)
+                                                    }
                                                 }
                                             }
+                                            imageProxy.close()
                                         }
-                                        imageProxy.close()
-                                    }
-                                    runCatching {
-                                        cameraProvider.unbindAll()
-                                        cameraProvider.bindToLifecycle(
-                                            lifecycleOwner,
-                                            CameraSelector.DEFAULT_BACK_CAMERA,
-                                            preview,
-                                            analysis,
-                                        )
-                                    }
-                                },
-                                ContextCompat.getMainExecutor(ctx),
-                            )
+                                        val bound = runCatching {
+                                            cameraProvider.unbindAll()
+                                            cameraProvider.bindToLifecycle(
+                                                lifecycleOwner,
+                                                CameraSelector.DEFAULT_BACK_CAMERA,
+                                                preview,
+                                                analysis,
+                                            )
+                                        }
+                                        if (bound.isFailure) {
+                                            cameraError = true
+                                        }
+                                    },
+                                    ContextCompat.getMainExecutor(ctx),
+                                )
+                            }.onFailure {
+                                cameraError = true
+                            }
                             previewView
                         },
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                ) {
-                    TextButton(onClick = onDismiss) {
-                        Text(stringResource(R.string.action_cancel))
-                    }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                TextButton(onClick = dismissWithAnimation) {
+                    Text(stringResource(R.string.action_cancel))
                 }
             }
         }
@@ -559,232 +640,252 @@ internal fun PairNewDeviceDialog(
     var copiedNotice by remember { mutableStateOf(false) }
 
     val displayedToken = pairingBundle?.token.orEmpty()
-    val qrBitmap = remember(displayedToken) { generateQrImageBitmap(displayedToken) }
+    val qrBitmap by produceState<ImageBitmap?>(initialValue = null, displayedToken) {
+        value = if (displayedToken.isBlank()) {
+            null
+        } else {
+            withContext(Dispatchers.Default) {
+                generateQrImageBitmap(displayedToken)
+            }
+        }
+    }
 
     val closeDialog = {
         onConsumePairingBundle()
         onDismiss()
     }
 
-    AlertDialog(
+    SonaSnapSheet(
         onDismissRequest = closeDialog,
-        title = { Text(stringResource(R.string.sync_pair_device_modal_title)) },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(
-                    text = stringResource(R.string.sync_pair_device_desc),
-                    style = MaterialTheme.typography.bodySmall,
-                )
+        title = stringResource(R.string.sync_pair_device_modal_title),
+        dismissible = !busy,
+        secure = pairingBundle != null,
+    ) { dismissWithAnimation ->
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 460.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.sync_pair_device_desc),
+                style = MaterialTheme.typography.bodySmall,
+            )
 
-                Surface(
-                    shape = SonaCardDefaults.SubGroupShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        if (pairingInfo?.providerId == "s3" || pairingInfo?.endpoint != null) {
-                            pairingInfo.endpoint?.let {
-                                Text(stringResource(R.string.sync_pair_summary_endpoint, it), style = MaterialTheme.typography.bodySmall)
-                            }
-                            pairingInfo.bucket?.let {
-                                Text(stringResource(R.string.sync_pair_summary_bucket, it), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
-                            }
-                        } else {
-                            pairingInfo?.serverUrl?.let {
-                                Text(stringResource(R.string.sync_pair_summary_server, it), style = MaterialTheme.typography.bodySmall)
-                            }
-                            pairingInfo?.username?.let {
-                                Text(stringResource(R.string.sync_pair_summary_username, it), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
-                            }
+            Surface(
+                shape = SonaCardDefaults.SubGroupShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (pairingInfo?.providerId == "s3" || pairingInfo?.endpoint != null) {
+                        pairingInfo.endpoint?.let {
+                            Text(stringResource(R.string.sync_pair_summary_endpoint, it), style = MaterialTheme.typography.bodySmall)
                         }
-                        vaultId?.let {
-                            Text(stringResource(R.string.sync_pair_summary_vault, it), style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                        pairingInfo.bucket?.let {
+                            Text(stringResource(R.string.sync_pair_summary_bucket, it), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                        }
+                    } else {
+                        pairingInfo?.serverUrl?.let {
+                            Text(stringResource(R.string.sync_pair_summary_server, it), style = MaterialTheme.typography.bodySmall)
+                        }
+                        pairingInfo?.username?.let {
+                            Text(stringResource(R.string.sync_pair_summary_username, it), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
                         }
                     }
+                    vaultId?.let {
+                        Text(stringResource(R.string.sync_pair_summary_vault, it), style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                    }
                 }
+            }
 
-                if (onCreatePairingBundle != null) {
-                    LiquidSegmentedControl(
-                        items = listOf(PairingSecretMode.PIN, PairingSecretMode.MASTER_PASSWORD),
-                        selectedItem = secretMode,
-                        onItemSelected = { mode ->
-                            if (secretMode != mode) {
-                                secretMode = mode
+            if (onCreatePairingBundle != null) {
+                LiquidSegmentedControl(
+                    items = listOf(PairingSecretMode.PIN, PairingSecretMode.MASTER_PASSWORD),
+                    selectedItem = secretMode,
+                    onItemSelected = { mode ->
+                        if (secretMode != mode) {
+                            secretMode = mode
+                            onConsumePairingBundle()
+                        }
+                    },
+                    labelProvider = { mode ->
+                        stringResource(
+                            if (mode == PairingSecretMode.PIN) {
+                                R.string.sync_pairing_mode_pin
+                            } else {
+                                R.string.sync_pairing_mode_master
+                            },
+                        )
+                    },
+                    enabled = !busy,
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(
+                        checked = includeProviderSecret,
+                        onCheckedChange = {
+                            if (includeProviderSecret != it) {
+                                includeProviderSecret = it
                                 onConsumePairingBundle()
                             }
                         },
-                        labelProvider = { mode ->
-                            stringResource(
-                                if (mode == PairingSecretMode.PIN) {
-                                    R.string.sync_pairing_mode_pin
-                                } else {
-                                    R.string.sync_pairing_mode_master
-                                },
-                            )
-                        },
                         enabled = !busy,
                     )
+                    Text(
+                        text = stringResource(R.string.sync_pairing_include_provider_secret),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
 
-                    Row(
+                if (secretMode == PairingSecretMode.MASTER_PASSWORD) {
+                    OutlinedTextField(
+                        value = masterPasswordInput,
+                        onValueChange = { masterPasswordInput = it },
+                        label = { Text(stringResource(R.string.sync_master_password)) },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            autoCorrectEnabled = false,
+                        ),
+                        singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
+                    )
+                }
+
+                Button(
+                    onClick = {
+                        copiedNotice = false
+                        onCreatePairingBundle(
+                            secretMode,
+                            includeProviderSecret,
+                            if (secretMode == PairingSecretMode.MASTER_PASSWORD) masterPasswordInput else null,
+                        )
+                    },
+                    enabled = !busy && (secretMode == PairingSecretMode.PIN || masterPasswordInput.isNotBlank()),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    if (busy) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                    Text(stringResource(R.string.sync_generate_pairing_code_btn))
+                }
+
+                if (secretMode == PairingSecretMode.PIN) {
+                    Row(
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Checkbox(
-                            checked = includeProviderSecret,
-                            onCheckedChange = {
-                                if (includeProviderSecret != it) {
-                                    includeProviderSecret = it
-                                    onConsumePairingBundle()
-                                }
-                            },
-                            enabled = !busy,
+                        Icon(
+                            Icons.Rounded.Info,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp),
                         )
                         Text(
-                            text = stringResource(R.string.sync_pairing_include_provider_secret),
+                            text = stringResource(R.string.sync_pairing_pin_ephemeral_note),
                             style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-
-                    if (secretMode == PairingSecretMode.MASTER_PASSWORD) {
-                        OutlinedTextField(
-                            value = masterPasswordInput,
-                            onValueChange = { masterPasswordInput = it },
-                            label = { Text(stringResource(R.string.sync_master_password)) },
-                            visualTransformation = PasswordVisualTransformation(),
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-
-                    Button(
-                        onClick = {
-                            copiedNotice = false
-                            onCreatePairingBundle(
-                                secretMode,
-                                includeProviderSecret,
-                                if (secretMode == PairingSecretMode.MASTER_PASSWORD) masterPasswordInput else null,
-                            )
-                        },
-                        enabled = !busy && (secretMode == PairingSecretMode.PIN || masterPasswordInput.isNotBlank()),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        if (busy) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimary,
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                        }
-                        Text(stringResource(R.string.sync_generate_pairing_code_btn))
-                    }
-
-                    if (secretMode == PairingSecretMode.PIN) {
-                        Row(
-                            verticalAlignment = Alignment.Top,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Icon(
-                                Icons.Rounded.Info,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Text(
-                                text = stringResource(R.string.sync_pairing_pin_ephemeral_note),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
                 }
-
-                pairingBundle?.pin?.let { pin ->
-                    Surface(
-                        shape = SonaCardDefaults.SubGroupShape,
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.sync_pairing_pin_label),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            )
-                            Text(
-                                text = pin,
-                                style = MaterialTheme.typography.headlineMedium,
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            )
-                        }
-                    }
-                }
-
-                if (qrBitmap != null) {
-                    Box(
-                        modifier = Modifier.fillMaxWidth(),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            modifier = Modifier
-                                .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp))
-                                .padding(8.dp),
-                        ) {
-                            Image(
-                                bitmap = qrBitmap,
-                                contentDescription = stringResource(R.string.sync_pairing_qr_alt),
-                                modifier = Modifier.size(180.dp),
-                            )
-                        }
-                    }
-                }
-
-                if (displayedToken.isNotBlank()) {
-                    OutlinedTextField(
-                        value = displayedToken,
-                        onValueChange = {},
-                        readOnly = true,
-                        label = { Text(stringResource(R.string.sync_pairing_token_label)) },
-                        modifier = Modifier.fillMaxWidth(),
-                        maxLines = 4,
-                    )
-
-                    Button(
-                        onClick = {
-                            copyToClipboard(clipboard, "Sona Pairing Code", displayedToken, sensitive = true)
-                            copiedNotice = true
-                        },
-                    ) {
-                        Icon(if (copiedNotice) Icons.Rounded.Check else Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(stringResource(if (copiedNotice) R.string.sync_copied else R.string.sync_copy_pairing_token))
-                    }
-                }
-
-                HorizontalDivider()
-
-                Text(stringResource(R.string.sync_pair_step_1), style = MaterialTheme.typography.bodySmall)
-                Text(stringResource(R.string.sync_pair_step_2), style = MaterialTheme.typography.bodySmall)
-                Text(stringResource(R.string.sync_pair_step_3), style = MaterialTheme.typography.bodySmall)
             }
-        },
-        confirmButton = {
-            TextButton(onClick = closeDialog) {
+
+            pairingBundle?.pin?.let { pin ->
+                Surface(
+                    shape = SonaCardDefaults.SubGroupShape,
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.sync_pairing_pin_label),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                        Text(
+                            text = pin,
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                    }
+                }
+            }
+
+            qrBitmap?.let { bitmap ->
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier
+                            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp))
+                            .padding(8.dp),
+                    ) {
+                        Image(
+                            bitmap = bitmap,
+                            contentDescription = stringResource(R.string.sync_pairing_qr_alt),
+                            modifier = Modifier.size(180.dp),
+                        )
+                    }
+                }
+            }
+
+            if (displayedToken.isNotBlank()) {
+                OutlinedTextField(
+                    value = displayedToken,
+                    onValueChange = {},
+                    readOnly = true,
+                    label = { Text(stringResource(R.string.sync_pairing_token_label)) },
+                    modifier = Modifier.fillMaxWidth(),
+                    maxLines = 4,
+                )
+
+                Button(
+                    onClick = {
+                        copyToClipboard(clipboard, "Sona Pairing Code", displayedToken, sensitive = true)
+                        copiedNotice = true
+                    },
+                ) {
+                    Icon(if (copiedNotice) Icons.Rounded.Check else Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(stringResource(if (copiedNotice) R.string.sync_copied else R.string.sync_copy_pairing_token))
+                }
+            }
+
+            HorizontalDivider()
+
+            Text(stringResource(R.string.sync_pair_step_1), style = MaterialTheme.typography.bodySmall)
+            Text(stringResource(R.string.sync_pair_step_2), style = MaterialTheme.typography.bodySmall)
+            Text(stringResource(R.string.sync_pair_step_3), style = MaterialTheme.typography.bodySmall)
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+        ) {
+            TextButton(onClick = dismissWithAnimation, enabled = !busy) {
                 Text(stringResource(R.string.action_close))
             }
-        },
-    )
+        }
+    }
 }
 
 private fun generateQrImageBitmap(content: String, sizePx: Int = 512): ImageBitmap? {
@@ -818,76 +919,82 @@ internal fun MultiVaultSelectionDialog(
     var selectedVaultToJoin by remember(vaults) { mutableStateOf(vaults.firstOrNull()?.vaultId ?: "default") }
     var isCreatingNew by remember(vaults, allowCreateNew) { mutableStateOf(false) }
 
-    AlertDialog(
+    SonaSnapSheet(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.sync_multi_vault_title)) },
-        text = {
-            Column(
-                modifier = Modifier.selectableGroup(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = stringResource(R.string.sync_multi_vault_desc),
-                    style = MaterialTheme.typography.bodySmall,
-                )
+        title = stringResource(R.string.sync_multi_vault_title),
+    ) { dismissWithAnimation ->
+        Column(
+            modifier = Modifier.selectableGroup(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.sync_multi_vault_desc),
+                style = MaterialTheme.typography.bodySmall,
+            )
 
-                vaults.forEach { v ->
-                    val selected = !isCreatingNew && selectedVaultToJoin == v.vaultId
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .selectable(
-                                selected = selected,
-                                role = Role.RadioButton,
-                                onClick = {
-                                    isCreatingNew = false
-                                    selectedVaultToJoin = v.vaultId
-                                },
-                            )
-                            .padding(horizontal = 6.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RadioButton(
+            vaults.forEach { v ->
+                val selected = !isCreatingNew && selectedVaultToJoin == v.vaultId
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .selectable(
                             selected = selected,
-                            onClick = null,
+                            role = Role.RadioButton,
+                            onClick = {
+                                isCreatingNew = false
+                                selectedVaultToJoin = v.vaultId
+                            },
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Column {
-                            Text(v.vaultId, fontWeight = FontWeight.Medium, fontFamily = FontFamily.Monospace)
-                            Text(
-                                text = stringResource(R.string.sync_preset_value, stringResource(v.preset.labelRes())),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
-
-                if (allowCreateNew) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .selectable(
-                                selected = isCreatingNew,
-                                role = Role.RadioButton,
-                                onClick = { isCreatingNew = true },
-                            )
-                            .padding(horizontal = 6.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RadioButton(
-                            selected = isCreatingNew,
-                            onClick = null,
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(
+                        selected = selected,
+                        onClick = null,
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column {
+                        Text(v.vaultId, fontWeight = FontWeight.Medium, fontFamily = FontFamily.Monospace)
+                        Text(
+                            text = stringResource(R.string.sync_preset_value, stringResource(v.preset.labelRes())),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(stringResource(R.string.sync_create_new_vault_option), fontWeight = FontWeight.Medium)
                     }
                 }
             }
-        },
-        confirmButton = {
+
+            if (allowCreateNew) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .selectable(
+                            selected = isCreatingNew,
+                            role = Role.RadioButton,
+                            onClick = { isCreatingNew = true },
+                        )
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(
+                        selected = isCreatingNew,
+                        onClick = null,
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(stringResource(R.string.sync_create_new_vault_option), fontWeight = FontWeight.Medium)
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+        ) {
+            TextButton(onClick = dismissWithAnimation) {
+                Text(stringResource(R.string.action_cancel))
+            }
             Button(
                 onClick = {
                     if (allowCreateNew && isCreatingNew) onCreateNew() else onJoinSelected(selectedVaultToJoin)
@@ -895,13 +1002,8 @@ internal fun MultiVaultSelectionDialog(
             ) {
                 Text(stringResource(if (allowCreateNew && isCreatingNew) R.string.sync_create else R.string.sync_join_selected_vault))
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.action_cancel))
-            }
-        },
-    )
+        }
+    }
 }
 
 @Composable
@@ -909,23 +1011,13 @@ internal fun DisconnectConfirmDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.sync_disconnect)) },
-        text = { Text(stringResource(R.string.sync_disconnect_warning)) },
-        confirmButton = {
-            Button(
-                onClick = onConfirm,
-                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-            ) {
-                Text(stringResource(R.string.sync_disconnect))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.action_cancel))
-            }
-        },
+    SonaConfirmSheet(
+        title = stringResource(R.string.sync_disconnect),
+        message = stringResource(R.string.sync_disconnect_warning),
+        confirmText = stringResource(R.string.sync_disconnect),
+        destructive = true,
+        onConfirm = onConfirm,
+        onDismiss = onDismiss,
     )
 }
 
@@ -935,27 +1027,15 @@ internal fun ShrinkPresetConfirmDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.sync_shrink_title)) },
-        text = {
-            Text(
-                stringResource(
-                    R.string.sync_shrink_confirm,
-                    stringResource(targetPreset.labelRes()),
-                ),
-            )
-        },
-        confirmButton = {
-            Button(onClick = onConfirm) {
-                Text(stringResource(R.string.sync_apply_preset))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.action_cancel))
-            }
-        },
+    SonaConfirmSheet(
+        title = stringResource(R.string.sync_shrink_title),
+        message = stringResource(
+            R.string.sync_shrink_confirm,
+            stringResource(targetPreset.labelRes()),
+        ),
+        confirmText = stringResource(R.string.sync_apply_preset),
+        onConfirm = onConfirm,
+        onDismiss = onDismiss,
     )
 }
 
@@ -967,11 +1047,12 @@ internal fun JoinPreviewConfirmDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
-    AlertDialog(
+    SonaSnapSheet(
         onDismissRequest = { if (!busy) onDismiss() },
-        title = { Text(stringResource(R.string.sync_join_preview_title)) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        title = stringResource(R.string.sync_join_preview_title),
+        dismissible = !busy,
+    ) { dismissWithAnimation ->
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     text = stringResource(R.string.sync_join_preview_desc, vaultId),
                     style = MaterialTheme.typography.bodySmall,
@@ -1000,19 +1081,20 @@ internal fun JoinPreviewConfirmDialog(
                         )
                     }
                 }
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+        ) {
+            TextButton(onClick = dismissWithAnimation, enabled = !busy) {
+                Text(stringResource(R.string.action_cancel))
             }
-        },
-        confirmButton = {
             Button(onClick = onConfirm, enabled = !busy) {
                 Text(stringResource(R.string.sync_confirm_merge_join))
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !busy) {
-                Text(stringResource(R.string.action_cancel))
-            }
-        },
-    )
+        }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -1038,26 +1120,29 @@ internal fun RecoveryKeyBackupDialog(
         }
     }
 
-    AlertDialog(
+    SonaSnapSheet(
         onDismissRequest = {},
-        title = {
+        title = stringResource(R.string.sync_backup_wizard_title),
+        dismissible = false,
+        secure = true,
+    ) { _ ->
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 460.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(Icons.Rounded.Key, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                Text(stringResource(R.string.sync_backup_wizard_title))
-            }
-        },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
                 Text(
                     text = stringResource(R.string.sync_backup_wizard_desc),
                     style = MaterialTheme.typography.bodySmall,
                 )
+            }
                 Surface(
                     shape = SonaCardDefaults.SubGroupShape,
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -1117,14 +1202,16 @@ internal fun RecoveryKeyBackupDialog(
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
-            }
-        },
-        confirmButton = {
-            Button(onClick = onAcknowledge, enabled = confirmedSaved) {
-                Text(stringResource(R.string.sync_backup_wizard_done))
-            }
-        },
-    )
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+        Button(
+            onClick = onAcknowledge,
+            enabled = confirmedSaved,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(stringResource(R.string.sync_backup_wizard_done))
+        }
+    }
 }
 
 @Composable
@@ -1158,117 +1245,135 @@ internal fun EditStorageProviderDialog(
         }
     }
 
-    AlertDialog(
+    SonaSnapSheet(
         onDismissRequest = { if (!busy) onDismiss() },
-        title = { Text(stringResource(R.string.sync_edit_storage_title)) },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                if (isS3) {
-                    OutlinedTextField(
-                        value = s3Endpoint,
-                        onValueChange = { s3Endpoint = it; validationErrorRes = null; submitted = false },
-                        label = { Text(stringResource(R.string.sync_s3_endpoint)) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = s3Region,
-                        onValueChange = { s3Region = it; validationErrorRes = null; submitted = false },
-                        label = { Text(stringResource(R.string.sync_s3_region)) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = s3Bucket,
-                        onValueChange = { s3Bucket = it; validationErrorRes = null; submitted = false },
-                        label = { Text(stringResource(R.string.sync_s3_bucket)) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = s3Root,
-                        onValueChange = { s3Root = it; validationErrorRes = null; submitted = false },
-                        label = { Text(stringResource(R.string.sync_remote_root)) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = s3AccessKeyId,
-                        onValueChange = { s3AccessKeyId = it; validationErrorRes = null; submitted = false },
-                        label = { Text(stringResource(R.string.sync_s3_access_key_id)) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = s3SecretKey,
-                        onValueChange = { s3SecretKey = it; validationErrorRes = null; submitted = false },
-                        label = { Text(stringResource(R.string.sync_s3_secret_access_key)) },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = stringResource(R.string.sync_s3_force_path_style),
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        Switch(checked = s3ForcePathStyle, onCheckedChange = { s3ForcePathStyle = it })
-                    }
-                } else {
-                    OutlinedTextField(
-                        value = serverUrl,
-                        onValueChange = { serverUrl = it; validationErrorRes = null; submitted = false },
-                        label = { Text(stringResource(R.string.sync_server_url)) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = webDavRoot,
-                        onValueChange = { webDavRoot = it; validationErrorRes = null; submitted = false },
-                        label = { Text(stringResource(R.string.sync_remote_root)) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = username,
-                        onValueChange = { username = it; validationErrorRes = null; submitted = false },
-                        label = { Text(stringResource(R.string.sync_username)) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = webDavPassword,
-                        onValueChange = { webDavPassword = it; validationErrorRes = null; submitted = false },
-                        label = { Text(stringResource(R.string.sync_provider_password)) },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                validationErrorRes?.let { err ->
+        title = stringResource(R.string.sync_edit_storage_title),
+        dismissible = !busy,
+    ) { dismissWithAnimation ->
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 460.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (isS3) {
+                OutlinedTextField(
+                    value = s3Endpoint,
+                    onValueChange = { s3Endpoint = it; validationErrorRes = null; submitted = false },
+                    label = { Text(stringResource(R.string.sync_s3_endpoint)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = s3Region,
+                    onValueChange = { s3Region = it; validationErrorRes = null; submitted = false },
+                    label = { Text(stringResource(R.string.sync_s3_region)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = s3Bucket,
+                    onValueChange = { s3Bucket = it; validationErrorRes = null; submitted = false },
+                    label = { Text(stringResource(R.string.sync_s3_bucket)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = s3Root,
+                    onValueChange = { s3Root = it; validationErrorRes = null; submitted = false },
+                    label = { Text(stringResource(R.string.sync_remote_root)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = s3AccessKeyId,
+                    onValueChange = { s3AccessKeyId = it; validationErrorRes = null; submitted = false },
+                    label = { Text(stringResource(R.string.sync_s3_access_key_id)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = s3SecretKey,
+                    onValueChange = { s3SecretKey = it; validationErrorRes = null; submitted = false },
+                    label = { Text(stringResource(R.string.sync_s3_secret_access_key)) },
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false,
+                    ),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
-                        text = stringResource(err),
-                        color = MaterialTheme.colorScheme.error,
+                        text = stringResource(R.string.sync_s3_force_path_style),
                         style = MaterialTheme.typography.bodySmall,
                     )
+                    Switch(checked = s3ForcePathStyle, onCheckedChange = { s3ForcePathStyle = it })
                 }
-                if (submitted && !busy && !errorMessage.isNullOrBlank()) {
-                    Text(
-                        text = errorMessage,
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
+            } else {
+                OutlinedTextField(
+                    value = serverUrl,
+                    onValueChange = { serverUrl = it; validationErrorRes = null; submitted = false },
+                    label = { Text(stringResource(R.string.sync_server_url)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = webDavRoot,
+                    onValueChange = { webDavRoot = it; validationErrorRes = null; submitted = false },
+                    label = { Text(stringResource(R.string.sync_remote_root)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = username,
+                    onValueChange = { username = it; validationErrorRes = null; submitted = false },
+                    label = { Text(stringResource(R.string.sync_username)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = webDavPassword,
+                    onValueChange = { webDavPassword = it; validationErrorRes = null; submitted = false },
+                    label = { Text(stringResource(R.string.sync_provider_password)) },
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false,
+                    ),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
-        },
-        confirmButton = {
+            validationErrorRes?.let { err ->
+                Text(
+                    text = stringResource(err),
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            if (submitted && !busy && !errorMessage.isNullOrBlank()) {
+                Text(
+                    text = errorMessage,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+        ) {
+            TextButton(onClick = dismissWithAnimation, enabled = !busy) {
+                Text(stringResource(R.string.action_cancel))
+            }
             Button(
                 enabled = !busy,
                 onClick = {
@@ -1311,13 +1416,47 @@ internal fun EditStorageProviderDialog(
             ) {
                 Text(stringResource(R.string.action_save))
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !busy) {
-                Text(stringResource(R.string.action_cancel))
+        }
+    }
+}
+
+private fun decodeSampledBitmap(
+    context: Context,
+    uri: Uri,
+    maxDimensionPx: Int,
+): Bitmap? {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        return ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->
+            val maxDim = maxOf(info.size.width, info.size.height)
+            if (maxDim > maxDimensionPx && maxDim > 0) {
+                val scale = maxDimensionPx.toFloat() / maxDim.toFloat()
+                decoder.setTargetSize(
+                    (info.size.width * scale).toInt().coerceAtLeast(1),
+                    (info.size.height * scale).toInt().coerceAtLeast(1),
+                )
             }
-        },
-    )
+            decoder.isMutableRequired = false
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        }
+    }
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    context.contentResolver.openInputStream(uri)?.use { input ->
+        BitmapFactory.decodeStream(input, null, bounds)
+    } ?: return null
+    var sampleSize = 1
+    while (
+        bounds.outWidth / sampleSize > maxDimensionPx ||
+        bounds.outHeight / sampleSize > maxDimensionPx
+    ) {
+        sampleSize *= 2
+    }
+    val decodeOpts = BitmapFactory.Options().apply {
+        inSampleSize = sampleSize
+        inPreferredConfig = Bitmap.Config.ARGB_8888
+    }
+    return context.contentResolver.openInputStream(uri)?.use { input ->
+        BitmapFactory.decodeStream(input, null, decodeOpts)
+    }
 }
 
 internal fun decodeQrCodeFromBitmap(bitmap: Bitmap): String? = runCatching {
@@ -1326,15 +1465,28 @@ internal fun decodeQrCodeFromBitmap(bitmap: Bitmap): String? = runCatching {
     } else {
         bitmap.copy(Bitmap.Config.ARGB_8888, false)
     }
-    val width = softwareBitmap.width
-    val height = softwareBitmap.height
-    val pixels = IntArray(width * height)
-    softwareBitmap.getPixels(pixels, 0, width, 0, 0, width, height)
-    val source = RGBLuminanceSource(width, height, pixels)
-    val binaryBitmap = BinaryBitmap(HybridBinarizer(source))
-    val hints = mapOf(
-        DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
-        DecodeHintType.TRY_HARDER to true,
-    )
-    MultiFormatReader().decode(binaryBitmap, hints).text
+    try {
+        val width = softwareBitmap.width
+        val height = softwareBitmap.height
+        val pixels = IntArray(width * height)
+        softwareBitmap.getPixels(pixels, 0, width, 0, 0, width, height)
+        val source = RGBLuminanceSource(width, height, pixels)
+        val binaryBitmap = BinaryBitmap(HybridBinarizer(source))
+        val hints = mapOf(
+            DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
+            DecodeHintType.TRY_HARDER to true,
+            DecodeHintType.ALSO_INVERTED to true,
+        )
+        MultiFormatReader().decode(binaryBitmap, hints).text
+    } finally {
+        if (softwareBitmap !== bitmap && !softwareBitmap.isRecycled) {
+            softwareBitmap.recycle()
+        }
+    }
 }.getOrNull()
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}

@@ -10,13 +10,17 @@ import com.sona.android.application.sync.SyncCreateResult
 import com.sona.android.application.sync.SyncError
 import com.sona.android.application.sync.SyncJoinPreview
 import com.sona.android.application.sync.SyncLifecycleState
+import com.sona.android.application.sync.SyncPolicy
 import com.sona.android.application.sync.SyncPort
 import com.sona.android.application.sync.SyncPreset
 import com.sona.android.application.sync.SyncProviderConfig
 import com.sona.android.application.sync.SyncRunResult
 import com.sona.android.application.sync.SyncStatus
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SyncWorkerPolicyTest {
@@ -66,10 +70,75 @@ class SyncWorkerPolicyTest {
     }
 
     @Test
+    fun `worker propagates CancellationException from status and runWithTrigger`() = runTest {
+        val statusCancelled = FakeSyncPort(
+            current = status(SyncLifecycleState.IDLE),
+            statusFailure = CancellationException("status cancelled"),
+        )
+        val statusError = runCatching { runSyncWork(statusCancelled) }.exceptionOrNull()
+        assertTrue(statusError is CancellationException)
+
+        val runCancelled = FakeSyncPort(
+            current = status(SyncLifecycleState.IDLE),
+            runFailure = CancellationException("run cancelled"),
+        )
+        val runError = runCatching { runSyncWork(runCancelled) }.exceptionOrNull()
+        assertTrue(runError is CancellationException)
+    }
+
+    @Test
     fun `sync work requires a connected network and supports wifi-only constraint`() {
         assertEquals(NetworkType.CONNECTED, syncNetworkConstraints().requiredNetworkType)
         assertEquals(NetworkType.CONNECTED, syncNetworkConstraints(wifiOnly = false).requiredNetworkType)
         assertEquals(NetworkType.UNMETERED, syncNetworkConstraints(wifiOnly = true).requiredNetworkType)
+    }
+
+    @Test
+    fun `foreground resume sync respects autoSyncEnabled, non-retryable errors, and debounce`() {
+        val idle = status(SyncLifecycleState.IDLE)
+        val nonRetryableError = status(SyncLifecycleState.ERROR, retryable = false)
+        val retryableError = status(SyncLifecycleState.ERROR, retryable = true)
+
+        assertFalse(
+            shouldTriggerForegroundResumeSync(
+                status = idle,
+                policy = SyncPolicy(autoSyncEnabled = false),
+                nowElapsedMs = 60_000L,
+                lastTriggeredElapsedMs = null,
+            ),
+        )
+        assertFalse(
+            shouldTriggerForegroundResumeSync(
+                status = nonRetryableError,
+                policy = SyncPolicy(autoSyncEnabled = true),
+                nowElapsedMs = 60_000L,
+                lastTriggeredElapsedMs = null,
+            ),
+        )
+        assertTrue(
+            shouldTriggerForegroundResumeSync(
+                status = retryableError,
+                policy = SyncPolicy(autoSyncEnabled = true),
+                nowElapsedMs = 60_000L,
+                lastTriggeredElapsedMs = null,
+            ),
+        )
+        assertFalse(
+            shouldTriggerForegroundResumeSync(
+                status = idle,
+                policy = SyncPolicy(autoSyncEnabled = true),
+                nowElapsedMs = 70_000L,
+                lastTriggeredElapsedMs = 60_000L,
+            ),
+        )
+        assertTrue(
+            shouldTriggerForegroundResumeSync(
+                status = idle,
+                policy = SyncPolicy(autoSyncEnabled = true),
+                nowElapsedMs = 95_000L,
+                lastTriggeredElapsedMs = 60_000L,
+            ),
+        )
     }
 
     private fun status(state: SyncLifecycleState, retryable: Boolean = false) = SyncStatus(
@@ -87,11 +156,17 @@ class SyncWorkerPolicyTest {
     private class FakeSyncPort(
         private var current: SyncStatus,
         private val failRun: Boolean = false,
+        private val statusFailure: Throwable? = null,
+        private val runFailure: Throwable? = null,
     ) : SyncPort {
         var runCount = 0
-        override suspend fun status() = current
+        override suspend fun status(): SyncStatus {
+            statusFailure?.let { throw it }
+            return current
+        }
         override suspend fun runNow(): SyncRunResult {
             runCount += 1
+            runFailure?.let { throw it }
             if (failRun) {
                 throw IllegalStateException("transient error")
             }

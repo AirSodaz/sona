@@ -65,19 +65,28 @@ internal class RecordingForegroundGateway(
     override val state: StateFlow<LiveRecordingState> = mutableState.asStateFlow()
 
     override suspend fun start() {
-        dispatchCommand(launcher::startRecording)
+        dispatchCommand(launcher::startRecording, reportFailureOnError = true)
     }
 
     override suspend fun stop() {
-        dispatchCommand(launcher::stopRecording)
+        dispatchCommand(
+            launcher::stopRecording,
+            reportFailureOnError = !mutableState.value.isSessionActive(),
+        )
     }
 
     override suspend fun pause() {
-        dispatchCommand(launcher::pauseRecording)
+        dispatchCommand(
+            launcher::pauseRecording,
+            reportFailureOnError = !mutableState.value.isSessionActive(),
+        )
     }
 
     override suspend fun resume() {
-        dispatchCommand(launcher::resumeRecording)
+        dispatchCommand(
+            launcher::resumeRecording,
+            reportFailureOnError = !mutableState.value.isSessionActive(),
+        )
     }
 
     fun attach(sessionState: StateFlow<LiveRecordingState>) {
@@ -114,13 +123,15 @@ internal class RecordingForegroundGateway(
         mutableState.value = serviceFailure()
     }
 
-    private fun dispatchCommand(command: () -> Unit) {
+    private fun dispatchCommand(command: () -> Unit, reportFailureOnError: Boolean = true) {
         try {
             command()
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
-            reportServiceFailure()
+            if (reportFailureOnError) {
+                reportServiceFailure()
+            }
         }
     }
 

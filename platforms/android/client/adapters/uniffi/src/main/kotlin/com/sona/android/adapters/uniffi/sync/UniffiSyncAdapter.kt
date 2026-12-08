@@ -148,8 +148,12 @@ class UniffiSyncAdapter(
         )
         try {
             val created = syncCreateVaultV1(appDataDir, request)
-            val recoveryKey = created.recoveryKey?.reveal()
-            SyncCreateResult(created.vaultId, created.deviceId, recoveryKey, created.status.toApplication())
+            try {
+                val recoveryKey = created.recoveryKey?.reveal()
+                SyncCreateResult(created.vaultId, created.deviceId, recoveryKey, created.status.toApplication())
+            } finally {
+                created.destroy()
+            }
         } finally {
             request.destroy()
         }
@@ -346,11 +350,12 @@ class UniffiSyncAdapter(
             includeProviderSecret = includeProviderSecret,
             masterPassword = masterPassword?.takeIf { it.isNotBlank() }?.let(::FfiSecret),
         )
-        val bundle = syncCreatePairingBundleV1(appDataDir, request)
+        var bundle: FfiPairingBundleV1? = null
         try {
+            bundle = syncCreatePairingBundleV1(appDataDir, request)
             bundle.toApplication()
         } finally {
-            bundle.destroy()
+            bundle?.destroy()
             request.destroy()
         }
     }

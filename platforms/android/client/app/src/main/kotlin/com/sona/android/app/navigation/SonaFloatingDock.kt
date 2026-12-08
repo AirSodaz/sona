@@ -34,7 +34,6 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -234,10 +233,10 @@ fun SonaFloatingDock(
 
             var isScrubbing by remember { mutableStateOf(false) }
             var isSnapAnimating by remember { mutableStateOf(false) }
+            var snapGeneration by remember { mutableIntStateOf(0) }
             val scrubProgressAnim = remember { Animatable(selectedIndex.toFloat()) }
             val jellyStretchAnim = remember { Animatable(0f) }
             var previousSelectedIndex by remember { mutableIntStateOf(selectedIndex) }
-            var scrubVelocityPx by remember { mutableFloatStateOf(0f) }
             var lastCrossedIndex by remember { mutableIntStateOf(selectedIndex) }
             val scope = rememberCoroutineScope()
             val haptic = LocalHapticFeedback.current
@@ -386,6 +385,7 @@ fun SonaFloatingDock(
                                             if (firstRect != null && lastRect != null) {
                                                 change.consume()
                                                 started = true
+                                                snapGeneration += 1
                                                 isSnapAnimating = false
                                                 isScrubbing = true
                                                 startIdx = currentSelectedIndex
@@ -452,7 +452,7 @@ fun SonaFloatingDock(
                                                         lastCrossedIndex = nearest
                                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                     }
-                                                    scrubVelocityPx = velocityTracker.calculateVelocity().x * dirSign
+                                                    val scrubVelocityPx = velocityTracker.calculateVelocity().x * dirSign
                                                     val velSlots = scrubVelocityPx / span
                                                     val jellyTarget = SonaLiquidMotion.computeJellyStretchTarget(velSlots)
                                                     jellyChannel.trySend(jellyTarget)
@@ -472,17 +472,26 @@ fun SonaFloatingDock(
                                         val velocityThresholdPx = with(density) {
                                             SonaLiquidMotion.DOCK_SNAP_VELOCITY_THRESHOLD_DP.dp.toPx()
                                         }
-                                        val targetIdx = SonaLiquidMotion.resolveDockSnapTarget(
-                                            currentProgress = rawProgress.coerceIn(0f, maxIdx),
-                                            velocityPxPerSec = dirVel,
-                                            velocityThresholdPxPerSec = velocityThresholdPx,
-                                            startTabIndex = startIdx,
-                                            tabCount = currentDestinations.size,
-                                        )
+                                        val effectiveProgress = if (completed) {
+                                            rawProgress.coerceIn(0f, maxIdx)
+                                        } else {
+                                            startIdx.toFloat()
+                                        }
+                                        val targetIdx = if (completed) {
+                                            SonaLiquidMotion.resolveDockSnapTarget(
+                                                currentProgress = effectiveProgress,
+                                                velocityPxPerSec = dirVel,
+                                                velocityThresholdPxPerSec = velocityThresholdPx,
+                                                startTabIndex = startIdx,
+                                                tabCount = currentDestinations.size,
+                                            )
+                                        } else {
+                                            startIdx
+                                        }
+                                        val mySnapGeneration = ++snapGeneration
                                         isSnapAnimating = true
                                         isScrubbing = false
-                                        scrubVelocityPx = 0f
-                                        currentOnTabScrubEnd(rawProgress.coerceIn(0f, maxIdx), dirVel, startIdx)
+                                        currentOnTabScrubEnd(effectiveProgress, dirVel, startIdx)
                                         scope.launch {
                                             try {
                                                 scrubProgressAnim.animateTo(
@@ -490,7 +499,9 @@ fun SonaFloatingDock(
                                                     animationSpec = SonaLiquidMotion.spatialSnappy(),
                                                 )
                                             } finally {
-                                                isSnapAnimating = false
+                                                if (snapGeneration == mySnapGeneration) {
+                                                    isSnapAnimating = false
+                                                }
                                             }
                                         }
                                         scope.launch {

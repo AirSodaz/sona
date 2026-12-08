@@ -469,6 +469,41 @@ class AndroidBatchCredentialRepositoryTest {
         assertNull(OnlineAsrProviderIds.normalizeLegacyId(null))
     }
 
+    @Test
+    fun `save retries once after cleaning invalidated key on permanent cipher failure`() = runBlocking {
+        val operations = mutableListOf<String>()
+        val store = FakeBatchStore(
+            initial = BatchCredentialRecords(
+                slots = mapOf("groq-whisper" to supportedRecord("stale-secret")),
+            ),
+            operations = operations,
+        )
+        val ciphers = FakeSlotCipherFactory(operations).apply {
+            encryptFailures.addLast(CredentialCipherException(CredentialCipherFailureKind.PERMANENT))
+        }
+        val repository = AndroidBatchCredentialRepository(store, ciphers)
+
+        repository.save(
+            OnlineAsrProviderIds.GROQ_WHISPER,
+            OnlineBatchCredential("fresh-secret"),
+        )
+
+        assertEquals(OnlineBatchCredential("fresh-secret"), repository.load(OnlineAsrProviderIds.GROQ_WHISPER))
+        assertEquals(1, ciphers.cipherFor(OnlineAsrProviderIds.GROQ_WHISPER).deleteCalls)
+        assertEquals(2, ciphers.cipherFor(OnlineAsrProviderIds.GROQ_WHISPER).encryptCalls)
+        assertEquals(
+            listOf(
+                "store.read",
+                "cipher.encrypt.groq-whisper",
+                "store.clear.groq-whisper",
+                "cipher.delete.groq-whisper",
+                "cipher.encrypt.groq-whisper",
+                "store.write.groq-whisper",
+            ),
+            operations.take(6),
+        )
+    }
+
     private suspend fun captureError(
         block: suspend () -> Unit,
     ): BatchCredentialPersistenceException = try {
@@ -563,6 +598,7 @@ private class FakeSlotCipherFactory(
 ) : BatchCredentialCipherFactory {
     private val ciphers = mutableMapOf<String, FakeSlotCipher>()
     var decryptFailure: Throwable? = null
+    val encryptFailures = ArrayDeque<Throwable>()
     var lastReceivedPlaintext: ByteArray? = null
     var lastReturnedPlaintext: ByteArray? = null
 
@@ -586,6 +622,7 @@ private class FakeSlotCipher(
         operations?.add("cipher.encrypt.$providerId")
         encryptCalls += 1
         factory.lastReceivedPlaintext = plaintext
+        factory.encryptFailures.removeFirstOrNull()?.let { throw it }
         return CredentialEnvelope(
             iv = ByteArray(12) { index -> (encryptCalls + index).toByte() },
             ciphertext = ByteArray(16) + plaintext,

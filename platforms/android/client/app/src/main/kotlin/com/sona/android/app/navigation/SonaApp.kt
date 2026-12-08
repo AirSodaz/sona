@@ -55,9 +55,11 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -92,6 +94,7 @@ import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.abs
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -106,6 +109,8 @@ internal fun SonaApp(
     appearanceState: AppearanceSettingsUiState,
     pendingOpenHistoryId: String? = null,
     onPendingOpenHistoryIdConsumed: () -> Unit = {},
+    pendingOpenRecordingSheet: Boolean = false,
+    onPendingOpenRecordingSheetConsumed: () -> Unit = {},
 ) {
     val recordingChrome by viewModels.recordingChromeFlow.collectAsStateWithLifecycle(
         initialValue = RecordingChromeState(),
@@ -126,8 +131,11 @@ internal fun SonaApp(
     var activeRootTab by rememberSaveable { mutableStateOf(SonaDestination.LIBRARY) }
     var settingsTabVisited by rememberSaveable { mutableStateOf(activeRootTab == SonaDestination.SETTINGS) }
     var settingsPrewarmed by remember { mutableStateOf(false) }
+    var activeSettingsOwnerId by remember { mutableStateOf<String?>(null) }
     val peerTabProgress = remember { Animatable(if (activeRootTab == SonaDestination.SETTINGS) 1f else 0f) }
     var isPeerTabScrubbing by remember { mutableStateOf(false) }
+    var peerTabScrubGeneration by remember { mutableIntStateOf(0) }
+    val peerTabScrubChannel = remember { Channel<Float>(Channel.CONFLATED) }
     val tabCoroutineScope = rememberCoroutineScope()
     var detailExitRequestToken by remember { mutableIntStateOf(0) }
     var pendingDetailDestination by remember { mutableStateOf<String?>(null) }
@@ -159,6 +167,12 @@ internal fun SonaApp(
         delay(SETTINGS_PREWARM_IDLE_DELAY_MS)
         snapshotFlow { !isPeerTabScrubbing && !recordingSheetExpanded }.first { it }
         settingsPrewarmed = true
+    }
+
+    LaunchedEffect(peerTabScrubChannel) {
+        for (progress in peerTabScrubChannel) {
+            peerTabProgress.snapTo(progress)
+        }
     }
 
     // Track completed recording toast & fallback segments in a coroutine without recomposing SonaApp on every tick.
@@ -350,6 +364,12 @@ internal fun SonaApp(
 
             val isRecordingActive = recordingChrome.isActive
 
+            LaunchedEffect(recordingSheetExpanded, isRecordingActive) {
+                if (recordingSheetExpanded || isRecordingActive) {
+                    viewModels.libraryViewModel.pausePlayback()
+                }
+            }
+
             LaunchedEffect(pendingOpenHistoryId) {
                 val targetId = pendingOpenHistoryId?.takeIf(String::isNotBlank) ?: return@LaunchedEffect
                 recordingSheetExpanded = false
@@ -363,6 +383,13 @@ internal fun SonaApp(
                     }
                 }
                 onPendingOpenHistoryIdConsumed()
+            }
+
+            LaunchedEffect(pendingOpenRecordingSheet) {
+                if (pendingOpenRecordingSheet) {
+                    recordingSheetExpanded = true
+                    onPendingOpenRecordingSheetConsumed()
+                }
             }
 
             val onRecordCapsuleClick = {
@@ -432,7 +459,9 @@ internal fun SonaApp(
                 isSelectionActive = isLibrarySelectionActive,
                 isRecordingActive = isRecordingActive,
             )
-            val onImportAudioClick: () -> Unit = { audioPicker.launch(arrayOf("audio/*")) }
+            val onImportAudioClick: () -> Unit = {
+                audioPicker.launch(arrayOf("audio/*", "video/*", "application/ogg"))
+            }
             val onCreateClick: () -> Unit = {
                 if (isRecordingActive) {
                     createMenuExpanded = false
@@ -593,27 +622,41 @@ internal fun SonaApp(
                                 ),
                         ) {
                             val renderSettingsContent: @Composable (
+                                String,
                                 SettingsSection?,
                                 Boolean,
                                 (() -> Unit)?,
-                            ) -> Unit = { initialSectionArg, tabActive, closeToLibraryCallback ->
+                            ) -> Unit = { ownerId, initialSectionArg, tabActive, closeToLibraryCallback ->
+                                LaunchedEffect(tabActive, ownerId) {
+                                    if (tabActive) {
+                                        activeSettingsOwnerId = ownerId
+                                    }
+                                }
                                 SettingsScreen(
                                     viewModels = viewModels,
                                     initialSection = initialSectionArg,
                                     requestedSection = if (initialSectionArg != null) requestedSettingsSection else null,
                                     sectionRequestToken = if (initialSectionArg != null) settingsSectionRequestToken else 0,
                                     requestCloudCredentialFocus = cloudCredentialFocusRequested,
-                                    onCloudCredentialFocusConsumed = { cloudCredentialFocusRequested = false },
+                                    onCloudCredentialFocusConsumed = {
+                                        if (activeSettingsOwnerId == ownerId || activeSettingsOwnerId == null) {
+                                            cloudCredentialFocusRequested = false
+                                        }
+                                    },
                                     onReturnedToSettingsList = {
-                                        if (settingsSectionRequestToken > 0) {
+                                        if (activeSettingsOwnerId == ownerId && settingsSectionRequestToken > 0) {
                                             requestedSettingsSection = null
                                         }
                                     },
                                     onShowingSinglePaneDetailChanged = { detailActive ->
-                                        settingsSinglePaneDetailActive = detailActive
+                                        if (activeSettingsOwnerId == ownerId || (tabActive && activeSettingsOwnerId == null)) {
+                                            settingsSinglePaneDetailActive = detailActive
+                                        }
                                     },
                                     onShowingSinglePaneListChanged = { listActive ->
-                                        settingsSinglePaneListActive = listActive
+                                        if (activeSettingsOwnerId == ownerId || (tabActive && activeSettingsOwnerId == null)) {
+                                            settingsSinglePaneListActive = listActive
+                                        }
                                     },
                                     onCloseToLibrary = closeToLibraryCallback,
                                     isTabActive = tabActive,
@@ -621,6 +664,7 @@ internal fun SonaApp(
                                 )
                             }
 
+                            val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
                             NavHost(
                                 navController = navController,
                                 startDestination = SonaDestination.LIBRARY.route,
@@ -629,6 +673,7 @@ internal fun SonaApp(
                                     sonaEnterTransition(
                                         useRailNavigation = useRailNavigation,
                                         forcePeerTab = dockTabTransitionActive,
+                                        isRtl = isRtl,
                                         sectionArgResolver = resolveEffectiveSectionArg,
                                     )
                                 },
@@ -636,6 +681,7 @@ internal fun SonaApp(
                                     sonaExitTransition(
                                         useRailNavigation = useRailNavigation,
                                         forcePeerTab = dockTabTransitionActive,
+                                        isRtl = isRtl,
                                         sectionArgResolver = resolveEffectiveSectionArg,
                                     )
                                 },
@@ -643,6 +689,7 @@ internal fun SonaApp(
                                     sonaPopEnterTransition(
                                         useRailNavigation = useRailNavigation,
                                         forcePeerTab = dockTabTransitionActive,
+                                        isRtl = isRtl,
                                         sectionArgResolver = resolveEffectiveSectionArg,
                                     )
                                 },
@@ -650,6 +697,7 @@ internal fun SonaApp(
                                     sonaPopExitTransition(
                                         useRailNavigation = useRailNavigation,
                                         forcePeerTab = dockTabTransitionActive,
+                                        isRtl = isRtl,
                                         sectionArgResolver = resolveEffectiveSectionArg,
                                     )
                                 },
@@ -724,12 +772,13 @@ internal fun SonaApp(
                                                 },
                                                 graphicsLayerBlock = {
                                                     val tabP = peerTabProgress.value.coerceIn(0f, 1f)
+                                                    val rtlSign = if (isRtl) -1f else 1f
                                                     if (useRailNavigation) {
                                                         translationY =
                                                             -size.height * SonaNavMotion.PEER_TAB_VERTICAL_EXIT_FRACTION * tabP
                                                     } else {
                                                         translationX =
-                                                            -size.width * SonaNavMotion.PEER_TAB_OFFSET_FRACTION * tabP
+                                                            -size.width * SonaNavMotion.PEER_TAB_OFFSET_FRACTION * tabP * rtlSign
                                                     }
                                                     alpha = (1f - tabP).coerceIn(0f, 1f)
                                                 },
@@ -762,17 +811,19 @@ internal fun SonaApp(
                                                     },
                                                     graphicsLayerBlock = {
                                                         val tabP = peerTabProgress.value.coerceIn(0f, 1f)
+                                                        val rtlSign = if (isRtl) -1f else 1f
                                                         if (useRailNavigation) {
                                                             translationY =
                                                                 size.height * SonaNavMotion.PEER_TAB_VERTICAL_ENTER_FRACTION * (1f - tabP)
                                                         } else {
                                                             translationX =
-                                                                size.width * SonaNavMotion.PEER_TAB_OFFSET_FRACTION * (1f - tabP)
+                                                                size.width * SonaNavMotion.PEER_TAB_OFFSET_FRACTION * (1f - tabP) * rtlSign
                                                         }
                                                         alpha = tabP
                                                     },
                                                 ) {
                                                     renderSettingsContent(
+                                                        "root_tab",
                                                         null,
                                                         isAtRootShell && activeRootTab == SonaDestination.SETTINGS,
                                                         { activeRootTab = SonaDestination.LIBRARY },
@@ -878,6 +929,7 @@ internal fun SonaApp(
                                             enableOnEnter = isSettingsSubPageEntry,
                                         ) {
                                             renderSettingsContent(
+                                                "route_${entry.id}",
                                                 SettingsSection.fromRoute(entrySection),
                                                 true,
                                                 { navController.popBackStack() },
@@ -945,13 +997,12 @@ internal fun SonaApp(
                                     onCreateClick = onCreateClick,
                                     canDragTabs = canDragDockTabs,
                                     onTabScrubStart = {
+                                        peerTabScrubGeneration += 1
                                         isPeerTabScrubbing = true
                                         settingsTabVisited = true
                                     },
                                     onTabScrubProgress = { scrubbed ->
-                                        tabCoroutineScope.launch {
-                                            peerTabProgress.snapTo(scrubbed.coerceIn(0f, 1f))
-                                        }
+                                        peerTabScrubChannel.trySend(scrubbed.coerceIn(0f, 1f))
                                     },
                                     onTabScrubEnd = { progress, velocityPxPerSec, startIndex ->
                                         val velocityThresholdPx = with(density) {
@@ -971,6 +1022,7 @@ internal fun SonaApp(
                                             requestedSettingsSection = null
                                         }
                                         activeRootTab = targetDest
+                                        val generation = ++peerTabScrubGeneration
                                         tabCoroutineScope.launch {
                                             try {
                                                 peerTabProgress.animateTo(
@@ -978,7 +1030,9 @@ internal fun SonaApp(
                                                     animationSpec = SonaLiquidMotion.spatialSnappy(),
                                                 )
                                             } finally {
-                                                isPeerTabScrubbing = false
+                                                if (peerTabScrubGeneration == generation) {
+                                                    isPeerTabScrubbing = false
+                                                }
                                             }
                                         }
                                     },
@@ -1175,11 +1229,20 @@ private fun LibraryDetailRoute(
     )
     val libraryVm = viewModels.libraryViewModel
 
+    val resolvedItem = libraryState.items.firstOrNull { it.historyId == historyId }
+        ?: libraryState.detailItem?.takeIf { it.historyId == historyId }
+    val retranscribeInProgress = libraryState.audioImportQueue.tasks.any { task ->
+        task.historyId == historyId &&
+            (task.status == com.sona.android.application.recording.AudioImportTaskStatus.QUEUED ||
+                task.status == com.sona.android.application.recording.AudioImportTaskStatus.RUNNING)
+    }
+
     LibraryDetailScreen(
         historyId = historyId,
-        item = libraryState.items.firstOrNull { it.historyId == historyId },
+        item = resolvedItem,
         detail = libraryState.detail,
         cloudTranscription = libraryState.cloudTranscription,
+        retranscribeInProgress = retranscribeInProgress,
         projects = libraryState.projects,
         snapshots = libraryState.snapshots,
         snapshotDetail = libraryState.snapshotDetail,
@@ -1201,6 +1264,7 @@ private fun LibraryDetailRoute(
         onSummarize = libraryVm::summarizeCurrent,
         onTranslate = libraryVm::translateCurrent,
         onPolish = libraryVm::polishCurrent,
+        onCancelLlm = libraryVm::cancelLlm,
         onRetryLlm = libraryVm::retryLlm,
         aiWorkspaceOptionsActions = viewModels.aiWorkspaceOptionsActions,
         onConfigureLlm = onConfigureLlm,
@@ -1215,7 +1279,7 @@ private fun LibraryDetailRoute(
         onSkipPlayback = libraryVm::skipPlayback,
         onSetPlaybackSpeed = libraryVm::setPlaybackSpeed,
         onPausePlayback = libraryVm::pausePlayback,
-        onReleasePlayback = libraryVm::releasePlayback,
+        onReleasePlayback = { libraryVm.releasePlayback(historyId) },
         onStartEditing = { segmentId -> libraryVm.startEditing(historyId, segmentId) },
         onEditSegment = libraryVm::editSegment,
         onUpdateText = libraryVm::updateSegmentText,

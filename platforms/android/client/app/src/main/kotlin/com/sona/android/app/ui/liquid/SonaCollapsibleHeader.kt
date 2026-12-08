@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -75,7 +76,7 @@ internal fun rememberSonaCollapsibleHeaderState(
  */
 internal fun Modifier.sonaCollapsibleHeader(
     state: SonaCollapsibleHeaderState,
-): Modifier = layout { measurable, constraints ->
+): Modifier = clipToBounds().layout { measurable, constraints ->
     val placeable = measurable.measure(constraints)
     val collapsedH = (placeable.height - state.collapseOffsetPx)
         .roundToInt()

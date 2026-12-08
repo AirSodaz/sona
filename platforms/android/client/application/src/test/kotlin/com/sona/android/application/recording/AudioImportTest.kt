@@ -237,6 +237,28 @@ class AudioImportTest {
         assertTrue(fixture.transcoder.cleaned.isEmpty())
     }
 
+    @Test
+    fun `new import preserves target displayName and forwards projectId`() = runTest {
+        val fixture = Fixture()
+        fixture.localResult = listOf(segment("ok"))
+        val job = AudioImportJob(
+            id = "import-proj",
+            target = AudioImportTarget.NewImport(
+                source = AudioImportSource("/recovery/import-proj/source.m4a"),
+                displayName = "Board Meeting.m4a",
+            ),
+            engine = AudioImportEngine.Local("model-a"),
+            projectId = "project-42",
+        )
+
+        val outcome = fixture.run(job, allowWarning = false)
+
+        assertEquals(RunAudioImportOutcome.Completed("import-proj", false), outcome)
+        val saved = fixture.history.saved.single()
+        assertEquals("Board Meeting.m4a", saved.displayName)
+        assertEquals("project-42", saved.projectId)
+    }
+
     private class Fixture {
         val transcoder = FakeTranscoder()
         val history = FakeHistory()

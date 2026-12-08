@@ -121,7 +121,7 @@ interface AppUpdateDownloadPort {
         onProgress: (AppUpdateDownloadProgress) -> Unit,
     ): String
 
-    fun findCachedApk(release: AppReleaseInfo, supportedAbis: List<String>): Pair<AppApkAsset, String>?
+    suspend fun findCachedApk(release: AppReleaseInfo, supportedAbis: List<String>): Pair<AppApkAsset, String>?
 
     suspend fun cleanupStaleUpdates(currentVersionCode: Int)
 

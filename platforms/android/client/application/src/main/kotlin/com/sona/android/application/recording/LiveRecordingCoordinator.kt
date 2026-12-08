@@ -48,6 +48,8 @@ class LiveRecordingCoordinator(
     private val ownerJob = scope.coroutineContext[Job]
     private val cleanupJob = SupervisorJob()
     private val cleanupScope = CoroutineScope(scope.coroutineContext.minusKey(Job) + cleanupJob)
+    private val startJobLock = Any()
+    private var inFlightStartJob: Job? = null
     private var activeSession: ActiveSession? = null
 
     init {
@@ -67,87 +69,91 @@ class LiveRecordingCoordinator(
             if (activeSession != null) {
                 return
             }
-
-            val settings = try {
-                recognitionSettings.loadForStart()
-            } catch (error: CancellationException) {
-                throw error
-            } catch (_: Exception) {
-                mutableState.value = LiveRecordingState.Failed(
-                    RecordingFailure(
-                        category = RecordingFailureCategory.STARTUP,
-                        message = "Unable to start live transcription.",
-                    ),
-                )
-                return
+            val currentStartJob = currentCoroutineContext()[Job]
+            synchronized(startJobLock) {
+                inFlightStartJob = currentStartJob
             }
-            val engine = resolveEngine(settings) ?: return
-            val recordingId = try {
-                recordingIds.nextRecordingId()
-            } catch (_: Exception) {
-                mutableState.value = LiveRecordingState.Failed(
-                    RecordingFailure(
-                        category = RecordingFailureCategory.STARTUP,
-                        message = "Unable to prepare a new recording.",
-                    ),
-                )
-                return
-            }
-            mutableState.value = LiveRecordingState.Preparing(recordingId)
-
-            var draft: RecordingDraft? = null
-            var microphone: MicrophoneCaptureSession? = null
-            var transcription: StreamingTranscriptionSession? = null
             try {
-                draft = withContext(NonCancellable) {
-                    history.createLiveDraft(
-                        CreateLiveDraftRequest(recordingId = recordingId, audioExtension = "wav"),
-                    )
-                }
-                currentCoroutineContext().ensureActive()
-                microphone = microphoneCapture.open(
-                    MicrophoneCaptureRequest(
-                        recordingId = recordingId,
-                        destination = draft.destination,
-                        sampleRateHz = 16_000,
-                        channelCount = 1,
-                        bitsPerSample = 16,
-                    ),
-                )
-                val vocabularyTerms = try {
-                    vocabularyConfig?.resolveTermsForProject(projectId = null)
+                val settings = try {
+                    recognitionSettings.loadForStart()
                 } catch (error: CancellationException) {
                     throw error
                 } catch (_: Exception) {
-                    null
+                    mutableState.value = LiveRecordingState.Failed(
+                        RecordingFailure(
+                            category = RecordingFailureCategory.STARTUP,
+                            message = "Unable to start live transcription.",
+                        ),
+                    )
+                    return
                 }
-                val effectiveHotwords = when (engine) {
-                    is StreamingEngineConfig.Online -> vocabularyTerms?.hotwords
-                        ?.let(YamlDictionaryCodec::stripHotwordWeights)
-                        ?.joinToString("\n")
-                        ?.takeIf(String::isNotBlank)
-                    is StreamingEngineConfig.LocalSherpa -> vocabularyTerms?.hotwordsText
+                val engine = resolveEngine(settings) ?: return
+                val recordingId = try {
+                    recordingIds.nextRecordingId()
+                } catch (_: Exception) {
+                    mutableState.value = LiveRecordingState.Failed(
+                        RecordingFailure(
+                            category = RecordingFailureCategory.STARTUP,
+                            message = "Unable to prepare a new recording.",
+                        ),
+                    )
+                    return
                 }
-                transcription = streamingTranscription.open(
-                    StreamingTranscriptionRequest(
-                        recordingId = recordingId,
-                        engine = engine,
-                        language = "auto",
-                        enableItn = true,
-                        hotwords = effectiveHotwords,
-                        textReplacementSets = vocabularyTerms?.replacementRuleSets.orEmpty(),
-                    ),
-                )
-                transcription.start()
-            } catch (error: CancellationException) {
-                rollbackStartup(draft, microphone, transcription)
-                mutableState.value = LiveRecordingState.Idle
-                throw error
-            } catch (_: Exception) {
-                rollbackStartup(draft, microphone, transcription)
-                mutableState.value = LiveRecordingState.Failed(
-                    RecordingFailure(
-                        category = RecordingFailureCategory.STARTUP,
+                mutableState.value = LiveRecordingState.Preparing(recordingId)
+
+                var draft: RecordingDraft? = null
+                var microphone: MicrophoneCaptureSession? = null
+                var transcription: StreamingTranscriptionSession? = null
+                try {
+                    draft = withContext(NonCancellable) {
+                        history.createLiveDraft(
+                            CreateLiveDraftRequest(recordingId = recordingId, audioExtension = "wav"),
+                        )
+                    }
+                    currentCoroutineContext().ensureActive()
+                    microphone = microphoneCapture.open(
+                        MicrophoneCaptureRequest(
+                            recordingId = recordingId,
+                            destination = draft.destination,
+                            sampleRateHz = 16_000,
+                            channelCount = 1,
+                            bitsPerSample = 16,
+                        ),
+                    )
+                    val vocabularyTerms = try {
+                        vocabularyConfig?.resolveTermsForProject(projectId = null)
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        null
+                    }
+                    val effectiveHotwords = when (engine) {
+                        is StreamingEngineConfig.Online -> vocabularyTerms?.hotwords
+                            ?.let(YamlDictionaryCodec::stripHotwordWeights)
+                            ?.joinToString("\n")
+                            ?.takeIf(String::isNotBlank)
+                        is StreamingEngineConfig.LocalSherpa -> vocabularyTerms?.hotwordsText
+                    }
+                    transcription = streamingTranscription.open(
+                        StreamingTranscriptionRequest(
+                            recordingId = recordingId,
+                            engine = engine,
+                            language = "auto",
+                            enableItn = true,
+                            hotwords = effectiveHotwords,
+                            textReplacementSets = vocabularyTerms?.replacementRuleSets.orEmpty(),
+                        ),
+                    )
+                    transcription.start()
+                } catch (error: CancellationException) {
+                    rollbackStartup(draft, microphone, transcription)
+                    mutableState.value = LiveRecordingState.Idle
+                    throw error
+                } catch (_: Exception) {
+                    rollbackStartup(draft, microphone, transcription)
+                    mutableState.value = LiveRecordingState.Failed(
+                        RecordingFailure(
+                            category = RecordingFailureCategory.STARTUP,
                         message = "Unable to start live transcription.",
                     ),
                 )
@@ -366,6 +372,11 @@ class LiveRecordingCoordinator(
                 return
             }
             session.startedAtMillis = monotonicClock.elapsedRealtimeMillis()
+            synchronized(startJobLock) {
+                if (inFlightStartJob === currentStartJob) {
+                    inFlightStartJob = null
+                }
+            }
             session.publicationMutex.withLock {
                 mutableState.value = LiveRecordingState.Recording(
                     recordingId = recordingId,
@@ -391,6 +402,13 @@ class LiveRecordingCoordinator(
                         } else {
                             current
                         }
+                    }
+                }
+            }
+            } finally {
+                synchronized(startJobLock) {
+                    if (inFlightStartJob === currentStartJob) {
+                        inFlightStartJob = null
                     }
                 }
             }
@@ -556,6 +574,7 @@ class LiveRecordingCoordinator(
     }
 
     override suspend fun stop() {
+        synchronized(startJobLock) { inFlightStartJob }?.cancel()
         commandMutex.withLock {
             val session = activeSession ?: return
             mutableState.value = LiveRecordingState.Stopping(session.recordingId)
@@ -636,7 +655,7 @@ class LiveRecordingCoordinator(
                 session.checkpointSignals.close()
                 session.checkpointJob.cancelAndJoin()
                 val segments = session.transcriptMutex.withLock { session.segments }
-                val summary = if (capturedAudio != null) {
+                val summary = if (persistenceFailure == null && capturedAudio != null) {
                     try {
                         history.completeLiveDraft(
                             CompleteLiveDraftRequest(
@@ -668,7 +687,7 @@ class LiveRecordingCoordinator(
                     )
                 }
                 try {
-                    session.microphone.close()
+                    session.microphone.closeAsync()
                 } catch (_: Exception) {
                     recordCompletionWarning(
                         session,
@@ -799,7 +818,7 @@ class LiveRecordingCoordinator(
             // Continue releasing the remaining acquired resources.
         }
         try {
-            microphone?.close()
+            microphone?.closeAsync()
         } catch (_: Exception) {
             // Continue deleting an empty managed draft.
         }

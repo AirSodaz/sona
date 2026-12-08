@@ -13,6 +13,9 @@ import com.sona.android.application.settings.DownloadMirror
 import com.sona.android.application.settings.GitHubMirrorStrategy
 import com.sona.android.application.settings.HuggingFaceMirrorStrategy
 import com.sona.android.application.settings.MirrorPreferences
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import uniffi.sona_uniffi_bind.FfiGitHubMirrorStrategy
 import uniffi.sona_uniffi_bind.FfiHuggingFaceMirrorStrategy
 import uniffi.sona_uniffi_bind.FfiInstalledLocalAsrModel
@@ -71,6 +74,7 @@ class UniffiLocalAsrModelStorageAdapter internal constructor(
     private val modelsDir: String,
     private val bindings: UniffiLocalAsrModelStorageBindings,
     private val modelSources: AndroidModelSourceRepository = AndroidModelSourceRepository(),
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : LocalAsrModelStoragePort {
     constructor(
         modelsDir: String,
@@ -120,23 +124,28 @@ class UniffiLocalAsrModelStorageAdapter internal constructor(
         numThreads: Int,
         mirrorPreferences: MirrorPreferences,
         progress: LocalAsrDownloadProgressListener,
-    ): LocalAsrModel = bindings.download(
-        modelId = modelId,
-        modelsDir = modelsDir,
-        numThreads = numThreads.toBindingThreads(),
-        mirrorPreferences = mirrorPreferences,
-        observer = object : FfiModelDownloadObserver {
-            override fun onProgress(event: FfiModelDownloadProgress) {
-                progress.onProgress(event.toApplication())
-            }
-        },
-    ).toApplication(sourceNamesById)
+    ): LocalAsrModel = withContext(ioDispatcher) {
+        bindings.download(
+            modelId = modelId,
+            modelsDir = modelsDir,
+            numThreads = numThreads.toBindingThreads(),
+            mirrorPreferences = mirrorPreferences,
+            observer = object : FfiModelDownloadObserver {
+                override fun onProgress(event: FfiModelDownloadProgress) {
+                    progress.onProgress(event.toApplication())
+                }
+            },
+        ).toApplication(sourceNamesById)
+    }
 
-    override suspend fun validateModel(modelId: String): Boolean =
+    override suspend fun validateModel(modelId: String): Boolean = withContext(ioDispatcher) {
         bindings.validate(modelId, modelsDir)
+    }
 
     override suspend fun deleteModel(modelId: String) {
-        bindings.delete(modelId, modelsDir)
+        withContext(ioDispatcher) {
+            bindings.delete(modelId, modelsDir)
+        }
     }
 }
 

@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -85,6 +86,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -268,6 +270,9 @@ internal fun RecordScreen(
         }
     }
 
+    val latestEffectiveHasRequestedPermission by rememberUpdatedState(effectiveHasRequestedPermission)
+    val latestActivity by rememberUpdatedState(activity)
+
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -276,12 +281,12 @@ internal fun RecordScreen(
                         PackageManager.PERMISSION_GRANTED
                 if (isGranted) {
                     permissionIssue = null
-                } else if (effectiveHasRequestedPermission) {
+                } else if (latestEffectiveHasRequestedPermission) {
                     permissionIssue = MicrophonePermissionPolicy.decide(
                         isGranted = false,
                         hasRequestedBefore = true,
                         shouldShowRationale =
-                            activity?.shouldShowRequestPermissionRationale(
+                            latestActivity?.shouldShowRequestPermissionRationale(
                                 Manifest.permission.RECORD_AUDIO,
                             ) == true,
                     )
@@ -317,6 +322,9 @@ internal fun RecordScreen(
     val isActive = recordingState is LiveRecordingState.Preparing ||
             recordingState is LiveRecordingState.Recording ||
             recordingState is LiveRecordingState.Stopping
+    val keepScreenOn = recordingState is LiveRecordingState.Preparing ||
+            (recordingState is LiveRecordingState.Recording && !recordingState.isPaused)
+    KeepScreenOnEffect(enabled = keepScreenOn && isExpanded)
 
     val requestRecording = {
         if (configurationMissing || recordingState is LiveRecordingState.NeedsConfiguration) {
@@ -555,7 +563,8 @@ internal fun RecordScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
-                    .navigationBarsPadding(),
+                    .navigationBarsPadding()
+                    .displayCutoutPadding(),
                 contentAlignment = Alignment.TopCenter,
             ) {
                 Column(
@@ -1144,4 +1153,19 @@ internal fun shouldDismissRecordSheetDrag(
 ): Boolean {
     if (velocityY < -cancelVelocityThresholdPx) return false
     return dragOffsetPx > distanceThresholdPx || velocityY > dismissVelocityThresholdPx
+}
+
+@Composable
+private fun KeepScreenOnEffect(enabled: Boolean) {
+    val view = LocalView.current
+    DisposableEffect(view, enabled) {
+        if (enabled) {
+            view.keepScreenOn = true
+        }
+        onDispose {
+            if (enabled) {
+                view.keepScreenOn = false
+            }
+        }
+    }
 }

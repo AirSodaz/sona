@@ -13,7 +13,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -31,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
 import com.sona.android.app.ui.component.SonaOptionItem
 import com.sona.android.app.ui.liquid.LiquidChip
+import com.sona.android.app.ui.liquid.SonaConfirmSheet
 import com.sona.android.app.ui.liquid.SonaFormSheet
 import com.sona.android.app.ui.liquid.SonaOptionSheet
 import com.sona.android.app.ui.liquid.SonaSnapSheet
@@ -221,31 +221,17 @@ internal fun LibraryPurgeConfirmationDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.history_delete_confirm_title)) },
-        text = {
-            Text(
-                pluralStringResource(
-                    R.plurals.history_delete_confirm_body,
-                    selectedCount,
-                    selectedCount,
-                ),
-            )
-        },
-        confirmButton = {
-            TextButton(onClick = onConfirm) {
-                Text(
-                    text = stringResource(R.string.history_delete_forever),
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.action_cancel))
-            }
-        },
+    SonaConfirmSheet(
+        title = stringResource(R.string.history_delete_confirm_title),
+        message = pluralStringResource(
+            R.plurals.history_delete_confirm_body,
+            selectedCount,
+            selectedCount,
+        ),
+        confirmText = stringResource(R.string.history_delete_forever),
+        destructive = true,
+        onConfirm = onConfirm,
+        onDismiss = onDismiss,
     )
 }
 
@@ -255,22 +241,12 @@ internal fun LibraryDeleteProjectDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.project_delete_confirm_title, project.name)) },
-        text = { Text(stringResource(R.string.project_delete_confirm_body)) },
-        confirmButton = {
-            TextButton(onClick = onConfirm) {
-                Text(
-                    text = stringResource(R.string.action_delete),
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.action_cancel))
-            }
-        },
+    SonaConfirmSheet(
+        title = stringResource(R.string.project_delete_confirm_title, project.name),
+        message = stringResource(R.string.project_delete_confirm_body),
+        confirmText = stringResource(R.string.action_delete),
+        destructive = true,
+        onConfirm = onConfirm,
+        onDismiss = onDismiss,
     )
 }

@@ -39,6 +39,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
@@ -64,19 +65,32 @@ internal fun TranscriptEditorSheet(
     onSplit: (String, String, String?, String?) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var textValue by remember(segment.id) { mutableStateOf(TextFieldValue(segment.text)) }
-    var translationValue by remember(segment.id) { mutableStateOf(TextFieldValue(segment.translation.orEmpty())) }
+    var textValue by remember(segment.id) {
+        mutableStateOf(TextFieldValue(segment.text, TextRange(segment.text.length)))
+    }
+    var lastDispatchedText by remember(segment.id) { mutableStateOf(segment.text) }
+    val initialTranslation = segment.translation.orEmpty()
+    var translationValue by remember(segment.id) {
+        mutableStateOf(TextFieldValue(initialTranslation, TextRange(initialTranslation.length)))
+    }
+    var lastDispatchedTranslation by remember(segment.id) { mutableStateOf(initialTranslation) }
     var splitMode by remember(segment.id) { mutableStateOf(false) }
 
     LaunchedEffect(segment.id, segment.text) {
-        if (textValue.text != segment.text) {
-            textValue = TextFieldValue(segment.text)
+        if (segment.text != lastDispatchedText) {
+            lastDispatchedText = segment.text
+            val clampedStart = textValue.selection.start.coerceIn(0, segment.text.length)
+            val clampedEnd = textValue.selection.end.coerceIn(0, segment.text.length)
+            textValue = TextFieldValue(segment.text, TextRange(clampedStart, clampedEnd))
         }
     }
     LaunchedEffect(segment.id, segment.translation) {
         val externalTranslation = segment.translation.orEmpty()
-        if (translationValue.text != externalTranslation) {
-            translationValue = TextFieldValue(externalTranslation)
+        if (externalTranslation != lastDispatchedTranslation) {
+            lastDispatchedTranslation = externalTranslation
+            val clampedStart = translationValue.selection.start.coerceIn(0, externalTranslation.length)
+            val clampedEnd = translationValue.selection.end.coerceIn(0, externalTranslation.length)
+            translationValue = TextFieldValue(externalTranslation, TextRange(clampedStart, clampedEnd))
         }
     }
 
@@ -256,7 +270,11 @@ internal fun TranscriptEditorSheet(
                     value = textValue,
                     onValueChange = {
                         textValue = it
-                        onUpdateText(it.text)
+                        val normalized = it.text.trim()
+                        if (normalized.isNotEmpty() && normalized != lastDispatchedText) {
+                            lastDispatchedText = normalized
+                            onUpdateText(normalized)
+                        }
                     },
                     label = { Text(stringResource(R.string.transcript_original)) },
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
@@ -268,7 +286,11 @@ internal fun TranscriptEditorSheet(
                     value = translationValue,
                     onValueChange = {
                         translationValue = it
-                        onUpdateTranslation(it.text)
+                        val normalized = it.text.trim()
+                        if (normalized != lastDispatchedTranslation) {
+                            lastDispatchedTranslation = normalized
+                            onUpdateTranslation(normalized)
+                        }
                     },
                     label = { Text(stringResource(R.string.transcript_translation)) },
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),

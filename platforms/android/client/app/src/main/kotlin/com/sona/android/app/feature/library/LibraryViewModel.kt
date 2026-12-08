@@ -83,6 +83,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.UUID
 
+private const val SEARCH_DEBOUNCE_MS = 220L
+
 enum class LibraryListError {
     LOAD_FAILED,
 }
@@ -148,6 +150,7 @@ data class LibraryUiState(
     val playback: AudioPlaybackState = AudioPlaybackState(),
     val editor: TranscriptEditorUiState = TranscriptEditorUiState(),
     val llm: LibraryLlmUiState = LibraryLlmUiState(),
+    val detailItem: HistoryItem? = null,
 )
 
 data class LibraryLlmUiState(
@@ -198,7 +201,9 @@ class LibraryViewModel(
     val state: StateFlow<LibraryUiState> = mutableState.asStateFlow()
 
     private var listJob: Job? = null
+    private var searchDebounceJob: Job? = null
     private var detailJob: Job? = null
+    private var llmJob: Job? = null
     private var failedListOperation: FailedListOperation? = null
     private var nextOffset: Int = 0
     private var listGeneration: Int = 0
@@ -209,10 +214,14 @@ class LibraryViewModel(
     private var editCommitJob: Job? = null
     private var closeAfterSaveSessionId: String? = null
     private var playbackPrepareJob: Job? = null
+    private var playbackTargetHistoryId: String? = null
     private var playbackGeneration: Int = 0
     private val undoStack = ArrayDeque<List<TranscriptSegment>>()
     private val redoStack = ArrayDeque<List<TranscriptSegment>>()
     private val editMutex = Mutex()
+    private var lastCoalescedEditKey: Pair<String, Boolean>? = null
+    private var lastCoalescedEditAtMillis: Long = 0L
+    internal var editClockMillis: () -> Long = { System.nanoTime() / 1_000_000L }
     private val dismissedFailedImportJobIds = mutableSetOf<String>()
 
     init {
@@ -382,11 +391,15 @@ class LibraryViewModel(
     }
 
     fun transcribeWithCurrentEngine(item: HistoryItem) {
+        val itemImportActive = mutableState.value.audioImportQueue.tasks.any { task ->
+            task.historyId == item.historyId &&
+                (task.status == AudioImportTaskStatus.QUEUED || task.status == AudioImportTaskStatus.RUNNING)
+        }
         if (
             mutableState.value.editor.dirty ||
             !item.audioAvailable ||
             item.audioPath.isBlank() ||
-            mutableState.value.audioImport is AudioImportJobState.Running
+            itemImportActive
         ) return
         val schedule = scheduleAudioRetranscription ?: return
         val projectName = item.projectId?.let { id ->
@@ -428,7 +441,7 @@ class LibraryViewModel(
         }
     }
 
-    private fun refresh(showIndicator: Boolean) {
+    private fun refresh(showIndicator: Boolean, reloadProjects: Boolean = true) {
         val generation = ++listGeneration
         listJob?.cancel()
         val currentState = mutableState.value
@@ -447,7 +460,11 @@ class LibraryViewModel(
             try {
                 val page = library.query(mutableState.value.query.copy(offset = 0, limit = PAGE_SIZE))
                 if (generation != listGeneration) return@launch
-                val loadedProjects = runCatching { projects.listProjects() }.getOrNull()
+                val loadedProjects = if (reloadProjects) {
+                    runCatching { projects.listProjects() }.getOrNull()
+                } else {
+                    null
+                }
                 if (generation != listGeneration) return@launch
                 nextOffset = page.items.size
                 failedListOperation = null
@@ -456,6 +473,10 @@ class LibraryViewModel(
                 val nextHasMore = page.hasMore && page.items.isNotEmpty()
                 mutableState.update { state ->
                     val nextProjects = loadedProjects ?: state.projects
+                    val refreshedDetailItem = state.detailItem?.let { currentDetailItem ->
+                        nextItems.firstOrNull { it.historyId == currentDetailItem.historyId }
+                            ?: currentDetailItem
+                    }
                     if (
                         state.items == nextItems &&
                         state.hasMore == nextHasMore &&
@@ -467,7 +488,8 @@ class LibraryViewModel(
                         state.inboxCount == page.counts.inbox &&
                         state.trashCount == page.counts.trash &&
                         state.projectCounts == page.counts.byProjectId &&
-                        state.projects == nextProjects
+                        state.projects == nextProjects &&
+                        state.detailItem == refreshedDetailItem
                     ) {
                         state
                     } else {
@@ -483,6 +505,7 @@ class LibraryViewModel(
                             trashCount = page.counts.trash,
                             projectCounts = page.counts.byProjectId,
                             projects = nextProjects,
+                            detailItem = refreshedDetailItem,
                         )
                     }
                 }
@@ -570,9 +593,13 @@ class LibraryViewModel(
         releasePlayback()
         val generation = ++detailGeneration
         detailJob?.cancel()
+        llmJob?.cancel()
+        llmJob = null
         mutableState.update {
             it.copy(
                 detail = LibraryDetailUiState.Loading(historyId),
+                detailItem = it.items.firstOrNull { item -> item.historyId == historyId }
+                    ?: it.detailItem?.takeIf { item -> item.historyId == historyId },
                 cloudTranscription = it.cloudTranscription.clearedOnReload(),
                 llm = it.llm.copy(
                     summary = null,
@@ -592,12 +619,14 @@ class LibraryViewModel(
                     redoStack.clear()
                     mutableState.update { it.copy(editor = TranscriptEditorUiState()) }
                 }
-                val resolvedProjectId = mutableState.value.items.firstOrNull { it.historyId == historyId }?.projectId
-                    ?: runCatching { library.loadItem(historyId)?.projectId }.getOrNull()
+                val resolvedItem = mutableState.value.items.firstOrNull { it.historyId == historyId }
+                    ?: runCatching { library.loadItem(historyId) }.getOrNull()
+                val resolvedProjectId = resolvedItem?.projectId
                 if (generation != detailGeneration) return@launch
                 mutableState.update {
                     it.copy(
                         detail = LibraryDetailUiState.Ready(historyId, segments, projectId = resolvedProjectId),
+                        detailItem = resolvedItem ?: it.detailItem?.takeIf { item -> item.historyId == historyId },
                         llm = it.llm.copy(summary = runCatching { llmHistory?.loadSummary(historyId) }.getOrNull()),
                         snapshots = runCatching { library.listSnapshots(historyId) }.getOrDefault(emptyList()),
                         snapshotDetail = null,
@@ -660,9 +689,7 @@ class LibraryViewModel(
                     if (detailGeneration == expectedGeneration &&
                         (mutableState.value.detail as? LibraryDetailUiState.Ready)?.historyId == detail.historyId
                     ) {
-                        mutableState.update {
-                            it.copy(llm = it.llm.copy(task = LlmTaskState.Failed(LlmTaskKind.SUMMARY, LlmFailureCategory.UNKNOWN)))
-                        }
+                        mutableState.update { it.copy(operationError = true) }
                     }
                 }
         }
@@ -741,7 +768,8 @@ class LibraryViewModel(
             detailGeneration == expectedGeneration &&
                 (mutableState.value.detail as? LibraryDetailUiState.Ready)?.historyId == historyId
 
-        viewModelScope.launch {
+        llmJob?.cancel()
+        llmJob = viewModelScope.launch {
             try {
                 val observer = LlmTaskObserver { state ->
                     if (isStillViewingTarget()) {
@@ -857,7 +885,24 @@ class LibraryViewModel(
         }
     }
 
-    fun setSearchQuery(value: String) = updateQuery { copy(query = value) }
+    fun cancelLlm() {
+        llmJob?.cancel()
+        llmJob = null
+        mutableState.update { it.copy(llm = it.llm.copy(task = LlmTaskState.Idle)) }
+    }
+
+    fun setSearchQuery(value: String) {
+        searchDebounceJob?.cancel()
+        mutableState.update { it.copy(query = it.query.copy(query = value, offset = 0), selectedIds = emptySet()) }
+        if (value.isEmpty()) {
+            refresh(showIndicator = false, reloadProjects = false)
+        } else {
+            searchDebounceJob = viewModelScope.launch {
+                delay(SEARCH_DEBOUNCE_MS)
+                refresh(showIndicator = false, reloadProjects = false)
+            }
+        }
+    }
     fun setScope(value: HistoryScope) = updateQuery { copy(scope = value) }
     fun setFilter(value: HistoryFilterType) = updateQuery { copy(filterType = value) }
     fun setDateFilter(value: HistoryDateFilter) = updateQuery { copy(dateFilter = value) }
@@ -875,6 +920,8 @@ class LibraryViewModel(
         closeDetail(forceDiscard = true)
         detailGeneration += 1
         detailJob?.cancel()
+        llmJob?.cancel()
+        llmJob = null
         mutableState.update {
             it.copy(
                 items = emptyList(),
@@ -893,6 +940,7 @@ class LibraryViewModel(
         val sourcePort = mediaSources ?: return
         if (historyId.isBlank()) return
         playbackPrepareJob?.cancel()
+        playbackTargetHistoryId = historyId
         playback.release()
         val generation = ++playbackGeneration
         playbackPrepareJob = viewModelScope.launch {
@@ -916,11 +964,26 @@ class LibraryViewModel(
     fun skipPlayback(deltaMillis: Long) = playback.seekBy(deltaMillis)
     fun setPlaybackSpeed(speed: Float) = playback.setSpeed(speed)
     fun pausePlayback() = playback.pause()
-    fun releasePlayback() {
+    fun releasePlayback(expectedHistoryId: String? = null) {
+        if (expectedHistoryId != null) {
+            val currentTarget = playbackTargetHistoryId
+            val activePlaybackId = playback.state.value.historyId
+            if (currentTarget != expectedHistoryId && activePlaybackId != expectedHistoryId) {
+                return
+            }
+        }
         playbackPrepareJob?.cancel()
         playbackPrepareJob = null
+        playbackTargetHistoryId = null
         playbackGeneration += 1
         playback.release()
+    }
+
+    override fun onCleared() {
+        searchDebounceJob?.cancel()
+        llmJob?.cancel()
+        llmJob = null
+        releasePlayback()
     }
 
     fun startEditing(historyId: String, segmentId: String? = null) {
@@ -929,6 +992,7 @@ class LibraryViewModel(
         if (editor == null) return
         undoStack.clear()
         redoStack.clear()
+        lastCoalescedEditKey = null
         mutableState.update { state ->
             state.copy(editor = TranscriptEditorUiState(
                 historyId = historyId,
@@ -944,11 +1008,44 @@ class LibraryViewModel(
         it.copy(editor = it.editor.copy(editingSegmentId = segmentId, error = null))
     }
 
-    fun updateSegmentText(segmentId: String, value: String) =
-        applyEdit(TranscriptEditOperation.UpdateText(segmentId, value), debounce = true)
+    fun updateSegmentText(segmentId: String, value: String) {
+        val normalized = value.trim()
+        if (normalized.isEmpty()) return
+        applyInlineTextEdit(segmentId = segmentId, isTranslation = false) { segment ->
+            if (segment.text == normalized &&
+                segment.timing == null &&
+                segment.tokens == null &&
+                segment.timestamps == null &&
+                segment.durations == null &&
+                segment.draftTranslation == null
+            ) {
+                segment
+            } else {
+                segment.copy(
+                    text = normalized,
+                    timing = null,
+                    tokens = null,
+                    timestamps = null,
+                    durations = null,
+                    draftTranslation = null,
+                )
+            }
+        }
+    }
 
-    fun updateSegmentTranslation(segmentId: String, value: String) =
-        applyEdit(TranscriptEditOperation.UpdateTranslation(segmentId, value.ifBlank { null }), debounce = true)
+    fun updateSegmentTranslation(segmentId: String, value: String) {
+        val normalized = value.trim().takeIf(String::isNotEmpty)
+        applyInlineTextEdit(segmentId = segmentId, isTranslation = true) { segment ->
+            if (segment.translation == normalized && segment.draftTranslation == null) {
+                segment
+            } else {
+                segment.copy(
+                    translation = normalized,
+                    draftTranslation = null,
+                )
+            }
+        }
+    }
 
     fun deleteSegment(segmentId: String) = applyEdit(TranscriptEditOperation.Delete(segmentId))
     fun mergeNextSegment(segmentId: String) = applyEdit(TranscriptEditOperation.MergeNext(segmentId))
@@ -971,6 +1068,7 @@ class LibraryViewModel(
     fun undoEdit() {
         val session = mutableState.value.editor
         val previous = undoStack.removeLastOrNull() ?: return
+        lastCoalescedEditKey = null
         redoStack.addLast(session.draftSegments)
         publishDraft(previous, immediate = true)
     }
@@ -978,6 +1076,7 @@ class LibraryViewModel(
     fun redoEdit() {
         val session = mutableState.value.editor
         val next = redoStack.removeLastOrNull() ?: return
+        lastCoalescedEditKey = null
         undoStack.addLast(session.draftSegments)
         publishDraft(next, immediate = true)
     }
@@ -1091,6 +1190,7 @@ class LibraryViewModel(
         viewModelScope.launch { editRecovery?.discard(historyId) }
         undoStack.clear()
         redoStack.clear()
+        lastCoalescedEditKey = null
         mutableState.update { it.copy(editor = TranscriptEditorUiState()) }
         if (pendingDetailReloadHistoryId == historyId) {
             pendingDetailReloadHistoryId = null
@@ -1103,8 +1203,16 @@ class LibraryViewModel(
         if (forceDiscard && mutableState.value.editor.active) discardEdit()
         draftSaveJob?.cancel()
         editAutoSaveJob?.cancel()
+        llmJob?.cancel()
+        llmJob = null
+        lastCoalescedEditKey = null
         releasePlayback()
-        mutableState.update { it.copy(editor = TranscriptEditorUiState()) }
+        mutableState.update {
+            it.copy(
+                editor = TranscriptEditorUiState(),
+                llm = if (it.llm.task is LlmTaskState.Running) it.llm.copy(task = LlmTaskState.Idle) else it.llm,
+            )
+        }
         return true
     }
 
@@ -1124,6 +1232,38 @@ class LibraryViewModel(
     private fun mutableStateOfOrCurrentDirtySession(): TranscriptEditorUiState? =
         mutableState.value.editor.takeIf { it.dirty }
 
+    private fun applyInlineTextEdit(
+        segmentId: String,
+        isTranslation: Boolean,
+        transform: (TranscriptSegment) -> TranscriptSegment,
+    ) {
+        if (editor == null) return
+        val session = mutableState.value.editor.takeIf { it.active } ?: return
+        var found = false
+        val changed = session.draftSegments.map { segment ->
+            if (segment.id == segmentId) {
+                found = true
+                transform(segment)
+            } else {
+                segment
+            }
+        }
+        if (!found || changed == session.draftSegments) return
+        val now = editClockMillis()
+        val key = segmentId to isTranslation
+        val shouldPushUndo = lastCoalescedEditKey != key ||
+            (now - lastCoalescedEditAtMillis) > EDIT_UNDO_COALESCE_WINDOW_MILLIS ||
+            undoStack.isEmpty()
+        if (shouldPushUndo) {
+            undoStack.addLast(session.draftSegments)
+            while (undoStack.size > MAX_UNDO) undoStack.removeFirst()
+        }
+        lastCoalescedEditKey = key
+        lastCoalescedEditAtMillis = now
+        redoStack.clear()
+        publishDraft(changed, immediate = false)
+    }
+
     private fun applyEdit(operation: TranscriptEditOperation, debounce: Boolean = false) {
         val port = editor ?: return
         viewModelScope.launch {
@@ -1132,6 +1272,7 @@ class LibraryViewModel(
               try {
                 val changed = port.apply(session.draftSegments, operation)
                 if (changed == session.draftSegments) return@withLock
+                lastCoalescedEditKey = null
                 undoStack.addLast(session.draftSegments)
                 while (undoStack.size > MAX_UNDO) undoStack.removeFirst()
                 redoStack.clear()
@@ -1182,7 +1323,10 @@ class LibraryViewModel(
 
     private suspend fun persistDraft(session: TranscriptEditorUiState) {
         val historyId = session.historyId ?: return
-        val title = mutableState.value.items.firstOrNull { it.historyId == historyId }?.title.orEmpty()
+        val title = (
+            mutableState.value.items.firstOrNull { it.historyId == historyId }
+                ?: mutableState.value.detailItem?.takeIf { it.historyId == historyId }
+            )?.title.orEmpty()
         try {
             editRecovery?.save(TranscriptEditDraft(
                 recoveryId = "transcript-edit-$historyId",
@@ -1210,6 +1354,7 @@ class LibraryViewModel(
         if (recovered.baseSegments != current) return
         undoStack.clear()
         redoStack.clear()
+        lastCoalescedEditKey = null
         mutableState.update { it.copy(editor = TranscriptEditorUiState(
             historyId = historyId,
             editSessionId = recovered.editSessionId,
@@ -1238,9 +1383,27 @@ class LibraryViewModel(
 
     fun updateTitle(historyId: String, title: String) = mutateWorkspace {
         library.updateTitle(historyId, title)
+        mutableState.update { state ->
+            val currentDetail = state.detailItem?.takeIf { it.historyId == historyId }
+            if (currentDetail != null) {
+                state.copy(detailItem = currentDetail.copy(title = title))
+            } else {
+                state
+            }
+        }
     }
     fun updateItemProject(historyId: String, projectId: String?) = mutateWorkspace {
         library.updateProjectAssignment(listOf(historyId), projectId)
+        mutableState.update { state ->
+            val currentDetail = state.detailItem?.takeIf { it.historyId == historyId }
+            val nextDetailState = (state.detail as? LibraryDetailUiState.Ready)
+                ?.takeIf { it.historyId == historyId }
+                ?.copy(projectId = projectId)
+            state.copy(
+                detail = nextDetailState ?: state.detail,
+                detailItem = currentDetail?.copy(projectId = projectId) ?: state.detailItem,
+            )
+        }
     }
 
     fun createProject(name: String) = mutateWorkspace {
@@ -1290,6 +1453,7 @@ class LibraryViewModel(
     }
 
     private fun updateQuery(transform: HistoryWorkspaceQuery.() -> HistoryWorkspaceQuery) {
+        searchDebounceJob?.cancel()
         mutableState.update { it.copy(query = it.query.transform().copy(offset = 0), selectedIds = emptySet()) }
         refresh()
     }
@@ -1367,6 +1531,8 @@ class LibraryViewModel(
                                 segments = outcome.segments,
                                 projectId = item.projectId,
                             ),
+                            detailItem = (it.detailItem?.takeIf { d -> d.historyId == outcome.historyId } ?: item)
+                                .copy(status = HistoryItemStatus.COMPLETE),
                             cloudTranscription = CloudTranscriptionUiState.Completed(
                                 outcome.historyId,
                             ),
@@ -1391,6 +1557,7 @@ class LibraryViewModel(
         internal const val PAGE_SIZE = 30
         private const val MAX_UNDO = 100
         private const val DRAFT_DEBOUNCE_MILLIS = 500L
+        internal const val EDIT_UNDO_COALESCE_WINDOW_MILLIS = 800L
         internal const val EDIT_AUTO_SAVE_DEBOUNCE_MILLIS = 2_000L
 
         fun factory(

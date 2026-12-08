@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <exclude domain="file" path="models/" />
+    <exclude domain="file" path="logs/" />
+    <exclude domain="file" path="recovery/" />
+    <exclude domain="file" path="audio-import-jobs/" />
+    <exclude domain="file" path="api_temp/" />
+    <exclude domain="file" path="history/" />
+    <exclude domain="file" path="sona.db-wal" />
+    <exclude domain="file" path="sona.db-shm" />
+    <exclude domain="file" path="sona-analytics.db" />
+    <exclude domain="file" path="sona-analytics.db-wal" />
+    <exclude domain="file" path="sona-analytics.db-shm" />
+</full-backup-content>

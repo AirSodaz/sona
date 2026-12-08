@@ -3,6 +3,7 @@ package com.sona.android.app
 import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -29,6 +30,7 @@ import com.sona.android.app.composition.SonaAppViewModels
 import com.sona.android.app.feature.bootstrap.SonaBootstrapViewModel
 import com.sona.android.app.feature.library.LibraryViewModel
 import com.sona.android.app.feature.recording.MicrophonePermissionPolicy
+import com.sona.android.app.feature.recording.RecordingForegroundService
 import com.sona.android.app.feature.recording.RecordingViewModel
 import com.sona.android.app.feature.settings.AboutSettingsViewModel
 import com.sona.android.app.feature.settings.AppLanguage
@@ -48,7 +50,6 @@ import com.sona.android.app.ui.theme.resolveDarkTheme
 import com.sona.android.application.recording.LiveRecordingState
 import com.sona.android.application.settings.AppBuildInfo
 import com.sona.android.application.settings.AppUpdateChannel
-import com.sona.android.application.sync.SyncLifecycleState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -63,6 +64,7 @@ class MainActivity : AppCompatActivity() {
         (application as SonaApplication).container
     }
     private var pendingOpenHistoryId by mutableStateOf<String?>(null)
+    private var pendingOpenRecordingSheet by mutableStateOf(false)
     private var onHostResumedInstallCheck: (() -> Unit)? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -279,25 +281,18 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            LaunchedEffect(recordingViewModel, libraryViewModel, syncSettingsViewModel) {
-                var wasCompleted = recordingViewModel.state.value is LiveRecordingState.Completed
-                recordingViewModel.state.collect { state ->
-                    val isCompleted = state is LiveRecordingState.Completed
-                    if (isCompleted && !wasCompleted) {
-                        libraryViewModel.refresh()
-                        val currentSync = syncSettingsViewModel.state.value
-                        if (currentSync.syncPolicy.autoSyncEnabled &&
-                            currentSync.status.state !in setOf(
-                                SyncLifecycleState.DISABLED,
-                                SyncLifecycleState.LOCKED,
-                                SyncLifecycleState.PAUSED,
-                            )
-                        ) {
-                            container.syncWork.scheduleAfterLocalChange()
+            LaunchedEffect(recordingViewModel, libraryViewModel) {
+                var previousCompletedId =
+                    (recordingViewModel.state.value as? LiveRecordingState.Completed)?.historyId
+                recordingViewModel.state
+                    .map { (it as? LiveRecordingState.Completed)?.historyId }
+                    .distinctUntilChanged()
+                    .collect { completedId ->
+                        if (completedId != null && completedId != previousCompletedId) {
+                            libraryViewModel.refresh()
                         }
+                        previousCompletedId = completedId
                     }
-                    wasCompleted = isCompleted
-                }
             }
 
             SonaApp(
@@ -305,6 +300,8 @@ class MainActivity : AppCompatActivity() {
                 appearanceState = appearanceState,
                 pendingOpenHistoryId = pendingOpenHistoryId,
                 onPendingOpenHistoryIdConsumed = { pendingOpenHistoryId = null },
+                pendingOpenRecordingSheet = pendingOpenRecordingSheet,
+                onPendingOpenRecordingSheetConsumed = { pendingOpenRecordingSheet = false },
             )
         }
     }
@@ -319,21 +316,23 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         onHostResumedInstallCheck?.invoke()
         lifecycleScope.launch {
-            val syncState = runCatching { container.syncOperations.status().state }.getOrNull()
-            if (syncState != null && syncState !in setOf(
-                    SyncLifecycleState.DISABLED,
-                    SyncLifecycleState.LOCKED,
-                    SyncLifecycleState.PAUSED,
-                    SyncLifecycleState.SYNCING,
-                )
-            ) {
-                container.syncWork.scheduleImmediate()
-            }
+            val status = runCatching { container.syncOperations.status() }.getOrNull() ?: return@launch
+            val policy = runCatching { container.syncPolicy.load() }.getOrNull() ?: return@launch
+            container.maybeScheduleForegroundResumeSync(
+                status = status,
+                policy = policy,
+                nowElapsedMs = SystemClock.elapsedRealtime(),
+            )
         }
     }
 
     private fun consumeOpenHistoryIntent(intent: Intent?) {
-        val historyId = intent?.getStringExtra(EXTRA_AUDIO_IMPORT_HISTORY_ID)
+        if (intent == null) return
+        if (intent.getBooleanExtra(RecordingForegroundService.EXTRA_OPEN_RECORDING_SHEET, false)) {
+            pendingOpenRecordingSheet = true
+            intent.removeExtra(RecordingForegroundService.EXTRA_OPEN_RECORDING_SHEET)
+        }
+        val historyId = intent.getStringExtra(EXTRA_AUDIO_IMPORT_HISTORY_ID)
             ?.takeIf(String::isNotBlank)
             ?: return
         pendingOpenHistoryId = historyId

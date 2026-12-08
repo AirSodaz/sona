@@ -18,6 +18,7 @@ import com.sona.android.application.settings.GeneralSettingsPort
 import com.sona.android.application.settings.MeteredDownloadPolicy
 import com.sona.android.application.settings.NetworkStatusPort
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -65,6 +66,7 @@ class RecognitionSettingsViewModel(
 ) : ViewModel() {
     private val mutableUiState = MutableStateFlow(RecognitionSettingsUiState())
     val uiState: StateFlow<RecognitionSettingsUiState> = mutableUiState.asStateFlow()
+    private var activeOperationJob: Job? = null
     private var meteredPolicyCheckInFlight = false
 
     init {
@@ -208,7 +210,7 @@ class RecognitionSettingsViewModel(
                 operationError = false,
             )
         }
-        viewModelScope.launch {
+        activeOperationJob = viewModelScope.launch {
             try {
                 operation()
             } catch (error: CancellationException) {
@@ -216,6 +218,7 @@ class RecognitionSettingsViewModel(
             } catch (_: Exception) {
                 mutableUiState.update { it.copy(operationError = true) }
             } finally {
+                activeOperationJob = null
                 mutableUiState.update {
                     it.copy(
                         operationModelId = null,
@@ -227,8 +230,27 @@ class RecognitionSettingsViewModel(
         }
     }
 
+    fun cancelModelDownload() {
+        val downloadingId = mutableUiState.value.downloadingModelId ?: return
+        activeOperationJob?.cancel()
+        activeOperationJob = null
+        val model = mutableUiState.value.catalogModels.firstOrNull { it.id == downloadingId }
+        if (model != null) {
+            notificationPort?.update(model, null, ModelDownloadNotificationStage.CANCELLED)
+        }
+        mutableUiState.update {
+            it.copy(
+                operationModelId = null,
+                downloadingModelId = null,
+                downloadProgress = null,
+            )
+        }
+    }
+
     override fun onCleared() {
         val downloadingId = mutableUiState.value.downloadingModelId
+        activeOperationJob?.cancel()
+        activeOperationJob = null
         if (downloadingId != null) {
             val model = mutableUiState.value.catalogModels.firstOrNull { it.id == downloadingId }
             if (model != null) {

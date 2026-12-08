@@ -1,8 +1,12 @@
 package com.sona.android.app.feature.library
 
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.result.contract.ActivityResultContract
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
@@ -41,15 +45,19 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -91,6 +99,7 @@ internal fun LibraryDetailScreen(
     item: HistoryItem?,
     detail: LibraryDetailUiState,
     cloudTranscription: CloudTranscriptionUiState,
+    retranscribeInProgress: Boolean = false,
     projects: List<ProjectRecord>,
     snapshots: List<TranscriptSnapshot>,
     snapshotDetail: TranscriptSnapshotDetail?,
@@ -112,6 +121,7 @@ internal fun LibraryDetailScreen(
     onSummarize: () -> Unit = {},
     onTranslate: (String, String?) -> Unit = { _, _ -> },
     onPolish: () -> Unit = {},
+    onCancelLlm: () -> Unit = {},
     onRetryLlm: () -> Unit = {},
     aiWorkspaceOptionsActions: AiWorkspaceOptionsActions = AiWorkspaceOptionsActions(),
     onConfigureLlm: () -> Unit = {},
@@ -144,24 +154,24 @@ internal fun LibraryDetailScreen(
     val resolvedDetail = detail.forHistory(historyId)
     val fallbackTitle = stringResource(R.string.library_detail_heading)
 
-    var selectedTab by remember { mutableStateOf(DetailWorkspaceTab.TRANSCRIPT) }
-    var moreActionsSheetVisible by remember { mutableStateOf(false) }
-    var projectSheetVisible by remember { mutableStateOf(false) }
-    var snapshotsSheetVisible by remember { mutableStateOf(false) }
-    var titleEditorVisible by remember { mutableStateOf(false) }
-    var titleInput by remember(
+    var selectedTab by rememberSaveable { mutableStateOf(DetailWorkspaceTab.TRANSCRIPT) }
+    var moreActionsSheetVisible by rememberSaveable { mutableStateOf(false) }
+    var projectSheetVisible by rememberSaveable { mutableStateOf(false) }
+    var snapshotsSheetVisible by rememberSaveable { mutableStateOf(false) }
+    var titleEditorVisible by rememberSaveable { mutableStateOf(false) }
+    var titleInput by rememberSaveable(
         item?.historyId,
         item?.title,
     ) { mutableStateOf(item?.title.orEmpty()) }
-    var projectCreatorVisible by remember { mutableStateOf(false) }
-    var projectNameInput by remember { mutableStateOf("") }
-    var exportSheetVisible by remember { mutableStateOf(false) }
-    var exportFormat by remember { mutableStateOf(TranscriptExportFormat.TXT) }
-    var exportMode by remember { mutableStateOf(TranscriptExportMode.ORIGINAL) }
+    var projectCreatorVisible by rememberSaveable { mutableStateOf(false) }
+    var projectNameInput by rememberSaveable { mutableStateOf("") }
+    var exportSheetVisible by rememberSaveable { mutableStateOf(false) }
+    var exportFormat by rememberSaveable { mutableStateOf(TranscriptExportFormat.TXT) }
+    var exportMode by rememberSaveable { mutableStateOf(TranscriptExportMode.ORIGINAL) }
     var pendingExport by remember {
         mutableStateOf<Pair<TranscriptExportFormat, TranscriptExportMode>?>(null)
     }
-    var exitPending by remember { mutableStateOf(false) }
+    var exitPending by rememberSaveable { mutableStateOf(false) }
 
     val isEditingThis = editor.active && editor.historyId == historyId
 
@@ -211,18 +221,21 @@ internal fun LibraryDetailScreen(
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
+    val currentOnPausePlayback by rememberUpdatedState(onPausePlayback)
+    val currentOnReleasePlayback by rememberUpdatedState(onReleasePlayback)
+    val currentOnFlushEdit by rememberUpdatedState(onFlushEdit)
+    DisposableEffect(lifecycleOwner, historyId) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) {
-                onPausePlayback()
-                onFlushEdit()
+                currentOnPausePlayback()
+                currentOnFlushEdit()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            onReleasePlayback()
-            onFlushEdit()
+            currentOnReleasePlayback()
+            currentOnFlushEdit()
         }
     }
 
@@ -263,7 +276,16 @@ internal fun LibraryDetailScreen(
     }
 
     val exportLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("*/*"),
+        object : ActivityResultContract<Pair<String, String>, Uri?>() {
+            override fun createIntent(context: Context, input: Pair<String, String>): Intent =
+                Intent(Intent.ACTION_CREATE_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType(input.first)
+                    .putExtra(Intent.EXTRA_TITLE, input.second)
+
+            override fun parseResult(resultCode: Int, intent: Intent?): Uri? =
+                if (resultCode == Activity.RESULT_OK) intent?.data else null
+        },
     ) { uri ->
         val selection = pendingExport
         pendingExport = null
@@ -279,7 +301,11 @@ internal fun LibraryDetailScreen(
             operationInProgress = operationInProgress,
             editorDirty = editor.dirty,
             cloudRunning = cloudTranscription is CloudTranscriptionUiState.Running,
-            onEditTitle = { titleEditorVisible = true },
+            retranscribeRunning = retranscribeInProgress,
+            onEditTitle = {
+                titleInput = item?.title.orEmpty()
+                titleEditorVisible = true
+            },
             onExport = { exportSheetVisible = true },
             onOpenProjects = { projectSheetVisible = true },
             onOpenSnapshots = { snapshotsSheetVisible = true },
@@ -298,7 +324,10 @@ internal fun LibraryDetailScreen(
                 onUpdateTitle(titleInput.trim())
                 titleEditorVisible = false
             },
-            onDismiss = { titleEditorVisible = false },
+            onDismiss = {
+                titleInput = item?.title.orEmpty()
+                titleEditorVisible = false
+            },
         )
     }
 
@@ -312,7 +341,10 @@ internal fun LibraryDetailScreen(
                 projectNameInput = ""
                 projectCreatorVisible = false
             },
-            onDismiss = { projectCreatorVisible = false },
+            onDismiss = {
+                projectNameInput = ""
+                projectCreatorVisible = false
+            },
         )
     }
 
@@ -324,6 +356,7 @@ internal fun LibraryDetailScreen(
             onSelectProject = onUpdateProject,
             onCreateProject = {
                 projectSheetVisible = false
+                projectNameInput = ""
                 projectCreatorVisible = true
             },
             onDismiss = { projectSheetVisible = false },
@@ -348,7 +381,9 @@ internal fun LibraryDetailScreen(
             onDismiss = { exportSheetVisible = false },
             onExport = {
                 pendingExport = exportFormat to exportMode
-                exportLauncher.launch(transcriptFileName(item?.title, exportFormat))
+                exportLauncher.launch(
+                    transcriptExportMimeType(exportFormat) to transcriptFileName(item?.title, exportFormat),
+                )
             },
         )
     }
@@ -412,6 +447,7 @@ internal fun LibraryDetailScreen(
                             Column(
                                 modifier = Modifier
                                     .clickable(enabled = item != null && !operationInProgress) {
+                                        titleInput = item?.title.orEmpty()
                                         titleEditorVisible = true
                                     }
                                     .padding(horizontal = 4.dp),
@@ -560,6 +596,7 @@ internal fun LibraryDetailScreen(
                             } else {
                                 DetailWorkspaceTab.TRANSCRIPT
                             }
+                        val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
                         AnimatedContent(
                             targetState = activeWorkspaceTab,
                             transitionSpec = {
@@ -568,19 +605,25 @@ internal fun LibraryDetailScreen(
                                     targetState.ordinal < initialState.ordinal -> NavMotionDirection.BACKWARD
                                     else -> NavMotionDirection.NONE
                                 }
-                                sonaDirectionalPaneTransition(direction)
+                                sonaDirectionalPaneTransition(direction, isRtl = isRtl)
                             },
                             label = "detailWorkspaceTab",
                             modifier = Modifier.fillMaxSize(),
                         ) { tab ->
                             if (tab == DetailWorkspaceTab.AI_SUMMARY) {
+                                val hasSegments = when (val currentDetail = resolvedDetail) {
+                                    is LibraryDetailUiState.Ready -> currentDetail.segments.isNotEmpty()
+                                    else -> false
+                                }
                                 AiWorkspacePane(
                                     llm = llm,
+                                    hasSegments = hasSegments,
                                     editorDirty = editor.dirty,
                                     appLanguage = appLanguage,
                                     onSummarize = onSummarize,
                                     onTranslate = onTranslate,
                                     onPolish = onPolish,
+                                    onCancelLlm = onCancelLlm,
                                     onRetryLlm = onRetryLlm,
                                     optionsActions = aiWorkspaceOptionsActions,
                                     modifier = Modifier.padding(horizontal = 4.dp),
@@ -637,9 +680,14 @@ internal fun LibraryDetailScreen(
     }
 }
 
-private fun transcriptFileName(title: String?, format: TranscriptExportFormat): String {
-    val stem = title.orEmpty().trim().ifBlank { "sona-transcript" }
-        .replace(Regex("[^A-Za-z0-9._ -]"), "_")
+internal fun transcriptFileName(title: String?, format: TranscriptExportFormat): String {
+    val sanitized = title.orEmpty()
+        .trim()
+        .replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_")
+        .replace(Regex("\\s+"), " ")
+        .trim('.', ' ')
+        .take(120)
+    val stem = sanitized.ifBlank { "sona-transcript" }
     val extension = when (format) {
         TranscriptExportFormat.JSON -> "json"
         TranscriptExportFormat.TXT -> "txt"
@@ -648,6 +696,14 @@ private fun transcriptFileName(title: String?, format: TranscriptExportFormat): 
         TranscriptExportFormat.MARKDOWN -> "md"
     }
     return "$stem.$extension"
+}
+
+internal fun transcriptExportMimeType(format: TranscriptExportFormat): String = when (format) {
+    TranscriptExportFormat.JSON -> "application/json"
+    TranscriptExportFormat.TXT -> "text/plain"
+    TranscriptExportFormat.SRT -> "application/x-subrip"
+    TranscriptExportFormat.VTT -> "text/vtt"
+    TranscriptExportFormat.MARKDOWN -> "text/markdown"
 }
 
 @Composable

@@ -535,12 +535,16 @@ class SyncSettingsViewModel(
         mutableState.update { it.copy(recoveryKey = sync.generateRecoveryKey()) }
     }
 
-    fun consumeRecoveryKey() = mutableState.update { it.copy(recoveryKey = null) }
+    fun consumeRecoveryKey() = mutableState.update {
+        it.copy(recoveryKey = null, requireRecoveryBackupConfirm = false)
+    }
 
     fun exportRecoveryKey(destinationUri: String) = launchAction("export_recovery_key") {
         val key = checkNotNull(mutableState.value.recoveryKey)
         files.publishText(key, destinationUri)
-        mutableState.update { it.copy(recoveryKey = null) }
+        mutableState.update {
+            it.copy(recoveryKey = null, requireRecoveryBackupConfirm = false)
+        }
     }
 
     fun resolveConflict(id: String, resolution: SyncConflictResolution) = launchAction("resolve_conflict") {

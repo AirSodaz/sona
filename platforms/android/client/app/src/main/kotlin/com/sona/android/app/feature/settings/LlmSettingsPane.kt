@@ -31,7 +31,6 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -71,6 +70,7 @@ import com.sona.android.app.ui.component.SingleLineSettingRow
 import com.sona.android.app.ui.component.SonaOptionItem
 import com.sona.android.app.ui.component.TwoLineItemDivider
 import com.sona.android.app.ui.liquid.LiquidChip
+import com.sona.android.app.ui.liquid.SonaConfirmSheet
 import com.sona.android.app.ui.liquid.SonaOptionSheet
 import com.sona.android.app.ui.liquid.SonaSnapSheet
 import com.sona.android.application.llm.DEFAULT_LLM_TEMPERATURE
@@ -339,25 +339,16 @@ internal fun LlmSettingsPane(
     }
 
     if (clearAllConfirmOpen) {
-        AlertDialog(
-            onDismissRequest = { clearAllConfirmOpen = false },
-            title = { Text(stringResource(R.string.llm_clear_confirm_title)) },
-            text = { Text(stringResource(R.string.llm_clear_confirm_message)) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        clearAllConfirmOpen = false
-                        actions.onClearAll()
-                    },
-                ) {
-                    Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error)
-                }
+        SonaConfirmSheet(
+            title = stringResource(R.string.llm_clear_confirm_title),
+            message = stringResource(R.string.llm_clear_confirm_message),
+            confirmText = stringResource(R.string.action_delete),
+            destructive = true,
+            onConfirm = {
+                clearAllConfirmOpen = false
+                actions.onClearAll()
             },
-            dismissButton = {
-                TextButton(onClick = { clearAllConfirmOpen = false }) {
-                    Text(stringResource(R.string.action_cancel))
-                }
-            },
+            onDismiss = { clearAllConfirmOpen = false },
         )
     }
 }
@@ -663,6 +654,16 @@ private fun ProviderConfigSheet(
     var showAllDiscovered by rememberSaveable(descriptor.id) { mutableStateOf(false) }
     val setting = state.draftProviderSetting
     val testState = state.testStates[descriptor.id]
+    val effectiveHost = setting.apiHost.trim().ifEmpty { descriptor.defaultApiHost }
+    val showBaseUrlError = descriptor.editableApiHost &&
+        (setting.apiHost.isNotBlank() || descriptor.defaultApiHost.isNotBlank()) &&
+        !LlmConfig.isEndpointValid(
+            providerId = descriptor.id,
+            strategy = descriptor.strategy,
+            baseUrl = effectiveHost,
+            apiRegion = setting.apiRegion,
+        )
+    val baseUrlValid = !descriptor.editableApiHost || !showBaseUrlError
 
     SonaSnapSheet(
         onDismissRequest = actions.onDismissProvider,
@@ -692,14 +693,6 @@ private fun ProviderConfigSheet(
             }
 
             if (descriptor.editableApiHost) {
-                val effectiveHost = setting.apiHost.trim().ifEmpty { descriptor.defaultApiHost }
-                val showBaseUrlError = (setting.apiHost.isNotBlank() || descriptor.defaultApiHost.isNotBlank()) &&
-                    !LlmConfig.isEndpointValid(
-                        providerId = descriptor.id,
-                        strategy = descriptor.strategy,
-                        baseUrl = effectiveHost,
-                        apiRegion = setting.apiRegion,
-                    )
                 OutlinedTextField(
                     value = setting.apiHost,
                     onValueChange = { actions.onUpdateProviderSetting(setting.copy(apiHost = it)) },
@@ -804,6 +797,10 @@ private fun ProviderConfigSheet(
                         }
                     },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false,
+                    ),
                     modifier = Modifier.fillMaxWidth(),
                 )
             } else {
@@ -990,7 +987,7 @@ private fun ProviderConfigSheet(
                 }
                 Button(
                     onClick = actions.onSaveProvider,
-                    enabled = !state.saving,
+                    enabled = !state.saving && baseUrlValid,
                     modifier = Modifier.weight(1f),
                 ) {
                     Text(stringResource(if (state.saved) R.string.llm_saved else R.string.llm_save))
@@ -1115,12 +1112,16 @@ private fun CustomProviderSheet(
                     }
                 },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Password,
+                    autoCorrectEnabled = false,
+                ),
                 modifier = Modifier.fillMaxWidth(),
             )
 
             Button(
                 onClick = { onSave(existing?.id, name.trim(), strategy, apiHost.trim(), apiKey) },
-                enabled = !saving && name.isNotBlank() && apiHost.isNotBlank(),
+                enabled = !saving && name.isNotBlank() && apiHost.isNotBlank() && !customHostInvalid,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(stringResource(R.string.llm_save))

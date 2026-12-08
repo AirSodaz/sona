@@ -13,8 +13,10 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -23,6 +25,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.sona.android.app.ui.theme.LocalSonaRecordingColor
@@ -33,6 +36,7 @@ import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.sin
+import kotlinx.coroutines.flow.first
 
 enum class WaveformVisualMode {
     IDLE,
@@ -221,7 +225,7 @@ fun SonaWaveform(
     tertiaryColor: Color = MaterialTheme.colorScheme.tertiary,
     mutedColor: Color = MaterialTheme.colorScheme.outlineVariant,
 ) {
-    val activeWeight by animateFloatAsState(
+    val activeWeightState = animateFloatAsState(
         targetValue = when (mode) {
             WaveformVisualMode.ACTIVE -> 1f
             WaveformVisualMode.PREPARING -> 0.55f
@@ -238,8 +242,34 @@ fun SonaWaveform(
     var drawFrameNanos by remember { mutableLongStateOf(0L) }
 
     LaunchedEffect(Unit) {
+        val durationScale = coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
+        if (durationScale == 0f) {
+            snapshotFlow { currentMode to currentBands }.collect { (m, b) ->
+                physics.low = if (m == WaveformVisualMode.ACTIVE) b.low else 0f
+                physics.mid = if (m == WaveformVisualMode.ACTIVE) b.mid else 0f
+                physics.high = if (m == WaveformVisualMode.ACTIVE) b.high else 0f
+                drawFrameNanos += 1L
+            }
+            return@LaunchedEffect
+        }
         var lastNanos = 0L
         while (true) {
+            val settledStatic = (currentMode == WaveformVisualMode.IDLE || currentMode == WaveformVisualMode.PAUSED) &&
+                physics.low < 0.002f &&
+                physics.mid < 0.002f &&
+                physics.high < 0.002f &&
+                currentBands.low <= 0.002f &&
+                currentBands.mid <= 0.002f &&
+                currentBands.high <= 0.002f
+            if (settledStatic) {
+                lastNanos = 0L
+                snapshotFlow { currentMode to currentBands }.first { (m, b) ->
+                    (m != WaveformVisualMode.IDLE && m != WaveformVisualMode.PAUSED) ||
+                        b.low > 0.002f ||
+                        b.mid > 0.002f ||
+                        b.high > 0.002f
+                }
+            }
             withFrameNanos { frameNanos ->
                 val dt = if (lastNanos == 0L) {
                     0.016f
@@ -258,8 +288,19 @@ fun SonaWaveform(
     }
 
     val pointCount = 56
+    val density = LocalDensity.current
     val yOffsets = remember { FloatArray(pointCount) }
     val layerPaths = remember { List(ThreeRibbonLayers.size) { Path() } }
+    val layerEnergies = remember { FloatArray(ThreeRibbonLayers.size) }
+    val layerStrokes = remember(density) {
+        ThreeRibbonLayers.map { spec ->
+            Stroke(
+                width = with(density) { spec.strokeDp.toPx() },
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round,
+            )
+        }
+    }
 
     Canvas(
         modifier = modifier
@@ -269,14 +310,18 @@ fun SonaWaveform(
         // Read snapshot state in draw phase so animation never triggers recomposition
         @Suppress("UNUSED_VARIABLE")
         val frameTick = drawFrameNanos
+        layerEnergies[0] = physics.low
+        layerEnergies[1] = physics.mid
+        layerEnergies[2] = physics.high
         drawRibbonLayers(
             layers = ThreeRibbonLayers,
-            layerEnergies = floatArrayOf(physics.low, physics.mid, physics.high),
+            layerEnergies = layerEnergies,
             layerPaths = layerPaths,
+            layerStrokes = layerStrokes,
             yOffsets = yOffsets,
             phaseRad = physics.phaseRad,
             mode = currentMode,
-            activeWeight = activeWeight,
+            activeWeight = activeWeightState.value,
             peakCenterFraction = peakCenterFraction,
             recordingColor = recordingColor,
             primaryColor = primaryColor,
@@ -292,6 +337,7 @@ private fun DrawScope.drawRibbonLayers(
     layers: List<RibbonLayerSpec>,
     layerEnergies: FloatArray,
     layerPaths: List<Path>,
+    layerStrokes: List<Stroke>,
     yOffsets: FloatArray,
     phaseRad: Float,
     mode: WaveformVisualMode,
@@ -372,11 +418,7 @@ private fun DrawScope.drawRibbonLayers(
         drawPath(
             path = path,
             color = rimColor,
-            style = Stroke(
-                width = spec.strokeDp.toPx(),
-                cap = StrokeCap.Round,
-                join = StrokeJoin.Round,
-            ),
+            style = layerStrokes[layerIndex],
         )
     }
 }

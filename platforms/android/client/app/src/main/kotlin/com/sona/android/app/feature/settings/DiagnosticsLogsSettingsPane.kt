@@ -44,6 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -252,7 +253,13 @@ internal fun DiagnosticsLogsSettingsPane(
 
                         DiagnosticKeyValueRow(
                             label = stringResource(R.string.general_diag_device),
-                            value = "${diag.deviceAbi} · ${diag.deviceTier.uppercase(Locale.US)} (${diag.cpuCores} cores, ${formatByteSize(diag.totalMemoryBytes)})",
+                            value = stringResource(
+                                R.string.general_diag_device_summary,
+                                diag.deviceAbi,
+                                diag.deviceTier.uppercase(Locale.US),
+                                pluralStringResource(R.plurals.general_diag_cores, diag.cpuCores, diag.cpuCores),
+                                formatByteSize(diag.totalMemoryBytes),
+                            ),
                         )
                         DiagnosticKeyValueRow(
                             label = stringResource(R.string.general_diag_mic_permission),

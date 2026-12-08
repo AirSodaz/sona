@@ -5,17 +5,21 @@ import com.sona.android.application.recording.LocalAsrCatalogModel
 import com.sona.android.application.recording.LocalAsrModelCatalogPort
 import com.sona.android.application.recording.LocalSherpaConfig
 import com.sona.android.application.recording.AsrMode
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import uniffi.sona_uniffi_bind.FfiLanguageMode
 import uniffi.sona_uniffi_bind.FfiPresetModel
 import uniffi.sona_uniffi_bind.presetModels
 
 class UniffiLocalAsrModelCatalogAdapter(
     private val modelSources: AndroidModelSourceRepository = AndroidModelSourceRepository(),
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : LocalAsrModelCatalogPort {
-    override suspend fun loadModels(): List<LocalAsrCatalogModel> {
+    override suspend fun loadModels(): List<LocalAsrCatalogModel> = withContext(ioDispatcher) {
         val presets = presetModels().associateBy { it.id }
         val sources = modelSources.loadSources()
-        return sources.mapNotNull { source ->
+        sources.mapNotNull { source ->
             val preset = presets[source.id]
             if (preset != null) {
                 preset.toApplication(source)

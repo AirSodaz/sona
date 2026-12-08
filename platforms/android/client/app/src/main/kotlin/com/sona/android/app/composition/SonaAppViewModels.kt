@@ -55,7 +55,7 @@ internal fun LibraryUiState.withoutPlaybackTicks(): LibraryUiState =
 
 internal fun LiveRecordingState.withoutHighFrequencyTicks(): LiveRecordingState =
     if (this is LiveRecordingState.Recording) {
-        copy(elapsedMillis = 0L, audioBands = AudioEnergyBands())
+        copy(elapsedMillis = 0L, rmsLevel = 0f, audioBands = AudioEnergyBands())
     } else {
         this
     }

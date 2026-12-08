@@ -721,9 +721,10 @@ private fun YamlDictionaryEditorSheet(
                 }
             }
 
+            val hasErrors = diagnostics.any { it.severity == DictionaryDiagnosticSeverity.ERROR }
             Button(
                 onClick = onSave,
-                enabled = !saving,
+                enabled = !saving && !hasErrors,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(stringResource(R.string.llm_save))

@@ -58,6 +58,22 @@ class AudioImportWorkDataTest {
     }
 
     @Test
+    fun `round trips new import target displayName through work data and recovery payload`() {
+        val job = AudioImportJob(
+            id = "job-named",
+            target = AudioImportTarget.NewImport(
+                source = AudioImportSource("/data/recovery/source.m4a"),
+                displayName = "Interview.m4a",
+            ),
+            engine = AudioImportEngine.Local("model-1"),
+            projectId = "proj-9",
+        )
+
+        assertEquals(job, job.toWorkData(null).toAudioImportJob())
+        assertEquals(job, recoveryPayloadToJob(job.toRecoveryPayload()))
+    }
+
+    @Test
     fun `rejects legacy and malformed recovery payloads`() {
         assertNull(recoveryPayloadToJob("{\"version\":1,\"id\":\"legacy\"}"))
         assertNull(recoveryPayloadToJob("not-json"))

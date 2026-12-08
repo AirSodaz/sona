@@ -108,7 +108,6 @@ class UniffiRecordingHistoryAdapter internal constructor(
                 ),
             )
         }
-        onLocalChange()
     }
 
     override suspend fun completeLiveDraft(
@@ -226,7 +225,7 @@ class UniffiRecordingHistoryAdapter internal constructor(
                     sourcePath = sourceName,
                     segments = request.segments.map(TranscriptSegment::toFfi),
                     duration = request.durationMillis.coerceAtLeast(0L) / 1_000.0,
-                    projectId = null,
+                    projectId = request.projectId?.trim()?.takeIf(String::isNotEmpty),
                     convertedSourcePath = request.normalizedWavPath,
                 ),
             )

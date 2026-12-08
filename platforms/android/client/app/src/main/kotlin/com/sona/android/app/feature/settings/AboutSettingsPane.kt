@@ -31,7 +31,6 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SystemUpdate
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -47,6 +46,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -68,6 +68,7 @@ import com.sona.android.app.ui.component.InsetGroupedCard
 import com.sona.android.app.ui.component.SingleLineSettingRow
 import com.sona.android.app.ui.component.SonaOptionItem
 import com.sona.android.app.ui.liquid.SonaOptionSheet
+import com.sona.android.app.ui.liquid.SonaSnapSheet
 import com.sona.android.app.ui.theme.LocalSonaSemanticColors
 import com.sona.android.app.ui.theme.SonaColorEngine
 import com.sona.android.app.ui.theme.SonaSemanticColors
@@ -190,7 +191,7 @@ internal fun AboutSettingsPane(
                             onIgnoreUpdate = onIgnoreUpdate,
                             onClearIgnoredUpdate = onClearIgnoredUpdate,
                             onSwitchMirror = { mirrorPickerVisible = true },
-                            onOpenRelease = { url -> uriHandler.openUri(url) },
+                            onOpenRelease = { url -> runCatching { uriHandler.openUri(url) } },
                         )
                     } else {
                         val channelLabel = stringResource(state.build.channel.labelRes)
@@ -206,14 +207,15 @@ internal fun AboutSettingsPane(
             InsetGroupedCard {
                 SingleLineSettingRow(
                     headline = stringResource(R.string.about_project_page),
-                    leadingContent = {
+                    showDefaultTrailingChevron = false,
+                    trailingContent = {
                         Icon(
                             Icons.AutoMirrored.Rounded.OpenInNew,
                             contentDescription = stringResource(R.string.about_open_external),
                             tint = MaterialTheme.colorScheme.primary,
                         )
                     },
-                    onClick = { uriHandler.openUri(PROJECT_URL) },
+                    onClick = { runCatching { uriHandler.openUri(PROJECT_URL) } },
                 )
             }
         }
@@ -221,47 +223,93 @@ internal fun AboutSettingsPane(
 
     if (state.showCellularConfirmDialog) {
         val assetSize = (state.updateStatus as? AboutUpdateStatus.UpdateAvailable)?.matchingAsset?.sizeBytes
-        AlertDialog(
-            onDismissRequest = onDismissCellularDownload,
-            title = { Text(stringResource(R.string.about_cellular_confirm_title)) },
-            text = {
-                Text(
-                    if (assetSize != null) {
-                        stringResource(R.string.about_cellular_confirm_body_size, formatByteSize(assetSize))
-                    } else {
-                        stringResource(R.string.about_cellular_confirm_body)
-                    },
-                )
-            },
-            confirmButton = {
-                Button(onClick = onConfirmCellularDownload) {
-                    Text(stringResource(R.string.about_cellular_confirm_action))
+        var pendingConfirm by remember { mutableStateOf(false) }
+        SonaSnapSheet(
+            onDismissRequest = {
+                if (pendingConfirm) {
+                    pendingConfirm = false
+                    onConfirmCellularDownload()
+                } else {
+                    onDismissCellularDownload()
                 }
             },
-            dismissButton = {
-                TextButton(onClick = onDismissCellularDownload) {
+            title = stringResource(R.string.about_cellular_confirm_title),
+        ) { dismissWithAnimation ->
+            Text(
+                text = if (assetSize != null) {
+                    stringResource(R.string.about_cellular_confirm_body_size, formatByteSize(assetSize))
+                } else {
+                    stringResource(R.string.about_cellular_confirm_body)
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedButton(
+                    onClick = dismissWithAnimation,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
                     Text(stringResource(R.string.action_cancel))
                 }
-            },
-        )
+                Button(
+                    onClick = {
+                        pendingConfirm = true
+                        dismissWithAnimation()
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(stringResource(R.string.about_cellular_confirm_action))
+                }
+            }
+        }
     }
 
     if (state.showInstallPermissionDialog) {
-        AlertDialog(
-            onDismissRequest = onDismissInstallPermissionDialog,
-            title = { Text(stringResource(R.string.about_install_permission_title)) },
-            text = { Text(stringResource(R.string.about_install_permission_body)) },
-            confirmButton = {
-                Button(onClick = onOpenInstallPermissionSettings) {
-                    Text(stringResource(R.string.about_install_permission_action))
+        var pendingOpenSettings by remember { mutableStateOf(false) }
+        SonaSnapSheet(
+            onDismissRequest = {
+                if (pendingOpenSettings) {
+                    pendingOpenSettings = false
+                    onOpenInstallPermissionSettings()
+                } else {
+                    onDismissInstallPermissionDialog()
                 }
             },
-            dismissButton = {
-                TextButton(onClick = onDismissInstallPermissionDialog) {
+            title = stringResource(R.string.about_install_permission_title),
+        ) { dismissWithAnimation ->
+            Text(
+                text = stringResource(R.string.about_install_permission_body),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedButton(
+                    onClick = dismissWithAnimation,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
                     Text(stringResource(R.string.action_cancel))
                 }
-            },
-        )
+                Button(
+                    onClick = {
+                        pendingOpenSettings = true
+                        dismissWithAnimation()
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(stringResource(R.string.about_install_permission_action))
+                }
+            }
+        }
     }
 
     if (mirrorPickerVisible) {
@@ -533,6 +581,16 @@ private fun UpdateStatus(
                                 }
                             }
                         } ?: run {
+                            if (status.category == AppUpdateErrorCategory.NETWORK) {
+                                OutlinedButton(onClick = onSwitchMirror) {
+                                    Text(
+                                        stringResource(
+                                            R.string.about_switch_mirror,
+                                            stringResource(githubMirror.labelRes()),
+                                        ),
+                                    )
+                                }
+                            }
                             FilledTonalButton(onClick = onCheckForUpdates) {
                                 Icon(Icons.Rounded.Refresh, contentDescription = null)
                                 Spacer(Modifier.width(8.dp))

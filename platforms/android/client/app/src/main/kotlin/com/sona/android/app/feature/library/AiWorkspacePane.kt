@@ -23,6 +23,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Translate
@@ -35,7 +36,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,16 +63,19 @@ import com.sona.android.application.llm.LlmTaskState
 import com.sona.android.application.vocabulary.BUILTIN_POLISH_PRESETS
 import com.sona.android.application.vocabulary.BUILTIN_SUMMARY_TEMPLATES
 import com.sona.android.application.vocabulary.findTranslationLanguage
+import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AiWorkspacePane(
     llm: LibraryLlmUiState,
+    hasSegments: Boolean,
     editorDirty: Boolean,
     appLanguage: AppLanguage,
     onSummarize: () -> Unit,
     onTranslate: (String, String?) -> Unit,
     onPolish: () -> Unit,
+    onCancelLlm: () -> Unit,
     onRetryLlm: () -> Unit,
     modifier: Modifier = Modifier,
     optionsActions: AiWorkspaceOptionsActions = AiWorkspaceOptionsActions(),
@@ -78,15 +84,25 @@ internal fun AiWorkspacePane(
     var targetPickerOpen by remember { mutableStateOf(false) }
     var sourcePickerOpen by remember { mutableStateOf(false) }
     var summaryEditOpen by remember { mutableStateOf(false) }
+    var summaryCopied by remember { mutableStateOf(false) }
+
+    LaunchedEffect(summaryCopied) {
+        if (summaryCopied) {
+            kotlinx.coroutines.delay(2_500L)
+            summaryCopied = false
+        }
+    }
 
     val running = llm.task is LlmTaskState.Running
-    val actionsEnabled = !editorDirty && !running
+    val actionsEnabled = hasSegments && !editorDirty && !running
 
-    val currentTargetName = findTranslationLanguage(llm.targetLanguage)?.englishName
+    val currentTargetName = localizedLanguageName(llm.targetLanguage)
+        ?: findTranslationLanguage(llm.targetLanguage)?.englishName
         ?: llm.targetLanguageName
         ?: (appLanguage.takeUnless { it == AppLanguage.SYSTEM }?.let { stringResource(it.labelRes) }
             ?: llm.targetLanguage.orEmpty())
-    val currentSourceName = findTranslationLanguage(llm.sourceLanguage)?.englishName
+    val currentSourceName = localizedLanguageName(llm.sourceLanguage)
+        ?: findTranslationLanguage(llm.sourceLanguage)?.englishName
         ?: stringResource(R.string.llm_translate_source_auto)
     val summary = llm.summary?.content?.takeIf(String::isNotBlank)
 
@@ -246,15 +262,44 @@ internal fun AiWorkspacePane(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(
-                            text = stringResource(R.string.llm_progress, task.progress.percent),
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                        )
-                        LinearProgressIndicator(
-                            progress = { (task.progress.percent / 100f).coerceIn(0f, 1f) },
+                        Row(
                             modifier = Modifier.fillMaxWidth(),
-                        )
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = if (task.progress.totalChunks > 0L) {
+                                    stringResource(R.string.llm_progress, task.progress.percent)
+                                } else {
+                                    stringResource(R.string.status_loading)
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = onCancelLlm) {
+                                Text(stringResource(R.string.action_cancel))
+                            }
+                        }
+                        if (task.progress.totalChunks > 0L) {
+                            LinearProgressIndicator(
+                                progress = { (task.progress.percent / 100f).coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        if (task.text.isNotBlank()) {
+                            Text(
+                                text = task.text,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
+                                maxLines = 6,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
@@ -335,11 +380,19 @@ internal fun AiWorkspacePane(
                                     clipboardManager?.setPrimaryClip(
                                         ClipData.newPlainText("Sona Summary", summary),
                                     )
+                                    summaryCopied = true
                                 },
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.ContentCopy,
-                                    contentDescription = stringResource(R.string.action_copy),
+                                    imageVector = if (summaryCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                    contentDescription = stringResource(
+                                        if (summaryCopied) R.string.sync_copied else R.string.action_copy,
+                                    ),
+                                    tint = if (summaryCopied) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
                                     modifier = Modifier.size(20.dp),
                                 )
                             }
@@ -461,4 +514,12 @@ private fun LlmFailureCategory.toStringResource(): Int = when (this) {
     LlmFailureCategory.INVALID_RESPONSE -> R.string.llm_error_invalid_response
     LlmFailureCategory.UNSUPPORTED -> R.string.llm_error_unsupported
     LlmFailureCategory.UNKNOWN -> R.string.llm_error_unknown
+}
+
+private fun localizedLanguageName(code: String?): String? {
+    val trimmed = code?.trim()?.takeIf(String::isNotBlank) ?: return null
+    val parsed = Locale.forLanguageTag(trimmed)
+    val display = parsed.getDisplayName(Locale.getDefault())
+        ?.takeIf { it.isNotBlank() && !it.equals(trimmed, ignoreCase = true) }
+    return display ?: findTranslationLanguage(trimmed)?.englishName ?: trimmed
 }

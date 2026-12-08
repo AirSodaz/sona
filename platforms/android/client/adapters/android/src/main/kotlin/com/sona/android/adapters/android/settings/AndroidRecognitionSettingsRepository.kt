@@ -36,6 +36,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 class AndroidRecognitionSettingsRepository internal constructor(
     private val dataStore: DataStore<Preferences>,
@@ -110,7 +111,7 @@ class AndroidRecognitionSettingsRepository internal constructor(
         val mode = slot.mode
         when (selection) {
             is AsrModelSelection.Local -> {
-                val model = storage.listInstalledModels()
+                val model = withContext(Dispatchers.IO) { storage.listInstalledModels() }
                     .firstOrNull { it.id == selection.modelId }
                     ?: throw IllegalArgumentException("The selected local model is unavailable.")
                 require(model.supports(mode)) {

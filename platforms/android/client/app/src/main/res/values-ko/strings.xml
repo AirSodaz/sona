@@ -862,4 +862,22 @@
     <string name="local_model_device_ram">%1$s RAM</string>
     <string name="local_model_device_free">여유 %1$s</string>
     <string name="playback_preparing">오디오 준비 중…</string>
+    <string name="sync_open_app_settings">앱 설정 열기</string>
+    <string name="sync_qr_camera_unavailable">카메라 미리보기를 시작할 수 없습니다. QR 이미지를 가져오거나 페어링 코드를 붙여넣어 보세요.</string>
+    <string name="online_model_test_error_missing_credential">먼저 API 키를 입력하거나 저장하세요.</string>
+    <string name="online_model_test_error_auth">인증에 실패했습니다. API 키를 확인하세요.</string>
+    <string name="online_model_test_error_network">네트워크 오류가 발생했습니다. 연결을 확인하고 다시 시도하세요.</string>
+    <string name="online_model_test_error_config">구성 오류가 발생했습니다. 엔드포인트, 모델 또는 리소스 ID를 확인하세요.</string>
+    <string name="online_field_streaming_endpoint">스트리밍 엔드포인트</string>
+    <string name="online_field_batch_resource_id">배치 리소스 ID</string>
+    <string name="online_field_streaming_resource_id">스트리밍 리소스 ID</string>
+    <string name="online_field_region">리전</string>
+    <string name="online_field_cluster">클러스터</string>
+    <string name="online_field_app_id">앱 ID</string>
+    <string name="online_field_project_id">프로젝트 ID</string>
+    <string name="online_field_custom_param">사용자 지정 매개변수</string>
+    <plurals name="general_diag_cores">
+        <item quantity="other">%1$d코어</item>
+    </plurals>
+    <string name="general_diag_device_summary">%1$s · %2$s (%3$s, %4$s)</string>
 </resources>
