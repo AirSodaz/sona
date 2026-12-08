@@ -61,39 +61,57 @@ dependencies = [
 
 [[package]]
 name = "aimux-core"
-version = "0.7.0"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0460e414dd98abf5a4f6883e313d907d8c8bb4cd36826ce0565a392b1cd62cdc"
+checksum = "af4167b96a580e6110a6698914302aa1e1301d7680368ecca99b03922bed3868"
 dependencies = [
+ "aimux-provider",
+ "aimux-provider-utils",
  "async-stream",
+ "async-trait",
+ "base64 0.22.1",
+ "bytes",
+ "futures",
+ "indexmap 2.14.2",
+ "jsonschema 0.50.1",
+ "rand 0.8.8",
+ "schemars 1.2.2",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "aimux-provider"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a981d24bff950580576b9f8f1e0a5d4dac2b9ca7595d0b99f86ca2853e31ac15"
+dependencies = [
  "async-trait",
  "base64 0.22.1",
  "futures",
  "httpdate",
  "indexmap 2.14.2",
  "jiff 0.2.46",
- "jsonschema 0.50.1",
- "rand 0.8.8",
  "regex",
- "reqwest 0.12.28",
  "schemars 1.2.2",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
- "tokio",
  "tokio-util",
- "tracing",
  "url",
 ]
 
 [[package]]
 name = "aimux-provider-utils"
-version = "0.7.0"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3dfc9f79e7792a011b7fdf8e273089c685a48f3eeee7f8a29152668bc9323817"
+checksum = "06e67e3c6b6d76a0bfcd2fcca76678a47f84f2fd5593ffc53363fbbadfd03204"
 dependencies = [
- "aimux-core",
- "aimux-stream",
+ "aimux-provider",
  "async-stream",
  "async-trait",
  "base64 0.22.1",
@@ -104,12 +122,14 @@ dependencies = [
  "http",
  "indexmap 2.14.2",
  "jiff 0.2.46",
+ "pin-project-lite",
  "reqwest 0.12.28",
  "rustls",
  "schemars 1.2.2",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "sse-stream",
  "thiserror 2.0.21",
  "tokio",
  "tokio-tungstenite 0.24.0",
@@ -121,13 +141,13 @@ dependencies = [
 
 [[package]]
 name = "aimux-providers"
-version = "0.7.0"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0f7fcb84629b94c6c035297a6e163f85d1bad46cdf6bed2a7f481f8418437fbc"
+checksum = "976b6a8f950787657174ef2efc390f70caae99755aa9da052cad0adbe31bcb27"
 dependencies = [
  "aimux-core",
+ "aimux-provider",
  "aimux-provider-utils",
- "aimux-stream",
  "async-stream",
  "async-trait",
  "base64 0.22.1",
@@ -145,19 +165,6 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
-]
-
-[[package]]
-name = "aimux-stream"
-version = "0.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7949cba0110ac681c285658a1e1648550b9cc1db75fc249e7f4586a492f4a4d4"
-dependencies = [
- "bytes",
- "futures",
- "pin-project-lite",
- "sse-stream",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -6662,7 +6669,7 @@ dependencies = [
 name = "sona-online-asr"
 version = "0.10.8"
 dependencies = [
- "aimux-core",
+ "aimux-provider",
  "aimux-provider-utils",
  "aimux-providers",
  "async-trait",
@@ -6689,7 +6696,7 @@ dependencies = [
 name = "sona-online-llm"
 version = "0.10.8"
 dependencies = [
- "aimux-core",
+ "aimux-provider",
  "aimux-provider-utils",
  "aimux-providers",
  "async-trait",
@@ -8157,7 +8164,6 @@ dependencies = [
  "bytes",
  "libc",
  "mio",
- "parking_lot 0.12.5",
  "pin-project-lite",
  "signal-hook-registry",
  "socket2",

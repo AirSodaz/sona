@@ -10,7 +10,7 @@ license.workspace = true
 role = "provider"
 
 [dependencies]
-aimux-core = { workspace = true }
+aimux-provider = { workspace = true }
 aimux-provider-utils = { workspace = true }
 aimux-providers = { workspace = true }
 async-trait = { workspace = true }

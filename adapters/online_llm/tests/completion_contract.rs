@@ -61,11 +61,11 @@ fn aimux_call_options_maps_reasoning_and_formats() {
     assert_eq!(options.max_output_tokens, Some(256));
     assert_eq!(
         options.reasoning,
-        Some(aimux_core::types::ReasoningEffort::High)
+        Some(aimux_provider::types::ReasoningEffort::High)
     );
     assert!(matches!(
         options.response_format,
-        Some(aimux_core::options::ResponseFormat::Json { .. })
+        Some(aimux_provider::options::ResponseFormat::Json { .. })
     ));
 }
 
@@ -76,7 +76,7 @@ fn aimux_call_options_supports_json_object_mode() {
     let options = sona_online_llm::aimux_adapter::build_aimux_call_options(&request).unwrap();
     assert!(matches!(
         options.response_format,
-        Some(aimux_core::options::ResponseFormat::Json { schema: None, .. })
+        Some(aimux_provider::options::ResponseFormat::Json { schema: None, .. })
     ));
 }
 #[test]

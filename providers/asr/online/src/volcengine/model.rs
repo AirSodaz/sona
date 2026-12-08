@@ -1,5 +1,5 @@
-use aimux_core::error::{AiMuxError, ApiCallError};
-use aimux_core::transcription_model::{
+use aimux_provider::error::{AiMuxError, ApiCallError};
+use aimux_provider::transcription_model::{
     AudioInput, TranscriptionCallOptions, TranscriptionModel, TranscriptionResult,
     TranscriptionSegment,
 };
@@ -136,8 +136,8 @@ impl TranscriptionModel for VolcengineTranscriptionModel {
                     response_headers: None,
                     data: None,
                     is_retryable: e.is_connect() || e.is_timeout(),
-                    cause: Some(aimux_core::error::SourceError::new(&e).into()),
-                    origin: aimux_core::error::ApiCallErrorOrigin::Transport,
+                    cause: Some(aimux_provider::error::SourceError::new(&e).into()),
+                    origin: aimux_provider::error::ApiCallErrorOrigin::Transport,
                 }))
             })?;
 
@@ -184,7 +184,7 @@ impl TranscriptionModel for VolcengineTranscriptionModel {
                 data: None,
                 is_retryable: effective_status == 429 || (500..=599).contains(&effective_status),
                 cause: None,
-                origin: aimux_core::error::ApiCallErrorOrigin::HttpResponse,
+                origin: aimux_provider::error::ApiCallErrorOrigin::HttpResponse,
             })));
         }
 
@@ -223,7 +223,7 @@ impl TranscriptionModel for VolcengineTranscriptionModel {
             duration_in_seconds,
             warnings: Vec::new(),
             request: None,
-            response: aimux_core::transcription_model::TranscriptionResponse {
+            response: aimux_provider::transcription_model::TranscriptionResponse {
                 timestamp: None,
                 model_id: Some(self.config.batch_resource_id.clone()),
                 headers: None,

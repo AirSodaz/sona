@@ -902,14 +902,14 @@ macro_rules! define_aimux_proxy_fetch {
                 let builder = $crate::apply_network_proxy_to_reqwest_builder!(builder, &proxy_cfg)
                     .map_err(|msg| {
                         aimux_provider_utils::fetch::FetchError::Other(
-                            aimux_core::SourceError::from(
+                            aimux_provider::SourceError::from(
                                 $crate::network::sanitize_proxy_error_text(&msg, &proxy_cfg),
                             ),
                         )
                     })?;
                 let client = builder.build().map_err(|err| {
                     aimux_provider_utils::fetch::FetchError::Other(
-                        aimux_core::SourceError::from(
+                        aimux_provider::SourceError::from(
                             $crate::network::sanitize_proxy_error_text(
                                 &err.to_string(),
                                 &proxy_cfg,
@@ -940,7 +940,7 @@ macro_rules! define_aimux_proxy_fetch {
                 if request
                     .signal
                     .as_ref()
-                    .is_some_and(aimux_core::AbortSignal::is_aborted)
+                    .is_some_and(aimux_provider::AbortSignal::is_aborted)
                 {
                     return Err(aimux_provider_utils::fetch::FetchError::Aborted);
                 }
@@ -976,17 +976,17 @@ macro_rules! define_aimux_proxy_fetch {
                     );
                     if is_builder {
                         aimux_provider_utils::fetch::FetchError::Other(
-                            aimux_core::SourceError::from(sanitized),
+                            aimux_provider::SourceError::from(sanitized),
                         )
                     } else if is_connect {
                         aimux_provider_utils::fetch::FetchError::Connect(
-                            aimux_core::SourceError::from(sanitized),
+                            aimux_provider::SourceError::from(sanitized),
                         )
                     } else if is_timeout {
                         aimux_provider_utils::fetch::FetchError::Timeout
                     } else {
                         aimux_provider_utils::fetch::FetchError::Io(
-                            aimux_core::SourceError::from(sanitized),
+                            aimux_provider::SourceError::from(sanitized),
                         )
                     }
                 })?;
@@ -1005,7 +1005,7 @@ macro_rules! define_aimux_proxy_fetch {
                                     &proxy_cfg,
                                 );
                                 aimux_provider_utils::fetch::FetchError::Io(
-                                    aimux_core::SourceError::from(sanitized),
+                                    aimux_provider::SourceError::from(sanitized),
                                 )
                             }
                         })
