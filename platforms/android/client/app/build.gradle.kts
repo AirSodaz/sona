@@ -182,14 +182,60 @@ require(sonaAndroidAbis.isNotEmpty()) {
     "SONA_ANDROID_ABIS must select at least one Android ABI"
 }
 
-val sonaAndroidKeystorePath = environmentValue("SONA_ANDROID_KEYSTORE_PATH")
-val sonaAndroidKeystorePassword = environmentValue("SONA_ANDROID_KEYSTORE_PASSWORD")
-val sonaAndroidKeyAlias = environmentValue("SONA_ANDROID_KEY_ALIAS")
-val sonaAndroidKeyPassword = environmentValue("SONA_ANDROID_KEY_PASSWORD")
-val hasReleaseSigning = sonaAndroidKeystorePath.isNotEmpty() &&
-    sonaAndroidKeystorePassword.isNotEmpty() &&
-    sonaAndroidKeyAlias.isNotEmpty() &&
-    sonaAndroidKeyPassword.isNotEmpty()
+data class AndroidSigningEnv(
+    val storePath: String,
+    val storePassword: String,
+    val keyAlias: String,
+    val keyPassword: String,
+)
+
+fun resolveAndroidSigningEnv(
+    kind: String,
+    pathVar: String,
+    storePasswordVar: String,
+    aliasVar: String,
+    keyPasswordVar: String,
+): AndroidSigningEnv? {
+    val values = listOf(
+        pathVar to environmentValue(pathVar),
+        storePasswordVar to environmentValue(storePasswordVar),
+        aliasVar to environmentValue(aliasVar),
+        keyPasswordVar to environmentValue(keyPasswordVar),
+    )
+    val presentCount = values.count { it.second.isNotEmpty() }
+    if (presentCount == 0) {
+        return null
+    }
+    require(presentCount == values.size) {
+        "Incomplete Android $kind signing configuration; set all of: " +
+            values.joinToString(", ") { it.first }
+    }
+    val storePath = values[0].second
+    require(file(storePath).isFile) {
+        "Android $kind keystore file does not exist: $storePath"
+    }
+    return AndroidSigningEnv(
+        storePath = storePath,
+        storePassword = values[1].second,
+        keyAlias = values[2].second,
+        keyPassword = values[3].second,
+    )
+}
+
+val releaseSigningEnv = resolveAndroidSigningEnv(
+    kind = "release",
+    pathVar = "SONA_ANDROID_KEYSTORE_PATH",
+    storePasswordVar = "SONA_ANDROID_KEYSTORE_PASSWORD",
+    aliasVar = "SONA_ANDROID_KEY_ALIAS",
+    keyPasswordVar = "SONA_ANDROID_KEY_PASSWORD",
+)
+val debugSigningEnv = resolveAndroidSigningEnv(
+    kind = "debug",
+    pathVar = "SONA_ANDROID_DEBUG_KEYSTORE_PATH",
+    storePasswordVar = "SONA_ANDROID_DEBUG_KEYSTORE_PASSWORD",
+    aliasVar = "SONA_ANDROID_DEBUG_KEY_ALIAS",
+    keyPasswordVar = "SONA_ANDROID_DEBUG_KEY_PASSWORD",
+)
 
 android {
     namespace = "com.sona.android.app"
@@ -199,13 +245,23 @@ android {
         }
     }
 
-    if (hasReleaseSigning) {
+    if (releaseSigningEnv != null || debugSigningEnv != null) {
         signingConfigs {
-            create("release") {
-                storeFile = file(sonaAndroidKeystorePath)
-                storePassword = sonaAndroidKeystorePassword
-                keyAlias = sonaAndroidKeyAlias
-                keyPassword = sonaAndroidKeyPassword
+            if (debugSigningEnv != null) {
+                getByName("debug") {
+                    storeFile = file(debugSigningEnv.storePath)
+                    storePassword = debugSigningEnv.storePassword
+                    keyAlias = debugSigningEnv.keyAlias
+                    keyPassword = debugSigningEnv.keyPassword
+                }
+            }
+            if (releaseSigningEnv != null) {
+                create("release") {
+                    storeFile = file(releaseSigningEnv.storePath)
+                    storePassword = releaseSigningEnv.storePassword
+                    keyAlias = releaseSigningEnv.keyAlias
+                    keyPassword = releaseSigningEnv.keyPassword
+                }
             }
         }
     }
@@ -230,7 +286,7 @@ android {
 
     buildTypes {
         release {
-            if (hasReleaseSigning) {
+            if (releaseSigningEnv != null) {
                 signingConfig = signingConfigs.getByName("release")
             }
         }

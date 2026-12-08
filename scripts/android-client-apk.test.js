@@ -328,3 +328,49 @@ test('Android output metadata verification checks channel identity and every APK
     fs.rmSync(fixtureRoot, { recursive: true, force: true });
   }
 });
+
+test('Android CI signing configuration covers release and debug keystores safely', () => {
+  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/u, '$1')), '..');
+  const workflow = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'android-client.yml'), 'utf8');
+  const appGradle = fs.readFileSync(path.join(repoRoot, 'platforms', 'android', 'client', 'app', 'build.gradle.kts'), 'utf8');
+  const verifier = fs.readFileSync(path.join(repoRoot, 'scripts', 'verify-android-client.js'), 'utf8');
+  const gitignore = fs.readFileSync(path.join(repoRoot, '.gitignore'), 'utf8');
+
+  for (const secretName of [
+    'ANDROID_KEYSTORE_BASE64',
+    'ANDROID_KEYSTORE_PASSWORD',
+    'ANDROID_KEY_ALIAS',
+    'ANDROID_KEY_PASSWORD',
+    'ANDROID_DEBUG_KEYSTORE_BASE64',
+    'ANDROID_DEBUG_KEYSTORE_PASSWORD',
+    'ANDROID_DEBUG_KEY_ALIAS',
+    'ANDROID_DEBUG_KEY_PASSWORD',
+  ]) {
+    assert.equal(workflow.includes(secretName), true, `missing workflow secret: ${secretName}`);
+  }
+  assert.match(workflow, /tr -d '\[:space:\]' \| base64 --decode/u);
+  assert.match(workflow, /keytool -list/u);
+  assert.match(workflow, /Incomplete Android \$\{kind\} signing secrets/u);
+
+  for (const envName of [
+    'SONA_ANDROID_KEYSTORE_PATH',
+    'SONA_ANDROID_KEYSTORE_PASSWORD',
+    'SONA_ANDROID_KEY_ALIAS',
+    'SONA_ANDROID_KEY_PASSWORD',
+    'SONA_ANDROID_DEBUG_KEYSTORE_PATH',
+    'SONA_ANDROID_DEBUG_KEYSTORE_PASSWORD',
+    'SONA_ANDROID_DEBUG_KEY_ALIAS',
+    'SONA_ANDROID_DEBUG_KEY_PASSWORD',
+  ]) {
+    assert.equal(appGradle.includes(envName), true, `missing Gradle signing env: ${envName}`);
+    assert.equal(verifier.includes(envName), true, `missing verifier signing env: ${envName}`);
+  }
+  assert.match(appGradle, /Incomplete Android \$kind signing configuration/u);
+  assert.match(appGradle, /getByName\("debug"\)/u);
+  assert.match(verifier, /Incomplete Android \$\{kind\} signing configuration/u);
+
+  const gitignoreLines = gitignore.split(/\r?\n/u).map((line) => line.trim());
+  for (const pattern of ['*.jks', '*.keystore', '*.p12']) {
+    assert.equal(gitignoreLines.includes(pattern), true, `missing .gitignore pattern: ${pattern}`);
+  }
+});

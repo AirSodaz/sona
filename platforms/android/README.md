@@ -296,7 +296,7 @@ use at least `0x4000` ELF load-segment alignment.
 
 GitHub Actions uses `.github/workflows/android-client.yml` as the reusable
 Android build entry point. Stable and nightly workflows call it with both ABIs
-and build debug-signed plus unsigned release APKs, producing four files for a
+and build both `debug` and `release` APKs, producing four APK files for a
 tagged or nightly GitHub release. Local builds default to the `dev` channel
 (`<semver>+dev.<sha>[.dirty]`) and CI/PR builds without an explicit channel
 resolve to `ci` (`<semver>+ci.<run>.<sha>`), matching the desktop client; both
@@ -310,8 +310,26 @@ increasing nightly version. The separate application IDs let stable and nightly
 channels be installed together, with independent Android app data and stored
 credentials.
 
-These CI outputs are currently debug-signed preview packages. They are
-installable for testing, while the release APKs remain unsigned. The workflows
-do not use a persistent Android signing key, so a debug package from one CI run
-may need to be uninstalled before installing a package signed by a different
-run's generated debug key.
+Persistent CI signing uses separate release and debug keystores injected via
+GitHub repository secrets (never sign a `debuggable=true` build with the release
+key):
+
+- Release signing (`SONA_ANDROID_KEYSTORE_PATH`, `SONA_ANDROID_KEYSTORE_PASSWORD`,
+  `SONA_ANDROID_KEY_ALIAS`, `SONA_ANDROID_KEY_PASSWORD`) reads from
+  `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`,
+  and `ANDROID_KEY_PASSWORD`.
+- Debug signing (`SONA_ANDROID_DEBUG_KEYSTORE_PATH`,
+  `SONA_ANDROID_DEBUG_KEYSTORE_PASSWORD`, `SONA_ANDROID_DEBUG_KEY_ALIAS`,
+  `SONA_ANDROID_DEBUG_KEY_PASSWORD`) reads from `ANDROID_DEBUG_KEYSTORE_BASE64`,
+  `ANDROID_DEBUG_KEYSTORE_PASSWORD`, `ANDROID_DEBUG_KEY_ALIAS`, and
+  `ANDROID_DEBUG_KEY_PASSWORD`.
+
+All 4 variables in a signing group must be provided together; partial
+configuration fails fast in both `.github/workflows/android-client.yml` and
+Gradle/verification scripts. When a group is completely unset (such as on a
+fork), release builds fall back to `app-<abi>-release-unsigned.apk` and debug
+builds fall back to the default generated debug keystore. When release secrets
+are configured, stable and nightly releases distribute signed
+`app-<abi>-release.apk` artifacts (`signing: "release"` in `android-update.json`),
+and persistent debug secrets ensure `app-<abi>-debug.apk` keeps a consistent
+signature across CI runs for in-place upgrades.
