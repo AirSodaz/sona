@@ -1,8 +1,10 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use aimux_core::shared::SharedProviderOptions;
-use aimux_core::transcription_model::{AudioInput, TranscriptionCallOptions, TranscriptionModel};
+use aimux_provider::shared::SharedProviderOptions;
+use aimux_provider::transcription_model::{
+    AudioInput, TranscriptionCallOptions, TranscriptionModel,
+};
 use aimux_providers::assemblyai::{AssemblyAIProviderSettings, create_assemblyai};
 use aimux_providers::deepgram::{DeepgramProviderSettings, create_deepgram};
 use aimux_providers::elevenlabs::{ElevenLabsProviderSettings, create_elevenlabs};
@@ -1698,7 +1700,7 @@ pub fn parse_revai_raw_segments(body: &Value) -> Option<Vec<TranscriptSegment>> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aimux_core::error::{AiMuxError, ApiCallError};
+    use aimux_provider::error::{AiMuxError, ApiCallError};
     use serde_json::json;
     use sona_core::ports::asr::{
         AsrEngineConfig, AsrMode, AsrPortErrorKind, AsrTranscriptionRequest,
@@ -1935,7 +1937,7 @@ mod tests {
             response_headers: None,
             data: None,
             cause: None,
-            origin: aimux_core::error::ApiCallErrorOrigin::HttpResponse,
+            origin: aimux_provider::error::ApiCallErrorOrigin::HttpResponse,
             is_retryable: false,
         }));
         assert_eq!(
@@ -1953,7 +1955,7 @@ mod tests {
             response_headers: None,
             data: None,
             cause: None,
-            origin: aimux_core::error::ApiCallErrorOrigin::HttpResponse,
+            origin: aimux_provider::error::ApiCallErrorOrigin::HttpResponse,
             is_retryable: true,
         }));
         assert_eq!(
@@ -1971,7 +1973,7 @@ mod tests {
             response_headers: None,
             data: None,
             cause: None,
-            origin: aimux_core::error::ApiCallErrorOrigin::HttpResponse,
+            origin: aimux_provider::error::ApiCallErrorOrigin::HttpResponse,
             is_retryable: true,
         }));
         assert_eq!(
@@ -1995,7 +1997,7 @@ mod tests {
             response_headers: None,
             data: None,
             cause: None,
-            origin: aimux_core::error::ApiCallErrorOrigin::HttpResponse,
+            origin: aimux_provider::error::ApiCallErrorOrigin::HttpResponse,
             is_retryable: false,
         }));
         assert_eq!(
@@ -2013,7 +2015,7 @@ mod tests {
             response_headers: None,
             data: None,
             cause: None,
-            origin: aimux_core::error::ApiCallErrorOrigin::HttpResponse,
+            origin: aimux_provider::error::ApiCallErrorOrigin::HttpResponse,
             is_retryable: false,
         }));
         assert_eq!(

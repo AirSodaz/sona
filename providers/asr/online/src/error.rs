@@ -312,8 +312,8 @@ impl From<SherpaError> for AsrPortError {
     }
 }
 
-/// Map an [`aimux_core::error::AiMuxError`] to the Core [`AsrPortError`].
-pub fn map_aimux_asr_error(error: aimux_core::error::AiMuxError) -> AsrPortError {
+/// Map an [`aimux_provider::error::AiMuxError`] to the Core [`AsrPortError`].
+pub fn map_aimux_asr_error(error: aimux_provider::error::AiMuxError) -> AsrPortError {
     let msg = error.to_string();
     let lower = msg.to_ascii_lowercase();
 
@@ -335,17 +335,21 @@ pub fn map_aimux_asr_error(error: aimux_core::error::AiMuxError) -> AsrPortError
         Some(400 | 404 | 413 | 422) => AsrPortErrorKind::InvalidRequest,
         Some(500..=599) => AsrPortErrorKind::Unavailable,
         _ => match &error {
-            aimux_core::error::AiMuxError::LoadApiKey { .. }
-            | aimux_core::error::AiMuxError::TokenExpired(_) => AsrPortErrorKind::Authentication,
-            aimux_core::error::AiMuxError::InvalidArgument { .. }
-            | aimux_core::error::AiMuxError::NoSuchModel { .. }
-            | aimux_core::error::AiMuxError::NoSuchProvider { .. }
-            | aimux_core::error::AiMuxError::LoadSetting { .. } => AsrPortErrorKind::InvalidRequest,
-            aimux_core::error::AiMuxError::UnsupportedFunctionality(_) => {
+            aimux_provider::error::AiMuxError::LoadApiKey { .. }
+            | aimux_provider::error::AiMuxError::TokenExpired(_) => {
+                AsrPortErrorKind::Authentication
+            }
+            aimux_provider::error::AiMuxError::InvalidArgument { .. }
+            | aimux_provider::error::AiMuxError::NoSuchModel { .. }
+            | aimux_provider::error::AiMuxError::NoSuchProvider { .. }
+            | aimux_provider::error::AiMuxError::LoadSetting { .. } => {
+                AsrPortErrorKind::InvalidRequest
+            }
+            aimux_provider::error::AiMuxError::UnsupportedFunctionality(_) => {
                 AsrPortErrorKind::Unsupported
             }
-            aimux_core::error::AiMuxError::JsonParse { .. }
-            | aimux_core::error::AiMuxError::InvalidResponseData { .. } => {
+            aimux_provider::error::AiMuxError::JsonParse { .. }
+            | aimux_provider::error::AiMuxError::InvalidResponseData { .. } => {
                 AsrPortErrorKind::Protocol
             }
             _ => {

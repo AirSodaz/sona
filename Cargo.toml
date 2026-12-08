@@ -73,9 +73,9 @@ sona-uniffi-bindgen = { path = "tools/uniffi_bindgen" }
 sona-vad = { path = "providers/asr/local/vad" }
 
 # External shared dependencies
-aimux-core = "0.7.0"
-aimux-provider-utils = "0.7.0"
-aimux-providers = "0.7.0"
+aimux-provider = "0.8.0"
+aimux-provider-utils = "0.8.0"
+aimux-providers = "0.8.0"
 argon2 = "0.6"
 async-trait = "0.1"
 axum = "0.8"
@@ -98,7 +98,7 @@ hex = "0.4"
 hkdf = "0.13"
 hmac = "0.13"
 infer = "0.22"
-jsonschema = { version = "0.63", default-features = false }
+jsonschema = { version = "0.65", default-features = false }
 log = "0.4.22"
 minisign-verify = "0.3"
 notify = "9.0"
@@ -134,7 +134,7 @@ unicode-normalization = "0.1"
 uniffi = { version = "0.33", features = ["tokio"] }
 urlencoding = "2.1.3"
 uuid = { version = "1", features = ["v4", "fast-rng"] }
-walkdir = "2.5.0"
+walkdir = "2.5.1"
 zeroize = "1"
 
 # ---------------------------------------------------------------------------
