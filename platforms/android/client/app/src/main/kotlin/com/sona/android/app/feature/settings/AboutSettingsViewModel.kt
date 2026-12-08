@@ -21,6 +21,7 @@ import com.sona.android.application.settings.MeteredDownloadPolicy
 import com.sona.android.application.settings.MirrorPreferences
 import com.sona.android.application.settings.NetworkStatusPort
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
@@ -219,12 +220,16 @@ class AboutSettingsViewModel(
                 val result = checkForAppUpdate(mutableState.value.build, mirrorPrefs)
                 val supportedAbis = apkInstaller?.supportedAbis() ?: DEFAULT_SUPPORTED_ABIS
                 val wasSilent = activeCheckSilent
+                val cached = if (result is AppUpdateCheckResult.UpdateAvailable) {
+                    updateDownloader?.findCachedApk(result.latest, supportedAbis)
+                } else {
+                    null
+                }
                 mutableState.update { current ->
                     val nextStatus = when (result) {
                         is AppUpdateCheckResult.UpToDate ->
                             if (wasSilent) AboutUpdateStatus.Idle else AboutUpdateStatus.UpToDate(result.latest)
                         is AppUpdateCheckResult.UpdateAvailable -> {
-                            val cached = updateDownloader?.findCachedApk(result.latest, supportedAbis)
                             if (cached != null) {
                                 AboutUpdateStatus.ReadyToInstall(result.latest, cached.second)
                             } else {
@@ -259,6 +264,7 @@ class AboutSettingsViewModel(
     }
 
     fun startDownload(allowMetered: Boolean = false) {
+        if (downloadJob?.isActive == true) return
         val release = currentReleaseFromState() ?: return
         val downloader = updateDownloader ?: return
         val supportedAbis = apkInstaller?.supportedAbis() ?: DEFAULT_SUPPORTED_ABIS
@@ -275,51 +281,50 @@ class AboutSettingsViewModel(
             return
         }
 
-        val cached = downloader.findCachedApk(release, supportedAbis)
-        if (cached != null) {
-            mutableState.update {
-                it.copy(updateStatus = AboutUpdateStatus.ReadyToInstall(release, cached.second))
-            }
-            installDownloadedApk()
-            return
-        }
-
-        val metered = networkStatus?.isActiveNetworkMetered() == true
-        if (metered) {
-            when (mutableState.value.meteredDownloadPolicy) {
-                MeteredDownloadPolicy.BLOCK -> {
-                    mutableState.update {
-                        it.copy(
-                            updateStatus = AboutUpdateStatus.Error(
-                                category = AppUpdateErrorCategory.WIFI_REQUIRED,
-                                release = release,
-                            ),
-                        )
-                    }
-                    return
-                }
-                MeteredDownloadPolicy.ASK -> if (!allowMetered) {
-                    mutableState.update { it.copy(showCellularConfirmDialog = true) }
-                    return
-                }
-                MeteredDownloadPolicy.ALLOW -> Unit
-            }
-        }
-
-        downloadJob?.cancel()
-        mutableState.update {
-            it.copy(
-                showCellularConfirmDialog = false,
-                updateStatus = AboutUpdateStatus.Downloading(
-                    release = release,
-                    asset = asset,
-                    downloadedBytes = 0L,
-                    totalBytes = asset.sizeBytes,
-                ),
-            )
-        }
-        downloadJob = viewModelScope.launch {
+        downloadJob = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
+                val cached = downloader.findCachedApk(release, supportedAbis)
+                if (cached != null) {
+                    mutableState.update {
+                        it.copy(updateStatus = AboutUpdateStatus.ReadyToInstall(release, cached.second))
+                    }
+                    installDownloadedApk()
+                    return@launch
+                }
+
+                val metered = networkStatus?.isActiveNetworkMetered() == true
+                if (metered) {
+                    when (mutableState.value.meteredDownloadPolicy) {
+                        MeteredDownloadPolicy.BLOCK -> {
+                            mutableState.update {
+                                it.copy(
+                                    updateStatus = AboutUpdateStatus.Error(
+                                        category = AppUpdateErrorCategory.WIFI_REQUIRED,
+                                        release = release,
+                                    ),
+                                )
+                            }
+                            return@launch
+                        }
+                        MeteredDownloadPolicy.ASK -> if (!allowMetered) {
+                            mutableState.update { it.copy(showCellularConfirmDialog = true) }
+                            return@launch
+                        }
+                        MeteredDownloadPolicy.ALLOW -> Unit
+                    }
+                }
+
+                mutableState.update {
+                    it.copy(
+                        showCellularConfirmDialog = false,
+                        updateStatus = AboutUpdateStatus.Downloading(
+                            release = release,
+                            asset = asset,
+                            downloadedBytes = 0L,
+                            totalBytes = asset.sizeBytes,
+                        ),
+                    )
+                }
                 val loaded = runCatching { generalSettings?.load() }.getOrNull()
                 val freshPolicy = loaded?.meteredDownloadPolicy ?: mutableState.value.meteredDownloadPolicy
                 if (metered) {
@@ -567,18 +572,20 @@ class AboutSettingsViewModel(
     fun onUpdateCacheCleared() {
         val ready = mutableState.value.updateStatus as? AboutUpdateStatus.ReadyToInstall ?: return
         val supportedAbis = apkInstaller?.supportedAbis() ?: DEFAULT_SUPPORTED_ABIS
-        if (updateDownloader?.findCachedApk(ready.release, supportedAbis) != null) return
-        notificationPort?.cancel()
-        mutableState.update { current ->
-            current.copy(
-                showInstallPermissionDialog = false,
-                pendingInstallApkPath = null,
-                updateStatus = AboutUpdateStatus.UpdateAvailable(
-                    release = ready.release,
-                    matchingAsset = ready.release.selectAssetForAbis(supportedAbis),
-                    isIgnored = current.ignoredVersionCode == ready.release.versionCode,
-                ),
-            )
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            if (updateDownloader?.findCachedApk(ready.release, supportedAbis) != null) return@launch
+            notificationPort?.cancel()
+            mutableState.update { current ->
+                current.copy(
+                    showInstallPermissionDialog = false,
+                    pendingInstallApkPath = null,
+                    updateStatus = AboutUpdateStatus.UpdateAvailable(
+                        release = ready.release,
+                        matchingAsset = ready.release.selectAssetForAbis(supportedAbis),
+                        isIgnored = current.ignoredVersionCode == ready.release.versionCode,
+                    ),
+                )
+            }
         }
     }
 

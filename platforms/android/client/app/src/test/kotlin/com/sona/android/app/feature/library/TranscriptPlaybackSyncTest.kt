@@ -95,6 +95,7 @@ class TranscriptPlaybackSyncTest {
         val stripped = original.withoutHighFrequencyTicks() as LiveRecordingState.Recording
 
         assertEquals(0L, stripped.elapsedMillis)
+        assertEquals(0f, stripped.rmsLevel)
         assertEquals(AudioEnergyBands(), stripped.audioBands)
         assertEquals("rec-1", stripped.recordingId)
         assertEquals(sampleSegments, stripped.segments)

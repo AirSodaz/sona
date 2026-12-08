@@ -108,7 +108,6 @@ class UniffiRecordingHistoryAdapter internal constructor(
                 ),
             )
         }
-        onLocalChange()
     }
 
     override suspend fun completeLiveDraft(

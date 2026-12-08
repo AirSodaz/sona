@@ -305,10 +305,25 @@ class AudioImportWorker internal constructor(
         trySetForeground(AudioImportStage.STAGING, null, job.id)
         val displayName = inputData.getString(KEY_DISPLAY_NAME)
             ?: (job.target as? AudioImportTarget.NewImport)?.displayName
+        var lastStage: AudioImportStage? = null
+        var lastPercent: Int? = null
+        var lastEmitMillis = 0L
         val progress = AudioImportProgressListener { stage, percent ->
-            setProgress(progressData(job, displayName, stage, percent))
-            trySetForeground(stage, percent, job.id)
-            recovery.upsert(job.toRecoveryInput(displayName, stage.toRecoveryStage(), (percent ?: 0) / 100.0))
+            val nowMillis = System.nanoTime() / 1_000_000L
+            val stageChanged = stage != lastStage
+            val boundaryPercent = percent == 0 || percent == 100
+            val throttled = !stageChanged && (
+                percent == lastPercent ||
+                    (!boundaryPercent && (nowMillis - lastEmitMillis) < PROGRESS_EMIT_MIN_INTERVAL_MS)
+                )
+            if (!throttled) {
+                lastStage = stage
+                lastPercent = percent
+                lastEmitMillis = nowMillis
+                setProgress(progressData(job, displayName, stage, percent))
+                trySetForeground(stage, percent, job.id)
+                recovery.upsert(job.toRecoveryInput(displayName, stage.toRecoveryStage(), (percent ?: 0) / 100.0))
+            }
         }
         return try {
             when (
@@ -835,6 +850,7 @@ private const val ENGINE_ONLINE = "online"
 private const val TARGET_NEW = "new"
 private const val TARGET_EXISTING = "existing"
 private const val MAX_RETRY_ATTEMPTS = 3
+private const val PROGRESS_EMIT_MIN_INTERVAL_MS = 250L
 private const val NO_PROGRESS = -1
 private const val NOTIFICATION_CHANNEL_ID = "audio_imports"
 private const val FOREGROUND_NOTIFICATION_ID_BASE = 40_000

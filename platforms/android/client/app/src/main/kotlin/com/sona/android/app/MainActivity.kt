@@ -49,7 +49,6 @@ import com.sona.android.app.ui.theme.resolveDarkTheme
 import com.sona.android.application.recording.LiveRecordingState
 import com.sona.android.application.settings.AppBuildInfo
 import com.sona.android.application.settings.AppUpdateChannel
-import com.sona.android.application.sync.SyncLifecycleState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -280,25 +279,18 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            LaunchedEffect(recordingViewModel, libraryViewModel, syncSettingsViewModel) {
-                var wasCompleted = recordingViewModel.state.value is LiveRecordingState.Completed
-                recordingViewModel.state.collect { state ->
-                    val isCompleted = state is LiveRecordingState.Completed
-                    if (isCompleted && !wasCompleted) {
-                        libraryViewModel.refresh()
-                        val currentSync = syncSettingsViewModel.state.value
-                        if (currentSync.syncPolicy.autoSyncEnabled &&
-                            currentSync.status.state !in setOf(
-                                SyncLifecycleState.DISABLED,
-                                SyncLifecycleState.LOCKED,
-                                SyncLifecycleState.PAUSED,
-                            )
-                        ) {
-                            container.syncWork.scheduleAfterLocalChange()
+            LaunchedEffect(recordingViewModel, libraryViewModel) {
+                var previousCompletedId =
+                    (recordingViewModel.state.value as? LiveRecordingState.Completed)?.historyId
+                recordingViewModel.state
+                    .map { (it as? LiveRecordingState.Completed)?.historyId }
+                    .distinctUntilChanged()
+                    .collect { completedId ->
+                        if (completedId != null && completedId != previousCompletedId) {
+                            libraryViewModel.refresh()
                         }
+                        previousCompletedId = completedId
                     }
-                    wasCompleted = isCompleted
-                }
             }
 
             SonaApp(

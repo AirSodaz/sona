@@ -870,7 +870,7 @@ internal fun SonaParentPageTransitionContainer(
     enableScrim: Boolean = true,
     content: @Composable () -> Unit,
 ) {
-    val scrimAlpha by scope.transition.animateFloat(
+    val scrimAlphaState = scope.transition.animateFloat(
         transitionSpec = { SonaNavMotion.effectsSpringSpec() },
         label = "parentPageScrimAlpha",
     ) { state ->
@@ -886,6 +886,7 @@ internal fun SonaParentPageTransitionContainer(
             .fillMaxSize()
             .drawWithContent {
                 drawContent()
+                val scrimAlpha = scrimAlphaState.value
                 if (scrimAlpha > 0.001f) {
                     drawRect(color = Color.Black.copy(alpha = scrimAlpha))
                 }

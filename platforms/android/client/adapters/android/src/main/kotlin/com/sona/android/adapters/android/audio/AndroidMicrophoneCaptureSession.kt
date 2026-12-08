@@ -15,6 +15,7 @@ import kotlin.concurrent.withLock
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExecutorCoroutineDispatcher
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -31,16 +32,19 @@ class AndroidMicrophoneCaptureSession internal constructor(
     private val writer: PcmWriter,
     readerDispatcher: CoroutineDispatcher,
     private val controlContext: BackendControlContext,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : MicrophoneCaptureSession {
     constructor(
         backend: AudioCaptureBackend,
         writer: PcmWriter,
         readerDispatcher: CoroutineDispatcher,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     ) : this(
         backend = backend,
         writer = writer,
         readerDispatcher = readerDispatcher,
         controlContext = OwnedBackendControlContext.create(),
+        ioDispatcher = ioDispatcher,
     )
 
     private enum class State {
@@ -163,7 +167,13 @@ class AndroidMicrophoneCaptureSession internal constructor(
     override suspend fun finish(): CapturedAudio = lifecycleMutex.withLock {
         finishedAudio?.let { return@withLock it }
         check(state == State.STOPPED) { "Microphone capture must stop before finish." }
-        writer.finish().also { finishedAudio = it }
+        withContext(ioDispatcher) {
+            writer.finish().also { finishedAudio = it }
+        }
+    }
+
+    override suspend fun closeAsync() = withContext(ioDispatcher) {
+        close()
     }
 
     @Synchronized

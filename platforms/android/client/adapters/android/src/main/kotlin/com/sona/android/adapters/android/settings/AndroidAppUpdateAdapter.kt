@@ -319,14 +319,14 @@ class AndroidAppUpdateAdapter internal constructor(
         throw IOException("Too many redirects while contacting update server")
     }
 
-    override fun findCachedApk(
+    override suspend fun findCachedApk(
         release: AppReleaseInfo,
         supportedAbis: List<String>,
-    ): Pair<AppApkAsset, String>? {
-        val asset = release.selectAssetForAbis(supportedAbis) ?: return null
+    ): Pair<AppApkAsset, String>? = withContext(ioDispatcher) {
+        val asset = release.selectAssetForAbis(supportedAbis) ?: return@withContext null
         val file = apkFile(release.versionCode, asset.abi)
-        if (!file.isFile) return null
-        return if (verifyFileSha256(file, asset.sha256)) {
+        if (!file.isFile) return@withContext null
+        if (verifyFileSha256(file, asset.sha256)) {
             asset to file.absolutePath
         } else {
             file.delete()

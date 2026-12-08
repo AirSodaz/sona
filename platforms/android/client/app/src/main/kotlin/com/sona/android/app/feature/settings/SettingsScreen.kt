@@ -178,15 +178,19 @@ internal fun SettingsScreen(
         }
     }
 
-    LaunchedEffect(showingSinglePaneDetail) {
-        currentOnShowingSinglePaneDetailChanged(showingSinglePaneDetail)
+    LaunchedEffect(isTabActive, showingSinglePaneDetail) {
+        if (isTabActive) {
+            currentOnShowingSinglePaneDetailChanged(showingSinglePaneDetail)
+        }
     }
-    LaunchedEffect(showingSinglePaneList) {
-        currentOnShowingSinglePaneListChanged(showingSinglePaneList)
-        if (showingSinglePaneList) {
-            detailSectionStack = emptyList()
-            consumeCloudCredentialFocusSession()
-            currentOnReturnedToSettingsList()
+    LaunchedEffect(isTabActive, showingSinglePaneList) {
+        if (isTabActive) {
+            currentOnShowingSinglePaneListChanged(showingSinglePaneList)
+            if (showingSinglePaneList) {
+                detailSectionStack = emptyList()
+                consumeCloudCredentialFocusSession()
+                currentOnReturnedToSettingsList()
+            }
         }
     }
     LaunchedEffect(requestCloudCredentialFocus) {

@@ -687,7 +687,7 @@ class LiveRecordingCoordinator(
                     )
                 }
                 try {
-                    session.microphone.close()
+                    session.microphone.closeAsync()
                 } catch (_: Exception) {
                     recordCompletionWarning(
                         session,
@@ -818,7 +818,7 @@ class LiveRecordingCoordinator(
             // Continue releasing the remaining acquired resources.
         }
         try {
-            microphone?.close()
+            microphone?.closeAsync()
         } catch (_: Exception) {
             // Continue deleting an empty managed draft.
         }

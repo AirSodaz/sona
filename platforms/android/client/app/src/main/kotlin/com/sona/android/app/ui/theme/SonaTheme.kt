@@ -11,6 +11,7 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import com.sona.android.application.settings.AppearanceSettings
@@ -128,6 +129,9 @@ internal fun resolveSonaSemanticColors(
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+private val SonaExpressiveMotionScheme: MotionScheme = MotionScheme.expressive()
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun SonaTheme(
     appearanceSettings: AppearanceSettings = AppearanceSettings(),
@@ -139,16 +143,24 @@ fun SonaTheme(
         themeMode = appearanceSettings.themeMode,
         systemIsDark = systemIsDark,
     )
-    val colorScheme = resolveSonaColorScheme(
-        settings = appearanceSettings,
-        isDark = darkTheme,
-        context = context,
-    )
-    val semanticColors = resolveSonaSemanticColors(
-        isDark = darkTheme,
-        contrastLevel = appearanceSettings.contrastLevel,
-        pureBlackDarkEnabled = appearanceSettings.pureBlackDarkEnabled,
-    )
+    val colorScheme = remember(appearanceSettings, darkTheme, context) {
+        resolveSonaColorScheme(
+            settings = appearanceSettings,
+            isDark = darkTheme,
+            context = context,
+        )
+    }
+    val semanticColors = remember(
+        darkTheme,
+        appearanceSettings.contrastLevel,
+        appearanceSettings.pureBlackDarkEnabled,
+    ) {
+        resolveSonaSemanticColors(
+            isDark = darkTheme,
+            contrastLevel = appearanceSettings.contrastLevel,
+            pureBlackDarkEnabled = appearanceSettings.pureBlackDarkEnabled,
+        )
+    }
 
     CompositionLocalProvider(
         LocalSonaSemanticColors provides semanticColors,
@@ -157,7 +169,7 @@ fun SonaTheme(
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
-            motionScheme = MotionScheme.expressive(),
+            motionScheme = SonaExpressiveMotionScheme,
             typography = SonaTypography,
             shapes = SonaShapes,
             content = content,

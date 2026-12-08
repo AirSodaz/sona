@@ -61,4 +61,7 @@ interface MicrophoneCaptureSession : AutoCloseable {
     suspend fun resume() {}
     suspend fun stop()
     suspend fun finish(): CapturedAudio
+    suspend fun closeAsync() {
+        close()
+    }
 }

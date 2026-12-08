@@ -86,7 +86,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -133,6 +135,9 @@ import com.sona.android.application.sync.WebDavSyncProvider
 import com.sona.android.application.sync.decodeSyncPairingToken
 import com.sona.android.application.sync.isEncryptedPairingToken
 import com.sona.android.application.sync.validateSyncServerUrl
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -161,33 +166,38 @@ internal fun ImportPairingCodeDialog(
     val keyboardController = LocalSoftwareKeyboardController.current
 
     var showLiveQrScanner by remember { mutableStateOf(false) }
+    val coroutineScope = rememberCoroutineScope()
 
     val qrImageLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent(),
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        val decoded = runCatching {
-            val bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, _, _ ->
-                    decoder.isMutableRequired = false
-                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        coroutineScope.launch {
+            val decoded = runCatching {
+                withContext(Dispatchers.IO) {
+                    decodeSampledBitmap(context, uri, maxDimensionPx = 1024)?.let { bitmap ->
+                        try {
+                            decodeQrCodeFromBitmap(bitmap)
+                        } finally {
+                            if (!bitmap.isRecycled) {
+                                bitmap.recycle()
+                            }
+                        }
+                    }
                 }
-            } else {
-                context.contentResolver.openInputStream(uri)?.use(BitmapFactory::decodeStream)
             }
-            bitmap?.let(::decodeQrCodeFromBitmap)
+            decoded.fold(
+                onSuccess = { text ->
+                    if (text.isNullOrBlank()) {
+                        pairingTokenError = qrEmptyMessage
+                    } else {
+                        pairingTokenInput = text.trim()
+                        pairingTokenError = null
+                    }
+                },
+                onFailure = { pairingTokenError = qrFailedMessage },
+            )
         }
-        decoded.fold(
-            onSuccess = { text ->
-                if (text.isNullOrBlank()) {
-                    pairingTokenError = qrEmptyMessage
-                } else {
-                    pairingTokenInput = text.trim()
-                    pairingTokenError = null
-                }
-            },
-            onFailure = { pairingTokenError = qrFailedMessage },
-        )
     }
 
     var hasCameraPermission by remember {
@@ -630,7 +640,15 @@ internal fun PairNewDeviceDialog(
     var copiedNotice by remember { mutableStateOf(false) }
 
     val displayedToken = pairingBundle?.token.orEmpty()
-    val qrBitmap = remember(displayedToken) { generateQrImageBitmap(displayedToken) }
+    val qrBitmap by produceState<ImageBitmap?>(initialValue = null, displayedToken) {
+        value = if (displayedToken.isBlank()) {
+            null
+        } else {
+            withContext(Dispatchers.Default) {
+                generateQrImageBitmap(displayedToken)
+            }
+        }
+    }
 
     val closeDialog = {
         onConsumePairingBundle()
@@ -805,7 +823,7 @@ internal fun PairNewDeviceDialog(
                 }
             }
 
-            if (qrBitmap != null) {
+            qrBitmap?.let { bitmap ->
                 Box(
                     modifier = Modifier.fillMaxWidth(),
                     contentAlignment = Alignment.Center,
@@ -818,7 +836,7 @@ internal fun PairNewDeviceDialog(
                             .padding(8.dp),
                     ) {
                         Image(
-                            bitmap = qrBitmap,
+                            bitmap = bitmap,
                             contentDescription = stringResource(R.string.sync_pairing_qr_alt),
                             modifier = Modifier.size(180.dp),
                         )
@@ -1412,23 +1430,68 @@ internal fun EditStorageProviderDialog(
     }
 }
 
+private fun decodeSampledBitmap(
+    context: Context,
+    uri: Uri,
+    maxDimensionPx: Int,
+): Bitmap? {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        return ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->
+            val maxDim = maxOf(info.size.width, info.size.height)
+            if (maxDim > maxDimensionPx && maxDim > 0) {
+                val scale = maxDimensionPx.toFloat() / maxDim.toFloat()
+                decoder.setTargetSize(
+                    (info.size.width * scale).toInt().coerceAtLeast(1),
+                    (info.size.height * scale).toInt().coerceAtLeast(1),
+                )
+            }
+            decoder.isMutableRequired = false
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        }
+    }
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    context.contentResolver.openInputStream(uri)?.use { input ->
+        BitmapFactory.decodeStream(input, null, bounds)
+    } ?: return null
+    var sampleSize = 1
+    while (
+        bounds.outWidth / sampleSize > maxDimensionPx ||
+        bounds.outHeight / sampleSize > maxDimensionPx
+    ) {
+        sampleSize *= 2
+    }
+    val decodeOpts = BitmapFactory.Options().apply {
+        inSampleSize = sampleSize
+        inPreferredConfig = Bitmap.Config.ARGB_8888
+    }
+    return context.contentResolver.openInputStream(uri)?.use { input ->
+        BitmapFactory.decodeStream(input, null, decodeOpts)
+    }
+}
+
 internal fun decodeQrCodeFromBitmap(bitmap: Bitmap): String? = runCatching {
     val softwareBitmap = if (bitmap.config == Bitmap.Config.ARGB_8888) {
         bitmap
     } else {
         bitmap.copy(Bitmap.Config.ARGB_8888, false)
     }
-    val width = softwareBitmap.width
-    val height = softwareBitmap.height
-    val pixels = IntArray(width * height)
-    softwareBitmap.getPixels(pixels, 0, width, 0, 0, width, height)
-    val source = RGBLuminanceSource(width, height, pixels)
-    val binaryBitmap = BinaryBitmap(HybridBinarizer(source))
-    val hints = mapOf(
-        DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
-        DecodeHintType.TRY_HARDER to true,
-    )
-    MultiFormatReader().decode(binaryBitmap, hints).text
+    try {
+        val width = softwareBitmap.width
+        val height = softwareBitmap.height
+        val pixels = IntArray(width * height)
+        softwareBitmap.getPixels(pixels, 0, width, 0, 0, width, height)
+        val source = RGBLuminanceSource(width, height, pixels)
+        val binaryBitmap = BinaryBitmap(HybridBinarizer(source))
+        val hints = mapOf(
+            DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
+            DecodeHintType.TRY_HARDER to true,
+        )
+        MultiFormatReader().decode(binaryBitmap, hints).text
+    } finally {
+        if (softwareBitmap !== bitmap && !softwareBitmap.isRecycled) {
+            softwareBitmap.recycle()
+        }
+    }
 }.getOrNull()
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {

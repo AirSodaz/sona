@@ -92,6 +92,7 @@ import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.abs
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -126,8 +127,11 @@ internal fun SonaApp(
     var activeRootTab by rememberSaveable { mutableStateOf(SonaDestination.LIBRARY) }
     var settingsTabVisited by rememberSaveable { mutableStateOf(activeRootTab == SonaDestination.SETTINGS) }
     var settingsPrewarmed by remember { mutableStateOf(false) }
+    var activeSettingsOwnerId by remember { mutableStateOf<String?>(null) }
     val peerTabProgress = remember { Animatable(if (activeRootTab == SonaDestination.SETTINGS) 1f else 0f) }
     var isPeerTabScrubbing by remember { mutableStateOf(false) }
+    var peerTabScrubGeneration by remember { mutableIntStateOf(0) }
+    val peerTabScrubChannel = remember { Channel<Float>(Channel.CONFLATED) }
     val tabCoroutineScope = rememberCoroutineScope()
     var detailExitRequestToken by remember { mutableIntStateOf(0) }
     var pendingDetailDestination by remember { mutableStateOf<String?>(null) }
@@ -159,6 +163,12 @@ internal fun SonaApp(
         delay(SETTINGS_PREWARM_IDLE_DELAY_MS)
         snapshotFlow { !isPeerTabScrubbing && !recordingSheetExpanded }.first { it }
         settingsPrewarmed = true
+    }
+
+    LaunchedEffect(peerTabScrubChannel) {
+        for (progress in peerTabScrubChannel) {
+            peerTabProgress.snapTo(progress)
+        }
     }
 
     // Track completed recording toast & fallback segments in a coroutine without recomposing SonaApp on every tick.
@@ -601,27 +611,41 @@ internal fun SonaApp(
                                 ),
                         ) {
                             val renderSettingsContent: @Composable (
+                                String,
                                 SettingsSection?,
                                 Boolean,
                                 (() -> Unit)?,
-                            ) -> Unit = { initialSectionArg, tabActive, closeToLibraryCallback ->
+                            ) -> Unit = { ownerId, initialSectionArg, tabActive, closeToLibraryCallback ->
+                                LaunchedEffect(tabActive, ownerId) {
+                                    if (tabActive) {
+                                        activeSettingsOwnerId = ownerId
+                                    }
+                                }
                                 SettingsScreen(
                                     viewModels = viewModels,
                                     initialSection = initialSectionArg,
                                     requestedSection = if (initialSectionArg != null) requestedSettingsSection else null,
                                     sectionRequestToken = if (initialSectionArg != null) settingsSectionRequestToken else 0,
                                     requestCloudCredentialFocus = cloudCredentialFocusRequested,
-                                    onCloudCredentialFocusConsumed = { cloudCredentialFocusRequested = false },
+                                    onCloudCredentialFocusConsumed = {
+                                        if (activeSettingsOwnerId == ownerId || activeSettingsOwnerId == null) {
+                                            cloudCredentialFocusRequested = false
+                                        }
+                                    },
                                     onReturnedToSettingsList = {
-                                        if (settingsSectionRequestToken > 0) {
+                                        if (activeSettingsOwnerId == ownerId && settingsSectionRequestToken > 0) {
                                             requestedSettingsSection = null
                                         }
                                     },
                                     onShowingSinglePaneDetailChanged = { detailActive ->
-                                        settingsSinglePaneDetailActive = detailActive
+                                        if (activeSettingsOwnerId == ownerId || (tabActive && activeSettingsOwnerId == null)) {
+                                            settingsSinglePaneDetailActive = detailActive
+                                        }
                                     },
                                     onShowingSinglePaneListChanged = { listActive ->
-                                        settingsSinglePaneListActive = listActive
+                                        if (activeSettingsOwnerId == ownerId || (tabActive && activeSettingsOwnerId == null)) {
+                                            settingsSinglePaneListActive = listActive
+                                        }
                                     },
                                     onCloseToLibrary = closeToLibraryCallback,
                                     isTabActive = tabActive,
@@ -781,6 +805,7 @@ internal fun SonaApp(
                                                     },
                                                 ) {
                                                     renderSettingsContent(
+                                                        "root_tab",
                                                         null,
                                                         isAtRootShell && activeRootTab == SonaDestination.SETTINGS,
                                                         { activeRootTab = SonaDestination.LIBRARY },
@@ -886,6 +911,7 @@ internal fun SonaApp(
                                             enableOnEnter = isSettingsSubPageEntry,
                                         ) {
                                             renderSettingsContent(
+                                                "route_${entry.id}",
                                                 SettingsSection.fromRoute(entrySection),
                                                 true,
                                                 { navController.popBackStack() },
@@ -953,13 +979,12 @@ internal fun SonaApp(
                                     onCreateClick = onCreateClick,
                                     canDragTabs = canDragDockTabs,
                                     onTabScrubStart = {
+                                        peerTabScrubGeneration += 1
                                         isPeerTabScrubbing = true
                                         settingsTabVisited = true
                                     },
                                     onTabScrubProgress = { scrubbed ->
-                                        tabCoroutineScope.launch {
-                                            peerTabProgress.snapTo(scrubbed.coerceIn(0f, 1f))
-                                        }
+                                        peerTabScrubChannel.trySend(scrubbed.coerceIn(0f, 1f))
                                     },
                                     onTabScrubEnd = { progress, velocityPxPerSec, startIndex ->
                                         val velocityThresholdPx = with(density) {
@@ -979,6 +1004,7 @@ internal fun SonaApp(
                                             requestedSettingsSection = null
                                         }
                                         activeRootTab = targetDest
+                                        val generation = ++peerTabScrubGeneration
                                         tabCoroutineScope.launch {
                                             try {
                                                 peerTabProgress.animateTo(
@@ -986,7 +1012,9 @@ internal fun SonaApp(
                                                     animationSpec = SonaLiquidMotion.spatialSnappy(),
                                                 )
                                             } finally {
-                                                isPeerTabScrubbing = false
+                                                if (peerTabScrubGeneration == generation) {
+                                                    isPeerTabScrubbing = false
+                                                }
                                             }
                                         }
                                     },

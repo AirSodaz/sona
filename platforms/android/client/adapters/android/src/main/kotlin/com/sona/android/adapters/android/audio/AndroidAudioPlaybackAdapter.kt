@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class AndroidAudioPlaybackAdapter private constructor(context: Context) : AudioPlaybackPort {
     private val appContext = context.applicationContext
@@ -30,11 +31,18 @@ class AndroidAudioPlaybackAdapter private constructor(context: Context) : AudioP
     override val state: StateFlow<AudioPlaybackState> = mutableState.asStateFlow()
     private var player: ExoPlayer? = null
     private var positionJob: Job? = null
+    private var prepareGeneration: Int = 0
 
     override suspend fun prepare(historyId: String, nativePath: String) {
         release()
-        val source = runCatching { File(nativePath).canonicalFile }.getOrNull()
-        if (historyId.isBlank() || source?.isFile != true) {
+        val generation = ++prepareGeneration
+        val source = withContext(Dispatchers.IO) {
+            runCatching { File(nativePath).canonicalFile }
+                .getOrNull()
+                ?.takeIf(File::isFile)
+        }
+        if (generation != prepareGeneration) return
+        if (historyId.isBlank() || source == null) {
             mutableState.value = AudioPlaybackState(
                 historyId = historyId.takeIf(String::isNotBlank),
                 status = AudioPlaybackStatus.Failed(AudioPlaybackFailure.UNAVAILABLE),
@@ -103,6 +111,7 @@ class AndroidAudioPlaybackAdapter private constructor(context: Context) : AudioP
     }
 
     override fun release() {
+        prepareGeneration += 1
         positionJob?.cancel()
         positionJob = null
         player?.removeListener(listener)
