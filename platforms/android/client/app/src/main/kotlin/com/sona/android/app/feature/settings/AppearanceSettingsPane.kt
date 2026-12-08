@@ -75,7 +75,11 @@ import com.sona.android.application.settings.ColorPalettePreset
 import com.sona.android.application.settings.ColorSource
 import com.sona.android.application.settings.ContrastLevel
 import com.sona.android.application.settings.PaletteStyle
+import com.sona.android.application.settings.ReadingLineSpacing
+import com.sona.android.application.settings.ReadingPreferences
+import com.sona.android.application.settings.ReadingTextSize
 import com.sona.android.application.settings.ThemeMode
+import com.sona.android.application.settings.TranscriptDisplayMode
 
 private sealed interface ColorSwatchEntry {
     val stableKey: String
@@ -105,6 +109,7 @@ internal fun AppearanceSettingsPane(
     onPaletteStyleChanged: (PaletteStyle) -> Unit,
     onContrastLevelChanged: (ContrastLevel) -> Unit,
     modifier: Modifier = Modifier,
+    onReadingPreferencesChanged: ((ReadingPreferences) -> ReadingPreferences) -> Unit = {},
     extraBottomPadding: Dp = 0.dp,
 ) {
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -229,6 +234,92 @@ internal fun AppearanceSettingsPane(
                         selectedValueText = stringResource(state.contrastLevel.labelRes()),
                         enabled = controlsEnabled,
                         onClick = { contrastDialogVisible = true },
+                    )
+                }
+            }
+
+            InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.appearance_reading_heading),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 18.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.reading_text_size_label),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 18.dp),
+                    )
+                    LiquidSegmentedControl(
+                        items = ReadingTextSize.entries,
+                        selectedItem = state.readingPreferences.textSize,
+                        onItemSelected = { size ->
+                            onReadingPreferencesChanged { it.copy(textSize = size) }
+                        },
+                        labelProvider = { stringResource(it.labelRes()) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp),
+                        enabled = controlsEnabled,
+                    )
+
+                    TwoLineItemDivider(startIndent = 18.dp)
+
+                    Text(
+                        text = stringResource(R.string.reading_line_spacing_label),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 18.dp),
+                    )
+                    LiquidSegmentedControl(
+                        items = ReadingLineSpacing.entries,
+                        selectedItem = state.readingPreferences.lineSpacing,
+                        onItemSelected = { spacing ->
+                            onReadingPreferencesChanged { it.copy(lineSpacing = spacing) }
+                        },
+                        labelProvider = { stringResource(it.labelRes()) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp),
+                        enabled = controlsEnabled,
+                    )
+
+                    TwoLineItemDivider(startIndent = 18.dp)
+
+                    SingleLineSwitchRow(
+                        headline = stringResource(R.string.reading_show_timestamps_label),
+                        checked = state.readingPreferences.showTimestamps,
+                        onCheckedChange = { show ->
+                            onReadingPreferencesChanged { it.copy(showTimestamps = show) }
+                        },
+                        enabled = controlsEnabled,
+                    )
+
+                    TwoLineItemDivider(startIndent = 18.dp)
+
+                    Text(
+                        text = stringResource(R.string.reading_display_mode_default_label),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 18.dp),
+                    )
+                    LiquidSegmentedControl(
+                        items = TranscriptDisplayMode.entries,
+                        selectedItem = state.readingPreferences.displayMode,
+                        onItemSelected = { mode ->
+                            onReadingPreferencesChanged { it.copy(displayMode = mode) }
+                        },
+                        labelProvider = { stringResource(it.labelRes()) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp),
+                        enabled = controlsEnabled,
                     )
                 }
             }
@@ -568,4 +659,26 @@ private fun ContrastLevel.descriptionRes(): Int = when (this) {
     ContrastLevel.STANDARD -> R.string.contrast_standard_desc
     ContrastLevel.MEDIUM -> R.string.contrast_medium_desc
     ContrastLevel.HIGH -> R.string.contrast_high_desc
+}
+
+@StringRes
+internal fun ReadingTextSize.labelRes(): Int = when (this) {
+    ReadingTextSize.SMALL -> R.string.reading_text_size_small
+    ReadingTextSize.STANDARD -> R.string.reading_text_size_standard
+    ReadingTextSize.LARGE -> R.string.reading_text_size_large
+    ReadingTextSize.EXTRA_LARGE -> R.string.reading_text_size_extra_large
+}
+
+@StringRes
+internal fun ReadingLineSpacing.labelRes(): Int = when (this) {
+    ReadingLineSpacing.COMPACT -> R.string.reading_line_spacing_compact
+    ReadingLineSpacing.COMFORTABLE -> R.string.reading_line_spacing_comfortable
+    ReadingLineSpacing.RELAXED -> R.string.reading_line_spacing_relaxed
+}
+
+@StringRes
+internal fun TranscriptDisplayMode.labelRes(): Int = when (this) {
+    TranscriptDisplayMode.BILINGUAL -> R.string.reading_display_mode_bilingual
+    TranscriptDisplayMode.ORIGINAL -> R.string.reading_display_mode_original
+    TranscriptDisplayMode.TRANSLATION -> R.string.reading_display_mode_translation
 }

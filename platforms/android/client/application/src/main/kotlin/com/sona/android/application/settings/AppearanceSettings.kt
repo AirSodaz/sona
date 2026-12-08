@@ -74,6 +74,58 @@ enum class ContrastLevel(
     }
 }
 
+enum class ReadingTextSize(
+    val wireValue: String,
+    val scale: Float,
+) {
+    SMALL("small", 0.90f),
+    STANDARD("standard", 1.00f),
+    LARGE("large", 1.15f),
+    EXTRA_LARGE("extra_large", 1.30f),
+    ;
+
+    companion object {
+        fun fromWireValue(value: String?): ReadingTextSize =
+            entries.firstOrNull { it.wireValue == value } ?: STANDARD
+    }
+}
+
+enum class ReadingLineSpacing(
+    val wireValue: String,
+    val multiplier: Float,
+) {
+    COMPACT("compact", 1.35f),
+    COMFORTABLE("comfortable", 1.55f),
+    RELAXED("relaxed", 1.75f),
+    ;
+
+    companion object {
+        fun fromWireValue(value: String?): ReadingLineSpacing =
+            entries.firstOrNull { it.wireValue == value } ?: COMFORTABLE
+    }
+}
+
+enum class TranscriptDisplayMode(
+    val wireValue: String,
+) {
+    BILINGUAL("bilingual"),
+    ORIGINAL("original"),
+    TRANSLATION("translation"),
+    ;
+
+    companion object {
+        fun fromWireValue(value: String?): TranscriptDisplayMode =
+            entries.firstOrNull { it.wireValue == value } ?: BILINGUAL
+    }
+}
+
+data class ReadingPreferences(
+    val textSize: ReadingTextSize = ReadingTextSize.STANDARD,
+    val lineSpacing: ReadingLineSpacing = ReadingLineSpacing.COMFORTABLE,
+    val showTimestamps: Boolean = true,
+    val displayMode: TranscriptDisplayMode = TranscriptDisplayMode.BILINGUAL,
+)
+
 data class AppearanceSettings(
     val themeMode: ThemeMode = ThemeMode.FOLLOW_SYSTEM,
     val pureBlackDarkEnabled: Boolean = false,
@@ -82,6 +134,7 @@ data class AppearanceSettings(
     val customSeedColorArgb: Int = DEFAULT_CUSTOM_SEED_COLOR_ARGB,
     val paletteStyle: PaletteStyle = PaletteStyle.TONAL_SPOT,
     val contrastLevel: ContrastLevel = ContrastLevel.STANDARD,
+    val readingPreferences: ReadingPreferences = ReadingPreferences(),
 ) {
     val dynamicColorEnabled: Boolean
         get() = colorSource == ColorSource.SYSTEM_DYNAMIC
@@ -107,4 +160,6 @@ interface AppearanceSettingsPort {
     suspend fun setPaletteStyle(style: PaletteStyle)
 
     suspend fun setContrastLevel(level: ContrastLevel)
+
+    suspend fun setReadingPreferences(preferences: ReadingPreferences)
 }

@@ -19,21 +19,27 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CloudSync
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -44,13 +50,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
+import com.sona.android.app.feature.settings.labelRes
+import com.sona.android.app.ui.component.SingleLineSwitchRow
 import com.sona.android.app.ui.liquid.LiquidChip
 import com.sona.android.app.ui.liquid.LiquidPressCard
+import com.sona.android.app.ui.liquid.LiquidSegmentedControl
 import com.sona.android.app.ui.liquid.SonaFormSheet
 import com.sona.android.app.ui.liquid.SonaSnapSheet
 import com.sona.android.application.data.TranscriptExportFormat
@@ -59,6 +69,11 @@ import com.sona.android.application.library.HistoryItem
 import com.sona.android.application.library.ProjectRecord
 import com.sona.android.application.library.TranscriptSnapshot
 import com.sona.android.application.library.TranscriptSnapshotDetail
+import com.sona.android.application.recording.TranscriptSegment
+import com.sona.android.application.settings.ReadingLineSpacing
+import com.sona.android.application.settings.ReadingPreferences
+import com.sona.android.application.settings.ReadingTextSize
+import com.sona.android.application.settings.TranscriptDisplayMode
 
 @Composable
 internal fun DetailMoreActionsSheet(
@@ -68,7 +83,11 @@ internal fun DetailMoreActionsSheet(
     editorDirty: Boolean,
     cloudRunning: Boolean,
     retranscribeRunning: Boolean = false,
+    canEditTranscript: Boolean = false,
+    onEditTranscript: (() -> Unit)? = null,
     onEditTitle: () -> Unit,
+    onCopyFullTranscript: () -> Unit = {},
+    onShareTranscript: () -> Unit = {},
     onExport: () -> Unit,
     onOpenProjects: () -> Unit,
     onOpenSnapshots: () -> Unit,
@@ -100,11 +119,31 @@ internal fun DetailMoreActionsSheet(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            if (canEditTranscript && onEditTranscript != null) {
+                DetailActionRow(
+                    icon = Icons.Rounded.Edit,
+                    label = stringResource(R.string.transcript_edit),
+                    enabled = actionsReady && isTranscriptReady && !operationInProgress,
+                    onClick = { dispatchAfterDismiss(onEditTranscript) },
+                )
+            }
             DetailActionRow(
                 icon = Icons.Rounded.Edit,
                 label = stringResource(R.string.history_edit_title),
                 enabled = actionsReady && item != null && !operationInProgress,
                 onClick = { dispatchAfterDismiss(onEditTitle) },
+            )
+            DetailActionRow(
+                icon = Icons.Rounded.ContentCopy,
+                label = stringResource(R.string.transcript_copy_all),
+                enabled = actionsReady && isTranscriptReady && !operationInProgress,
+                onClick = { dispatchAfterDismiss(onCopyFullTranscript) },
+            )
+            DetailActionRow(
+                icon = Icons.Rounded.Share,
+                label = stringResource(R.string.transcript_share_all),
+                enabled = actionsReady && isTranscriptReady && !operationInProgress,
+                onClick = { dispatchAfterDismiss(onShareTranscript) },
             )
             DetailActionRow(
                 icon = Icons.Rounded.FileDownload,
@@ -369,6 +408,7 @@ internal fun DetailSnapshotsSheet(
 @Composable
 internal fun DetailSnapshotPreviewSheet(
     snapshot: TranscriptSnapshotDetail,
+    readingPreferences: ReadingPreferences = ReadingPreferences(),
     onDismiss: () -> Unit,
 ) {
     SonaSnapSheet(
@@ -383,7 +423,10 @@ internal fun DetailSnapshotPreviewSheet(
                 .fillMaxWidth()
                 .height(360.dp),
         ) {
-            TranscriptStream(segments = snapshot.segments)
+            TranscriptStream(
+                segments = snapshot.segments,
+                readingPreferences = readingPreferences,
+            )
         }
     }
 }
@@ -607,6 +650,237 @@ internal fun DetailLlmNotConfiguredDialog(
                 modifier = Modifier.weight(1f),
             ) {
                 Text(stringResource(R.string.action_configure))
+            }
+        }
+    }
+}
+
+@Composable
+internal fun DetailReadingSettingsSheet(
+    preferences: ReadingPreferences,
+    hasTranslations: Boolean,
+    wordCount: Int,
+    controlsEnabled: Boolean = true,
+    onUpdatePreferences: ((ReadingPreferences) -> ReadingPreferences) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    SonaSnapSheet(
+        onDismissRequest = onDismiss,
+        title = stringResource(R.string.reading_settings_title),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 480.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.reading_text_size_label),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            LiquidSegmentedControl(
+                items = ReadingTextSize.entries,
+                selectedItem = preferences.textSize,
+                onItemSelected = { size ->
+                    onUpdatePreferences { it.copy(textSize = size) }
+                },
+                labelProvider = { stringResource(it.labelRes()) },
+                enabled = controlsEnabled,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            Text(
+                text = stringResource(R.string.reading_line_spacing_label),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            LiquidSegmentedControl(
+                items = ReadingLineSpacing.entries,
+                selectedItem = preferences.lineSpacing,
+                onItemSelected = { spacing ->
+                    onUpdatePreferences { it.copy(lineSpacing = spacing) }
+                },
+                labelProvider = { stringResource(it.labelRes()) },
+                enabled = controlsEnabled,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            SingleLineSwitchRow(
+                headline = stringResource(R.string.reading_show_timestamps_label),
+                checked = preferences.showTimestamps,
+                onCheckedChange = { show ->
+                    onUpdatePreferences { it.copy(showTimestamps = show) }
+                },
+                enabled = controlsEnabled,
+            )
+
+            Text(
+                text = stringResource(R.string.reading_display_mode_label),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            LiquidSegmentedControl(
+                items = TranscriptDisplayMode.entries,
+                selectedItem = if (hasTranslations) preferences.displayMode else TranscriptDisplayMode.ORIGINAL,
+                onItemSelected = { mode ->
+                    onUpdatePreferences { it.copy(displayMode = mode) }
+                },
+                labelProvider = { stringResource(it.labelRes()) },
+                enabled = controlsEnabled && hasTranslations,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (!hasTranslations) {
+                Text(
+                    text = stringResource(R.string.reading_display_mode_no_translation_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            if (wordCount > 0) {
+                Text(
+                    text = pluralStringResource(R.plurals.reading_word_count, wordCount, wordCount),
+                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun DetailSegmentActionsSheet(
+    segment: TranscriptSegment,
+    hasAudio: Boolean,
+    canEdit: Boolean,
+    onCopyPlain: () -> Unit,
+    onCopyWithTimestamp: () -> Unit,
+    onShare: () -> Unit,
+    onPlayFromHere: () -> Unit,
+    onEditSegment: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var pendingAfterDismiss by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val actionsReady = pendingAfterDismiss == null
+    SonaSnapSheet(
+        onDismissRequest = {
+            val followUp = pendingAfterDismiss
+            pendingAfterDismiss = null
+            onDismiss()
+            followUp?.invoke()
+        },
+        title = stringResource(R.string.segment_actions_title),
+    ) { dismissWithAnimation ->
+        val dispatchAfterDismiss: (() -> Unit) -> Unit = { action ->
+            if (pendingAfterDismiss == null) {
+                pendingAfterDismiss = action
+                dismissWithAnimation()
+            }
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 520.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                ) {
+                    Text(
+                        text = formatMediaTime((segment.startSeconds * 1_000).toLong()),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
+                segment.speaker?.label?.trim()?.takeIf(String::isNotEmpty)?.let { speaker ->
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                    ) {
+                        Text(
+                            text = speaker,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                SelectionContainer {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (segment.text.isNotBlank()) {
+                            Text(
+                                text = segment.text,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                        segment.translation?.takeIf(String::isNotBlank)?.let { translation ->
+                            Text(
+                                text = translation,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+
+            DetailActionRow(
+                icon = Icons.Rounded.ContentCopy,
+                label = stringResource(R.string.segment_copy),
+                enabled = actionsReady,
+                onClick = { dispatchAfterDismiss(onCopyPlain) },
+            )
+            DetailActionRow(
+                icon = Icons.Rounded.Schedule,
+                label = stringResource(R.string.segment_copy_with_timestamp),
+                enabled = actionsReady,
+                onClick = { dispatchAfterDismiss(onCopyWithTimestamp) },
+            )
+            DetailActionRow(
+                icon = Icons.Rounded.Share,
+                label = stringResource(R.string.segment_share),
+                enabled = actionsReady,
+                onClick = { dispatchAfterDismiss(onShare) },
+            )
+            if (hasAudio) {
+                DetailActionRow(
+                    icon = Icons.Rounded.PlayArrow,
+                    label = stringResource(R.string.segment_play_from_here),
+                    enabled = actionsReady,
+                    onClick = { dispatchAfterDismiss(onPlayFromHere) },
+                )
+            }
+            if (canEdit) {
+                DetailActionRow(
+                    icon = Icons.Rounded.Edit,
+                    label = stringResource(R.string.segment_edit_this),
+                    enabled = actionsReady,
+                    onClick = { dispatchAfterDismiss(onEditSegment) },
+                )
             }
         }
     }

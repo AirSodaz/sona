@@ -17,7 +17,11 @@ import com.sona.android.application.settings.ColorPalettePreset
 import com.sona.android.application.settings.ColorSource
 import com.sona.android.application.settings.ContrastLevel
 import com.sona.android.application.settings.PaletteStyle
+import com.sona.android.application.settings.ReadingLineSpacing
+import com.sona.android.application.settings.ReadingPreferences
+import com.sona.android.application.settings.ReadingTextSize
 import com.sona.android.application.settings.ThemeMode
+import com.sona.android.application.settings.TranscriptDisplayMode
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -56,6 +60,12 @@ class AndroidAppearanceSettingsRepository internal constructor(
                     ) or 0xFF000000.toInt(),
                 paletteStyle = PaletteStyle.fromWireValue(preferences[PALETTE_STYLE]),
                 contrastLevel = ContrastLevel.fromWireValue(preferences[CONTRAST_LEVEL]),
+                readingPreferences = ReadingPreferences(
+                    textSize = ReadingTextSize.fromWireValue(preferences[READING_TEXT_SIZE]),
+                    lineSpacing = ReadingLineSpacing.fromWireValue(preferences[READING_LINE_SPACING]),
+                    showTimestamps = preferences[READING_SHOW_TIMESTAMPS] ?: true,
+                    displayMode = TranscriptDisplayMode.fromWireValue(preferences[READING_DISPLAY_MODE]),
+                ),
             )
         }
         .distinctUntilChanged()
@@ -107,6 +117,15 @@ class AndroidAppearanceSettingsRepository internal constructor(
         }
     }
 
+    override suspend fun setReadingPreferences(preferences: ReadingPreferences) {
+        dataStore.edit { prefs ->
+            prefs[READING_TEXT_SIZE] = preferences.textSize.wireValue
+            prefs[READING_LINE_SPACING] = preferences.lineSpacing.wireValue
+            prefs[READING_SHOW_TIMESTAMPS] = preferences.showTimestamps
+            prefs[READING_DISPLAY_MODE] = preferences.displayMode.wireValue
+        }
+    }
+
     companion object {
         internal const val DATASTORE_FILE_NAME = "appearance_settings.preferences_pb"
         private const val DATASTORE_NAME = "appearance_settings"
@@ -118,6 +137,10 @@ class AndroidAppearanceSettingsRepository internal constructor(
         private val CUSTOM_SEED_COLOR_ARGB = intPreferencesKey("custom_seed_color_argb")
         private val PALETTE_STYLE = stringPreferencesKey("palette_style")
         private val CONTRAST_LEVEL = stringPreferencesKey("contrast_level")
+        private val READING_TEXT_SIZE = stringPreferencesKey("reading_text_size")
+        private val READING_LINE_SPACING = stringPreferencesKey("reading_line_spacing")
+        private val READING_SHOW_TIMESTAMPS = booleanPreferencesKey("reading_show_timestamps")
+        private val READING_DISPLAY_MODE = stringPreferencesKey("reading_display_mode")
 
         @JvmStatic
         fun create(context: Context): AndroidAppearanceSettingsRepository =

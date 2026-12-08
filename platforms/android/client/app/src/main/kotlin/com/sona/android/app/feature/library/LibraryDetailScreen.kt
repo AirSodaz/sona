@@ -1,46 +1,71 @@
 package com.sona.android.app.feature.library
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.TextFields
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,10 +76,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
@@ -64,6 +98,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.sona.android.app.R
 import com.sona.android.app.feature.settings.AppLanguage
+import com.sona.android.app.feature.settings.labelRes
 import com.sona.android.app.navigation.NavMotionDirection
 import com.sona.android.app.navigation.SonaNavMotion
 import com.sona.android.app.navigation.predictiveBackCardLayer
@@ -72,6 +107,7 @@ import com.sona.android.app.ui.component.SonaBackButton
 import com.sona.android.app.ui.component.SonaTopAppBar
 import com.sona.android.app.ui.liquid.LiquidChip
 import com.sona.android.app.ui.liquid.LiquidSegmentedControl
+import com.sona.android.app.ui.liquid.SonaLiquidMotion
 import com.sona.android.application.data.TranscriptExportFormat
 import com.sona.android.application.data.TranscriptExportMode
 import com.sona.android.application.library.HistoryItem
@@ -81,6 +117,9 @@ import com.sona.android.application.library.TranscriptSnapshot
 import com.sona.android.application.library.TranscriptSnapshotDetail
 import com.sona.android.application.media.AudioPlaybackState
 import com.sona.android.application.recording.CloudTranscriptionFailure
+import com.sona.android.application.recording.TranscriptSegment
+import com.sona.android.application.settings.ReadingPreferences
+import com.sona.android.application.settings.TranscriptDisplayMode
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -133,6 +172,7 @@ internal fun LibraryDetailScreen(
     onNavigateBack: () -> Unit,
     onTogglePlayback: () -> Unit,
     onSeekPlayback: (Long) -> Unit,
+    onPlayFrom: (Long) -> Unit = onSeekPlayback,
     onSkipPlayback: (Long) -> Unit,
     onSetPlaybackSpeed: (Float) -> Unit,
     onPausePlayback: () -> Unit,
@@ -149,13 +189,18 @@ internal fun LibraryDetailScreen(
     onSaveEdit: () -> Unit,
     onDiscardEdit: () -> Unit,
     onFlushEdit: () -> Unit,
+    readingPreferences: ReadingPreferences = ReadingPreferences(),
+    onUpdateReadingPreferences: ((ReadingPreferences) -> ReadingPreferences) -> Unit = {},
     extraBottomPadding: Dp = 0.dp,
 ) {
     val resolvedDetail = detail.forHistory(historyId)
     val fallbackTitle = stringResource(R.string.library_detail_heading)
+    val context = LocalContext.current
+    val shareChooserTitle = stringResource(R.string.action_share)
 
     var selectedTab by rememberSaveable { mutableStateOf(DetailWorkspaceTab.TRANSCRIPT) }
     var moreActionsSheetVisible by rememberSaveable { mutableStateOf(false) }
+    var readingSheetVisible by rememberSaveable { mutableStateOf(false) }
     var projectSheetVisible by rememberSaveable { mutableStateOf(false) }
     var snapshotsSheetVisible by rememberSaveable { mutableStateOf(false) }
     var titleEditorVisible by rememberSaveable { mutableStateOf(false) }
@@ -173,7 +218,88 @@ internal fun LibraryDetailScreen(
     }
     var exitPending by rememberSaveable { mutableStateOf(false) }
 
+    var searchOpen by rememberSaveable(historyId) { mutableStateOf(false) }
+    var searchQuery by rememberSaveable(historyId) { mutableStateOf("") }
+    var activeSearchMatchIndex by rememberSaveable(historyId) { mutableIntStateOf(0) }
+    var searchJumpToken by remember(historyId) { mutableIntStateOf(0) }
+    var activeSegmentActionTarget by remember(historyId) { mutableStateOf<TranscriptSegment?>(null) }
+    var copiedNoticeToken by remember { mutableIntStateOf(0) }
+    var copiedNoticeVisible by remember { mutableStateOf(false) }
+    var isScrolledDownInReading by remember(historyId) { mutableStateOf(false) }
+    var previousScrolledDown by remember(historyId) { mutableStateOf(false) }
+    var playerCollapsed by rememberSaveable(historyId) { mutableStateOf(false) }
+    var playerManuallyExpanded by rememberSaveable(historyId) { mutableStateOf(false) }
+
+    val transcriptListState = key(historyId) { rememberLazyListState() }
+    val aiScrollState = key(historyId) { rememberScrollState() }
+
     val isEditingThis = editor.active && editor.historyId == historyId
+    val currentSegments = remember(resolvedDetail, editor, isEditingThis, historyId) {
+        when {
+            isEditingThis && editor.historyId == historyId -> editor.draftSegments
+            resolvedDetail is LibraryDetailUiState.Ready -> resolvedDetail.segments
+            else -> emptyList()
+        }
+    }
+    val hasTranslations = remember(currentSegments) { hasAnyTranslation(currentSegments) }
+    val effectiveDisplayMode = remember(currentSegments, readingPreferences.displayMode) {
+        resolveEffectiveDisplayMode(currentSegments, readingPreferences.displayMode)
+    }
+    val activeSearchQuery = if (searchOpen && !isEditingThis && selectedTab == DetailWorkspaceTab.TRANSCRIPT) {
+        searchQuery
+    } else {
+        ""
+    }
+    val searchMatches = remember(currentSegments, activeSearchQuery, effectiveDisplayMode) {
+        findTranscriptSearchMatches(currentSegments, activeSearchQuery, effectiveDisplayMode)
+    }
+    val clampedMatchIndex = if (searchMatches.isEmpty()) {
+        0
+    } else {
+        activeSearchMatchIndex.coerceIn(0, searchMatches.lastIndex)
+    }
+    val activeSearchMatch = searchMatches.getOrNull(clampedMatchIndex)
+    val wordCount = remember(currentSegments, effectiveDisplayMode) {
+        countReadingUnits(currentSegments, effectiveDisplayMode)
+    }
+    val canEditItem = resolvedDetail is LibraryDetailUiState.Ready &&
+        item != null &&
+        item.status == HistoryItemStatus.COMPLETE &&
+        item.deletedAtEpochMillis == null
+    val hasAudioPlayer = item?.audioAvailable == true || playbackHistoryId == historyId
+
+    val copyPlainText: (String, String) -> Unit = { label, text ->
+        if (text.isNotBlank()) {
+            val clipboardManager =
+                context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            clipboardManager?.setPrimaryClip(ClipData.newPlainText(label, text))
+            copiedNoticeToken += 1
+        }
+    }
+
+    LaunchedEffect(copiedNoticeToken) {
+        if (copiedNoticeToken > 0) {
+            copiedNoticeVisible = true
+            kotlinx.coroutines.delay(2_200L)
+            copiedNoticeVisible = false
+        }
+    }
+
+    LaunchedEffect(effectiveDisplayMode) {
+        activeSearchMatchIndex = 0
+    }
+
+    LaunchedEffect(isScrolledDownInReading, isEditingThis) {
+        if (isScrolledDownInReading && !previousScrolledDown && !playerManuallyExpanded && !isEditingThis) {
+            playerCollapsed = true
+        }
+        previousScrolledDown = isScrolledDownInReading
+    }
+
+    BackHandler(enabled = searchOpen && !isEditingThis && selectedTab == DetailWorkspaceTab.TRANSCRIPT) {
+        searchOpen = false
+        searchQuery = ""
+    }
 
     val requestExit = {
         if (editor.dirty) exitPending = true else onNavigateBack()
@@ -214,9 +340,16 @@ internal fun LibraryDetailScreen(
             onNavigateBack()
         }
     }
-    LaunchedEffect(isEditingThis) {
+    LaunchedEffect(isEditingThis, selectedTab) {
         if (isEditingThis) {
             selectedTab = DetailWorkspaceTab.TRANSCRIPT
+            searchOpen = false
+            searchQuery = ""
+            isScrolledDownInReading = false
+        } else if (selectedTab != DetailWorkspaceTab.TRANSCRIPT) {
+            searchOpen = false
+            searchQuery = ""
+            isScrolledDownInReading = false
         }
     }
 
@@ -297,14 +430,42 @@ internal fun LibraryDetailScreen(
     if (moreActionsSheetVisible) {
         DetailMoreActionsSheet(
             item = item,
-            isTranscriptReady = resolvedDetail is LibraryDetailUiState.Ready,
+            isTranscriptReady = resolvedDetail is LibraryDetailUiState.Ready && currentSegments.isNotEmpty(),
             operationInProgress = operationInProgress,
             editorDirty = editor.dirty,
             cloudRunning = cloudTranscription is CloudTranscriptionUiState.Running,
             retranscribeRunning = retranscribeInProgress,
+            canEditTranscript = canEditItem && !isEditingThis,
+            onEditTranscript = {
+                selectedTab = DetailWorkspaceTab.TRANSCRIPT
+                onStartEditing(null)
+            },
             onEditTitle = {
                 titleInput = item?.title.orEmpty()
                 titleEditorVisible = true
+            },
+            onCopyFullTranscript = {
+                val formatted = formatTranscriptForSharing(
+                    title = item?.title,
+                    segments = currentSegments,
+                    displayMode = effectiveDisplayMode,
+                    includeTimestamps = readingPreferences.showTimestamps,
+                )
+                copyPlainText("Sona Transcript", formatted)
+            },
+            onShareTranscript = {
+                val formatted = formatTranscriptForSharing(
+                    title = item?.title,
+                    segments = currentSegments,
+                    displayMode = effectiveDisplayMode,
+                    includeTimestamps = readingPreferences.showTimestamps,
+                )
+                sharePlainText(
+                    context = context,
+                    text = formatted,
+                    chooserTitle = shareChooserTitle,
+                    subject = item?.title,
+                )
             },
             onExport = { exportSheetVisible = true },
             onOpenProjects = { projectSheetVisible = true },
@@ -312,6 +473,61 @@ internal fun LibraryDetailScreen(
             onRetranscribeCurrent = { item?.let(onTranscribeWithCurrentEngine) },
             onCloudTranscribe = { item?.let(onTranscribeWithCloud) },
             onDismiss = { moreActionsSheetVisible = false },
+        )
+    }
+
+    if (readingSheetVisible) {
+        DetailReadingSettingsSheet(
+            preferences = readingPreferences,
+            hasTranslations = hasTranslations,
+            wordCount = wordCount,
+            onUpdatePreferences = onUpdateReadingPreferences,
+            onDismiss = { readingSheetVisible = false },
+        )
+    }
+
+    activeSegmentActionTarget?.let { targetSegment ->
+        DetailSegmentActionsSheet(
+            segment = targetSegment,
+            hasAudio = hasAudioPlayer,
+            canEdit = canEditItem,
+            onCopyPlain = {
+                val text = formatSegmentForCopy(
+                    segment = targetSegment,
+                    displayMode = effectiveDisplayMode,
+                    includeTimestamp = false,
+                )
+                copyPlainText("Sona Segment", text)
+            },
+            onCopyWithTimestamp = {
+                val text = formatSegmentForCopy(
+                    segment = targetSegment,
+                    displayMode = effectiveDisplayMode,
+                    includeTimestamp = true,
+                )
+                copyPlainText("Sona Segment", text)
+            },
+            onShare = {
+                val text = formatSegmentForCopy(
+                    segment = targetSegment,
+                    displayMode = effectiveDisplayMode,
+                    includeTimestamp = readingPreferences.showTimestamps,
+                )
+                sharePlainText(
+                    context = context,
+                    text = text,
+                    chooserTitle = shareChooserTitle,
+                    subject = item?.title,
+                )
+            },
+            onPlayFromHere = {
+                onPlayFrom((targetSegment.startSeconds * 1_000).toLong())
+            },
+            onEditSegment = {
+                selectedTab = DetailWorkspaceTab.TRANSCRIPT
+                onStartEditing(targetSegment.id)
+            },
+            onDismiss = { activeSegmentActionTarget = null },
         )
     }
 
@@ -401,6 +617,7 @@ internal fun LibraryDetailScreen(
     snapshotDetail?.takeIf { it.metadata.historyId == historyId }?.let { snapshot ->
         DetailSnapshotPreviewSheet(
             snapshot = snapshot,
+            readingPreferences = readingPreferences,
             onDismiss = onCloseSnapshot,
         )
     }
@@ -437,6 +654,11 @@ internal fun LibraryDetailScreen(
                     .fillMaxSize()
                     .widthIn(max = 840.dp),
             ) {
+                val density = LocalDensity.current
+                val isImeVisible = WindowInsets.ime.getBottom(density) > 0
+                val hideBottomBarForIme = searchOpen && isImeVisible && !isEditingThis
+                var bottomBarHeightPx by remember(historyId) { mutableIntStateOf(0) }
+
                 Column(modifier = Modifier.fillMaxSize()) {
                     // 1. Top App Bar
                     SonaTopAppBar(
@@ -466,21 +688,18 @@ internal fun LibraryDetailScreen(
                                         }",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                             }
                         },
                         actions = {
-                            if (resolvedDetail is LibraryDetailUiState.Ready && item != null &&
-                                item.status == HistoryItemStatus.COMPLETE && item.deletedAtEpochMillis == null
-                            ) {
+                            if (isEditingThis) {
                                 IconButton(
-                                    enabled = !isEditingThis || !editor.saving,
+                                    enabled = !editor.saving,
                                     onClick = {
-                                        if (!isEditingThis) {
-                                            selectedTab = DetailWorkspaceTab.TRANSCRIPT
-                                            onStartEditing(null)
-                                        } else if (!editor.dirty) {
+                                        if (!editor.dirty) {
                                             onDiscardEdit()
                                         } else {
                                             onSaveEdit()
@@ -488,13 +707,41 @@ internal fun LibraryDetailScreen(
                                     },
                                 ) {
                                     Icon(
-                                        imageVector = if (isEditingThis) Icons.Rounded.Check else Icons.Rounded.Edit,
-                                        contentDescription = stringResource(R.string.transcript_edit),
-                                        tint = if (isEditingThis) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = stringResource(R.string.action_save),
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            } else {
+                                if (resolvedDetail is LibraryDetailUiState.Ready &&
+                                    currentSegments.isNotEmpty() &&
+                                    selectedTab == DetailWorkspaceTab.TRANSCRIPT
+                                ) {
+                                    IconButton(
+                                        onClick = {
+                                            searchOpen = !searchOpen
+                                            if (!searchOpen) {
+                                                searchQuery = ""
+                                            }
                                         },
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Search,
+                                            contentDescription = stringResource(R.string.transcript_search_action),
+                                            tint = if (searchOpen) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                        )
+                                    }
+                                }
+
+                                IconButton(onClick = { readingSheetVisible = true }) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.TextFields,
+                                        contentDescription = stringResource(R.string.reading_settings_title),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
                             }
@@ -508,7 +755,41 @@ internal fun LibraryDetailScreen(
                         },
                     )
 
-                    // 2. Fluid Segmented Workspace Switcher + Metadata Chips
+                    AnimatedVisibility(
+                        visible = searchOpen && !isEditingThis && selectedTab == DetailWorkspaceTab.TRANSCRIPT,
+                        enter = expandVertically(SonaLiquidMotion.spatialSnappy()) + fadeIn(SonaLiquidMotion.effectsFast()),
+                        exit = shrinkVertically(SonaLiquidMotion.spatialSnappy()) + fadeOut(SonaLiquidMotion.effectsFast()),
+                    ) {
+                        TranscriptSearchBar(
+                            query = searchQuery,
+                            matchCount = searchMatches.size,
+                            activeMatchIndex = clampedMatchIndex,
+                            onQueryChange = { nextQuery ->
+                                searchQuery = nextQuery
+                                activeSearchMatchIndex = 0
+                                searchJumpToken += 1
+                            },
+                            onPrevious = {
+                                if (searchMatches.isNotEmpty()) {
+                                    activeSearchMatchIndex =
+                                        if (clampedMatchIndex <= 0) searchMatches.lastIndex else clampedMatchIndex - 1
+                                    searchJumpToken += 1
+                                }
+                            },
+                            onNext = {
+                                if (searchMatches.isNotEmpty()) {
+                                    activeSearchMatchIndex = (clampedMatchIndex + 1) % searchMatches.size
+                                    searchJumpToken += 1
+                                }
+                            },
+                            onClose = {
+                                searchOpen = false
+                                searchQuery = ""
+                            },
+                        )
+                    }
+
+                    // 2. Fluid Segmented Workspace Switcher + Scroll-Aware Metadata Chips
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -531,15 +812,58 @@ internal fun LibraryDetailScreen(
                             )
                         }
 
-                        if (item != null && item.projectId != null) {
-                            val assignedProject = projects.firstOrNull { it.id == item.projectId }
-                            if (assignedProject != null) {
-                                LiquidChip(
-                                    label = assignedProject.name,
-                                    selected = true,
-                                    onClick = { projectSheetVisible = true },
-                                    role = Role.Button,
-                                )
+                        val assignedProject = item?.projectId?.let { pid ->
+                            projects.firstOrNull { it.id == pid }
+                        }
+                        val showBilingualQuickToggle = hasTranslations &&
+                            selectedTab == DetailWorkspaceTab.TRANSCRIPT &&
+                            !isEditingThis &&
+                            !searchOpen
+                        val showMetaChipRow = !isScrolledDownInReading &&
+                            !searchOpen &&
+                            (assignedProject != null || showBilingualQuickToggle)
+                        AnimatedVisibility(
+                            visible = showMetaChipRow,
+                            enter = expandVertically(SonaLiquidMotion.spatialSnappy()) + fadeIn(SonaLiquidMotion.effectsFast()),
+                            exit = shrinkVertically(SonaLiquidMotion.spatialSnappy()) + fadeOut(SonaLiquidMotion.effectsFast()),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (assignedProject != null) {
+                                    LiquidChip(
+                                        label = assignedProject.name,
+                                        selected = true,
+                                        onClick = { projectSheetVisible = true },
+                                        role = Role.Button,
+                                    )
+                                }
+                                if (showBilingualQuickToggle) {
+                                    LiquidChip(
+                                        label = stringResource(effectiveDisplayMode.labelRes()),
+                                        selected = effectiveDisplayMode != TranscriptDisplayMode.ORIGINAL,
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Translate,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        },
+                                        onClick = {
+                                            val nextMode = when (effectiveDisplayMode) {
+                                                TranscriptDisplayMode.BILINGUAL -> TranscriptDisplayMode.ORIGINAL
+                                                TranscriptDisplayMode.ORIGINAL -> TranscriptDisplayMode.TRANSLATION
+                                                TranscriptDisplayMode.TRANSLATION -> TranscriptDisplayMode.BILINGUAL
+                                            }
+                                            onUpdateReadingPreferences { it.copy(displayMode = nextMode) }
+                                        },
+                                        role = Role.Button,
+                                    )
+                                }
                             }
                         }
 
@@ -570,14 +894,19 @@ internal fun LibraryDetailScreen(
                     }
 
                     // 3. Main Content Area
-                    val hasAudioPlayer = item?.audioAvailable == true || playbackHistoryId == historyId
                     val navBarBottom =
                         WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
                     val baseBottomInset = if (extraBottomPadding > 0.dp) extraBottomPadding else navBarBottom
-                    val contentBottomPadding = when {
-                        isEditingThis -> (if (hasAudioPlayer) 148.dp else 92.dp) + baseBottomInset
-                        hasAudioPlayer -> 136.dp + baseBottomInset
+                    val measuredBottomBarDp = with(density) { bottomBarHeightPx.toDp() }
+                    val fallbackBottomPadding = when {
+                        isEditingThis -> (if (hasAudioPlayer) 168.dp else 96.dp) + baseBottomInset
+                        hasAudioPlayer -> (if (playerCollapsed) 84.dp else 164.dp) + baseBottomInset
                         else -> baseBottomInset
+                    }
+                    val contentBottomPadding = when {
+                        hideBottomBarForIme || (!isEditingThis && !hasAudioPlayer) -> baseBottomInset
+                        bottomBarHeightPx > 0 -> maxOf(measuredBottomBarDp + 8.dp, baseBottomInset)
+                        else -> fallbackBottomPadding
                     }
                     val playbackPositionFlow = remember(historyId, playbackFlow) {
                         playbackFlow
@@ -588,6 +917,7 @@ internal fun LibraryDetailScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f)
+                            .then(if (searchOpen) Modifier.imePadding() else Modifier)
                             .padding(horizontal = 12.dp),
                     ) {
                         val activeWorkspaceTab =
@@ -611,10 +941,7 @@ internal fun LibraryDetailScreen(
                             modifier = Modifier.fillMaxSize(),
                         ) { tab ->
                             if (tab == DetailWorkspaceTab.AI_SUMMARY) {
-                                val hasSegments = when (val currentDetail = resolvedDetail) {
-                                    is LibraryDetailUiState.Ready -> currentDetail.segments.isNotEmpty()
-                                    else -> false
-                                }
+                                val hasSegments = currentSegments.isNotEmpty()
                                 AiWorkspacePane(
                                     llm = llm,
                                     hasSegments = hasSegments,
@@ -625,6 +952,9 @@ internal fun LibraryDetailScreen(
                                     onPolish = onPolish,
                                     onCancelLlm = onCancelLlm,
                                     onRetryLlm = onRetryLlm,
+                                    scrollState = aiScrollState,
+                                    readingPreferences = readingPreferences,
+                                    title = item?.title,
                                     optionsActions = aiWorkspaceOptionsActions,
                                     modifier = Modifier.padding(horizontal = 4.dp),
                                     extraBottomPadding = contentBottomPadding,
@@ -639,10 +969,21 @@ internal fun LibraryDetailScreen(
 
                                     is LibraryDetailUiState.Ready -> TranscriptStream(
                                         segments = if (editor.historyId == historyId) editor.draftSegments else resolvedDetail.segments,
+                                        listState = transcriptListState,
                                         editor = editor.takeIf { it.historyId == historyId },
                                         playbackPositionFlow = playbackPositionFlow,
+                                        readingPreferences = readingPreferences,
+                                        searchQuery = activeSearchQuery,
+                                        activeSearchMatch = if (searchOpen) activeSearchMatch else null,
+                                        searchJumpToken = searchJumpToken,
                                         onSeek = onSeekPlayback,
                                         onEditSegment = onEditSegment,
+                                        onSegmentLongClick = { segment ->
+                                            activeSegmentActionTarget = segment
+                                        },
+                                        onScrollDownReadingChanged = { scrolledDown ->
+                                            isScrolledDownInReading = scrolledDown
+                                        },
                                         modifier = Modifier.fillMaxSize(),
                                         extraBottomPadding = contentBottomPadding,
                                     )
@@ -651,30 +992,61 @@ internal fun LibraryDetailScreen(
                                 }
                             }
                         }
+
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = copiedNoticeVisible,
+                            enter = fadeIn(SonaLiquidMotion.effectsFast()),
+                            exit = fadeOut(SonaLiquidMotion.effectsFast()),
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 8.dp)
+                                .semantics { liveRegion = LiveRegionMode.Polite },
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(20.dp),
+                                color = MaterialTheme.colorScheme.inverseSurface,
+                                contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                                shadowElevation = 4.dp,
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.transcript_copied_notice),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                )
+                            }
+                        }
                     }
                 }
 
                 // 4. Floating Bottom Docked Workspace Bar (No column height reflow on enter/mode switch)
-                val hasAudioPlayer = item?.audioAvailable == true || playbackHistoryId == historyId
                 val isPlaybackReady = playbackHistoryId == historyId
-                DetailBottomWorkspaceBar(
-                    isEditingThis = isEditingThis,
-                    hasAudioPlayer = hasAudioPlayer,
-                    playbackFlow = playbackFlow,
-                    editor = editor,
-                    extraBottomPadding = extraBottomPadding,
-                    onTogglePlayback = onTogglePlayback,
-                    onSeekPlayback = onSeekPlayback,
-                    onSkipPlayback = onSkipPlayback,
-                    onSetPlaybackSpeed = onSetPlaybackSpeed,
-                    onUndoEdit = onUndoEdit,
-                    onRedoEdit = onRedoEdit,
-                    onSaveEdit = onSaveEdit,
-                    onDiscardEdit = onDiscardEdit,
-                    modifier = Modifier.align(Alignment.BottomCenter),
-                    fallbackDurationMillis = item?.durationMillis ?: 0L,
-                    isPlaybackReady = isPlaybackReady,
-                )
+                if (!hideBottomBarForIme) {
+                    DetailBottomWorkspaceBar(
+                        isEditingThis = isEditingThis,
+                        hasAudioPlayer = hasAudioPlayer,
+                        playbackFlow = playbackFlow,
+                        editor = editor,
+                        extraBottomPadding = extraBottomPadding,
+                        onTogglePlayback = onTogglePlayback,
+                        onSeekPlayback = onSeekPlayback,
+                        onSkipPlayback = onSkipPlayback,
+                        onSetPlaybackSpeed = onSetPlaybackSpeed,
+                        onUndoEdit = onUndoEdit,
+                        onRedoEdit = onRedoEdit,
+                        onSaveEdit = onSaveEdit,
+                        onDiscardEdit = onDiscardEdit,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .onSizeChanged { bottomBarHeightPx = it.height },
+                        fallbackDurationMillis = item?.durationMillis ?: 0L,
+                        isPlaybackReady = isPlaybackReady,
+                        playerCollapsed = playerCollapsed,
+                        onPlayerCollapsedChanged = { collapsed ->
+                            playerCollapsed = collapsed
+                            playerManuallyExpanded = !collapsed
+                        },
+                    )
+                }
             }
         }
     }
@@ -791,6 +1163,106 @@ internal fun LibraryDetailUiState.forHistory(historyId: String): LibraryDetailUi
 
         LibraryDetailUiState.None -> LibraryDetailUiState.Loading(historyId)
     }
+
+@Composable
+private fun TranscriptSearchBar(
+    query: String,
+    matchCount: Int,
+    activeMatchIndex: Int,
+    onQueryChange: (String) -> Unit,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        focusRequester.requestFocus()
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 6.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            singleLine = true,
+            placeholder = {
+                Text(
+                    text = stringResource(R.string.transcript_search_placeholder),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
+            trailingIcon = {
+                if (query.isNotEmpty()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        if (query.isNotBlank()) {
+                            Text(
+                                text = if (matchCount > 0) {
+                                    stringResource(
+                                        R.string.transcript_search_count,
+                                        activeMatchIndex + 1,
+                                        matchCount,
+                                    )
+                                } else {
+                                    stringResource(R.string.transcript_search_no_matches)
+                                },
+                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(start = 4.dp),
+                            )
+                        }
+                        IconButton(onClick = { onQueryChange("") }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = stringResource(R.string.transcript_search_clear),
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+            },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { onNext() }),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier
+                .weight(1f)
+                .focusRequester(focusRequester),
+        )
+
+        IconButton(
+            onClick = onPrevious,
+            enabled = matchCount > 0,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.KeyboardArrowUp,
+                contentDescription = stringResource(R.string.transcript_search_previous),
+            )
+        }
+        IconButton(
+            onClick = onNext,
+            enabled = matchCount > 0,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.KeyboardArrowDown,
+                contentDescription = stringResource(R.string.transcript_search_next),
+            )
+        }
+        IconButton(onClick = onClose) {
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = stringResource(R.string.transcript_search_close),
+            )
+        }
+    }
+}
 
 @Composable
 private fun LibraryTranscriptError(

@@ -143,7 +143,17 @@ fun SonaTheme(
         themeMode = appearanceSettings.themeMode,
         systemIsDark = systemIsDark,
     )
-    val colorScheme = remember(appearanceSettings, darkTheme, context) {
+    val colorScheme = remember(
+        appearanceSettings.themeMode,
+        appearanceSettings.pureBlackDarkEnabled,
+        appearanceSettings.colorSource,
+        appearanceSettings.palettePreset,
+        appearanceSettings.customSeedColorArgb,
+        appearanceSettings.paletteStyle,
+        appearanceSettings.contrastLevel,
+        darkTheme,
+        context,
+    ) {
         resolveSonaColorScheme(
             settings = appearanceSettings,
             isDark = darkTheme,

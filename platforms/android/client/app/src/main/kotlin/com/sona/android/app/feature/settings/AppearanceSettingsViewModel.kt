@@ -9,6 +9,7 @@ import com.sona.android.application.settings.ColorPalettePreset
 import com.sona.android.application.settings.ColorSource
 import com.sona.android.application.settings.ContrastLevel
 import com.sona.android.application.settings.PaletteStyle
+import com.sona.android.application.settings.ReadingPreferences
 import com.sona.android.application.settings.ThemeMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,12 +29,16 @@ data class AppearanceSettingsUiState(
     val customSeedColorArgb: Int = AppearanceSettings.DEFAULT_CUSTOM_SEED_COLOR_ARGB,
     val paletteStyle: PaletteStyle = PaletteStyle.TONAL_SPOT,
     val contrastLevel: ContrastLevel = ContrastLevel.STANDARD,
+    val readingPreferences: ReadingPreferences = ReadingPreferences(),
     val isLoaded: Boolean = false,
     val operationInProgress: Boolean = false,
     val hasError: Boolean = false,
 ) {
     val dynamicColorEnabled: Boolean
         get() = colorSource == ColorSource.SYSTEM_DYNAMIC
+
+    fun withoutReadingPreferences(): AppearanceSettingsUiState =
+        copy(readingPreferences = ReadingPreferences())
 
     fun toDomainSettings(): AppearanceSettings = AppearanceSettings(
         themeMode = themeMode,
@@ -43,6 +48,7 @@ data class AppearanceSettingsUiState(
         customSeedColorArgb = customSeedColorArgb,
         paletteStyle = paletteStyle,
         contrastLevel = contrastLevel,
+        readingPreferences = readingPreferences,
     )
 }
 
@@ -168,10 +174,21 @@ class AppearanceSettingsViewModel(
         )
     }
 
+    fun updateReadingPreferences(transform: (ReadingPreferences) -> ReadingPreferences) {
+        val current = mutableState.value
+        val next = transform(current.readingPreferences)
+        if (current.readingPreferences == next) return
+        performOptimisticUpdate(
+            transform = { it.copy(readingPreferences = transform(it.readingPreferences)) },
+            applyDomain = { it.copy(readingPreferences = transform(it.readingPreferences)) },
+            persist = { target -> settings.setReadingPreferences(target.readingPreferences) },
+        )
+    }
+
     private fun performOptimisticUpdate(
         transform: (AppearanceSettingsUiState) -> AppearanceSettingsUiState,
         applyDomain: (AppearanceSettings) -> AppearanceSettings,
-        persist: suspend () -> Unit,
+        persist: suspend (AppearanceSettings) -> Unit,
     ) {
         val current = mutableState.value
         if (!current.isLoaded) return
@@ -185,8 +202,9 @@ class AppearanceSettingsViewModel(
         viewModelScope.launch {
             writeMutex.withLock {
                 try {
-                    persist()
-                    confirmedSettings = applyDomain(confirmedSettings)
+                    val nextConfirmed = applyDomain(confirmedSettings)
+                    persist(nextConfirmed)
+                    confirmedSettings = nextConfirmed
                     pendingMutationCount = (pendingMutationCount - 1).coerceAtLeast(0)
                     if (pendingMutationCount == 0) {
                         mutableState.update { state ->
@@ -232,6 +250,7 @@ class AppearanceSettingsViewModel(
         customSeedColorArgb = domain.customSeedColorArgb,
         paletteStyle = domain.paletteStyle,
         contrastLevel = domain.contrastLevel,
+        readingPreferences = domain.readingPreferences,
     )
 
     companion object {

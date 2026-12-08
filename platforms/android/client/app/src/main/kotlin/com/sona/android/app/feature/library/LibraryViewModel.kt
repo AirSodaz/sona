@@ -961,6 +961,14 @@ class LibraryViewModel(
     }
 
     fun seekPlayback(positionMillis: Long) = playback.seekTo(positionMillis)
+
+    fun playFrom(positionMillis: Long) {
+        playback.seekTo(positionMillis)
+        if (mutableState.value.playback.status != AudioPlaybackStatus.Playing) {
+            playback.play()
+        }
+    }
+
     fun skipPlayback(deltaMillis: Long) = playback.seekBy(deltaMillis)
     fun setPlaybackSpeed(speed: Float) = playback.setSpeed(speed)
     fun pausePlayback() = playback.pause()

@@ -1228,6 +1228,12 @@ private fun LibraryDetailRoute(
         initialValue = null,
     )
     val libraryVm = viewModels.libraryViewModel
+    val initialReadingPreferences = remember(viewModels) {
+        viewModels.appearanceSettingsViewModel.state.value.readingPreferences
+    }
+    val readingPreferences by viewModels.readingPreferencesFlow.collectAsStateWithLifecycle(
+        initialValue = initialReadingPreferences,
+    )
 
     val resolvedItem = libraryState.items.firstOrNull { it.historyId == historyId }
         ?: libraryState.detailItem?.takeIf { it.historyId == historyId }
@@ -1276,6 +1282,7 @@ private fun LibraryDetailRoute(
         onNavigateBack = onNavigateBack,
         onTogglePlayback = libraryVm::togglePlayback,
         onSeekPlayback = libraryVm::seekPlayback,
+        onPlayFrom = libraryVm::playFrom,
         onSkipPlayback = libraryVm::skipPlayback,
         onSetPlaybackSpeed = libraryVm::setPlaybackSpeed,
         onPausePlayback = libraryVm::pausePlayback,
@@ -1292,6 +1299,8 @@ private fun LibraryDetailRoute(
         onSaveEdit = libraryVm::saveEdit,
         onDiscardEdit = libraryVm::discardEdit,
         onFlushEdit = libraryVm::persistEditDraft,
+        readingPreferences = readingPreferences,
+        onUpdateReadingPreferences = viewModels.appearanceSettingsViewModel::updateReadingPreferences,
         extraBottomPadding = extraBottomPadding,
     )
 }

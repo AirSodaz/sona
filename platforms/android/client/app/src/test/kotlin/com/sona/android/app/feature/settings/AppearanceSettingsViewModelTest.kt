@@ -7,7 +7,11 @@ import com.sona.android.application.settings.ColorPalettePreset
 import com.sona.android.application.settings.ColorSource
 import com.sona.android.application.settings.ContrastLevel
 import com.sona.android.application.settings.PaletteStyle
+import com.sona.android.application.settings.ReadingLineSpacing
+import com.sona.android.application.settings.ReadingPreferences
+import com.sona.android.application.settings.ReadingTextSize
 import com.sona.android.application.settings.ThemeMode
+import com.sona.android.application.settings.TranscriptDisplayMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
@@ -153,6 +157,7 @@ class AppearanceSettingsViewModelTest {
             override suspend fun setCustomSeedColor(argb: Int) = Unit
             override suspend fun setPaletteStyle(style: PaletteStyle) = Unit
             override suspend fun setContrastLevel(level: ContrastLevel) = Unit
+            override suspend fun setReadingPreferences(preferences: ReadingPreferences) = Unit
         }
         val viewModel = AppearanceSettingsViewModel(brokenPort)
         mainDispatcherRule.dispatcher.scheduler.runCurrent()
@@ -215,6 +220,7 @@ class AppearanceSettingsViewModelTest {
             override suspend fun setCustomSeedColor(argb: Int) = Unit
             override suspend fun setPaletteStyle(style: PaletteStyle) = Unit
             override suspend fun setContrastLevel(level: ContrastLevel) = Unit
+            override suspend fun setReadingPreferences(preferences: ReadingPreferences) = Unit
         }
         val sequencedViewModel = AppearanceSettingsViewModel(sequencedPort)
         mainDispatcherRule.dispatcher.scheduler.runCurrent()
@@ -236,6 +242,92 @@ class AppearanceSettingsViewModelTest {
         assertEquals(ThemeMode.DARK, sequencedViewModel.state.value.themeMode)
         assertFalse(sequencedViewModel.state.value.pureBlackDarkEnabled)
         assertTrue(sequencedViewModel.state.value.hasError)
+    }
+
+    @Test
+    fun `updateReadingPreferences updates optimistically, persists, and deduplicates no-ops`() = runTest {
+        val settings = FakeAppearanceSettings()
+        val viewModel = AppearanceSettingsViewModel(settings)
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+
+        viewModel.updateReadingPreferences {
+            it.copy(
+                textSize = ReadingTextSize.EXTRA_LARGE,
+                lineSpacing = ReadingLineSpacing.COMPACT,
+                showTimestamps = false,
+                displayMode = TranscriptDisplayMode.ORIGINAL,
+            )
+        }
+        assertEquals(ReadingTextSize.EXTRA_LARGE, viewModel.state.value.readingPreferences.textSize)
+        assertFalse(viewModel.state.value.readingPreferences.showTimestamps)
+        assertTrue(viewModel.state.value.operationInProgress)
+
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+        assertFalse(viewModel.state.value.operationInProgress)
+        assertEquals(
+            ReadingPreferences(
+                textSize = ReadingTextSize.EXTRA_LARGE,
+                lineSpacing = ReadingLineSpacing.COMPACT,
+                showTimestamps = false,
+                displayMode = TranscriptDisplayMode.ORIGINAL,
+            ),
+            settings.current.readingPreferences,
+        )
+
+        val writesBeforeNoOp = settings.writeCount
+        viewModel.updateReadingPreferences { it }
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+        assertEquals(writesBeforeNoOp, settings.writeCount)
+    }
+
+    @Test
+    fun `rapid sequential updateReadingPreferences rolls back failed first write without leaking into second write`() = runTest {
+        val persisted = mutableListOf<ReadingPreferences>()
+        val firstGate = CompletableDeferred<Unit>()
+        var callCount = 0
+        val upstream = MutableStateFlow(AppearanceSettings())
+        val port = object : AppearanceSettingsPort {
+            override val settings: Flow<AppearanceSettings> = upstream
+            override suspend fun setThemeMode(mode: ThemeMode) = Unit
+            override suspend fun setPureBlackDarkEnabled(enabled: Boolean) = Unit
+            override suspend fun selectSystemDynamicColor() = Unit
+            override suspend fun selectPalettePreset(preset: ColorPalettePreset) = Unit
+            override suspend fun setCustomSeedColor(argb: Int) = Unit
+            override suspend fun setPaletteStyle(style: PaletteStyle) = Unit
+            override suspend fun setContrastLevel(level: ContrastLevel) = Unit
+            override suspend fun setReadingPreferences(preferences: ReadingPreferences) {
+                callCount += 1
+                if (callCount == 1) {
+                    firstGate.await()
+                    throw IllegalStateException("first write failed")
+                }
+                persisted += preferences
+            }
+        }
+        val viewModel = AppearanceSettingsViewModel(port)
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+
+        viewModel.updateReadingPreferences { it.copy(textSize = ReadingTextSize.LARGE) }
+        viewModel.updateReadingPreferences { it.copy(showTimestamps = false) }
+        firstGate.complete(Unit)
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+
+        assertEquals(1, persisted.size)
+        assertEquals(ReadingTextSize.STANDARD, persisted.single().textSize)
+        assertFalse(persisted.single().showTimestamps)
+        assertEquals(ReadingTextSize.STANDARD, viewModel.state.value.readingPreferences.textSize)
+        assertFalse(viewModel.state.value.readingPreferences.showTimestamps)
+        assertTrue(viewModel.state.value.hasError)
+    }
+
+    @Test
+    fun `updateReadingPreferences before initial load is ignored`() = runTest {
+        val settings = FakeAppearanceSettings()
+        val viewModel = AppearanceSettingsViewModel(settings)
+
+        viewModel.updateReadingPreferences { it.copy(textSize = ReadingTextSize.LARGE) }
+        assertEquals(0, settings.writeCount)
+        assertFalse(viewModel.state.value.isLoaded)
     }
 
     private class FakeAppearanceSettings(
@@ -275,6 +367,10 @@ class AppearanceSettingsViewModelTest {
 
         override suspend fun setContrastLevel(level: ContrastLevel) {
             update { it.copy(contrastLevel = level) }
+        }
+
+        override suspend fun setReadingPreferences(preferences: ReadingPreferences) {
+            update { it.copy(readingPreferences = preferences) }
         }
 
         private suspend fun update(transform: (AppearanceSettings) -> AppearanceSettings) {

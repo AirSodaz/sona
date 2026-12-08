@@ -12,7 +12,11 @@ import com.sona.android.application.settings.ColorPalettePreset
 import com.sona.android.application.settings.ColorSource
 import com.sona.android.application.settings.ContrastLevel
 import com.sona.android.application.settings.PaletteStyle
+import com.sona.android.application.settings.ReadingLineSpacing
+import com.sona.android.application.settings.ReadingPreferences
+import com.sona.android.application.settings.ReadingTextSize
 import com.sona.android.application.settings.ThemeMode
+import com.sona.android.application.settings.TranscriptDisplayMode
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -131,9 +135,27 @@ class AndroidAppearanceSettingsRepositoryTest {
                 preferences[stringPreferencesKey("palette_preset")] = "invalid_preset"
                 preferences[stringPreferencesKey("palette_style")] = "invalid_style"
                 preferences[stringPreferencesKey("contrast_level")] = "invalid_contrast"
+                preferences[stringPreferencesKey("reading_text_size")] = "invalid_size"
+                preferences[stringPreferencesKey("reading_line_spacing")] = "invalid_spacing"
+                preferences[stringPreferencesKey("reading_display_mode")] = "invalid_mode"
             }
 
             assertEquals(AppearanceSettings(), repository.settings.first())
+        }
+    }
+
+    @Test
+    fun `reading preferences are persisted atomically and restored`() = runTest {
+        withRepository { repository, _ ->
+            val updated = ReadingPreferences(
+                textSize = ReadingTextSize.LARGE,
+                lineSpacing = ReadingLineSpacing.RELAXED,
+                showTimestamps = false,
+                displayMode = TranscriptDisplayMode.TRANSLATION,
+            )
+            repository.setReadingPreferences(updated)
+
+            assertEquals(updated, repository.settings.first().readingPreferences)
         }
     }
 
