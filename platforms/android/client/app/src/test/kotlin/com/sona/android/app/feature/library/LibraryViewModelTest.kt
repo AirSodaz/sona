@@ -685,6 +685,67 @@ class LibraryViewModelTest {
     }
 
     @Test
+    fun `rapid text edits coalesce undo within window and split after window`() = runTest {
+        val port = FakeLibraryPort().apply { transcripts["history-1"] = listOf(segment("segment-1")) }
+        val editor = FakeTranscriptEditor()
+        val viewModel = libraryViewModel(port, editor = editor)
+        var now = 1_000L
+        viewModel.editClockMillis = { now }
+
+        viewModel.loadTranscript("history-1")
+        advanceUntilIdle()
+        viewModel.startEditing("history-1", "segment-1")
+
+        viewModel.updateSegmentText("segment-1", "H")
+        now += 100L
+        viewModel.updateSegmentText("segment-1", "He")
+        now += 100L
+        viewModel.updateSegmentText("segment-1", "Hey")
+
+        assertEquals("Hey", viewModel.state.value.editor.draftSegments.single().text)
+
+        now += LibraryViewModel.EDIT_UNDO_COALESCE_WINDOW_MILLIS + 1L
+        viewModel.updateSegmentText("segment-1", "Hey there")
+        assertEquals("Hey there", viewModel.state.value.editor.draftSegments.single().text)
+
+        viewModel.undoEdit()
+        assertEquals("Hey", viewModel.state.value.editor.draftSegments.single().text)
+        viewModel.undoEdit()
+        assertEquals("Hello", viewModel.state.value.editor.draftSegments.single().text)
+    }
+
+    @Test
+    fun `scoped releasePlayback does not release a newer recording player`() = runTest {
+        val port = FakeLibraryPort().apply {
+            transcripts["history-1"] = listOf(segment("segment-1"))
+            transcripts["history-2"] = listOf(segment("segment-2"))
+        }
+        val playback = FakeAudioPlayback()
+        val mediaSources = object : HistoryMediaSourcePort {
+            override suspend fun resolve(historyId: String) = HistoryMediaSource("/tmp/$historyId.wav")
+        }
+        val viewModel = libraryViewModel(port, mediaSources = mediaSources, playback = playback)
+
+        viewModel.loadTranscript("history-1")
+        advanceUntilIdle()
+        viewModel.preparePlayback("history-1")
+        advanceUntilIdle()
+
+        viewModel.loadTranscript("history-2")
+        advanceUntilIdle()
+        viewModel.preparePlayback("history-2")
+        advanceUntilIdle()
+
+        val releasesBeforeStaleDispose = playback.releaseCount
+        viewModel.releasePlayback("history-1")
+        assertEquals(releasesBeforeStaleDispose, playback.releaseCount)
+        assertEquals("history-2", playback.state.value.historyId)
+
+        viewModel.releasePlayback("history-2")
+        assertEquals(releasesBeforeStaleDispose + 1, playback.releaseCount)
+    }
+
+    @Test
     fun `refreshSilently does not trigger pull-to-refresh indicator when items already exist`() = runTest {
         val port = FakeLibraryPort().apply {
             val initial = page(listOf(item("history-1")), hasMore = false)
@@ -905,9 +966,11 @@ class LibraryViewModelTest {
     private class FakeAudioPlayback : AudioPlaybackPort {
         override val state = MutableStateFlow(AudioPlaybackState())
         val prepared = mutableListOf<Pair<String, String>>()
+        var releaseCount: Int = 0
 
         override suspend fun prepare(historyId: String, nativePath: String) {
             prepared += historyId to nativePath
+            state.value = AudioPlaybackState(historyId = historyId)
         }
 
         override fun play() = Unit
@@ -915,7 +978,10 @@ class LibraryViewModelTest {
         override fun seekTo(positionMillis: Long) = Unit
         override fun seekBy(deltaMillis: Long) = Unit
         override fun setSpeed(speed: Float) = Unit
-        override fun release() = Unit
+        override fun release() {
+            releaseCount += 1
+            state.value = AudioPlaybackState()
+        }
     }
 
     private class FakeTranscriptEditor : TranscriptEditorPort {

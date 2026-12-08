@@ -102,6 +102,7 @@ fun SonaSnapSheet(
     trailingAction: (@Composable () -> Unit)? = null,
     skipPartiallyExpanded: Boolean = true,
     dismissible: Boolean = true,
+    secure: Boolean = false,
     content: @Composable ColumnScope.(dismissWithAnimation: () -> Unit) -> Unit,
 ) {
     val currentDismissible by rememberUpdatedState(dismissible)
@@ -142,6 +143,9 @@ fun SonaSnapSheet(
         contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
         modifier = modifier,
     ) {
+        if (secure) {
+            SecureScreenFlagEffect(enabled = true)
+        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()

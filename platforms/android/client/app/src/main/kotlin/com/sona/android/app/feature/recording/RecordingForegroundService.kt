@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.StateFlow
 class RecordingForegroundService : Service() {
     private val serviceJob = SupervisorJob()
     private val serviceScope = CoroutineScope(serviceJob + Dispatchers.Main.immediate)
+    private var sessionScope: CoroutineScope? = null
     private var foregroundStarted = false
     private var finished = false
     private lateinit var gateway: RecordingForegroundGateway
@@ -37,28 +38,25 @@ class RecordingForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        val container = (application as SonaApplication).container
-        gateway = container.recordingGateway
-        try {
-            val controller = container.createLiveRecording(serviceScope)
-            sessionState = controller.state
-            gateway.attach(sessionState)
-            createNotificationChannel()
-            session = RecordingForegroundSession(
-                controller = controller,
-                scope = serviceScope,
-                onPhaseChanged = ::showNotification,
-                onFailure = gateway::reportServiceFailure,
-                onFinished = ::finishService,
-            )
-        } catch (_: Exception) {
-            gateway.reportServiceFailure()
-            finishService()
-        }
+        gateway = (application as SonaApplication).container.recordingGateway
+        initializeSession()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (finished || !::session.isInitialized) return START_NOT_STICKY
+        if (intent?.action == ACTION_START && (finished || !::session.isInitialized)) {
+            if (!initializeSession()) {
+                promoteBrieflyBeforeStop()
+                finishService()
+                return START_NOT_STICKY
+            }
+        }
+        if (finished || !::session.isInitialized) {
+            if (intent?.action == ACTION_START) {
+                promoteBrieflyBeforeStop()
+            }
+            finishService()
+            return START_NOT_STICKY
+        }
         try {
             when (intent?.action) {
                 ACTION_START -> session.start()
@@ -76,8 +74,21 @@ class RecordingForegroundService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            super.onTimeout(startId, fgsType)
+        }
+        if (::session.isInitialized && !finished) {
+            session.stop()
+        } else {
+            finishService()
+        }
+    }
+
     override fun onDestroy() {
         val detachImmediately = ::sessionState.isInitialized && !sessionState.value.isActiveSession
+        sessionScope?.cancel()
+        sessionScope = null
         serviceScope.cancel()
         if (detachImmediately) {
             gateway.detach(sessionState)
@@ -85,19 +96,71 @@ class RecordingForegroundService : Service() {
         super.onDestroy()
     }
 
+    private fun initializeSession(): Boolean {
+        val container = (application as SonaApplication).container
+        sessionScope?.cancel()
+        val newScope = CoroutineScope(SupervisorJob(serviceJob) + Dispatchers.Main.immediate)
+        sessionScope = newScope
+        return try {
+            val controller = container.createLiveRecording(newScope)
+            sessionState = controller.state
+            gateway.attach(sessionState)
+            createNotificationChannel()
+            session = RecordingForegroundSession(
+                controller = controller,
+                scope = newScope,
+                onPhaseChanged = ::showNotification,
+                onFailure = gateway::reportServiceFailure,
+                onFinished = ::finishService,
+            )
+            finished = false
+            foregroundStarted = false
+            true
+        } catch (_: Exception) {
+            newScope.cancel()
+            if (sessionScope === newScope) {
+                sessionScope = null
+            }
+            gateway.reportServiceFailure()
+            false
+        }
+    }
+
+    @SuppressLint("InlinedApi", "MissingPermission")
+    private fun promoteBrieflyBeforeStop() {
+        if (foregroundStarted) return
+        runCatching {
+            createNotificationChannel()
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                buildNotification(RecordingNotificationPhase.STOPPING),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+            )
+            foregroundStarted = true
+        }
+    }
+
     @SuppressLint("InlinedApi", "MissingPermission")
     private fun showNotification(phase: RecordingNotificationPhase) {
         val notification = buildNotification(phase)
         if (!foregroundStarted) {
-            ServiceCompat.startForeground(
-                this,
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
-            )
-            foregroundStarted = true
+            try {
+                ServiceCompat.startForeground(
+                    this,
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+                )
+                foregroundStarted = true
+            } catch (_: Exception) {
+                gateway.reportServiceFailure()
+                finishService()
+            }
         } else {
-            NotificationManagerCompat.from(this).notify(NOTIFICATION_ID, notification)
+            runCatching {
+                NotificationManagerCompat.from(this).notify(NOTIFICATION_ID, notification)
+            }
         }
     }
 
@@ -201,6 +264,7 @@ class RecordingForegroundService : Service() {
         }
         if (foregroundStarted) {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            foregroundStarted = false
         }
         stopSelf()
     }

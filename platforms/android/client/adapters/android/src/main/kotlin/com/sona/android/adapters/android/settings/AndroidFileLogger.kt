@@ -3,6 +3,7 @@ package com.sona.android.adapters.android.settings
 import android.content.Context
 import com.sona.android.application.settings.AppLogLevel
 import com.sona.android.application.settings.AppLogPort
+import com.sona.android.application.settings.LogRedactor
 import java.io.File
 import java.io.RandomAccessFile
 import java.text.SimpleDateFormat
@@ -50,7 +51,8 @@ class AndroidFileLogger internal constructor(
 
         synchronized(writeLock) {
             val timestamp = timestampFormat.format(Date())
-            val line = "[$timestamp] [${parsed.wireValue.uppercase()}] [$target] ${message.trimEnd()}\n"
+            val sanitized = LogRedactor.redact(message).trimEnd()
+            val line = "[$timestamp] [${parsed.wireValue.uppercase()}] [$target] $sanitized\n"
             runCatching {
                 logsDir.mkdirs()
                 if (primaryFile.exists() && primaryFile.length() >= maxFileBytes) {

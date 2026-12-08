@@ -113,16 +113,25 @@ class UniffiLlmAdapter internal constructor(
         val taskId = "android-summary-$historyId"
         return try {
             val ffiConfig = resolveFfiConfig(LlmFeatureSlot.SUMMARY)
-            val request = FfiSummarizeTranscriptRequest(
-                taskId = taskId,
-                config = ffiConfig,
-                template = FfiSummaryTemplateConfig(template.id, template.name, template.instructions),
-                segments = segments.map {
-                    FfiSummarySegmentInput(it.id, it.text, it.startSeconds.toFloat(), it.endSeconds.toFloat(), it.isFinal)
-                },
-                chunkCharBudget = 1200uL,
-            )
-            val final = callLlm { bindings.runSummary(request, observer(observer)) }
+            val request = try {
+                FfiSummarizeTranscriptRequest(
+                    taskId = taskId,
+                    config = ffiConfig,
+                    template = FfiSummaryTemplateConfig(template.id, template.name, template.instructions),
+                    segments = segments.map {
+                        FfiSummarySegmentInput(it.id, it.text, it.startSeconds.toFloat(), it.endSeconds.toFloat(), it.isFinal)
+                    },
+                    chunkCharBudget = 1200uL,
+                )
+            } catch (error: Throwable) {
+                ffiConfig.destroy()
+                throw error
+            }
+            val final = try {
+                callLlm { bindings.runSummary(request, observer(observer)) }
+            } finally {
+                request.destroy()
+            }
             parseJsonOrThrowInvalidResponse {
                 val payload = json.parseToJsonElement(final.resultJson).jsonObject
                 val content = payload["content"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
@@ -153,22 +162,36 @@ class UniffiLlmAdapter internal constructor(
         val taskId = "android-translate-$historyId"
         return try {
             val ffiConfig = resolveFfiConfig(LlmFeatureSlot.TRANSLATION)
-            val replacementsJson = replacementSets
-                .takeIf { it.isNotEmpty() }
-                ?.let { UniffiVocabularyConfigAdapter.serializeReplacementSets(it).toString() }
-            val request = FfiTranslateSegmentsRequest(
-                taskId = taskId,
-                config = ffiConfig,
-                segments = segments.map { FfiLlmSegmentInput(it.id, it.text) },
-                chunkSize = 80uL,
-                targetLanguage = targetLanguage,
-                targetLanguageName = targetLanguageName,
-                context = context?.trim()?.takeIf { it.isNotEmpty() },
-                keywords = keywords?.trim()?.takeIf { it.isNotEmpty() },
-                sourceLanguage = sourceLanguage?.trim()?.takeIf { it.isNotEmpty() },
-                postProcessReplacementsJson = replacementsJson,
-            )
-            val final = callLlm { bindings.runTranslate(request, observer(observer)) }
+            val replacementsJson = try {
+                replacementSets
+                    .takeIf { it.isNotEmpty() }
+                    ?.let { UniffiVocabularyConfigAdapter.serializeReplacementSets(it).toString() }
+            } catch (error: Throwable) {
+                ffiConfig.destroy()
+                throw error
+            }
+            val request = try {
+                FfiTranslateSegmentsRequest(
+                    taskId = taskId,
+                    config = ffiConfig,
+                    segments = segments.map { FfiLlmSegmentInput(it.id, it.text) },
+                    chunkSize = 80uL,
+                    targetLanguage = targetLanguage,
+                    targetLanguageName = targetLanguageName,
+                    context = context?.trim()?.takeIf { it.isNotEmpty() },
+                    keywords = keywords?.trim()?.takeIf { it.isNotEmpty() },
+                    sourceLanguage = sourceLanguage?.trim()?.takeIf { it.isNotEmpty() },
+                    postProcessReplacementsJson = replacementsJson,
+                )
+            } catch (error: Throwable) {
+                ffiConfig.destroy()
+                throw error
+            }
+            val final = try {
+                callLlm { bindings.runTranslate(request, observer(observer)) }
+            } finally {
+                request.destroy()
+            }
             val byId = parseJsonOrThrowInvalidResponse {
                 json.parseToJsonElement(final.resultJson).jsonArray.associate {
                     val item = it.jsonObject
@@ -197,16 +220,25 @@ class UniffiLlmAdapter internal constructor(
         val taskId = "android-polish-$historyId"
         return try {
             val ffiConfig = resolveFfiConfig(LlmFeatureSlot.POLISH)
-            val request = FfiPolishSegmentsRequest(
-                taskId = taskId,
-                config = ffiConfig,
-                segments = segments.map { FfiLlmSegmentInput(it.id, it.text) },
-                chunkSize = 80uL,
-                context = context?.trim()?.takeIf { it.isNotEmpty() },
-                keywords = keywords?.trim()?.takeIf { it.isNotEmpty() },
-                mode = mode?.toFfi(),
-            )
-            val final = callLlm { bindings.runPolish(request, observer(observer)) }
+            val request = try {
+                FfiPolishSegmentsRequest(
+                    taskId = taskId,
+                    config = ffiConfig,
+                    segments = segments.map { FfiLlmSegmentInput(it.id, it.text) },
+                    chunkSize = 80uL,
+                    context = context?.trim()?.takeIf { it.isNotEmpty() },
+                    keywords = keywords?.trim()?.takeIf { it.isNotEmpty() },
+                    mode = mode?.toFfi(),
+                )
+            } catch (error: Throwable) {
+                ffiConfig.destroy()
+                throw error
+            }
+            val final = try {
+                callLlm { bindings.runPolish(request, observer(observer)) }
+            } finally {
+                request.destroy()
+            }
             val byId = parseJsonOrThrowInvalidResponse {
                 json.parseToJsonElement(final.resultJson).jsonArray.associate {
                     val item = it.jsonObject

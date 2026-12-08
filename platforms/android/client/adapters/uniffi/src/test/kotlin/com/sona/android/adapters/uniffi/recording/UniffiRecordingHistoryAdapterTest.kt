@@ -276,6 +276,30 @@ class UniffiRecordingHistoryAdapterTest {
         assertEquals("proj-deep", item?.projectId)
     }
 
+    @Test
+    fun `saveImported forwards non-blank projectId to UniFFI request`() = runTest {
+        val bindings = FakeHistoryBindings()
+        val adapter = UniffiRecordingHistoryAdapter(
+            appDataDir = "C:/app-data",
+            bindings = bindings,
+        )
+
+        adapter.saveImported(
+            SaveImportedRecordingRequest(
+                historyId = "history-2",
+                displayName = "Podcast.m4a",
+                normalizedWavPath = "C:/app-data/tmp/normalized.wav",
+                durationMillis = 4_500,
+                segments = listOf(fullSegment()),
+                projectId = "proj-42",
+            ),
+        )
+
+        val request = checkNotNull(bindings.saveImportedRequest)
+        assertEquals("Podcast.m4a", request.sourcePath)
+        assertEquals("proj-42", request.projectId)
+    }
+
     private fun fullSegment() = TranscriptSegment(
         id = "segment-1",
         text = "hello",

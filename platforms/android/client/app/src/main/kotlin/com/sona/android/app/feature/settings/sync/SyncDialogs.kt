@@ -641,6 +641,7 @@ internal fun PairNewDeviceDialog(
         onDismissRequest = closeDialog,
         title = stringResource(R.string.sync_pair_device_modal_title),
         dismissible = !busy,
+        secure = pairingBundle != null,
     ) { dismissWithAnimation ->
         Column(
             modifier = Modifier
@@ -1123,6 +1124,7 @@ internal fun RecoveryKeyBackupDialog(
         onDismissRequest = {},
         title = stringResource(R.string.sync_backup_wizard_title),
         dismissible = false,
+        secure = true,
     ) { _ ->
         Column(
             modifier = Modifier

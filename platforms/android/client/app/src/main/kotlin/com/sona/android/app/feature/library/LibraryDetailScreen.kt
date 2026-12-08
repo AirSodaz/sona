@@ -45,6 +45,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -216,18 +217,21 @@ internal fun LibraryDetailScreen(
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
+    val currentOnPausePlayback by rememberUpdatedState(onPausePlayback)
+    val currentOnReleasePlayback by rememberUpdatedState(onReleasePlayback)
+    val currentOnFlushEdit by rememberUpdatedState(onFlushEdit)
+    DisposableEffect(lifecycleOwner, historyId) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) {
-                onPausePlayback()
-                onFlushEdit()
+                currentOnPausePlayback()
+                currentOnFlushEdit()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            onReleasePlayback()
-            onFlushEdit()
+            currentOnReleasePlayback()
+            currentOnFlushEdit()
         }
     }
 

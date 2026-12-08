@@ -159,7 +159,7 @@ class LiveRecordingCoordinatorTest {
     }
 
     @Test
-    fun `stop queued during credential loading closes the recording after startup`() = runTest {
+    fun `stop during credential loading cancels startup cleanly without starting capture`() = runTest {
         val fakes = RecordingFakes()
         val loadStarted = CompletableDeferred<Unit>()
         val releaseLoad = CompletableDeferred<Unit>()
@@ -170,18 +170,12 @@ class LiveRecordingCoordinatorTest {
         runCurrent()
         loadStarted.await()
         val stopJob = launch { coordinator.stop() }
-        runCurrent()
-
-        assertFalse(stopJob.isCompleted)
-        releaseLoad.complete(Unit)
         startJob.join()
         stopJob.join()
 
-        assertEquals(LiveRecordingState.Completed("live-1"), coordinator.state.value)
-        assertEquals(
-            listOf("microphone.stop", "microphone.close"),
-            fakes.calls.filter { it == "microphone.stop" || it == "microphone.close" },
-        )
+        assertEquals(LiveRecordingState.Idle, coordinator.state.value)
+        assertEquals(null, fakes.history.completedRequest)
+        assertTrue(fakes.calls.none { it.startsWith("microphone.") })
     }
 
     @Test
@@ -1723,6 +1717,55 @@ class LiveRecordingCoordinatorTest {
         assertEquals(1, fakes.calls.count { it == "microphone.resume" })
 
         coordinator.stop()
+    }
+
+    @Test
+    fun `stop interrupts in-flight start and rolls back cleanly to idle`() = runTest {
+        val fakes = RecordingFakes()
+        val startGate = CompletableDeferred<Unit>()
+        val coordinator = LiveRecordingCoordinator(
+            credentialResolver = fakes.credentialResolver,
+            providerCatalog = fakes.providerCatalog,
+            microphoneCapture = fakes.microphone,
+            streamingTranscription = object : StreamingTranscriptionPort {
+                override suspend fun open(
+                    request: StreamingTranscriptionRequest,
+                ): StreamingTranscriptionSession {
+                    startGate.await()
+                    return fakes.transcription.open(request)
+                }
+            },
+            history = fakes.history,
+            monotonicClock = fakes.monotonicClock,
+            recordingIds = fakes.recordingIds,
+            scope = backgroundScope,
+        )
+
+        val startJob = launch { coordinator.start() }
+        runCurrent()
+        assertTrue(coordinator.state.value is LiveRecordingState.Preparing)
+
+        coordinator.stop()
+        startJob.join()
+
+        assertEquals(LiveRecordingState.Idle, coordinator.state.value)
+        assertEquals(null, fakes.history.completedRequest)
+        assertTrue(fakes.calls.contains("history.delete"))
+    }
+
+    @Test
+    fun `storage write failure does not promote incomplete draft to completed`() = runTest {
+        val fakes = RecordingFakes()
+        val coordinator = createCoordinator(fakes, backgroundScope)
+        coordinator.start()
+
+        fakes.microphone.emitCaptureEvent(MicrophoneCaptureEvent.Fatal(MicrophoneCaptureFailureKind.STORAGE_WRITE))
+        runCurrent()
+        advanceUntilIdle()
+
+        val failed = coordinator.state.value as LiveRecordingState.Failed
+        assertEquals(RecordingFailureCategory.PERSISTENCE, failed.failure.category)
+        assertEquals(null, fakes.history.completedRequest)
     }
 
     private fun segment(id: String, text: String): TranscriptSegment = TranscriptSegment(

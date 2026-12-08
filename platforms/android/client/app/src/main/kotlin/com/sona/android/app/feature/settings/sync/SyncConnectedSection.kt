@@ -91,6 +91,7 @@ import com.sona.android.app.ui.component.SonaSwitch
 import com.sona.android.app.ui.component.TwoLineItemDivider
 import com.sona.android.app.ui.liquid.LiquidChip
 import com.sona.android.app.ui.liquid.LiquidSegmentedControl
+import com.sona.android.app.ui.liquid.SecureScreenFlagEffect
 import com.sona.android.app.ui.liquid.SonaFormSheet
 import com.sona.android.app.ui.liquid.SonaSnapSheet
 import com.sona.android.app.ui.theme.LocalSonaSemanticColors
@@ -924,6 +925,7 @@ internal fun SyncConnectedSection(
         }
 
         state.recoveryKey?.let { key ->
+            SecureScreenFlagEffect(enabled = true)
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = SonaCardDefaults.SubGroupShape,

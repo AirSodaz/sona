@@ -53,4 +53,18 @@ class AndroidFileLoggerTest {
         logger.clearLogs()
         assertEquals(0L, logger.logSizeBytes())
     }
+
+    @Test
+    fun `redacts secrets before writing logs to disk`() = runTest {
+        val dir = temporaryFolder.newFolder("redacted-logs")
+        val logger = AndroidFileLogger(logsDir = dir, initialLevel = AppLogLevel.INFO)
+
+        logger.append("info", "sync", "Failed against https://bob:my-password@dav.example.com with Bearer tok_secret_123")
+        val text = logger.readRecentLogs()
+
+        assertFalse(text.contains("my-password"))
+        assertFalse(text.contains("tok_secret_123"))
+        assertTrue(text.contains("https://bob:[REDACTED]@dav.example.com"))
+        assertTrue(text.contains("Bearer [REDACTED]"))
+    }
 }

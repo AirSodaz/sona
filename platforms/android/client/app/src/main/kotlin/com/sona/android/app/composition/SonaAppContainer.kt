@@ -313,7 +313,11 @@ class SonaAppContainer(context: Context) {
     val audioImportJobState = audioImportJobs.state
     val audioImportJobsController = audioImportJobs
     internal val workerFactory = SonaWorkerFactory(
-        AudioImportWorkerFactory(runAudioImport, recoveryCoordinator),
+        AudioImportWorkerFactory(
+            runAudioImport = runAudioImport,
+            recovery = recoveryCoordinator,
+            onSlotFinished = audioImportJobs::onWorkerSlotFinished,
+        ),
         SyncWorkerFactory(sync),
     )
     internal val recordingGateway = RecordingForegroundGateway(

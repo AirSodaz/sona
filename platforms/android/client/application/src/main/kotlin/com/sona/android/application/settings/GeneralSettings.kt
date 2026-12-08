@@ -193,7 +193,7 @@ object DownloadUrlResolver {
     }
 
     fun normalizeCustomGitHubMirrorPrefix(raw: String?): String? {
-        val trimmed = hasValidHttpSchemeAndHost(raw) ?: return null
+        val trimmed = hasValidHttpSchemeAndHost(raw, requireHttps = true) ?: return null
         return if (trimmed.endsWith('/') || trimmed.endsWith('=') || trimmed.endsWith('?')) {
             trimmed
         } else {
@@ -202,18 +202,22 @@ object DownloadUrlResolver {
     }
 
     fun normalizeCustomHuggingFaceMirrorOrigin(raw: String?): String? {
-        val trimmed = hasValidHttpSchemeAndHost(raw) ?: return null
+        val trimmed = hasValidHttpSchemeAndHost(raw, requireHttps = true) ?: return null
         return trimmed.trimEnd('/')
     }
 
-    private fun hasValidHttpSchemeAndHost(raw: String?): String? {
+    private fun hasValidHttpSchemeAndHost(
+        raw: String?,
+        requireHttps: Boolean = false,
+    ): String? {
         val trimmed = raw?.trim().orEmpty()
         if (trimmed.isEmpty()) return null
         if (trimmed.any { it.isWhitespace() || it.isISOControl() }) return null
         val sepIdx = trimmed.indexOf("://")
         if (sepIdx <= 0) return null
         val lowerScheme = trimmed.substring(0, sepIdx).lowercase()
-        if (lowerScheme != "http" && lowerScheme != "https") return null
+        val validScheme = if (requireHttps) lowerScheme == "https" else (lowerScheme == "http" || lowerScheme == "https")
+        if (!validScheme) return null
         val rest = trimmed.substring(sepIdx + 3)
         val authority = rest.substringBefore('/').substringBefore('\\').substringBefore('?').substringBefore('#')
         val hostPort = authority.substringAfterLast('@')

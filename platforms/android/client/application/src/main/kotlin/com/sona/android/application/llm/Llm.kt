@@ -60,12 +60,27 @@ data class LlmConfig(
             val trimmedBaseUrl = baseUrl.trim()
             val hasPlaceholderBraces = '{' in trimmedBaseUrl || '}' in trimmedBaseUrl
             if (hasPlaceholderBraces) return false
+            if (trimmedBaseUrl.any { it.isWhitespace() || it.isISOControl() }) return false
             return if (providerId.equals("amazon_bedrock", ignoreCase = true) ||
                 strategy.equals("AMAZON_BEDROCK", ignoreCase = true)
             ) {
                 trimmedBaseUrl.isNotEmpty() || !apiRegion.isNullOrBlank()
             } else {
-                trimmedBaseUrl.startsWith("https://") || trimmedBaseUrl.startsWith("http://")
+                val sepIdx = trimmedBaseUrl.indexOf("://")
+                if (sepIdx <= 0) return false
+                val scheme = trimmedBaseUrl.substring(0, sepIdx).lowercase()
+                if (scheme != "http" && scheme != "https") return false
+                val rest = trimmedBaseUrl.substring(sepIdx + 3)
+                val authority = rest.substringBefore('/').substringBefore('\\')
+                    .substringBefore('?').substringBefore('#')
+                val hostPort = authority.substringAfterLast('@')
+                if (hostPort.isEmpty()) return false
+                if (hostPort.startsWith('[')) {
+                    val closeIdx = hostPort.indexOf(']')
+                    closeIdx > 1
+                } else {
+                    !hostPort.startsWith(':')
+                }
             }
         }
 

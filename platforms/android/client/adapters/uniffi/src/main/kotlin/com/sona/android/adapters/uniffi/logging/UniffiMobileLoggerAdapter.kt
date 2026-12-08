@@ -2,6 +2,7 @@ package com.sona.android.adapters.uniffi.logging
 
 import android.util.Log
 import com.sona.android.application.settings.AppLogLevel
+import com.sona.android.application.settings.LogRedactor
 import uniffi.sona_uniffi_bind.FfiLogCallback
 import uniffi.sona_uniffi_bind.initMobileLogger
 
@@ -13,16 +14,17 @@ private class AndroidFfiLogCallback(
     private val sinkProvider: () -> MobileLogSink?,
 ) : FfiLogCallback {
     override fun log(level: String, target: String, message: String) {
+        val redacted = LogRedactor.redact(message)
         val tag = "SonaNative:${target.substringAfterLast("::")}".take(23)
         when (level.uppercase()) {
-            "ERROR" -> Log.e(tag, message)
-            "WARN" -> Log.w(tag, message)
-            "INFO" -> Log.i(tag, message)
-            "DEBUG" -> Log.d(tag, message)
-            "TRACE" -> Log.v(tag, message)
-            else -> Log.i(tag, message)
+            "ERROR" -> Log.e(tag, redacted)
+            "WARN" -> Log.w(tag, redacted)
+            "INFO" -> Log.i(tag, redacted)
+            "DEBUG" -> Log.d(tag, redacted)
+            "TRACE" -> Log.v(tag, redacted)
+            else -> Log.i(tag, redacted)
         }
-        sinkProvider()?.append(level, target, message)
+        sinkProvider()?.append(level, target, redacted)
     }
 }
 

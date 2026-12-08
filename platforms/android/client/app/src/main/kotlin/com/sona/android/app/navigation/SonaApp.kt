@@ -350,6 +350,12 @@ internal fun SonaApp(
 
             val isRecordingActive = recordingChrome.isActive
 
+            LaunchedEffect(recordingSheetExpanded, isRecordingActive) {
+                if (recordingSheetExpanded || isRecordingActive) {
+                    viewModels.libraryViewModel.pausePlayback()
+                }
+            }
+
             LaunchedEffect(pendingOpenHistoryId) {
                 val targetId = pendingOpenHistoryId?.takeIf(String::isNotBlank) ?: return@LaunchedEffect
                 recordingSheetExpanded = false
@@ -1226,7 +1232,7 @@ private fun LibraryDetailRoute(
         onSkipPlayback = libraryVm::skipPlayback,
         onSetPlaybackSpeed = libraryVm::setPlaybackSpeed,
         onPausePlayback = libraryVm::pausePlayback,
-        onReleasePlayback = libraryVm::releasePlayback,
+        onReleasePlayback = { libraryVm.releasePlayback(historyId) },
         onStartEditing = { segmentId -> libraryVm.startEditing(historyId, segmentId) },
         onEditSegment = libraryVm::editSegment,
         onUpdateText = libraryVm::updateSegmentText,

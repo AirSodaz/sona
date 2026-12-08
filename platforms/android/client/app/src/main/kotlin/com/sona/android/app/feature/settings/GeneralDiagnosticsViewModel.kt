@@ -7,6 +7,7 @@ import com.sona.android.application.data.FileTransferPort
 import com.sona.android.application.settings.AppBuildInfo
 import com.sona.android.application.settings.AppLogLevel
 import com.sona.android.application.settings.AppLogPort
+import com.sona.android.application.settings.LogRedactor
 import com.sona.android.application.settings.DiagnosticsPort
 import com.sona.android.application.settings.DiagnosticsSummary
 import com.sona.android.application.settings.GeneralSettings
@@ -203,12 +204,14 @@ class GeneralDiagnosticsViewModel(
             try {
                 val report = buildDiagnosticReportText()
                 val logs = appLogs.readRecentLogs()
-                val content = buildString {
-                    appendLine(report)
-                    appendLine()
-                    appendLine("=== Application Logs ===")
-                    append(if (logs.isBlank()) "(no logs recorded)" else logs)
-                }
+                val content = LogRedactor.redact(
+                    buildString {
+                        appendLine(report)
+                        appendLine()
+                        appendLine("=== Application Logs ===")
+                        append(if (logs.isBlank()) "(no logs recorded)" else logs)
+                    },
+                )
                 fileTransfers.publishText(content, destinationUri)
                 mutableState.update {
                     it.copy(

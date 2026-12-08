@@ -285,7 +285,7 @@ class AndroidAppUpdateAdapter internal constructor(
         var currentUrl = initialUrl
         for (redirectCount in 0..MAX_REDIRECTS) {
             val scheme = currentUrl.protocol.lowercase()
-            if (scheme != "http" && scheme != "https") {
+            if (scheme != "https") {
                 throw IOException("Unsupported URL scheme for update request")
             }
             val connection = connectionFactory(currentUrl)

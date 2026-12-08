@@ -210,10 +210,14 @@ class LibraryViewModel(
     private var editCommitJob: Job? = null
     private var closeAfterSaveSessionId: String? = null
     private var playbackPrepareJob: Job? = null
+    private var playbackTargetHistoryId: String? = null
     private var playbackGeneration: Int = 0
     private val undoStack = ArrayDeque<List<TranscriptSegment>>()
     private val redoStack = ArrayDeque<List<TranscriptSegment>>()
     private val editMutex = Mutex()
+    private var lastCoalescedEditKey: Pair<String, Boolean>? = null
+    private var lastCoalescedEditAtMillis: Long = 0L
+    internal var editClockMillis: () -> Long = { System.nanoTime() / 1_000_000L }
     private val dismissedFailedImportJobIds = mutableSetOf<String>()
 
     init {
@@ -908,6 +912,7 @@ class LibraryViewModel(
         val sourcePort = mediaSources ?: return
         if (historyId.isBlank()) return
         playbackPrepareJob?.cancel()
+        playbackTargetHistoryId = historyId
         playback.release()
         val generation = ++playbackGeneration
         playbackPrepareJob = viewModelScope.launch {
@@ -931,11 +936,23 @@ class LibraryViewModel(
     fun skipPlayback(deltaMillis: Long) = playback.seekBy(deltaMillis)
     fun setPlaybackSpeed(speed: Float) = playback.setSpeed(speed)
     fun pausePlayback() = playback.pause()
-    fun releasePlayback() {
+    fun releasePlayback(expectedHistoryId: String? = null) {
+        if (expectedHistoryId != null) {
+            val currentTarget = playbackTargetHistoryId
+            val activePlaybackId = playback.state.value.historyId
+            if (currentTarget != expectedHistoryId && activePlaybackId != expectedHistoryId) {
+                return
+            }
+        }
         playbackPrepareJob?.cancel()
         playbackPrepareJob = null
+        playbackTargetHistoryId = null
         playbackGeneration += 1
         playback.release()
+    }
+
+    override fun onCleared() {
+        releasePlayback()
     }
 
     fun startEditing(historyId: String, segmentId: String? = null) {
@@ -944,6 +961,7 @@ class LibraryViewModel(
         if (editor == null) return
         undoStack.clear()
         redoStack.clear()
+        lastCoalescedEditKey = null
         mutableState.update { state ->
             state.copy(editor = TranscriptEditorUiState(
                 historyId = historyId,
@@ -959,11 +977,44 @@ class LibraryViewModel(
         it.copy(editor = it.editor.copy(editingSegmentId = segmentId, error = null))
     }
 
-    fun updateSegmentText(segmentId: String, value: String) =
-        applyEdit(TranscriptEditOperation.UpdateText(segmentId, value), debounce = true)
+    fun updateSegmentText(segmentId: String, value: String) {
+        val normalized = value.trim()
+        if (normalized.isEmpty()) return
+        applyInlineTextEdit(segmentId = segmentId, isTranslation = false) { segment ->
+            if (segment.text == normalized &&
+                segment.timing == null &&
+                segment.tokens == null &&
+                segment.timestamps == null &&
+                segment.durations == null &&
+                segment.draftTranslation == null
+            ) {
+                segment
+            } else {
+                segment.copy(
+                    text = normalized,
+                    timing = null,
+                    tokens = null,
+                    timestamps = null,
+                    durations = null,
+                    draftTranslation = null,
+                )
+            }
+        }
+    }
 
-    fun updateSegmentTranslation(segmentId: String, value: String) =
-        applyEdit(TranscriptEditOperation.UpdateTranslation(segmentId, value.ifBlank { null }), debounce = true)
+    fun updateSegmentTranslation(segmentId: String, value: String) {
+        val normalized = value.trim().takeIf(String::isNotEmpty)
+        applyInlineTextEdit(segmentId = segmentId, isTranslation = true) { segment ->
+            if (segment.translation == normalized && segment.draftTranslation == null) {
+                segment
+            } else {
+                segment.copy(
+                    translation = normalized,
+                    draftTranslation = null,
+                )
+            }
+        }
+    }
 
     fun deleteSegment(segmentId: String) = applyEdit(TranscriptEditOperation.Delete(segmentId))
     fun mergeNextSegment(segmentId: String) = applyEdit(TranscriptEditOperation.MergeNext(segmentId))
@@ -986,6 +1037,7 @@ class LibraryViewModel(
     fun undoEdit() {
         val session = mutableState.value.editor
         val previous = undoStack.removeLastOrNull() ?: return
+        lastCoalescedEditKey = null
         redoStack.addLast(session.draftSegments)
         publishDraft(previous, immediate = true)
     }
@@ -993,6 +1045,7 @@ class LibraryViewModel(
     fun redoEdit() {
         val session = mutableState.value.editor
         val next = redoStack.removeLastOrNull() ?: return
+        lastCoalescedEditKey = null
         undoStack.addLast(session.draftSegments)
         publishDraft(next, immediate = true)
     }
@@ -1106,6 +1159,7 @@ class LibraryViewModel(
         viewModelScope.launch { editRecovery?.discard(historyId) }
         undoStack.clear()
         redoStack.clear()
+        lastCoalescedEditKey = null
         mutableState.update { it.copy(editor = TranscriptEditorUiState()) }
         if (pendingDetailReloadHistoryId == historyId) {
             pendingDetailReloadHistoryId = null
@@ -1118,6 +1172,7 @@ class LibraryViewModel(
         if (forceDiscard && mutableState.value.editor.active) discardEdit()
         draftSaveJob?.cancel()
         editAutoSaveJob?.cancel()
+        lastCoalescedEditKey = null
         releasePlayback()
         mutableState.update { it.copy(editor = TranscriptEditorUiState()) }
         return true
@@ -1139,6 +1194,38 @@ class LibraryViewModel(
     private fun mutableStateOfOrCurrentDirtySession(): TranscriptEditorUiState? =
         mutableState.value.editor.takeIf { it.dirty }
 
+    private fun applyInlineTextEdit(
+        segmentId: String,
+        isTranslation: Boolean,
+        transform: (TranscriptSegment) -> TranscriptSegment,
+    ) {
+        if (editor == null) return
+        val session = mutableState.value.editor.takeIf { it.active } ?: return
+        var found = false
+        val changed = session.draftSegments.map { segment ->
+            if (segment.id == segmentId) {
+                found = true
+                transform(segment)
+            } else {
+                segment
+            }
+        }
+        if (!found || changed == session.draftSegments) return
+        val now = editClockMillis()
+        val key = segmentId to isTranslation
+        val shouldPushUndo = lastCoalescedEditKey != key ||
+            (now - lastCoalescedEditAtMillis) > EDIT_UNDO_COALESCE_WINDOW_MILLIS ||
+            undoStack.isEmpty()
+        if (shouldPushUndo) {
+            undoStack.addLast(session.draftSegments)
+            while (undoStack.size > MAX_UNDO) undoStack.removeFirst()
+        }
+        lastCoalescedEditKey = key
+        lastCoalescedEditAtMillis = now
+        redoStack.clear()
+        publishDraft(changed, immediate = false)
+    }
+
     private fun applyEdit(operation: TranscriptEditOperation, debounce: Boolean = false) {
         val port = editor ?: return
         viewModelScope.launch {
@@ -1147,6 +1234,7 @@ class LibraryViewModel(
               try {
                 val changed = port.apply(session.draftSegments, operation)
                 if (changed == session.draftSegments) return@withLock
+                lastCoalescedEditKey = null
                 undoStack.addLast(session.draftSegments)
                 while (undoStack.size > MAX_UNDO) undoStack.removeFirst()
                 redoStack.clear()
@@ -1228,6 +1316,7 @@ class LibraryViewModel(
         if (recovered.baseSegments != current) return
         undoStack.clear()
         redoStack.clear()
+        lastCoalescedEditKey = null
         mutableState.update { it.copy(editor = TranscriptEditorUiState(
             historyId = historyId,
             editSessionId = recovered.editSessionId,
@@ -1429,6 +1518,7 @@ class LibraryViewModel(
         internal const val PAGE_SIZE = 30
         private const val MAX_UNDO = 100
         private const val DRAFT_DEBOUNCE_MILLIS = 500L
+        internal const val EDIT_UNDO_COALESCE_WINDOW_MILLIS = 800L
         internal const val EDIT_AUTO_SAVE_DEBOUNCE_MILLIS = 2_000L
 
         fun factory(
