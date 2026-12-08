@@ -22,6 +22,7 @@ import java.nio.charset.CodingErrorAction
 import java.security.MessageDigest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -234,7 +235,7 @@ class AndroidLlmCredentialStore internal constructor(
             val appContext = context.applicationContext
             val store = PreferenceDataStoreFactory.create(
                 corruptionHandler = androidx.datastore.core.handlers.ReplaceFileCorruptionHandler { emptyPreferences() },
-                scope = CoroutineScope(Dispatchers.IO),
+                scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
                 produceFile = { appContext.noBackupFilesDir.resolve("llm_configuration.preferences_pb") },
             )
             return AndroidLlmCredentialStore(

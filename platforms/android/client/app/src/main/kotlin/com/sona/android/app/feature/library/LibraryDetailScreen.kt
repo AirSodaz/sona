@@ -118,6 +118,7 @@ internal fun LibraryDetailScreen(
     onSummarize: () -> Unit = {},
     onTranslate: (String, String?) -> Unit = { _, _ -> },
     onPolish: () -> Unit = {},
+    onCancelLlm: () -> Unit = {},
     onRetryLlm: () -> Unit = {},
     aiWorkspaceOptionsActions: AiWorkspaceOptionsActions = AiWorkspaceOptionsActions(),
     onConfigureLlm: () -> Unit = {},
@@ -606,13 +607,19 @@ internal fun LibraryDetailScreen(
                             modifier = Modifier.fillMaxSize(),
                         ) { tab ->
                             if (tab == DetailWorkspaceTab.AI_SUMMARY) {
+                                val hasSegments = when (val currentDetail = resolvedDetail) {
+                                    is LibraryDetailUiState.Ready -> currentDetail.segments.isNotEmpty()
+                                    else -> false
+                                }
                                 AiWorkspacePane(
                                     llm = llm,
+                                    hasSegments = hasSegments,
                                     editorDirty = editor.dirty,
                                     appLanguage = appLanguage,
                                     onSummarize = onSummarize,
                                     onTranslate = onTranslate,
                                     onPolish = onPolish,
+                                    onCancelLlm = onCancelLlm,
                                     onRetryLlm = onRetryLlm,
                                     optionsActions = aiWorkspaceOptionsActions,
                                     modifier = Modifier.padding(horizontal = 4.dp),

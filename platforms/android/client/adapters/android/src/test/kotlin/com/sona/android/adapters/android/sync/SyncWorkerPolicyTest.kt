@@ -16,6 +16,7 @@ import com.sona.android.application.sync.SyncPreset
 import com.sona.android.application.sync.SyncProviderConfig
 import com.sona.android.application.sync.SyncRunResult
 import com.sona.android.application.sync.SyncStatus
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -66,6 +67,23 @@ class SyncWorkerPolicyTest {
 
         assertEquals(SyncWorkOutcome.SUCCESS, runSyncWork(terminalManual, SyncActivityTrigger.MANUAL))
         assertEquals(1, terminalManual.runCount)
+    }
+
+    @Test
+    fun `worker propagates CancellationException from status and runWithTrigger`() = runTest {
+        val statusCancelled = FakeSyncPort(
+            current = status(SyncLifecycleState.IDLE),
+            statusFailure = CancellationException("status cancelled"),
+        )
+        val statusError = runCatching { runSyncWork(statusCancelled) }.exceptionOrNull()
+        assertTrue(statusError is CancellationException)
+
+        val runCancelled = FakeSyncPort(
+            current = status(SyncLifecycleState.IDLE),
+            runFailure = CancellationException("run cancelled"),
+        )
+        val runError = runCatching { runSyncWork(runCancelled) }.exceptionOrNull()
+        assertTrue(runError is CancellationException)
     }
 
     @Test
@@ -138,11 +156,17 @@ class SyncWorkerPolicyTest {
     private class FakeSyncPort(
         private var current: SyncStatus,
         private val failRun: Boolean = false,
+        private val statusFailure: Throwable? = null,
+        private val runFailure: Throwable? = null,
     ) : SyncPort {
         var runCount = 0
-        override suspend fun status() = current
+        override suspend fun status(): SyncStatus {
+            statusFailure?.let { throw it }
+            return current
+        }
         override suspend fun runNow(): SyncRunResult {
             runCount += 1
+            runFailure?.let { throw it }
             if (failRun) {
                 throw IllegalStateException("transient error")
             }

@@ -47,7 +47,6 @@ import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.WarningAmber
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
@@ -87,6 +86,7 @@ import com.sona.android.app.notification.SonaNotificationChannels
 import com.sona.android.app.ui.liquid.LiquidChip
 import com.sona.android.app.ui.liquid.LiquidPressCard
 import com.sona.android.app.ui.liquid.LiquidSegmentedControl
+import com.sona.android.app.ui.liquid.SonaConfirmSheet
 import com.sona.android.app.ui.liquid.SonaLiquidMotion
 import com.sona.android.app.ui.liquid.SonaSnapSheet
 import com.sona.android.app.ui.liquid.liquidPressFeedback
@@ -134,6 +134,7 @@ internal fun LocalModelsSettingsPane(
     onDeleteModel: (String) -> Unit,
     onRefreshCatalog: () -> Unit,
     modifier: Modifier = Modifier,
+    onCancelDownload: () -> Unit = {},
     onConfirmMeteredDownload: () -> Unit = {},
     onDismissMeteredDownloadDialogs: () -> Unit = {},
     extraBottomPadding: Dp = 0.dp,
@@ -203,25 +204,16 @@ internal fun LocalModelsSettingsPane(
 
     pendingDeleteModelId?.let { modelId ->
         val modelName = state.installedModels.firstOrNull { it.id == modelId }?.displayName.orEmpty()
-        AlertDialog(
-            onDismissRequest = { pendingDeleteModelId = null },
-            title = { Text(stringResource(R.string.local_model_delete_title)) },
-            text = { Text(stringResource(R.string.local_model_delete_message, modelName)) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        pendingDeleteModelId = null
-                        onDeleteModel(modelId)
-                    },
-                ) {
-                    Text(stringResource(R.string.action_delete))
-                }
+        SonaConfirmSheet(
+            title = stringResource(R.string.local_model_delete_title),
+            message = stringResource(R.string.local_model_delete_message, modelName),
+            confirmText = stringResource(R.string.action_delete),
+            destructive = true,
+            onConfirm = {
+                pendingDeleteModelId = null
+                onDeleteModel(modelId)
             },
-            dismissButton = {
-                TextButton(onClick = { pendingDeleteModelId = null }) {
-                    Text(stringResource(R.string.action_cancel))
-                }
-            },
+            onDismiss = { pendingDeleteModelId = null },
         )
     }
 
@@ -368,6 +360,7 @@ internal fun LocalModelsSettingsPane(
                 ActiveDownloadBanner(
                     modelName = downloadingModel?.displayName ?: state.downloadingModelId.orEmpty(),
                     progress = state.downloadProgress,
+                    onCancel = onCancelDownload,
                 )
             }
 
@@ -626,6 +619,7 @@ private fun ActiveDownloadBanner(
     modelName: String,
     progress: LocalAsrDownloadProgress?,
     modifier: Modifier = Modifier,
+    onCancel: (() -> Unit)? = null,
 ) {
     val rawFraction = if (progress != null && progress.totalBytes > 0) {
         (progress.downloadedBytes.toFloat() / progress.totalBytes).coerceIn(0f, 1f)
@@ -675,6 +669,11 @@ private fun ActiveDownloadBanner(
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary,
                     )
+                }
+                if (onCancel != null) {
+                    TextButton(onClick = onCancel) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
                 }
             }
 

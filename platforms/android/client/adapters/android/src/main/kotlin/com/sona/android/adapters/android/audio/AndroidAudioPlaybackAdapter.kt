@@ -32,6 +32,7 @@ class AndroidAudioPlaybackAdapter private constructor(context: Context) : AudioP
     private var player: ExoPlayer? = null
     private var positionJob: Job? = null
     private var prepareGeneration: Int = 0
+    private var preferredSpeed: Float = 1f
 
     override suspend fun prepare(historyId: String, nativePath: String) {
         release()
@@ -49,7 +50,11 @@ class AndroidAudioPlaybackAdapter private constructor(context: Context) : AudioP
             )
             return
         }
-        mutableState.value = AudioPlaybackState(historyId, AudioPlaybackStatus.Preparing)
+        mutableState.value = AudioPlaybackState(
+            historyId = historyId,
+            status = AudioPlaybackStatus.Preparing,
+            speed = preferredSpeed,
+        )
         val created = runCatching { ExoPlayer.Builder(appContext).build() }.getOrElse {
             mutableState.value = AudioPlaybackState(
                 historyId = historyId,
@@ -69,6 +74,7 @@ class AndroidAudioPlaybackAdapter private constructor(context: Context) : AudioP
             created.setHandleAudioBecomingNoisy(true)
             created.addListener(listener)
             created.setMediaItem(MediaItem.fromUri(source.toURI().toString()))
+            created.setPlaybackSpeed(preferredSpeed)
             created.prepare()
         }.onFailure {
             created.removeListener(listener)
@@ -106,6 +112,7 @@ class AndroidAudioPlaybackAdapter private constructor(context: Context) : AudioP
 
     override fun setSpeed(speed: Float) {
         if (speed !in SUPPORTED_SPEEDS) return
+        preferredSpeed = speed
         player?.setPlaybackSpeed(speed)
         mutableState.value = mutableState.value.copy(speed = speed)
     }
@@ -117,7 +124,7 @@ class AndroidAudioPlaybackAdapter private constructor(context: Context) : AudioP
         player?.removeListener(listener)
         player?.release()
         player = null
-        mutableState.value = AudioPlaybackState()
+        mutableState.value = AudioPlaybackState(speed = preferredSpeed)
     }
 
     private val listener = object : Player.Listener {

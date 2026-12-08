@@ -30,6 +30,7 @@ import com.sona.android.app.composition.SonaAppViewModels
 import com.sona.android.app.feature.bootstrap.SonaBootstrapViewModel
 import com.sona.android.app.feature.library.LibraryViewModel
 import com.sona.android.app.feature.recording.MicrophonePermissionPolicy
+import com.sona.android.app.feature.recording.RecordingForegroundService
 import com.sona.android.app.feature.recording.RecordingViewModel
 import com.sona.android.app.feature.settings.AboutSettingsViewModel
 import com.sona.android.app.feature.settings.AppLanguage
@@ -63,6 +64,7 @@ class MainActivity : AppCompatActivity() {
         (application as SonaApplication).container
     }
     private var pendingOpenHistoryId by mutableStateOf<String?>(null)
+    private var pendingOpenRecordingSheet by mutableStateOf(false)
     private var onHostResumedInstallCheck: (() -> Unit)? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -298,6 +300,8 @@ class MainActivity : AppCompatActivity() {
                 appearanceState = appearanceState,
                 pendingOpenHistoryId = pendingOpenHistoryId,
                 onPendingOpenHistoryIdConsumed = { pendingOpenHistoryId = null },
+                pendingOpenRecordingSheet = pendingOpenRecordingSheet,
+                onPendingOpenRecordingSheetConsumed = { pendingOpenRecordingSheet = false },
             )
         }
     }
@@ -323,7 +327,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun consumeOpenHistoryIntent(intent: Intent?) {
-        val historyId = intent?.getStringExtra(EXTRA_AUDIO_IMPORT_HISTORY_ID)
+        if (intent == null) return
+        if (intent.getBooleanExtra(RecordingForegroundService.EXTRA_OPEN_RECORDING_SHEET, false)) {
+            pendingOpenRecordingSheet = true
+            intent.removeExtra(RecordingForegroundService.EXTRA_OPEN_RECORDING_SHEET)
+        }
+        val historyId = intent.getStringExtra(EXTRA_AUDIO_IMPORT_HISTORY_ID)
             ?.takeIf(String::isNotBlank)
             ?: return
         pendingOpenHistoryId = historyId

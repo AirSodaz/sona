@@ -1,6 +1,7 @@
 package com.sona.android.app.ui.liquid
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,6 +29,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -39,6 +41,7 @@ import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -49,6 +52,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalFocusManager
@@ -107,12 +111,12 @@ fun SonaSnapSheet(
 ) {
     val currentDismissible by rememberUpdatedState(dismissible)
     val currentOnDismissRequest by rememberUpdatedState(onDismissRequest)
+    var isDismissing by remember { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState(
         skipPartiallyExpanded = skipPartiallyExpanded,
-        confirmValueChange = { target -> currentDismissible || target != SheetValue.Hidden },
+        confirmValueChange = { target -> currentDismissible || isDismissing || target != SheetValue.Hidden },
     )
     val scope = rememberCoroutineScope()
-    var isDismissing by remember { mutableStateOf(false) }
     val dismissWithAnimation: () -> Unit = {
         if (!isDismissing) {
             isDismissing = true
@@ -128,7 +132,7 @@ fun SonaSnapSheet(
     }
 
     ModalBottomSheet(
-        onDismissRequest = { if (currentDismissible) currentOnDismissRequest() },
+        onDismissRequest = { if (currentDismissible || isDismissing) currentOnDismissRequest() },
         sheetState = sheetState,
         properties = ModalBottomSheetProperties(shouldDismissOnBackPress = dismissible),
         shape = SonaLiquidSheetDefaults.SheetShape,
@@ -214,41 +218,44 @@ fun <T> SonaOptionSheet(
             options.forEach { option ->
                 val selected = hasSelection && option.value == selectedValue
                 val itemEnabled = option.enabled && !selectionLocked
+                val optionShape = RoundedCornerShape(18.dp)
+                val optionInteraction = remember { MutableInteractionSource() }
+                val onOptionClick = {
+                    if (!selectionLocked) {
+                        selectionLocked = true
+                        onSelect(option.value)
+                        dismissWithAnimation()
+                    }
+                }
                 val itemModifier = Modifier
                     .fillMaxWidth()
                     .then(
                         if (hasSelection) {
-                            Modifier.selectable(
-                                selected = selected,
-                                enabled = itemEnabled,
-                                role = Role.RadioButton,
-                                onClick = {
-                                    if (!selectionLocked) {
-                                        selectionLocked = true
-                                        onSelect(option.value)
-                                        dismissWithAnimation()
-                                    }
-                                },
-                            )
+                            Modifier
+                                .liquidPressFeedback(
+                                    interactionSource = optionInteraction,
+                                    enabled = itemEnabled,
+                                    pressedScale = 0.985f,
+                                )
+                                .clip(optionShape)
+                                .selectable(
+                                    selected = selected,
+                                    enabled = itemEnabled,
+                                    role = Role.RadioButton,
+                                    interactionSource = optionInteraction,
+                                    indication = ripple(bounded = true),
+                                    onClick = onOptionClick,
+                                )
                         } else {
                             Modifier
                         },
                     )
                 LiquidPressCard(
                     modifier = itemModifier,
-                    onClick = if (hasSelection) {
-                        null
-                    } else {
-                        {
-                            if (!selectionLocked) {
-                                selectionLocked = true
-                                onSelect(option.value)
-                                dismissWithAnimation()
-                            }
-                        }
-                    },
+                    onClick = if (hasSelection) null else onOptionClick,
                     enabled = itemEnabled,
-                    shape = RoundedCornerShape(18.dp),
+                    shape = optionShape,
+                    interactionSource = optionInteraction,
                     containerColor = if (selected) {
                         MaterialTheme.colorScheme.primaryContainer
                     } else {
@@ -350,6 +357,10 @@ fun SonaFormSheet(
         val focusRequester = remember { FocusRequester() }
         var submitted by remember { mutableStateOf(false) }
 
+        LaunchedEffect(value) {
+            submitted = false
+        }
+
         LaunchedEffect(Unit) {
             focusRequester.requestFocus()
         }
@@ -403,6 +414,76 @@ fun SonaFormSheet(
                     }
                 },
                 enabled = confirmEnabled && !submitted,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(confirmText)
+            }
+        }
+    }
+}
+
+/**
+ * Thumb-friendly MD3 fluid confirmation sheet replacing centered AlertDialogs.
+ */
+@Composable
+fun SonaConfirmSheet(
+    title: String,
+    message: String,
+    confirmText: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+    dismissText: String = stringResource(R.string.action_cancel),
+    destructive: Boolean = false,
+    confirmEnabled: Boolean = true,
+) {
+    var pendingConfirm by remember { mutableStateOf(false) }
+    SonaSnapSheet(
+        onDismissRequest = {
+            if (pendingConfirm) {
+                pendingConfirm = false
+                onConfirm()
+            } else {
+                onDismiss()
+            }
+        },
+        title = title,
+        modifier = modifier,
+    ) { dismissWithAnimation ->
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(2.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            OutlinedButton(
+                onClick = dismissWithAnimation,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(dismissText)
+            }
+            Button(
+                onClick = {
+                    if (!pendingConfirm) {
+                        pendingConfirm = true
+                        dismissWithAnimation()
+                    }
+                },
+                enabled = confirmEnabled,
+                colors = if (destructive) {
+                    ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    )
+                } else {
+                    ButtonDefaults.buttonColors()
+                },
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.weight(1f),
             ) {

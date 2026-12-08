@@ -107,6 +107,8 @@ internal fun SonaApp(
     appearanceState: AppearanceSettingsUiState,
     pendingOpenHistoryId: String? = null,
     onPendingOpenHistoryIdConsumed: () -> Unit = {},
+    pendingOpenRecordingSheet: Boolean = false,
+    onPendingOpenRecordingSheetConsumed: () -> Unit = {},
 ) {
     val recordingChrome by viewModels.recordingChromeFlow.collectAsStateWithLifecycle(
         initialValue = RecordingChromeState(),
@@ -379,6 +381,13 @@ internal fun SonaApp(
                     }
                 }
                 onPendingOpenHistoryIdConsumed()
+            }
+
+            LaunchedEffect(pendingOpenRecordingSheet) {
+                if (pendingOpenRecordingSheet) {
+                    recordingSheetExpanded = true
+                    onPendingOpenRecordingSheetConsumed()
+                }
             }
 
             val onRecordCapsuleClick = {
@@ -1246,6 +1255,7 @@ private fun LibraryDetailRoute(
         onSummarize = libraryVm::summarizeCurrent,
         onTranslate = libraryVm::translateCurrent,
         onPolish = libraryVm::polishCurrent,
+        onCancelLlm = libraryVm::cancelLlm,
         onRetryLlm = libraryVm::retryLlm,
         aiWorkspaceOptionsActions = viewModels.aiWorkspaceOptionsActions,
         onConfigureLlm = onConfigureLlm,

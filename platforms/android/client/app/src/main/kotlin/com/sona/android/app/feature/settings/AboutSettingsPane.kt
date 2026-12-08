@@ -581,6 +581,16 @@ private fun UpdateStatus(
                                 }
                             }
                         } ?: run {
+                            if (status.category == AppUpdateErrorCategory.NETWORK) {
+                                OutlinedButton(onClick = onSwitchMirror) {
+                                    Text(
+                                        stringResource(
+                                            R.string.about_switch_mirror,
+                                            stringResource(githubMirror.labelRes()),
+                                        ),
+                                    )
+                                }
+                            }
                             FilledTonalButton(onClick = onCheckForUpdates) {
                                 Icon(Icons.Rounded.Refresh, contentDescription = null)
                                 Spacer(Modifier.width(8.dp))

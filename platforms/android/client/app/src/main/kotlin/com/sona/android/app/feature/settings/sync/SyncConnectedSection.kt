@@ -48,7 +48,6 @@ import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WarningAmber
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -92,6 +91,7 @@ import com.sona.android.app.ui.component.TwoLineItemDivider
 import com.sona.android.app.ui.liquid.LiquidChip
 import com.sona.android.app.ui.liquid.LiquidSegmentedControl
 import com.sona.android.app.ui.liquid.SecureScreenFlagEffect
+import com.sona.android.app.ui.liquid.SonaConfirmSheet
 import com.sona.android.app.ui.liquid.SonaFormSheet
 import com.sona.android.app.ui.liquid.SonaSnapSheet
 import com.sona.android.app.ui.theme.LocalSonaSemanticColors
@@ -1294,26 +1294,16 @@ internal fun SyncConnectedSection(
     }
 
     deviceToRevoke?.let { dev ->
-        AlertDialog(
-            onDismissRequest = { deviceToRevoke = null },
-            title = { Text(stringResource(R.string.sync_remove_device_action)) },
-            text = { Text(stringResource(R.string.sync_remove_device_confirm, dev.displayName)) },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        deviceToRevoke = null
-                        onRemoveDevice(dev.deviceId)
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                ) {
-                    Text(stringResource(R.string.sync_remove_device_action))
-                }
+        SonaConfirmSheet(
+            title = stringResource(R.string.sync_remove_device_action),
+            message = stringResource(R.string.sync_remove_device_confirm, dev.displayName),
+            confirmText = stringResource(R.string.sync_remove_device_action),
+            destructive = true,
+            onConfirm = {
+                deviceToRevoke = null
+                onRemoveDevice(dev.deviceId)
             },
-            dismissButton = {
-                TextButton(onClick = { deviceToRevoke = null }) {
-                    Text(stringResource(R.string.action_cancel))
-                }
-            },
+            onDismiss = { deviceToRevoke = null },
         )
     }
 }

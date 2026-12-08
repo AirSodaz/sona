@@ -887,6 +887,7 @@ private fun SettingsDetailPane(
                         state = recognitionState,
                         onSelectModel = recognitionVm::selectModel,
                         onDownloadModel = { modelId -> recognitionVm.downloadLocalModel(modelId) },
+                        onCancelDownload = recognitionVm::cancelModelDownload,
                         onConfirmMeteredDownload = recognitionVm::confirmMeteredDownload,
                         onDismissMeteredDownloadDialogs = recognitionVm::dismissMeteredDownloadDialogs,
                         onValidateModel = recognitionVm::validateLocalModel,

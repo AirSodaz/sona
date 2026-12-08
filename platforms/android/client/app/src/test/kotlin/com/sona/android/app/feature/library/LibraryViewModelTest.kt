@@ -27,6 +27,17 @@ import com.sona.android.application.library.HistoryMediaSourcePort
 import com.sona.android.application.library.TranscriptEditOperation
 import com.sona.android.application.library.TranscriptEditorPort
 import com.sona.android.application.library.TranscriptSnapshotReason
+import com.sona.android.application.llm.LlmConfig
+import com.sona.android.application.llm.LlmConfigurationPort
+import com.sona.android.application.llm.LlmFeatureSlot
+import com.sona.android.application.llm.LlmHistorySummaryPort
+import com.sona.android.application.llm.LlmPolishMode
+import com.sona.android.application.llm.LlmProvider
+import com.sona.android.application.llm.LlmSummary
+import com.sona.android.application.llm.LlmSummaryTemplate
+import com.sona.android.application.llm.LlmTaskObserver
+import com.sona.android.application.llm.LlmTaskPort
+import com.sona.android.application.llm.LlmTaskState
 import com.sona.android.application.media.AudioPlaybackPort
 import com.sona.android.application.media.AudioPlaybackState
 import com.sona.android.application.recovery.TranscriptEditDraft
@@ -50,6 +61,10 @@ import com.sona.android.application.recording.RecordingDraft
 import com.sona.android.application.recording.RecordingHistoryPort
 import com.sona.android.application.recording.TranscribeRecordingWithCloud
 import com.sona.android.application.recording.TranscriptSegment
+import com.sona.android.application.vocabulary.TextReplacementSet
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -773,6 +788,88 @@ class LibraryViewModelTest {
         assertFalse(viewModel.state.value.isRefreshing)
     }
 
+    @Test
+    fun `cancelLlm cancels running LLM task and resets task state to Idle`() = runTest {
+        val port = FakeLibraryPort().apply {
+            transcripts["history-1"] = listOf(segment("segment-1"))
+        }
+        var taskCancelled = false
+        val llmTasks = object : LlmTaskPort {
+            override suspend fun summarize(
+                historyId: String,
+                segments: List<TranscriptSegment>,
+                template: LlmSummaryTemplate,
+                observer: LlmTaskObserver,
+            ): LlmSummary = suspendCancellableCoroutine { continuation ->
+                continuation.invokeOnCancellation { taskCancelled = true }
+            }
+
+            override suspend fun translate(
+                historyId: String,
+                segments: List<TranscriptSegment>,
+                targetLanguage: String,
+                targetLanguageName: String?,
+                observer: LlmTaskObserver,
+                sourceLanguage: String?,
+                context: String?,
+                keywords: String?,
+                replacementSets: List<TextReplacementSet>,
+            ): List<TranscriptSegment> = segments
+
+            override suspend fun polish(
+                historyId: String,
+                segments: List<TranscriptSegment>,
+                observer: LlmTaskObserver,
+                context: String?,
+                keywords: String?,
+                mode: LlmPolishMode?,
+            ): List<TranscriptSegment> = segments
+        }
+        val config = LlmConfig(configured = true)
+        val llmConfigPort = object : LlmConfigurationPort {
+            override val providers: Flow<List<LlmProvider>> = emptyFlow()
+            override val configuration: Flow<LlmConfig> = MutableStateFlow(config)
+            override suspend fun save(config: LlmConfig, apiKey: String) = Unit
+            override suspend fun loadApiKey(): String = "secret"
+            override suspend fun loadApiKey(providerId: String): String = "secret"
+            override suspend fun listConfiguredProviderIds(): Set<String> = setOf(config.providerId)
+            override suspend fun saveProviderApiKey(providerId: String, apiKey: String) = Unit
+            override suspend fun clearProviderApiKey(providerId: String) = Unit
+            override suspend fun clear() = Unit
+            override suspend fun resolveConfigForFeature(slot: LlmFeatureSlot): LlmConfig = config
+        }
+        val llmHistoryPort = object : LlmHistorySummaryPort {
+            override suspend fun loadSummary(historyId: String): LlmSummary? = null
+            override suspend fun saveSummary(historyId: String, summary: LlmSummary) = Unit
+            override suspend fun deleteSummary(historyId: String) = Unit
+            override suspend fun createSnapshot(historyId: String, reason: TranscriptSnapshotReason) = Unit
+            override suspend fun commitTranscript(
+                historyId: String,
+                baseSegments: List<TranscriptSegment>,
+                segments: List<TranscriptSegment>,
+            ) = Unit
+        }
+        val viewModel = libraryViewModel(
+            port = port,
+            llmTasks = llmTasks,
+            llmHistory = llmHistoryPort,
+            llmConfiguration = llmConfigPort,
+        )
+
+        viewModel.loadTranscript("history-1")
+        advanceUntilIdle()
+        viewModel.summarizeCurrent()
+        runCurrent()
+
+        assertTrue(viewModel.state.value.llm.task is LlmTaskState.Running)
+
+        viewModel.cancelLlm()
+        advanceUntilIdle()
+
+        assertTrue(taskCancelled)
+        assertEquals(LlmTaskState.Idle, viewModel.state.value.llm.task)
+    }
+
     private fun libraryViewModel(
         port: HistoryWorkspacePort,
         transcribe: TranscribeRecordingWithCloud = TranscribeRecordingWithCloud(
@@ -786,6 +883,9 @@ class LibraryViewModelTest {
         editRecovery: TranscriptEditRecoveryPort? = null,
         mediaSources: HistoryMediaSourcePort? = null,
         playback: AudioPlaybackPort = FakeAudioPlayback(),
+        llmTasks: LlmTaskPort? = null,
+        llmHistory: LlmHistorySummaryPort? = null,
+        llmConfiguration: LlmConfigurationPort? = null,
     ) = LibraryViewModel(
         library = port,
         transcribeRecordingWithCloud = transcribe,
@@ -796,6 +896,9 @@ class LibraryViewModelTest {
         editRecovery = editRecovery,
         mediaSources = mediaSources,
         playback = playback,
+        llmTasks = llmTasks,
+        llmHistory = llmHistory,
+        llmConfiguration = llmConfiguration,
     )
 
     private fun activeCredential() = ActiveBatchCredential(

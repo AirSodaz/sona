@@ -83,6 +83,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.UUID
 
+private const val SEARCH_DEBOUNCE_MS = 220L
+
 enum class LibraryListError {
     LOAD_FAILED,
 }
@@ -199,7 +201,9 @@ class LibraryViewModel(
     val state: StateFlow<LibraryUiState> = mutableState.asStateFlow()
 
     private var listJob: Job? = null
+    private var searchDebounceJob: Job? = null
     private var detailJob: Job? = null
+    private var llmJob: Job? = null
     private var failedListOperation: FailedListOperation? = null
     private var nextOffset: Int = 0
     private var listGeneration: Int = 0
@@ -437,7 +441,7 @@ class LibraryViewModel(
         }
     }
 
-    private fun refresh(showIndicator: Boolean) {
+    private fun refresh(showIndicator: Boolean, reloadProjects: Boolean = true) {
         val generation = ++listGeneration
         listJob?.cancel()
         val currentState = mutableState.value
@@ -456,7 +460,11 @@ class LibraryViewModel(
             try {
                 val page = library.query(mutableState.value.query.copy(offset = 0, limit = PAGE_SIZE))
                 if (generation != listGeneration) return@launch
-                val loadedProjects = runCatching { projects.listProjects() }.getOrNull()
+                val loadedProjects = if (reloadProjects) {
+                    runCatching { projects.listProjects() }.getOrNull()
+                } else {
+                    null
+                }
                 if (generation != listGeneration) return@launch
                 nextOffset = page.items.size
                 failedListOperation = null
@@ -585,6 +593,8 @@ class LibraryViewModel(
         releasePlayback()
         val generation = ++detailGeneration
         detailJob?.cancel()
+        llmJob?.cancel()
+        llmJob = null
         mutableState.update {
             it.copy(
                 detail = LibraryDetailUiState.Loading(historyId),
@@ -679,9 +689,7 @@ class LibraryViewModel(
                     if (detailGeneration == expectedGeneration &&
                         (mutableState.value.detail as? LibraryDetailUiState.Ready)?.historyId == detail.historyId
                     ) {
-                        mutableState.update {
-                            it.copy(llm = it.llm.copy(task = LlmTaskState.Failed(LlmTaskKind.SUMMARY, LlmFailureCategory.UNKNOWN)))
-                        }
+                        mutableState.update { it.copy(operationError = true) }
                     }
                 }
         }
@@ -760,7 +768,8 @@ class LibraryViewModel(
             detailGeneration == expectedGeneration &&
                 (mutableState.value.detail as? LibraryDetailUiState.Ready)?.historyId == historyId
 
-        viewModelScope.launch {
+        llmJob?.cancel()
+        llmJob = viewModelScope.launch {
             try {
                 val observer = LlmTaskObserver { state ->
                     if (isStillViewingTarget()) {
@@ -876,7 +885,24 @@ class LibraryViewModel(
         }
     }
 
-    fun setSearchQuery(value: String) = updateQuery { copy(query = value) }
+    fun cancelLlm() {
+        llmJob?.cancel()
+        llmJob = null
+        mutableState.update { it.copy(llm = it.llm.copy(task = LlmTaskState.Idle)) }
+    }
+
+    fun setSearchQuery(value: String) {
+        searchDebounceJob?.cancel()
+        mutableState.update { it.copy(query = it.query.copy(query = value, offset = 0), selectedIds = emptySet()) }
+        if (value.isEmpty()) {
+            refresh(showIndicator = false, reloadProjects = false)
+        } else {
+            searchDebounceJob = viewModelScope.launch {
+                delay(SEARCH_DEBOUNCE_MS)
+                refresh(showIndicator = false, reloadProjects = false)
+            }
+        }
+    }
     fun setScope(value: HistoryScope) = updateQuery { copy(scope = value) }
     fun setFilter(value: HistoryFilterType) = updateQuery { copy(filterType = value) }
     fun setDateFilter(value: HistoryDateFilter) = updateQuery { copy(dateFilter = value) }
@@ -894,6 +920,8 @@ class LibraryViewModel(
         closeDetail(forceDiscard = true)
         detailGeneration += 1
         detailJob?.cancel()
+        llmJob?.cancel()
+        llmJob = null
         mutableState.update {
             it.copy(
                 items = emptyList(),
@@ -952,6 +980,9 @@ class LibraryViewModel(
     }
 
     override fun onCleared() {
+        searchDebounceJob?.cancel()
+        llmJob?.cancel()
+        llmJob = null
         releasePlayback()
     }
 
@@ -1172,6 +1203,8 @@ class LibraryViewModel(
         if (forceDiscard && mutableState.value.editor.active) discardEdit()
         draftSaveJob?.cancel()
         editAutoSaveJob?.cancel()
+        llmJob?.cancel()
+        llmJob = null
         lastCoalescedEditKey = null
         releasePlayback()
         mutableState.update { it.copy(editor = TranscriptEditorUiState()) }
@@ -1415,6 +1448,7 @@ class LibraryViewModel(
     }
 
     private fun updateQuery(transform: HistoryWorkspaceQuery.() -> HistoryWorkspaceQuery) {
+        searchDebounceJob?.cancel()
         mutableState.update { it.copy(query = it.query.transform().copy(offset = 0), selectedIds = emptySet()) }
         refresh()
     }
@@ -1431,7 +1465,8 @@ class LibraryViewModel(
     private fun mutateWorkspace(operation: suspend () -> Unit) {
         if (mutableState.value.operationInProgress) return
         mutableState.update { it.copy(operationInProgress = true, operationError = false) }
-        viewModelScope.launch {
+        llmJob?.cancel()
+        llmJob = viewModelScope.launch {
             try {
                 operation()
                 refresh()

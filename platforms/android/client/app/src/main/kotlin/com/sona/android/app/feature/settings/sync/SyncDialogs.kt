@@ -33,6 +33,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -65,9 +66,7 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -120,6 +119,7 @@ import com.google.zxing.qrcode.QRCodeWriter
 import com.sona.android.app.R
 import com.sona.android.app.ui.component.SonaCardDefaults
 import com.sona.android.app.ui.liquid.LiquidSegmentedControl
+import com.sona.android.app.ui.liquid.SonaConfirmSheet
 import com.sona.android.app.ui.liquid.SonaSnapSheet
 import com.sona.android.application.sync.DiscoveredVaultSummary
 import com.sona.android.application.sync.PairingBundle
@@ -465,11 +465,12 @@ private fun SyncLiveQrScannerDialog(
                 mapOf(
                     DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
                     DecodeHintType.TRY_HARDER to true,
+                    DecodeHintType.ALSO_INVERTED to true,
                 ),
             )
         }
     }
-    var scanHandled by remember { mutableStateOf(false) }
+    val scanHandled = remember { AtomicBoolean(false) }
     var disposed by remember { mutableStateOf(false) }
     var cameraError by remember { mutableStateOf(false) }
     var activeCameraProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
@@ -540,10 +541,9 @@ private fun SyncLiveQrScannerDialog(
                                             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                                             .build()
                                         analysis.setAnalyzer(cameraExecutor) { imageProxy ->
-                                            if (!scanHandled) {
+                                            if (!scanHandled.get()) {
                                                 val decoded = decodeQrFromImageProxy(imageProxy, reader)
-                                                if (!decoded.isNullOrBlank()) {
-                                                    scanHandled = true
+                                                if (!decoded.isNullOrBlank() && scanHandled.compareAndSet(false, true)) {
                                                     ContextCompat.getMainExecutor(ctx).execute {
                                                         onScanned(decoded)
                                                     }
@@ -748,6 +748,10 @@ internal fun PairNewDeviceDialog(
                         onValueChange = { masterPasswordInput = it },
                         label = { Text(stringResource(R.string.sync_master_password)) },
                         visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            autoCorrectEnabled = false,
+                        ),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -1007,23 +1011,13 @@ internal fun DisconnectConfirmDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.sync_disconnect)) },
-        text = { Text(stringResource(R.string.sync_disconnect_warning)) },
-        confirmButton = {
-            Button(
-                onClick = onConfirm,
-                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-            ) {
-                Text(stringResource(R.string.sync_disconnect))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.action_cancel))
-            }
-        },
+    SonaConfirmSheet(
+        title = stringResource(R.string.sync_disconnect),
+        message = stringResource(R.string.sync_disconnect_warning),
+        confirmText = stringResource(R.string.sync_disconnect),
+        destructive = true,
+        onConfirm = onConfirm,
+        onDismiss = onDismiss,
     )
 }
 
@@ -1033,27 +1027,15 @@ internal fun ShrinkPresetConfirmDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.sync_shrink_title)) },
-        text = {
-            Text(
-                stringResource(
-                    R.string.sync_shrink_confirm,
-                    stringResource(targetPreset.labelRes()),
-                ),
-            )
-        },
-        confirmButton = {
-            Button(onClick = onConfirm) {
-                Text(stringResource(R.string.sync_apply_preset))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.action_cancel))
-            }
-        },
+    SonaConfirmSheet(
+        title = stringResource(R.string.sync_shrink_title),
+        message = stringResource(
+            R.string.sync_shrink_confirm,
+            stringResource(targetPreset.labelRes()),
+        ),
+        confirmText = stringResource(R.string.sync_apply_preset),
+        onConfirm = onConfirm,
+        onDismiss = onDismiss,
     )
 }
 
@@ -1316,6 +1298,10 @@ internal fun EditStorageProviderDialog(
                     onValueChange = { s3SecretKey = it; validationErrorRes = null; submitted = false },
                     label = { Text(stringResource(R.string.sync_s3_secret_access_key)) },
                     visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false,
+                    ),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -1357,6 +1343,10 @@ internal fun EditStorageProviderDialog(
                     onValueChange = { webDavPassword = it; validationErrorRes = null; submitted = false },
                     label = { Text(stringResource(R.string.sync_provider_password)) },
                     visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false,
+                    ),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -1485,6 +1475,7 @@ internal fun decodeQrCodeFromBitmap(bitmap: Bitmap): String? = runCatching {
         val hints = mapOf(
             DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
             DecodeHintType.TRY_HARDER to true,
+            DecodeHintType.ALSO_INVERTED to true,
         )
         MultiFormatReader().decode(binaryBitmap, hints).text
     } finally {

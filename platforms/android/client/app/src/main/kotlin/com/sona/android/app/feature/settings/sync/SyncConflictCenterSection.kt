@@ -13,9 +13,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.WarningAmber
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -36,6 +34,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
+import com.sona.android.app.ui.liquid.SonaConfirmSheet
 import com.sona.android.application.sync.SyncConflict
 import com.sona.android.application.sync.SyncConflictDetail
 import com.sona.android.application.sync.SyncConflictResolution
@@ -244,33 +243,17 @@ internal fun SyncConflictCenterSection(
 
     pendingBatchResolution?.let { resolution ->
         val isLocal = resolution == SyncConflictResolution.KEEP_CURRENT
-        AlertDialog(
-            onDismissRequest = { pendingBatchResolution = null },
-            title = { Text(stringResource(R.string.sync_batch_resolve_label)) },
-            text = {
-                Text(
-                    stringResource(
-                        if (isLocal) R.string.sync_keep_all_current else R.string.sync_use_all_remote,
-                    ),
-                )
+        SonaConfirmSheet(
+            title = stringResource(R.string.sync_batch_resolve_label),
+            message = stringResource(
+                if (isLocal) R.string.sync_keep_all_current else R.string.sync_use_all_remote,
+            ),
+            confirmText = stringResource(if (isLocal) R.string.sync_keep_all_current else R.string.sync_use_all_remote),
+            onConfirm = {
+                pendingBatchResolution = null
+                onResolveAllConflicts?.invoke(resolution)
             },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        pendingBatchResolution = null
-                        onResolveAllConflicts?.invoke(resolution)
-                    },
-                    colors = if (isLocal) ButtonDefaults.buttonColors() else ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary),
-                ) {
-                    Spacer(modifier = Modifier.width(2.dp))
-                    Text(stringResource(if (isLocal) R.string.sync_keep_all_current else R.string.sync_use_all_remote))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingBatchResolution = null }) {
-                    Text(stringResource(R.string.action_cancel))
-                }
-            },
+            onDismiss = { pendingBatchResolution = null },
         )
     }
 }

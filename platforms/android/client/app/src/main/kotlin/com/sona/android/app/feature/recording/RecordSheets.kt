@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -30,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -158,7 +160,8 @@ internal fun LiveEngineSelectorSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
+                .verticalScroll(rememberScrollState())
+                .selectableGroup(),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             localStreamingModels.forEach { model ->
@@ -224,7 +227,10 @@ private fun EngineOptionRow(
 ) {
     LiquidPressCard(
         onClick = onClick,
-        modifier = modifier.semantics { role = Role.RadioButton },
+        modifier = modifier.semantics {
+            role = Role.RadioButton
+            this.selected = selected
+        },
         shape = RoundedCornerShape(18.dp),
         containerColor = if (selected) {
             MaterialTheme.colorScheme.primaryContainer
@@ -294,7 +300,9 @@ internal fun RecordingSetupSheet(
         skipPartiallyExpanded = true,
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Text(

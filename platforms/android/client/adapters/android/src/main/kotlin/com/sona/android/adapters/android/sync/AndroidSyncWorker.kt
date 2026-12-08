@@ -22,6 +22,7 @@ import com.sona.android.application.sync.SyncPort
 import com.sona.android.application.sync.SyncSchedulerPort
 import com.sona.android.application.sync.SyncStatus
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -49,7 +50,8 @@ class AndroidSyncScheduler private constructor(
                         workManager.value.cancelUniqueWork(LOCAL_CHANGE_WORK)
                         workManager.value.cancelUniqueWork(AUTO_FOREGROUND_WORK)
                     } else if (previous.wifiOnly != policy.wifiOnly) {
-                        // Drop queued foreground work with stale network constraints so the next resume re-enqueues cleanly.
+                        // Drop queued work with stale network constraints so future syncs re-enqueue cleanly.
+                        workManager.value.cancelUniqueWork(LOCAL_CHANGE_WORK)
                         workManager.value.cancelUniqueWork(AUTO_FOREGROUND_WORK)
                     }
                     if (periodicScheduled) {
@@ -163,7 +165,7 @@ class SyncWorker(
         } ?: SyncActivityTrigger.AUTO
         return when (runSyncWork(sync, trigger)) {
             SyncWorkOutcome.SUCCESS -> Result.success()
-            SyncWorkOutcome.RETRY -> Result.retry()
+            SyncWorkOutcome.RETRY -> if (runAttemptCount >= MAX_SYNC_RETRY_ATTEMPTS) Result.failure() else Result.retry()
             SyncWorkOutcome.FAILURE -> Result.failure()
         }
     }
@@ -177,6 +179,8 @@ internal suspend fun runSyncWork(
 ): SyncWorkOutcome {
     val status = try {
         sync.status()
+    } catch (error: CancellationException) {
+        throw error
     } catch (_: Exception) {
         return SyncWorkOutcome.RETRY
     }
@@ -197,6 +201,8 @@ internal suspend fun runSyncWork(
     return try {
         sync.runWithTrigger(trigger)
         SyncWorkOutcome.SUCCESS
+    } catch (error: CancellationException) {
+        throw error
     } catch (_: Exception) {
         val refreshed = runCatching { sync.status() }.getOrNull()
         if (refreshed?.lastError?.retryable == true) SyncWorkOutcome.RETRY else SyncWorkOutcome.FAILURE
@@ -220,6 +226,7 @@ private const val LOCAL_CHANGE_WORK = "sona-sync-local-change"
 private const val AUTO_FOREGROUND_WORK = "sona-sync-auto-foreground"
 private const val MANUAL_WORK = "sona-sync-manual"
 private const val KEY_TRIGGER = "sync_trigger"
+private const val MAX_SYNC_RETRY_ATTEMPTS = 5
 internal const val FOREGROUND_RESUME_SYNC_DEBOUNCE_MS = 30_000L
 
 fun shouldTriggerForegroundResumeSync(

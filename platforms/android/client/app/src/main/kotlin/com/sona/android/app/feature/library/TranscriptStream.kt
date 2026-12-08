@@ -319,20 +319,43 @@ internal fun highlightedSegmentText(
 ) = buildAnnotatedString {
     append(segment.text)
     val positionSeconds = playbackPositionMillis?.div(1_000.0) ?: return@buildAnnotatedString
-    val unit = segment.timing?.units?.firstOrNull {
-        positionSeconds >= it.startSeconds && positionSeconds < it.endSeconds
-    } ?: return@buildAnnotatedString
-    val start = segment.text.indexOf(unit.text).takeIf { it >= 0 } ?: return@buildAnnotatedString
-    addStyle(
-        SpanStyle(background = highlightColor),
-        start,
-        (start + unit.text.length).coerceAtMost(segment.text.length),
-    )
+    val units = segment.timing?.units ?: return@buildAnnotatedString
+    var searchFrom = 0
+    for (unit in units) {
+        val forwardMatch = segment.text.indexOf(unit.text, startIndex = searchFrom)
+        val matchStart = if (forwardMatch >= 0) {
+            forwardMatch
+        } else {
+            segment.text.indexOf(unit.text).takeIf { it >= 0 }
+        }
+        val isActive = positionSeconds >= unit.startSeconds && positionSeconds < unit.endSeconds
+        if (matchStart != null) {
+            val matchEnd = (matchStart + unit.text.length).coerceAtMost(segment.text.length)
+            if (forwardMatch >= 0) {
+                searchFrom = matchEnd
+            }
+            if (isActive) {
+                addStyle(
+                    SpanStyle(background = highlightColor),
+                    matchStart,
+                    matchEnd,
+                )
+                return@buildAnnotatedString
+            }
+        } else if (isActive) {
+            return@buildAnnotatedString
+        }
+    }
 }
 
 internal fun formatMediaTime(millis: Long): String {
     val totalSeconds = millis.coerceAtLeast(0L) / 1_000
-    val minutes = totalSeconds / 60
+    val hours = totalSeconds / 3_600
+    val minutes = (totalSeconds % 3_600) / 60
     val seconds = totalSeconds % 60
-    return "%d:%02d".format(Locale.US, minutes, seconds)
+    return if (hours > 0) {
+        "%d:%02d:%02d".format(Locale.US, hours, minutes, seconds)
+    } else {
+        "%d:%02d".format(Locale.US, minutes, seconds)
+    }
 }

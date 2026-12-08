@@ -29,7 +29,6 @@ import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Replay
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -520,40 +519,50 @@ internal fun DetailUnsavedChangesDialog(
         TranscriptEditorError.STALE_TRANSCRIPT -> stringResource(R.string.transcript_edit_conflict)
         null -> null
     }
-    AlertDialog(
+    SonaSnapSheet(
         onDismissRequest = onCancel,
-        title = { Text(stringResource(R.string.transcript_unsaved_title)) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(stringResource(R.string.transcript_unsaved_body))
-                if (exitErrorMessage != null) {
-                    Text(
-                        text = exitErrorMessage,
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-            }
-        },
-        confirmButton = {
+        title = stringResource(R.string.transcript_unsaved_title),
+    ) { dismissWithAnimation ->
+        Text(
+            text = stringResource(R.string.transcript_unsaved_body),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (exitErrorMessage != null) {
+            Text(
+                text = exitErrorMessage,
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        Spacer(Modifier.height(2.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             TextButton(
+                enabled = !editor.saving,
+                onClick = onDiscard,
+            ) {
+                Text(stringResource(R.string.action_discard), color = MaterialTheme.colorScheme.error)
+            }
+            Spacer(Modifier.weight(1f))
+            OutlinedButton(
+                onClick = dismissWithAnimation,
+                shape = RoundedCornerShape(16.dp),
+            ) {
+                Text(stringResource(R.string.action_cancel))
+            }
+            Button(
                 enabled = !editor.saving && editor.error != TranscriptEditorError.STALE_TRANSCRIPT,
                 onClick = onSave,
+                shape = RoundedCornerShape(16.dp),
             ) {
                 Text(stringResource(R.string.action_save))
             }
-        },
-        dismissButton = {
-            Row {
-                TextButton(enabled = !editor.saving, onClick = onDiscard) {
-                    Text(stringResource(R.string.action_discard))
-                }
-                TextButton(onClick = onCancel) {
-                    Text(stringResource(R.string.action_cancel))
-                }
-            }
-        },
-    )
+        }
+    }
 }
 
 @Composable
