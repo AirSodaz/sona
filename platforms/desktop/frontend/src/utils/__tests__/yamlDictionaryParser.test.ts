@@ -414,16 +414,23 @@ projects:
   });
 
   it('does not promote replacement targets into unified hotwords and aligns unified rule IDs with Rust', () => {
-    const synced = syncUnifiedSetsFromDictionary('- Sona\n- kube -> Kubernetes\n- DeepSeek\n');
+    const synced = syncUnifiedSetsFromDictionary('- Sona\n- kube -> Kubernetes\n- DeepSeek\n', [
+      {
+        id: 'unified-hotwords',
+        name: 'Custom Unified Name',
+        enabled: false,
+        rules: [{ id: 'hw_0', text: 'Old' }],
+      },
+    ]);
 
     expect(synced.hotwordSets).toEqual([
       {
         id: 'unified-hotwords',
-        name: 'Unified Hotwords',
-        enabled: true,
+        name: 'Custom Unified Name',
+        enabled: false,
         rules: [
           { id: 'hw_0', text: 'Sona' },
-          { id: 'hw_2', text: 'DeepSeek' },
+          { id: 'hw_1', text: 'DeepSeek' },
         ],
       },
     ]);
@@ -433,7 +440,51 @@ projects:
         name: 'Unified Replacements',
         enabled: true,
         ignoreCase: false,
-        rules: [{ id: 'rep_1', from: 'kube', to: 'Kubernetes' }],
+        rules: [{ id: 'rep_0', from: 'kube', to: 'Kubernetes' }],
+      },
+    ]);
+  });
+
+  it('ignores YAML document markers, unquotes arrow hotwords, and keeps empty existing unified sets', () => {
+    const yaml = '---\n- "C++ -> Rust"\n- Note:\n...\n';
+    const parsed = parseYamlDictionary(yaml, mockProjects);
+    expect(
+      parsed.globalTerms.map((t) => ({ text: t.text, isReplacement: t.isReplacement }))
+    ).toEqual([
+      { text: 'C++ -> Rust', isReplacement: false },
+      { text: 'Note:', isReplacement: false },
+    ]);
+
+    const synced = syncUnifiedSetsFromDictionary(
+      '---\n',
+      [
+        {
+          id: 'unified-hotwords',
+          name: 'Unified Hotwords',
+          enabled: false,
+          rules: [{ id: 'hw_0', text: 'Old' }],
+        },
+      ],
+      [
+        {
+          id: 'unified-replacements',
+          name: 'Unified Replacements',
+          enabled: false,
+          ignoreCase: true,
+          rules: [],
+        },
+      ]
+    );
+    expect(synced.hotwordSets).toEqual([
+      { id: 'unified-hotwords', name: 'Unified Hotwords', enabled: false, rules: [] },
+    ]);
+    expect(synced.textReplacementSets).toEqual([
+      {
+        id: 'unified-replacements',
+        name: 'Unified Replacements',
+        enabled: false,
+        ignoreCase: true,
+        rules: [],
       },
     ]);
   });

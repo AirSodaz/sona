@@ -14,14 +14,20 @@ pub fn sanitize_media_server_error(err: impl std::fmt::Display, api_key: Option<
     sona_core::network::sanitize_global_proxy_error_text(&text)
 }
 
-fn emit_config_updated(services: &DesktopServices, config: &Value) {
-    let _ = services.emitter.emit(
-        "app-setting-updated",
+fn emit_config_updated(services: &DesktopServices, config: &Value, credentials_updated: bool) {
+    let payload = if credentials_updated {
         serde_json::json!({
             "key": "sona-config",
             "value": config,
-        }),
-    );
+            "credentialsUpdated": true,
+        })
+    } else {
+        serde_json::json!({
+            "key": "sona-config",
+            "value": config,
+        })
+    };
+    let _ = services.emitter.emit("app-setting-updated", payload);
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -469,7 +475,7 @@ pub(crate) fn save_profile_to_state(
 
     let mut stripped_emit = config;
     sona_core::config::strip_config_credentials(&mut stripped_emit);
-    emit_config_updated(services, &stripped_emit);
+    emit_config_updated(services, &stripped_emit, true);
     Ok(legacy_action)
 }
 
@@ -579,7 +585,7 @@ pub(crate) fn delete_profile_from_state(
 
     let mut stripped_emit = config;
     sona_core::config::strip_config_credentials(&mut stripped_emit);
-    emit_config_updated(services, &stripped_emit);
+    emit_config_updated(services, &stripped_emit, true);
     Ok(should_clear_legacy_emby)
 }
 
@@ -653,7 +659,7 @@ pub fn media_server_set_active_profile(
     services.config.save_stripped_legacy(&config)?;
     let mut stripped_emit = config;
     sona_core::config::strip_config_credentials(&mut stripped_emit);
-    emit_config_updated(&services, &stripped_emit);
+    emit_config_updated(&services, &stripped_emit, false);
     Ok(())
 }
 
@@ -987,8 +993,9 @@ pub fn media_server_save_processing_settings(
         obj.insert("embyProcessingSettings".to_string(), settings);
     }
 
-    services.config.save(&current_config)?;
-    emit_config_updated(&services, &current_config);
+    services.config.save_stripped_legacy(&current_config)?;
+    sona_core::config::strip_config_credentials(&mut current_config);
+    emit_config_updated(&services, &current_config, false);
     Ok(())
 }
 

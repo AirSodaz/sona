@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStoreFile
 import com.sona.android.adapters.android.credential.BatchCredentialDataStore
+import com.sona.android.adapters.android.credential.LegacyBatchDataStoreLock
 import com.sona.android.application.recording.AsrModelSelection
 import com.sona.android.application.recording.AsrSelectionSlot
 import com.sona.android.application.recording.OnlineAsrProviderIds
@@ -36,6 +37,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
@@ -67,7 +69,9 @@ class AndroidLegacyDataStoreSettingsSource(
         val appearancePatch = readPreferencesIfPresent(appearanceFile)?.let(::parseAppearancePatch)
         val generalPatch = readPreferencesIfPresent(generalFile)?.let(::parseGeneralPatch)
         val recognitionPrefs = readPreferencesIfPresent(recognitionFile)
-        val batchPrefs = readPreferencesIfPresent(batchCredentialFile)
+        val batchPrefs = LegacyBatchDataStoreLock.mutex.withLock {
+            readPreferencesIfPresent(batchCredentialFile)
+        }
         val selectedBatchProviderId = batchPrefs?.get(BATCH_SELECTED_PROVIDER_KEY)
             ?.let(OnlineAsrProviderIds::normalizeLegacyId)
 

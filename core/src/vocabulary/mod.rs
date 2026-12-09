@@ -164,16 +164,21 @@ pub fn parse_yaml_dictionary(content: &str) -> ParsedYamlDictionary {
 }
 
 pub fn derive_unified_hotword_set(parsed: &ParsedYamlDictionary) -> HotwordSetRecord {
-    let rules = parsed
-        .global_terms
-        .iter()
-        .filter(|term| !term.is_replacement && !term.text.trim().is_empty())
-        .enumerate()
-        .map(|(idx, term)| HotwordRuleRecord {
-            id: format!("hw_{idx}"),
-            text: term.text.trim().to_string(),
-        })
-        .collect();
+    let mut seen = HashSet::new();
+    let mut rules = Vec::new();
+    for term in &parsed.global_terms {
+        if term.is_replacement {
+            continue;
+        }
+        let trimmed = term.text.trim();
+        if trimmed.is_empty() || !seen.insert(trimmed.to_string()) {
+            continue;
+        }
+        rules.push(HotwordRuleRecord {
+            id: format!("hw_{}", rules.len()),
+            text: trimmed.to_string(),
+        });
+    }
     HotwordSetRecord {
         id: UNIFIED_HOTWORDS_SET_ID.to_string(),
         name: UNIFIED_HOTWORDS_SET_NAME.to_string(),
@@ -183,26 +188,31 @@ pub fn derive_unified_hotword_set(parsed: &ParsedYamlDictionary) -> HotwordSetRe
 }
 
 pub fn derive_unified_replacement_set(parsed: &ParsedYamlDictionary) -> TextReplacementSetRecord {
-    let rules = parsed
-        .global_terms
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, term)| {
-            if !term.is_replacement {
-                return None;
-            }
-            let from = term.from.as_deref()?.trim();
-            let to = term.to.as_deref()?.trim();
-            if from.is_empty() || to.is_empty() {
-                return None;
-            }
-            Some(TextReplacementRuleRecord {
-                id: format!("rep_{idx}"),
-                from: from.to_string(),
-                to: to.to_string(),
-            })
-        })
-        .collect();
+    let mut seen = HashSet::new();
+    let mut rules = Vec::new();
+    for term in &parsed.global_terms {
+        if !term.is_replacement {
+            continue;
+        }
+        let Some(from) = term.from.as_deref().map(str::trim) else {
+            continue;
+        };
+        let Some(to) = term.to.as_deref().map(str::trim) else {
+            continue;
+        };
+        if from.is_empty() || to.is_empty() {
+            continue;
+        }
+        let pair = (from.to_string(), to.to_string());
+        if !seen.insert(pair.clone()) {
+            continue;
+        }
+        rules.push(TextReplacementRuleRecord {
+            id: format!("rep_{}", rules.len()),
+            from: pair.0,
+            to: pair.1,
+        });
+    }
     TextReplacementSetRecord {
         id: UNIFIED_REPLACEMENTS_SET_ID.to_string(),
         name: UNIFIED_REPLACEMENTS_SET_NAME.to_string(),
@@ -230,8 +240,8 @@ pub fn reconcile_library_from_dictionary(
         .iter()
         .position(|set| set.id == UNIFIED_HOTWORDS_SET_ID)
     {
-        if library.hotword_sets[pos] != unified_hotwords {
-            library.hotword_sets[pos] = unified_hotwords;
+        if library.hotword_sets[pos].rules != unified_hotwords.rules {
+            library.hotword_sets[pos].rules = unified_hotwords.rules;
             changed = true;
         }
     } else if !unified_hotwords.rules.is_empty() {
@@ -244,8 +254,8 @@ pub fn reconcile_library_from_dictionary(
         .iter()
         .position(|set| set.id == UNIFIED_REPLACEMENTS_SET_ID)
     {
-        if library.text_replacement_sets[pos] != unified_replacements {
-            library.text_replacement_sets[pos] = unified_replacements;
+        if library.text_replacement_sets[pos].rules != unified_replacements.rules {
+            library.text_replacement_sets[pos].rules = unified_replacements.rules;
             changed = true;
         }
     } else if !unified_replacements.rules.is_empty() {
@@ -355,12 +365,34 @@ pub fn reconcile_dictionary_from_library_with_deletes(
 }
 
 fn parse_term_line(trimmed_line: &str, line_num: usize) -> Option<DictionaryTerm> {
+    if matches!(trimmed_line, "---" | "...") {
+        return None;
+    }
     let content = trimmed_line
         .strip_prefix('-')
         .unwrap_or(trimmed_line)
         .trim();
     if content.is_empty() {
         return None;
+    }
+
+    if content.starts_with('"')
+        && content.ends_with('"')
+        && content.len() >= 2
+        && let Ok(unquoted) = serde_json::from_str::<String>(content)
+    {
+        let trimmed_unquoted = unquoted.trim();
+        if trimmed_unquoted.is_empty() {
+            return None;
+        }
+        return Some(DictionaryTerm {
+            raw: trimmed_line.to_string(),
+            text: trimmed_unquoted.to_string(),
+            from: None,
+            to: None,
+            is_replacement: false,
+            line: line_num,
+        });
     }
 
     let arrow_count = ARROW_REGEX.find_iter(content).count();
@@ -448,13 +480,23 @@ fn rewrite_global_section(
     for word in target_words {
         let clean = sanitize_single_line_yaml_field(word);
         if !clean.is_empty() {
-            new_term_lines.push(format!("- {clean}"));
+            if ARROW_REGEX.is_match(&clean) || clean.starts_with('"') {
+                if let Ok(quoted) = serde_json::to_string(&clean) {
+                    new_term_lines.push(format!("- {quoted}"));
+                }
+            } else {
+                new_term_lines.push(format!("- {clean}"));
+            }
         }
     }
     for (from, to) in target_replacements {
         let clean_from = sanitize_single_line_yaml_field(from);
         let clean_to = sanitize_single_line_yaml_field(to);
-        if !clean_from.is_empty() && !clean_to.is_empty() {
+        if !clean_from.is_empty()
+            && !clean_to.is_empty()
+            && !ARROW_REGEX.is_match(&clean_from)
+            && !ARROW_REGEX.is_match(&clean_to)
+        {
             new_term_lines.push(format!("- {clean_from} -> {clean_to}"));
         }
     }
@@ -628,7 +670,7 @@ mod tests {
             UNIFIED_REPLACEMENTS_SET_ID
         );
         assert_eq!(library.text_replacement_sets[0].rules.len(), 1);
-        assert_eq!(library.text_replacement_sets[0].rules[0].id, "rep_1");
+        assert_eq!(library.text_replacement_sets[0].rules[0].id, "rep_0");
         assert_eq!(library.text_replacement_sets[0].rules[0].from, "k8s");
         assert_eq!(library.text_replacement_sets[0].rules[0].to, "Kubernetes");
         assert_eq!(library.text_replacement_sets[1].id, "custom-rep");
@@ -788,5 +830,63 @@ projects:
         assert!(reparsed.projects.is_empty());
         assert_eq!(reparsed.global_terms.len(), 1);
         assert_eq!(reparsed.global_terms[0].text, "Line1 projects:   Hijack:");
+    }
+
+    #[test]
+    fn preserves_disabled_unified_flags_ignores_yaml_separator_and_quotes_arrow_hotwords() {
+        let mut library = AppConfigLibrary {
+            hotword_sets: vec![HotwordSetRecord {
+                id: UNIFIED_HOTWORDS_SET_ID.to_string(),
+                name: "My Unified Hotwords".to_string(),
+                enabled: false,
+                rules: vec![HotwordRuleRecord {
+                    id: "hw_0".to_string(),
+                    text: "Old".to_string(),
+                }],
+            }],
+            text_replacement_sets: vec![TextReplacementSetRecord {
+                id: UNIFIED_REPLACEMENTS_SET_ID.to_string(),
+                name: "My Unified Replacements".to_string(),
+                enabled: false,
+                ignore_case: true,
+                rules: vec![],
+            }],
+            ..Default::default()
+        };
+
+        let yaml = "---\n- Alpha\n- Alpha\n- \"C++ -> Rust\"\n- foo -> bar";
+        assert!(reconcile_library_from_dictionary(&mut library, yaml));
+        assert!(!library.hotword_sets[0].enabled);
+        assert_eq!(library.hotword_sets[0].name, "My Unified Hotwords");
+        assert_eq!(library.hotword_sets[0].rules.len(), 2);
+        assert_eq!(library.hotword_sets[0].rules[0].id, "hw_0");
+        assert_eq!(library.hotword_sets[0].rules[0].text, "Alpha");
+        assert_eq!(library.hotword_sets[0].rules[1].id, "hw_1");
+        assert_eq!(library.hotword_sets[0].rules[1].text, "C++ -> Rust");
+
+        assert!(!library.text_replacement_sets[0].enabled);
+        assert!(library.text_replacement_sets[0].ignore_case);
+        assert_eq!(library.text_replacement_sets[0].rules.len(), 1);
+        assert_eq!(library.text_replacement_sets[0].rules[0].id, "rep_0");
+        assert_eq!(library.text_replacement_sets[0].rules[0].from, "foo");
+        assert_eq!(library.text_replacement_sets[0].rules[0].to, "bar");
+
+        let arrow_hotword_lib = AppConfigLibrary {
+            hotword_sets: vec![HotwordSetRecord {
+                id: UNIFIED_HOTWORDS_SET_ID.to_string(),
+                name: UNIFIED_HOTWORDS_SET_NAME.to_string(),
+                enabled: true,
+                rules: vec![HotwordRuleRecord {
+                    id: "hw_0".to_string(),
+                    text: "C++ -> Rust".to_string(),
+                }],
+            }],
+            ..Default::default()
+        };
+        let written = reconcile_dictionary_from_library("", &arrow_hotword_lib).unwrap();
+        let reparsed = parse_yaml_dictionary(&written);
+        assert_eq!(reparsed.global_terms.len(), 1);
+        assert!(!reparsed.global_terms[0].is_replacement);
+        assert_eq!(reparsed.global_terms[0].text, "C++ -> Rust");
     }
 }

@@ -1,7 +1,12 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 import { historyService } from '../../services/historyService';
-import { APP_SETTING_UPDATED_EVENT, STORE_KEY_CONFIG } from '../../services/storageService';
+import {
+  APP_SETTING_UPDATED_EVENT,
+  LOCAL_SETTINGS_EMITTER_ID,
+  STORE_KEY_CONFIG,
+  settingsStore,
+} from '../../services/storageService';
 import { DEFAULT_CONFIG, useConfigStore } from '../../stores/configStore';
 import { useHistoryStore } from '../../stores/historyStore';
 import { useTaskLedgerStore } from '../../stores/taskLedgerStore';
@@ -526,5 +531,54 @@ describe('useAgentControlSync', () => {
     expect((next.mediaServers?.[0] as unknown as Record<string, unknown>)?.apiKey).toBe(
       'emby-secret'
     );
+  });
+
+  it('ignores self-emitted app-setting-updated events matching LOCAL_SETTINGS_EMITTER_ID', async () => {
+    const initialTheme = useConfigStore.getState().config.theme;
+    const nextTheme = initialTheme === 'dark' ? 'light' : 'dark';
+    renderHook(() => useAgentControlSync());
+    await waitFor(() => {
+      expect(listeners.has(APP_SETTING_UPDATED_EVENT)).toBe(true);
+    });
+
+    await act(async () => {
+      await listeners.get(APP_SETTING_UPDATED_EVENT)?.({
+        payload: {
+          key: STORE_KEY_CONFIG,
+          value: { ...DEFAULT_CONFIG, theme: nextTheme },
+          sourceId: LOCAL_SETTINGS_EMITTER_ID,
+        },
+      });
+    });
+
+    expect(useConfigStore.getState().config.theme).toBe(initialTheme);
+  });
+
+  it('reloads authoritative config when credentialsUpdated is true', async () => {
+    const getSpy = vi.spyOn(settingsStore, 'get').mockResolvedValueOnce({
+      ...DEFAULT_CONFIG,
+      httpServerApiKey: 'reloaded-http-secret',
+    } as never);
+
+    renderHook(() => useAgentControlSync());
+    await waitFor(() => {
+      expect(listeners.has(APP_SETTING_UPDATED_EVENT)).toBe(true);
+    });
+
+    await act(async () => {
+      await listeners.get(APP_SETTING_UPDATED_EVENT)?.({
+        payload: {
+          key: STORE_KEY_CONFIG,
+          value: { httpServerApiKey: '' },
+          credentialsUpdated: true,
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(getSpy).toHaveBeenCalledWith(STORE_KEY_CONFIG);
+      expect(useConfigStore.getState().config.httpServerApiKey).toBe('reloaded-http-secret');
+    });
+    getSpy.mockRestore();
   });
 });

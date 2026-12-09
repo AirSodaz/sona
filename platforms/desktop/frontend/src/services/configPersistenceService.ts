@@ -908,6 +908,10 @@ export async function flushConfigPersistence(): Promise<void> {
   await activeFlushPromise;
 }
 
+export function hasPendingConfigPersistence(): boolean {
+  return pendingConfig !== null || pendingTimer !== undefined || activeFlushPromise !== null;
+}
+
 export function scheduleConfigPersistence(config: AppConfig): void {
   pendingConfig = config;
   pendingGeneration += 1;

@@ -298,8 +298,10 @@ describe('configPersistenceService', () => {
     expect(patchPortableConfig).toHaveBeenCalledWith({ dictionaryContent: '' });
     const latest = useConfigStore.getState().config;
     expect(latest.dictionaryContent).toBe('');
-    expect(latest.hotwordSets?.map((s) => s.id)).toEqual(['custom-hw']);
-    expect(latest.textReplacementSets).toEqual([]);
+    expect(latest.hotwordSets?.map((s) => s.id)).toEqual(['unified-hotwords', 'custom-hw']);
+    expect(latest.hotwordSets?.find((s) => s.id === 'unified-hotwords')?.rules).toEqual([]);
+    expect(latest.textReplacementSets?.map((s) => s.id)).toEqual(['unified-replacements']);
+    expect(latest.textReplacementSets?.[0]?.rules).toEqual([]);
 
     // Subsequent unrelated change must not resurrect cleared unified sets or trigger full save.
     vi.clearAllMocks();

@@ -122,7 +122,7 @@ internal fun decodeQrFromArgbPixels(
     val (paddedW, paddedH, padded) = padWhiteArgb(composited, width, height, margin)
     decodeLuminanceSource(RGBLuminanceSource(paddedW, paddedH, padded), reader)?.let { return it }
 
-    if (minOf(width, height) < 720) {
+    if (minOf(width, height) < 720 && maxOf(width, height) <= 1280) {
         val (upW, upH, upscaled) = upscaleNearestArgb(composited, width, height, scale = 2)
         val (upPadW, upPadH, upPadded) = padWhiteArgb(upscaled, upW, upH, margin = 48)
         decodeLuminanceSource(RGBLuminanceSource(upPadW, upPadH, upPadded), reader)?.let { return it }

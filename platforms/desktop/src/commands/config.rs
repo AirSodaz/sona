@@ -27,6 +27,8 @@ pub fn load_app_config(services: State<'_, DesktopServices>) -> Result<Option<Va
             CredentialCategory::LlmProvider
                 | CredentialCategory::LlmModel
                 | CredentialCategory::AsrOnline
+                | CredentialCategory::AsrBatch
+                | CredentialCategory::AsrStreaming
                 | CredentialCategory::MediaServer
                 | CredentialCategory::HttpApiServer
         ) {
@@ -297,6 +299,20 @@ fn sync_credentials_from_legacy_app_config(
         let has_http_api =
             root.contains_key("httpServerApiKey") || root.contains_key("http_server_api_key");
 
+        let present_media_server_ids: std::collections::HashSet<&str> = root
+            .get("mediaServers")
+            .or_else(|| root.get("media_servers"))
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.get("id").and_then(Value::as_str))
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+
         for status in existing_statuses {
             if extracted_ids.contains(status.entity_id.as_str()) {
                 continue;
@@ -304,7 +320,10 @@ fn sync_credentials_from_legacy_app_config(
             let belongs_to_present_section = match status.category {
                 CredentialCategory::LlmProvider | CredentialCategory::LlmModel => has_llm,
                 CredentialCategory::AsrOnline => has_asr,
-                CredentialCategory::MediaServer => has_media_servers,
+                CredentialCategory::MediaServer => {
+                    has_media_servers
+                        && !present_media_server_ids.contains(status.target_id.as_str())
+                }
                 CredentialCategory::HttpApiServer => has_http_api,
                 CredentialCategory::AsrBatch | CredentialCategory::AsrStreaming => false,
             };

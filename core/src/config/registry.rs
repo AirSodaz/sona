@@ -6,8 +6,9 @@ use super::ConfigError;
 use super::credentials::is_credential_field_key;
 use super::defaults::{DEFAULT_POLISH_PRESET_ID, DEFAULT_SUMMARY_TEMPLATE_ID};
 use super::layered::{
-    AsrProvidersPortableConfig, LlmCatalogPortableConfig, MediaServerMetadata, PortableConfig,
-    normalize_id_string, strip_secret_keys_from_value,
+    AsrProvidersPortableConfig, LlmCatalogPortableConfig, MediaServerMetadata,
+    OnlineAsrProviderPortableConfig, PortableConfig, normalize_id_string,
+    strip_secret_keys_from_value,
 };
 use crate::sync::SyncScopeConfig;
 
@@ -516,22 +517,127 @@ pub fn preserve_local_localhost_custom_provider_entries(
 fn extract_asr_providers(portable: &PortableConfig) -> Option<Value> {
     let val = serde_json::to_value(&portable.asr_providers).ok()?;
     Some(sanitize_portable_providers(&redact_sensitive_config(
-        &val, true,
+        &val, false,
     )))
 }
 
 fn apply_asr_providers(portable: &mut PortableConfig, value: &Value) -> Result<(), ConfigError> {
-    let mut incoming = redact_sensitive_config(value, true);
+    let mut incoming = redact_sensitive_config(value, false);
     strip_secret_keys_from_value(&mut incoming);
     let existing = serde_json::to_value(&portable.asr_providers).map_err(ConfigError::Json)?;
     let merged = preserve_local_localhost_providers(&existing, &incoming);
-    portable.asr_providers =
+    let mut parsed =
         serde_json::from_value::<AsrProvidersPortableConfig>(merged).map_err(ConfigError::Json)?;
+    for (legacy_key, canonical_id) in [
+        ("volcengineDoubao", "volcengine-doubao"),
+        ("volcengine_doubao", "volcengine-doubao"),
+        ("groqWhisper", "groq-whisper"),
+        ("groq_whisper", "groq-whisper"),
+    ] {
+        if let Some(legacy_val) = parsed.extra.remove(legacy_key)
+            && !parsed.online.contains_key(canonical_id)
+            && let Ok(provider) =
+                serde_json::from_value::<OnlineAsrProviderPortableConfig>(legacy_val)
+        {
+            parsed.online.insert(canonical_id.to_string(), provider);
+        }
+    }
+    portable.asr_providers = parsed;
     Ok(())
 }
 
 fn remove_asr_providers(portable: &mut PortableConfig) {
-    portable.asr_providers = AsrProvidersPortableConfig::default();
+    if apply_asr_providers(portable, &json!({ "online": {} })).is_err() {
+        portable.asr_providers = AsrProvidersPortableConfig::default();
+    }
+}
+
+fn collect_localhost_provider_ids(providers: Option<&Value>) -> BTreeSet<String> {
+    providers
+        .and_then(Value::as_object)
+        .map(|map| {
+            map.iter()
+                .filter(|(_, val)| val.as_object().is_some_and(has_localhost_endpoint))
+                .map(|(id, _)| id.clone())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn is_local_llm_model_entry(val: &Value, local_provider_ids: &BTreeSet<String>) -> bool {
+    let Some(obj) = val.as_object() else {
+        return false;
+    };
+    if has_localhost_endpoint(obj) {
+        return true;
+    }
+    obj.get("provider")
+        .and_then(Value::as_str)
+        .is_some_and(|provider_id| local_provider_ids.contains(provider_id))
+}
+
+fn collect_localhost_model_ids(
+    models: Option<&Value>,
+    local_provider_ids: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    models
+        .and_then(Value::as_object)
+        .map(|map| {
+            map.iter()
+                .filter(|(_, val)| is_local_llm_model_entry(val, local_provider_ids))
+                .map(|(id, _)| id.clone())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn preserve_local_llm_models(
+    existing_models: &Value,
+    incoming_models: &Value,
+    local_provider_ids: &BTreeSet<String>,
+) -> Value {
+    let Some(existing_map) = existing_models.as_object() else {
+        return incoming_models.clone();
+    };
+    let mut out = incoming_models.as_object().cloned().unwrap_or_default();
+    for (id, val) in existing_map {
+        if is_local_llm_model_entry(val, local_provider_ids) {
+            out.entry(id.clone()).or_insert_with(|| val.clone());
+        }
+    }
+    Value::Object(out)
+}
+
+fn preserve_local_llm_model_order(
+    existing_order: &Value,
+    incoming_order: &Value,
+    local_model_ids: &BTreeSet<String>,
+) -> Value {
+    let Some(incoming_arr) = incoming_order.as_array() else {
+        return incoming_order.clone();
+    };
+    let mut out = incoming_arr.clone();
+    let mut seen: BTreeSet<String> = out
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect();
+    if let Some(existing_arr) = existing_order.as_array() {
+        for item in existing_arr {
+            if let Some(id) = item.as_str()
+                && local_model_ids.contains(id)
+                && seen.insert(id.to_string())
+            {
+                out.push(Value::String(id.to_string()));
+            }
+        }
+    }
+    for id in local_model_ids {
+        if seen.insert(id.clone()) {
+            out.push(Value::String(id.clone()));
+        }
+    }
+    Value::Array(out)
 }
 
 fn filter_localhost_custom_providers(
@@ -572,23 +678,34 @@ fn extract_llm_providers(portable: &PortableConfig) -> Option<Value> {
     let mut out = Map::new();
     let val = serde_json::to_value(&portable.llm_catalog).ok()?;
     let obj = val.as_object()?;
-    let local_provider_ids: BTreeSet<String> = obj
-        .get("providers")
-        .and_then(Value::as_object)
-        .map(|providers| {
-            providers
-                .iter()
-                .filter(|(_, val)| val.as_object().is_some_and(has_localhost_endpoint))
-                .map(|(id, _)| id.clone())
-                .collect()
-        })
-        .unwrap_or_default();
+    let local_provider_ids = collect_localhost_provider_ids(obj.get("providers"));
+    let local_model_ids = collect_localhost_model_ids(obj.get("models"), &local_provider_ids);
 
     for key in ["providers", "customProviders", "models", "modelOrder"] {
         if let Some(entry) = obj.get(key) {
             let mut sanitized = sanitize_portable_providers(&redact_sensitive_config(entry, false));
             if key == "customProviders" && !local_provider_ids.is_empty() {
                 sanitized = filter_localhost_custom_providers(&sanitized, &local_provider_ids);
+            } else if key == "models"
+                && !local_model_ids.is_empty()
+                && let Value::Object(models_map) = sanitized
+            {
+                sanitized = Value::Object(
+                    models_map
+                        .into_iter()
+                        .filter(|(id, _)| !local_model_ids.contains(id))
+                        .collect(),
+                );
+            } else if key == "modelOrder"
+                && !local_model_ids.is_empty()
+                && let Value::Array(order) = sanitized
+            {
+                sanitized = Value::Array(
+                    order
+                        .into_iter()
+                        .filter(|item| item.as_str().is_none_or(|id| !local_model_ids.contains(id)))
+                        .collect(),
+                );
             }
             out.insert(key.to_string(), sanitized);
         }
@@ -610,6 +727,9 @@ fn apply_llm_providers(portable: &mut PortableConfig, value: &Value) -> Result<(
     let existing_val = serde_json::to_value(&portable.llm_catalog).map_err(ConfigError::Json)?;
     let mut current_map = existing_val.as_object().cloned().unwrap_or_default();
     let existing_providers_snapshot = current_map.get("providers").cloned();
+    let local_provider_ids = collect_localhost_provider_ids(existing_providers_snapshot.as_ref());
+    let local_model_ids =
+        collect_localhost_model_ids(current_map.get("models"), &local_provider_ids);
 
     for key in ["providers", "customProviders", "models", "modelOrder"] {
         let Some(incoming_entry) = incoming_map.get(key) else {
@@ -629,6 +749,14 @@ fn apply_llm_providers(portable: &mut PortableConfig, value: &Value) -> Result<(
                         existing_providers_snapshot.as_ref(),
                     )
                 }
+                "models" => {
+                    preserve_local_llm_models(existing_entry, &clean_incoming, &local_provider_ids)
+                }
+                "modelOrder" => preserve_local_llm_model_order(
+                    existing_entry,
+                    &clean_incoming,
+                    &local_model_ids,
+                ),
                 _ => clean_incoming,
             }
         } else {
@@ -644,7 +772,20 @@ fn apply_llm_providers(portable: &mut PortableConfig, value: &Value) -> Result<(
 }
 
 fn remove_llm_providers(portable: &mut PortableConfig) {
-    portable.llm_catalog = LlmCatalogPortableConfig::default();
+    let empty_custom = if portable.llm_catalog.custom_providers.is_array() {
+        json!([])
+    } else {
+        json!({})
+    };
+    let empty_payload = json!({
+        "providers": {},
+        "customProviders": empty_custom,
+        "models": {},
+        "modelOrder": []
+    });
+    if apply_llm_providers(portable, &empty_payload).is_err() {
+        portable.llm_catalog = LlmCatalogPortableConfig::default();
+    }
 }
 
 fn apply_summary_enabled(portable: &mut PortableConfig, value: &Value) -> Result<(), ConfigError> {
@@ -679,10 +820,14 @@ fn apply_summary_template_id(
         portable.text_processing.summary_template_id = DEFAULT_SUMMARY_TEMPLATE_ID.to_string();
         return Ok(());
     }
+    if value.as_str().is_some_and(|s| s.trim().is_empty()) {
+        portable.text_processing.summary_template_id = DEFAULT_SUMMARY_TEMPLATE_ID.to_string();
+        return Ok(());
+    }
     let id = normalize_legacy_template_or_preset_value(value).ok_or_else(|| {
         ConfigError::Validation {
             field: "summaryTemplateId".to_string(),
-            reason: "summaryTemplateId must be a non-empty string.".to_string(),
+            reason: "summaryTemplateId must be a string.".to_string(),
         }
     })?;
     portable.text_processing.summary_template_id = id;
@@ -694,10 +839,14 @@ fn apply_polish_preset_id(portable: &mut PortableConfig, value: &Value) -> Resul
         portable.text_processing.polish_preset_id = DEFAULT_POLISH_PRESET_ID.to_string();
         return Ok(());
     }
+    if value.as_str().is_some_and(|s| s.trim().is_empty()) {
+        portable.text_processing.polish_preset_id = DEFAULT_POLISH_PRESET_ID.to_string();
+        return Ok(());
+    }
     let id = normalize_legacy_template_or_preset_value(value).ok_or_else(|| {
         ConfigError::Validation {
             field: "polishPresetId".to_string(),
-            reason: "polishPresetId must be a non-empty string.".to_string(),
+            reason: "polishPresetId must be a string.".to_string(),
         }
     })?;
     portable.text_processing.polish_preset_id = id;
@@ -746,8 +895,24 @@ fn extract_media_servers(portable: &PortableConfig) -> Option<Value> {
 fn apply_media_servers(portable: &mut PortableConfig, value: &Value) -> Result<(), ConfigError> {
     let mut clean = redact_sensitive_config(value, false);
     strip_secret_keys_from_value(&mut clean);
-    portable.media_servers.servers =
-        serde_json::from_value::<Vec<MediaServerMetadata>>(clean).map_err(ConfigError::Json)?;
+    let Some(items) = clean.as_array() else {
+        return Err(ConfigError::Validation {
+            field: "mediaServers".to_string(),
+            reason: "mediaServers must be a JSON array.".to_string(),
+        });
+    };
+    let mut parsed = Vec::with_capacity(items.len());
+    for item in items {
+        match serde_json::from_value::<MediaServerMetadata>(item.clone()) {
+            Ok(server) => parsed.push(server),
+            Err(err) => {
+                log::warn!(
+                    "[ConfigRegistry] Skipping unrecognized/invalid mediaServer entry during remote apply: {err}"
+                );
+            }
+        }
+    }
+    portable.media_servers.servers = parsed;
     Ok(())
 }
 
@@ -896,5 +1061,104 @@ mod tests {
         );
 
         assert!((llm_entry.apply)(&mut cfg, &json!("invalid")).is_err());
+    }
+
+    #[test]
+    fn localhost_llm_models_and_order_are_filtered_on_export_and_preserved_on_apply_and_remove() {
+        let mut cfg = PortableConfig::default();
+        cfg.llm_catalog.providers.insert(
+            "ollama".to_string(),
+            super::super::layered::LlmProviderPortableConfig {
+                api_host: Some("http://localhost:11434/v1".to_string()),
+                ..Default::default()
+            },
+        );
+        cfg.llm_catalog.providers.insert(
+            "openai".to_string(),
+            super::super::layered::LlmProviderPortableConfig {
+                api_host: Some("https://api.openai.com/v1".to_string()),
+                ..Default::default()
+            },
+        );
+        cfg.llm_catalog.models.insert(
+            "ollama-llama3".to_string(),
+            json!({ "id": "ollama-llama3", "provider": "ollama", "model": "llama3" }),
+        );
+        cfg.llm_catalog.models.insert(
+            "gpt-4o".to_string(),
+            json!({ "id": "gpt-4o", "provider": "openai", "model": "gpt-4o" }),
+        );
+        cfg.llm_catalog.model_order = vec!["ollama-llama3".to_string(), "gpt-4o".to_string()];
+
+        let llm_entry = find_portable_entry_by_key("llm.providers").unwrap();
+        let exported = (llm_entry.extract)(&cfg).unwrap();
+        assert!(exported["models"].get("ollama-llama3").is_none());
+        assert!(exported["models"].get("gpt-4o").is_some());
+        assert_eq!(exported["modelOrder"], json!(["gpt-4o"]));
+
+        // Remote apply without ollama models/order preserves local ollama models and modelOrder.
+        (llm_entry.apply)(
+            &mut cfg,
+            &json!({
+                "providers": { "openai": { "apiHost": "https://api.openai.com/v1" } },
+                "models": { "gpt-4o": { "id": "gpt-4o", "provider": "openai", "model": "gpt-4o" } },
+                "modelOrder": ["gpt-4o"]
+            }),
+        )
+        .unwrap();
+        assert!(cfg.llm_catalog.models.contains_key("ollama-llama3"));
+        assert!(
+            cfg.llm_catalog
+                .model_order
+                .contains(&"ollama-llama3".to_string())
+        );
+
+        // Remote remove also preserves localhost ASR/LLM providers and models.
+        cfg.asr_providers.online.insert(
+            "local-asr".to_string(),
+            super::super::layered::OnlineAsrProviderPortableConfig {
+                batch_endpoint: Some("http://127.0.0.1:8081/asr".to_string()),
+                ..Default::default()
+            },
+        );
+        let asr_entry = find_portable_entry_by_key("asr.providers").unwrap();
+        (asr_entry.remove)(&mut cfg);
+        (llm_entry.remove)(&mut cfg);
+        assert!(cfg.asr_providers.online.contains_key("local-asr"));
+        assert!(cfg.llm_catalog.providers.contains_key("ollama"));
+        assert!(cfg.llm_catalog.models.contains_key("ollama-llama3"));
+    }
+
+    #[test]
+    fn registry_apply_handles_empty_template_ids_and_future_media_server_types() {
+        let mut cfg = PortableConfig::default();
+        let tpl_entry = find_portable_entry_by_key("summaryTemplateId").unwrap();
+        (tpl_entry.apply)(&mut cfg, &json!("   ")).unwrap();
+        assert_eq!(
+            cfg.text_processing.summary_template_id,
+            DEFAULT_SUMMARY_TEMPLATE_ID
+        );
+
+        let ms_entry = find_portable_entry_by_key("mediaServers").unwrap();
+        (ms_entry.apply)(
+            &mut cfg,
+            &json!([
+                {
+                    "id": "srv-1",
+                    "name": "Emby",
+                    "serverType": "emby",
+                    "serverUrl": "https://emby.local"
+                },
+                {
+                    "id": "srv-future",
+                    "name": "Future",
+                    "serverType": "future_media_type",
+                    "serverUrl": "https://future.local"
+                }
+            ]),
+        )
+        .unwrap();
+        assert_eq!(cfg.media_servers.servers.len(), 1);
+        assert_eq!(cfg.media_servers.servers[0].id, "srv-1");
     }
 }

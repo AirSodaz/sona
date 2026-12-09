@@ -322,8 +322,12 @@ export class BackupService {
       automationStopAttempted = true;
       await this.ports.stopAllAutomation();
       this.ports.cancelPendingAutoSave?.();
-      if (options?.restoreCredentials !== undefined) {
-        await this.ports.applyPreparedHistoryImport(prepared.importId, options.restoreCredentials);
+      const defaultRestoreCredentials = Boolean(
+        prepared.manifest?.hasCredentials || prepared.manifest?.scopes?.credentials
+      );
+      const restoreCredentials = options?.restoreCredentials ?? defaultRestoreCredentials;
+      if (options?.restoreCredentials !== undefined || defaultRestoreCredentials) {
+        await this.ports.applyPreparedHistoryImport(prepared.importId, restoreCredentials);
       } else {
         await this.ports.applyPreparedHistoryImport(prepared.importId);
       }

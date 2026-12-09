@@ -132,47 +132,64 @@ pub fn load_api_server_startup_settings(provider: &dyn PathPort) -> ServeStartup
 
 pub fn load_api_server_startup_settings_for_app<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
-) -> ServeStartupSettings {
+) -> Result<ServeStartupSettings, String> {
     let provider = TauriPathProvider::from_app(app);
     let database = crate::platform::database::try_sqlite_database(app).ok();
-    let mut settings =
-        if let Some(s) = load_sqlite_serve_startup_settings(&provider, database.clone()) {
-            s
-        } else {
-            load_app_config_for_server_with_database(&provider, database)
-                .map(|config| serve_startup_settings_from_app_config(&config))
-                .unwrap_or_default()
-        };
+    let settings = if let Some(s) = load_sqlite_serve_startup_settings(&provider, database.clone())
+    {
+        s
+    } else {
+        load_app_config_for_server_with_database(&provider, database)
+            .map(|config| serve_startup_settings_from_app_config(&config))
+            .unwrap_or_default()
+    };
     if let Some(services) = app.try_state::<DesktopServices>() {
-        match services
+        let lookup = services
             .credentials
             .get_fields_sync(CredentialCategory::HttpApiServer, "default")
-        {
-            Ok(Some(fields)) => {
-                if let Some(api_key) = fields.get("apiKey").or_else(|| fields.get("api_key"))
-                    && !api_key.trim().is_empty()
-                {
-                    settings.config.api_key = Some(api_key.clone());
-                } else {
-                    settings.config.api_key = None;
-                }
-            }
-            Ok(None) => {
+            .map_err(|err| err.to_string());
+        return apply_http_api_server_credential_lookup(settings, lookup);
+    }
+    Ok(settings)
+}
+
+fn apply_http_api_server_credential_lookup(
+    mut settings: ServeStartupSettings,
+    lookup: Result<Option<std::collections::BTreeMap<String, String>>, String>,
+) -> Result<ServeStartupSettings, String> {
+    if !settings.enabled {
+        return Ok(settings);
+    }
+    match lookup {
+        Ok(Some(fields)) => {
+            if let Some(api_key) = fields.get("apiKey").or_else(|| fields.get("api_key"))
+                && !api_key.trim().is_empty()
+            {
+                settings.config.api_key = Some(api_key.clone());
+            } else {
                 settings.config.api_key = None;
             }
-            Err(_) => {
-                if settings
-                    .config
-                    .api_key
-                    .as_deref()
-                    .is_none_or(|k| k.trim().is_empty())
-                {
-                    settings.config.api_key = None;
-                }
+            Ok(settings)
+        }
+        Ok(None) => {
+            settings.config.api_key = None;
+            Ok(settings)
+        }
+        Err(err) => {
+            if settings
+                .config
+                .api_key
+                .as_deref()
+                .is_none_or(|k| k.trim().is_empty())
+            {
+                Err(format!(
+                    "Refusing to start HTTP API server without authentication after credential store error: {err}"
+                ))
+            } else {
+                Ok(settings)
             }
         }
     }
-    settings
 }
 
 pub fn load_ffmpeg_path(provider: &dyn PathPort) -> Option<String> {
@@ -279,10 +296,17 @@ pub fn resolve_feature_llm_config_from_app_config(
                 .and_then(|s| s.get("apiHost"))
                 .and_then(|v| v.as_str())
                 .unwrap_or_default();
-            let api_key = provider_settings
+            let model_api_key = model_entry
+                .get("apiKey")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|v| !v.is_empty());
+            let provider_api_key = provider_settings
                 .and_then(|s| s.get("apiKey"))
                 .and_then(|v| v.as_str())
-                .unwrap_or_default();
+                .map(str::trim)
+                .filter(|v| !v.is_empty());
+            let api_key = model_api_key.or(provider_api_key).unwrap_or_default();
 
             let app_id = provider_settings
                 .and_then(|s| s.get("appId"))
@@ -777,5 +801,50 @@ mod tests {
                 .and_then(serde_json::Value::as_str),
             Some("dg-enc-key")
         );
+    }
+
+    #[test]
+    fn http_api_server_credential_lookup_fails_closed_when_enabled_without_key() {
+        let enabled = ServeStartupSettings {
+            enabled: true,
+            ..Default::default()
+        };
+        let err = apply_http_api_server_credential_lookup(enabled, Err("keyring locked".into()))
+            .unwrap_err();
+        assert!(err.contains("Refusing to start HTTP API server"));
+
+        let disabled = ServeStartupSettings {
+            enabled: false,
+            ..Default::default()
+        };
+        assert!(
+            apply_http_api_server_credential_lookup(disabled, Err("keyring locked".into())).is_ok()
+        );
+    }
+
+    #[test]
+    fn feature_llm_config_prefers_model_api_key_over_provider_api_key() {
+        let cfg = serde_json::json!({
+            "llmSettings": {
+                "selections": {
+                    "polishModelId": "model-1"
+                },
+                "models": {
+                    "model-1": {
+                        "provider": "openai",
+                        "model": "gpt-4o-mini",
+                        "apiKey": "sk-model-specific"
+                    }
+                },
+                "providers": {
+                    "openai": {
+                        "apiHost": "https://api.openai.com/v1",
+                        "apiKey": "sk-provider-shared"
+                    }
+                }
+            }
+        });
+        let resolved = resolve_feature_llm_config_from_app_config(&cfg, "polish").unwrap();
+        assert_eq!(resolved.api_key, "sk-model-specific");
     }
 }

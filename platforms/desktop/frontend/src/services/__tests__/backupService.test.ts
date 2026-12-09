@@ -673,4 +673,47 @@ describe('backupService', () => {
 
     expect(exported?.manifest.schemaVersion).toBe(6);
   });
+
+  it('defaults restoreCredentials to true when backup manifest includes credentials', async () => {
+    const prepared: PreparedBackupImport = {
+      importId: 'import-with-creds',
+      archivePath: '/imports/with-creds.tar.bz2',
+      manifest: {
+        ...makeManifest(),
+        schemaVersion: 6,
+        hasCredentials: true,
+        scopes: {
+          ...makeManifest().scopes,
+          credentials: true,
+        },
+        counts: {
+          ...makeManifest().counts,
+          credentials: 2,
+        },
+      },
+      config: {
+        appLanguage: 'zh',
+        theme: 'dark',
+        font: 'system',
+        streamingModelPath: '',
+        batchModelPath: '',
+        language: 'auto',
+      } as any,
+      tags: [],
+      automationRules: [],
+      automationProcessedEntries: [],
+      analyticsContent: '{"schemaVersion":1}',
+    };
+    const migratedConfig = { ...prepared.config, configVersion: 10 };
+    testContext.migrateConfigMock.mockResolvedValue({ config: migratedConfig, migrated: true });
+    testContext.settingsStoreGetMock.mockResolvedValue(migratedConfig);
+    testContext.invokeMock.mockResolvedValue(undefined);
+
+    await applyImportBackup(prepared);
+
+    expect(testContext.invokeMock).toHaveBeenCalledWith('apply_prepared_history_import', {
+      importId: 'import-with-creds',
+      restoreCredentials: true,
+    });
+  });
 });

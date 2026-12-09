@@ -1345,6 +1345,52 @@ impl DeviceConfig {
         {
             self.transcription.batch_vad_buffer_size = 5.0;
         }
+        if self
+            .transcription
+            .llm_request_timeout_seconds
+            .is_some_and(|v| !v.is_finite() || v <= 0.0)
+        {
+            self.transcription.llm_request_timeout_seconds = None;
+        }
+        if self
+            .desktop
+            .microphone_boost
+            .is_some_and(|v| !v.is_finite())
+        {
+            self.desktop.microphone_boost = None;
+        }
+        if !self.desktop.caption_window_width.is_finite() {
+            self.desktop.caption_window_width = 800.0;
+        }
+        if self
+            .desktop
+            .caption_window_x
+            .is_some_and(|v| !v.is_finite())
+        {
+            self.desktop.caption_window_x = None;
+        }
+        if self
+            .desktop
+            .caption_window_y
+            .is_some_and(|v| !v.is_finite())
+        {
+            self.desktop.caption_window_y = None;
+        }
+        if !self.desktop.caption_font_size.is_finite() {
+            self.desktop.caption_font_size = 22.0;
+        }
+        if !self.desktop.caption_translation_font_size.is_finite() {
+            self.desktop.caption_translation_font_size = 16.0;
+        }
+        if !self.desktop.caption_background_opacity.is_finite() {
+            self.desktop.caption_background_opacity = 0.72;
+        }
+        if !self.desktop.caption_stroke_width.is_finite() {
+            self.desktop.caption_stroke_width = 2.0;
+        }
+        if !self.desktop.caption_disappear_delay.is_finite() {
+            self.desktop.caption_disappear_delay = 4.0;
+        }
         if self.transcription.max_concurrent < 1 {
             self.transcription.max_concurrent = 2;
         }
@@ -1360,7 +1406,7 @@ impl DeviceConfig {
         if self.desktop.http_server_host.trim().is_empty() {
             self.desktop.http_server_host = DEFAULT_SERVE_HOST.to_string();
         }
-        if self.desktop.http_server_port <= 0 {
+        if !(1..=65535).contains(&self.desktop.http_server_port) {
             self.desktop.http_server_port = i64::from(DEFAULT_SERVE_PORT);
         }
         if self.desktop.http_server_max_concurrent < 1 {
@@ -1936,10 +1982,14 @@ pub fn split_flat_app_config(raw: &Value) -> Result<(PortableConfig, DeviceConfi
         && let Some(llm_obj) = llm_val.as_object()
     {
         let mut catalog_obj = Map::new();
-        for key in ["providers", "customProviders", "models", "modelOrder"] {
-            if let Some(val) = llm_obj.get(key) {
-                catalog_obj.insert(key.to_string(), val.clone());
+        for (key, val) in llm_obj {
+            if matches!(key.as_str(), "activeProvider" | "selections") {
+                continue;
             }
+            if matches!(key.as_str(), "providers" | "models" | "modelOrder") && val.is_null() {
+                continue;
+            }
+            catalog_obj.insert(key.clone(), val.clone());
         }
         if !catalog_obj.is_empty() {
             portable.llm_catalog =
@@ -2083,9 +2133,10 @@ pub fn split_flat_app_config(raw: &Value) -> Result<(PortableConfig, DeviceConfi
     if let Some(llm_val) = &typed.llm_settings
         && let Some(llm_obj) = llm_val.as_object()
     {
-        if let Some(active) = llm_obj.get("activeProvider").and_then(Value::as_str) {
-            device.engine_selections.llm_active_provider = Some(active.to_string());
-        }
+        device.engine_selections.llm_active_provider = llm_obj
+            .get("activeProvider")
+            .and_then(Value::as_str)
+            .map(str::to_string);
         if let Some(sels) = llm_obj.get("selections").and_then(Value::as_object) {
             device.engine_selections.llm_selections =
                 sels.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
@@ -2433,14 +2484,7 @@ pub fn compose_flat_app_config(portable: &PortableConfig, device: &DeviceConfig)
     merge_object_fields(&mut out, &device.transcription);
     merge_object_fields(&mut out, &device.local_models);
 
-    let mut desktop_map = to_object_map(&device.desktop);
-    if let Some(desktop_extra) = desktop_map.get("extra").and_then(Value::as_object).cloned() {
-        desktop_map.remove("extra");
-        for (k, v) in desktop_extra {
-            desktop_map.insert(k, v);
-        }
-    }
-    for (k, v) in desktop_map {
+    for (k, v) in to_object_map(&device.desktop) {
         out.insert(k, v);
     }
 
@@ -3040,5 +3084,48 @@ mod tests {
                 .extra
                 .contains_key("volcengineDoubao")
         );
+    }
+
+    #[test]
+    fn roundtrip_preserves_none_llm_active_provider_and_clamps_port_and_floats() {
+        let mut portable = PortableConfig::default_seeded();
+        portable
+            .llm_catalog
+            .extra
+            .insert("catalogVersion".to_string(), json!(2));
+        let mut device = DeviceConfig::default();
+        device.engine_selections.llm_active_provider = None;
+        device.desktop.http_server_port = 70_000;
+        device.desktop.caption_font_size = f64::NAN;
+        device.desktop.caption_window_x = Some(f64::INFINITY);
+        device.transcription.llm_request_timeout_seconds = Some(f64::NAN);
+        device.normalize_and_validate().unwrap();
+
+        assert_eq!(
+            device.desktop.http_server_port,
+            i64::from(DEFAULT_SERVE_PORT)
+        );
+        assert_eq!(device.desktop.caption_font_size, 22.0);
+        assert_eq!(device.desktop.caption_window_x, None);
+        assert_eq!(device.transcription.llm_request_timeout_seconds, None);
+
+        let flat = compose_flat_app_config(&portable, &device);
+        let (round_portable, round_device) = split_flat_app_config(&flat).unwrap();
+        assert_eq!(round_device.engine_selections.llm_active_provider, None);
+        assert_eq!(
+            round_portable.llm_catalog.extra.get("catalogVersion"),
+            Some(&json!(2))
+        );
+
+        let null_catalog_flat = json!({
+            "llmSettings": {
+                "activeProvider": null,
+                "providers": null,
+                "models": null,
+                "modelOrder": null
+            }
+        });
+        let (_, null_device) = split_flat_app_config(&null_catalog_flat).unwrap();
+        assert_eq!(null_device.engine_selections.llm_active_provider, None);
     }
 }

@@ -204,7 +204,9 @@ pub trait UnifiedConfigStore: Send + Sync {
         patch: &PortableConfigPatch,
         updated_at: i64,
     ) -> Result<PortableConfig, ConfigError> {
-        let mut current = self.load_portable()?.unwrap_or_default();
+        let mut current = self
+            .load_portable()?
+            .unwrap_or_else(PortableConfig::default_seeded);
         current.apply_patch(patch)?;
         self.save_portable(&current, updated_at)?;
         Ok(current)

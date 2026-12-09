@@ -392,4 +392,24 @@ class AndroidKeyStoreCredentialStoreTest {
         assertEquals(emptySet<String>(), llm.listConfiguredProviderIds())
         assertEquals(1, localChanges)
     }
+
+    @Test
+    fun `extracts primary api key from accessKey and access_key fields`() = runBlocking {
+        val store = createStore("access_key_fallback.preferences_pb")
+        store.setFields(
+            category = "asr_online",
+            targetId = "volcengine-doubao",
+            fields = mapOf("accessKey" to "volc-ak", "appId" to "app-1"),
+            updatedAtMs = 100L,
+        )
+        assertEquals("volc-ak", store.asBatchCredentialRepository().load("volcengine-doubao")?.apiKey)
+
+        store.setFields(
+            category = "asr_online",
+            targetId = "volcengine-doubao",
+            fields = mapOf("access_key" to "volc-snake-ak"),
+            updatedAtMs = 200L,
+        )
+        assertEquals("volc-snake-ak", store.asBatchCredentialRepository().load("volcengine-doubao")?.apiKey)
+    }
 }

@@ -74,6 +74,7 @@ chrono = { workspace = true }
 notify = { workspace = true }
 thiserror = { workspace = true }
 parking_lot = { workspace = true }
+zeroize = { workspace = true }
 keyring = "4.1.5"
 tauri-plugin-autostart = "2"
 

@@ -30,6 +30,7 @@ import {
   scenarioModelFieldKey,
 } from '../utils/scenarioModels';
 import {
+  hasDictionaryTerms,
   resolveEffectiveHotwordsList,
   resolveEffectiveTextReplacementSets,
   VOICE_TYPING_SCOPE_ID,
@@ -642,7 +643,7 @@ export class AsrConfigService {
       projectId,
       projectName
     );
-    if (config.dictionaryContent?.trim()) {
+    if (hasDictionaryTerms(config.dictionaryContent)) {
       return baseWords.length > 0 ? baseWords.join(',') : null;
     }
 

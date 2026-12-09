@@ -65,8 +65,12 @@ impl DesktopBackupStateRepository {
 
 impl BackupStateRepository for DesktopBackupStateRepository {
     fn snapshot(&self) -> Result<BackupDataset, BackupError> {
+        self.snapshot_for_export(true)
+    }
+
+    fn snapshot_for_export(&self, include_credentials: bool) -> Result<BackupDataset, BackupError> {
         let mut dataset = self.inner.snapshot()?;
-        if let Some(credentials) = &self.credentials {
+        if include_credentials && let Some(credentials) = &self.credentials {
             let local_creds = credentials
                 .list_records_sync()
                 .map_err(|err| BackupError::State(err.to_string()))?;
@@ -76,7 +80,7 @@ impl BackupStateRepository for DesktopBackupStateRepository {
     }
 
     fn replace_all(&self, dataset: BackupRestoreDataset) -> Result<BackupApplyResult, BackupError> {
-        let restore_credentials = dataset.restore_credentials;
+        let restore_credentials = dataset.restore_credentials && !dataset.credentials.is_empty();
         let restored_credentials = dataset.credentials;
         let mut clean_state = dataset.config_state;
         if let Ok(mut raw) =
@@ -668,7 +672,82 @@ mod tests {
             credentials: Vec::new(),
             restore_credentials: false,
         };
+        let snap_without_creds = repo.snapshot_for_export(false).unwrap();
+        assert!(snap_without_creds.credentials.is_empty());
+
         repo.replace_all(preserve_dataset).unwrap();
+        assert_eq!(
+            credentials
+                .get_fields_sync(
+                    sona_core::sync::CredentialCategory::MediaServer,
+                    "srv-restored"
+                )
+                .unwrap()
+                .and_then(|f| f.get("apiKey").cloned())
+                .as_deref(),
+            Some("emby-restored")
+        );
+
+        let empty_creds_dataset = BackupRestoreDataset {
+            import_id: "restore-empty-creds-guard".to_string(),
+            restore_credentials: true,
+            credentials: Vec::new(),
+            manifest: sona_core::backup::BackupManifest {
+                schema_version: sona_core::backup::BACKUP_SCHEMA_VERSION,
+                created_at: "2026-12-09T00:00:00.000Z".to_string(),
+                app_version: "0.10.8".to_string(),
+                history_mode: sona_core::backup::BACKUP_HISTORY_MODE.to_string(),
+                encrypted: false,
+                has_credentials: false,
+                scopes: sona_core::backup::BackupManifestScopes {
+                    config: true,
+                    workspace: true,
+                    history: true,
+                    automation: true,
+                    analytics: true,
+                    credentials: false,
+                },
+                counts: sona_core::backup::BackupManifestCounts {
+                    tags: 0,
+                    history_items: 0,
+                    transcript_files: 0,
+                    summary_files: 0,
+                    automation_rules: 0,
+                    automation_processed_entries: 0,
+                    analytics_files: 1,
+                    credentials: 0,
+                },
+            },
+            config_state: sona_core::config::AppConfigStoredState {
+                base_config_json: serde_json::json!({}).to_string(),
+                library: sona_core::config::AppConfigLibrary::default(),
+                config_version: sona_core::config::CURRENT_CONFIG_VERSION,
+                updated_at: 300,
+                startup_projection: sona_core::config::AppConfigStartupProjection {
+                    http_server_enabled: false,
+                    host: "127.0.0.1".to_string(),
+                    port: 14200,
+                    api_key: String::new(),
+                    max_concurrent: 2,
+                    max_queue_size: 100,
+                    max_upload_size_mb: 50,
+                    job_ttl_minutes: 60,
+                    max_streaming: 4,
+                    ip_whitelist: "localhost".to_string(),
+                    gpu_acceleration: "auto".to_string(),
+                },
+            },
+            tags: Vec::new(),
+            history: HistoryBackupSnapshot {
+                items: Vec::new(),
+                transcript_files: Vec::new(),
+                summary_files: Vec::new(),
+                snapshot_files: Vec::new(),
+            },
+            automation: sona_core::automation::repository::AutomationRepositoryState::default(),
+            analytics_content: "[]".to_string(),
+        };
+        repo.replace_all(empty_creds_dataset).unwrap();
         assert_eq!(
             credentials
                 .get_fields_sync(

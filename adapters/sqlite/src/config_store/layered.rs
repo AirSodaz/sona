@@ -54,7 +54,7 @@ pub(crate) fn load_portable_in_tx(
 pub(crate) fn load_portable_or_default_in_tx(
     tx: &Transaction<'_>,
 ) -> Result<PortableConfig, DatabaseError> {
-    Ok(load_portable_in_tx(tx)?.unwrap_or_default())
+    Ok(load_portable_in_tx(tx)?.unwrap_or_else(PortableConfig::default_seeded))
 }
 
 pub(crate) fn save_portable_in_tx(
@@ -214,9 +214,11 @@ pub(crate) fn sync_shadow_from_layered_in_tx(
     override_credentials: Option<&[LocalCredentialRecord]>,
 ) -> Result<(), DatabaseError> {
     let existing_row = super::app_config::load(tx)?;
+    let migration_done = crate::local_credentials::is_migration_done_conn(tx)?;
     let existing_credentials = if let Some(creds) = override_credentials {
         creds.to_vec()
-    } else if let Some(ref base) = existing_row
+    } else if !migration_done
+        && let Some(ref base) = existing_row
         && let Ok(existing_val) = serde_json::from_str::<Value>(&base.base_config_json)
     {
         extract_config_credentials(&existing_val, updated_at.max(0) as u64)

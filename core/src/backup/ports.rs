@@ -22,5 +22,12 @@ pub trait BackupArchivePort: Send + Sync {
 
 pub trait BackupStateRepository: Send + Sync {
     fn snapshot(&self) -> Result<BackupDataset, BackupError>;
+    fn snapshot_for_export(&self, include_credentials: bool) -> Result<BackupDataset, BackupError> {
+        let mut dataset = self.snapshot()?;
+        if !include_credentials {
+            dataset.credentials.clear();
+        }
+        Ok(dataset)
+    }
     fn replace_all(&self, dataset: BackupRestoreDataset) -> Result<BackupApplyResult, BackupError>;
 }

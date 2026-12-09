@@ -676,19 +676,53 @@ fn resolve_effective_translation(services: &DesktopServices) -> ResolvedTranslat
                 .and_then(|s| s.get("apiHost"))
                 .and_then(|v| v.as_str())
                 .unwrap_or_default();
-            let mut api_key = provider_settings
-                .and_then(|s| s.get("apiKey"))
+            let api_key = model_entry
+                .and_then(|e| e.get("apiKey"))
                 .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
-            if api_key.trim().is_empty()
-                && let Ok(Some(fields)) = services
-                    .credentials
-                    .get_fields_sync(sona_core::sync::CredentialCategory::LlmProvider, prov_str)
-                && let Some(secret) = fields.get("apiKey").or_else(|| fields.get("api_key"))
-            {
-                api_key = secret.clone();
-            }
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| {
+                    translation_model_id
+                        .as_deref()
+                        .and_then(|mid| {
+                            services
+                                .credentials
+                                .get_fields_sync(sona_core::sync::CredentialCategory::LlmModel, mid)
+                                .ok()
+                                .flatten()
+                        })
+                        .and_then(|fields| {
+                            fields
+                                .get("apiKey")
+                                .or_else(|| fields.get("api_key"))
+                                .cloned()
+                        })
+                        .filter(|s| !s.trim().is_empty())
+                })
+                .or_else(|| {
+                    provider_settings
+                        .and_then(|s| s.get("apiKey"))
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                })
+                .or_else(|| {
+                    services
+                        .credentials
+                        .get_fields_sync(sona_core::sync::CredentialCategory::LlmProvider, prov_str)
+                        .ok()
+                        .flatten()
+                        .and_then(|fields| {
+                            fields
+                                .get("apiKey")
+                                .or_else(|| fields.get("api_key"))
+                                .cloned()
+                        })
+                        .filter(|s| !s.trim().is_empty())
+                })
+                .unwrap_or_default();
             let model_str = model_entry
                 .and_then(|e| e.get("model"))
                 .and_then(|m| m.as_str())

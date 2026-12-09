@@ -34,6 +34,7 @@ const SYNC_RELEVANT_MUTATIONS: Record<string, true> = {
   project_reorder: true,
   automation_persist_rules: true,
   automation_persist_repository_state: true,
+  emby_login: true,
   emby_save_config: true,
   media_server_save_profile: true,
   media_server_delete_profile: true,

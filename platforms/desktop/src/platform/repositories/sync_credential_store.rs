@@ -13,15 +13,19 @@ use sona_sqlite::{
     SqliteLocalCredentialStore, SqliteTransaction, derive_keyring_account_id,
     encode_master_key_hex, generate_random_master_key, parse_master_key_str,
 };
+use zeroize::Zeroizing;
 
 use crate::platform::database::DesktopSqliteState;
 
 const CREDENTIAL_KEYRING_SERVICE: &str = "com.asoda.sona.credentials";
 const FALLBACK_KEY_FILE_NAME: &str = ".sona-credential-master.key";
 
+type ExistingCredentialsCheck = Arc<dyn Fn() -> Result<bool, String> + Send + Sync>;
+
 pub struct DesktopMasterKeyProvider {
     app_local_data_dir: PathBuf,
-    cached: Mutex<Option<[u8; 32]>>,
+    cached: Mutex<Option<Zeroizing<[u8; 32]>>>,
+    existing_credentials_check: Option<ExistingCredentialsCheck>,
 }
 
 impl DesktopMasterKeyProvider {
@@ -29,7 +33,62 @@ impl DesktopMasterKeyProvider {
         Self {
             app_local_data_dir,
             cached: Mutex::new(None),
+            existing_credentials_check: None,
         }
+    }
+
+    #[cfg_attr(test, allow(dead_code))]
+    pub fn with_sqlite(app_local_data_dir: PathBuf, sqlite: DesktopSqliteState) -> Self {
+        Self {
+            app_local_data_dir,
+            cached: Mutex::new(None),
+            existing_credentials_check: Some(Arc::new(move || {
+                let db = sqlite.current_database()?;
+                sona_sqlite::has_any_local_credentials_in_db(db.as_ref())
+                    .map_err(|err| err.to_string())
+            })),
+        }
+    }
+
+    #[cfg(test)]
+    fn with_credentials_check(
+        app_local_data_dir: PathBuf,
+        check: ExistingCredentialsCheck,
+    ) -> Self {
+        Self {
+            app_local_data_dir,
+            cached: Mutex::new(None),
+            existing_credentials_check: Some(check),
+        }
+    }
+
+    fn resolve_on_keyring_error(
+        &self,
+        fallback_path: &std::path::Path,
+        keyring_err: &SyncError,
+    ) -> Result<[u8; 32], SyncError> {
+        if !fallback_path.is_file()
+            && let Some(check) = &self.existing_credentials_check
+        {
+            match check() {
+                Ok(true) => {
+                    return Err(SyncError::SecretStore(format!(
+                        "OS Keyring unavailable ({keyring_err}) and sealed credentials already exist without a fallback key file; refusing to generate a new master key."
+                    )));
+                }
+                Ok(false) => {}
+                Err(check_err) => {
+                    return Err(SyncError::SecretStore(format!(
+                        "OS Keyring unavailable ({keyring_err}) and failed to verify whether sealed credentials exist ({check_err}); refusing to generate a new master key."
+                    )));
+                }
+            }
+        }
+        log::warn!(
+            "[Credentials] OS Keyring unavailable ({keyring_err}); using restricted fallback key file at '{}'",
+            fallback_path.display()
+        );
+        load_or_create_fallback_master_key(fallback_path)
     }
 
     fn resolve_with_env_override(
@@ -50,13 +109,7 @@ impl DesktopMasterKeyProvider {
             &fallback_path,
         ) {
             Ok(key) => Ok(key),
-            Err(keyring_err) => {
-                log::warn!(
-                    "[Credentials] OS Keyring unavailable ({keyring_err}); using restricted fallback key file at '{}'",
-                    fallback_path.display()
-                );
-                load_or_create_fallback_master_key(&fallback_path)
-            }
+            Err(keyring_err) => self.resolve_on_keyring_error(&fallback_path, &keyring_err),
         }
     }
 }
@@ -66,8 +119,8 @@ impl MasterKeyProvider for DesktopMasterKeyProvider {
         let mut guard = self.cached.lock().map_err(|_| {
             SyncError::SecretStore("Credential master key cache mutex was poisoned.".to_string())
         })?;
-        if let Some(key) = *guard {
-            return Ok(key);
+        if let Some(ref key) = *guard {
+            return Ok(**key);
         }
         let env_val = std::env::var(ENV_CREDENTIAL_MASTER_KEY)
             .ok()
@@ -78,7 +131,7 @@ impl MasterKeyProvider for DesktopMasterKeyProvider {
                     .filter(|v| !v.trim().is_empty())
             });
         let resolved = self.resolve_with_env_override(env_val)?;
-        *guard = Some(resolved);
+        *guard = Some(Zeroizing::new(resolved));
         Ok(resolved)
     }
 }
@@ -125,6 +178,9 @@ fn load_or_import_keyring_master_key(
                 return Err(SyncError::SecretStore(
                     "Keyring master key readback verification failed.".to_string(),
                 ));
+            }
+            if fallback_path.is_file() {
+                let _ = std::fs::remove_file(fallback_path);
             }
             Ok(key)
         }
@@ -322,8 +378,19 @@ fn load_or_create_windows_dpapi_master_key(path: &std::path::Path) -> Result<[u8
             tmp_path.display()
         )));
     }
-    if let Err(err) = fs::rename(&tmp_path, path) {
-        let _ = fs::remove_file(&tmp_path);
+    let link_res = match fs::hard_link(&tmp_path, path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists || path.exists() => {
+            let _ = fs::remove_file(&tmp_path);
+            return load_or_create_windows_dpapi_master_key(path);
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::Unsupported && !path.exists() => {
+            fs::rename(&tmp_path, path)
+        }
+        Err(err) => Err(err),
+    };
+    let _ = fs::remove_file(&tmp_path);
+    if let Err(err) = link_res {
         if path.exists() {
             return load_or_create_windows_dpapi_master_key(path);
         }
@@ -619,5 +686,35 @@ mod tests {
         let first = load_or_create_fallback_master_key(&fallback).unwrap();
         let second = load_or_create_fallback_master_key(&fallback).unwrap();
         assert_eq!(first, second);
+    }
+
+    #[test]
+    fn keyring_failure_fails_closed_when_credentials_exist_without_fallback_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let fallback = temp.path().join(FALLBACK_KEY_FILE_NAME);
+        let provider = DesktopMasterKeyProvider::with_credentials_check(
+            temp.path().to_path_buf(),
+            Arc::new(|| Ok(true)),
+        );
+        let err = provider
+            .resolve_on_keyring_error(&fallback, &SyncError::SecretStore("locked".into()))
+            .unwrap_err();
+        assert!(
+            matches!(err, SyncError::SecretStore(msg) if msg.contains("sealed credentials already exist"))
+        );
+        assert!(!fallback.exists());
+
+        let clean_provider = DesktopMasterKeyProvider::with_credentials_check(
+            temp.path().to_path_buf(),
+            Arc::new(|| Ok(false)),
+        );
+        let generated = clean_provider
+            .resolve_on_keyring_error(&fallback, &SyncError::SecretStore("locked".into()))
+            .unwrap();
+        assert!(fallback.is_file());
+        assert_eq!(
+            load_or_create_fallback_master_key(&fallback).unwrap(),
+            generated
+        );
     }
 }

@@ -702,3 +702,74 @@ fn apply_v4_preserves_inline_credentials_and_v6_preserves_portable_fields_withou
         "https://asr.example.com"
     );
 }
+
+#[test]
+fn restoring_credential_less_backup_with_default_flag_does_not_wipe_target_credentials() {
+    let archive = RecordingArchive::default();
+    let mut sess = session(
+        "no-creds-v6",
+        json!({
+            "configVersion": CURRENT_CONFIG_VERSION,
+            "polishKeywords": "sona"
+        }),
+    );
+    sess.manifest.has_credentials = false;
+    sess.manifest.scopes.credentials = false;
+    sess.dataset.credentials.clear();
+    archive.set_load(Ok(sess));
+    let state = RecordingState::default();
+    let service = service(&archive, &state);
+
+    service
+        .apply_prepared_import(BackupApplyPreparedImportRequest {
+            import_id: "no-creds-v6".to_string(),
+            default_rule_set_name: "Imported Rules".to_string(),
+            restore_credentials: true,
+        })
+        .unwrap();
+
+    let calls = state.restore_calls.lock().unwrap();
+    assert!(!calls[0].restore_credentials);
+    assert!(calls[0].credentials.is_empty());
+}
+
+#[test]
+fn wrapped_legacy_backup_is_unwrapped_before_migrate_app_config() {
+    let mut wrapped_v4 = session(
+        "wrapped-v4",
+        json!({
+            "sona-config": {
+                "configVersion": 1,
+                "textReplacements": [{ "id": "r1", "from": "sonna", "to": "Sona" }],
+                "hotwords": ["DeepSeek"]
+            }
+        }),
+    );
+    wrapped_v4.manifest.schema_version = sona_core::backup::BACKUP_LEGACY_SCHEMA_VERSION_V4;
+    let archive = RecordingArchive::default();
+    archive.set_load(Ok(wrapped_v4));
+    let state = RecordingState::default();
+    let service = service(&archive, &state);
+
+    service
+        .apply_prepared_import(BackupApplyPreparedImportRequest {
+            import_id: "wrapped-v4".to_string(),
+            default_rule_set_name: "Imported Rules".to_string(),
+            restore_credentials: true,
+        })
+        .unwrap();
+
+    let calls = state.restore_calls.lock().unwrap();
+    assert_eq!(
+        calls[0].config_state.library.text_replacement_sets[0].name,
+        "Imported Rules"
+    );
+    assert_eq!(
+        calls[0].config_state.library.text_replacement_sets[0].rules[0].to,
+        "Sona"
+    );
+    assert_eq!(
+        calls[0].config_state.library.hotword_sets[0].rules[0].text,
+        "DeepSeek"
+    );
+}

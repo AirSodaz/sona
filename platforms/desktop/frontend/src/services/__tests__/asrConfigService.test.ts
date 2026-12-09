@@ -3,6 +3,7 @@ import onlineAsrProviderManifest from '../../../../../../core/src/ports/online-a
 import { buildTestConfig } from '../../test-utils/configTestUtils';
 import type { AppConfig } from '../../types/config';
 import {
+  asrConfigService,
   buildModelSelectionPatch,
   createVolcengineDoubaoSelection,
   DEFAULT_VOLCENGINE_DOUBAO_ASR_CONFIG,
@@ -940,5 +941,22 @@ projects:
     const request = resolveAsrTranscriptionRequest(config, 'live');
     expect(request.hotwords).toBe('CustomWord');
     expect(request.postprocessOptions.textReplacementSets.map((s) => s.id)).toEqual(['custom-rep']);
+  });
+
+  it('does not drop pipeline customTerms on comment-only dictionaryContent', () => {
+    const config = buildAsrConfig({
+      dictionaryContent: '# Dictionary comments only\n\nprojects:\n',
+      hotwordSets: [],
+      textReplacementSets: [],
+    });
+    const words = asrConfigService.buildHotwordsWithPipeline(config, {
+      enabled: true,
+      autoPolish: false,
+      autoTranslate: false,
+      autoSummary: false,
+      autoExport: false,
+      customTerms: ['ProjectHotword', 'legacy -> ReplacementTerm'],
+    });
+    expect(words).toBe('ProjectHotword,ReplacementTerm');
   });
 });

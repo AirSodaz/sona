@@ -39,6 +39,12 @@ pub trait MasterKeyProvider: Send + Sync {
 #[derive(Clone)]
 pub struct StaticMasterKeyProvider(pub [u8; 32]);
 
+impl Drop for StaticMasterKeyProvider {
+    fn drop(&mut self) {
+        self.0.fill(0);
+    }
+}
+
 impl std::fmt::Debug for StaticMasterKeyProvider {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("StaticMasterKeyProvider([REDACTED])")
@@ -100,9 +106,7 @@ pub fn generate_random_master_key() -> Result<[u8; 32], SyncError> {
 }
 
 pub fn derive_keyring_account_id(app_data_dir: &Path) -> String {
-    let resolved = std::fs::canonicalize(app_data_dir).unwrap_or_else(|_| {
-        std::path::absolute(app_data_dir).unwrap_or_else(|_| app_data_dir.to_path_buf())
-    });
+    let resolved = canonicalize_best_effort(app_data_dir);
     let raw = resolved.to_string_lossy();
     #[cfg(windows)]
     let normalized = {
@@ -119,6 +123,31 @@ pub fn derive_keyring_account_id(app_data_dir: &Path) -> String {
     let normalized = raw;
     let hash = hex::encode(Sha256::digest(normalized.as_bytes()));
     format!("master-key-{}", &hash[..16])
+}
+
+fn canonicalize_best_effort(path: &Path) -> std::path::PathBuf {
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return canon;
+    }
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut suffix = Vec::new();
+    let mut cursor: Option<&Path> = Some(abs.as_path());
+    while let Some(current) = cursor {
+        if let Ok(canon) = std::fs::canonicalize(current) {
+            let mut out = canon;
+            for part in suffix.into_iter().rev() {
+                out.push(part);
+            }
+            return out;
+        }
+        if let Some(name) = current.file_name() {
+            suffix.push(name.to_os_string());
+            cursor = current.parent();
+        } else {
+            break;
+        }
+    }
+    abs
 }
 
 pub fn load_or_create_file_master_key(path: &Path) -> Result<[u8; 32], SyncError> {
@@ -148,7 +177,15 @@ pub fn load_or_create_file_master_key(path: &Path) -> Result<[u8; 32], SyncError
     let publish_res = fs::hard_link(&tmp_path, path);
     let _ = fs::remove_file(&tmp_path);
     match publish_res {
-        Ok(()) => Ok(*key),
+        Ok(()) => {
+            #[cfg(unix)]
+            if let Some(parent) = path.parent()
+                && let Ok(dir) = fs::File::open(parent)
+            {
+                let _ = dir.sync_all();
+            }
+            Ok(*key)
+        }
         Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists || path.exists() => {
             let existing = Zeroizing::new(fs::read_to_string(path).map_err(|read_err| {
                 SyncError::SecretStore(format!(
@@ -157,6 +194,21 @@ pub fn load_or_create_file_master_key(path: &Path) -> Result<[u8; 32], SyncError
                 ))
             })?);
             parse_master_key_str(&existing)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::Unsupported => {
+            match write_restricted_key_file(path, encoded.as_bytes()) {
+                Ok(()) => Ok(*key),
+                Err(_) if path.exists() => {
+                    let existing = Zeroizing::new(fs::read_to_string(path).map_err(|read_err| {
+                        SyncError::SecretStore(format!(
+                            "Failed to read concurrent fallback credential master key '{}': {read_err}",
+                            path.display()
+                        ))
+                    })?);
+                    parse_master_key_str(&existing)
+                }
+                Err(write_err) => Err(write_err),
+            }
         }
         Err(err) => Err(SyncError::SecretStore(format!(
             "Failed to finalize fallback credential master key '{}': {err}",
@@ -182,18 +234,14 @@ fn write_restricted_key_file(path: &Path, bytes: &[u8]) -> Result<(), SyncError>
                     path.display()
                 ))
             })?;
-        file.write_all(bytes).map_err(|err| {
-            SyncError::SecretStore(format!(
+        if let Err(err) = file.write_all(bytes).and_then(|_| file.sync_all()) {
+            drop(file);
+            let _ = fs::remove_file(path);
+            return Err(SyncError::SecretStore(format!(
                 "Failed to write temporary credential key file '{}': {err}",
                 path.display()
-            ))
-        })?;
-        file.sync_all().map_err(|err| {
-            SyncError::SecretStore(format!(
-                "Failed to sync temporary credential key file '{}': {err}",
-                path.display()
-            ))
-        })?;
+            )));
+        }
     }
     #[cfg(not(unix))]
     {
@@ -207,18 +255,14 @@ fn write_restricted_key_file(path: &Path, bytes: &[u8]) -> Result<(), SyncError>
                     path.display()
                 ))
             })?;
-        file.write_all(bytes).map_err(|err| {
-            SyncError::SecretStore(format!(
+        if let Err(err) = file.write_all(bytes).and_then(|_| file.sync_all()) {
+            drop(file);
+            let _ = fs::remove_file(path);
+            return Err(SyncError::SecretStore(format!(
                 "Failed to write temporary credential key file '{}': {err}",
                 path.display()
-            ))
-        })?;
-        file.sync_all().map_err(|err| {
-            SyncError::SecretStore(format!(
-                "Failed to sync temporary credential key file '{}': {err}",
-                path.display()
-            ))
-        })?;
+            )));
+        }
     }
     Ok(())
 }
@@ -534,11 +578,7 @@ where
         let Some(row) = self.seal_record(record)? else {
             let target_id = record.payload.target_id.trim();
             if !target_id.is_empty() {
-                let entity_id = if record.entity_id.trim().is_empty() {
-                    record.payload.category.entity_id(target_id)
-                } else {
-                    record.entity_id.clone()
-                };
+                let entity_id = record.payload.category.entity_id(target_id);
                 self.delete_sync(&entity_id)?;
             }
             return Ok(false);
@@ -564,95 +604,125 @@ where
         Ok(())
     }
 
-    /// Crash-safe one-time migration of legacy plaintext credentials from `app_config`
+    pub fn has_any_sealed_credentials_sync(&self) -> Result<bool, SyncError> {
+        has_any_local_credentials_in_db(self.db.as_ref())
+            .map_err(|err| SyncError::LocalRepository(err.to_string()))
+    }
+
+    /// Crash-safe one-time atomic migration of legacy plaintext credentials from `app_config`
     /// into encrypted `local_credentials`:
-    /// 1. Extracts all credentials from `app_config` (if present).
-    /// 2. Persists and verifies readback of every record in `local_credentials` BEFORE
-    ///    clearing secrets from `app_config`.
-    /// 3. In a single transaction, rewrites `app_config` shadow cleanly without secrets and
-    ///    records completion in `app_settings`.
+    /// 1. Executes inside a single `BEGIN IMMEDIATE` write transaction.
+    /// 2. Persists, merges missing multi-fields into any pre-existing row, and verifies readback
+    ///    of every record in `local_credentials` BEFORE clearing secrets from `app_config`.
+    /// 3. Rewrites `app_config` shadow cleanly without secrets and records completion in `app_settings`.
     pub fn migrate_legacy_app_config_credentials_sync(
         &self,
         updated_at_ms: u64,
     ) -> Result<usize, SyncError> {
-        let already_done = self
-            .db
-            .with_connection(is_migration_done_conn)
-            .map_err(|err| SyncError::LocalRepository(err.to_string()))?;
-        if already_done {
-            return Ok(0);
-        }
-
-        let legacy_row = self
-            .db
-            .with_connection(|conn| {
-                conn.query_row(
-                    "SELECT config, http_server_api_key FROM app_config WHERE id = 1",
-                    [],
-                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-                )
-                .optional()
-                .map_err(crate::DatabaseError::QueryError)
-            })
-            .map_err(|err| SyncError::LocalRepository(err.to_string()))?;
-
-        let mut migrated_count = 0usize;
-        let parsed_legacy = if let Some((raw_json, col_http_api_key)) = legacy_row {
-            let val = serde_json::from_str::<Value>(&raw_json).map_err(|err| {
-                SyncError::LocalRepository(format!(
-                    "Failed to parse legacy app_config JSON during credential migration: {err}"
-                ))
-            })?;
-            let (split_portable, split_device) = split_flat_app_config(&val).map_err(|err| {
-                SyncError::LocalRepository(format!(
-                    "Failed to split legacy app_config during credential migration: {err}"
-                ))
-            })?;
-            let mut records = extract_config_credentials(&val, updated_at_ms);
-            let trimmed_col_key = col_http_api_key.trim();
-            if !trimmed_col_key.is_empty()
-                && !records
-                    .iter()
-                    .any(|r| r.entity_id == "http_api_server::default")
-            {
-                records.push(LocalCredentialRecord {
-                    entity_id: "http_api_server::default".to_string(),
-                    payload: SyncedCredentialPayload {
-                        category: CredentialCategory::HttpApiServer,
-                        target_id: "default".to_string(),
-                        fields: BTreeMap::from([(
-                            "apiKey".to_string(),
-                            trimmed_col_key.to_string(),
-                        )]),
-                        updated_at_ms,
-                    },
-                });
-            }
-            for record in &records {
-                let existing =
-                    self.get_fields_sync(record.payload.category, &record.payload.target_id)?;
-                if existing.is_none() {
-                    self.upsert_record_sync(record)?;
-                    let verified =
-                        self.get_fields_sync(record.payload.category, &record.payload.target_id)?;
-                    if verified.as_ref() != Some(&record.payload.fields) {
-                        return Err(SyncError::LocalRepository(format!(
-                            "Credential verification failed after migrating '{}'.",
-                            record.entity_id
-                        )));
-                    }
-                    migrated_count += 1;
-                }
-            }
-            Some((split_portable, split_device))
-        } else {
-            None
-        };
-
         let updated_at_i64 = i64::try_from(updated_at_ms).unwrap_or(i64::MAX);
         self.db
             .with_rw_transaction(|tx| {
-                if let Some((split_portable, split_device)) = parsed_legacy {
+                if is_migration_done_conn(tx)? {
+                    return Ok(0);
+                }
+
+                let legacy_row = tx
+                    .query_row(
+                        "SELECT config, http_server_api_key FROM app_config WHERE id = 1",
+                        [],
+                        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                    )
+                    .optional()?;
+
+                let mut migrated_count = 0usize;
+                if let Some((raw_json, col_http_api_key)) = legacy_row {
+                    let val = serde_json::from_str::<Value>(&raw_json)?;
+                    let (split_portable, split_device) =
+                        split_flat_app_config(&val).map_err(|err| {
+                            crate::DatabaseError::Internal(format!(
+                                "Failed to split legacy app_config during credential migration: {err}"
+                            ))
+                        })?;
+                    let mut records = extract_config_credentials(&val, updated_at_ms);
+                    let trimmed_col_key = col_http_api_key.trim();
+                    if !trimmed_col_key.is_empty()
+                        && !records
+                            .iter()
+                            .any(|r| r.entity_id == "http_api_server::default")
+                    {
+                        records.push(LocalCredentialRecord {
+                            entity_id: "http_api_server::default".to_string(),
+                            payload: SyncedCredentialPayload {
+                                category: CredentialCategory::HttpApiServer,
+                                target_id: "default".to_string(),
+                                fields: BTreeMap::from([(
+                                    "apiKey".to_string(),
+                                    trimmed_col_key.to_string(),
+                                )]),
+                                updated_at_ms,
+                            },
+                        });
+                    }
+
+                    if !records.is_empty() {
+                        let subkey = self
+                            .derive_subkey()
+                            .map_err(|err| crate::DatabaseError::Internal(err.to_string()))?;
+                        for mut record in records {
+                            let existing_row: Option<(Vec<u8>, Vec<u8>)> = tx
+                                .query_row(
+                                    "SELECT nonce, ciphertext FROM local_credentials WHERE entity_id = ?1",
+                                    [&record.entity_id],
+                                    |row| Ok((row.get(0)?, row.get(1)?)),
+                                )
+                                .optional()?;
+                            if let Some((nonce, ciphertext)) = existing_row {
+                                let existing_payload = Self::open_payload_with_subkey(
+                                    &subkey,
+                                    &record.entity_id,
+                                    &nonce,
+                                    &ciphertext,
+                                )
+                                .map_err(|err| crate::DatabaseError::Internal(err.to_string()))?;
+                                let mut merged_fields = existing_payload.fields.clone();
+                                for (k, v) in record.payload.fields {
+                                    merged_fields.entry(k).or_insert(v);
+                                }
+                                if merged_fields == existing_payload.fields {
+                                    continue;
+                                }
+                                record.payload.fields = merged_fields;
+                            }
+
+                            let Some(sealed) = self
+                                .seal_record(&record)
+                                .map_err(|err| crate::DatabaseError::Internal(err.to_string()))?
+                            else {
+                                continue;
+                            };
+                            upsert_sealed_row_in_tx(tx, &sealed)?;
+                            let (stored_nonce, stored_cipher): (Vec<u8>, Vec<u8>) = tx.query_row(
+                                "SELECT nonce, ciphertext FROM local_credentials WHERE entity_id = ?1",
+                                [&sealed.entity_id],
+                                |row| Ok((row.get(0)?, row.get(1)?)),
+                            )?;
+                            let verified = Self::open_payload_with_subkey(
+                                &subkey,
+                                &sealed.entity_id,
+                                &stored_nonce,
+                                &stored_cipher,
+                            )
+                            .map_err(|err| crate::DatabaseError::Internal(err.to_string()))?;
+                            if verified.fields != record.payload.fields {
+                                return Err(crate::DatabaseError::Internal(format!(
+                                    "Credential verification failed after migrating '{}'.",
+                                    record.entity_id
+                                )));
+                            }
+                            migrated_count += 1;
+                        }
+                    }
+
                     let portable = crate::config_store::layered::load_portable_in_tx(tx)?
                         .unwrap_or(split_portable);
                     let device = crate::config_store::layered::load_device_in_tx(tx)?
@@ -671,16 +741,15 @@ where
                         Some(&[]),
                     )?;
                 }
+
                 tx.execute(
                     "INSERT INTO app_settings (key, value) VALUES (?1, 'true')
                      ON CONFLICT(key) DO UPDATE SET value = 'true'",
                     [CREDENTIAL_MIGRATION_DONE_KEY],
                 )?;
-                Ok(())
+                Ok(migrated_count)
             })
-            .map_err(|err| SyncError::LocalRepository(err.to_string()))?;
-
-        Ok(migrated_count)
+            .map_err(|err| SyncError::LocalRepository(err.to_string()))
     }
 }
 
@@ -746,7 +815,20 @@ where
     }
 }
 
-fn is_migration_done_conn(conn: &Connection) -> Result<bool, crate::DatabaseError> {
+pub fn has_any_local_credentials_in_db<D: DatabasePort>(
+    db: &D,
+) -> Result<bool, crate::DatabaseError> {
+    db.with_connection(|conn| {
+        let has_rows: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM local_credentials LIMIT 1)",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(has_rows)
+    })
+}
+
+pub(crate) fn is_migration_done_conn(conn: &Connection) -> Result<bool, crate::DatabaseError> {
     let val: Option<String> = conn
         .query_row(
             "SELECT value FROM app_settings WHERE key = ?1",
@@ -1135,6 +1217,66 @@ mod tests {
         assert_eq!(
             derive_keyring_account_id(&db_dir),
             derive_keyring_account_id(&std::fs::canonicalize(&db_dir).unwrap())
+        );
+
+        // Non-existent nested path still matches canonicalized ancestor
+        let future_dir = db_dir.join("nested-profile");
+        let expected_before = derive_keyring_account_id(&future_dir);
+        std::fs::create_dir_all(&future_dir).unwrap();
+        assert_eq!(expected_before, derive_keyring_account_id(&future_dir));
+    }
+
+    #[test]
+    fn migrate_legacy_credentials_merges_missing_multifields_into_existing_row() {
+        let (db, store) = test_store([5_u8; 32]);
+        store
+            .set_fields_sync(
+                CredentialCategory::AsrOnline,
+                "volcengine-doubao",
+                BTreeMap::from([("apiKey".to_string(), "existing-api".to_string())]),
+                100,
+            )
+            .unwrap();
+
+        let legacy_json = json!({
+            "asr": {
+                "providers": {
+                    "online": {
+                        "volcengine-doubao": {
+                            "apiKey": "old-api",
+                            "appKey": "volc-app",
+                            "accessKey": "volc-access"
+                        }
+                    }
+                }
+            }
+        });
+        db.with_rw_transaction(|tx| {
+            tx.execute(
+                "INSERT INTO app_config (id, config, config_version, updated_at, http_server_api_key)
+                 VALUES (1, ?1, 10, 500, '')",
+                [legacy_json.to_string()],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let migrated = store
+            .migrate_legacy_app_config_credentials_sync(1_000)
+            .unwrap();
+        assert_eq!(migrated, 1);
+        let merged = store
+            .get_fields_sync(CredentialCategory::AsrOnline, "volcengine-doubao")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            merged.get("apiKey").map(String::as_str),
+            Some("existing-api")
+        );
+        assert_eq!(merged.get("appKey").map(String::as_str), Some("volc-app"));
+        assert_eq!(
+            merged.get("accessKey").map(String::as_str),
+            Some("volc-access")
         );
     }
 }

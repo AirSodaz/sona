@@ -462,7 +462,6 @@ class AndroidKeyStoreCredentialStore internal constructor(
             val stagedEntries = linkedMapOf<String, AppCredentialRecord>()
 
             val llmLegacy = legacyLlmFactory()
-            val batchLegacy = legacyBatchFactory()
             try {
                 if (llmLegacy != null) {
                     val now = clockMillis()
@@ -483,23 +482,30 @@ class AndroidKeyStoreCredentialStore internal constructor(
                 }
 
                 var migratedSelectedBatchProvider: String? = null
-                if (batchLegacy != null) {
-                    val now = clockMillis()
-                    val batchConfig = batchLegacy.settings.configuration.first()
-                    migratedSelectedBatchProvider = normalizeBatchProviderStorageId(batchConfig.selectedProviderId)
-                    for (providerId in batchConfig.configuredProviderIds) {
-                        val canonicalId = OnlineAsrProviderIds.normalizeLegacyId(providerId) ?: continue
-                        val entityId = buildEntityId(CATEGORY_ASR_ONLINE, canonicalId)
-                        if (entityId in existingEntities) continue
-                        val apiKey = batchLegacy.resolver.load(providerId)?.apiKey?.takeIf { it.isNotBlank() }
-                            ?: continue
-                        stagedEntries[entityId] = AppCredentialRecord(
-                            entityId = entityId,
-                            category = CATEGORY_ASR_ONLINE,
-                            targetId = canonicalId,
-                            fields = mapOf("apiKey" to apiKey),
-                            updatedAtMs = now,
-                        )
+                LegacyBatchDataStoreLock.mutex.withLock {
+                    val batchLegacy = legacyBatchFactory()
+                    try {
+                        if (batchLegacy != null) {
+                            val now = clockMillis()
+                            val batchConfig = batchLegacy.settings.configuration.first()
+                            migratedSelectedBatchProvider = normalizeBatchProviderStorageId(batchConfig.selectedProviderId)
+                            for (providerId in batchConfig.configuredProviderIds) {
+                                val canonicalId = OnlineAsrProviderIds.normalizeLegacyId(providerId) ?: continue
+                                val entityId = buildEntityId(CATEGORY_ASR_ONLINE, canonicalId)
+                                if (entityId in existingEntities) continue
+                                val apiKey = batchLegacy.resolver.load(providerId)?.apiKey?.takeIf { it.isNotBlank() }
+                                    ?: continue
+                                stagedEntries[entityId] = AppCredentialRecord(
+                                    entityId = entityId,
+                                    category = CATEGORY_ASR_ONLINE,
+                                    targetId = canonicalId,
+                                    fields = mapOf("apiKey" to apiKey),
+                                    updatedAtMs = now,
+                                )
+                            }
+                        }
+                    } finally {
+                        batchLegacy?.close?.invoke()
                     }
                 }
 
@@ -535,7 +541,6 @@ class AndroidKeyStoreCredentialStore internal constructor(
                 legacyMigrationCompleted = true
             } finally {
                 (llmLegacy as? AndroidLlmCredentialStore)?.closeAndAwait()
-                batchLegacy?.close?.invoke()
             }
         }
     }
@@ -731,7 +736,12 @@ class AndroidKeyStoreCredentialStore internal constructor(
     }
 
     private fun extractPrimaryApiKey(fields: Map<String, String>): String? =
-        (fields["apiKey"] ?: fields["api_key"] ?: fields["accessToken"] ?: fields["token"])
+        (fields["apiKey"]
+            ?: fields["api_key"]
+            ?: fields["accessKey"]
+            ?: fields["access_key"]
+            ?: fields["accessToken"]
+            ?: fields["token"])
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
 

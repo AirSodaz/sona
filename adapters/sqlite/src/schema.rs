@@ -6,7 +6,7 @@ const MIN_SUPPORTED_SCHEMA_VERSION: i64 = 11;
 
 /// Initializes a new database at the current schema baseline or upgrades supported legacy databases.
 pub fn run_migrations(db: &Database) -> Result<(), DatabaseError> {
-    db.with_transaction(|tx| {
+    db.with_rw_transaction(|tx| {
         bootstrap_schema_version(tx)?;
         let applied_version = current_applied_schema_version(tx)?;
 
@@ -168,65 +168,76 @@ fn migrate_v18(tx: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
                 )
                 .optional()?
         {
-            match serde_json::from_str::<serde_json::Value>(&raw_json) {
-                Ok(raw_value) => match sona_core::config::split_flat_app_config(&raw_value) {
-                    Ok((portable, device)) => {
-                        let portable_json = serde_json::to_string(&portable).map_err(|err| {
-                            rusqlite::Error::ToSqlConversionFailure(Box::new(err))
-                        })?;
-                        let device_json = serde_json::to_string(&device).map_err(|err| {
-                            rusqlite::Error::ToSqlConversionFailure(Box::new(err))
-                        })?;
-                        let projection = device.startup_projection();
-                        tx.execute(
-                                "INSERT INTO config_portable (id, payload_json, schema_version, updated_at)
-                                 VALUES (1, ?1, ?2, ?3)
-                                 ON CONFLICT(id) DO NOTHING",
-                                rusqlite::params![
-                                    portable_json,
-                                    sona_core::config::CURRENT_LAYERED_CONFIG_VERSION,
-                                    updated_at,
-                                ],
-                            )?;
-                        tx.execute(
-                                "INSERT INTO config_device (
-                                    id, payload_json, schema_version, updated_at, http_server_enabled,
-                                    http_server_host, http_server_port, http_server_max_concurrent,
-                                    http_server_max_queue_size, http_server_max_upload_size_mb,
-                                    http_server_job_ttl_minutes, http_server_max_streaming,
-                                    http_server_ip_whitelist, gpu_acceleration
-                                 )
-                                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
-                                 ON CONFLICT(id) DO NOTHING",
-                                rusqlite::params![
-                                    device_json,
-                                    sona_core::config::CURRENT_LAYERED_CONFIG_VERSION,
-                                    updated_at,
-                                    projection.http_server_enabled as i64,
-                                    projection.host,
-                                    projection.port,
-                                    projection.max_concurrent,
-                                    projection.max_queue_size,
-                                    projection.max_upload_size_mb,
-                                    projection.job_ttl_minutes,
-                                    projection.max_streaming,
-                                    projection.ip_whitelist,
-                                    projection.gpu_acceleration,
-                                ],
-                            )?;
-                    }
-                    Err(err) => {
-                        log::warn!(
-                            "[SQLite v18 migration] Failed to split legacy app_config row: {err}"
-                        );
-                    }
-                },
-                Err(err) => {
-                    log::warn!(
-                        "[SQLite v18 migration] Failed to parse legacy app_config JSON: {err}"
+            let raw_value =
+                serde_json::from_str::<serde_json::Value>(&raw_json).map_err(|err| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        0,
+                        rusqlite::types::Type::Text,
+                        Box::new(err),
+                    )
+                })?;
+            let (portable, device) = match sona_core::config::split_flat_app_config(&raw_value) {
+                Ok(pair) => pair,
+                Err(_) => {
+                    let migrated = sona_core::config::migrate_app_config(
+                        Some(raw_value),
+                        "Migrated Rules".to_string(),
                     );
+                    sona_core::config::split_flat_app_config(&migrated.config).map_err(|err| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            0,
+                            rusqlite::types::Type::Text,
+                            Box::new(std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                format!(
+                                    "Failed to split legacy app_config during v18 migration: {err}"
+                                ),
+                            )),
+                        )
+                    })?
                 }
-            }
+            };
+            let portable_json = serde_json::to_string(&portable)
+                .map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?;
+            let device_json = serde_json::to_string(&device)
+                .map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?;
+            let projection = device.startup_projection();
+            tx.execute(
+                "INSERT INTO config_portable (id, payload_json, schema_version, updated_at)
+                 VALUES (1, ?1, ?2, ?3)
+                 ON CONFLICT(id) DO NOTHING",
+                rusqlite::params![
+                    portable_json,
+                    sona_core::config::CURRENT_LAYERED_CONFIG_VERSION,
+                    updated_at,
+                ],
+            )?;
+            tx.execute(
+                "INSERT INTO config_device (
+                    id, payload_json, schema_version, updated_at, http_server_enabled,
+                    http_server_host, http_server_port, http_server_max_concurrent,
+                    http_server_max_queue_size, http_server_max_upload_size_mb,
+                    http_server_job_ttl_minutes, http_server_max_streaming,
+                    http_server_ip_whitelist, gpu_acceleration
+                 )
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                 ON CONFLICT(id) DO NOTHING",
+                rusqlite::params![
+                    device_json,
+                    sona_core::config::CURRENT_LAYERED_CONFIG_VERSION,
+                    updated_at,
+                    projection.http_server_enabled as i64,
+                    projection.host,
+                    projection.port,
+                    projection.max_concurrent,
+                    projection.max_queue_size,
+                    projection.max_upload_size_mb,
+                    projection.job_ttl_minutes,
+                    projection.max_streaming,
+                    projection.ip_whitelist,
+                    projection.gpu_acceleration,
+                ],
+            )?;
         }
     }
 
@@ -248,6 +259,28 @@ fn migrate_v18(tx: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
              WHERE entity_kind IN ('\"setting\"', '\"Setting\"', 'Setting', 'setting')
                AND entity_id = ?1
                AND resolved_at IS NULL",
+        )?;
+        for entity_id in sona_core::config::RETIRED_SETTING_ENTITY_IDS {
+            stmt.execute([*entity_id])?;
+        }
+    }
+
+    if has_table(tx, "sync_entity_versions")? {
+        let mut stmt = tx.prepare_cached(
+            "DELETE FROM sync_entity_versions
+             WHERE entity_kind IN ('\"setting\"', '\"Setting\"', 'Setting', 'setting')
+               AND entity_id = ?1",
+        )?;
+        for entity_id in sona_core::config::RETIRED_SETTING_ENTITY_IDS {
+            stmt.execute([*entity_id])?;
+        }
+    }
+
+    if has_table(tx, "sync_delete_snapshots")? {
+        let mut stmt = tx.prepare_cached(
+            "DELETE FROM sync_delete_snapshots
+             WHERE entity_kind IN ('\"setting\"', '\"Setting\"', 'Setting', 'setting')
+               AND entity_id = ?1",
         )?;
         for entity_id in sona_core::config::RETIRED_SETTING_ENTITY_IDS {
             stmt.execute([*entity_id])?;
@@ -2944,6 +2977,21 @@ mod tests {
         )
         .unwrap();
 
+        tx.execute(
+            "INSERT INTO sync_entity_versions (entity_kind, entity_id, field_name, operation_json, applied_to_domain, published)
+             VALUES
+                ('\"setting\"', 'app-config::language', 'value', '{}', 1, 0),
+                ('\"setting\"', 'app-config::polishKeywords', 'value', '{}', 1, 1)",
+            [],
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO sync_delete_snapshots (entity_kind, entity_id, snapshot_json, created_at)
+             VALUES ('\"setting\"', 'app-config::language', '{}', 100)",
+            [],
+        )
+        .unwrap();
+
         migrate_v18(&tx).unwrap();
         // Verify idempotency when run a second time on already-migrated DB.
         migrate_v18(&tx).unwrap();
@@ -3014,6 +3062,33 @@ mod tests {
             )
             .unwrap();
         assert_eq!(conflict_resolved_at, Some(0));
+
+        let retired_versions_left: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM sync_entity_versions WHERE entity_id = 'app-config::language'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(retired_versions_left, 0);
+
+        let retired_snapshots_left: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM sync_delete_snapshots WHERE entity_id = 'app-config::language'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(retired_snapshots_left, 0);
+
+        let active_versions_left: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM sync_entity_versions WHERE entity_id = 'app-config::polishKeywords'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(active_versions_left, 1);
 
         tx.commit().unwrap();
     }

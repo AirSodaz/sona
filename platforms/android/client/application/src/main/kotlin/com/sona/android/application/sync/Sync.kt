@@ -515,7 +515,7 @@ fun decodeSyncPairingToken(token: String): SyncPairingPayload? {
         val dataParam = params.firstOrNull { it.startsWith("data=") } ?: return null
         val rawData = dataParam.substring(5)
         try {
-            java.net.URLDecoder.decode(rawData, "UTF-8")
+            java.net.URLDecoder.decode(rawData.replace("+", "%2B"), "UTF-8")
         } catch (_: Exception) {
             rawData
         }

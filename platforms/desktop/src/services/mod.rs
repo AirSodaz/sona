@@ -261,7 +261,10 @@ impl DesktopServicesBuilder {
                 }
                 #[cfg(not(test))]
                 {
-                    Arc::new(DesktopMasterKeyProvider::new(credential_key_dir))
+                    Arc::new(DesktopMasterKeyProvider::with_sqlite(
+                        credential_key_dir,
+                        sqlite.clone(),
+                    ))
                 }
             });
 

@@ -51,10 +51,13 @@ impl<'a> BackupService<'a> {
             ));
         }
 
-        let mut dataset = self.state.snapshot().map_err(|err| {
-            log::error!("[BackupService] export_archive failed to snapshot state: {err:?}");
-            err
-        })?;
+        let mut dataset = self
+            .state
+            .snapshot_for_export(request.include_credentials)
+            .map_err(|err| {
+                log::error!("[BackupService] export_archive failed to snapshot state: {err:?}");
+                err
+            })?;
         let now_ms = self.now_ms()?;
         if request.include_credentials {
             let scopes = request
@@ -217,6 +220,8 @@ impl<'a> BackupService<'a> {
         } else {
             Vec::new()
         };
+        let should_restore_credentials =
+            request.restore_credentials && !restored_credentials.is_empty();
         let unwrapped = config
             .get("sona-config")
             .filter(|v| v.is_object())
@@ -232,7 +237,10 @@ impl<'a> BackupService<'a> {
             || unwrapped.get("textReplacements").is_some()
             || unwrapped.get("hotwords").is_some();
         let portable_only = if needs_legacy_migration {
-            let migration = migrate_app_config(Some(config), request.default_rule_set_name.clone());
+            let migration = migrate_app_config(
+                Some(unwrapped.clone()),
+                request.default_rule_set_name.clone(),
+            );
             // Restoring v4/v5 backups never overwrites target DeviceConfig: extract Portable + Library only.
             strip_device_fields_for_portable_backup(&migration.config)?
         } else {
@@ -249,7 +257,7 @@ impl<'a> BackupService<'a> {
             automation,
             analytics_content,
             credentials: restored_credentials,
-            restore_credentials: request.restore_credentials,
+            restore_credentials: should_restore_credentials,
         })
     }
 

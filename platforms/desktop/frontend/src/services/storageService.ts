@@ -9,15 +9,22 @@ export const STORE_KEY_ACTIVE_PROJECT = 'sona-active-project-id';
 export const STORE_KEY_BACKUP_WEBDAV = 'sona-backup-webdav';
 
 export const APP_SETTING_UPDATED_EVENT = 'app-setting-updated';
+export const LOCAL_SETTINGS_EMITTER_ID = `desktop-ui-${Math.random().toString(36).slice(2, 10)}`;
 
 interface SettingUpdatePayload<T = unknown> {
   key: string;
   value: T;
+  sourceId?: string;
+  credentialsUpdated?: boolean;
 }
 
 async function emitSettingUpdated(key: string, value: unknown): Promise<void> {
   const sanitizedValue = key === STORE_KEY_CONFIG ? stripSecretsFromConfigValue(value) : value;
-  await emit(APP_SETTING_UPDATED_EVENT, { key, value: sanitizedValue });
+  await emit(APP_SETTING_UPDATED_EVENT, {
+    key,
+    value: sanitizedValue,
+    sourceId: LOCAL_SETTINGS_EMITTER_ID,
+  });
 }
 
 export const settingsStore = {

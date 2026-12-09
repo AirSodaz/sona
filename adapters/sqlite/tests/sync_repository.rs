@@ -4511,3 +4511,257 @@ fn scope_expansion_preserves_active_media_server_and_batch_reconcile_respects_hl
             .contains("OlderTerm")
     );
 }
+
+#[test]
+fn saving_device_on_fresh_db_preserves_seeded_online_asr_providers() {
+    use sona_sqlite::SqliteUnifiedConfigAdapter;
+
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let unified = SqliteUnifiedConfigAdapter::new(Arc::clone(&db), Arc::new(FixedClock));
+
+    let mut device = unified.load_device().unwrap();
+    device.general.theme = sona_core::config::AppTheme::Dark;
+    unified.save_device(device).unwrap();
+
+    let portable = unified.load_portable().unwrap();
+    assert!(
+        !portable.asr_providers.online.is_empty(),
+        "saving device config on fresh DB must preserve seeded online ASR providers"
+    );
+}
+
+#[test]
+fn invalid_remote_setting_payload_does_not_deadlock_sync_cursor() {
+    use sona_core::sync::SyncApplicationRepository;
+
+    let make_op = |op_id: &str,
+                   dev_id: &str,
+                   seq: u64,
+                   physical_ms: u64,
+                   logical: u32,
+                   kind: SyncEntityKind,
+                   entity_id: &str,
+                   field: &str,
+                   value: serde_json::Value| SyncOperation {
+        operation_id: op_id.to_string(),
+        source_device_id: dev_id.to_string(),
+        source_sequence: seq,
+        causal_context: SyncCausalContext::default(),
+        version: SyncVersion {
+            clock: HybridLogicalClock {
+                physical_ms,
+                logical,
+            },
+            device_id: dev_id.to_string(),
+            operation_id: op_id.to_string(),
+        },
+        entity: SyncEntityKey {
+            kind,
+            id: entity_id.to_string(),
+        },
+        kind: SyncOperationKind::SetField {
+            field: field.to_string(),
+            value,
+        },
+    };
+
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let full_scope = SyncScopeConfig::from_preset(SyncPresetV1::Full);
+    let repo = RealSqliteSyncRepository::initialize_with_scope(
+        Arc::clone(&db),
+        Arc::new(FixedClock),
+        "vault-a",
+        "device-a",
+        SyncPresetV1::Full,
+        &full_scope,
+    )
+    .unwrap();
+
+    repo.runtime_repository()
+        .apply_remote_segments_batch(
+            &full_scope,
+            &[SyncRemoteSegment {
+                device_id: "device-b".to_string(),
+                sequence: 1,
+                cipher_hash: "h-bad".to_string(),
+                operations: vec![make_op(
+                    "op-bad-setting",
+                    "device-b",
+                    1,
+                    500,
+                    0,
+                    SyncEntityKind::Setting,
+                    "app-config::summaryEnabled",
+                    "value",
+                    json!("not-a-boolean"),
+                )],
+            }],
+        )
+        .unwrap();
+
+    let cursor: i64 = db
+        .with_connection(|connection| {
+            connection
+                .query_row(
+                    "SELECT sequence FROM sync_device_cursors WHERE device_id = 'device-b'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(DatabaseError::from)
+        })
+        .unwrap();
+    assert_eq!(cursor, 1);
+}
+
+#[test]
+fn change_preset_between_standard_and_full_seeds_and_excludes_media_servers() {
+    use sona_sqlite::SqliteUnifiedConfigAdapter;
+
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let unified = SqliteUnifiedConfigAdapter::new(Arc::clone(&db), Arc::new(FixedClock));
+    let mut portable = unified.load_portable().unwrap();
+    portable
+        .media_servers
+        .servers
+        .push(sona_core::config::MediaServerMetadata {
+            id: "srv-1".to_string(),
+            name: "Emby".to_string(),
+            server_type: sona_core::config::MediaServerType::Emby,
+            server_url: "https://emby.local".to_string(),
+            username: None,
+            admin_user_id: None,
+            allow_invalid_certs: false,
+            created_at: 0,
+            updated_at: 0,
+        });
+    unified.save_portable(portable).unwrap();
+
+    let repo = SqliteSyncRepository::initialize(
+        Arc::clone(&db),
+        "vault-a",
+        "device-a",
+        SyncPresetV1::Standard,
+    )
+    .unwrap();
+    repo.change_preset(SyncPresetV1::Full, false).unwrap();
+
+    let full_pending = repo
+        .load_pending_operations(SyncPresetV1::Full, 256, usize::MAX)
+        .unwrap();
+    assert!(
+        full_pending
+            .iter()
+            .any(|op| op.entity.id == "app-config::mediaServers"),
+        "upgrading Standard -> Full must seed mediaServers"
+    );
+
+    let tombstones = repo.change_preset(SyncPresetV1::Standard, true).unwrap();
+    assert!(tombstones >= 1);
+    let standard_pending = repo
+        .load_pending_operations(SyncPresetV1::Standard, 256, usize::MAX)
+        .unwrap();
+    assert!(standard_pending.iter().any(|op| {
+        op.entity.id == "app-config::mediaServers"
+            && matches!(op.kind, SyncOperationKind::DeleteEntity)
+    }));
+}
+
+#[test]
+fn same_device_same_ms_dictionary_and_unified_vocab_prefers_dictionary_content() {
+    use sona_core::config::AppConfigStore;
+    use sona_core::sync::SyncApplicationRepository;
+    use sona_sqlite::{SqliteConfigStore, SqliteUnifiedConfigAdapter};
+
+    let make_op = |op_id: &str,
+                   dev_id: &str,
+                   seq: u64,
+                   physical_ms: u64,
+                   logical: u32,
+                   kind: SyncEntityKind,
+                   entity_id: &str,
+                   field: &str,
+                   value: serde_json::Value| SyncOperation {
+        operation_id: op_id.to_string(),
+        source_device_id: dev_id.to_string(),
+        source_sequence: seq,
+        causal_context: SyncCausalContext::default(),
+        version: SyncVersion {
+            clock: HybridLogicalClock {
+                physical_ms,
+                logical,
+            },
+            device_id: dev_id.to_string(),
+            operation_id: op_id.to_string(),
+        },
+        entity: SyncEntityKey {
+            kind,
+            id: entity_id.to_string(),
+        },
+        kind: SyncOperationKind::SetField {
+            field: field.to_string(),
+            value,
+        },
+    };
+
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let full_scope = SyncScopeConfig::from_preset(SyncPresetV1::Full);
+    let repo = RealSqliteSyncRepository::initialize_with_scope(
+        Arc::clone(&db),
+        Arc::new(FixedClock),
+        "vault-a",
+        "device-a",
+        SyncPresetV1::Full,
+        &full_scope,
+    )
+    .unwrap();
+
+    // Simulate a single save batch from device-b where `dictionaryContent` has logical 0
+    // and derived `unified-hotwords` has logical 1 at the exact same physical_ms.
+    // Even if `unified-hotwords` has a stale empty state, `dictionaryContent` must win.
+    repo.runtime_repository()
+        .apply_remote_segments_batch(
+            &full_scope,
+            &[SyncRemoteSegment {
+                device_id: "device-b".to_string(),
+                sequence: 1,
+                cipher_hash: "h-same-ms".to_string(),
+                operations: vec![
+                    make_op(
+                        "op-dict",
+                        "device-b",
+                        1,
+                        700,
+                        0,
+                        SyncEntityKind::Setting,
+                        "app-config::dictionaryContent",
+                        "value",
+                        json!(
+                            "- AuthoritativeTerm\n\nprojects:\n  Mobile (id:p1):\n    - ScopedTerm"
+                        ),
+                    ),
+                    make_op(
+                        "op-hw-set",
+                        "device-b",
+                        2,
+                        700,
+                        1,
+                        SyncEntityKind::VocabularySet,
+                        "hotword::unified-hotwords",
+                        "name",
+                        json!("Unified Hotwords"),
+                    ),
+                ],
+            }],
+        )
+        .unwrap();
+
+    let unified = SqliteUnifiedConfigAdapter::new(Arc::clone(&db), Arc::new(FixedClock));
+    let portable = unified.load_portable().unwrap();
+    assert!(portable.dictionary_content.contains("AuthoritativeTerm"));
+    let store = SqliteConfigStore::new(Arc::clone(&db));
+    let state = store.load_state().unwrap().unwrap();
+    assert_eq!(
+        state.library.hotword_sets[0].rules[0].text,
+        "AuthoritativeTerm"
+    );
+}

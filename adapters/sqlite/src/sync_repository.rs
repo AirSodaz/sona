@@ -606,6 +606,7 @@ impl SqliteSyncRepository {
                     }
                 }
 
+                let prev_scope = SyncScopeConfig::from_preset(current);
                 let next_scope = SyncScopeConfig::from_preset(next);
                 transaction.execute(
                     "UPDATE sync_state
@@ -620,6 +621,11 @@ impl SqliteSyncRepository {
                 if !shrinking {
                     if current == SyncPresetV1::Content && next != SyncPresetV1::Content {
                         crate::config_store::seed_sync_config_baseline_in_transaction(transaction)?;
+                    } else if current != SyncPresetV1::Content && next != SyncPresetV1::Content {
+                        crate::config_store::seed_missing_sync_config_baseline_in_transaction(
+                            transaction,
+                            &prev_scope,
+                        )?;
                     }
                     if current != SyncPresetV1::Full && next == SyncPresetV1::Full {
                         crate::automation::seed_sync_automation_baseline_in_transaction(
@@ -962,6 +968,7 @@ fn sync_entities_excluded_by_preset(
     transaction: &Transaction<'_>,
     next: SyncPresetV1,
 ) -> Result<BTreeSet<(SyncEntityKind, String)>, DatabaseError> {
+    let next_scope = SyncScopeConfig::from_preset(next);
     let mut statement = transaction.prepare_cached(
         "SELECT DISTINCT entity_kind, entity_id
          FROM sync_entity_versions
@@ -974,7 +981,12 @@ fn sync_entities_excluded_by_preset(
     for row in rows {
         let (kind_json, entity_id) = row?;
         let kind: SyncEntityKind = serde_json::from_str(&kind_json)?;
-        if !preset_allows(next, kind) {
+        if kind == SyncEntityKind::Setting
+            && sona_core::config::is_retired_setting_entity_id(&entity_id)
+        {
+            continue;
+        }
+        if !entity_field_allowed_for_scope(&next_scope, kind, &entity_id, DELETE_FIELD) {
             entities.insert((kind, entity_id));
         }
     }
@@ -2302,6 +2314,7 @@ impl SyncLocalRepository for SqliteSyncRepository {
                 operations.sort_by_key(|operation| {
                     (
                         entity_dependency_rank(operation.entity.kind),
+                        setting_dependency_rank(operation),
                         operation.entity.kind,
                         operation.entity.id.clone(),
                         operation_field(&operation.kind).to_string(),
@@ -2637,34 +2650,43 @@ fn reconcile_dictionary_after_remote_apply(
         return Ok(());
     }
 
-    let updated_at = transaction
-        .query_row(
-            "SELECT updated_at FROM config_portable WHERE id = 1",
-            [],
-            |row| row.get::<_, i64>(0),
-        )
-        .optional()?
-        .or_else(|| {
-            transaction
-                .query_row(
-                    "SELECT updated_at FROM app_config WHERE id = 1",
-                    [],
-                    |row| row.get::<_, i64>(0),
-                )
-                .ok()
-        })
-        .unwrap_or_else(|| i64::try_from(now_ms).unwrap_or(0));
+    let updated_at = if record_derived_to_outbox {
+        i64::try_from(now_ms).unwrap_or(i64::MAX)
+    } else {
+        transaction
+            .query_row(
+                "SELECT updated_at FROM config_portable WHERE id = 1",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?
+            .or_else(|| {
+                transaction
+                    .query_row(
+                        "SELECT updated_at FROM app_config WHERE id = 1",
+                        [],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .ok()
+            })
+            .unwrap_or_else(|| i64::try_from(now_ms).unwrap_or(0))
+    };
 
-    let dict_clock = tracker
-        .dictionary_content_version
-        .as_ref()
-        .map(|v| &v.clock);
-    let vocab_clock = tracker
-        .unified_vocabulary_version
-        .as_ref()
-        .map(|v| &v.clock);
+    let same_device_same_ms_as_dict = match (
+        tracker.dictionary_content_version.as_ref(),
+        tracker.unified_vocabulary_version.as_ref(),
+    ) {
+        (Some(dict_ver), Some(vocab_ver)) => {
+            dict_ver.device_id == vocab_ver.device_id
+                && dict_ver.clock.physical_ms == vocab_ver.clock.physical_ms
+        }
+        _ => false,
+    };
     let prefer_library_over_dictionary = tracker.unified_vocabulary_changed
-        && (!tracker.dictionary_content_changed || vocab_clock > dict_clock);
+        && (!tracker.dictionary_content_changed
+            || (!same_device_same_ms_as_dict
+                && tracker.unified_vocabulary_version.as_ref()
+                    > tracker.dictionary_content_version.as_ref()));
 
     if !prefer_library_over_dictionary {
         let portable = crate::config_store::layered::load_portable_or_default_in_tx(transaction)?;
@@ -2702,7 +2724,9 @@ fn reconcile_dictionary_after_remote_apply(
     }
 
     let previous_portable = crate::config_store::layered::load_portable_in_tx(transaction)?;
-    let mut portable = previous_portable.clone().unwrap_or_default();
+    let mut portable = previous_portable
+        .clone()
+        .unwrap_or_else(sona_core::config::PortableConfig::default_seeded);
     let library = crate::config_store::library::load(transaction)?;
     if let Some(next_content) =
         sona_core::vocabulary::reconcile_dictionary_from_library_with_deletes(
@@ -3912,10 +3936,7 @@ fn apply_domain_field(
         SyncEntityKind::TranscriptSnapshot => {
             apply_transcript_snapshot_field(transaction, entity_id, field, value)
         }
-        SyncEntityKind::Setting => {
-            apply_app_config_field(transaction, entity_id, field, value)?;
-            Ok(true)
-        }
+        SyncEntityKind::Setting => apply_app_config_field(transaction, entity_id, field, value),
         SyncEntityKind::SummaryTemplate => {
             apply_simple_record_field(
                 transaction,
@@ -4175,20 +4196,24 @@ fn apply_app_config_field(
     entity_id: &str,
     field: &str,
     value: &Value,
-) -> Result<(), DatabaseError> {
+) -> Result<bool, DatabaseError> {
     if sona_core::config::is_retired_setting_entity_id(entity_id) {
         require_field(field, "value")?;
-        return Ok(());
+        return Ok(true);
     }
     let Some(setting_key) = portable_setting_entity_key(entity_id) else {
-        return unsupported_field(SyncEntityKind::Setting, field);
+        return unsupported_field(SyncEntityKind::Setting, field).map(|()| false);
     };
     require_field(field, "value")?;
 
     let mut portable = crate::config_store::layered::load_portable_or_default_in_tx(transaction)?;
     if let Some(entry) = sona_core::config::find_portable_entry_by_entity_id(entity_id) {
-        (entry.apply)(&mut portable, value)
-            .map_err(|err| DatabaseError::Internal(err.to_string()))?;
+        if let Err(err) = (entry.apply)(&mut portable, value) {
+            log::warn!(
+                "[Sync] Skipping invalid remote setting '{entity_id}' to avoid cursor deadlock: {err}"
+            );
+            return Ok(false);
+        }
         if entity_id == "app-config::mediaServers"
             && portable.media_servers.active_media_server_id.is_none()
             && let Some(op_json) = transaction
@@ -4217,15 +4242,24 @@ fn apply_app_config_field(
             }
         }
     } else if sona_core::config::is_legacy_envelope_setting_key(setting_key) {
-        sona_core::config::apply_legacy_envelope_setting(&mut portable, setting_key, value)
-            .map_err(|err| DatabaseError::Internal(err.to_string()))?;
+        if let Err(err) =
+            sona_core::config::apply_legacy_envelope_setting(&mut portable, setting_key, value)
+        {
+            log::warn!(
+                "[Sync] Skipping invalid legacy setting '{entity_id}' to avoid cursor deadlock: {err}"
+            );
+            return Ok(false);
+        }
     } else {
-        return unsupported_field(SyncEntityKind::Setting, field);
+        return unsupported_field(SyncEntityKind::Setting, field).map(|()| false);
     }
 
-    portable
-        .normalize_and_validate()
-        .map_err(|err| DatabaseError::Internal(err.to_string()))?;
+    if let Err(err) = portable.normalize_and_validate() {
+        log::warn!(
+            "[Sync] Skipping setting '{entity_id}' failing PortableConfig normalization: {err}"
+        );
+        return Ok(false);
+    }
 
     let updated_at = transaction
         .query_row(
@@ -4254,7 +4288,7 @@ fn apply_app_config_field(
         updated_at,
         None,
     )?;
-    Ok(())
+    Ok(true)
 }
 
 fn remove_app_config_field(

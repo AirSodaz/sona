@@ -1,10 +1,16 @@
 import { useEffect } from 'react';
 import {
   applyExternalConfigUpdateToBaseline,
+  hasPendingConfigPersistence,
   mergeExternalConfigPreservingCredentials,
 } from '../services/configPersistenceService';
 import { historyService } from '../services/historyService';
-import { APP_SETTING_UPDATED_EVENT, STORE_KEY_CONFIG } from '../services/storageService';
+import {
+  APP_SETTING_UPDATED_EVENT,
+  LOCAL_SETTINGS_EMITTER_ID,
+  STORE_KEY_CONFIG,
+  settingsStore,
+} from '../services/storageService';
 import { documentMutationCoordinator } from '../services/task/documentMutationCoordinator';
 import {
   type AgentRecordingStatusPayload,
@@ -190,30 +196,48 @@ export function useAgentControlSync(): void {
         else unlistenMcpMutation();
 
         // 7. Listen for setting updates from Agent Control / external callers
-        const unlistenSetting = await listen<{ key: string; value: unknown }>(
-          APP_SETTING_UPDATED_EVENT,
-          (event) => {
-            if (!isMounted) return;
-            const { key, value } = event.payload ?? {};
-            if (!key) return;
-            const currentConfig = useConfigStore.getState().config;
-            if (key === STORE_KEY_CONFIG && typeof value === 'object' && value !== null) {
-              const incoming = value as Partial<AppConfig>;
-              const merged = mergeExternalConfigPreservingCredentials(currentConfig, incoming);
-              if (JSON.stringify(currentConfig) !== JSON.stringify(merged)) {
-                applyExternalConfigUpdateToBaseline(merged);
-                useConfigStore.getState().setConfig(merged);
-              }
-            } else if (!key.startsWith('sona-') && key in currentConfig) {
-              const currentVal = currentConfig[key as keyof AppConfig];
-              if (JSON.stringify(currentVal) !== JSON.stringify(value)) {
-                const updated = { ...currentConfig, [key]: value } as AppConfig;
-                applyExternalConfigUpdateToBaseline(updated);
-                useConfigStore.getState().setConfig({ [key]: value } as Partial<AppConfig>);
-              }
+        const unlistenSetting = await listen<{
+          key: string;
+          value: unknown;
+          sourceId?: string;
+          credentialsUpdated?: boolean;
+        }>(APP_SETTING_UPDATED_EVENT, (event) => {
+          if (!isMounted) return;
+          const { key, value, sourceId, credentialsUpdated } = event.payload ?? {};
+          if (!key || sourceId === LOCAL_SETTINGS_EMITTER_ID) return;
+          const currentConfig = useConfigStore.getState().config;
+          if (key === STORE_KEY_CONFIG && typeof value === 'object' && value !== null) {
+            if (credentialsUpdated === true && !hasPendingConfigPersistence()) {
+              void settingsStore
+                .get<AppConfig>(STORE_KEY_CONFIG)
+                .then((authoritative) => {
+                  if (!isMounted || !authoritative || hasPendingConfigPersistence()) return;
+                  const latest = useConfigStore.getState().config;
+                  if (JSON.stringify(latest) !== JSON.stringify(authoritative)) {
+                    applyExternalConfigUpdateToBaseline(authoritative);
+                    useConfigStore.getState().setConfig(authoritative);
+                  }
+                })
+                .catch((err) => {
+                  logger.warn('[AgentControlSync] Failed to reload authoritative config:', err);
+                });
+              return;
+            }
+            const incoming = value as Partial<AppConfig>;
+            const merged = mergeExternalConfigPreservingCredentials(currentConfig, incoming);
+            if (JSON.stringify(currentConfig) !== JSON.stringify(merged)) {
+              applyExternalConfigUpdateToBaseline(merged);
+              useConfigStore.getState().setConfig(merged);
+            }
+          } else if (!key.startsWith('sona-') && key in currentConfig) {
+            const currentVal = currentConfig[key as keyof AppConfig];
+            if (JSON.stringify(currentVal) !== JSON.stringify(value)) {
+              const updated = { ...currentConfig, [key]: value } as AppConfig;
+              applyExternalConfigUpdateToBaseline(updated);
+              useConfigStore.getState().setConfig({ [key]: value } as Partial<AppConfig>);
             }
           }
-        );
+        });
         if (isMounted) unlisteners.push(unlistenSetting);
         else unlistenSetting();
         // 8. Refresh any open non-recording transcript sessions when remote cloud sync applies changes

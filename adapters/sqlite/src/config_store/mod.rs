@@ -49,7 +49,7 @@ pub(crate) fn load_state_in_transaction(
     if portable.is_none() && device.is_none() {
         return Ok(None);
     }
-    let portable = portable.unwrap_or_default();
+    let portable = portable.unwrap_or_else(PortableConfig::default_seeded);
     let device = device.unwrap_or_default();
     let composed = compose_flat_app_config(&portable, &device);
     let mut state = app_config_stored_state_from_value(&composed, 0)
@@ -188,12 +188,49 @@ pub(crate) fn replace_portable_and_library_for_backup_in_transaction(
     library: &AppConfigLibrary,
     updated_at: i64,
 ) -> Result<(), DatabaseError> {
-    library::replace(tx, library, updated_at)?;
-    layered::save_portable_in_tx(tx, portable, updated_at)?;
-    if layered::load_device_in_tx(tx)?.is_none() {
+    let mut effective_portable = portable.clone();
+    let mut effective_library = library.clone();
+    let has_unified_sets = effective_library
+        .hotword_sets
+        .iter()
+        .any(|s| s.id == sona_core::vocabulary::UNIFIED_HOTWORDS_SET_ID && !s.rules.is_empty())
+        || effective_library.text_replacement_sets.iter().any(|s| {
+            s.id == sona_core::vocabulary::UNIFIED_REPLACEMENTS_SET_ID && !s.rules.is_empty()
+        });
+    if !effective_portable.dictionary_content.trim().is_empty() {
+        sona_core::vocabulary::reconcile_library_from_dictionary(
+            &mut effective_library,
+            &effective_portable.dictionary_content,
+        );
+    } else if has_unified_sets
+        && let Some(reconciled) = sona_core::vocabulary::reconcile_dictionary_from_library(
+            &effective_portable.dictionary_content,
+            &effective_library,
+        )
+    {
+        effective_portable.dictionary_content = reconciled;
+        effective_portable
+            .normalize_and_validate()
+            .map_err(|err| DatabaseError::Internal(err.to_string()))?;
+    }
+
+    library::replace(tx, &effective_library, updated_at)?;
+    layered::save_portable_in_tx(tx, &effective_portable, updated_at)?;
+    let has_device_row: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM config_device WHERE id = 1)",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_device_row {
         layered::save_device_in_tx(tx, preserved_device, updated_at)?;
     }
-    layered::sync_shadow_from_layered_in_tx(tx, portable, preserved_device, updated_at, Some(&[]))
+    layered::sync_shadow_from_layered_in_tx(
+        tx,
+        &effective_portable,
+        preserved_device,
+        updated_at,
+        Some(&[]),
+    )
 }
 
 fn unwrap_app_config_value_mut(raw: &mut Value) -> &mut Value {
