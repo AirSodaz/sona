@@ -158,7 +158,8 @@ fn migrate_v18(tx: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
             tx.query_row("SELECT COUNT(*) FROM config_portable", [], |row| row.get(0))?;
         let device_count: i64 =
             tx.query_row("SELECT COUNT(*) FROM config_device", [], |row| row.get(0))?;
-        if portable_count == 0 && device_count == 0
+        if portable_count == 0
+            && device_count == 0
             && let Some((raw_json, updated_at)) = tx
                 .query_row(
                     "SELECT config, updated_at FROM app_config WHERE id = 1",
@@ -169,12 +170,10 @@ fn migrate_v18(tx: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
             && let Ok(raw_value) = serde_json::from_str::<serde_json::Value>(&raw_json)
             && let Ok((portable, device)) = sona_core::config::split_flat_app_config(&raw_value)
         {
-            let portable_json = serde_json::to_string(&portable).map_err(|err| {
-                rusqlite::Error::ToSqlConversionFailure(Box::new(err))
-            })?;
-            let device_json = serde_json::to_string(&device).map_err(|err| {
-                rusqlite::Error::ToSqlConversionFailure(Box::new(err))
-            })?;
+            let portable_json = serde_json::to_string(&portable)
+                .map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?;
+            let device_json = serde_json::to_string(&device)
+                .map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?;
             let projection = device.startup_projection();
             tx.execute(
                 "INSERT INTO config_portable (id, payload_json, schema_version, updated_at)
@@ -2941,8 +2940,17 @@ mod tests {
             )
             .unwrap();
         assert_eq!(portable_updated, 4242);
-        for secret in ["sk-http-secret", "sk-openai-secret", "sk-asr-secret", "sk-emby-secret", "apiKey"] {
-            assert!(!portable_json.contains(secret), "config_portable leaked {secret}");
+        for secret in [
+            "sk-http-secret",
+            "sk-openai-secret",
+            "sk-asr-secret",
+            "sk-emby-secret",
+            "apiKey",
+        ] {
+            assert!(
+                !portable_json.contains(secret),
+                "config_portable leaked {secret}"
+            );
         }
         let portable: sona_core::config::PortableConfig =
             serde_json::from_str(&portable_json).unwrap();

@@ -80,14 +80,24 @@ impl BackupStateRepository for DesktopBackupStateRepository {
     fn replace_all(&self, dataset: BackupRestoreDataset) -> Result<BackupApplyResult, BackupError> {
         let restored_credentials = dataset.credentials;
         let mut clean_state = dataset.config_state;
-        if let Ok(mut raw) = serde_json::from_str::<serde_json::Value>(&clean_state.base_config_json)
+        if let Ok(mut raw) =
+            serde_json::from_str::<serde_json::Value>(&clean_state.base_config_json)
         {
             strip_config_credentials(&mut raw);
             if let Ok(cleaned_json) = serde_json::to_string(&raw) {
                 clean_state.base_config_json = cleaned_json;
             }
         }
-        let result = self.inner.replace_all(BackupRestoreDataset {
+        let prepared_sealed = if let Some(credentials) = &self.credentials {
+            Some(
+                credentials
+                    .seal_records_sync(&restored_credentials)
+                    .map_err(|err| BackupError::State(err.to_string()))?,
+            )
+        } else {
+            None
+        };
+        let sanitized_dataset = BackupRestoreDataset {
             import_id: dataset.import_id,
             manifest: dataset.manifest,
             config_state: clean_state,
@@ -95,20 +105,15 @@ impl BackupStateRepository for DesktopBackupStateRepository {
             history: dataset.history,
             automation: dataset.automation,
             analytics_content: dataset.analytics_content,
-            credentials: if self.credentials.is_some() {
-                Vec::new()
-            } else {
-                restored_credentials.clone()
-            },
-        })?;
-        if let Some(credentials) = &self.credentials {
-            for record in &restored_credentials {
-                credentials
-                    .upsert_record_sync(record)
-                    .map_err(|err| BackupError::State(err.to_string()))?;
-            }
-        }
-        Ok(result)
+            credentials: Vec::new(),
+        };
+        self.inner
+            .replace_all_with_tx_hook(sanitized_dataset, |tx| {
+                if let Some(sealed) = prepared_sealed.as_deref() {
+                    DesktopCredentialStore::replace_records_in_tx(tx, sealed)?;
+                }
+                Ok(())
+            })
     }
 }
 
@@ -340,7 +345,9 @@ async fn run_backup_adapter_task<T, F>(
 ) -> Result<T, String>
 where
     T: Send + 'static,
-    F: FnOnce(&FsBackupAdapter<DesktopBackupStateRepository, SystemClock>) -> Result<T, BackupError>
+    F: FnOnce(
+            &FsBackupAdapter<DesktopBackupStateRepository, SystemClock>,
+        ) -> Result<T, BackupError>
         + Send
         + 'static,
 {
@@ -457,5 +464,143 @@ mod tests {
 
         let folder = history_service.ensure_history_folder().unwrap();
         assert!(folder.ends_with(HISTORY_DIR_NAME));
+    }
+
+    #[test]
+    fn desktop_backup_restore_atomically_replaces_and_purges_stale_credentials() {
+        let temp = tempfile::tempdir().unwrap();
+        let ctx = Arc::new(sona_sqlite::SqliteApplicationContext::open(temp.path()).unwrap());
+        let sqlite = DesktopSqliteState::new(Arc::clone(&ctx));
+        let credentials = Arc::new(DesktopCredentialStore::with_key_provider(
+            sqlite.clone(),
+            Arc::new(sona_sqlite::StaticMasterKeyProvider([0x55_u8; 32])),
+        ));
+        credentials
+            .set_fields_sync(
+                sona_core::sync::CredentialCategory::LlmProvider,
+                "old-openai",
+                std::collections::BTreeMap::from([(
+                    "apiKey".to_string(),
+                    "sk-old-stale".to_string(),
+                )]),
+                100,
+            )
+            .unwrap();
+
+        let repo = DesktopBackupStateRepository::new(
+            ctx.backup_state_repository(),
+            Some(Arc::clone(&credentials)),
+        );
+
+        let restore_dataset = BackupRestoreDataset {
+            import_id: "imp-1".to_string(),
+            manifest: BackupManifest {
+                schema_version: sona_core::backup::BACKUP_SCHEMA_VERSION,
+                created_at: "2026-01-01T00:00:00.000Z".to_string(),
+                app_version: "0.10.8".to_string(),
+                history_mode: sona_core::backup::BACKUP_HISTORY_MODE.to_string(),
+                encrypted: true,
+                has_credentials: true,
+                scopes: sona_core::backup::BackupManifestScopes {
+                    config: true,
+                    workspace: true,
+                    history: true,
+                    automation: true,
+                    analytics: true,
+                    credentials: true,
+                },
+                counts: sona_core::backup::BackupManifestCounts {
+                    tags: 0,
+                    history_items: 0,
+                    transcript_files: 0,
+                    summary_files: 0,
+                    automation_rules: 0,
+                    automation_processed_entries: 0,
+                    analytics_files: 1,
+                    credentials: 1,
+                },
+            },
+            config_state: sona_core::config::AppConfigStoredState {
+                base_config_json: serde_json::json!({
+                    "mediaServers": [{
+                        "id": "srv-restored",
+                        "name": "Restored Emby",
+                        "serverType": "emby",
+                        "serverUrl": "http://127.0.0.1:8096"
+                    }]
+                })
+                .to_string(),
+                library: sona_core::config::AppConfigLibrary::default(),
+                config_version: sona_core::config::CURRENT_CONFIG_VERSION,
+                updated_at: 200,
+                startup_projection: sona_core::config::AppConfigStartupProjection {
+                    http_server_enabled: false,
+                    host: "127.0.0.1".to_string(),
+                    port: 14200,
+                    api_key: String::new(),
+                    max_concurrent: 2,
+                    max_queue_size: 100,
+                    max_upload_size_mb: 50,
+                    job_ttl_minutes: 60,
+                    max_streaming: 4,
+                    ip_whitelist: "localhost".to_string(),
+                    gpu_acceleration: "auto".to_string(),
+                },
+            },
+            tags: Vec::new(),
+            history: HistoryBackupSnapshot {
+                items: Vec::new(),
+                transcript_files: Vec::new(),
+                summary_files: Vec::new(),
+                snapshot_files: Vec::new(),
+            },
+            automation: sona_core::automation::repository::AutomationRepositoryState::default(),
+            analytics_content: "[]".to_string(),
+            credentials: vec![sona_core::sync::LocalCredentialRecord {
+                entity_id: "media_server::srv-restored".to_string(),
+                payload: sona_core::sync::SyncedCredentialPayload {
+                    category: sona_core::sync::CredentialCategory::MediaServer,
+                    target_id: "srv-restored".to_string(),
+                    fields: std::collections::BTreeMap::from([(
+                        "apiKey".to_string(),
+                        "emby-restored".to_string(),
+                    )]),
+                    updated_at_ms: 200,
+                },
+            }],
+        };
+
+        repo.replace_all(restore_dataset).unwrap();
+
+        assert_eq!(
+            credentials
+                .get_fields_sync(
+                    sona_core::sync::CredentialCategory::LlmProvider,
+                    "old-openai"
+                )
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            credentials
+                .get_fields_sync(
+                    sona_core::sync::CredentialCategory::MediaServer,
+                    "srv-restored"
+                )
+                .unwrap()
+                .and_then(|f| f.get("apiKey").cloned())
+                .as_deref(),
+            Some("emby-restored")
+        );
+        let app_cfg = ctx
+            .app_config_adapter(Arc::new(SystemClock))
+            .load_config()
+            .unwrap()
+            .unwrap();
+        assert!(
+            !serde_json::to_string(&app_cfg)
+                .unwrap()
+                .contains("emby-restored")
+        );
     }
 }

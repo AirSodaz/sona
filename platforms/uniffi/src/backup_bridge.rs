@@ -132,7 +132,7 @@ async fn run_import_archive(
                 default_rule_set_name,
                 confirm_replace,
                 password: None,
-                restore_credentials: true,
+                restore_credentials: false,
             })
             .map_err(backup_error)
     })
@@ -275,9 +275,9 @@ mod tests {
     };
 
     use super::{
-        canonical_json, export_backup_archive_json, export_backup_archive_v1,
-        import_backup_archive_json, import_backup_archive_v1, inspect_backup_archive_json,
-        inspect_backup_archive_v1,
+        SharedContextBackupStateRepository, canonical_json, export_backup_archive_json,
+        export_backup_archive_v1, import_backup_archive_json, import_backup_archive_v1,
+        inspect_backup_archive_json, inspect_backup_archive_v1,
     };
     use crate::SonaCoreBindingError;
 
@@ -891,5 +891,81 @@ mod tests {
             }
         }
         assert!(!missing_target.exists());
+    }
+
+    #[tokio::test]
+    async fn shared_context_backup_replace_all_never_writes_credentials_into_app_config() {
+        let root = tempfile::tempdir().unwrap();
+        let source_dir = root.path().join("source");
+        let destination_dir = root.path().join("destination");
+        let archive = root.path().join("creds.sona-backup");
+        fs::create_dir_all(&source_dir).unwrap();
+        fs::create_dir_all(&destination_dir).unwrap();
+        seed_five_scopes(&source_dir);
+
+        let database = Arc::new(Database::open(&source_dir).unwrap());
+        let mut cfg = legacy_config("source");
+        cfg["llmSettings"] = json!({
+            "activeProvider": "open_ai",
+            "providers": {
+                "open_ai": { "apiHost": "https://api.openai.com/v1" }
+            }
+        });
+        SqliteConfigStore::new(Arc::clone(&database))
+            .replace_state(app_config_stored_state_from_value(&cfg, 1).unwrap())
+            .unwrap();
+        drop(database);
+
+        let manifest_json = export_backup_archive_json(
+            path_arg(&source_dir),
+            path_arg(&archive),
+            TEST_APP_VERSION.to_string(),
+        )
+        .await
+        .unwrap();
+        let manifest: BackupManifest = canonical_output(&manifest_json);
+
+        import_backup_archive_json(
+            path_arg(&destination_dir),
+            path_arg(&archive),
+            "Imported Rules".to_string(),
+            true,
+        )
+        .await
+        .unwrap();
+
+        let source = snapshot(&source_dir);
+        let dataset = sona_core::backup::BackupRestoreDataset {
+            import_id: "uniffi-cred-isolation".to_string(),
+            manifest,
+            config_state: app_config_stored_state_from_value(&source.config, 2).unwrap(),
+            tags: source.tags,
+            history: source.history,
+            automation: source.automation,
+            analytics_content: source.analytics_content,
+            credentials: vec![sona_core::sync::LocalCredentialRecord {
+                entity_id: "llm_provider::open_ai".to_string(),
+                payload: sona_core::sync::SyncedCredentialPayload {
+                    category: sona_core::sync::CredentialCategory::LlmProvider,
+                    target_id: "open_ai".to_string(),
+                    fields: std::collections::BTreeMap::from([(
+                        "apiKey".to_string(),
+                        "sk-uniffi-must-not-enter-app-config".to_string(),
+                    )]),
+                    updated_at_ms: 99,
+                },
+            }],
+        };
+
+        SharedContextBackupStateRepository::new(path_arg(&destination_dir))
+            .replace_all(dataset)
+            .unwrap();
+
+        let dest_db = Arc::new(Database::open(&destination_dir).unwrap());
+        let serialized = SqliteConfigStore::new(dest_db)
+            .load_base_config_json()
+            .unwrap()
+            .unwrap();
+        assert!(!serialized.contains("sk-uniffi-must-not-enter-app-config"));
     }
 }

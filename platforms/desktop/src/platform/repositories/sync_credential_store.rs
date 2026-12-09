@@ -9,9 +9,9 @@ use sona_core::sync::{
     CredentialCategory, LocalCredentialRecord, SyncCredentialStorePort, SyncError,
 };
 use sona_sqlite::{
-    ENV_CREDENTIAL_MASTER_KEY, MasterKeyProvider, SqliteLocalCredentialStore,
-    derive_keyring_account_id, encode_master_key_hex, generate_random_master_key,
-    load_or_create_file_master_key, parse_master_key_str,
+    ENV_CREDENTIAL_MASTER_KEY, MasterKeyProvider, SealedCredentialRow, SqliteLocalCredentialStore,
+    SqliteTransaction, derive_keyring_account_id, encode_master_key_hex,
+    generate_random_master_key, parse_master_key_str,
 };
 
 use crate::platform::database::DesktopSqliteState;
@@ -32,7 +32,10 @@ impl DesktopMasterKeyProvider {
         }
     }
 
-    fn resolve_with_env_override(&self, env_override: Option<String>) -> Result<[u8; 32], SyncError> {
+    fn resolve_with_env_override(
+        &self,
+        env_override: Option<String>,
+    ) -> Result<[u8; 32], SyncError> {
         if let Some(raw_env) = env_override
             && !raw_env.trim().is_empty()
         {
@@ -48,7 +51,14 @@ impl DesktopMasterKeyProvider {
                     "[Credentials] OS Keyring unavailable ({keyring_err}); using restricted fallback key file at '{}'",
                     fallback_path.display()
                 );
-                load_or_create_file_master_key(&fallback_path)
+                #[cfg(windows)]
+                {
+                    load_or_create_windows_dpapi_master_key(&fallback_path)
+                }
+                #[cfg(not(windows))]
+                {
+                    sona_sqlite::load_or_create_file_master_key(&fallback_path)
+                }
             }
         }
     }
@@ -184,6 +194,210 @@ impl DesktopCredentialStore {
         self.store()?
             .migrate_legacy_app_config_credentials_sync(updated_at_ms)
     }
+
+    pub fn seal_records_sync(
+        &self,
+        records: &[LocalCredentialRecord],
+    ) -> Result<Vec<SealedCredentialRow>, SyncError> {
+        self.store()?.seal_records(records)
+    }
+
+    pub fn replace_records_in_tx(
+        tx: &SqliteTransaction<'_>,
+        sealed: &[SealedCredentialRow],
+    ) -> Result<(), sona_sqlite::DatabaseError> {
+        SqliteLocalCredentialStore::<sona_sqlite::Database>::replace_all_sealed_in_tx(tx, sealed)
+    }
+}
+
+#[cfg(windows)]
+fn load_or_create_windows_dpapi_master_key(path: &std::path::Path) -> Result<[u8; 32], SyncError> {
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+    use std::fs;
+    use std::io::Write;
+
+    const DPAPI_PREFIX: &str = "dpapi:";
+
+    if path.is_file() {
+        let raw = fs::read_to_string(path).map_err(|err| {
+            SyncError::SecretStore(format!(
+                "Failed to read DPAPI credential master key '{}': {err}",
+                path.display()
+            ))
+        })?;
+        let trimmed = raw.trim();
+        if let Some(encoded) = trimmed.strip_prefix(DPAPI_PREFIX) {
+            let encrypted = BASE64_STANDARD.decode(encoded.trim()).map_err(|err| {
+                SyncError::SecretStore(format!(
+                    "Invalid base64 DPAPI credential master key '{}': {err}",
+                    path.display()
+                ))
+            })?;
+            let mut decrypted = dpapi_unprotect(&encrypted)?;
+            let parsed = if decrypted.len() == 32 {
+                let mut key = [0_u8; 32];
+                key.copy_from_slice(&decrypted);
+                Ok(key)
+            } else {
+                std::str::from_utf8(&decrypted)
+                    .map_err(|err| {
+                        SyncError::SecretStore(format!("Invalid UTF-8 in DPAPI key: {err}"))
+                    })
+                    .and_then(parse_master_key_str)
+            };
+            decrypted.fill(0);
+            return parsed;
+        }
+
+        // Migrate legacy plaintext hex/base64 fallback key into Windows DPAPI wrapping.
+        let migrated_key = parse_master_key_str(trimmed)?;
+        let protected = dpapi_protect(&migrated_key)?;
+        let payload = format!("{DPAPI_PREFIX}{}", BASE64_STANDARD.encode(protected));
+        let tmp_path = path.with_extension(format!("key.tmp.{}", uuid::Uuid::new_v4()));
+        let write_res = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&tmp_path)
+            .and_then(|mut f| f.write_all(payload.as_bytes()).and_then(|_| f.sync_all()))
+            .and_then(|_| fs::rename(&tmp_path, path));
+        if let Err(err) = write_res {
+            let _ = fs::remove_file(&tmp_path);
+            log::warn!(
+                "[Credentials] Failed to migrate fallback key '{}' to DPAPI format: {err}",
+                path.display()
+            );
+        }
+        return Ok(migrated_key);
+    }
+
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|err| {
+            SyncError::SecretStore(format!(
+                "Failed to create credential key directory '{}': {err}",
+                parent.display()
+            ))
+        })?;
+    }
+
+    let key = generate_random_master_key()?;
+    let protected = dpapi_protect(&key)?;
+    let payload = format!("{DPAPI_PREFIX}{}", BASE64_STANDARD.encode(protected));
+    let tmp_path = path.with_extension(format!("key.tmp.{}", uuid::Uuid::new_v4()));
+    let write_res = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&tmp_path)
+        .and_then(|mut f| f.write_all(payload.as_bytes()).and_then(|_| f.sync_all()));
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(SyncError::SecretStore(format!(
+            "Failed to create temporary DPAPI credential key file '{}': {err}",
+            tmp_path.display()
+        )));
+    }
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        if path.exists() {
+            return load_or_create_windows_dpapi_master_key(path);
+        }
+        return Err(SyncError::SecretStore(format!(
+            "Failed to finalize DPAPI credential key file '{}': {err}",
+            path.display()
+        )));
+    }
+    Ok(key)
+}
+
+#[cfg(windows)]
+fn dpapi_protect(plaintext: &[u8]) -> Result<Vec<u8>, SyncError> {
+    use windows::Win32::Foundation::{HLOCAL, LocalFree};
+    use windows::Win32::Security::Cryptography::{
+        CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData,
+    };
+
+    struct LocalAllocGuard(*mut u8);
+    impl Drop for LocalAllocGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    let _ = LocalFree(Some(HLOCAL(self.0.cast())));
+                }
+            }
+        }
+    }
+
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: u32::try_from(plaintext.len()).map_err(|_| {
+            SyncError::SecretStore("DPAPI plaintext length exceeds Windows limit.".to_string())
+        })?,
+        pbData: plaintext.as_ptr().cast_mut(),
+    };
+    let mut output = CRYPT_INTEGER_BLOB::default();
+    unsafe {
+        CryptProtectData(
+            &input,
+            windows::core::PCWSTR::null(),
+            None,
+            None,
+            None,
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut output,
+        )
+    }
+    .map_err(|err| SyncError::SecretStore(format!("Windows CryptProtectData failed: {err}")))?;
+    let _guard = LocalAllocGuard(output.pbData);
+    let len = usize::try_from(output.cbData).map_err(|_| {
+        SyncError::SecretStore("DPAPI output length conversion failed.".to_string())
+    })?;
+    let bytes = unsafe { std::slice::from_raw_parts(output.pbData, len) }.to_vec();
+    Ok(bytes)
+}
+
+#[cfg(windows)]
+fn dpapi_unprotect(ciphertext: &[u8]) -> Result<Vec<u8>, SyncError> {
+    use windows::Win32::Foundation::{HLOCAL, LocalFree};
+    use windows::Win32::Security::Cryptography::{
+        CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptUnprotectData,
+    };
+
+    struct LocalAllocGuard(*mut u8, usize);
+    impl Drop for LocalAllocGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    std::ptr::write_bytes(self.0, 0, self.1);
+                    let _ = LocalFree(Some(HLOCAL(self.0.cast())));
+                }
+            }
+        }
+    }
+
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: u32::try_from(ciphertext.len()).map_err(|_| {
+            SyncError::SecretStore("DPAPI ciphertext length exceeds Windows limit.".to_string())
+        })?,
+        pbData: ciphertext.as_ptr().cast_mut(),
+    };
+    let mut output = CRYPT_INTEGER_BLOB::default();
+    unsafe {
+        CryptUnprotectData(
+            &input,
+            None,
+            None,
+            None,
+            None,
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut output,
+        )
+    }
+    .map_err(|err| SyncError::SecretStore(format!("Windows CryptUnprotectData failed: {err}")))?;
+    let len = usize::try_from(output.cbData).map_err(|_| {
+        SyncError::SecretStore("DPAPI output length conversion failed.".to_string())
+    })?;
+    let _guard = LocalAllocGuard(output.pbData, len);
+    let bytes = unsafe { std::slice::from_raw_parts(output.pbData, len) }.to_vec();
+    Ok(bytes)
 }
 
 #[async_trait]
@@ -310,7 +524,11 @@ mod tests {
 
         // Plaintext secret must NEVER leak into app_config, config_portable, or config_device.
         let app_cfg = adapter.load_config().unwrap().unwrap();
-        assert!(!serde_json::to_string(&app_cfg).unwrap().contains("sk-test-123"));
+        assert!(
+            !serde_json::to_string(&app_cfg)
+                .unwrap()
+                .contains("sk-test-123")
+        );
         let unified = ctx.unified_config_adapter(Arc::new(SystemClock));
         assert!(
             !serde_json::to_string(&unified.load_portable().unwrap())
@@ -339,5 +557,26 @@ mod tests {
         let hex_key = encode_master_key_hex(&expected);
         let resolved = provider.resolve_with_env_override(Some(hex_key)).unwrap();
         assert_eq!(resolved, expected);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_dpapi_fallback_key_roundtrips_and_migrates_legacy_hex() {
+        let temp = tempfile::tempdir().unwrap();
+        let dpapi_path = temp.path().join(".sona-dpapi.key");
+        let generated = load_or_create_windows_dpapi_master_key(&dpapi_path).unwrap();
+        let raw_written = std::fs::read_to_string(&dpapi_path).unwrap();
+        assert!(raw_written.starts_with("dpapi:"));
+        assert!(!raw_written.contains(&encode_master_key_hex(&generated)));
+        let reloaded = load_or_create_windows_dpapi_master_key(&dpapi_path).unwrap();
+        assert_eq!(reloaded, generated);
+
+        let legacy_path = temp.path().join(".sona-legacy.key");
+        let legacy_key = [0xCD_u8; 32];
+        std::fs::write(&legacy_path, encode_master_key_hex(&legacy_key)).unwrap();
+        let migrated = load_or_create_windows_dpapi_master_key(&legacy_path).unwrap();
+        assert_eq!(migrated, legacy_key);
+        let migrated_raw = std::fs::read_to_string(&legacy_path).unwrap();
+        assert!(migrated_raw.starts_with("dpapi:"));
     }
 }

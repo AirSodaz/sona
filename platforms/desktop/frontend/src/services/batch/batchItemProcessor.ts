@@ -11,9 +11,9 @@ import { extractErrorMessage } from '../../utils/errorUtils';
 import type { ExportFormat } from '../../utils/exportFormats';
 import { logger } from '../../utils/logger';
 import { getScenarioLanguage } from '../../utils/scenarioModels';
-import { applyTextReplacements, extractReplacementsFromTerms } from '../../utils/textProcessing';
+import { applyTextReplacements } from '../../utils/textProcessing';
 import { normalizeTranscriptSegments } from '../../utils/transcriptTiming';
-import { getTermsForProject, parseYamlDictionary } from '../../utils/yamlDictionaryParser';
+import { resolveEffectivePipelineReplacementSets } from '../../utils/yamlDictionaryParser';
 import { asrConfigService, isLlamaCppBatchRequest } from '../asrConfigService';
 import { exportService } from '../exportService';
 import { historyService } from '../historyService';
@@ -73,43 +73,12 @@ function resolveEffectiveReplacementSets(
   pipeline: { replacementSetIds?: string[]; customTerms?: string[] },
   projectId?: string | null
 ): TextReplacementRuleSet[] {
-  const effectiveReplacementSets: TextReplacementRuleSet[] = [];
-  if (config.dictionaryContent?.trim()) {
-    const parsed = parseYamlDictionary(config.dictionaryContent);
-    const terms = getTermsForProject(parsed, projectId ?? undefined);
-    if (terms.replacements.length > 0) {
-      effectiveReplacementSets.push({
-        id: 'unified-dictionary-replacements',
-        name: 'Unified Dictionary',
-        enabled: true,
-        ignoreCase: false,
-        rules: terms.replacements.map((r, i) => ({
-          id: `rep_${i}`,
-          from: r.from,
-          to: r.to,
-        })),
-      });
-    }
-  } else {
-    if (pipeline.replacementSetIds && pipeline.replacementSetIds.length > 0) {
-      const globalSets = config.textReplacementSets ?? [];
-      for (const setId of pipeline.replacementSetIds) {
-        const found = globalSets.find((s) => s.id === setId);
-        if (found) effectiveReplacementSets.push(found);
-      }
-    }
-    const customReplacements = extractReplacementsFromTerms(pipeline.customTerms);
-    if (customReplacements.length > 0) {
-      effectiveReplacementSets.push({
-        id: 'pipeline-custom-terms',
-        name: 'Project Terms',
-        enabled: true,
-        ignoreCase: false,
-        rules: customReplacements,
-      });
-    }
-  }
-  return effectiveReplacementSets;
+  return resolveEffectivePipelineReplacementSets(
+    config.dictionaryContent,
+    config.textReplacementSets,
+    pipeline,
+    projectId
+  );
 }
 
 export class BatchItemProcessor {
@@ -548,7 +517,7 @@ export class BatchItemProcessor {
           exportFileNamePrefix: item.exportFileNamePrefix || pipeline.exportFileNamePrefix,
         },
         exportMode: pipeline.exportMode ?? item.exportConfig?.mode,
-        globalConfig: { ...config, dictionaryContent: undefined },
+        globalConfig: { ...config, dictionaryContent: '', textReplacementSets: [] },
         baseFileName: this.buildAutomationExportBaseName(item),
         onProgress: (stage, progress) => {
           callbacks.updateStatus(

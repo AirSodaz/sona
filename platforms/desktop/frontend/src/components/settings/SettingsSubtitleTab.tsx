@@ -560,14 +560,15 @@ export function VoiceTypingHistorySection(): React.JSX.Element {
       defaultValue: 'Voice Typing',
     });
 
-    // 1. Add to unified dictionary under voice typing scope
-    const currentDict = config.dictionaryContent?.trim()
-      ? config.dictionaryContent
-      : serializeToYamlDictionary(
-          config.hotwordSets || [],
-          config.textReplacementSets || [],
-          projects
-        );
+    // Update unified dictionary under voice typing scope; Rust SQLite reconciles Library sets atomically
+    const currentDict =
+      config.dictionaryContent !== undefined
+        ? config.dictionaryContent
+        : serializeToYamlDictionary(
+            config.hotwordSets || [],
+            config.textReplacementSets || [],
+            projects
+          );
 
     const nextDict = addTermToYamlDictionary(
       currentDict,
@@ -576,35 +577,8 @@ export function VoiceTypingHistorySection(): React.JSX.Element {
       projects
     );
 
-    // 2. Also keep hotwordSets updated for backwards compatibility
-    const existingSets = config.hotwordSets || [];
-    let updated = false;
-
-    const nextSets = existingSets.map((set) => {
-      if (set.enabled && !updated) {
-        updated = true;
-        return {
-          ...set,
-          rules: [...set.rules, { id: `hw_${Date.now()}`, text: trimmed }],
-        };
-      }
-      return set;
-    });
-
-    if (!updated) {
-      nextSets.push({
-        id: `hw_set_${Date.now()}`,
-        name: t('settings.voice_typing_hotwords_set_name', {
-          defaultValue: 'Voice Typing Hotwords',
-        }),
-        enabled: true,
-        rules: [{ id: `hw_${Date.now()}`, text: trimmed }],
-      });
-    }
-
     updateConfig({
       dictionaryContent: nextDict,
-      hotwordSets: nextSets,
     });
     setAddedHotwordId(id);
     setTimeout(() => setAddedHotwordId((current) => (current === id ? null : current)), 1500);

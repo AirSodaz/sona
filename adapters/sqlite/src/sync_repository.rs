@@ -1215,7 +1215,11 @@ fn materialize_newly_enabled_remote_versions(
             )?;
         }
     }
-    reconcile_dictionary_after_remote_apply(transaction, &tracker, self_clock_fallback_ms(transaction))?;
+    reconcile_dictionary_after_remote_apply(
+        transaction,
+        &tracker,
+        self_clock_fallback_ms(transaction),
+    )?;
     Ok(())
 }
 
@@ -2579,15 +2583,17 @@ impl DictionaryReconcileTracker {
                     }
                 }
             }
-            SyncEntityKind::VocabularyRule => {
-                if operation.entity.id.starts_with("hotword::unified-hotwords::")
+            SyncEntityKind::VocabularyRule
+                if operation
+                    .entity
+                    .id
+                    .starts_with("hotword::unified-hotwords::")
                     || operation
                         .entity
                         .id
-                        .starts_with("text_replacement::unified-replacements::")
-                {
-                    self.unified_vocabulary_changed = true;
-                }
+                        .starts_with("text_replacement::unified-replacements::") =>
+            {
+                self.unified_vocabulary_changed = true;
             }
             _ => {}
         }
@@ -2596,9 +2602,11 @@ impl DictionaryReconcileTracker {
 
 fn self_clock_fallback_ms(transaction: &Transaction<'_>) -> u64 {
     transaction
-        .query_row("SELECT hlc_physical FROM sync_state WHERE id = 1", [], |row| {
-            row.get::<_, i64>(0)
-        })
+        .query_row(
+            "SELECT hlc_physical FROM sync_state WHERE id = 1",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
         .ok()
         .and_then(|v| u64::try_from(v).ok())
         .unwrap_or(0)
@@ -2614,15 +2622,19 @@ fn reconcile_dictionary_after_remote_apply(
     }
 
     let updated_at = transaction
-        .query_row("SELECT updated_at FROM config_portable WHERE id = 1", [], |row| {
-            row.get::<_, i64>(0)
-        })
+        .query_row(
+            "SELECT updated_at FROM config_portable WHERE id = 1",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
         .optional()?
         .or_else(|| {
             transaction
-                .query_row("SELECT updated_at FROM app_config WHERE id = 1", [], |row| {
-                    row.get::<_, i64>(0)
-                })
+                .query_row(
+                    "SELECT updated_at FROM app_config WHERE id = 1",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
                 .ok()
         })
         .unwrap_or_else(|| i64::try_from(now_ms).unwrap_or(0));
@@ -2654,12 +2666,14 @@ fn reconcile_dictionary_after_remote_apply(
 
     let mut portable = crate::config_store::layered::load_portable_or_default_in_tx(transaction)?;
     let library = crate::config_store::library::load(transaction)?;
-    if let Some(next_content) = sona_core::vocabulary::reconcile_dictionary_from_library_with_deletes(
-        &portable.dictionary_content,
-        &library,
-        tracker.unified_hotwords_deleted,
-        tracker.unified_replacements_deleted,
-    ) {
+    if let Some(next_content) =
+        sona_core::vocabulary::reconcile_dictionary_from_library_with_deletes(
+            &portable.dictionary_content,
+            &library,
+            tracker.unified_hotwords_deleted,
+            tracker.unified_replacements_deleted,
+        )
+    {
         portable.dictionary_content = next_content;
         portable
             .normalize_and_validate()
@@ -3058,6 +3072,17 @@ fn load_entity_version(
         load_entity_version_with_state(transaction, entity_kind, entity_id, field_name)?
             .map(|(op, _, _)| op),
     )
+}
+
+pub(crate) fn has_active_setting_value_in_tx(
+    transaction: &Transaction<'_>,
+    entity_id: &str,
+) -> Result<bool, DatabaseError> {
+    let kind_json = entity_kind_json(SyncEntityKind::Setting)?;
+    if load_entity_version(transaction, &kind_json, entity_id, DELETE_FIELD)?.is_some() {
+        return Ok(false);
+    }
+    Ok(load_entity_version(transaction, &kind_json, entity_id, "value")?.is_some())
 }
 
 fn load_entity_version_with_state(
@@ -4129,15 +4154,19 @@ fn apply_app_config_field(
         .map_err(|err| DatabaseError::Internal(err.to_string()))?;
 
     let updated_at = transaction
-        .query_row("SELECT updated_at FROM config_portable WHERE id = 1", [], |row| {
-            row.get::<_, i64>(0)
-        })
+        .query_row(
+            "SELECT updated_at FROM config_portable WHERE id = 1",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
         .optional()?
         .or_else(|| {
             transaction
-                .query_row("SELECT updated_at FROM app_config WHERE id = 1", [], |row| {
-                    row.get::<_, i64>(0)
-                })
+                .query_row(
+                    "SELECT updated_at FROM app_config WHERE id = 1",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
                 .ok()
         })
         .unwrap_or(0);
@@ -4179,9 +4208,11 @@ fn remove_app_config_field(
         .map_err(|err| DatabaseError::Internal(err.to_string()))?;
 
     let updated_at = transaction
-        .query_row("SELECT updated_at FROM config_portable WHERE id = 1", [], |row| {
-            row.get::<_, i64>(0)
-        })
+        .query_row(
+            "SELECT updated_at FROM config_portable WHERE id = 1",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
         .optional()?
         .unwrap_or(0);
     crate::config_store::layered::save_portable_in_tx(transaction, &portable, updated_at)?;

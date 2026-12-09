@@ -233,4 +233,76 @@ describe('configPersistenceService', () => {
     expect(patchDeviceConfig).not.toHaveBeenCalled();
     expect(setCredentialFields).not.toHaveBeenCalled();
   });
+
+  it('emits granular localModels and desktop patches containing only changed fields', async () => {
+    const base: AppConfig = {
+      ...DEFAULT_CONFIG,
+      captionWindowWidth: 800,
+      captionFontSize: 24,
+      streamingModelPath: 'C:/models/old-stream',
+      batchModelPath: 'C:/models/old-batch',
+    };
+    useConfigStore.getState().setConfig(base);
+    setPersistedConfigBaseline(base);
+
+    await persistConfigImmediately({
+      captionWindowWidth: 960,
+      streamingModelPath: 'C:/models/new-stream',
+    });
+
+    expect(patchDeviceConfig).toHaveBeenCalledTimes(1);
+    expect(patchDeviceConfig).toHaveBeenCalledWith({
+      localModels: { streamingModelPath: 'C:/models/new-stream' },
+      desktop: { captionWindowWidth: 960 },
+    });
+    expect(patchPortableConfig).not.toHaveBeenCalled();
+  });
+
+  it('syncs unified-hotwords and unified-replacements in Zustand when dictionaryContent changes', async () => {
+    const base: AppConfig = {
+      ...DEFAULT_CONFIG,
+      dictionaryContent: '- OldWord\n- old -> Old',
+      hotwordSets: [
+        {
+          id: 'unified-hotwords',
+          name: 'Unified Hotwords',
+          enabled: true,
+          rules: [{ id: 'old-hw', text: 'OldWord' }],
+        },
+        {
+          id: 'custom-hw',
+          name: 'Custom Hotwords',
+          enabled: true,
+          rules: [{ id: 'c-1', text: 'CustomTerm' }],
+        },
+      ],
+      textReplacementSets: [
+        {
+          id: 'unified-replacements',
+          name: 'Unified Replacements',
+          enabled: true,
+          ignoreCase: false,
+          rules: [{ id: 'old-rep', from: 'old', to: 'Old' }],
+        },
+      ],
+    };
+    useConfigStore.getState().setConfig(base);
+    setPersistedConfigBaseline(base);
+
+    await persistConfigImmediately({
+      dictionaryContent: '',
+    });
+
+    expect(patchPortableConfig).toHaveBeenCalledWith({ dictionaryContent: '' });
+    const latest = useConfigStore.getState().config;
+    expect(latest.dictionaryContent).toBe('');
+    expect(latest.hotwordSets?.map((s) => s.id)).toEqual(['custom-hw']);
+    expect(latest.textReplacementSets).toEqual([]);
+
+    // Subsequent unrelated change must not resurrect cleared unified sets or trigger full save.
+    vi.clearAllMocks();
+    await persistConfigImmediately({ theme: 'dark' });
+    expect(settingsStore.set).not.toHaveBeenCalled();
+    expect(patchDeviceConfig).toHaveBeenCalledWith({ general: { theme: 'dark' } });
+  });
 });

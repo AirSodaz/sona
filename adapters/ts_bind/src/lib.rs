@@ -30,15 +30,15 @@ pub use sona_core::backup::{
 };
 pub use sona_core::config::{
     AndroidDeviceConfig, AndroidReadingPreferences, AppAsrConfig, AppAsrModelSelection,
-    AppAsrProviderConfig, AppAsrSelections, AppConfig, AppFont, AppLanguagePreference,
-    AppLogLevel, AppTheme, AsrProvidersPortableConfig, CredentialStatus, DesktopDeviceConfig,
-    DeviceConfig, DeviceConfigPatch, EngineSelectionsDeviceConfig, EngineSelectionsDevicePatch,
-    GeneralDeviceConfig, GeneralDevicePatch, GpuAcceleration, HotwordRuleRecord,
-    HotwordSetRecord, LlmCatalogPortableConfig, LlmProviderPortableConfig, LocalModelsDeviceConfig,
-    MediaServerMetadata, MediaServerType, MediaServersPortableConfig, MediaServersPortablePatch,
-    NetworkDeviceConfig, NetworkDevicePatch, OnlineAsrProviderPortableConfig,
-    PolishKeywordSetRecord, PolishPresetRecord, PortableConfig, PortableConfigPatch,
-    ProjectsViewMode, SummaryTemplateRecord, TextProcessingPortableConfig,
+    AppAsrProviderConfig, AppAsrSelections, AppConfig, AppFont, AppLanguagePreference, AppLogLevel,
+    AppTheme, AsrProvidersPortableConfig, CredentialStatus, DesktopDeviceConfig,
+    DesktopDevicePatch, DeviceConfig, DeviceConfigPatch, EngineSelectionsDeviceConfig,
+    EngineSelectionsDevicePatch, GeneralDeviceConfig, GeneralDevicePatch, GpuAcceleration,
+    HotwordRuleRecord, HotwordSetRecord, LlmCatalogPortableConfig, LlmProviderPortableConfig,
+    LocalModelsDeviceConfig, LocalModelsDevicePatch, MediaServerMetadata, MediaServerType,
+    MediaServersPortableConfig, MediaServersPortablePatch, NetworkDeviceConfig, NetworkDevicePatch,
+    OnlineAsrProviderPortableConfig, PolishKeywordSetRecord, PolishPresetRecord, PortableConfig,
+    PortableConfigPatch, ProjectsViewMode, SummaryTemplateRecord, TextProcessingPortableConfig,
     TextProcessingPortablePatch, TextReplacementRuleRecord, TextReplacementSetRecord,
     TranscriptionDeviceConfig, TranscriptionDevicePatch, VoiceTypingContextRuleRecord,
     VoiceTypingMode, VoiceTypingPlacement, VoiceTypingPlatformAppsRecord,
@@ -705,6 +705,8 @@ pub fn desktop_types() -> specta::Types {
         .register::<NetworkDevicePatch>()
         .register::<TranscriptionDevicePatch>()
         .register::<EngineSelectionsDevicePatch>()
+        .register::<LocalModelsDevicePatch>()
+        .register::<DesktopDevicePatch>()
         .register::<DeviceConfigPatch>()
         .register::<LlmProviderStrategy>()
         .register::<LlmConfig>()
@@ -1010,6 +1012,8 @@ const EXPORTED_CORE_TYPE_NAMES: &[&str] = &[
     "NetworkDevicePatch",
     "TranscriptionDevicePatch",
     "EngineSelectionsDevicePatch",
+    "LocalModelsDevicePatch",
+    "DesktopDevicePatch",
     "DeviceConfigPatch",
     "MessageRole",
     "StandardMessage",

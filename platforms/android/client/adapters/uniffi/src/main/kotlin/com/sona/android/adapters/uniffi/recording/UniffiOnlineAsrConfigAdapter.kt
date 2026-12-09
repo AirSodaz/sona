@@ -66,17 +66,16 @@ class UniffiOnlineAsrConfigAdapter internal constructor(
     ) {
         val normalizedId = OnlineAsrProviderIds.normalizeLegacyId(providerId) ?: return
         if (unifiedConfig != null) {
-            val current = unifiedConfig.currentPortable()
-            val updatedOnline = transformOnlineMap(
-                existingOnline = JsonObject(current.asrProviders.online),
-                normalizedId = normalizedId,
-                transform = transform,
-            )
-            unifiedConfig.patchPortable(
+            unifiedConfig.updatePortable { current ->
+                val updatedOnline = transformOnlineMap(
+                    existingOnline = JsonObject(current.asrProviders.online),
+                    normalizedId = normalizedId,
+                    transform = transform,
+                )
                 buildJsonObject {
                     put("asrProviders", buildJsonObject { put("online", updatedOnline) })
-                },
-            )
+                }
+            }
             return
         }
         val legacyStore = requireNotNull(appConfigStore)

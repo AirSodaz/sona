@@ -11,12 +11,13 @@ use serde_json::Value;
 use sona_application::config::{AppConfigRepositoryService, app_config_stored_state_from_value};
 use sona_core::config::{
     AppConfigLibrary, AppConfigRepositorySnapshot, AppConfigStartupProjection, AppConfigStore,
-    AppConfigStoredState, CURRENT_CONFIG_VERSION, ConfigError, DeviceConfig, PORTABLE_CONFIG_ENTRIES,
-    PortableConfig, UnifiedConfigStore, compose_flat_app_config, split_flat_app_config,
+    AppConfigStoredState, CURRENT_CONFIG_VERSION, ConfigError, DeviceConfig,
+    PORTABLE_CONFIG_ENTRIES, PortableConfig, UnifiedConfigStore, compose_flat_app_config,
+    split_flat_app_config,
 };
 use sona_core::ports::time::ClockPort;
 use sona_core::runtime::serve::ServeStartupSettings;
-use sona_core::sync::{LocalCredentialRecord, SyncEntityKind, SyncScopeConfig};
+use sona_core::sync::{SyncEntityKind, SyncScopeConfig};
 
 pub use layered::SqliteUnifiedConfigAdapter;
 
@@ -63,20 +64,84 @@ pub(crate) fn replace_state_in_transaction(
     state: &AppConfigStoredState,
 ) -> Result<(), DatabaseError> {
     let previous_library = library::load(tx)?;
+    let previous_portable = layered::load_portable_in_tx(tx)?;
     let raw_value: Value = serde_json::from_str(&state.base_config_json)?;
-    let (portable, device) = split_flat_app_config(&raw_value)
+    let (mut portable, device) = split_flat_app_config(&raw_value)
         .map_err(|err| DatabaseError::Internal(err.to_string()))?;
-    library::replace(tx, &state.library, state.updated_at)?;
+    let mut effective_library = state.library.clone();
+
+    let prev_dict = previous_portable
+        .as_ref()
+        .map(|p| p.dictionary_content.as_str())
+        .unwrap_or("");
+    let dict_changed = prev_dict != portable.dictionary_content;
+    let unified_changed =
+        unified_sets_snapshot(&previous_library) != unified_sets_snapshot(&effective_library);
+    let mut dict_updated_from_library = false;
+
+    if dict_changed && !unified_changed {
+        sona_core::vocabulary::reconcile_library_from_dictionary(
+            &mut effective_library,
+            &portable.dictionary_content,
+        );
+    } else if unified_changed
+        && !dict_changed
+        && let Some(reconciled_dict) = sona_core::vocabulary::reconcile_dictionary_from_library(
+            &portable.dictionary_content,
+            &effective_library,
+        )
+    {
+        portable.dictionary_content = reconciled_dict;
+        portable
+            .normalize_and_validate()
+            .map_err(|err| DatabaseError::Internal(err.to_string()))?;
+        dict_updated_from_library = true;
+    }
+
+    library::replace(tx, &effective_library, state.updated_at)?;
     layered::save_portable_in_tx(tx, &portable, state.updated_at)?;
     layered::save_device_in_tx(tx, &device, state.updated_at)?;
-    app_config::replace(tx, state)?;
-    record_portable_config_sync_from_model(tx, &portable, state.updated_at, None)?;
+    let mut effective_state = state.clone();
+    effective_state.library = effective_library.clone();
+    if dict_updated_from_library && let Some(mut base_obj) = raw_value.as_object().cloned() {
+        base_obj.insert(
+            "dictionaryContent".to_string(),
+            serde_json::json!(&portable.dictionary_content),
+        );
+        effective_state.base_config_json = serde_json::to_string(&base_obj)?;
+    }
+    app_config::replace(tx, &effective_state)?;
+    record_portable_config_sync_from_model(
+        tx,
+        previous_portable.as_ref(),
+        &portable,
+        state.updated_at,
+        None,
+    )?;
     record_library_sync(
         tx,
         &previous_library,
-        &state.library,
+        &effective_library,
         state.updated_at,
         None,
+    )
+}
+
+fn unified_sets_snapshot(
+    library: &AppConfigLibrary,
+) -> (
+    Option<&sona_core::config::HotwordSetRecord>,
+    Option<&sona_core::config::TextReplacementSetRecord>,
+) {
+    (
+        library
+            .hotword_sets
+            .iter()
+            .find(|s| s.id == sona_core::vocabulary::UNIFIED_HOTWORDS_SET_ID),
+        library
+            .text_replacement_sets
+            .iter()
+            .find(|s| s.id == sona_core::vocabulary::UNIFIED_REPLACEMENTS_SET_ID),
     )
 }
 
@@ -99,7 +164,6 @@ pub(crate) fn replace_portable_and_library_for_backup_in_transaction(
     preserved_device: &DeviceConfig,
     library: &AppConfigLibrary,
     updated_at: i64,
-    restored_credentials: &[LocalCredentialRecord],
 ) -> Result<(), DatabaseError> {
     let previous_library = library::load(tx)?;
     library::replace(tx, library, updated_at)?;
@@ -107,37 +171,49 @@ pub(crate) fn replace_portable_and_library_for_backup_in_transaction(
     if layered::load_device_in_tx(tx)?.is_none() {
         layered::save_device_in_tx(tx, preserved_device, updated_at)?;
     }
-    layered::sync_shadow_from_layered_in_tx(
-        tx,
-        portable,
-        preserved_device,
-        updated_at,
-        Some(restored_credentials),
-    )?;
-    record_portable_config_sync_from_model(tx, portable, updated_at, None)?;
+    layered::sync_shadow_from_layered_in_tx(tx, portable, preserved_device, updated_at, Some(&[]))?;
+    record_portable_config_sync_from_model(tx, None, portable, updated_at, None)?;
     record_library_sync(tx, &previous_library, library, updated_at, None)
 }
 
 pub(crate) fn record_portable_config_sync_from_model(
     tx: &Transaction<'_>,
+    previous_portable: Option<&PortableConfig>,
     portable: &PortableConfig,
     updated_at: i64,
     prev_scope: Option<&SyncScopeConfig>,
 ) -> Result<(), DatabaseError> {
     let now_ms = u64::try_from(updated_at).unwrap_or(0);
     for entry in PORTABLE_CONFIG_ENTRIES {
-        let Some(value) = (entry.extract)(portable) else {
-            continue;
-        };
-        let _ = record_config_field(
-            tx,
-            SyncEntityKind::Setting,
-            entry.entity_id,
-            "value",
-            value,
-            now_ms,
-            prev_scope,
-        )?;
+        if let Some(value) = (entry.extract)(portable) {
+            let _ = record_config_field(
+                tx,
+                SyncEntityKind::Setting,
+                entry.entity_id,
+                "value",
+                value,
+                now_ms,
+                prev_scope,
+            )?;
+        } else if prev_scope.is_none()
+            && let Some(make_clear) = entry.cleared_wire_value
+        {
+            let previously_present = previous_portable
+                .and_then(|prev| (entry.extract)(prev))
+                .is_some()
+                || crate::sync_repository::has_active_setting_value_in_tx(tx, entry.entity_id)?;
+            if previously_present {
+                let _ = record_config_field(
+                    tx,
+                    SyncEntityKind::Setting,
+                    entry.entity_id,
+                    "value",
+                    make_clear(),
+                    now_ms,
+                    None,
+                )?;
+            }
+        }
     }
     Ok(())
 }
@@ -361,19 +437,23 @@ fn seed_sync_config_baseline_with_filter(
     let library = library::load(tx)?;
     let portable = layered::load_portable_in_tx(tx)?;
     let updated_at = tx
-        .query_row("SELECT updated_at FROM config_portable WHERE id = 1", [], |row| {
-            row.get::<_, i64>(0)
-        })
+        .query_row(
+            "SELECT updated_at FROM config_portable WHERE id = 1",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
         .ok()
         .or_else(|| {
-            tx.query_row("SELECT updated_at FROM app_config WHERE id = 1", [], |row| {
-                row.get::<_, i64>(0)
-            })
+            tx.query_row(
+                "SELECT updated_at FROM app_config WHERE id = 1",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
             .ok()
         })
         .unwrap_or(0);
     if let Some(portable) = portable {
-        record_portable_config_sync_from_model(tx, &portable, updated_at, prev_scope)?;
+        record_portable_config_sync_from_model(tx, None, &portable, updated_at, prev_scope)?;
     }
     record_library_sync(
         tx,
@@ -636,7 +716,13 @@ where
                     .unwrap_or_else(|| !clean.dictionary_content.trim().is_empty());
 
                 layered::save_portable_in_tx(tx, &clean, updated_at)?;
-                record_portable_config_sync_from_model(tx, &clean, updated_at, None)?;
+                record_portable_config_sync_from_model(
+                    tx,
+                    previous_portable.as_ref(),
+                    &clean,
+                    updated_at,
+                    None,
+                )?;
 
                 if dictionary_changed {
                     let previous_library = library::load(tx)?;

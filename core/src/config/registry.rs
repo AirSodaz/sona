@@ -42,6 +42,7 @@ pub struct PortableRegistryEntry {
     pub scope_gate: PortableScopeGate,
     pub merge_policy: PortableMergePolicy,
     pub extract: fn(&PortableConfig) -> Option<Value>,
+    pub cleared_wire_value: Option<fn() -> Value>,
     pub apply: fn(&mut PortableConfig, &Value) -> Result<(), ConfigError>,
     pub remove: fn(&mut PortableConfig),
 }
@@ -53,6 +54,7 @@ pub const PORTABLE_CONFIG_ENTRIES: &[PortableRegistryEntry] = &[
         scope_gate: PortableScopeGate::AiAndAsrConfigs,
         merge_policy: PortableMergePolicy::PreserveLocalhostEntries,
         extract: extract_asr_providers,
+        cleared_wire_value: None,
         apply: apply_asr_providers,
         remove: remove_asr_providers,
     },
@@ -62,6 +64,7 @@ pub const PORTABLE_CONFIG_ENTRIES: &[PortableRegistryEntry] = &[
         scope_gate: PortableScopeGate::AiAndAsrConfigs,
         merge_policy: PortableMergePolicy::PreserveLocalhostEntries,
         extract: extract_llm_providers,
+        cleared_wire_value: None,
         apply: apply_llm_providers,
         remove: remove_llm_providers,
     },
@@ -71,6 +74,7 @@ pub const PORTABLE_CONFIG_ENTRIES: &[PortableRegistryEntry] = &[
         scope_gate: PortableScopeGate::TemplatesAndPrompts,
         merge_policy: PortableMergePolicy::Overwrite,
         extract: |cfg| Some(json!(cfg.text_processing.summary_enabled)),
+        cleared_wire_value: None,
         apply: apply_summary_enabled,
         remove: |cfg| cfg.text_processing.summary_enabled = true,
     },
@@ -80,6 +84,7 @@ pub const PORTABLE_CONFIG_ENTRIES: &[PortableRegistryEntry] = &[
         scope_gate: PortableScopeGate::TemplatesAndPrompts,
         merge_policy: PortableMergePolicy::Overwrite,
         extract: |cfg| Some(json!(cfg.text_processing.summary_template_id)),
+        cleared_wire_value: None,
         apply: apply_summary_template_id,
         remove: |cfg| {
             cfg.text_processing.summary_template_id = DEFAULT_SUMMARY_TEMPLATE_ID.to_string();
@@ -91,6 +96,7 @@ pub const PORTABLE_CONFIG_ENTRIES: &[PortableRegistryEntry] = &[
         scope_gate: PortableScopeGate::TemplatesAndPrompts,
         merge_policy: PortableMergePolicy::Overwrite,
         extract: |cfg| Some(json!(cfg.text_processing.polish_preset_id)),
+        cleared_wire_value: None,
         apply: apply_polish_preset_id,
         remove: |cfg| {
             cfg.text_processing.polish_preset_id = DEFAULT_POLISH_PRESET_ID.to_string();
@@ -102,6 +108,7 @@ pub const PORTABLE_CONFIG_ENTRIES: &[PortableRegistryEntry] = &[
         scope_gate: PortableScopeGate::TemplatesAndPrompts,
         merge_policy: PortableMergePolicy::Overwrite,
         extract: |cfg| Some(json!(cfg.text_processing.polish_keywords)),
+        cleared_wire_value: None,
         apply: apply_polish_keywords,
         remove: |cfg| cfg.text_processing.polish_keywords.clear(),
     },
@@ -116,6 +123,7 @@ pub const PORTABLE_CONFIG_ENTRIES: &[PortableRegistryEntry] = &[
                 .as_ref()
                 .map(|v| json!(v))
         },
+        cleared_wire_value: Some(|| Value::Null),
         apply: apply_polish_context,
         remove: |cfg| cfg.text_processing.polish_context = None,
     },
@@ -130,6 +138,7 @@ pub const PORTABLE_CONFIG_ENTRIES: &[PortableRegistryEntry] = &[
                 .as_ref()
                 .map(|v| json!(v))
         },
+        cleared_wire_value: Some(|| Value::Null),
         apply: apply_polish_scenario,
         remove: |cfg| cfg.text_processing.polish_scenario = None,
     },
@@ -139,6 +148,7 @@ pub const PORTABLE_CONFIG_ENTRIES: &[PortableRegistryEntry] = &[
         scope_gate: PortableScopeGate::MediaServers,
         merge_policy: PortableMergePolicy::Overwrite,
         extract: extract_media_servers,
+        cleared_wire_value: None,
         apply: apply_media_servers,
         remove: |cfg| {
             cfg.media_servers.servers.clear();
@@ -156,6 +166,7 @@ pub const PORTABLE_CONFIG_ENTRIES: &[PortableRegistryEntry] = &[
                 .as_ref()
                 .map(|id| json!(id))
         },
+        cleared_wire_value: Some(|| Value::Null),
         apply: apply_active_media_server_id,
         remove: |cfg| cfg.media_servers.active_media_server_id = None,
     },
@@ -171,6 +182,7 @@ pub const PORTABLE_CONFIG_ENTRIES: &[PortableRegistryEntry] = &[
                 Some(json!(cfg.dictionary_content))
             }
         },
+        cleared_wire_value: Some(|| json!("")),
         apply: apply_dictionary_content,
         remove: |cfg| cfg.dictionary_content.clear(),
     },
@@ -550,10 +562,9 @@ fn apply_llm_providers(portable: &mut PortableConfig, value: &Value) -> Result<(
         current_map.insert(key.to_string(), merged);
     }
 
-    portable.llm_catalog = serde_json::from_value::<LlmCatalogPortableConfig>(Value::Object(
-        current_map,
-    ))
-    .map_err(ConfigError::Json)?;
+    portable.llm_catalog =
+        serde_json::from_value::<LlmCatalogPortableConfig>(Value::Object(current_map))
+            .map_err(ConfigError::Json)?;
     Ok(())
 }
 
@@ -700,4 +711,36 @@ fn apply_dictionary_content(
     })?;
     portable.dictionary_content = content.to_string();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cleared_wire_values_roundtrip_via_apply_and_clear_extract() {
+        let mut cfg = PortableConfig::default();
+        cfg.text_processing.polish_context = Some("meeting notes".to_string());
+        cfg.text_processing.polish_scenario = Some("engineering".to_string());
+        cfg.media_servers.active_media_server_id = Some("srv-1".to_string());
+        cfg.dictionary_content = "- Sona".to_string();
+
+        for key in [
+            "polishContext",
+            "polishScenario",
+            "activeMediaServerId",
+            "dictionaryContent",
+        ] {
+            let entry = find_portable_entry_by_key(key).expect("registry entry");
+            assert!((entry.extract)(&cfg).is_some(), "{key} initially populated");
+            let clear_fn = entry
+                .cleared_wire_value
+                .expect("optional entry must declare cleared_wire_value");
+            (entry.apply)(&mut cfg, &clear_fn()).unwrap();
+            assert!(
+                (entry.extract)(&cfg).is_none(),
+                "{key} should extract None after applying cleared_wire_value"
+            );
+        }
+    }
 }

@@ -139,7 +139,14 @@ pub fn init(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         mcp_controller.start(Some(app.handle().clone()), agent_facade);
     }
     let media_server_registry = crate::integrations::media_server::MediaServerRegistry::new();
-    if let Some(config_val) = desktop_services.config.load().ok().flatten().as_ref().or(initial_config.as_ref()) {
+    if let Some(config_val) = desktop_services
+        .config
+        .load()
+        .ok()
+        .flatten()
+        .as_ref()
+        .or(initial_config.as_ref())
+    {
         crate::commands::media_server::hydrate_media_server_registry(
             &media_server_registry,
             config_val,

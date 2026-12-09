@@ -362,10 +362,12 @@ class UniffiVocabularyConfigAdapter internal constructor(
             )
         }
         val hotwords = snapshot.hotwordSets
-            .filter { it.enabled }
+            .filter { it.enabled && (unifiedConfig == null || it.id != UNIFIED_HOTWORDS_ID) }
             .flatMap { set -> set.rules.mapNotNull { it.text.trim().takeIf(String::isNotEmpty) } }
             .distinct()
-        val replacements = snapshot.textReplacementSets.filter { it.enabled && it.rules.isNotEmpty() }
+        val replacements = snapshot.textReplacementSets.filter {
+            it.enabled && (unifiedConfig == null || it.id != UNIFIED_REPLACEMENTS_ID) && it.rules.isNotEmpty()
+        }
         return ResolvedVocabularyTerms(
             hotwords = hotwords,
             hotwordsText = hotwords.joinToString("\n").takeIf { it.isNotBlank() },
@@ -406,13 +408,11 @@ class UniffiVocabularyConfigAdapter internal constructor(
         transform: (String) -> String,
     ) {
         if (unifiedConfig != null) {
-            val currentContent = currentSettings().dictionaryContent
-            val updatedContent = transform(currentContent)
-            unifiedConfig.patchPortable(
+            unifiedConfig.updatePortable { current ->
                 buildJsonObject {
-                    put("dictionaryContent", updatedContent)
-                },
-            )
+                    put("dictionaryContent", transform(current.dictionaryContent))
+                }
+            }
             appConfigStore.reload()
             return
         }
@@ -455,7 +455,7 @@ class UniffiVocabularyConfigAdapter internal constructor(
         portable: PortableConfigDto,
         device: DeviceConfigDto,
     ): VocabularySettingsSnapshot {
-        val layeredContent = portable.dictionaryContent.ifBlank { base.dictionaryContent }
+        val layeredContent = portable.dictionaryContent
         return base.copy(
             dictionaryContent = layeredContent,
             polishPresetId = portable.textProcessing.polishPresetId.trim().ifEmpty { base.polishPresetId },
@@ -490,7 +490,8 @@ class UniffiVocabularyConfigAdapter internal constructor(
         val rawContent = root["dictionaryContent"].asStringOrEmpty()
         val unifiedHotwords = hotwordSets.filter { it.id == UNIFIED_HOTWORDS_ID && it.enabled && it.rules.isNotEmpty() }
         val unifiedReplacements = replacementSets.filter { it.id == UNIFIED_REPLACEMENTS_ID && it.enabled && it.rules.isNotEmpty() }
-        val effectiveContent = if (rawContent.isBlank() &&
+        val effectiveContent = if ("dictionaryContent" !in root &&
+            rawContent.isBlank() &&
             (unifiedHotwords.isNotEmpty() || unifiedReplacements.isNotEmpty())
         ) {
             YamlDictionaryCodec.serialize(unifiedHotwords, unifiedReplacements)

@@ -143,10 +143,13 @@ class SonaAppContainer(context: Context) {
     ).also { logger ->
         UniffiMobileLoggerAdapter.setSink(logger::append)
         processScope.launch(Dispatchers.IO) {
-            runCatching {
+            try {
                 generalSettingsRepository.settings.collect { settings ->
                     logger.applyLogLevel(settings.logLevel)
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Throwable) {
             }
         }
     }

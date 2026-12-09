@@ -128,14 +128,14 @@ pub fn load_api_server_startup_settings_for_app<R: tauri::Runtime>(
 ) -> ServeStartupSettings {
     let provider = TauriPathProvider::from_app(app);
     let database = crate::platform::database::try_sqlite_database(app).ok();
-    let mut settings = if let Some(s) = load_sqlite_serve_startup_settings(&provider, database.clone())
-    {
-        s
-    } else {
-        load_app_config_for_server_with_database(&provider, database)
-            .map(|config| serve_startup_settings_from_app_config(&config))
-            .unwrap_or_default()
-    };
+    let mut settings =
+        if let Some(s) = load_sqlite_serve_startup_settings(&provider, database.clone()) {
+            s
+        } else {
+            load_app_config_for_server_with_database(&provider, database)
+                .map(|config| serve_startup_settings_from_app_config(&config))
+                .unwrap_or_default()
+        };
     if settings
         .config
         .api_key
@@ -647,18 +647,19 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let ctx = Arc::new(sona_sqlite::SqliteApplicationContext::open(temp.path()).unwrap());
         let sqlite = crate::platform::database::DesktopSqliteState::new(Arc::clone(&ctx));
-        let creds = crate::platform::sync_credential_store::DesktopCredentialStore::with_key_provider(
-            sqlite,
-            Arc::new(StaticMasterKeyProvider([0x33_u8; 32])),
-        );
+        let creds =
+            crate::platform::sync_credential_store::DesktopCredentialStore::with_key_provider(
+                sqlite,
+                Arc::new(StaticMasterKeyProvider([0x33_u8; 32])),
+            );
         let unified = ctx.unified_config_adapter(Arc::new(SystemClock));
 
         let mut device = DeviceConfig::default();
         device.desktop.http_server_enabled = true;
-        device.engine_selections.llm_selections.insert(
-            "summaryModelId".to_string(),
-            serde_json::json!("gpt-4o"),
-        );
+        device
+            .engine_selections
+            .llm_selections
+            .insert("summaryModelId".to_string(), serde_json::json!("gpt-4o"));
         unified.save_device(device).unwrap();
 
         let mut portable = PortableConfig::default();

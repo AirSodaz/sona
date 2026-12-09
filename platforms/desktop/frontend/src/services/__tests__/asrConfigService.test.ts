@@ -901,4 +901,44 @@ projects:
       dispatchSpy.mockRestore();
     });
   });
+
+  it('ignores stale unified-hotwords and unified-replacements when dictionaryContent is empty while keeping custom sets', () => {
+    const config = buildAsrConfig({
+      dictionaryContent: '',
+      hotwordSets: [
+        {
+          id: 'unified-hotwords',
+          name: 'Unified Hotwords',
+          enabled: true,
+          rules: [{ id: 'u-1', text: 'StaleUnifiedWord' }],
+        },
+        {
+          id: 'custom-hw',
+          name: 'Custom Hotwords',
+          enabled: true,
+          rules: [{ id: 'c-1', text: 'CustomWord' }],
+        },
+      ],
+      textReplacementSets: [
+        {
+          id: 'unified-replacements',
+          name: 'Unified Replacements',
+          enabled: true,
+          ignoreCase: false,
+          rules: [{ id: 'u-r1', from: 'stale', to: 'StaleFix' }],
+        },
+        {
+          id: 'custom-rep',
+          name: 'Custom Replacements',
+          enabled: true,
+          ignoreCase: false,
+          rules: [{ id: 'c-r1', from: 'foo', to: 'bar' }],
+        },
+      ],
+    });
+
+    const request = resolveAsrTranscriptionRequest(config, 'live');
+    expect(request.hotwords).toBe('CustomWord');
+    expect(request.postprocessOptions.textReplacementSets.map((s) => s.id)).toEqual(['custom-rep']);
+  });
 });

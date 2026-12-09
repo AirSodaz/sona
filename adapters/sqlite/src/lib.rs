@@ -40,7 +40,7 @@ pub use history_mutation_repository::DeferredSqliteHistoryMutationRepository;
 pub use history_query_repository::LazySqliteHistoryQueryRepository;
 pub use history_store::SqliteHistoryStore;
 pub use local_credentials::{
-    ENV_CREDENTIAL_MASTER_KEY, MasterKeyProvider, SqliteLocalCredentialStore,
+    ENV_CREDENTIAL_MASTER_KEY, MasterKeyProvider, SealedCredentialRow, SqliteLocalCredentialStore,
     StaticMasterKeyProvider, derive_keyring_account_id, encode_master_key_hex,
     generate_random_master_key, load_or_create_file_master_key, parse_master_key_str,
 };
@@ -56,6 +56,10 @@ pub use sync_repository::{
     SqliteSyncRepository, SqliteSyncRepositoryFactory, record_sync_operation_in_transaction,
 };
 pub use task_ledger::{SqliteLedgerRepository, SqliteTaskLedgerAdapter};
+
+/// Opaque transaction handle re-exported so host adapters can compose atomic SQLite
+/// operations without taking a direct `rusqlite` dependency.
+pub type SqliteTransaction<'a> = rusqlite::Transaction<'a>;
 
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, Transaction, TransactionBehavior};

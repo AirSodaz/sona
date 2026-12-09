@@ -304,19 +304,45 @@ impl PortableConfig {
     }
 
     pub fn apply_patch(&mut self, patch: &PortableConfigPatch) -> Result<(), ConfigError> {
-        patch
-            .asr_providers
-            .apply_with_default(&mut self.asr_providers, AsrProvidersPortableConfig::default);
-        patch
-            .llm_catalog
-            .apply_with_default(&mut self.llm_catalog, LlmCatalogPortableConfig::default);
+        match &patch.asr_providers {
+            PatchField::Unchanged => {}
+            PatchField::Clear => {
+                self.asr_providers = AsrProvidersPortableConfig::default();
+            }
+            PatchField::Set(next) => {
+                let mut merged = next.clone();
+                merge_missing_extra(&mut merged.extra, &self.asr_providers.extra);
+                for (id, provider) in &mut merged.online {
+                    if let Some(prev_provider) = self.asr_providers.online.get(id) {
+                        merge_missing_extra(&mut provider.extra, &prev_provider.extra);
+                    }
+                }
+                self.asr_providers = merged;
+            }
+        }
+        match &patch.llm_catalog {
+            PatchField::Unchanged => {}
+            PatchField::Clear => {
+                self.llm_catalog = LlmCatalogPortableConfig::default();
+            }
+            PatchField::Set(next) => {
+                let mut merged = next.clone();
+                merge_missing_extra(&mut merged.extra, &self.llm_catalog.extra);
+                for (id, provider) in &mut merged.providers {
+                    if let Some(prev_provider) = self.llm_catalog.providers.get(id) {
+                        merge_missing_extra(&mut provider.extra, &prev_provider.extra);
+                    }
+                }
+                self.llm_catalog = merged;
+            }
+        }
         if let Some(tp) = &patch.text_processing {
             tp.summary_enabled
                 .apply_with_default(&mut self.text_processing.summary_enabled, || true);
-            tp.summary_template_id.apply_with_default(
-                &mut self.text_processing.summary_template_id,
-                || DEFAULT_SUMMARY_TEMPLATE_ID.to_string(),
-            );
+            tp.summary_template_id
+                .apply_with_default(&mut self.text_processing.summary_template_id, || {
+                    DEFAULT_SUMMARY_TEMPLATE_ID.to_string()
+                });
             tp.polish_preset_id
                 .apply_with_default(&mut self.text_processing.polish_preset_id, || {
                     DEFAULT_POLISH_PRESET_ID.to_string()
@@ -385,7 +411,10 @@ impl PortableConfig {
             if server.server_url.is_empty() {
                 return Err(ConfigError::Validation {
                     field: format!("mediaServers.{}.serverUrl", server.id),
-                    reason: format!("Media server '{}' must have a non-empty serverUrl.", server.id),
+                    reason: format!(
+                        "Media server '{}' must have a non-empty serverUrl.",
+                        server.id
+                    ),
                 });
             }
         }
@@ -642,7 +671,10 @@ pub struct DesktopDeviceConfig {
     pub http_server_max_queue_size: i64,
     #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
     pub http_server_max_streaming: i64,
-    #[serde(rename = "httpServerMaxUploadSizeMB", alias = "httpServerMaxUploadSizeMb")]
+    #[serde(
+        rename = "httpServerMaxUploadSizeMB",
+        alias = "httpServerMaxUploadSizeMb"
+    )]
     #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
     pub http_server_max_upload_size_mb: i64,
     #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
@@ -927,6 +959,237 @@ pub struct EngineSelectionsDevicePatch {
     pub llm_selections: PatchField<BTreeMap<String, Value>>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(default, rename_all = "camelCase")]
+pub struct LocalModelsDevicePatch {
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub streaming_model_path: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub batch_model_path: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub live_punctuation_model_path: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub live_vad_model_path: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub live_speaker_segmentation_model_path: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub live_speaker_embedding_model_path: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub live_alignment_model_path: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub live_speaker_diarization_enabled: PatchField<bool>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub batch_punctuation_model_path: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub batch_vad_model_path: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub batch_speaker_segmentation_model_path: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub batch_speaker_embedding_model_path: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub batch_alignment_model_path: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub batch_speaker_diarization_enabled: PatchField<bool>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub speaker_diarization_sensitivity: PatchField<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(default, rename_all = "camelCase")]
+pub struct DesktopDevicePatch {
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub font: PatchField<AppFont>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub minimize_to_tray_on_exit: PatchField<bool>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub auto_start: PatchField<bool>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub silent_start: PatchField<bool>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub projects_view_mode: PatchField<ProjectsViewMode>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub live_record_shortcut: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub microphone_id: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub microphone_boost: PatchField<f64>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub system_audio_device_id: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub mute_during_recording: PatchField<bool>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub keep_microphone_active: PatchField<bool>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub ffmpeg_enabled: PatchField<bool>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub ffmpeg_path: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub gpu_acceleration: PatchField<GpuAcceleration>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub local_model_release_mode: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub game_mode_enabled: PatchField<bool>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub game_mode_process_list: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub live_sentence_only: PatchField<bool>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub lock_window: PatchField<bool>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub always_on_top: PatchField<bool>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub start_on_launch: PatchField<bool>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub caption_window_width: PatchField<f64>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub caption_window_x: PatchField<f64>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub caption_window_y: PatchField<f64>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub caption_font_size: PatchField<f64>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub caption_font_color: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub caption_translation_font_size: PatchField<f64>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub caption_translation_font_color: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub caption_background_color: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub caption_background_opacity: PatchField<f64>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub caption_display_mode: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub caption_bilingual_order: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub caption_display_priority: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub caption_text_stroke: PatchField<bool>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub caption_stroke_width: PatchField<f64>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub caption_stroke_color: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub caption_text_shadow: PatchField<bool>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub caption_text_align: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub caption_disappear_delay: PatchField<f64>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub caption_lock_shortcut: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub realtime_translation_enabled: PatchField<bool>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub realtime_translation_source_language: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub realtime_translation_target_language: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub realtime_translation_engine: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub realtime_translation_model_id: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub voice_typing_enabled: PatchField<bool>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub voice_typing_shortcut: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub voice_typing_translate_shortcut: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub voice_typing_target_language: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub voice_typing_mode: PatchField<VoiceTypingMode>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub voice_typing_processing_mode: PatchField<VoiceTypingProcessingMode>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub voice_typing_sound_enabled: PatchField<bool>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub voice_typing_cjk_spacing_enabled: PatchField<bool>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub voice_typing_polish_prompt: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub voice_typing_placement: PatchField<VoiceTypingPlacement>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub voice_typing_realtime_preview: PatchField<bool>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub voice_typing_quick_recall_shortcut: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub voice_typing_context_awareness_enabled: PatchField<bool>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub voice_typing_context_preset: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub voice_typing_context_rules: PatchField<Vec<VoiceTypingContextRuleRecord>>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub http_server_enabled: PatchField<bool>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub http_server_host: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    #[cfg_attr(feature = "specta", specta(type = Option<specta_typescript::Number>))]
+    pub http_server_port: PatchField<i64>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    #[cfg_attr(feature = "specta", specta(type = Option<specta_typescript::Number>))]
+    pub http_server_max_concurrent: PatchField<i64>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    #[cfg_attr(feature = "specta", specta(type = Option<specta_typescript::Number>))]
+    pub http_server_max_queue_size: PatchField<i64>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    #[cfg_attr(feature = "specta", specta(type = Option<specta_typescript::Number>))]
+    pub http_server_max_streaming: PatchField<i64>,
+    #[serde(
+        default,
+        rename = "httpServerMaxUploadSizeMB",
+        alias = "httpServerMaxUploadSizeMb",
+        skip_serializing_if = "PatchField::is_unchanged"
+    )]
+    #[cfg_attr(feature = "specta", specta(type = Option<specta_typescript::Number>))]
+    pub http_server_max_upload_size_mb: PatchField<i64>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    #[cfg_attr(feature = "specta", specta(type = Option<specta_typescript::Number>))]
+    pub http_server_job_ttl_minutes: PatchField<i64>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub http_server_ip_whitelist: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    #[cfg_attr(feature = "specta", specta(type = Option<specta_typescript::Number>))]
+    pub history_audio_retention_days: PatchField<i64>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub mcp_enabled: PatchField<bool>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub mcp_permission_mode: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub mcp_allow_recording: PatchField<bool>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub mcp_allow_transcript_edit: PatchField<bool>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub mcp_allow_destructive: PatchField<bool>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub mcp_allow_settings_update: PatchField<bool>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub mcp_allow_model_management: PatchField<bool>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub mcp_notify_on_mutation: PatchField<bool>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub mcp_audit_log_enabled: PatchField<bool>,
+    #[serde(
+        default,
+        rename = "embyProcessingSettings",
+        alias = "emby_processing_settings",
+        alias = "embyToolOverrides",
+        alias = "emby_tool_overrides",
+        skip_serializing_if = "PatchField::is_unchanged"
+    )]
+    #[cfg_attr(feature = "specta", specta(type = Option<specta_typescript::Unknown>))]
+    pub emby_processing_settings: PatchField<Value>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub sync_auto_enabled: PatchField<bool>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    #[cfg_attr(feature = "specta", specta(type = Option<specta_typescript::Number>))]
+    pub sync_interval_minutes: PatchField<i64>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub sync_header_pill_mode: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub enable_cloud_sync: PatchField<bool>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(default, rename_all = "camelCase")]
@@ -939,10 +1202,10 @@ pub struct DeviceConfigPatch {
     pub transcription: Option<TranscriptionDevicePatch>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine_selections: Option<EngineSelectionsDevicePatch>,
-    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
-    pub local_models: PatchField<LocalModelsDeviceConfig>,
-    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
-    pub desktop: PatchField<DesktopDeviceConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_models: Option<LocalModelsDevicePatch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop: Option<DesktopDevicePatch>,
     #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
     pub android: PatchField<AndroidDeviceConfig>,
 }
@@ -1023,12 +1286,12 @@ impl DeviceConfig {
             sel.llm_selections
                 .apply_with_default(&mut self.engine_selections.llm_selections, BTreeMap::new);
         }
-        patch
-            .local_models
-            .apply_with_default(&mut self.local_models, LocalModelsDeviceConfig::default);
-        patch
-            .desktop
-            .apply_with_default(&mut self.desktop, DesktopDeviceConfig::default);
+        if let Some(local_models) = &patch.local_models {
+            apply_local_models_patch(&mut self.local_models, local_models);
+        }
+        if let Some(desktop) = &patch.desktop {
+            apply_desktop_patch(&mut self.desktop, desktop);
+        }
         patch
             .android
             .apply_with_default(&mut self.android, AndroidDeviceConfig::default);
@@ -1109,6 +1372,367 @@ impl DeviceConfig {
             gpu_acceleration: gpu_acceleration_wire(self.desktop.gpu_acceleration).to_string(),
         }
     }
+}
+
+fn merge_missing_extra(target: &mut BTreeMap<String, Value>, previous: &BTreeMap<String, Value>) {
+    for (key, value) in previous {
+        target.entry(key.clone()).or_insert_with(|| value.clone());
+    }
+}
+
+fn apply_local_models_patch(target: &mut LocalModelsDeviceConfig, patch: &LocalModelsDevicePatch) {
+    patch
+        .streaming_model_path
+        .apply_with_default(&mut target.streaming_model_path, String::new);
+    patch
+        .batch_model_path
+        .apply_with_default(&mut target.batch_model_path, String::new);
+    patch
+        .live_punctuation_model_path
+        .apply_with_default(&mut target.live_punctuation_model_path, String::new);
+    patch
+        .live_vad_model_path
+        .apply_with_default(&mut target.live_vad_model_path, String::new);
+    patch
+        .live_speaker_segmentation_model_path
+        .apply_with_default(
+            &mut target.live_speaker_segmentation_model_path,
+            String::new,
+        );
+    patch
+        .live_speaker_embedding_model_path
+        .apply_with_default(&mut target.live_speaker_embedding_model_path, String::new);
+    patch
+        .live_alignment_model_path
+        .apply_with_default(&mut target.live_alignment_model_path, String::new);
+    patch
+        .live_speaker_diarization_enabled
+        .apply_with_default(&mut target.live_speaker_diarization_enabled, || false);
+    patch
+        .batch_punctuation_model_path
+        .apply_with_default(&mut target.batch_punctuation_model_path, String::new);
+    patch
+        .batch_vad_model_path
+        .apply_with_default(&mut target.batch_vad_model_path, String::new);
+    patch
+        .batch_speaker_segmentation_model_path
+        .apply_with_default(
+            &mut target.batch_speaker_segmentation_model_path,
+            String::new,
+        );
+    patch
+        .batch_speaker_embedding_model_path
+        .apply_with_default(&mut target.batch_speaker_embedding_model_path, String::new);
+    patch
+        .batch_alignment_model_path
+        .apply_with_default(&mut target.batch_alignment_model_path, String::new);
+    patch
+        .batch_speaker_diarization_enabled
+        .apply_with_default(&mut target.batch_speaker_diarization_enabled, || false);
+    patch
+        .speaker_diarization_sensitivity
+        .apply_with_default(&mut target.speaker_diarization_sensitivity, || {
+            "balanced".to_string()
+        });
+}
+
+fn apply_desktop_patch(target: &mut DesktopDeviceConfig, patch: &DesktopDevicePatch) {
+    patch
+        .font
+        .apply_with_default(&mut target.font, || AppFont::System);
+    patch
+        .minimize_to_tray_on_exit
+        .apply_with_default(&mut target.minimize_to_tray_on_exit, || true);
+    patch
+        .auto_start
+        .apply_with_default(&mut target.auto_start, || false);
+    patch
+        .silent_start
+        .apply_with_default(&mut target.silent_start, || false);
+    patch
+        .projects_view_mode
+        .apply_option(&mut target.projects_view_mode);
+    patch
+        .live_record_shortcut
+        .apply_with_default(&mut target.live_record_shortcut, || {
+            "Ctrl + Space".to_string()
+        });
+    patch
+        .microphone_id
+        .apply_with_default(&mut target.microphone_id, || "default".to_string());
+    patch
+        .microphone_boost
+        .apply_option(&mut target.microphone_boost);
+    patch
+        .system_audio_device_id
+        .apply_with_default(&mut target.system_audio_device_id, || "default".to_string());
+    patch
+        .mute_during_recording
+        .apply_with_default(&mut target.mute_during_recording, || false);
+    patch
+        .keep_microphone_active
+        .apply_with_default(&mut target.keep_microphone_active, || false);
+    patch
+        .ffmpeg_enabled
+        .apply_with_default(&mut target.ffmpeg_enabled, || false);
+    patch
+        .ffmpeg_path
+        .apply_with_default(&mut target.ffmpeg_path, String::new);
+    patch
+        .gpu_acceleration
+        .apply_with_default(&mut target.gpu_acceleration, || GpuAcceleration::Auto);
+    patch
+        .local_model_release_mode
+        .apply_with_default(&mut target.local_model_release_mode, || {
+            "standard".to_string()
+        });
+    patch
+        .game_mode_enabled
+        .apply_with_default(&mut target.game_mode_enabled, || false);
+    patch
+        .game_mode_process_list
+        .apply_with_default(&mut target.game_mode_process_list, String::new);
+    patch
+        .live_sentence_only
+        .apply_option(&mut target.live_sentence_only);
+    patch
+        .lock_window
+        .apply_with_default(&mut target.lock_window, || false);
+    patch
+        .always_on_top
+        .apply_with_default(&mut target.always_on_top, || true);
+    patch
+        .start_on_launch
+        .apply_with_default(&mut target.start_on_launch, || false);
+    patch
+        .caption_window_width
+        .apply_with_default(&mut target.caption_window_width, || 800.0);
+    patch
+        .caption_window_x
+        .apply_option(&mut target.caption_window_x);
+    patch
+        .caption_window_y
+        .apply_option(&mut target.caption_window_y);
+    patch
+        .caption_font_size
+        .apply_with_default(&mut target.caption_font_size, || 22.0);
+    patch
+        .caption_font_color
+        .apply_with_default(&mut target.caption_font_color, || "#F4F3EF".to_string());
+    patch
+        .caption_translation_font_size
+        .apply_with_default(&mut target.caption_translation_font_size, || 16.0);
+    patch
+        .caption_translation_font_color
+        .apply_with_default(&mut target.caption_translation_font_color, || {
+            "#4EC39D".to_string()
+        });
+    patch
+        .caption_background_color
+        .apply_with_default(&mut target.caption_background_color, || {
+            "#1E1E21".to_string()
+        });
+    patch
+        .caption_background_opacity
+        .apply_with_default(&mut target.caption_background_opacity, || 0.72);
+    patch
+        .caption_display_mode
+        .apply_with_default(&mut target.caption_display_mode, || "bilingual".to_string());
+    patch
+        .caption_bilingual_order
+        .apply_with_default(&mut target.caption_bilingual_order, || {
+            "original_first".to_string()
+        });
+    patch
+        .caption_display_priority
+        .apply_with_default(&mut target.caption_display_priority, || {
+            "translation_main".to_string()
+        });
+    patch
+        .caption_text_stroke
+        .apply_with_default(&mut target.caption_text_stroke, || false);
+    patch
+        .caption_stroke_width
+        .apply_with_default(&mut target.caption_stroke_width, || 2.0);
+    patch
+        .caption_stroke_color
+        .apply_with_default(&mut target.caption_stroke_color, || "#1E1E21".to_string());
+    patch
+        .caption_text_shadow
+        .apply_with_default(&mut target.caption_text_shadow, || true);
+    patch
+        .caption_text_align
+        .apply_with_default(&mut target.caption_text_align, || "center".to_string());
+    patch
+        .caption_disappear_delay
+        .apply_with_default(&mut target.caption_disappear_delay, || 4.0);
+    patch
+        .caption_lock_shortcut
+        .apply_with_default(&mut target.caption_lock_shortcut, || "Alt+C".to_string());
+    patch
+        .realtime_translation_enabled
+        .apply_with_default(&mut target.realtime_translation_enabled, || false);
+    patch
+        .realtime_translation_source_language
+        .apply_with_default(&mut target.realtime_translation_source_language, || {
+            "en".to_string()
+        });
+    patch
+        .realtime_translation_target_language
+        .apply_with_default(&mut target.realtime_translation_target_language, || {
+            "zh".to_string()
+        });
+    patch
+        .realtime_translation_engine
+        .apply_with_default(&mut target.realtime_translation_engine, || {
+            "onnx".to_string()
+        });
+    patch
+        .realtime_translation_model_id
+        .apply_option(&mut target.realtime_translation_model_id);
+    patch
+        .voice_typing_enabled
+        .apply_with_default(&mut target.voice_typing_enabled, || false);
+    patch
+        .voice_typing_shortcut
+        .apply_with_default(&mut target.voice_typing_shortcut, || "Alt+V".to_string());
+    patch
+        .voice_typing_translate_shortcut
+        .apply_option(&mut target.voice_typing_translate_shortcut);
+    patch
+        .voice_typing_target_language
+        .apply_option(&mut target.voice_typing_target_language);
+    patch
+        .voice_typing_mode
+        .apply_with_default(&mut target.voice_typing_mode, || VoiceTypingMode::Hold);
+    patch
+        .voice_typing_processing_mode
+        .apply_with_default(&mut target.voice_typing_processing_mode, || {
+            VoiceTypingProcessingMode::Raw
+        });
+    patch
+        .voice_typing_sound_enabled
+        .apply_with_default(&mut target.voice_typing_sound_enabled, || true);
+    patch
+        .voice_typing_cjk_spacing_enabled
+        .apply_with_default(&mut target.voice_typing_cjk_spacing_enabled, || true);
+    patch
+        .voice_typing_polish_prompt
+        .apply_with_default(&mut target.voice_typing_polish_prompt, String::new);
+    patch
+        .voice_typing_placement
+        .apply_with_default(&mut target.voice_typing_placement, || {
+            VoiceTypingPlacement::Caret
+        });
+    patch
+        .voice_typing_realtime_preview
+        .apply_with_default(&mut target.voice_typing_realtime_preview, || true);
+    patch
+        .voice_typing_quick_recall_shortcut
+        .apply_with_default(&mut target.voice_typing_quick_recall_shortcut, || {
+            "Alt + Shift + H".to_string()
+        });
+    patch
+        .voice_typing_context_awareness_enabled
+        .apply_with_default(&mut target.voice_typing_context_awareness_enabled, || true);
+    patch
+        .voice_typing_context_preset
+        .apply_with_default(&mut target.voice_typing_context_preset, || {
+            "auto".to_string()
+        });
+    patch
+        .voice_typing_context_rules
+        .apply_with_default(&mut target.voice_typing_context_rules, || {
+            serde_json::from_value(create_default_voice_typing_context_rules()).unwrap_or_default()
+        });
+    patch
+        .http_server_enabled
+        .apply_with_default(&mut target.http_server_enabled, || false);
+    patch
+        .http_server_host
+        .apply_with_default(&mut target.http_server_host, || {
+            DEFAULT_SERVE_HOST.to_string()
+        });
+    patch
+        .http_server_port
+        .apply_with_default(&mut target.http_server_port, || {
+            i64::from(DEFAULT_SERVE_PORT)
+        });
+    patch
+        .http_server_max_concurrent
+        .apply_with_default(&mut target.http_server_max_concurrent, || {
+            DEFAULT_MAX_CONCURRENT as i64
+        });
+    patch
+        .http_server_max_queue_size
+        .apply_with_default(&mut target.http_server_max_queue_size, || {
+            DEFAULT_MAX_QUEUE_SIZE as i64
+        });
+    patch
+        .http_server_max_streaming
+        .apply_with_default(&mut target.http_server_max_streaming, || {
+            DEFAULT_MAX_STREAMING as i64
+        });
+    patch
+        .http_server_max_upload_size_mb
+        .apply_with_default(&mut target.http_server_max_upload_size_mb, || {
+            DEFAULT_MAX_UPLOAD_SIZE_MB as i64
+        });
+    patch
+        .http_server_job_ttl_minutes
+        .apply_with_default(&mut target.http_server_job_ttl_minutes, || {
+            DEFAULT_JOB_TTL_MINUTES as i64
+        });
+    patch
+        .http_server_ip_whitelist
+        .apply_with_default(&mut target.http_server_ip_whitelist, || {
+            DEFAULT_SERVE_IP_WHITELIST.to_string()
+        });
+    patch
+        .history_audio_retention_days
+        .apply_option(&mut target.history_audio_retention_days);
+    patch
+        .mcp_enabled
+        .apply_with_default(&mut target.mcp_enabled, || true);
+    patch
+        .mcp_permission_mode
+        .apply_with_default(&mut target.mcp_permission_mode, || "full".to_string());
+    patch
+        .mcp_allow_recording
+        .apply_with_default(&mut target.mcp_allow_recording, || true);
+    patch
+        .mcp_allow_transcript_edit
+        .apply_with_default(&mut target.mcp_allow_transcript_edit, || true);
+    patch
+        .mcp_allow_destructive
+        .apply_with_default(&mut target.mcp_allow_destructive, || false);
+    patch
+        .mcp_allow_settings_update
+        .apply_with_default(&mut target.mcp_allow_settings_update, || false);
+    patch
+        .mcp_allow_model_management
+        .apply_with_default(&mut target.mcp_allow_model_management, || true);
+    patch
+        .mcp_notify_on_mutation
+        .apply_with_default(&mut target.mcp_notify_on_mutation, || true);
+    patch
+        .mcp_audit_log_enabled
+        .apply_with_default(&mut target.mcp_audit_log_enabled, || true);
+    patch
+        .emby_processing_settings
+        .apply_option(&mut target.emby_processing_settings);
+    patch
+        .sync_auto_enabled
+        .apply_option(&mut target.sync_auto_enabled);
+    patch
+        .sync_interval_minutes
+        .apply_option(&mut target.sync_interval_minutes);
+    patch
+        .sync_header_pill_mode
+        .apply_option(&mut target.sync_header_pill_mode);
+    patch
+        .enable_cloud_sync
+        .apply_option(&mut target.enable_cloud_sync);
 }
 
 fn gpu_acceleration_wire(mode: GpuAcceleration) -> &'static str {
@@ -1223,8 +1847,7 @@ pub fn split_flat_app_config(raw: &Value) -> Result<(PortableConfig, DeviceConfi
         }
     }
 
-    let typed: AppConfig =
-        serde_json::from_value(sanitized.clone()).map_err(ConfigError::Json)?;
+    let typed: AppConfig = serde_json::from_value(sanitized.clone()).map_err(ConfigError::Json)?;
 
     let mut portable = PortableConfig::default();
     if let Some(asr) = &typed.asr
@@ -1245,8 +1868,8 @@ pub fn split_flat_app_config(raw: &Value) -> Result<(PortableConfig, DeviceConfi
             }
         }
         if !catalog_obj.is_empty() {
-            portable.llm_catalog = serde_json::from_value(Value::Object(catalog_obj))
-                .map_err(ConfigError::Json)?;
+            portable.llm_catalog =
+                serde_json::from_value(Value::Object(catalog_obj)).map_err(ConfigError::Json)?;
         }
     }
 
@@ -1698,7 +2321,8 @@ pub fn split_flat_app_config(raw: &Value) -> Result<(PortableConfig, DeviceConfi
     }
 
     if let Some(android_val) = typed.extra.get("android")
-        && let Ok(parsed_android) = serde_json::from_value::<AndroidDeviceConfig>(android_val.clone())
+        && let Ok(parsed_android) =
+            serde_json::from_value::<AndroidDeviceConfig>(android_val.clone())
     {
         device.android = parsed_android;
     }
@@ -1920,21 +2544,10 @@ mod tests {
         assert!(patch.asr_providers.is_unchanged());
         assert!(patch.dictionary_content.is_unchanged());
         assert_eq!(
-            patch
-                .media_servers
-                .as_ref()
-                .unwrap()
-                .active_media_server_id,
+            patch.media_servers.as_ref().unwrap().active_media_server_id,
             PatchField::Set("srv-1".to_string())
         );
-        assert!(
-            patch
-                .media_servers
-                .as_ref()
-                .unwrap()
-                .servers
-                .is_unchanged()
-        );
+        assert!(patch.media_servers.as_ref().unwrap().servers.is_unchanged());
         assert_eq!(
             patch.text_processing.as_ref().unwrap().polish_context,
             PatchField::Clear
@@ -1984,6 +2597,109 @@ mod tests {
         assert_eq!(device.general.theme, AppTheme::Dark);
         assert_eq!(device.transcription.translation_language, "ja");
         assert_eq!(device.transcription.live_language, None);
+    }
+
+    #[test]
+    fn granular_desktop_and_portable_patches_preserve_extra_and_untouched_fields() {
+        let mut device = DeviceConfig::default();
+        device.desktop.microphone_boost = Some(2.5);
+        device
+            .desktop
+            .extra
+            .insert("legacyDesktopCustomFlag".to_string(), json!("keep-me"));
+
+        let patch: DeviceConfigPatch = serde_json::from_value(json!({
+            "desktop": {
+                "font": "mono",
+                "httpServerPort": 9090
+            },
+            "localModels": {
+                "batchModelPath": "/models/batch.onnx"
+            }
+        }))
+        .unwrap();
+        device.apply_patch(&patch).unwrap();
+
+        assert_eq!(device.desktop.font, AppFont::Mono);
+        assert_eq!(device.desktop.http_server_port, 9090);
+        assert_eq!(device.desktop.microphone_boost, Some(2.5));
+        assert_eq!(
+            device.desktop.extra.get("legacyDesktopCustomFlag"),
+            Some(&json!("keep-me"))
+        );
+        assert_eq!(device.local_models.batch_model_path, "/models/batch.onnx");
+        assert_eq!(
+            device.local_models.speaker_diarization_sensitivity,
+            "balanced"
+        );
+
+        let mut portable = PortableConfig::default();
+        portable
+            .asr_providers
+            .extra
+            .insert("legacyAsrExt".to_string(), json!(true));
+        let mut dg = OnlineAsrProviderPortableConfig::default();
+        dg.extra
+            .insert("customRegionTag".to_string(), json!("ap-east"));
+        portable
+            .asr_providers
+            .online
+            .insert("deepgram".to_string(), dg);
+        portable
+            .llm_catalog
+            .extra
+            .insert("catalogExt".to_string(), json!(42));
+        let mut openai = LlmProviderPortableConfig::default();
+        openai
+            .extra
+            .insert("providerExt".to_string(), json!("kept"));
+        portable
+            .llm_catalog
+            .providers
+            .insert("openai".to_string(), openai);
+
+        let portable_patch: PortableConfigPatch = serde_json::from_value(json!({
+            "asrProviders": {
+                "online": {
+                    "deepgram": { "model": "nova-3" }
+                }
+            },
+            "llmCatalog": {
+                "providers": {
+                    "openai": { "apiHost": "https://api.openai.com/v1" }
+                },
+                "customProviders": {},
+                "models": {},
+                "modelOrder": []
+            }
+        }))
+        .unwrap();
+        portable.apply_patch(&portable_patch).unwrap();
+
+        assert_eq!(
+            portable.asr_providers.extra.get("legacyAsrExt"),
+            Some(&json!(true))
+        );
+        assert_eq!(
+            portable
+                .asr_providers
+                .online
+                .get("deepgram")
+                .and_then(|p| p.extra.get("customRegionTag")),
+            Some(&json!("ap-east"))
+        );
+        assert_eq!(
+            portable.llm_catalog.extra.get("catalogExt"),
+            Some(&json!(42))
+        );
+        assert_eq!(
+            portable
+                .llm_catalog
+                .providers
+                .get("openai")
+                .and_then(|p| p.extra.get("providerExt")),
+            Some(&json!("kept"))
+        );
     }
 
     #[test]
@@ -2053,7 +2769,12 @@ mod tests {
             device.engine_selections.llm_active_provider.as_deref(),
             Some("openai")
         );
-        assert!(device.engine_selections.llm_selections.contains_key("summary"));
+        assert!(
+            device
+                .engine_selections
+                .llm_selections
+                .contains_key("summary")
+        );
         assert!(device.desktop.http_server_enabled);
 
         assert_eq!(portable.text_processing.polish_keywords, "meeting,rust");

@@ -251,7 +251,11 @@ const RUST_OWNED_TAURI_COMMAND_CONTRACTS: &[TauriCommandContract] = &[
         "HistoryAudioCleanupReport",
     ),
     TauriCommandContract::new("history_open_folder", "undefined", "void"),
-    TauriCommandContract::new("load_portable_config", "undefined", "PortableConfig_Serialize"),
+    TauriCommandContract::new(
+        "load_portable_config",
+        "undefined",
+        "PortableConfig_Serialize",
+    ),
     TauriCommandContract::new(
         "save_portable_config",
         "{ config: PortableConfig_Deserialize }",
@@ -273,7 +277,11 @@ const RUST_OWNED_TAURI_COMMAND_CONTRACTS: &[TauriCommandContract] = &[
         "{ patch: DeviceConfigPatch_Deserialize }",
         "DeviceConfig_Serialize",
     ),
-    TauriCommandContract::new("list_credential_statuses", "undefined", "CredentialStatus[]"),
+    TauriCommandContract::new(
+        "list_credential_statuses",
+        "undefined",
+        "CredentialStatus[]",
+    ),
     TauriCommandContract::new(
         "get_credential_fields",
         "{ category: CredentialCategory; targetId: string }",

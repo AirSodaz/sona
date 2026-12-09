@@ -1,16 +1,15 @@
 import type {
   AppAsrSelections_Deserialize,
   CredentialCategory,
-  DesktopDeviceConfig_Deserialize,
   DeviceConfigPatch_Deserialize,
   LlmCatalogPortableConfig_Deserialize,
-  LocalModelsDeviceConfig_Deserialize,
   MediaServerMetadata_Deserialize,
   PortableConfigPatch_Deserialize,
 } from '../bindings';
 import { useConfigStore } from '../stores/configStore';
 import type { AppConfig } from '../types/config';
 import { logger } from '../utils/logger';
+import { syncUnifiedSetsFromDictionary } from '../utils/yamlDictionaryParser';
 import {
   buildCredentialEntityId,
   deleteCredential,
@@ -392,26 +391,20 @@ function extractSanitizedLlmCatalog(
   return catalog as LlmCatalogPortableConfig_Deserialize;
 }
 
-function buildLocalModelsConfig(config: AppConfig): LocalModelsDeviceConfig_Deserialize {
-  const out: Record<string, unknown> = {};
-  const raw = config as unknown as Record<string, unknown>;
-  for (const key of LOCAL_MODELS_DEVICE_KEYS) {
-    if (raw[key] !== undefined) {
-      out[key] = raw[key];
+function buildChangedFieldsPatch(
+  keys: readonly string[],
+  prevRaw: Record<string, unknown>,
+  nextRaw: Record<string, unknown>,
+  mapKey?: (key: string) => string
+): Record<string, unknown> | null {
+  const patch: Record<string, unknown> = {};
+  for (const key of keys) {
+    if (!deepEqual(prevRaw[key], nextRaw[key])) {
+      const patchKey = mapKey ? mapKey(key) : key;
+      patch[patchKey] = nextRaw[key] ?? null;
     }
   }
-  return out as LocalModelsDeviceConfig_Deserialize;
-}
-
-function buildDesktopDeviceConfig(config: AppConfig): DesktopDeviceConfig_Deserialize {
-  const out: Record<string, unknown> = {};
-  const raw = config as unknown as Record<string, unknown>;
-  for (const key of DESKTOP_DEVICE_KEYS) {
-    if (raw[key] !== undefined) {
-      out[key] = raw[key];
-    }
-  }
-  return out as DesktopDeviceConfig_Deserialize;
+  return Object.keys(patch).length > 0 ? patch : null;
 }
 
 interface PersistencePlan {
@@ -588,36 +581,25 @@ function diffConfigsForPersistence(baseline: AppConfig, next: AppConfig): Persis
   const devicePatch: DeviceConfigPatch_Deserialize = {};
   let hasDeviceChanges = false;
 
-  const generalPatch: Record<string, unknown> = {};
-  for (const key of GENERAL_DEVICE_KEYS) {
-    if (!deepEqual(prevRaw[key], nextRaw[key])) {
-      generalPatch[key] = nextRaw[key] ?? null;
-    }
-  }
-  if (Object.keys(generalPatch).length > 0) {
+  const generalPatch = buildChangedFieldsPatch(GENERAL_DEVICE_KEYS, prevRaw, nextRaw);
+  if (generalPatch) {
     devicePatch.general = generalPatch as DeviceConfigPatch_Deserialize['general'];
     hasDeviceChanges = true;
   }
 
-  const networkPatch: Record<string, unknown> = {};
-  for (const key of NETWORK_DEVICE_KEYS) {
-    if (!deepEqual(prevRaw[key], nextRaw[key])) {
-      networkPatch[key] = nextRaw[key] ?? null;
-    }
-  }
-  if (Object.keys(networkPatch).length > 0) {
+  const networkPatch = buildChangedFieldsPatch(NETWORK_DEVICE_KEYS, prevRaw, nextRaw);
+  if (networkPatch) {
     devicePatch.network = networkPatch as DeviceConfigPatch_Deserialize['network'];
     hasDeviceChanges = true;
   }
 
-  const transcriptionPatch: Record<string, unknown> = {};
-  for (const key of TRANSCRIPTION_DEVICE_KEYS) {
-    if (!deepEqual(prevRaw[key], nextRaw[key])) {
-      const patchKey = key === 'enableITN' ? 'enableItn' : key;
-      transcriptionPatch[patchKey] = nextRaw[key] ?? null;
-    }
-  }
-  if (Object.keys(transcriptionPatch).length > 0) {
+  const transcriptionPatch = buildChangedFieldsPatch(
+    TRANSCRIPTION_DEVICE_KEYS,
+    prevRaw,
+    nextRaw,
+    (key) => (key === 'enableITN' ? 'enableItn' : key)
+  );
+  if (transcriptionPatch) {
     devicePatch.transcription =
       transcriptionPatch as DeviceConfigPatch_Deserialize['transcription'];
     hasDeviceChanges = true;
@@ -643,13 +625,15 @@ function diffConfigsForPersistence(baseline: AppConfig, next: AppConfig): Persis
     hasDeviceChanges = true;
   }
 
-  if (LOCAL_MODELS_DEVICE_KEYS.some((key) => !deepEqual(prevRaw[key], nextRaw[key]))) {
-    devicePatch.localModels = buildLocalModelsConfig(next);
+  const localModelsPatch = buildChangedFieldsPatch(LOCAL_MODELS_DEVICE_KEYS, prevRaw, nextRaw);
+  if (localModelsPatch) {
+    devicePatch.localModels = localModelsPatch as DeviceConfigPatch_Deserialize['localModels'];
     hasDeviceChanges = true;
   }
 
-  if (DESKTOP_DEVICE_KEYS.some((key) => !deepEqual(prevRaw[key], nextRaw[key]))) {
-    devicePatch.desktop = buildDesktopDeviceConfig(next);
+  const desktopPatch = buildChangedFieldsPatch(DESKTOP_DEVICE_KEYS, prevRaw, nextRaw);
+  if (desktopPatch) {
+    devicePatch.desktop = desktopPatch as DeviceConfigPatch_Deserialize['desktop'];
     hasDeviceChanges = true;
   }
 
@@ -691,7 +675,7 @@ export async function flushConfigPersistence(): Promise<void> {
   clearTimeout(pendingTimer);
   pendingTimer = undefined;
 
-  const configToSave = pendingConfig;
+  let configToSave = pendingConfig;
   const targetGeneration = pendingGeneration;
 
   activeFlushPromise = (async () => {
@@ -723,6 +707,34 @@ export async function flushConfigPersistence(): Promise<void> {
             }
             if (plan.portablePatch !== null) {
               await patchPortableConfig(plan.portablePatch);
+              if (typeof plan.portablePatch.dictionaryContent === 'string') {
+                const syncedSets = syncUnifiedSetsFromDictionary(
+                  plan.portablePatch.dictionaryContent,
+                  configToSave.hotwordSets,
+                  configToSave.textReplacementSets
+                );
+                configToSave = {
+                  ...configToSave,
+                  hotwordSets: syncedSets.hotwordSets,
+                  textReplacementSets: syncedSets.textReplacementSets,
+                };
+                useConfigStore.setState((state) => {
+                  if (
+                    state.config.dictionaryContent !== configToSave.dictionaryContent ||
+                    (deepEqual(state.config.hotwordSets, syncedSets.hotwordSets) &&
+                      deepEqual(state.config.textReplacementSets, syncedSets.textReplacementSets))
+                  ) {
+                    return state;
+                  }
+                  return {
+                    config: {
+                      ...state.config,
+                      hotwordSets: syncedSets.hotwordSets,
+                      textReplacementSets: syncedSets.textReplacementSets,
+                    },
+                  };
+                });
+              }
             }
             await settingsStore.notifyExternalUpdate?.(STORE_KEY_CONFIG, configToSave);
             await emit('asr-config-updated');

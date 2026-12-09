@@ -149,7 +149,7 @@ class UniffiLlmConfigAdapterTest {
             val root = Json.parseToJsonElement(storedJson!!).jsonObject["sona-config"]!!.jsonObject
             assertEquals("zh", root["language"]!!.jsonPrimitive.content)
             val providersJson = root["llmSettings"]!!.jsonObject["providers"]!!.jsonObject
-            assertEquals("", providersJson["open_ai"]!!.jsonObject["apiKey"]!!.jsonPrimitive.content)
+            assertFalse(providersJson["open_ai"]!!.jsonObject.containsKey("apiKey"))
             assertTrue(syncNotifications >= 4)
 
             // Deleting custom provider clears bindings & credentials cleanly

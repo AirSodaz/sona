@@ -542,42 +542,48 @@ class UniffiLlmConfigAdapter internal constructor(
     ) {
         val repo = unifiedConfig
         if (repo != null) {
-            val portable = repo.currentPortable()
-            val device = repo.currentDevice()
-            val root = layeredToRootJson(portable, device)
-            val currentSettings = parseServiceSettings(root)
-            val updated = transform(currentSettings)
-            val catalogChanged = updated.customProviders != currentSettings.customProviders ||
-                updated.providers != currentSettings.providers ||
-                updated.models != currentSettings.models ||
-                updated.modelOrder != currentSettings.modelOrder
-            val activeChanged = updated.activeProvider != currentSettings.activeProvider
-            val selectionsChanged = updated.selections != currentSettings.selections
+            repo.updateLayered { portable, device ->
+                val root = layeredToRootJson(portable, device)
+                val currentSettings = parseServiceSettings(root)
+                val updated = transform(currentSettings)
+                val catalogChanged = updated.customProviders != currentSettings.customProviders ||
+                    updated.providers != currentSettings.providers ||
+                    updated.models != currentSettings.models ||
+                    updated.modelOrder != currentSettings.modelOrder
+                val activeChanged = updated.activeProvider != currentSettings.activeProvider
+                val selectionsChanged = updated.selections != currentSettings.selections
 
-            if (catalogChanged) {
-                val serializedLlmObj = serializeLlmSettings(portable.llmCatalog, updated)
-                val catalogObj = buildJsonObject {
-                    serializedLlmObj.forEach { (key, value) ->
-                        if (key != "activeProvider" && key != "selections") {
-                            put(key, value)
+                val portablePatch = if (catalogChanged) {
+                    val serializedLlmObj = serializeLlmSettings(portable.llmCatalog, updated)
+                    val catalogObj = buildJsonObject {
+                        serializedLlmObj.forEach { (key, value) ->
+                            if (key != "activeProvider" && key != "selections") {
+                                put(key, value)
+                            }
                         }
                     }
+                    buildJsonObject { put("llmCatalog", catalogObj) }
+                } else {
+                    null
                 }
-                repo.patchPortable(buildJsonObject { put("llmCatalog", catalogObj) })
-            }
 
-            if (activeChanged || selectionsChanged) {
-                val enginePatch = buildJsonObject {
-                    if (activeChanged) {
-                        put("llmActiveProvider", updated.activeProvider)
+                val devicePatch = if (activeChanged || selectionsChanged) {
+                    val enginePatch = buildJsonObject {
+                        if (activeChanged) {
+                            put("llmActiveProvider", updated.activeProvider)
+                        }
+                        if (selectionsChanged) {
+                            val existingSel = device.engineSelections.llmSelections
+                            val serializedSel = serializeSelections(existingSel, updated.selections)
+                            put("llmSelections", serializedSel)
+                        }
                     }
-                    if (selectionsChanged) {
-                        val existingSel = device.engineSelections.llmSelections
-                        val serializedSel = serializeSelections(existingSel, updated.selections)
-                        put("llmSelections", serializedSel)
-                    }
+                    buildJsonObject { put("engineSelections", enginePatch) }
+                } else {
+                    null
                 }
-                repo.patchDevice(buildJsonObject { put("engineSelections", enginePatch) })
+
+                portablePatch to devicePatch
             }
             return
         }
@@ -932,7 +938,6 @@ class UniffiLlmConfigAdapter internal constructor(
                                 if (key !in KNOWN_PROVIDER_SETTING_KEYS) put(key, value)
                             }
                             put("apiHost", setting.apiHost)
-                            put("apiKey", "")
                             setting.apiPath?.let { put("apiPath", it) }
                             setting.apiVersion?.let { put("apiVersion", it) }
                             setting.appId?.let { put("appId", it) }

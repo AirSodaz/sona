@@ -55,6 +55,31 @@ where
             db,
         }
     }
+
+    pub fn replace_all_with_tx_hook<F>(
+        &self,
+        dataset: BackupRestoreDataset,
+        tx_hook: F,
+    ) -> Result<BackupApplyResult, BackupError>
+    where
+        F: FnOnce(&rusqlite::Transaction<'_>) -> Result<(), DatabaseError>,
+    {
+        let prepared = preflight_backup_restore_dataset(&dataset)?;
+
+        let _history_lock =
+            acquire_history_file_lock(&self.app_local_data_dir).map_err(backup_state_error)?;
+        self.db
+            .with_rw_transaction(|tx| {
+                apply_backup_restore(tx, &dataset, &prepared)?;
+                tx_hook(tx)
+            })
+            .map_err(backup_state_error)?;
+
+        Ok(BackupApplyResult {
+            import_id: dataset.import_id,
+            manifest: dataset.manifest,
+        })
+    }
 }
 
 impl<D> BackupStateRepository for SqliteBackupStateRepository<D>
@@ -134,18 +159,7 @@ where
     }
 
     fn replace_all(&self, dataset: BackupRestoreDataset) -> Result<BackupApplyResult, BackupError> {
-        let prepared = preflight_backup_restore_dataset(&dataset)?;
-
-        let _history_lock =
-            acquire_history_file_lock(&self.app_local_data_dir).map_err(backup_state_error)?;
-        self.db
-            .with_rw_transaction(|tx| apply_backup_restore(tx, &dataset, &prepared))
-            .map_err(backup_state_error)?;
-
-        Ok(BackupApplyResult {
-            import_id: dataset.import_id,
-            manifest: dataset.manifest,
-        })
+        self.replace_all_with_tx_hook(dataset, |_| Ok(()))
     }
 }
 
@@ -212,7 +226,6 @@ fn apply_backup_restore(
         &preserved_device,
         &dataset.config_state.library,
         dataset.config_state.updated_at,
-        &dataset.credentials,
     )?;
     clear_setting_in_transaction(tx, LEGACY_ACTIVE_TAG_SETTINGS_KEY)?;
     clear_setting_in_transaction(tx, crate::project::ACTIVE_PROJECT_SETTINGS_KEY)?;

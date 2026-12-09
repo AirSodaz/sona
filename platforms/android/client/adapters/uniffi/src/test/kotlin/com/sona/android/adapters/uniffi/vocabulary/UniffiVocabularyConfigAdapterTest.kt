@@ -228,7 +228,7 @@ class UniffiVocabularyConfigAdapterTest {
             assertEquals(0, saveConfigCalls)
             assertEquals(1, portableSyncTriggers)
             assertTrue(lastPatch.contains("AddedViaPatch"))
-            assertTrue(reloadCalls >= 2)
+            assertEquals(1, reloadCalls)
             assertTrue(adapter.currentSettings().dictionaryContent.contains("- AddedViaPatch"))
 
             adapter.moveDictionaryTerm(
@@ -243,5 +243,69 @@ class UniffiVocabularyConfigAdapterTest {
             assertFalse(afterMove.dictionaryContent.lines().any { it.trim() == "- AddedViaPatch" })
             assertTrue(afterMove.dictionaryContent.contains("Mobile (id:p1):"))
             assertTrue(afterMove.dictionaryContent.contains("- MovedTerm"))
+        }
+
+    @Test
+    fun `cleared portable dictionaryContent overrides base dictionaryContent and ignores stale unified sets`() =
+        runTest {
+            var portableJson = Json.parseToJsonElement("""{"dictionaryContent": "- StaleBase"}""").jsonObject
+            val baseStoredJson = """
+                {
+                  "dictionaryContent": "- StaleBase",
+                  "hotwordSets": [
+                    {"id": "unified-hotwords", "name": "Unified Hotwords", "enabled": true, "rules": [{"id": "u1", "text": "StaleBase"}]},
+                    {"id": "custom-hw", "name": "Custom", "enabled": true, "rules": [{"id": "c1", "text": "CustomKeep"}]}
+                  ],
+                  "textReplacementSets": [
+                    {"id": "unified-replacements", "name": "Unified Replacements", "enabled": true, "ignoreCase": false, "rules": [{"id": "ur1", "from": "old", "to": "New"}]},
+                    {"id": "custom-rep", "name": "Custom Rep", "enabled": true, "ignoreCase": false, "rules": [{"id": "cr1", "from": "cf", "to": "ct"}]}
+                  ]
+                }
+            """.trimIndent()
+            val unified = UniffiUnifiedConfigRepository(
+                appDataDir = "/data/test",
+                onPortableLocalChange = {},
+                legacySettingsSource = null,
+                defaultLogLevel = AppLogLevel.INFO,
+                bindings = object : UniffiLayeredConfigBindings {
+                    override fun loadPortableJson(appDataDir: String): String = portableJson.toString()
+                    override fun savePortableJson(appDataDir: String, configJson: String): String {
+                        portableJson = Json.parseToJsonElement(configJson).jsonObject
+                        return portableJson.toString()
+                    }
+                    override fun patchPortableJson(appDataDir: String, patchJson: String): String {
+                        val patchObj = Json.parseToJsonElement(patchJson).jsonObject
+                        val dict = patchObj["dictionaryContent"]?.jsonPrimitive?.content.orEmpty()
+                        portableJson = kotlinx.serialization.json.buildJsonObject {
+                            put("dictionaryContent", kotlinx.serialization.json.JsonPrimitive(dict))
+                        }
+                        return portableJson.toString()
+                    }
+                    override fun loadDeviceJson(appDataDir: String): String = "{}"
+                    override fun saveDeviceJson(appDataDir: String, configJson: String): String = configJson
+                    override fun patchDeviceJson(appDataDir: String, patchJson: String): String = patchJson
+                },
+            )
+            val store = UniffiAppConfigStore(
+                appDataDir = "/data/test",
+                onLocalChange = {},
+                bindings = object : UniffiAppConfigBindings {
+                    override fun loadConfigJson(appDataDir: String): String = baseStoredJson
+                    override fun saveConfigJson(appDataDir: String, configJson: String) = Unit
+                },
+            )
+            val adapter = UniffiVocabularyConfigAdapter(store, unified)
+
+            unified.patchPortable(
+                kotlinx.serialization.json.buildJsonObject {
+                    put("dictionaryContent", kotlinx.serialization.json.JsonPrimitive(""))
+                },
+            )
+            store.reload()
+            val clearedSettings = adapter.currentSettings()
+            assertEquals("", clearedSettings.dictionaryContent)
+            val resolvedAfterClear = adapter.resolveTermsForProject(null)
+            assertEquals(listOf("CustomKeep"), resolvedAfterClear.hotwords)
+            assertEquals(listOf("custom-rep"), resolvedAfterClear.replacementRuleSets.map { it.id })
         }
 }

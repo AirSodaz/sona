@@ -446,7 +446,8 @@ pub(crate) fn save_profile_to_state(
         }
     }
 
-    let now_ms = sona_core::ports::time::ClockPort::now_ms(&sona_runtime_fs::SystemClock).unwrap_or(0);
+    let now_ms =
+        sona_core::ports::time::ClockPort::now_ms(&sona_runtime_fs::SystemClock).unwrap_or(0);
     services
         .credentials
         .set_fields_sync(
@@ -568,7 +569,9 @@ pub(crate) fn delete_profile_from_state(
     }
 
     services.config.save_stripped_legacy(&config)?;
-    let _ = services.credentials.delete_sync(&format!("media_server::{profile_id}"));
+    let _ = services
+        .credentials
+        .delete_sync(&format!("media_server::{profile_id}"));
     registry.unregister(profile_id);
     if let Some(ref id) = next_active {
         let _ = registry.set_active(id);
@@ -1703,11 +1706,18 @@ mod tests {
 
         let saved_cfg = services.config.load().unwrap().unwrap();
         assert_eq!(saved_cfg["embyServerUrl"], "http://new-emby.local:8096");
-        assert!(!serde_json::to_string(&saved_cfg).unwrap().contains("new-key"));
+        assert!(
+            !serde_json::to_string(&saved_cfg)
+                .unwrap()
+                .contains("new-key")
+        );
         assert_eq!(
             services
                 .credentials
-                .get_fields_sync(sona_core::sync::CredentialCategory::MediaServer, "default-emby")
+                .get_fields_sync(
+                    sona_core::sync::CredentialCategory::MediaServer,
+                    "default-emby"
+                )
                 .unwrap()
                 .and_then(|f| f.get("apiKey").cloned())
                 .as_deref(),

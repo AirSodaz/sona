@@ -3098,12 +3098,12 @@ async fn remove_device_propagates_manifest_revocation_failure() {
 
 #[tokio::test]
 async fn cross_platform_pairing_multifield_credentials_dictionary_and_offline_conflict_roundtrip() {
-    use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
     use sona_core::config::{
         AppTheme, DeviceConfig, MediaServerMetadata, MediaServerType, PortableConfig,
     };
     use sona_core::sync::SyncConflictResolution;
     use sona_sqlite::SqliteUnifiedConfigAdapter;
+    use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
     struct ConfigurableClock(Arc<AtomicU64>);
     impl ClockPort for ConfigurableClock {
@@ -3132,7 +3132,8 @@ async fn cross_platform_pairing_multifield_credentials_dictionary_and_offline_co
     };
 
     let db_desktop = Arc::new(Database::open_in_memory().unwrap());
-    let cfg_desktop = SqliteUnifiedConfigAdapter::new(Arc::clone(&db_desktop), desktop_clock.clone());
+    let cfg_desktop =
+        SqliteUnifiedConfigAdapter::new(Arc::clone(&db_desktop), desktop_clock.clone());
     let mut desktop_device = DeviceConfig::default();
     desktop_device.general.theme = AppTheme::Dark;
     desktop_device.transcription.language = "ja".to_string();
@@ -3140,22 +3141,25 @@ async fn cross_platform_pairing_multifield_credentials_dictionary_and_offline_co
     desktop_device.engine_selections.llm_active_provider = Some("local-ollama".to_string());
     cfg_desktop.save_device(desktop_device).unwrap();
 
-    let mut desktop_portable = PortableConfig::default();
-    desktop_portable.dictionary_content =
-        "# Team Header\n- DeepSeek :2.0\n- k8s -> Kubernetes\n\nprojects:\n  Voice Typing (id:voice-typing):\n    - QuickDictation\n"
-            .to_string();
-    desktop_portable.media_servers.servers = vec![MediaServerMetadata {
-        id: "emby-home".to_string(),
-        name: "Home Emby".to_string(),
-        server_type: MediaServerType::Emby,
-        server_url: "https://emby.example.com".to_string(),
-        username: None,
-        admin_user_id: None,
-        allow_invalid_certs: false,
-        created_at: 0,
-        updated_at: 0,
-    }];
-    desktop_portable.media_servers.active_media_server_id = Some("emby-home".to_string());
+    let desktop_portable = PortableConfig {
+        dictionary_content: "# Team Header\n- DeepSeek :2.0\n- k8s -> Kubernetes\n\nprojects:\n  Voice Typing (id:voice-typing):\n    - QuickDictation\n"
+            .to_string(),
+        media_servers: sona_core::config::MediaServersPortableConfig {
+            servers: vec![MediaServerMetadata {
+                id: "emby-home".to_string(),
+                name: "Home Emby".to_string(),
+                server_type: MediaServerType::Emby,
+                server_url: "https://emby.example.com".to_string(),
+                username: None,
+                admin_user_id: None,
+                allow_invalid_certs: false,
+                created_at: 0,
+                updated_at: 0,
+            }],
+            active_media_server_id: Some("emby-home".to_string()),
+        },
+        ..Default::default()
+    };
     cfg_desktop.save_portable(desktop_portable).unwrap();
 
     let cred_desktop = Arc::new(MemoryCredentialPort::default());
@@ -3205,7 +3209,8 @@ async fn cross_platform_pairing_multifield_credentials_dictionary_and_offline_co
     let pairing_pin = pairing_bundle.pin.as_deref().unwrap();
 
     let db_android = Arc::new(Database::open_in_memory().unwrap());
-    let cfg_android = SqliteUnifiedConfigAdapter::new(Arc::clone(&db_android), android_clock.clone());
+    let cfg_android =
+        SqliteUnifiedConfigAdapter::new(Arc::clone(&db_android), android_clock.clone());
     let mut android_device = DeviceConfig::default();
     android_device.general.theme = AppTheme::Light;
     android_device.transcription.language = "zh-CN".to_string();
@@ -3245,11 +3250,19 @@ async fn cross_platform_pairing_multifield_credentials_dictionary_and_offline_co
         .cloned()
         .expect("volcengine multi-field credential must sync to Android");
     assert_eq!(
-        android_volc.payload.fields.get("apiKey").map(String::as_str),
+        android_volc
+            .payload
+            .fields
+            .get("apiKey")
+            .map(String::as_str),
         Some("volc-api")
     );
     assert_eq!(
-        android_volc.payload.fields.get("appKey").map(String::as_str),
+        android_volc
+            .payload
+            .fields
+            .get("appKey")
+            .map(String::as_str),
         Some("volc-app")
     );
     assert_eq!(
@@ -3264,16 +3277,26 @@ async fn cross_platform_pairing_multifield_credentials_dictionary_and_offline_co
     // 2. Portable config (dictionaryContent + mediaServers) & Library unified sets reconciled on Android,
     //    while Android's DeviceConfig stays completely isolated.
     let android_portable = cfg_android.load_portable().unwrap();
-    assert!(android_portable.dictionary_content.contains("- DeepSeek :2.0"));
+    assert!(
+        android_portable
+            .dictionary_content
+            .contains("- DeepSeek :2.0")
+    );
     assert_eq!(
-        android_portable.media_servers.active_media_server_id.as_deref(),
+        android_portable
+            .media_servers
+            .active_media_server_id
+            .as_deref(),
         Some("emby-home")
     );
     let android_device_after = cfg_android.load_device().unwrap();
     assert_eq!(android_device_after.general.theme, AppTheme::Light);
     assert_eq!(android_device_after.transcription.language, "zh-CN");
     assert_eq!(
-        android_device_after.engine_selections.llm_active_provider.as_deref(),
+        android_device_after
+            .engine_selections
+            .llm_active_provider
+            .as_deref(),
         Some("openai")
     );
 
@@ -3300,7 +3323,10 @@ async fn cross_platform_pairing_multifield_credentials_dictionary_and_offline_co
         .expect("concurrent dictionaryContent edit should produce conflict");
 
     android
-        .resolve_conflict(&dict_conflict.conflict_id, SyncConflictResolution::UseConflicting)
+        .resolve_conflict(
+            &dict_conflict.conflict_id,
+            SyncConflictResolution::UseConflicting,
+        )
         .unwrap();
 
     let resolved_portable = cfg_android.load_portable().unwrap();

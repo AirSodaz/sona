@@ -61,7 +61,9 @@ impl<'a> UnifiedConfigService<'a> {
         Ok(config)
     }
 
-    pub fn load_startup_projection(&self) -> Result<Option<AppConfigStartupProjection>, ConfigError> {
+    pub fn load_startup_projection(
+        &self,
+    ) -> Result<Option<AppConfigStartupProjection>, ConfigError> {
         self.store.load_startup_projection()
     }
 

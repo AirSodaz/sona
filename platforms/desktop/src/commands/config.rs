@@ -63,7 +63,9 @@ pub async fn save_app_config(
 }
 
 #[tauri::command]
-pub fn load_portable_config(services: State<'_, DesktopServices>) -> Result<PortableConfig, String> {
+pub fn load_portable_config(
+    services: State<'_, DesktopServices>,
+) -> Result<PortableConfig, String> {
     services.config.load_portable()
 }
 
@@ -266,70 +268,40 @@ fn sync_credentials_from_legacy_app_config(
             .map_err(|err| err.to_string())?;
     }
 
-    // Delete credentials whose container exists in the payload with an explicitly cleared secret.
+    // Delete any existing credentials belonging to a section present in the saved config
+    // when the item or secret was cleared or removed from the snapshot.
     if let Some(root) = config.as_object() {
-        if (root.contains_key("httpServerApiKey") || root.contains_key("http_server_api_key"))
-            && !extracted_ids.contains("http_api_server::default")
-        {
-            services
-                .credentials
-                .delete_sync("http_api_server::default")
-                .map_err(|err| err.to_string())?;
-        }
-        if let Some(llm) = root.get("llmSettings").and_then(Value::as_object) {
-            if let Some(providers) = llm.get("providers").and_then(Value::as_object) {
-                for id in providers.keys() {
-                    let entity_id = format!("llm_provider::{id}");
-                    if !extracted_ids.contains(entity_id.as_str()) {
-                        services
-                            .credentials
-                            .delete_sync(&entity_id)
-                            .map_err(|err| err.to_string())?;
-                    }
-                }
+        let existing_statuses = services
+            .credentials
+            .list_statuses_sync()
+            .map_err(|err| err.to_string())?;
+        let has_llm = root.contains_key("llmSettings");
+        let has_asr = root.contains_key("asr");
+        let has_media_servers = root.contains_key("mediaServers")
+            || root.contains_key("media_servers")
+            || root.contains_key("embyApiKey")
+            || root.contains_key("emby_api_key")
+            || root.contains_key("embyToken")
+            || root.contains_key("emby_token");
+        let has_http_api =
+            root.contains_key("httpServerApiKey") || root.contains_key("http_server_api_key");
+
+        for status in existing_statuses {
+            if extracted_ids.contains(status.entity_id.as_str()) {
+                continue;
             }
-            if let Some(models) = llm.get("models").and_then(Value::as_object) {
-                for id in models.keys() {
-                    let entity_id = format!("llm_model::{id}");
-                    if !extracted_ids.contains(entity_id.as_str()) {
-                        services
-                            .credentials
-                            .delete_sync(&entity_id)
-                            .map_err(|err| err.to_string())?;
-                    }
-                }
-            }
-        }
-        if let Some(online) = root
-            .get("asr")
-            .and_then(|v| v.get("providers"))
-            .and_then(|v| v.get("online"))
-            .and_then(Value::as_object)
-        {
-            for id in online.keys() {
-                let entity_id = format!("asr_online::{id}");
-                if !extracted_ids.contains(entity_id.as_str()) {
-                    services
-                        .credentials
-                        .delete_sync(&entity_id)
-                        .map_err(|err| err.to_string())?;
-                }
-            }
-        }
-        if let Some(Value::Array(servers)) = root
-            .get("mediaServers")
-            .or_else(|| root.get("media_servers"))
-        {
-            for server in servers {
-                if let Some(id) = server.get("id").and_then(Value::as_str) {
-                    let entity_id = format!("media_server::{id}");
-                    if !extracted_ids.contains(entity_id.as_str()) {
-                        services
-                            .credentials
-                            .delete_sync(&entity_id)
-                            .map_err(|err| err.to_string())?;
-                    }
-                }
+            let belongs_to_present_section = match status.category {
+                CredentialCategory::LlmProvider | CredentialCategory::LlmModel => has_llm,
+                CredentialCategory::AsrOnline => has_asr,
+                CredentialCategory::MediaServer => has_media_servers,
+                CredentialCategory::HttpApiServer => has_http_api,
+                CredentialCategory::AsrBatch | CredentialCategory::AsrStreaming => false,
+            };
+            if belongs_to_present_section {
+                services
+                    .credentials
+                    .delete_sync(&status.entity_id)
+                    .map_err(|err| err.to_string())?;
             }
         }
     }

@@ -406,8 +406,7 @@ fn strip_device_fields_for_portable_backup(config: &Value) -> Result<Value, Back
         .or_else(|| config.get("sona_config").filter(|v| v.is_object()))
         .or_else(|| config.get("config").filter(|v| v.is_object()))
         .unwrap_or(config);
-    if let (Some(target_map), Some(source_map)) =
-        (out.as_object_mut(), source_payload.as_object())
+    if let (Some(target_map), Some(source_map)) = (out.as_object_mut(), source_payload.as_object())
     {
         for library_key in [
             "summaryCustomTemplates",

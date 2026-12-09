@@ -42,6 +42,8 @@ import com.sona.android.application.settings.ReadingPreferences
 import com.sona.android.application.settings.ReadingTextSize
 import com.sona.android.application.settings.ThemeMode
 import com.sona.android.application.settings.TranscriptDisplayMode
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -359,6 +361,39 @@ class UniffiUnifiedConfigRepositoryTest {
             assertEquals("concise", vocabAdapter.currentSettings().polishPresetId)
         }
 
+    @Test
+    fun `updatePortable and updateLayered serialize read-modify-write under mutex without losing concurrent provider updates`() =
+        runBlocking {
+            val bindings = FakeLayeredConfigBindings()
+            val repo = UniffiUnifiedConfigRepository(
+                appDataDir = "/data/test",
+                onPortableLocalChange = {},
+                legacySettingsSource = null,
+                defaultLogLevel = AppLogLevel.INFO,
+                bindings = bindings,
+            )
+            val onlineAsr = UniffiOnlineAsrConfigAdapter(unifiedConfig = repo)
+
+            coroutineScope {
+                val first = async {
+                    onlineAsr.updateProviderConfig("volcengine-doubao") {
+                        it.copy(streamingResourceId = "volc-res")
+                    }
+                }
+                val second = async {
+                    onlineAsr.updateProviderConfig("openai-whisper") {
+                        it.copy(model = "whisper-1")
+                    }
+                }
+                first.await()
+                second.await()
+            }
+
+            val portal = repo.currentPortable().asrProviders.online
+            assertEquals("volc-res", portal["volcengine-doubao"]!!.jsonObject["streamingResourceId"]!!.toString().trim('"'))
+            assertEquals("whisper-1", portal["openai-whisper"]!!.jsonObject["model"]!!.toString().trim('"'))
+        }
+
     private class FakeLayeredConfigBindings : UniffiLayeredConfigBindings {
         private val json = Json {
             ignoreUnknownKeys = true
@@ -389,7 +424,7 @@ class UniffiUnifiedConfigRepositoryTest {
 
         override fun patchDeviceJson(appDataDir: String, patchJson: String): String {
             val patch = json.parseToJsonElement(patchJson).jsonObject
-            device = applyObjectPatch(device, patch, wholeObjectKeys = setOf("localModels", "desktop", "android"))
+            device = applyObjectPatch(device, patch, wholeObjectKeys = setOf("android"))
             return device.toString()
         }
 

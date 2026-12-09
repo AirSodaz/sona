@@ -26,6 +26,7 @@ import {
   extractHotwordWeight,
   formatHotwordWithWeight,
   formatYamlDictionary,
+  isUnifiedDictionarySetId,
   isVoiceTypingScope,
   parseYamlDictionary,
   removeTermFromYamlDictionary,
@@ -64,7 +65,7 @@ export interface VisualTermItem {
 }
 
 export function UnifiedDictionarySection({
-  content = '',
+  content,
   defaultMode = 'visual',
   onUpdateContent,
   hotwordSets = [],
@@ -73,15 +74,21 @@ export function UnifiedDictionarySection({
   const { t } = useTranslation();
   const projects = useProjectStore((state) => state.projects);
 
-  // Initialize content from legacy sets if empty
+  // Treat defined `content` (including `""`) as authoritative; only serialize custom legacy
+  // sets when `content` has never been initialized (`undefined`).
   const initialContent = useMemo(() => {
-    if (content.trim()) {
+    if (content !== undefined) {
       return content;
     }
-    return serializeToYamlDictionary(hotwordSets, textReplacementSets, projects);
+    const customHotwordSets = hotwordSets.filter((s) => !isUnifiedDictionarySetId(s.id));
+    const customReplacementSets = textReplacementSets.filter(
+      (s) => !isUnifiedDictionarySetId(s.id)
+    );
+    return serializeToYamlDictionary(customHotwordSets, customReplacementSets, projects);
   }, [content, hotwordSets, textReplacementSets, projects]);
 
   const [text, setText] = useState(initialContent);
+  const prevContentRef = useRef<string | undefined>(content);
   const [mode, setMode] = useState<'visual' | 'code'>(defaultMode);
   const [scopeFilter, setScopeFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -114,12 +121,14 @@ export function UnifiedDictionarySection({
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
-  // Keep local text in sync when incoming content changes externally
+  // Keep local text in sync only when the incoming `content` prop itself changes externally,
+  // including when cleared to an empty string.
   useEffect(() => {
-    if (content.trim() && content !== text) {
+    if (content !== undefined && content !== prevContentRef.current) {
+      prevContentRef.current = content;
       setText(content);
     }
-  }, [content, text]);
+  }, [content]);
 
   // Sync changes up to parent portable config; Rust SQLite reconciles Library tables atomically
   const syncChanges = useCallback(

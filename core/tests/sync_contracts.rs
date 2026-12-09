@@ -194,6 +194,7 @@ fn sync_scope_matched_preset_ignores_retired_flags_and_blocks_retired_keys() {
     };
     assert!(vocab_only.allows_setting_key("dictionaryContent"));
     assert!(
-        !SyncScopeConfig::from_preset(SyncPresetV1::Content).allows_setting_key("dictionaryContent")
+        !SyncScopeConfig::from_preset(SyncPresetV1::Content)
+            .allows_setting_key("dictionaryContent")
     );
 }

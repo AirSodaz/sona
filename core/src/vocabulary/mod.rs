@@ -64,11 +64,13 @@ pub fn is_voice_typing_scope_name(name: Option<&str>) -> bool {
         return false;
     }
     let lower = trimmed.to_ascii_lowercase();
-    matches!(lower.as_str(), "voice typing" | "voice-typing" | "voice_typing")
-        || matches!(
-            trimmed,
-            "语音输入" | "语音输入法" | "語音輸入" | "音声入力" | "음성 입력" | "음성입력"
-        )
+    matches!(
+        lower.as_str(),
+        "voice typing" | "voice-typing" | "voice_typing"
+    ) || matches!(
+        trimmed,
+        "语音输入" | "语音输入法" | "語音輸入" | "音声入力" | "음성 입력" | "음성입력"
+    )
 }
 
 pub fn parse_yaml_dictionary(content: &str) -> ParsedYamlDictionary {
@@ -108,21 +110,20 @@ pub fn parse_yaml_dictionary(content: &str) -> ParsedYamlDictionary {
                     .map(|m| m.as_str().trim().to_string())
                     .filter(|s| !s.is_empty());
 
-                let (project_id, project_name) =
-                    if is_voice_typing_scope_id(explicit_id.as_deref())
-                        || (explicit_id.is_none() && is_voice_typing_scope_name(Some(&raw_name)))
-                    {
-                        (
-                            Some(VOICE_TYPING_SCOPE_ID.to_string()),
-                            if raw_name.is_empty() {
-                                VOICE_TYPING_SCOPE_NAME.to_string()
-                            } else {
-                                raw_name
-                            },
-                        )
-                    } else {
-                        (explicit_id, raw_name)
-                    };
+                let (project_id, project_name) = if is_voice_typing_scope_id(explicit_id.as_deref())
+                    || (explicit_id.is_none() && is_voice_typing_scope_name(Some(&raw_name)))
+                {
+                    (
+                        Some(VOICE_TYPING_SCOPE_ID.to_string()),
+                        if raw_name.is_empty() {
+                            VOICE_TYPING_SCOPE_NAME.to_string()
+                        } else {
+                            raw_name
+                        },
+                    )
+                } else {
+                    (explicit_id, raw_name)
+                };
 
                 projects.push(DictionaryProjectSection {
                     project_id,
@@ -248,7 +249,9 @@ pub fn reconcile_library_from_dictionary(
             changed = true;
         }
     } else if !unified_replacements.rules.is_empty() {
-        library.text_replacement_sets.insert(0, unified_replacements);
+        library
+            .text_replacement_sets
+            .insert(0, unified_replacements);
         changed = true;
     }
 
@@ -319,7 +322,7 @@ pub fn reconcile_dictionary_from_library_with_deletes(
         if set.enabled {
             collect_unique_words(&set.rules)
         } else {
-            Vec::new()
+            current_words.clone()
         }
     } else if unified_hotwords_deleted {
         Vec::new()
@@ -331,7 +334,7 @@ pub fn reconcile_dictionary_from_library_with_deletes(
         if set.enabled {
             collect_unique_replacements(&set.rules)
         } else {
-            Vec::new()
+            current_replacements.clone()
         }
     } else if unified_replacements_deleted {
         Vec::new()
@@ -343,8 +346,7 @@ pub fn reconcile_dictionary_from_library_with_deletes(
         return None;
     }
 
-    let updated =
-        rewrite_global_section(&normalized_existing, &target_words, &target_replacements);
+    let updated = rewrite_global_section(&normalized_existing, &target_words, &target_replacements);
     if updated == normalized_existing {
         None
     } else {
@@ -499,11 +501,16 @@ fn rewrite_global_section(
         kept_global.push((*raw_line).to_string());
     }
 
-    while kept_global.last().is_some_and(|line| line.trim().is_empty()) {
+    while kept_global
+        .last()
+        .is_some_and(|line| line.trim().is_empty())
+    {
         kept_global.pop();
     }
 
-    let insertion_idx = insert_at.unwrap_or(kept_global.len()).min(kept_global.len());
+    let insertion_idx = insert_at
+        .unwrap_or(kept_global.len())
+        .min(kept_global.len());
     if !new_term_lines.is_empty() {
         kept_global.splice(insertion_idx..insertion_idx, new_term_lines);
     } else if !kept_global.is_empty() || projects_block_start.is_none() {
@@ -552,7 +559,10 @@ mod tests {
         assert_eq!(parsed.global_terms[2].to.as_deref(), Some("Kubernetes"));
 
         assert_eq!(parsed.projects.len(), 2);
-        assert_eq!(parsed.projects[0].project_id.as_deref(), Some("voice-typing"));
+        assert_eq!(
+            parsed.projects[0].project_id.as_deref(),
+            Some("voice-typing")
+        );
         assert_eq!(parsed.projects[0].terms[0].text, "DictationTerm");
         assert_eq!(parsed.projects[1].project_id.as_deref(), Some("proj-1"));
         assert_eq!(parsed.projects[1].project_name, "Client Alpha");
@@ -586,7 +596,8 @@ mod tests {
             ..Default::default()
         };
 
-        let yaml = "- DeepSeek :1.5\n- k8s -> Kubernetes\n\nprojects:\n  Mobile (id:p1):\n    - Compose\n";
+        let yaml =
+            "- DeepSeek :1.5\n- k8s -> Kubernetes\n\nprojects:\n  Mobile (id:p1):\n    - Compose\n";
         assert!(reconcile_library_from_dictionary(&mut library, yaml));
         assert!(!reconcile_library_from_dictionary(&mut library, yaml));
 
@@ -693,5 +704,39 @@ projects:
         assert!(updated.contains("- SyncedOnly"));
         assert!(!updated.contains("- LocalWord"));
         assert!(updated.contains("- old -> new"));
+    }
+
+    #[test]
+    fn reconcile_dictionary_disabled_unified_sets_preserve_global_terms_until_deleted() {
+        let existing = "- LocalWord\n- old -> new\n\nprojects:\n  Mobile (id:p1):\n    - Compose";
+        let disabled_lib = AppConfigLibrary {
+            hotword_sets: vec![HotwordSetRecord {
+                id: UNIFIED_HOTWORDS_SET_ID.to_string(),
+                name: UNIFIED_HOTWORDS_SET_NAME.to_string(),
+                enabled: false,
+                rules: vec![],
+            }],
+            text_replacement_sets: vec![TextReplacementSetRecord {
+                id: UNIFIED_REPLACEMENTS_SET_ID.to_string(),
+                name: UNIFIED_REPLACEMENTS_SET_NAME.to_string(),
+                enabled: false,
+                ignore_case: false,
+                rules: vec![],
+            }],
+            ..Default::default()
+        };
+
+        assert!(reconcile_dictionary_from_library(existing, &disabled_lib).is_none());
+
+        let deleted_updated = reconcile_dictionary_from_library_with_deletes(
+            existing,
+            &AppConfigLibrary::default(),
+            true,
+            true,
+        )
+        .expect("explicit deletes must clear global section");
+        assert!(!deleted_updated.contains("- LocalWord"));
+        assert!(!deleted_updated.contains("- old -> new"));
+        assert!(deleted_updated.contains("- Compose"));
     }
 }

@@ -1,4 +1,5 @@
 import type { HotwordRuleSet, TextReplacementRuleSet } from '../types/config';
+import { extractReplacementsFromTerms } from './textProcessing';
 
 export interface DictionaryTerm {
   raw: string;
@@ -39,6 +40,14 @@ export interface KnownProjectRef {
 
 export const VOICE_TYPING_SCOPE_ID = 'voice-typing';
 export const VOICE_TYPING_SCOPE_NAME = 'Voice Typing';
+export const UNIFIED_HOTWORDS_SET_ID = 'unified-hotwords';
+export const UNIFIED_HOTWORDS_SET_NAME = 'Unified Hotwords';
+export const UNIFIED_REPLACEMENTS_SET_ID = 'unified-replacements';
+export const UNIFIED_REPLACEMENTS_SET_NAME = 'Unified Replacements';
+
+export function isUnifiedDictionarySetId(id: string): boolean {
+  return id === UNIFIED_HOTWORDS_SET_ID || id === UNIFIED_REPLACEMENTS_SET_ID;
+}
 
 export function isVoiceTypingScopeId(id?: string | null): boolean {
   if (!id) return false;
@@ -605,6 +614,191 @@ export function getTermsForProject(
     hotwords: Array.from(new Set(hotwords)),
     replacements,
   };
+}
+
+/**
+ * Rebuilds the `unified-hotwords` and `unified-replacements` rule sets from `dictionaryContent`
+ * while preserving custom user-defined rule sets.
+ */
+export function syncUnifiedSetsFromDictionary(
+  dictionaryContent: string,
+  hotwordSets: HotwordRuleSet[] = [],
+  textReplacementSets: TextReplacementRuleSet[] = []
+): {
+  hotwordSets: HotwordRuleSet[];
+  textReplacementSets: TextReplacementRuleSet[];
+} {
+  const parsed = parseYamlDictionary(dictionaryContent);
+  const globalHotwords: HotwordRuleSet['rules'] = [];
+  const globalReplacements: TextReplacementRuleSet['rules'] = [];
+  const seenWords = new Set<string>();
+
+  for (const term of parsed.globalTerms) {
+    if (term.isReplacement && term.from && term.to) {
+      globalReplacements.push({
+        id: `unified-rep-${globalReplacements.length + 1}`,
+        from: term.from,
+        to: term.to,
+      });
+      if (!seenWords.has(term.to)) {
+        seenWords.add(term.to);
+        globalHotwords.push({
+          id: `unified-hw-${globalHotwords.length + 1}`,
+          text: term.to,
+        });
+      }
+    } else if (term.text && !seenWords.has(term.text)) {
+      seenWords.add(term.text);
+      globalHotwords.push({
+        id: `unified-hw-${globalHotwords.length + 1}`,
+        text: term.text,
+      });
+    }
+  }
+
+  const customHotwordSets = hotwordSets.filter((s) => s.id !== UNIFIED_HOTWORDS_SET_ID);
+  const customReplacementSets = textReplacementSets.filter(
+    (s) => s.id !== UNIFIED_REPLACEMENTS_SET_ID
+  );
+
+  return {
+    hotwordSets:
+      globalHotwords.length > 0
+        ? [
+            {
+              id: UNIFIED_HOTWORDS_SET_ID,
+              name: UNIFIED_HOTWORDS_SET_NAME,
+              enabled: true,
+              rules: globalHotwords,
+            },
+            ...customHotwordSets,
+          ]
+        : customHotwordSets,
+    textReplacementSets:
+      globalReplacements.length > 0
+        ? [
+            {
+              id: UNIFIED_REPLACEMENTS_SET_ID,
+              name: UNIFIED_REPLACEMENTS_SET_NAME,
+              enabled: true,
+              ignoreCase: false,
+              rules: globalReplacements,
+            },
+            ...customReplacementSets,
+          ]
+        : customReplacementSets,
+  };
+}
+
+/**
+ * Resolves effective text replacement rule sets, treating `dictionaryContent` as the
+ * authoritative source for unified dictionary terms (even when empty) and stacking custom sets.
+ */
+export function resolveEffectiveTextReplacementSets(
+  dictionaryContent: string | undefined,
+  legacySets: TextReplacementRuleSet[] = [],
+  projectId?: string | null,
+  projectName?: string
+): TextReplacementRuleSet[] {
+  const effective: TextReplacementRuleSet[] = [];
+  const hasDictionarySource = dictionaryContent !== undefined;
+  if (dictionaryContent?.trim()) {
+    const parsed = parseYamlDictionary(dictionaryContent);
+    const terms = getTermsForProject(parsed, projectId ?? undefined, projectName);
+    if (terms.replacements.length > 0) {
+      effective.push({
+        id: 'unified-dictionary-replacements',
+        name: 'Unified Dictionary',
+        enabled: true,
+        ignoreCase: false,
+        rules: terms.replacements.map((r, i) => ({
+          id: `rep_${i}`,
+          from: r.from,
+          to: r.to,
+        })),
+      });
+    }
+  }
+  for (const set of legacySets) {
+    if (hasDictionarySource && set.id === UNIFIED_REPLACEMENTS_SET_ID) {
+      continue;
+    }
+    effective.push(set);
+  }
+  return effective;
+}
+
+/**
+ * Resolves effective hotwords for ASR requests, treating `dictionaryContent` as the
+ * authoritative source for unified dictionary terms (even when empty) and stacking custom sets.
+ */
+export function resolveEffectiveHotwordsList(
+  dictionaryContent: string | undefined,
+  legacySets: HotwordRuleSet[] = [],
+  projectId?: string | null,
+  projectName?: string
+): string[] {
+  const words = new Set<string>();
+  const hasDictionarySource = dictionaryContent !== undefined;
+  if (dictionaryContent?.trim()) {
+    const parsed = parseYamlDictionary(dictionaryContent);
+    const terms = getTermsForProject(parsed, projectId ?? undefined, projectName);
+    for (const hw of terms.hotwords) {
+      const trimmed = hw.trim();
+      if (trimmed) words.add(trimmed);
+    }
+  }
+  for (const set of legacySets) {
+    if (!set.enabled) continue;
+    if (hasDictionarySource && set.id === UNIFIED_HOTWORDS_SET_ID) continue;
+    for (const rule of set.rules) {
+      const trimmed = rule.text.trim();
+      if (trimmed) words.add(trimmed);
+    }
+  }
+  return Array.from(words);
+}
+
+/**
+ * Resolves effective text replacement rule sets for project pipelines, ignoring stale
+ * `unified-replacements` snapshots whenever `dictionaryContent` is defined.
+ */
+export function resolveEffectivePipelineReplacementSets(
+  dictionaryContent: string | undefined,
+  legacySets: TextReplacementRuleSet[] = [],
+  pipeline: { replacementSetIds?: string[]; customTerms?: string[] } = {},
+  projectId?: string | null
+): TextReplacementRuleSet[] {
+  const effective = resolveEffectiveTextReplacementSets(dictionaryContent, [], projectId);
+  if (dictionaryContent?.trim()) {
+    return effective;
+  }
+
+  const hasDictionarySource = dictionaryContent !== undefined;
+  if (pipeline.replacementSetIds && pipeline.replacementSetIds.length > 0) {
+    for (const setId of pipeline.replacementSetIds) {
+      if (hasDictionarySource && setId === UNIFIED_REPLACEMENTS_SET_ID) {
+        continue;
+      }
+      const found = legacySets.find((s) => s.id === setId);
+      if (found) {
+        effective.push(found);
+      }
+    }
+  }
+
+  const customReplacements = extractReplacementsFromTerms(pipeline.customTerms);
+  if (customReplacements.length > 0) {
+    effective.push({
+      id: 'pipeline-custom-terms',
+      name: 'Project Terms',
+      enabled: true,
+      ignoreCase: false,
+      rules: customReplacements,
+    });
+  }
+
+  return effective;
 }
 
 /**

@@ -370,4 +370,38 @@ projects:
     expect(screen.getByRole('tab', { name: /Visual/ }).getAttribute('aria-selected')).toBe('true');
     expect(screen.getByText('Hotwords & Vocabulary')).toBeDefined();
   });
+
+  it('keeps cleared empty content instead of re-serializing stale sets and syncs when cleared externally', () => {
+    const { rerender } = render(
+      <UnifiedDictionarySection
+        defaultMode="code"
+        content=""
+        onUpdateContent={vi.fn()}
+        hotwordSets={[
+          {
+            id: 'unified-hotwords',
+            name: 'Unified Hotwords',
+            enabled: true,
+            rules: [{ id: 'u1', text: 'StaleWord' }],
+          },
+        ]}
+        textReplacementSets={[]}
+      />
+    );
+
+    const editor = screen.getByLabelText('Unified Dictionary Editor') as HTMLTextAreaElement;
+    expect(editor.value).toBe('');
+
+    rerender(
+      <UnifiedDictionarySection
+        defaultMode="code"
+        content={'- ActiveWord\n'}
+        onUpdateContent={vi.fn()}
+      />
+    );
+    expect(editor.value).toBe('- ActiveWord\n');
+
+    rerender(<UnifiedDictionarySection defaultMode="code" content="" onUpdateContent={vi.fn()} />);
+    expect(editor.value).toBe('');
+  });
 });

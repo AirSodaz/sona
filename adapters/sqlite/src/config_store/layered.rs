@@ -281,7 +281,9 @@ where
         self.service().patch_device(patch)
     }
 
-    pub fn load_startup_projection(&self) -> Result<Option<AppConfigStartupProjection>, ConfigError> {
+    pub fn load_startup_projection(
+        &self,
+    ) -> Result<Option<AppConfigStartupProjection>, ConfigError> {
         self.service().load_startup_projection()
     }
 

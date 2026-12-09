@@ -543,13 +543,25 @@ fn export_archive_strips_sensitive_api_keys_from_config() {
 
     assert!(parsed.get("language").is_none());
     assert!(parsed.get("httpServerApiKey").is_none());
-    assert!(parsed["llmSettings"]["providers"]["openai"].get("apiKey").is_none());
+    assert!(
+        parsed["llmSettings"]["providers"]["openai"]
+            .get("apiKey")
+            .is_none()
+    );
     assert_eq!(
         parsed["llmSettings"]["providers"]["openai"]["model"],
         "gpt-4o"
     );
-    assert!(parsed["asr"]["providers"]["online"]["doubao"].get("api_key").is_none());
-    assert!(parsed["asr"]["providers"]["online"]["doubao"].get("apiKey").is_none());
+    assert!(
+        parsed["asr"]["providers"]["online"]["doubao"]
+            .get("api_key")
+            .is_none()
+    );
+    assert!(
+        parsed["asr"]["providers"]["online"]["doubao"]
+            .get("apiKey")
+            .is_none()
+    );
     assert_eq!(
         parsed["asr"]["providers"]["online"]["doubao"]["app_id"],
         "app-id-123"

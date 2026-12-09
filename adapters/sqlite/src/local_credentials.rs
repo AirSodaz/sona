@@ -15,8 +15,7 @@ use rusqlite::{Connection, OptionalExtension};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sona_core::config::{
-    CredentialStatus, LocalCredentialStorePort, extract_config_credentials,
-    split_flat_app_config,
+    CredentialStatus, LocalCredentialStorePort, extract_config_credentials, split_flat_app_config,
 };
 use sona_core::sync::{
     CredentialCategory, LocalCredentialRecord, SyncCredentialStorePort, SyncError,
@@ -188,6 +187,16 @@ fn write_restricted_key_file(path: &Path, bytes: &[u8]) -> Result<(), SyncError>
     Ok(())
 }
 
+#[derive(Clone, Debug)]
+pub struct SealedCredentialRow {
+    pub entity_id: String,
+    pub category: String,
+    pub target_id: String,
+    pub nonce: Vec<u8>,
+    pub ciphertext: Vec<u8>,
+    pub updated_at: i64,
+}
+
 pub struct SqliteLocalCredentialStore<D = crate::Database>
 where
     D: DatabasePort,
@@ -234,13 +243,13 @@ where
         let cipher = XChaCha20Poly1305::new_from_slice(&*subkey)
             .map_err(|_| SyncError::Crypto("Invalid local credential cipher key length.".into()))?;
         let mut nonce = [0_u8; NONCE_BYTES];
-        SysRng
-            .try_fill_bytes(&mut nonce)
-            .map_err(|err| SyncError::Crypto(format!("Failed to generate credential nonce: {err}")))?;
-        let plaintext = Zeroizing::new(
-            serde_json::to_vec(payload)
-                .map_err(|err| SyncError::Crypto(format!("Credential JSON encode failed: {err}")))?,
-        );
+        SysRng.try_fill_bytes(&mut nonce).map_err(|err| {
+            SyncError::Crypto(format!("Failed to generate credential nonce: {err}"))
+        })?;
+        let plaintext =
+            Zeroizing::new(serde_json::to_vec(payload).map_err(|err| {
+                SyncError::Crypto(format!("Credential JSON encode failed: {err}"))
+            })?);
         let aad = credential_aad(entity_id);
         let ciphertext = cipher
             .encrypt(
@@ -275,9 +284,7 @@ where
                     },
                 )
                 .map_err(|_| {
-                    SyncError::Crypto(format!(
-                        "Failed to decrypt local credential '{entity_id}'."
-                    ))
+                    SyncError::Crypto(format!("Failed to decrypt local credential '{entity_id}'."))
                 })?,
         );
         serde_json::from_slice(&plaintext).map_err(|err| {
@@ -312,8 +319,7 @@ where
         let subkey = self.derive_subkey()?;
         let mut records = Vec::with_capacity(rows.len());
         for (entity_id, nonce, ciphertext) in rows {
-            let payload =
-                Self::open_payload_with_subkey(&subkey, &entity_id, &nonce, &ciphertext)?;
+            let payload = Self::open_payload_with_subkey(&subkey, &entity_id, &nonce, &ciphertext)?;
             records.push(LocalCredentialRecord { entity_id, payload });
         }
         Ok(records)
@@ -415,10 +421,13 @@ where
         })
     }
 
-    pub fn upsert_record_sync(&self, record: &LocalCredentialRecord) -> Result<bool, SyncError> {
+    pub fn seal_record(
+        &self,
+        record: &LocalCredentialRecord,
+    ) -> Result<Option<SealedCredentialRow>, SyncError> {
         let target_id = record.payload.target_id.trim();
         if target_id.is_empty() {
-            return Ok(false);
+            return Ok(None);
         }
         let cleaned = clean_fields(record.payload.fields.clone());
         let expected_entity_id = record.payload.category.entity_id(target_id);
@@ -427,10 +436,8 @@ where
         } else {
             record.entity_id.clone()
         };
-
         if cleaned.is_empty() {
-            self.delete_sync(&entity_id)?;
-            return Ok(false);
+            return Ok(None);
         }
 
         let normalized_payload = SyncedCredentialPayload {
@@ -439,33 +446,60 @@ where
             fields: cleaned,
             updated_at_ms: record.payload.updated_at_ms,
         };
-        let category_str = serialize_category(normalized_payload.category);
+        let category_str = serialize_category(normalized_payload.category).to_string();
         let (nonce, ciphertext) = self.seal_payload(&entity_id, &normalized_payload)?;
         let updated_at_i64 = i64::try_from(normalized_payload.updated_at_ms).unwrap_or(i64::MAX);
 
+        Ok(Some(SealedCredentialRow {
+            entity_id,
+            category: category_str,
+            target_id: normalized_payload.target_id,
+            nonce: nonce.to_vec(),
+            ciphertext,
+            updated_at: updated_at_i64,
+        }))
+    }
+
+    pub fn seal_records(
+        &self,
+        records: &[LocalCredentialRecord],
+    ) -> Result<Vec<SealedCredentialRow>, SyncError> {
+        let mut by_entity = BTreeMap::new();
+        for record in records {
+            if let Some(row) = self.seal_record(record)? {
+                by_entity.insert(row.entity_id.clone(), row);
+            }
+        }
+        Ok(by_entity.into_values().collect())
+    }
+
+    pub fn replace_all_sealed_in_tx(
+        tx: &rusqlite::Transaction<'_>,
+        sealed: &[SealedCredentialRow],
+    ) -> Result<(), crate::DatabaseError> {
+        tx.execute("DELETE FROM local_credentials", [])?;
+        for row in sealed {
+            upsert_sealed_row_in_tx(tx, row)?;
+        }
+        Ok(())
+    }
+
+    pub fn upsert_record_sync(&self, record: &LocalCredentialRecord) -> Result<bool, SyncError> {
+        let Some(row) = self.seal_record(record)? else {
+            let target_id = record.payload.target_id.trim();
+            if !target_id.is_empty() {
+                let entity_id = if record.entity_id.trim().is_empty() {
+                    record.payload.category.entity_id(target_id)
+                } else {
+                    record.entity_id.clone()
+                };
+                self.delete_sync(&entity_id)?;
+            }
+            return Ok(false);
+        };
+
         self.db
-            .with_rw_transaction(|tx| {
-                tx.execute(
-                    "INSERT INTO local_credentials (
-                        entity_id, category, target_id, nonce, ciphertext, updated_at
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                     ON CONFLICT(entity_id) DO UPDATE SET
-                        category = excluded.category,
-                        target_id = excluded.target_id,
-                        nonce = excluded.nonce,
-                        ciphertext = excluded.ciphertext,
-                        updated_at = excluded.updated_at",
-                    rusqlite::params![
-                        entity_id,
-                        category_str,
-                        normalized_payload.target_id,
-                        nonce.as_slice(),
-                        ciphertext,
-                        updated_at_i64,
-                    ],
-                )?;
-                Ok(())
-            })
+            .with_rw_transaction(|tx| upsert_sealed_row_in_tx(tx, &row))
             .map_err(|err| SyncError::LocalRepository(err.to_string()))?;
 
         Ok(true)
@@ -505,7 +539,7 @@ where
 
         let raw_app_config = self
             .db
-            .with_connection(|conn| crate::config_store::app_config::load_base_config_json(conn))
+            .with_connection(crate::config_store::app_config::load_base_config_json)
             .map_err(|err| SyncError::LocalRepository(err.to_string()))?;
 
         let mut migrated_count = 0usize;
@@ -665,6 +699,32 @@ fn serialize_category(category: CredentialCategory) -> &'static str {
     }
 }
 
+fn upsert_sealed_row_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    row: &SealedCredentialRow,
+) -> Result<(), crate::DatabaseError> {
+    tx.execute(
+        "INSERT INTO local_credentials (
+            entity_id, category, target_id, nonce, ciphertext, updated_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(entity_id) DO UPDATE SET
+            category = excluded.category,
+            target_id = excluded.target_id,
+            nonce = excluded.nonce,
+            ciphertext = excluded.ciphertext,
+            updated_at = excluded.updated_at",
+        rusqlite::params![
+            row.entity_id,
+            row.category,
+            row.target_id,
+            row.nonce.as_slice(),
+            row.ciphertext,
+            row.updated_at,
+        ],
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -708,7 +768,10 @@ mod tests {
                 .set_fields_sync(category, target_id, fields.clone(), 1_000 + idx as u64)
                 .unwrap();
             assert!(status.configured);
-            assert_eq!(store.get_fields_sync(category, target_id).unwrap(), Some(fields));
+            assert_eq!(
+                store.get_fields_sync(category, target_id).unwrap(),
+                Some(fields)
+            );
         }
 
         let statuses = store.list_statuses_sync().unwrap();
@@ -751,7 +814,12 @@ mod tests {
 
         // Setting empty fields deletes row cleanly.
         let cleared = store
-            .set_fields_sync(CredentialCategory::MediaServer, "emby-1", BTreeMap::new(), 2_000)
+            .set_fields_sync(
+                CredentialCategory::MediaServer,
+                "emby-1",
+                BTreeMap::new(),
+                2_000,
+            )
             .unwrap();
         assert!(!cleared.configured);
         assert_eq!(
@@ -819,11 +887,18 @@ mod tests {
             Arc::clone(&db),
             Arc::new(StaticMasterKeyProvider([3_u8; 32])),
         );
-        let migrated = store.migrate_legacy_app_config_credentials_sync(9_000).unwrap();
+        let migrated = store
+            .migrate_legacy_app_config_credentials_sync(9_000)
+            .unwrap();
         assert_eq!(migrated, 4);
 
         // Idempotent second run transfers 0 records.
-        assert_eq!(store.migrate_legacy_app_config_credentials_sync(9_001).unwrap(), 0);
+        assert_eq!(
+            store
+                .migrate_legacy_app_config_credentials_sync(9_001)
+                .unwrap(),
+            0
+        );
 
         assert_eq!(
             store
@@ -845,8 +920,10 @@ mod tests {
         // Plaintext secrets stripped from `app_config` shadow, `config_portable`, and `config_device`.
         let app_config_raw: String = db
             .with_connection(|conn| {
-                conn.query_row("SELECT config FROM app_config WHERE id = 1", [], |r| r.get(0))
-                    .map_err(crate::DatabaseError::QueryError)
+                conn.query_row("SELECT config FROM app_config WHERE id = 1", [], |r| {
+                    r.get(0)
+                })
+                .map_err(crate::DatabaseError::QueryError)
             })
             .unwrap();
         for secret in [
@@ -855,7 +932,10 @@ mod tests {
             "dg-legacy-secret",
             "emby-legacy-secret",
         ] {
-            assert!(!app_config_raw.contains(secret), "app_config leaked {secret}");
+            assert!(
+                !app_config_raw.contains(secret),
+                "app_config leaked {secret}"
+            );
         }
 
         // Verify startup projection column in app_config was also cleared of api key.
@@ -871,5 +951,48 @@ mod tests {
             .unwrap();
         assert_eq!(col_api_key, "");
         let _ = FixedClock(1);
+    }
+
+    #[test]
+    fn replace_all_sealed_in_tx_clears_stale_rows_atomically() {
+        let (db, store) = test_store([9_u8; 32]);
+        store
+            .set_fields_sync(
+                CredentialCategory::LlmProvider,
+                "stale-provider",
+                BTreeMap::from([("apiKey".to_string(), "sk-stale".to_string())]),
+                100,
+            )
+            .unwrap();
+
+        let replacement = vec![LocalCredentialRecord {
+            entity_id: "asr_online::deepgram".to_string(),
+            payload: SyncedCredentialPayload {
+                category: CredentialCategory::AsrOnline,
+                target_id: "deepgram".to_string(),
+                fields: BTreeMap::from([("apiKey".to_string(), "dg-new".to_string())]),
+                updated_at_ms: 200,
+            },
+        }];
+        let sealed = store.seal_records(&replacement).unwrap();
+        db.with_rw_transaction(|tx| {
+            SqliteLocalCredentialStore::<crate::Database>::replace_all_sealed_in_tx(tx, &sealed)
+        })
+        .unwrap();
+
+        assert_eq!(
+            store
+                .get_fields_sync(CredentialCategory::LlmProvider, "stale-provider")
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            store
+                .get_fields_sync(CredentialCategory::AsrOnline, "deepgram")
+                .unwrap()
+                .and_then(|f| f.get("apiKey").cloned())
+                .as_deref(),
+            Some("dg-new")
+        );
     }
 }

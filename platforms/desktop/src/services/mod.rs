@@ -243,9 +243,8 @@ impl DesktopServicesBuilder {
 
         let history_state = self.history_state.unwrap_or_default();
         let backup_state = self.backup_state.unwrap_or_default();
-        let key_provider: Arc<dyn MasterKeyProvider> = self
-            .credential_master_key_provider
-            .unwrap_or_else(|| {
+        let key_provider: Arc<dyn MasterKeyProvider> =
+            self.credential_master_key_provider.unwrap_or_else(|| {
                 #[cfg(test)]
                 {
                     Arc::new(sona_sqlite::StaticMasterKeyProvider([0x42_u8; 32]))

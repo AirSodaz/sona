@@ -93,7 +93,10 @@ class AndroidFileLogger internal constructor(
     }
 
     private fun closeStreamLocked() {
-        runCatching { logStream?.close() }
+        try {
+            logStream?.close()
+        } catch (_: Throwable) {
+        }
         logStream = null
     }
 

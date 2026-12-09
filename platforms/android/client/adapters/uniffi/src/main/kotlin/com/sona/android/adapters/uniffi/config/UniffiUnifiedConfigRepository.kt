@@ -498,11 +498,63 @@ class UniffiUnifiedConfigRepository internal constructor(
     suspend fun patchPortable(patch: JsonObject): PortableConfigDto {
         val updated = withContext(Dispatchers.IO) {
             mutex.withLock {
+                ensurePortableLoadedLocked()
                 val raw = bindings.patchPortableJson(appDataDir, patch.toString())
                 decodePortable(raw).also { portableState.value = it }
             }
         }
         onPortableLocalChange()
+        return updated
+    }
+
+    suspend fun updatePortable(transform: (PortableConfigDto) -> JsonObject): PortableConfigDto {
+        var didMutate = false
+        val updated = withContext(Dispatchers.IO) {
+            mutex.withLock {
+                val current = ensurePortableLoadedLocked()
+                val patch = transform(current)
+                if (patch.isEmpty()) {
+                    return@withLock current
+                }
+                didMutate = true
+                val raw = bindings.patchPortableJson(appDataDir, patch.toString())
+                decodePortable(raw).also { portableState.value = it }
+            }
+        }
+        if (didMutate) {
+            onPortableLocalChange()
+        }
+        return updated
+    }
+
+    suspend fun updateLayered(
+        transform: (PortableConfigDto, DeviceConfigDto) -> Pair<JsonObject?, JsonObject?>,
+    ): Pair<PortableConfigDto, DeviceConfigDto> {
+        var didMutatePortable = false
+        val updated = withContext(Dispatchers.IO) {
+            mutex.withLock {
+                val portable = ensurePortableLoadedLocked()
+                val device = ensureDeviceLoadedLocked()
+                val (portablePatch, devicePatch) = transform(portable, device)
+                val nextDevice = if (devicePatch != null && !devicePatch.isEmpty()) {
+                    val raw = bindings.patchDeviceJson(appDataDir, devicePatch.toString())
+                    decodeDevice(raw).also { deviceState.value = it }
+                } else {
+                    device
+                }
+                val nextPortable = if (portablePatch != null && !portablePatch.isEmpty()) {
+                    didMutatePortable = true
+                    val raw = bindings.patchPortableJson(appDataDir, portablePatch.toString())
+                    decodePortable(raw).also { portableState.value = it }
+                } else {
+                    portable
+                }
+                nextPortable to nextDevice
+            }
+        }
+        if (didMutatePortable) {
+            onPortableLocalChange()
+        }
         return updated
     }
 
@@ -543,10 +595,14 @@ class UniffiUnifiedConfigRepository internal constructor(
         portableState.value?.let { return it }
         return withContext(Dispatchers.IO) {
             mutex.withLock {
-                portableState.value?.let { return@withLock it }
-                loadPortableFromBindingLocked().also { portableState.value = it }
+                ensurePortableLoadedLocked()
             }
         }
+    }
+
+    private fun ensurePortableLoadedLocked(): PortableConfigDto {
+        portableState.value?.let { return it }
+        return loadPortableFromBindingLocked().also { portableState.value = it }
     }
 
     private suspend fun ensureDeviceLoaded(): DeviceConfigDto {
