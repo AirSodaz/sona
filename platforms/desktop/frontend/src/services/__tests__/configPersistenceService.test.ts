@@ -157,7 +157,7 @@ describe('configPersistenceService', () => {
       apiKey: 'sk-live-secret',
     });
     expect(deleteCredential).toHaveBeenCalledTimes(1);
-    expect(deleteCredential).toHaveBeenCalledWith('credential:http_api_server:default');
+    expect(deleteCredential).toHaveBeenCalledWith('http_api_server::default');
     expect(patchPortableConfig).not.toHaveBeenCalled();
     expect(patchDeviceConfig).not.toHaveBeenCalled();
     expect(settingsStore.set).not.toHaveBeenCalled();

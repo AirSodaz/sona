@@ -1122,7 +1122,7 @@ describe('tauri boundary wrappers', () => {
     const portable = { asrProviders: { online: {} } } as any;
     const device = { general: { theme: 'dark' } } as any;
     const credStatus = {
-      entityId: 'credential:llm_provider:open_ai',
+      entityId: 'llm_provider::open_ai',
       category: 'llm_provider',
       targetId: 'open_ai',
       configured: true,
@@ -1155,7 +1155,7 @@ describe('tauri boundary wrappers', () => {
     await expect(
       setCredentialFields('llm_provider', 'open_ai', { apiKey: 'sk-test' })
     ).resolves.toEqual(credStatus);
-    await expect(deleteCredential('credential:llm_provider:open_ai')).resolves.toBeUndefined();
+    await expect(deleteCredential('llm_provider::open_ai')).resolves.toBeUndefined();
 
     expect(invoke).toHaveBeenCalledWith(TauriCommand.app.loadPortableConfig);
     expect(invoke).toHaveBeenCalledWith(TauriCommand.app.savePortableConfig, { config: portable });
@@ -1178,7 +1178,7 @@ describe('tauri boundary wrappers', () => {
       fields: { apiKey: 'sk-test' },
     });
     expect(invoke).toHaveBeenCalledWith(TauriCommand.credentials.delete, {
-      entityId: 'credential:llm_provider:open_ai',
+      entityId: 'llm_provider::open_ai',
     });
   });
 

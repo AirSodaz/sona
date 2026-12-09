@@ -1525,6 +1525,48 @@ pub fn set_app_setting_json(
     app_config_repository_bridge::set_app_setting_json(app_data_dir, key, value_json)
 }
 
+#[uniffi::export]
+pub fn load_portable_config_json(app_data_dir: String) -> SonaCoreBindingResult<String> {
+    app_config_repository_bridge::load_portable_config_json(app_data_dir)
+}
+
+#[uniffi::export]
+pub fn save_portable_config_json(
+    app_data_dir: String,
+    config_json: String,
+) -> SonaCoreBindingResult<String> {
+    app_config_repository_bridge::save_portable_config_json(app_data_dir, config_json)
+}
+
+#[uniffi::export]
+pub fn patch_portable_config_json(
+    app_data_dir: String,
+    patch_json: String,
+) -> SonaCoreBindingResult<String> {
+    app_config_repository_bridge::patch_portable_config_json(app_data_dir, patch_json)
+}
+
+#[uniffi::export]
+pub fn load_device_config_json(app_data_dir: String) -> SonaCoreBindingResult<String> {
+    app_config_repository_bridge::load_device_config_json(app_data_dir)
+}
+
+#[uniffi::export]
+pub fn save_device_config_json(
+    app_data_dir: String,
+    config_json: String,
+) -> SonaCoreBindingResult<String> {
+    app_config_repository_bridge::save_device_config_json(app_data_dir, config_json)
+}
+
+#[uniffi::export]
+pub fn patch_device_config_json(
+    app_data_dir: String,
+    patch_json: String,
+) -> SonaCoreBindingResult<String> {
+    app_config_repository_bridge::patch_device_config_json(app_data_dir, patch_json)
+}
+
 #[uniffi::export(async_runtime = "tokio")]
 pub async fn load_dashboard_snapshot_json(
     app_data_dir: String,

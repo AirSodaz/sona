@@ -66,4 +66,18 @@ class AndroidKeyStoreCredentialCipherPolicyTest {
             }
         }
     }
+
+    @Test
+    fun `unified policies isolate namespaces by slot storage id`() {
+        val policy = AndroidKeyStoreCredentialPolicy.unified("0123456789abcdef")
+
+        assertEquals("sona.unified_credential.0123456789abcdef.aes_gcm.v1", policy.alias)
+        assertArrayEquals(
+            "sona/android/unified-credential/v1/0123456789abcdef".encodeToByteArray(),
+            policy.aad,
+        )
+        assertThrows(IllegalArgumentException::class.java) {
+            AndroidKeyStoreCredentialPolicy.unified("invalid_slot!")
+        }
+    }
 }

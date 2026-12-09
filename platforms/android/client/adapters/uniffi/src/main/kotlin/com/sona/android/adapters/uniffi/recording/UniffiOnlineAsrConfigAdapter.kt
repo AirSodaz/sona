@@ -1,6 +1,7 @@
 package com.sona.android.adapters.uniffi.recording
 
 import com.sona.android.adapters.uniffi.config.UniffiAppConfigStore
+import com.sona.android.adapters.uniffi.config.UniffiUnifiedConfigRepository
 import com.sona.android.application.recording.OnlineAsrConfigPort
 import com.sona.android.application.recording.OnlineAsrProviderConfig
 import com.sona.android.application.recording.OnlineAsrProviderIds
@@ -21,9 +22,20 @@ import kotlinx.serialization.json.put
 
 internal typealias UniffiAppConfigBindings = com.sona.android.adapters.uniffi.config.UniffiAppConfigBindings
 
-class UniffiOnlineAsrConfigAdapter constructor(
-    private val appConfigStore: UniffiAppConfigStore,
+class UniffiOnlineAsrConfigAdapter internal constructor(
+    private val appConfigStore: UniffiAppConfigStore?,
+    private val unifiedConfig: UniffiUnifiedConfigRepository?,
 ) : OnlineAsrConfigPort {
+
+    constructor(appConfigStore: UniffiAppConfigStore) : this(
+        appConfigStore = appConfigStore,
+        unifiedConfig = null,
+    )
+
+    constructor(unifiedConfig: UniffiUnifiedConfigRepository) : this(
+        appConfigStore = null,
+        unifiedConfig = unifiedConfig,
+    )
 
     internal constructor(
         appDataDir: String,
@@ -37,13 +49,15 @@ class UniffiOnlineAsrConfigAdapter constructor(
     ) : this(UniffiAppConfigStore(appDataDir, onLocalChange))
 
     override val configsByProvider: Flow<Map<String, OnlineAsrProviderConfig>> =
-        appConfigStore.configFlow.map(::extractOnlineConfigs)
+        unifiedConfig?.portableFlow?.map { parseOnlineMap(it.asrProviders.online) }
+            ?: requireNotNull(appConfigStore).configFlow.map(::extractOnlineConfigs)
 
     override suspend fun loadAll(): Map<String, OnlineAsrProviderConfig> =
-        extractOnlineConfigs(appConfigStore.current())
+        unifiedConfig?.currentPortable()?.let { parseOnlineMap(it.asrProviders.online) }
+            ?: extractOnlineConfigs(requireNotNull(appConfigStore).current())
 
     override suspend fun refreshFromStore() {
-        appConfigStore.reload()
+        unifiedConfig?.reload() ?: requireNotNull(appConfigStore).reload()
     }
 
     override suspend fun updateProviderConfig(
@@ -51,7 +65,22 @@ class UniffiOnlineAsrConfigAdapter constructor(
         transform: (OnlineAsrProviderConfig) -> OnlineAsrProviderConfig,
     ) {
         val normalizedId = OnlineAsrProviderIds.normalizeLegacyId(providerId) ?: return
-        appConfigStore.update { rawConfig ->
+        if (unifiedConfig != null) {
+            val current = unifiedConfig.currentPortable()
+            val updatedOnline = transformOnlineMap(
+                existingOnline = JsonObject(current.asrProviders.online),
+                normalizedId = normalizedId,
+                transform = transform,
+            )
+            unifiedConfig.patchPortable(
+                buildJsonObject {
+                    put("asrProviders", buildJsonObject { put("online", updatedOnline) })
+                },
+            )
+            return
+        }
+        val legacyStore = requireNotNull(appConfigStore)
+        legacyStore.update { rawConfig ->
             val sonaConfig = if (rawConfig.isNotEmpty()) {
                 rawConfig
             } else {
@@ -60,36 +89,7 @@ class UniffiOnlineAsrConfigAdapter constructor(
             val existingAsr = sonaConfig["asr"] as? JsonObject ?: defaultAsrObject()
             val existingProviders = existingAsr["providers"] as? JsonObject ?: buildJsonObject {}
             val existingOnline = existingProviders["online"] as? JsonObject ?: buildJsonObject {}
-
-            val legacyEntry = existingOnline.entries
-                .firstOrNull { (key, value) ->
-                    value is JsonObject &&
-                        key != normalizedId &&
-                        OnlineAsrProviderIds.normalizeLegacyId(key) == normalizedId
-                }
-            val existingProviderObj = (existingOnline[normalizedId] as? JsonObject)
-                ?: (legacyEntry?.value as? JsonObject)
-            val currentConfig = existingProviderObj
-                ?.let(::parseProviderConfig)
-                ?: OnlineAsrProviderConfig()
-            val updatedConfig = transform(currentConfig)
-
-            val updatedOnline = buildJsonObject {
-                existingOnline.forEach { (key, value) ->
-                    if (key != normalizedId &&
-                        OnlineAsrProviderIds.normalizeLegacyId(key) != normalizedId
-                    ) {
-                        put(key, value)
-                    }
-                }
-                put(
-                    normalizedId,
-                    serializeProviderConfig(
-                        existingObj = existingProviderObj,
-                        config = updatedConfig,
-                    ),
-                )
-            }
+            val updatedOnline = transformOnlineMap(existingOnline, normalizedId, transform)
             val updatedProviders = buildJsonObject {
                 existingProviders.forEach { (key, value) ->
                     if (key != "online") put(key, value)
@@ -114,12 +114,51 @@ class UniffiOnlineAsrConfigAdapter constructor(
         }
     }
 
+    private fun transformOnlineMap(
+        existingOnline: JsonObject,
+        normalizedId: String,
+        transform: (OnlineAsrProviderConfig) -> OnlineAsrProviderConfig,
+    ): JsonObject {
+        val legacyEntry = existingOnline.entries
+            .firstOrNull { (key, value) ->
+                value is JsonObject &&
+                    key != normalizedId &&
+                    OnlineAsrProviderIds.normalizeLegacyId(key) == normalizedId
+            }
+        val existingProviderObj = (existingOnline[normalizedId] as? JsonObject)
+            ?: (legacyEntry?.value as? JsonObject)
+        val currentConfig = existingProviderObj
+            ?.let(::parseProviderConfig)
+            ?: OnlineAsrProviderConfig()
+        val updatedConfig = transform(currentConfig)
+
+        return buildJsonObject {
+            existingOnline.forEach { (key, value) ->
+                if (key != normalizedId &&
+                    OnlineAsrProviderIds.normalizeLegacyId(key) != normalizedId
+                ) {
+                    put(key, value)
+                }
+            }
+            put(
+                normalizedId,
+                serializeProviderConfig(
+                    existingObj = existingProviderObj,
+                    config = updatedConfig,
+                ),
+            )
+        }
+    }
+
     private fun extractOnlineConfigs(sonaConfig: JsonObject): Map<String, OnlineAsrProviderConfig> {
         val asr = sonaConfig["asr"] as? JsonObject ?: return emptyMap()
         val providers = asr["providers"] as? JsonObject ?: return emptyMap()
         val online = providers["online"] as? JsonObject ?: return emptyMap()
         return parseAllOnlineConfigs(online)
     }
+
+    private fun parseOnlineMap(online: Map<String, JsonObject>): Map<String, OnlineAsrProviderConfig> =
+        parseAllOnlineConfigs(JsonObject(online))
 }
 
 private fun parseAllOnlineConfigs(online: JsonObject): Map<String, OnlineAsrProviderConfig> {

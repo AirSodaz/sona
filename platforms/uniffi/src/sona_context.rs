@@ -983,6 +983,30 @@ impl SonaContext {
         app_config_repository_bridge::set_app_setting_json(self.source(), key, value_json)
     }
 
+    pub fn load_portable_config_json(&self) -> SonaCoreBindingResult<String> {
+        app_config_repository_bridge::load_portable_config_json(self.source())
+    }
+
+    pub fn save_portable_config_json(&self, config_json: String) -> SonaCoreBindingResult<String> {
+        app_config_repository_bridge::save_portable_config_json(self.source(), config_json)
+    }
+
+    pub fn patch_portable_config_json(&self, patch_json: String) -> SonaCoreBindingResult<String> {
+        app_config_repository_bridge::patch_portable_config_json(self.source(), patch_json)
+    }
+
+    pub fn load_device_config_json(&self) -> SonaCoreBindingResult<String> {
+        app_config_repository_bridge::load_device_config_json(self.source())
+    }
+
+    pub fn save_device_config_json(&self, config_json: String) -> SonaCoreBindingResult<String> {
+        app_config_repository_bridge::save_device_config_json(self.source(), config_json)
+    }
+
+    pub fn patch_device_config_json(&self, patch_json: String) -> SonaCoreBindingResult<String> {
+        app_config_repository_bridge::patch_device_config_json(self.source(), patch_json)
+    }
+
     pub async fn load_dashboard_snapshot_json(&self, deep: bool) -> SonaCoreBindingResult<String> {
         dashboard_bridge::load_dashboard_snapshot_json(self.source(), deep).await
     }

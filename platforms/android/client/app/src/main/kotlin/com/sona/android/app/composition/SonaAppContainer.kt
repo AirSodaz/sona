@@ -14,16 +14,13 @@ import com.sona.android.adapters.android.recovery.RecoveryCoordinator
 import com.sona.android.adapters.android.sync.AndroidSyncPolicyRepository
 import com.sona.android.adapters.android.sync.AndroidSyncScheduler
 import com.sona.android.adapters.android.sync.SyncWorkerFactory
-import com.sona.android.adapters.android.credential.AndroidBatchCredentialRepository
-import com.sona.android.adapters.android.settings.AndroidAppearanceSettingsRepository
+import com.sona.android.adapters.android.credential.AndroidKeyStoreCredentialStore
 import com.sona.android.adapters.android.settings.AndroidApkInstaller
 import com.sona.android.adapters.android.settings.AndroidAppUpdateAdapter
 import com.sona.android.adapters.android.settings.AndroidFileLogger
-import com.sona.android.adapters.android.settings.AndroidGeneralSettingsRepository
+import com.sona.android.adapters.android.settings.AndroidLegacyDataStoreSettingsSource
 import com.sona.android.adapters.android.settings.AndroidLocalAsrDeviceCapabilities
 import com.sona.android.adapters.android.settings.AndroidNetworkStatus
-import com.sona.android.adapters.android.settings.AndroidRecognitionSettingsRepository
-import com.sona.android.adapters.android.llm.AndroidLlmCredentialStore
 import com.sona.android.adapters.android.sync.AndroidAppCredentialBridge
 import com.sona.android.adapters.android.sync.AndroidSyncSecretStore
 import com.sona.android.adapters.android.sync.shouldTriggerForegroundResumeSync
@@ -31,6 +28,7 @@ import com.sona.android.adapters.android.system.AndroidMonotonicClock
 import com.sona.android.adapters.android.system.UuidRecordingIdPort
 import com.sona.android.adapters.uniffi.bootstrap.UniffiSonaBootstrapAdapter
 import com.sona.android.adapters.uniffi.config.UniffiAppConfigStore
+import com.sona.android.adapters.uniffi.config.UniffiUnifiedConfigRepository
 import com.sona.android.adapters.uniffi.data.UniffiTranscriptExportAdapter
 import com.sona.android.adapters.uniffi.library.UniffiProjectWorkspaceAdapter
 import com.sona.android.adapters.uniffi.library.UniffiTranscriptEditorAdapter
@@ -49,7 +47,10 @@ import com.sona.android.adapters.uniffi.llm.UniffiLlmConfigAdapter
 import com.sona.android.adapters.uniffi.vocabulary.UniffiVocabularyConfigAdapter
 import com.sona.android.adapters.uniffi.recording.UniffiStreamingProviderCatalogAdapter
 import com.sona.android.adapters.uniffi.recording.UniffiStreamingTranscriptionAdapter
+import com.sona.android.adapters.uniffi.settings.UniffiAppearanceSettingsAdapter
 import com.sona.android.adapters.uniffi.settings.UniffiDiagnosticsAdapter
+import com.sona.android.adapters.uniffi.settings.UniffiGeneralSettingsAdapter
+import com.sona.android.adapters.uniffi.settings.UniffiRecognitionSettingsAdapter
 import com.sona.android.adapters.uniffi.settings.UniffiStorageUsageAdapter
 import com.sona.android.adapters.uniffi.sync.UniffiAppCredentialBridgeRegistrar
 import com.sona.android.adapters.uniffi.sync.UniffiSyncSecretStoreRegistrar
@@ -114,18 +115,31 @@ class SonaAppContainer(context: Context) {
     private val processScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val appDataDir = appContext.filesDir.absolutePath
     private val bootstrapPort = UniffiSonaBootstrapAdapter()
-    private val appearanceSettingsRepository = AndroidAppearanceSettingsRepository.create(appContext)
+    private val defaultAppLogLevel = if (BuildConfig.DEBUG) AppLogLevel.DEBUG else AppLogLevel.INFO
+    private val syncPolicyRepository = AndroidSyncPolicyRepository.create(appContext)
+    private val syncScheduler = AndroidSyncScheduler.create(appContext, syncPolicyRepository)
+    private val legacySettingsSource = AndroidLegacyDataStoreSettingsSource(
+        context = appContext,
+        defaultLogLevel = defaultAppLogLevel,
+    )
+    private val unifiedConfigRepository = UniffiUnifiedConfigRepository(
+        appDataDir = appDataDir,
+        onPortableLocalChange = syncScheduler::scheduleAfterLocalChange,
+        legacySettingsSource = legacySettingsSource,
+        defaultLogLevel = defaultAppLogLevel,
+    )
+    private val appearanceSettingsRepository = UniffiAppearanceSettingsAdapter(unifiedConfigRepository)
     private val syncSecretStore = AndroidSyncSecretStore.create(appContext)
     private val syncSecretStoreRegistration = UniffiSyncSecretStoreRegistrar().apply {
         register(appDataDir, syncSecretStore)
     }
-    private val generalSettingsRepository = AndroidGeneralSettingsRepository.create(
-        appContext,
-        BuildConfig.DEBUG,
+    private val generalSettingsRepository = UniffiGeneralSettingsAdapter(
+        unifiedConfig = unifiedConfigRepository,
+        defaultLogLevel = defaultAppLogLevel,
     )
     private val fileLogger = AndroidFileLogger(
         context = appContext,
-        initialLevel = if (BuildConfig.DEBUG) AppLogLevel.DEBUG else AppLogLevel.INFO,
+        initialLevel = defaultAppLogLevel,
         onLevelChanged = UniffiMobileLoggerAdapter::applyLevel,
     ).also { logger ->
         UniffiMobileLoggerAdapter.setSink(logger::append)
@@ -146,32 +160,33 @@ class SonaAppContainer(context: Context) {
         modelsDir = File(appContext.filesDir, "models").absolutePath,
     )
     private val onlineAsrCatalogAdapter = UniffiOnlineAsrCatalogAdapter()
-    private val syncPolicyRepository = AndroidSyncPolicyRepository.create(appContext)
-    private val syncScheduler = AndroidSyncScheduler.create(appContext, syncPolicyRepository)
     private val appConfigStore = UniffiAppConfigStore(
         appDataDir = appDataDir,
         onLocalChange = syncScheduler::scheduleAfterLocalChange,
     )
-    private val onlineAsrConfigAdapter = UniffiOnlineAsrConfigAdapter(appConfigStore)
-    private val batchCredentialRepository = AndroidBatchCredentialRepository.create(appContext)
-    private val llmCredentialStore = AndroidLlmCredentialStore.create(appContext)
-    private val llmConfigAdapter = UniffiLlmConfigAdapter(appConfigStore, llmCredentialStore)
-    private val llmRuntimeCatalogAdapter = UniffiLlmCatalogAdapter(llmConfigAdapter)
-    private val vocabularyConfigAdapter = UniffiVocabularyConfigAdapter(appConfigStore)
-    private val appCredentialBridge = AndroidAppCredentialBridge(
-        llmConfiguration = llmConfigAdapter,
-        batchCredentialSettings = batchCredentialRepository,
-        batchCredentialResolver = batchCredentialRepository,
+    private val onlineAsrConfigAdapter = UniffiOnlineAsrConfigAdapter(unifiedConfigRepository)
+    private val unifiedCredentialStore = AndroidKeyStoreCredentialStore.create(
+        context = appContext,
+        onLocalChange = syncScheduler::scheduleAfterLocalChange,
     )
+    private val batchCredentialRepository = unifiedCredentialStore.asBatchCredentialRepository()
+    private val llmCredentialStore = unifiedCredentialStore.asLlmCredentialStore()
+    private val llmConfigAdapter = UniffiLlmConfigAdapter(unifiedConfigRepository, llmCredentialStore)
+    private val llmRuntimeCatalogAdapter = UniffiLlmCatalogAdapter(llmConfigAdapter)
+    private val vocabularyConfigAdapter = UniffiVocabularyConfigAdapter(
+        appConfigStore = appConfigStore,
+        unifiedConfig = unifiedConfigRepository,
+    )
+    private val appCredentialBridge = AndroidAppCredentialBridge(unifiedCredentialStore)
     private val appCredentialBridgeRegistration = UniffiAppCredentialBridgeRegistrar().apply {
         register(appDataDir, appCredentialBridge)
     }
-    private val recognitionSettingsRepository = AndroidRecognitionSettingsRepository.create(
-        appContext,
-        localAsrModelStorage,
-        localAsrDeviceCapabilities,
-        generalSettingsRepository,
-        onlineAsrCatalogAdapter,
+    private val recognitionSettingsRepository = UniffiRecognitionSettingsAdapter(
+        unifiedConfig = unifiedConfigRepository,
+        storage = localAsrModelStorage,
+        deviceCapabilities = localAsrDeviceCapabilities,
+        generalSettings = generalSettingsRepository,
+        onlineCatalog = onlineAsrCatalogAdapter,
     )
     private val _syncDataChangedEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val syncDataChangedEvents: SharedFlow<Unit> = _syncDataChangedEvents.asSharedFlow()
@@ -179,6 +194,7 @@ class SonaAppContainer(context: Context) {
         appDataDir = appDataDir,
         onSyncDataChanged = {
             appConfigStore.reloadConfig()
+            unifiedConfigRepository.reload()
             try {
                 vocabularyConfigAdapter.reconcileAfterSync()
             } catch (error: CancellationException) {

@@ -791,10 +791,10 @@ pub struct AndroidReadingPreferences {
 impl Default for AndroidReadingPreferences {
     fn default() -> Self {
         Self {
-            text_size: "medium".to_string(),
-            line_spacing: "normal".to_string(),
+            text_size: "standard".to_string(),
+            line_spacing: "comfortable".to_string(),
             show_timestamps: true,
-            display_mode: "continuous".to_string(),
+            display_mode: "bilingual".to_string(),
         }
     }
 }
@@ -821,8 +821,8 @@ impl Default for AndroidDeviceConfig {
         Self {
             pure_black_dark_enabled: false,
             color_source: "preset".to_string(),
-            palette_preset: "sona_jade".to_string(),
-            custom_seed_color_argb: 0xFF2D6A5B_u32 as i32,
+            palette_preset: "terracotta".to_string(),
+            custom_seed_color_argb: 0xFF2B638B_u32 as i32,
             palette_style: "tonal_spot".to_string(),
             contrast_level: "standard".to_string(),
             reading_preferences: AndroidReadingPreferences::default(),

@@ -1,6 +1,9 @@
 package com.sona.android.adapters.uniffi.llm
 
+import com.sona.android.adapters.uniffi.config.DeviceConfigDto
+import com.sona.android.adapters.uniffi.config.PortableConfigDto
 import com.sona.android.adapters.uniffi.config.UniffiAppConfigStore
+import com.sona.android.adapters.uniffi.config.UniffiUnifiedConfigRepository
 import com.sona.android.application.llm.DEFAULT_LLM_PROVIDER_ID
 import com.sona.android.application.llm.DEFAULT_LLM_TEMPERATURE
 import com.sona.android.application.llm.DEFAULT_LLM_TIMEOUT_SECONDS
@@ -54,19 +57,57 @@ internal object GeneratedUniffiLlmProviderCatalogLoader : UniffiLlmProviderCatal
  * `llmRequestTimeoutSeconds` into `AppConfig` JSON with cross-device sync scheduling.
  */
 class UniffiLlmConfigAdapter internal constructor(
-    private val appConfigStore: UniffiAppConfigStore,
+    private val appConfigStore: UniffiAppConfigStore?,
+    private val unifiedConfig: UniffiUnifiedConfigRepository?,
     private val credentialStore: LlmCredentialStorePort,
     private val catalogLoader: UniffiLlmProviderCatalogLoader,
     private val nowIsoString: () -> String = { com.sona.android.application.llm.currentUtcIsoTimestamp() },
 ) : LlmConfigurationPort {
+
+    internal constructor(
+        appConfigStore: UniffiAppConfigStore,
+        credentialStore: LlmCredentialStorePort,
+        catalogLoader: UniffiLlmProviderCatalogLoader,
+        nowIsoString: () -> String = { com.sona.android.application.llm.currentUtcIsoTimestamp() },
+    ) : this(
+        appConfigStore = appConfigStore,
+        unifiedConfig = null,
+        credentialStore = credentialStore,
+        catalogLoader = catalogLoader,
+        nowIsoString = nowIsoString,
+    )
 
     constructor(
         appConfigStore: UniffiAppConfigStore,
         credentialStore: LlmCredentialStorePort,
     ) : this(
         appConfigStore = appConfigStore,
+        unifiedConfig = null,
         credentialStore = credentialStore,
         catalogLoader = GeneratedUniffiLlmProviderCatalogLoader,
+    )
+
+    constructor(
+        unifiedConfig: UniffiUnifiedConfigRepository,
+        credentialStore: LlmCredentialStorePort,
+    ) : this(
+        appConfigStore = null,
+        unifiedConfig = unifiedConfig,
+        credentialStore = credentialStore,
+        catalogLoader = GeneratedUniffiLlmProviderCatalogLoader,
+    )
+
+    internal constructor(
+        unifiedConfig: UniffiUnifiedConfigRepository,
+        credentialStore: LlmCredentialStorePort,
+        catalogLoader: UniffiLlmProviderCatalogLoader,
+        nowIsoString: () -> String = { com.sona.android.application.llm.currentUtcIsoTimestamp() },
+    ) : this(
+        appConfigStore = null,
+        unifiedConfig = unifiedConfig,
+        credentialStore = credentialStore,
+        catalogLoader = catalogLoader,
+        nowIsoString = nowIsoString,
     )
 
     private val cachedBuiltinProviders: List<LlmProvider> by lazy {
@@ -81,7 +122,13 @@ class UniffiLlmConfigAdapter internal constructor(
         get() = credentialStore.credentialChanges
 
     override val serviceSettings: Flow<LlmServiceSettings> =
-        appConfigStore.configFlow.map(::parseServiceSettings)
+        if (unifiedConfig != null) {
+            combine(unifiedConfig.portableFlow, unifiedConfig.deviceFlow) { portable, device ->
+                parseServiceSettings(layeredToRootJson(portable, device))
+            }
+        } else {
+            requireNotNull(appConfigStore).configFlow.map(::parseServiceSettings)
+        }
 
     override val configuration: Flow<LlmConfig> = combine(
         serviceSettings,
@@ -91,11 +138,17 @@ class UniffiLlmConfigAdapter internal constructor(
     }
 
     suspend fun refreshFromStore() {
-        appConfigStore.reload()
+        unifiedConfig?.reload() ?: requireNotNull(appConfigStore).reload()
     }
 
-    override suspend fun currentServiceSettings(): LlmServiceSettings =
-        parseServiceSettings(appConfigStore.current())
+    override suspend fun currentServiceSettings(): LlmServiceSettings {
+        val repo = unifiedConfig
+        return if (repo != null) {
+            parseServiceSettings(layeredToRootJson(repo.currentPortable(), repo.currentDevice()))
+        } else {
+            parseServiceSettings(requireNotNull(appConfigStore).current())
+        }
+    }
 
     override suspend fun resolveConfigForFeature(slot: LlmFeatureSlot): LlmConfig? {
         val settings = currentServiceSettings()
@@ -404,7 +457,19 @@ class UniffiLlmConfigAdapter internal constructor(
 
     override suspend fun saveRequestTimeoutSeconds(timeoutSeconds: Int) {
         val clamped = timeoutSeconds.coerceIn(10, 600)
-        appConfigStore.update { root ->
+        val repo = unifiedConfig
+        if (repo != null) {
+            repo.patchDevice(
+                buildJsonObject {
+                    put(
+                        "transcription",
+                        buildJsonObject { put("llmRequestTimeoutSeconds", clamped.toDouble()) },
+                    )
+                },
+            )
+            return
+        }
+        requireNotNull(appConfigStore).update { root ->
             buildJsonObject {
                 root.forEach { (key, value) ->
                     if (key != "llmRequestTimeoutSeconds") put(key, value)
@@ -435,7 +500,33 @@ class UniffiLlmConfigAdapter internal constructor(
 
     override suspend fun clear() {
         credentialStore.clearAll()
-        appConfigStore.update { root ->
+        val repo = unifiedConfig
+        if (repo != null) {
+            repo.patchPortable(
+                buildJsonObject {
+                    put("llmCatalog", kotlinx.serialization.json.JsonNull)
+                },
+            )
+            repo.patchDevice(
+                buildJsonObject {
+                    put(
+                        "transcription",
+                        buildJsonObject {
+                            put("llmRequestTimeoutSeconds", kotlinx.serialization.json.JsonNull)
+                        },
+                    )
+                    put(
+                        "engineSelections",
+                        buildJsonObject {
+                            put("llmActiveProvider", kotlinx.serialization.json.JsonNull)
+                            put("llmSelections", buildJsonObject {})
+                        },
+                    )
+                },
+            )
+            return
+        }
+        requireNotNull(appConfigStore).update { root ->
             buildJsonObject {
                 root.forEach { (key, value) ->
                     if (key != "llmSettings" && key != "llmRequestTimeoutSeconds") {
@@ -449,7 +540,48 @@ class UniffiLlmConfigAdapter internal constructor(
     private suspend fun mutateLlmSettings(
         transform: (LlmServiceSettings) -> LlmServiceSettings,
     ) {
-        appConfigStore.update { root ->
+        val repo = unifiedConfig
+        if (repo != null) {
+            val portable = repo.currentPortable()
+            val device = repo.currentDevice()
+            val root = layeredToRootJson(portable, device)
+            val currentSettings = parseServiceSettings(root)
+            val updated = transform(currentSettings)
+            val catalogChanged = updated.customProviders != currentSettings.customProviders ||
+                updated.providers != currentSettings.providers ||
+                updated.models != currentSettings.models ||
+                updated.modelOrder != currentSettings.modelOrder
+            val activeChanged = updated.activeProvider != currentSettings.activeProvider
+            val selectionsChanged = updated.selections != currentSettings.selections
+
+            if (catalogChanged) {
+                val serializedLlmObj = serializeLlmSettings(portable.llmCatalog, updated)
+                val catalogObj = buildJsonObject {
+                    serializedLlmObj.forEach { (key, value) ->
+                        if (key != "activeProvider" && key != "selections") {
+                            put(key, value)
+                        }
+                    }
+                }
+                repo.patchPortable(buildJsonObject { put("llmCatalog", catalogObj) })
+            }
+
+            if (activeChanged || selectionsChanged) {
+                val enginePatch = buildJsonObject {
+                    if (activeChanged) {
+                        put("llmActiveProvider", updated.activeProvider)
+                    }
+                    if (selectionsChanged) {
+                        val existingSel = device.engineSelections.llmSelections
+                        val serializedSel = serializeSelections(existingSel, updated.selections)
+                        put("llmSelections", serializedSel)
+                    }
+                }
+                repo.patchDevice(buildJsonObject { put("engineSelections", enginePatch) })
+            }
+            return
+        }
+        requireNotNull(appConfigStore).update { root ->
             val currentSettings = parseServiceSettings(root)
             val updated = transform(currentSettings)
             val existingLlmObj = (root["llmSettings"] as? JsonObject) ?: buildJsonObject {}
@@ -461,6 +593,38 @@ class UniffiLlmConfigAdapter internal constructor(
                 put("llmSettings", serializedLlmObj)
             }
         }
+    }
+
+    private fun layeredToRootJson(
+        portable: PortableConfigDto,
+        device: DeviceConfigDto,
+    ): JsonObject = buildJsonObject {
+        put(
+            "llmSettings",
+            buildJsonObject {
+                portable.llmCatalog.forEach { (key, value) -> put(key, value) }
+                device.engineSelections.llmActiveProvider?.takeIf { it.isNotBlank() }?.let {
+                    put("activeProvider", it)
+                }
+                put("selections", device.engineSelections.llmSelections)
+            },
+        )
+        device.transcription.llmRequestTimeoutSeconds?.let {
+            put("llmRequestTimeoutSeconds", it)
+        }
+        put("summaryEnabled", portable.textProcessing.summaryEnabled)
+    }
+
+    private fun serializeSelections(
+        existingSel: JsonObject,
+        selections: LlmFeatureSelections,
+    ): JsonObject = buildJsonObject {
+        existingSel.forEach { (key, value) ->
+            if (key !in KNOWN_SELECTION_KEYS) put(key, value)
+        }
+        writeFeatureBinding("polish", selections.polish)
+        writeFeatureBinding("translation", selections.translation)
+        writeFeatureBinding("summary", selections.summary)
     }
 
     private fun buildFeatureLlmConfig(
@@ -585,7 +749,7 @@ class UniffiLlmConfigAdapter internal constructor(
 
     private fun parseServiceSettings(root: JsonObject): LlmServiceSettings {
         val llmObj = root["llmSettings"] as? JsonObject ?: buildJsonObject {}
-        val timeout = root["llmRequestTimeoutSeconds"]?.jsonPrimitive?.intOrNull
+        val timeout = root["llmRequestTimeoutSeconds"]?.jsonPrimitive?.doubleOrNull?.toInt()
             ?.coerceIn(10, 600) ?: DEFAULT_LLM_TIMEOUT_SECONDS
         val summaryEnabled = root["summaryEnabled"]?.jsonPrimitive?.booleanOrNull ?: true
 

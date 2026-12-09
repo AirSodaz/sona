@@ -41,8 +41,8 @@ export function isCredentialFieldKey(key: string): boolean {
 }
 
 /**
- * Mirrors `CredentialCategory::entity_id` in Rust Core (`credential:<category>:<targetId>`).
+ * Mirrors `CredentialCategory::entity_id` in Rust Core (`<category>::<targetId>`).
  */
 export function buildCredentialEntityId(category: CredentialCategory, targetId: string): string {
-  return `credential:${category}:${targetId}`;
+  return `${category}::${targetId}`;
 }

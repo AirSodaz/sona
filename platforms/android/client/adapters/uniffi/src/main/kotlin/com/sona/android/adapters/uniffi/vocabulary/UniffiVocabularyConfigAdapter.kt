@@ -1,6 +1,9 @@
 package com.sona.android.adapters.uniffi.vocabulary
 
+import com.sona.android.adapters.uniffi.config.DeviceConfigDto
+import com.sona.android.adapters.uniffi.config.PortableConfigDto
 import com.sona.android.adapters.uniffi.config.UniffiAppConfigStore
+import com.sona.android.adapters.uniffi.config.UniffiUnifiedConfigRepository
 import com.sona.android.adapters.uniffi.recording.toApplication
 import com.sona.android.adapters.uniffi.recording.toFfi
 import com.sona.android.application.recording.TranscriptSegment
@@ -24,6 +27,7 @@ import com.sona.android.application.vocabulary.VocabularySettingsSnapshot
 import com.sona.android.application.vocabulary.YamlDictionaryCodec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
@@ -59,19 +63,50 @@ internal object GeneratedUniffiVocabularyBindings : UniffiVocabularyBindings {
 
 class UniffiVocabularyConfigAdapter internal constructor(
     private val appConfigStore: UniffiAppConfigStore,
+    private val unifiedConfig: UniffiUnifiedConfigRepository?,
     private val bindings: UniffiVocabularyBindings,
 ) : VocabularyConfigPort {
 
+    internal constructor(
+        appConfigStore: UniffiAppConfigStore,
+        bindings: UniffiVocabularyBindings,
+    ) : this(
+        appConfigStore = appConfigStore,
+        unifiedConfig = null,
+        bindings = bindings,
+    )
+
     constructor(appConfigStore: UniffiAppConfigStore) : this(
         appConfigStore = appConfigStore,
+        unifiedConfig = null,
+        bindings = GeneratedUniffiVocabularyBindings,
+    )
+
+    constructor(
+        appConfigStore: UniffiAppConfigStore,
+        unifiedConfig: UniffiUnifiedConfigRepository,
+    ) : this(
+        appConfigStore = appConfigStore,
+        unifiedConfig = unifiedConfig,
         bindings = GeneratedUniffiVocabularyBindings,
     )
 
     override val settings: Flow<VocabularySettingsSnapshot> =
-        appConfigStore.configFlow.map(::parseVocabularySettings)
+        if (unifiedConfig != null) {
+            combine(
+                appConfigStore.configFlow,
+                unifiedConfig.portableFlow,
+                unifiedConfig.deviceFlow,
+            ) { root, portable, device ->
+                mergeLayeredVocabularySettings(parseVocabularySettings(root), portable, device)
+            }
+        } else {
+            appConfigStore.configFlow.map(::parseVocabularySettings)
+        }
 
     suspend fun refreshFromStore() {
         appConfigStore.reload()
+        unifiedConfig?.reload()
     }
 
     suspend fun reconcileAfterSync() {
@@ -133,8 +168,15 @@ class UniffiVocabularyConfigAdapter internal constructor(
         }
     }
 
-    override suspend fun currentSettings(): VocabularySettingsSnapshot =
-        parseVocabularySettings(appConfigStore.current())
+    override suspend fun currentSettings(): VocabularySettingsSnapshot {
+        val base = parseVocabularySettings(appConfigStore.current())
+        val repo = unifiedConfig ?: return base
+        return mergeLayeredVocabularySettings(
+            base = base,
+            portable = repo.currentPortable(),
+            device = repo.currentDevice(),
+        )
+    }
 
     override suspend fun updateDictionaryContent(
         content: String,
@@ -225,6 +267,14 @@ class UniffiVocabularyConfigAdapter internal constructor(
 
     override suspend fun savePolishPresetId(presetId: String) {
         val normalized = presetId.trim().ifEmpty { DEFAULT_POLISH_PRESET_ID }
+        if (unifiedConfig != null) {
+            unifiedConfig.patchPortable(
+                buildJsonObject {
+                    put("textProcessing", buildJsonObject { put("polishPresetId", normalized) })
+                },
+            )
+            return
+        }
         updateRootKeys("polishPresetId" to JsonPrimitiveString(normalized))
     }
 
@@ -278,10 +328,26 @@ class UniffiVocabularyConfigAdapter internal constructor(
 
     override suspend fun saveTranslationLanguage(languageCode: String) {
         val normalized = languageCode.trim().ifEmpty { DEFAULT_TRANSLATION_LANGUAGE }
+        if (unifiedConfig != null) {
+            unifiedConfig.patchDevice(
+                buildJsonObject {
+                    put("transcription", buildJsonObject { put("translationLanguage", normalized) })
+                },
+            )
+            return
+        }
         updateRootKeys("translationLanguage" to JsonPrimitiveString(normalized))
     }
 
     override suspend fun saveSummaryEnabled(enabled: Boolean) {
+        if (unifiedConfig != null) {
+            unifiedConfig.patchPortable(
+                buildJsonObject {
+                    put("textProcessing", buildJsonObject { put("summaryEnabled", enabled) })
+                },
+            )
+            return
+        }
         appConfigStore.update { root ->
             buildJsonObject {
                 root.forEach { (key, value) ->
@@ -294,6 +360,14 @@ class UniffiVocabularyConfigAdapter internal constructor(
 
     override suspend fun saveSummaryTemplateId(templateId: String) {
         val normalized = templateId.trim().ifEmpty { DEFAULT_SUMMARY_TEMPLATE_ID }
+        if (unifiedConfig != null) {
+            unifiedConfig.patchPortable(
+                buildJsonObject {
+                    put("textProcessing", buildJsonObject { put("summaryTemplateId", normalized) })
+                },
+            )
+            return
+        }
         updateRootKeys("summaryTemplateId" to JsonPrimitiveString(normalized))
     }
 
@@ -421,6 +495,25 @@ class UniffiVocabularyConfigAdapter internal constructor(
                 }
             }
         }
+        unifiedConfig?.reload()
+    }
+
+    private fun mergeLayeredVocabularySettings(
+        base: VocabularySettingsSnapshot,
+        portable: PortableConfigDto,
+        device: DeviceConfigDto,
+    ): VocabularySettingsSnapshot {
+        val layeredContent = portable.dictionaryContent.ifBlank { base.dictionaryContent }
+        return base.copy(
+            dictionaryContent = layeredContent,
+            polishPresetId = portable.textProcessing.polishPresetId.trim().ifEmpty { base.polishPresetId },
+            polishKeywords = portable.textProcessing.polishKeywords,
+            translationLanguage = device.transcription.translationLanguage.trim()
+                .ifEmpty { base.translationLanguage },
+            summaryEnabled = portable.textProcessing.summaryEnabled,
+            summaryTemplateId = portable.textProcessing.summaryTemplateId.trim()
+                .ifEmpty { base.summaryTemplateId },
+        )
     }
 
     private suspend fun updateRootKeys(vararg pairs: Pair<String, kotlinx.serialization.json.JsonElement>) {

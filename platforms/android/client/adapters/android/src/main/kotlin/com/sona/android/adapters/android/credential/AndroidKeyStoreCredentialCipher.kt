@@ -79,6 +79,16 @@ internal data class AndroidKeyStoreCredentialPolicy(
             )
         }
 
+        fun unified(slotStorageId: String): AndroidKeyStoreCredentialPolicy {
+            require(slotStorageId.matches(SAFE_STORAGE_ID)) {
+                "Unified credential storage ID is invalid."
+            }
+            return production.copy(
+                alias = "sona.unified_credential.$slotStorageId.aes_gcm.v1",
+                aadValue = "sona/android/unified-credential/v1/$slotStorageId".encodeToByteArray(),
+            )
+        }
+
         private val SAFE_STORAGE_ID = Regex("[a-z0-9]+(?:-[a-z0-9]+)*")
     }
 }
