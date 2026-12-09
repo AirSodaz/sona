@@ -140,20 +140,15 @@ class OnlineModelsViewModel(
     private val configPort: OnlineAsrConfigPort,
     private val connectionTestPort: OnlineAsrConnectionTestPort,
     private val recognitionSettings: RecognitionSettingsPort? = null,
+    deferInitialLoad: Boolean = false,
 ) : ViewModel() {
     private val mutableUiState = MutableStateFlow(OnlineModelsUiState())
     val uiState: StateFlow<OnlineModelsUiState> = mutableUiState.asStateFlow()
+    private var catalogLoadStarted = false
 
     init {
-        viewModelScope.launch {
-            try {
-                val providers = catalogPort.loadProviders()
-                mutableUiState.update { it.copy(providers = providers, catalogLoading = false) }
-            } catch (error: CancellationException) {
-                throw error
-            } catch (_: Exception) {
-                mutableUiState.update { it.copy(catalogLoading = false, operationFailed = true) }
-            }
+        if (!deferInitialLoad) {
+            ensureCatalogLoaded()
         }
         viewModelScope.launch {
             try {
@@ -180,6 +175,21 @@ class OnlineModelsViewModel(
                 throw error
             } catch (_: Exception) {
                 mutableUiState.update { it.copy(operationFailed = true) }
+            }
+        }
+    }
+
+    fun ensureCatalogLoaded() {
+        if (catalogLoadStarted) return
+        catalogLoadStarted = true
+        viewModelScope.launch {
+            try {
+                val providers = catalogPort.loadProviders()
+                mutableUiState.update { it.copy(providers = providers, catalogLoading = false) }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                mutableUiState.update { it.copy(catalogLoading = false, operationFailed = true) }
             }
         }
     }
@@ -388,6 +398,7 @@ class OnlineModelsViewModel(
     }
 
     fun refresh() {
+        catalogLoadStarted = true
         viewModelScope.launch {
             try {
                 configPort.refreshFromStore()
@@ -417,6 +428,7 @@ class OnlineModelsViewModel(
             configPort: OnlineAsrConfigPort,
             connectionTestPort: OnlineAsrConnectionTestPort,
             recognitionSettings: RecognitionSettingsPort? = null,
+            deferInitialLoad: Boolean = false,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -428,6 +440,7 @@ class OnlineModelsViewModel(
                     configPort = configPort,
                     connectionTestPort = connectionTestPort,
                     recognitionSettings = recognitionSettings,
+                    deferInitialLoad = deferInitialLoad,
                 ) as T
             }
         }

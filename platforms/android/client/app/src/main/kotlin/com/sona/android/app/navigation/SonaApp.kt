@@ -1156,14 +1156,12 @@ private fun LibraryTabRoute(
     val libraryState by viewModels.libraryNonPlaybackFlow.collectAsStateWithLifecycle(
         initialValue = initialLibraryState,
     )
-    val recognitionSettings by viewModels.recognitionSettingsViewModel.uiState.collectAsStateWithLifecycle()
     val aboutState by viewModels.aboutSettingsViewModel.state.collectAsStateWithLifecycle()
     val syncState by viewModels.syncSettingsViewModel.state.collectAsStateWithLifecycle()
     val libraryVm = viewModels.libraryViewModel
 
     LibraryScreen(
         state = libraryState,
-        recognitionSettings = recognitionSettings,
         onRefresh = libraryVm::refresh,
         onLoadMore = libraryVm::loadNextPage,
         onRetry = libraryVm::retryList,
@@ -1332,6 +1330,10 @@ private fun RecordSheetHost(
     )
     val onlineModelsState by viewModels.onlineModelsViewModel.uiState.collectAsStateWithLifecycle()
     val recognitionSettings by viewModels.recognitionSettingsViewModel.uiState.collectAsStateWithLifecycle()
+
+    LaunchedEffect(Unit) {
+        viewModels.onlineModelsViewModel.ensureCatalogLoaded()
+    }
 
     RecordScreen(
         bootstrapState = bootstrapState,

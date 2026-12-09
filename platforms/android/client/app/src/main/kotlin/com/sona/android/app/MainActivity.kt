@@ -50,8 +50,10 @@ import com.sona.android.app.ui.theme.resolveDarkTheme
 import com.sona.android.application.recording.LiveRecordingState
 import com.sona.android.application.settings.AppBuildInfo
 import com.sona.android.application.settings.AppUpdateChannel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -146,6 +148,7 @@ class MainActivity : AppCompatActivity() {
                     onUpdateCacheCleared = aboutSettingsViewModel::onUpdateCacheCleared,
                     build = buildInfo,
                     networkStatus = container.networkStatus,
+                    deferInitialLoad = true,
                 ),
             )
             val onlineModelsViewModel: OnlineModelsViewModel = viewModel(
@@ -156,6 +159,7 @@ class MainActivity : AppCompatActivity() {
                     configPort = container.onlineAsrConfig,
                     connectionTestPort = container.onlineAsrConnectionTest,
                     recognitionSettings = container.recognitionSettings,
+                    deferInitialLoad = true,
                 ),
             )
             val recognitionSettingsViewModel: RecognitionSettingsViewModel = viewModel(
@@ -186,6 +190,7 @@ class MainActivity : AppCompatActivity() {
                 factory = VocabularySettingsViewModel.factory(
                     vocabularyConfig = container.vocabularyConfig,
                     projectWorkspace = container.projectWorkspace,
+                    deferInitialLoad = true,
                 ),
             )
 
@@ -266,6 +271,7 @@ class MainActivity : AppCompatActivity() {
                 libraryViewModel.state
                     .map { it.projects }
                     .distinctUntilChanged()
+                    .drop(1)
                     .collect {
                         vocabularySettingsViewModel.refreshProjects()
                     }
@@ -320,7 +326,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         onHostResumedInstallCheck?.invoke()
-        lifecycleScope.launch {
+        lifecycleScope.launch(Dispatchers.IO) {
             val status = runCatching { container.syncOperations.status() }.getOrNull() ?: return@launch
             val policy = runCatching { container.syncPolicy.load() }.getOrNull() ?: return@launch
             container.maybeScheduleForegroundResumeSync(

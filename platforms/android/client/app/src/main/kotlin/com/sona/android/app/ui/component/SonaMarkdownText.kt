@@ -466,8 +466,10 @@ private fun findClosingDelimiter(
     return -1
 }
 
-private fun isEscapableMarkdownChar(ch: Char): Boolean =
-    ch in charArrayOf('\\', '`', '*', '_', '{', '}', '[', ']', '(', ')', '#', '+', '-', '.', '!', '~')
+private fun isEscapableMarkdownChar(ch: Char): Boolean = when (ch) {
+    '\\', '`', '*', '_', '{', '}', '[', ']', '(', ')', '#', '+', '-', '.', '!', '~' -> true
+    else -> false
+}
 
 @Composable
 internal fun SonaMarkdownText(

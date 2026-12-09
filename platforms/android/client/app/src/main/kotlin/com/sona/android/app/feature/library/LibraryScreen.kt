@@ -80,7 +80,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
-import com.sona.android.app.feature.settings.RecognitionSettingsUiState
 import com.sona.android.app.feature.settings.SyncSettingsUiState
 import com.sona.android.app.navigation.SonaNavMotion
 import com.sona.android.app.ui.liquid.SonaLiquidMotion
@@ -109,7 +108,6 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun LibraryScreen(
     state: LibraryUiState,
-    @Suppress("UNUSED_PARAMETER") recognitionSettings: RecognitionSettingsUiState,
     onRefresh: () -> Unit,
     onLoadMore: () -> Unit,
     onRetry: () -> Unit,
@@ -521,6 +519,9 @@ internal fun LibraryScreen(
                                 val currentToggleSelection by rememberUpdatedState(onToggleSelection)
                                 val edgeZonePx = with(density) { 56.dp.toPx() }
                                 val maxAutoScrollStepPx = with(density) { 14.dp.toPx() }
+                                val projectNamesById = remember(state.projects) {
+                                    state.projects.associate { it.id to it.name }
+                                }
 
                                 LazyColumn(
                                     state = listState,
@@ -680,10 +681,12 @@ internal fun LibraryScreen(
                                         },
                                     ),
                                 ) {
-                                    items(state.items, key = HistoryItem::historyId) { item ->
-                                        val projectName = item.projectId?.let { pid ->
-                                            state.projects.firstOrNull { it.id == pid }?.name
-                                        }
+                                    items(
+                                        state.items,
+                                        key = HistoryItem::historyId,
+                                        contentType = { "history_item" },
+                                    ) { item ->
+                                        val projectName = item.projectId?.let(projectNamesById::get)
                                         SwipeableLibraryItemRow(
                                             item = item,
                                             projectName = projectName,
@@ -710,7 +713,7 @@ internal fun LibraryScreen(
                                         )
                                     }
                                     if (state.isLoadingMore) {
-                                        item(key = "library-loading-more") {
+                                        item(key = "library-loading-more", contentType = "loading_more") {
                                             Box(
                                                 modifier = Modifier
                                                     .fillMaxWidth()

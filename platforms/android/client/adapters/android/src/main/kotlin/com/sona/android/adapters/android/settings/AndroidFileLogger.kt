@@ -4,7 +4,9 @@ import android.content.Context
 import com.sona.android.application.settings.AppLogLevel
 import com.sona.android.application.settings.AppLogPort
 import com.sona.android.application.settings.LogRedactor
+import java.io.BufferedOutputStream
 import java.io.File
+import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -34,6 +36,8 @@ class AndroidFileLogger internal constructor(
     private val timestampFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
     private val primaryFile: File get() = File(logsDir, PRIMARY_LOG_FILE)
     private val rotatedFile: File get() = File(logsDir, ROTATED_LOG_FILE)
+    private var logStream: BufferedOutputStream? = null
+    private var currentFileBytes: Long = -1L
 
     val logDirectoryPath: String get() = logsDir.absolutePath
 
@@ -52,18 +56,45 @@ class AndroidFileLogger internal constructor(
         synchronized(writeLock) {
             val timestamp = timestampFormat.format(Date())
             val sanitized = LogRedactor.redact(message).trimEnd()
-            val line = "[$timestamp] [${parsed.wireValue.uppercase()}] [$target] $sanitized\n"
+            val lineBytes = "[$timestamp] [${parsed.wireValue.uppercase()}] [$target] $sanitized\n"
+                .toByteArray(Charsets.UTF_8)
             runCatching {
-                logsDir.mkdirs()
-                if (primaryFile.exists() && primaryFile.length() >= maxFileBytes) {
+                if (currentFileBytes < 0L) {
+                    logsDir.mkdirs()
+                    currentFileBytes = if (primaryFile.isFile) primaryFile.length() else 0L
+                }
+                if (currentFileBytes >= maxFileBytes) {
+                    closeStreamLocked()
                     if (rotatedFile.exists()) {
                         rotatedFile.delete()
                     }
-                    primaryFile.renameTo(rotatedFile)
+                    if (primaryFile.exists()) {
+                        primaryFile.renameTo(rotatedFile)
+                    }
+                    currentFileBytes = 0L
                 }
-                primaryFile.appendText(line, Charsets.UTF_8)
+                val out = ensureStreamLocked()
+                out.write(lineBytes)
+                out.flush()
+                currentFileBytes += lineBytes.size
+            }.onFailure {
+                closeStreamLocked()
+                currentFileBytes = -1L
             }
         }
+    }
+
+    private fun ensureStreamLocked(): BufferedOutputStream {
+        logStream?.let { return it }
+        logsDir.mkdirs()
+        val created = BufferedOutputStream(FileOutputStream(primaryFile, true), 4096)
+        logStream = created
+        return created
+    }
+
+    private fun closeStreamLocked() {
+        runCatching { logStream?.close() }
+        logStream = null
     }
 
     override suspend fun logSizeBytes(): Long = withContext(Dispatchers.IO) {
@@ -113,6 +144,8 @@ class AndroidFileLogger internal constructor(
     override suspend fun clearLogs() {
         withContext(Dispatchers.IO) {
             synchronized(writeLock) {
+                closeStreamLocked()
+                currentFileBytes = 0L
                 primaryFile.delete()
                 rotatedFile.delete()
             }

@@ -25,12 +25,15 @@ import com.sona.android.application.vocabulary.VocabularyConfigPort
 import com.sona.android.application.vocabulary.VocabularySettingsSnapshot
 import com.sona.android.application.vocabulary.YamlDictionaryCodec
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 sealed interface VocabularyScopeFilter {
     data object All : VocabularyScopeFilter
@@ -147,19 +150,32 @@ data class VocabularySettingsActions(
 class VocabularySettingsViewModel(
     private val vocabularyConfig: VocabularyConfigPort,
     private val projectWorkspace: ProjectWorkspacePort? = null,
+    deferInitialLoad: Boolean = false,
+    private val parseDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : ViewModel() {
 
     private val mutableState = MutableStateFlow(VocabularySettingsUiState())
     val state: StateFlow<VocabularySettingsUiState> = mutableState.asStateFlow()
     private var replacementTestJob: Job? = null
+    private var started = false
 
     init {
-        refreshProjects()
+        if (!deferInitialLoad) {
+            ensureLoaded()
+        }
+    }
+
+    fun ensureLoaded() {
+        if (started) return
+        started = true
+        refreshProjectsInternal()
         viewModelScope.launch {
             vocabularyConfig.settings.collect { settings ->
                 val refs = mutableState.value.knownProjectRefs
-                val parsed = YamlDictionaryCodec.parse(settings.dictionaryContent, refs)
-                val diagnostics = YamlDictionaryCodec.validate(settings.dictionaryContent, refs)
+                val (parsed, diagnostics) = withContext(parseDispatcher) {
+                    YamlDictionaryCodec.parse(settings.dictionaryContent, refs) to
+                        YamlDictionaryCodec.validate(settings.dictionaryContent, refs)
+                }
                 mutableState.update {
                     it.copy(
                         settings = settings,
@@ -205,22 +221,39 @@ class VocabularySettingsViewModel(
     }
 
     fun refreshProjects() {
+        if (!started) return
+        refreshProjectsInternal()
+    }
+
+    private fun refreshProjectsInternal() {
         val workspace = projectWorkspace ?: return
         viewModelScope.launch {
             try {
                 val projects = workspace.listProjects()
+                val refs = projects.map { KnownProjectRef(id = it.id, name = it.name) }
+                val dictionaryContent = mutableState.value.settings.dictionaryContent
+                val (parsed, diagnostics) = withContext(parseDispatcher) {
+                    YamlDictionaryCodec.parse(dictionaryContent, refs) to
+                        YamlDictionaryCodec.validate(dictionaryContent, refs)
+                }
                 mutableState.update { current ->
-                    val refs = projects.map { KnownProjectRef(id = it.id, name = it.name) }
                     val nextFilter = when (val filter = current.scopeFilter) {
                         is VocabularyScopeFilter.Project ->
                             if (projects.any { it.id == filter.id }) filter else VocabularyScopeFilter.All
                         else -> filter
                     }
+                    val currentContent = current.settings.dictionaryContent
+                    val (resolvedParsed, resolvedDiagnostics) = if (currentContent == dictionaryContent) {
+                        parsed to diagnostics
+                    } else {
+                        YamlDictionaryCodec.parse(currentContent, refs) to
+                            YamlDictionaryCodec.validate(currentContent, refs)
+                    }
                     current.copy(
                         projects = projects,
                         scopeFilter = nextFilter,
-                        parsedDictionary = YamlDictionaryCodec.parse(current.settings.dictionaryContent, refs),
-                        diagnostics = YamlDictionaryCodec.validate(current.settings.dictionaryContent, refs),
+                        parsedDictionary = resolvedParsed,
+                        diagnostics = resolvedDiagnostics,
                     )
                 }
             } catch (error: CancellationException) {
@@ -440,10 +473,17 @@ class VocabularySettingsViewModel(
         fun factory(
             vocabularyConfig: VocabularyConfigPort,
             projectWorkspace: ProjectWorkspacePort? = null,
+            deferInitialLoad: Boolean = false,
+            parseDispatcher: CoroutineDispatcher = Dispatchers.Default,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T =
-                VocabularySettingsViewModel(vocabularyConfig, projectWorkspace) as T
+                VocabularySettingsViewModel(
+                    vocabularyConfig = vocabularyConfig,
+                    projectWorkspace = projectWorkspace,
+                    deferInitialLoad = deferInitialLoad,
+                    parseDispatcher = parseDispatcher,
+                ) as T
         }
     }
 }

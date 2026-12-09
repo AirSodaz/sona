@@ -171,8 +171,20 @@ export function sanitizeRustflagsForAndroid(flags) {
   return cleaned.length > 0 ? cleaned : undefined;
 }
 
+function cargoProfileArgs(profile) {
+  if (profile === 'debug') return [];
+  if (profile === 'release') return ['--release'];
+  return ['--profile', profile];
+}
+
+function cargoProfileDir(profile) {
+  if (profile === 'debug') return 'debug';
+  if (profile === 'release') return 'release';
+  return profile;
+}
+
 function runCargoBuild(target, profile, minSdk, sherpaLibDir, targetDir) {
-  const releaseFlag = profile === 'release' ? ['--release'] : [];
+  const profileArgs = cargoProfileArgs(profile);
   const cargo = process.env.CARGO ?? 'cargo';
   const env = {
     ...process.env,
@@ -180,11 +192,8 @@ function runCargoBuild(target, profile, minSdk, sherpaLibDir, targetDir) {
     SHERPA_ONNX_LIB_DIR: sherpaLibDir,
   };
   const sanitizedRustflags = sanitizeRustflagsForAndroid(process.env.RUSTFLAGS);
-  if (sanitizedRustflags !== undefined) {
-    env.RUSTFLAGS = sanitizedRustflags;
-  } else {
-    delete env.RUSTFLAGS;
-  }
+  const icfFlag = '-C link-arg=-Wl,--icf=safe';
+  env.RUSTFLAGS = sanitizedRustflags ? `${sanitizedRustflags} ${icfFlag}` : icfFlag;
   const result = spawnSync(cargo, [
     'build',
     '-p',
@@ -193,7 +202,7 @@ function runCargoBuild(target, profile, minSdk, sherpaLibDir, targetDir) {
     target,
     '--target-dir',
     targetDir,
-    ...releaseFlag,
+    ...profileArgs,
   ], {
     cwd: repoRoot,
     env,
@@ -206,7 +215,7 @@ function runCargoBuild(target, profile, minSdk, sherpaLibDir, targetDir) {
 }
 
 function copyAndroidLibrary(targetDir, target, profile, abi, outDir) {
-  const profileDir = profile === 'release' ? 'release' : 'debug';
+  const profileDir = cargoProfileDir(profile);
   const source = path.join(targetDir, target, profileDir, 'libsona_uniffi_bind.so');
   if (!fs.existsSync(source)) {
     throw new Error(`Missing Android UniFFI library at ${source}`);
@@ -234,7 +243,7 @@ function prepareOutputDirectory(outDir) {
 }
 
 export async function main() {
-  const profile = readOption('--profile', 'release');
+  const profile = readOption('--profile', 'release-android');
   const minSdk = readOption('--min-sdk', process.env.SONA_ANDROID_MIN_SDK ?? '24');
   const targetDir = path.resolve(
     readOption('--target-dir', process.env.CARGO_TARGET_DIR ?? path.join(repoRoot, 'target')),

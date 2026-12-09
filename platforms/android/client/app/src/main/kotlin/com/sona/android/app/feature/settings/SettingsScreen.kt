@@ -181,6 +181,12 @@ internal fun SettingsScreen(
         }
     }
 
+    LaunchedEffect(isTabActive) {
+        if (isTabActive) {
+            viewModels.generalDiagnosticsViewModel.ensureLoaded()
+        }
+    }
+
     LaunchedEffect(isTabActive, showingSinglePaneDetail) {
         if (isTabActive) {
             currentOnShowingSinglePaneDetailChanged(showingSinglePaneDetail)
@@ -909,6 +915,9 @@ private fun SettingsDetailPane(
                 }
 
                 SettingsSection.ONLINE_MODELS -> {
+                    LaunchedEffect(Unit) {
+                        viewModels.onlineModelsViewModel.ensureCatalogLoaded()
+                    }
                     val onlineState by viewModels.onlineModelsViewModel.uiState.collectAsStateWithLifecycle()
                     val recognitionState by viewModels.recognitionSettingsViewModel.uiState.collectAsStateWithLifecycle()
                     val onlineVm = viewModels.onlineModelsViewModel
@@ -941,6 +950,9 @@ private fun SettingsDetailPane(
                 }
 
                 SettingsSection.VOCABULARY -> {
+                    LaunchedEffect(Unit) {
+                        viewModels.vocabularySettingsViewModel.ensureLoaded()
+                    }
                     val vocabularyState by viewModels.vocabularySettingsViewModel.state.collectAsStateWithLifecycle()
                     VocabularySettingsPane(
                         state = vocabularyState,

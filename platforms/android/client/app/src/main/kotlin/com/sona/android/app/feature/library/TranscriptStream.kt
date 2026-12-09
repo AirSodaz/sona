@@ -39,12 +39,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -76,10 +76,37 @@ internal fun findActiveTranscriptSegmentIndex(
     positionMillis: Long?,
 ): Int? {
     val position = positionMillis ?: return null
-    return segments.indexOfFirst { segment ->
-        position >= (segment.startSeconds * 1_000).toLong() &&
-            position < (segment.endSeconds * 1_000).toLong()
-    }.takeIf { it >= 0 }
+    if (segments.isEmpty()) return null
+    var low = 0
+    var high = segments.lastIndex
+    var candidate = -1
+    while (low <= high) {
+        val mid = (low + high) ushr 1
+        val startMs = (segments[mid].startSeconds * 1_000).toLong()
+        if (startMs <= position) {
+            candidate = mid
+            low = mid + 1
+        } else {
+            high = mid - 1
+        }
+    }
+    if (candidate >= 0) {
+        val seg = segments[candidate]
+        if (position >= (seg.startSeconds * 1_000).toLong() &&
+            position < (seg.endSeconds * 1_000).toLong()
+        ) {
+            return candidate
+        }
+    }
+    for (i in segments.indices) {
+        val seg = segments[i]
+        if (position >= (seg.startSeconds * 1_000).toLong() &&
+            position < (seg.endSeconds * 1_000).toLong()
+        ) {
+            return i
+        }
+    }
+    return null
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalFoundationApi::class)
@@ -183,27 +210,35 @@ internal fun TranscriptStream(
     val collapseThresholdPx = with(density) { 48.dp.roundToPx() }
     val expandThresholdPx = with(density) { 12.dp.roundToPx() }
     var isScrolledDownReading by remember(listState) { mutableStateOf(false) }
-    val scrollPositionSample by remember(listState) {
-        derivedStateOf {
-            listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
-        }
-    }
-    LaunchedEffect(scrollPositionSample, isEditing, isSearchActive, hasUserDragInteraction) {
+    val currentIsEditing by rememberUpdatedState(isEditing)
+    val currentIsSearchActive by rememberUpdatedState(isSearchActive)
+    val currentHasUserDragInteraction by rememberUpdatedState(hasUserDragInteraction)
+    val currentOnScrollDownReadingChanged by rememberUpdatedState(onScrollDownReadingChanged)
+
+    LaunchedEffect(isEditing, isSearchActive) {
         if (isEditing || isSearchActive) {
             isScrolledDownReading = false
-            onScrollDownReadingChanged(false)
-            return@LaunchedEffect
+            currentOnScrollDownReadingChanged(false)
         }
-        val (index, offset) = scrollPositionSample
-        val next = when {
-            index == 0 && offset < expandThresholdPx -> false
-            hasUserDragInteraction && (index > 0 || offset > collapseThresholdPx) -> true
-            else -> isScrolledDownReading
-        }
-        if (next != isScrolledDownReading) {
-            isScrolledDownReading = next
-            onScrollDownReadingChanged(next)
-        }
+    }
+
+    LaunchedEffect(listState, collapseThresholdPx, expandThresholdPx) {
+        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
+            .distinctUntilChanged()
+            .collect { (index, offset) ->
+                if (currentIsEditing || currentIsSearchActive) {
+                    return@collect
+                }
+                val next = when {
+                    index == 0 && offset < expandThresholdPx -> false
+                    currentHasUserDragInteraction && (index > 0 || offset > collapseThresholdPx) -> true
+                    else -> isScrolledDownReading
+                }
+                if (next != isScrolledDownReading) {
+                    isScrolledDownReading = next
+                    currentOnScrollDownReadingChanged(next)
+                }
+            }
     }
 
     val longClickLabel = stringResource(R.string.segment_actions_title)
@@ -213,7 +248,11 @@ internal fun TranscriptStream(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(top = 8.dp, bottom = 8.dp + extraBottomPadding),
         ) {
-            itemsIndexed(segments, key = { _, segment -> segment.id }) { index, segment ->
+            itemsIndexed(
+                segments,
+                key = { _, segment -> segment.id },
+                contentType = { _, _ -> "transcript_segment" },
+            ) { index, segment ->
                 val active = activeIndex == index
                 val isEditingTarget =
                     isEditing && editor.editingSegmentId == segment.id
@@ -358,8 +397,16 @@ internal fun TranscriptStream(
                         TranscriptDisplayMode.TRANSLATION -> {
                             val translation = segment.translation?.takeIf(String::isNotBlank)
                             if (translation != null) {
-                                Text(
-                                    text = highlightedPlainText(
+                                val highlightedTranslation = remember(
+                                    translation,
+                                    searchQuery,
+                                    searchHighlightColor,
+                                    transActiveMatch?.startIndex,
+                                    transActiveMatch?.endIndex,
+                                    activeSearchColor,
+                                    activeSearchTextColor,
+                                ) {
+                                    highlightedPlainText(
                                         text = translation,
                                         searchQuery = searchQuery,
                                         searchHighlightColor = searchHighlightColor,
@@ -367,7 +414,10 @@ internal fun TranscriptStream(
                                         activeMatchEnd = transActiveMatch?.endIndex,
                                         activeMatchColor = activeSearchColor,
                                         activeMatchTextColor = activeSearchTextColor,
-                                    ),
+                                    )
+                                }
+                                Text(
+                                    text = highlightedTranslation,
                                     style = originalTextStyle,
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
@@ -422,8 +472,16 @@ internal fun TranscriptStream(
                                                 shape = RoundedCornerShape(2.dp),
                                             ),
                                     )
-                                    Text(
-                                        text = highlightedPlainText(
+                                    val highlightedTranslation = remember(
+                                        translation,
+                                        searchQuery,
+                                        searchHighlightColor,
+                                        transActiveMatch?.startIndex,
+                                        transActiveMatch?.endIndex,
+                                        activeSearchColor,
+                                        activeSearchTextColor,
+                                    ) {
+                                        highlightedPlainText(
                                             text = translation,
                                             searchQuery = searchQuery,
                                             searchHighlightColor = searchHighlightColor,
@@ -431,7 +489,10 @@ internal fun TranscriptStream(
                                             activeMatchEnd = transActiveMatch?.endIndex,
                                             activeMatchColor = activeSearchColor,
                                             activeMatchTextColor = activeSearchTextColor,
-                                        ),
+                                        )
+                                    }
+                                    Text(
+                                        text = highlightedTranslation,
                                         style = translationTextStyle,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.weight(1f),
@@ -506,10 +567,22 @@ private fun SegmentOriginalBody(
             activeMatchTextColor = activeMatchTextColor,
         )
     } else {
-        Text(
-            text = highlightedSegmentText(
+        val staticPlaybackPosition = if (playbackPositionFlow == null) playbackPositionMillis else null
+        val styledText = remember(
+            segment.text,
+            segment.timing,
+            staticPlaybackPosition,
+            playbackHighlightColor,
+            searchQuery,
+            searchHighlightColor,
+            activeMatch?.startIndex,
+            activeMatch?.endIndex,
+            activeMatchColor,
+            activeMatchTextColor,
+        ) {
+            highlightedSegmentText(
                 segment = segment,
-                playbackPositionMillis = if (playbackPositionFlow == null) playbackPositionMillis else null,
+                playbackPositionMillis = staticPlaybackPosition,
                 highlightColor = playbackHighlightColor,
                 searchQuery = searchQuery,
                 searchHighlightColor = searchHighlightColor,
@@ -517,7 +590,10 @@ private fun SegmentOriginalBody(
                 activeMatchEnd = activeMatch?.endIndex,
                 activeMatchColor = activeMatchColor,
                 activeMatchTextColor = activeMatchTextColor,
-            ),
+            )
+        }
+        Text(
+            text = styledText,
             style = textStyle,
             color = textColor,
         )
@@ -539,8 +615,19 @@ private fun ActiveSegmentOriginalText(
     activeMatchTextColor: Color,
 ) {
     val positionMillis by playbackPositionFlow.collectAsStateWithLifecycle(initialValue = null)
-    Text(
-        text = highlightedSegmentText(
+    val styledText = remember(
+        segment.text,
+        segment.timing,
+        positionMillis,
+        playbackHighlightColor,
+        searchQuery,
+        searchHighlightColor,
+        activeMatchStart,
+        activeMatchEnd,
+        activeMatchColor,
+        activeMatchTextColor,
+    ) {
+        highlightedSegmentText(
             segment = segment,
             playbackPositionMillis = positionMillis,
             highlightColor = playbackHighlightColor,
@@ -550,7 +637,10 @@ private fun ActiveSegmentOriginalText(
             activeMatchEnd = activeMatchEnd,
             activeMatchColor = activeMatchColor,
             activeMatchTextColor = activeMatchTextColor,
-        ),
+        )
+    }
+    Text(
+        text = styledText,
         style = textStyle,
         color = textColor,
     )

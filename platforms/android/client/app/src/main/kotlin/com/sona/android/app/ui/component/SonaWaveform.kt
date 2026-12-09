@@ -289,9 +289,16 @@ fun SonaWaveform(
 
     val pointCount = 56
     val density = LocalDensity.current
+    val windowLut = remember(pointCount, peakCenterFraction) {
+        val lastIdx = (pointCount - 1).coerceAtLeast(1)
+        FloatArray(pointCount) { i ->
+            edgeAttenuationWindow(i.toFloat() / lastIdx.toFloat(), peakCenterFraction = peakCenterFraction)
+        }
+    }
     val yOffsets = remember { FloatArray(pointCount) }
     val layerPaths = remember { List(ThreeRibbonLayers.size) { Path() } }
     val layerEnergies = remember { FloatArray(ThreeRibbonLayers.size) }
+    val colorScratch = remember { LayerColorScratch() }
     val layerStrokes = remember(density) {
         ThreeRibbonLayers.map { spec ->
             Stroke(
@@ -319,10 +326,11 @@ fun SonaWaveform(
             layerPaths = layerPaths,
             layerStrokes = layerStrokes,
             yOffsets = yOffsets,
+            windowLut = windowLut,
+            colorScratch = colorScratch,
             phaseRad = physics.phaseRad,
             mode = currentMode,
             activeWeight = activeWeightState.value,
-            peakCenterFraction = peakCenterFraction,
             recordingColor = recordingColor,
             primaryColor = primaryColor,
             tertiaryColor = tertiaryColor,
@@ -333,16 +341,23 @@ fun SonaWaveform(
     }
 }
 
+private class LayerColorScratch {
+    var fillTop: Color = Color.Transparent
+    var fillCenter: Color = Color.Transparent
+    var rimColor: Color = Color.Transparent
+}
+
 private fun DrawScope.drawRibbonLayers(
     layers: List<RibbonLayerSpec>,
     layerEnergies: FloatArray,
     layerPaths: List<Path>,
     layerStrokes: List<Stroke>,
     yOffsets: FloatArray,
+    windowLut: FloatArray,
+    colorScratch: LayerColorScratch,
     phaseRad: Float,
     mode: WaveformVisualMode,
     activeWeight: Float,
-    peakCenterFraction: Float,
     recordingColor: Color,
     primaryColor: Color,
     tertiaryColor: Color,
@@ -358,6 +373,7 @@ private fun DrawScope.drawRibbonLayers(
     val maxHalfHeight = totalHeight * 0.44f
     val pointCount = yOffsets.size
     val lastIdx = pointCount - 1
+    val twoPi = 2f * PI.toFloat()
 
     val breathingBias = (0.85f + 0.15f * sin(phaseRad * 0.65f))
     val baseFloorPx = when (mode) {
@@ -375,15 +391,20 @@ private fun DrawScope.drawRibbonLayers(
             .coerceIn(1f, maxHalfHeight)
 
         val layerPhase = phaseRad * spec.phaseMultiplier + spec.phaseOffsetRad
+        val primaryFreq = spec.cycles * twoPi
+        val secondaryFreq = spec.cycles * 1.85f * twoPi
+        val secondaryPhase = layerPhase * 0.72f
         for (i in 0 until pointCount) {
-            val fraction = i.toFloat() / lastIdx.toFloat()
-            yOffsets[i] = evaluateWaveDisplacement(
-                fraction = fraction,
-                cycles = spec.cycles,
-                phaseRad = layerPhase,
-                amplitudePx = amplitudePx,
-                peakCenterFraction = peakCenterFraction,
-            )
+            val window = windowLut[i]
+            if (window <= 0f) {
+                yOffsets[i] = 0f
+            } else {
+                val u = i.toFloat() / lastIdx.toFloat()
+                val primaryWave = sin(u * primaryFreq + layerPhase)
+                val secondaryHarmonic = sin(u * secondaryFreq - secondaryPhase)
+                val envelopeShape = 0.58f + 0.42f * (0.68f * primaryWave + 0.32f * secondaryHarmonic)
+                yOffsets[i] = (amplitudePx * window * envelopeShape).coerceAtLeast(0f)
+            }
         }
 
         val path = layerPaths[layerIndex]
@@ -394,7 +415,8 @@ private fun DrawScope.drawRibbonLayers(
             centerY = centerY,
         )
 
-        val (fillTop, fillCenter, rimColor) = resolveLayerColors(
+        resolveLayerColors(
+            out = colorScratch,
             layerIndex = layerIndex,
             activeWeight = activeWeight,
             mode = mode,
@@ -407,9 +429,9 @@ private fun DrawScope.drawRibbonLayers(
         drawPath(
             path = path,
             brush = Brush.verticalGradient(
-                0.0f to fillTop,
-                0.5f to fillCenter,
-                1.0f to fillTop,
+                0.0f to colorScratch.fillTop,
+                0.5f to colorScratch.fillCenter,
+                1.0f to colorScratch.fillTop,
                 startY = centerY - amplitudePx,
                 endY = centerY + amplitudePx,
             ),
@@ -417,13 +439,14 @@ private fun DrawScope.drawRibbonLayers(
 
         drawPath(
             path = path,
-            color = rimColor,
+            color = colorScratch.rimColor,
             style = layerStrokes[layerIndex],
         )
     }
 }
 
 private fun resolveLayerColors(
+    out: LayerColorScratch,
     layerIndex: Int,
     activeWeight: Float,
     mode: WaveformVisualMode,
@@ -431,39 +454,33 @@ private fun resolveLayerColors(
     primaryColor: Color,
     tertiaryColor: Color,
     mutedColor: Color,
-): Triple<Color, Color, Color> {
+) {
     val idleTint = lerp(mutedColor, primaryColor, 0.38f)
     val pausedTint = lerp(mutedColor, tertiaryColor, 0.55f)
     val inactiveBase = if (mode == WaveformVisualMode.PAUSED) pausedTint else idleTint
 
-    return when (layerIndex) {
+    when (layerIndex) {
         // Layer 0 (Low / Back): primary-anchored soft foundation
         0 -> {
             val base = lerp(inactiveBase, primaryColor, activeWeight)
-            Triple(
-                base.copy(alpha = 0.16f + 0.18f * activeWeight),
-                base.copy(alpha = 0.06f + 0.09f * activeWeight),
-                base.copy(alpha = 0.28f + 0.24f * activeWeight),
-            )
+            out.fillTop = base.copy(alpha = 0.16f + 0.18f * activeWeight)
+            out.fillCenter = base.copy(alpha = 0.06f + 0.09f * activeWeight)
+            out.rimColor = base.copy(alpha = 0.28f + 0.24f * activeWeight)
         }
         // Layer 1 (Mid / Hero): recording accent blended with primary
         1 -> {
             val hero = lerp(inactiveBase, lerp(recordingColor, primaryColor, 0.18f), activeWeight)
-            Triple(
-                hero.copy(alpha = 0.24f + 0.30f * activeWeight),
-                hero.copy(alpha = 0.08f + 0.14f * activeWeight),
-                hero.copy(alpha = 0.38f + 0.54f * activeWeight),
-            )
+            out.fillTop = hero.copy(alpha = 0.24f + 0.30f * activeWeight)
+            out.fillCenter = hero.copy(alpha = 0.08f + 0.14f * activeWeight)
+            out.rimColor = hero.copy(alpha = 0.38f + 0.54f * activeWeight)
         }
         // Layer 2 (High / Shimmer): tertiary & recording highlight
         else -> {
             val shimmer =
                 lerp(inactiveBase, lerp(tertiaryColor, recordingColor, 0.42f), activeWeight)
-            Triple(
-                shimmer.copy(alpha = 0.15f + 0.22f * activeWeight),
-                shimmer.copy(alpha = 0.05f + 0.08f * activeWeight),
-                shimmer.copy(alpha = 0.28f + 0.46f * activeWeight),
-            )
+            out.fillTop = shimmer.copy(alpha = 0.15f + 0.22f * activeWeight)
+            out.fillCenter = shimmer.copy(alpha = 0.05f + 0.08f * activeWeight)
+            out.rimColor = shimmer.copy(alpha = 0.28f + 0.46f * activeWeight)
         }
     }
 }

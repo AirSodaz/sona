@@ -155,3 +155,11 @@ lto = "thin"                         # cross-crate inlining, acceptable compile 
 strip = "symbols"                    # strip symbol table; binary size -20~30%
 codegen-units = 1                    # single CGU for better optimization
 panic = "abort"                      # no unwind overhead, smaller binary
+
+[profile.release-android]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
