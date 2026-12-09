@@ -7,7 +7,7 @@ plugins {
 }
 
 val maximumAndroidVersionCode = 2_100_000_000L
-val sonaFallbackSemver = "0.10.8"
+val sonaFallbackSemver = "0.10.9"
 
 fun environmentValue(name: String): String =
     providers.environmentVariable(name).orNull?.trim().orEmpty()
