@@ -35,6 +35,8 @@ import com.sona.android.application.settings.GitHubMirrorStrategy
 import com.sona.android.application.settings.HuggingFaceMirrorStrategy
 import com.sona.android.application.settings.LegacyAndroidSettingsSnapshot
 import com.sona.android.application.settings.LegacyAndroidSettingsSource
+import com.sona.android.application.settings.LegacyAppearanceSettingsPatch
+import com.sona.android.application.settings.LegacyGeneralSettingsPatch
 import com.sona.android.application.settings.MeteredDownloadPolicy
 import com.sona.android.application.settings.PaletteStyle
 import com.sona.android.application.settings.ReadingLineSpacing
@@ -393,6 +395,76 @@ class UniffiUnifiedConfigRepositoryTest {
             assertEquals("volc-res", portal["volcengine-doubao"]!!.jsonObject["streamingResourceId"]!!.toString().trim('"'))
             assertEquals("whisper-1", portal["openai-whisper"]!!.jsonObject["model"]!!.toString().trim('"'))
         }
+
+    @Test
+    fun `aligns polishPresetId and llmActiveProvider defaults and preserves config_device defaults on partial legacy migration`() =
+        runBlocking {
+            assertEquals("clean", TextProcessingPortableDto().polishPresetId)
+            assertEquals("google_translate_free", EngineSelectionsDeviceDto().llmActiveProvider)
+            assertEquals(
+                "clean",
+                TextProcessingPortableDto.fromJsonObject(buildJsonObject {}).polishPresetId,
+            )
+            assertEquals(
+                "google_translate_free",
+                EngineSelectionsDeviceDto.fromJsonObject(buildJsonObject {}).llmActiveProvider,
+            )
+
+            val bindings = FakeLayeredConfigBindings()
+            bindings.patchDeviceJson(
+                "/data/test",
+                """{"general":{"theme":"dark","autoCheckUpdates":false},"network":{"githubMirror":"ghproxy"}}""",
+            )
+            var cleanupCalls = 0
+            val partialLegacySource = object : LegacyAndroidSettingsSource {
+                override suspend fun readIfPresent() = LegacyAndroidSettingsSnapshot(
+                    appearancePatch = LegacyAppearanceSettingsPatch(pureBlackDarkEnabled = true),
+                    generalPatch = LegacyGeneralSettingsPatch(logLevel = AppLogLevel.WARN),
+                    selectedOnlineBatchProviderId = "deepgram",
+                )
+
+                override suspend fun cleanupLegacyFiles() {
+                    cleanupCalls += 1
+                }
+            }
+
+            val repo = UniffiUnifiedConfigRepository(
+                appDataDir = "/data/test",
+                onPortableLocalChange = {},
+                legacySettingsSource = partialLegacySource,
+                defaultLogLevel = AppLogLevel.INFO,
+                bindings = bindings,
+            )
+            val migrated = repo.currentDevice()
+
+            assertEquals(1, cleanupCalls)
+            assertEquals("dark", migrated.general.theme)
+            assertEquals(false, migrated.general.autoCheckUpdates)
+            assertEquals("warn", migrated.general.logLevel)
+            assertEquals("ghproxy", migrated.network.githubMirror)
+            assertTrue(migrated.android.pureBlackDarkEnabled)
+            assertEquals("online", migrated.engineSelections.asr.batch.engine)
+            assertEquals("deepgram", migrated.engineSelections.asr.batch.providerId)
+        }
+
+    @Test
+    fun `UniffiAppConfigStore does not fire onLocalChange on no-op update`() = runBlocking {
+        val raw = """{"theme":"dark"}"""
+        var changes = 0
+        val store = UniffiAppConfigStore(
+            appDataDir = "/data/test",
+            onLocalChange = { changes += 1 },
+            bindings = object : UniffiAppConfigBindings {
+                override fun loadConfigJson(appDataDir: String) = raw
+                override fun saveConfigJson(appDataDir: String, configJson: String) {
+                    error("should not write on no-op update")
+                }
+            },
+        )
+
+        store.update { current -> current }
+        assertEquals(0, changes)
+    }
 
     private class FakeLayeredConfigBindings : UniffiLayeredConfigBindings {
         private val json = Json {

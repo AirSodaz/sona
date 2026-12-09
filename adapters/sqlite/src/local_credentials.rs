@@ -26,6 +26,7 @@ use zeroize::Zeroizing;
 use crate::ports::Database as DatabasePort;
 
 pub const ENV_CREDENTIAL_MASTER_KEY: &str = "SONA_CREDENTIAL_MASTER_KEY";
+pub const ENV_CREDENTIAL_KEY_HEX: &str = "SONA_CREDENTIAL_KEY_HEX";
 const MASTER_KEY_BYTES: usize = 32;
 const NONCE_BYTES: usize = 24;
 const CREDENTIAL_SUBKEY_INFO: &[u8] = b"sona-local-credentials-v1";
@@ -35,8 +36,14 @@ pub trait MasterKeyProvider: Send + Sync {
     fn load_or_create_master_key(&self) -> Result<[u8; 32], SyncError>;
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct StaticMasterKeyProvider(pub [u8; 32]);
+
+impl std::fmt::Debug for StaticMasterKeyProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("StaticMasterKeyProvider([REDACTED])")
+    }
+}
 
 impl MasterKeyProvider for StaticMasterKeyProvider {
     fn load_or_create_master_key(&self) -> Result<[u8; 32], SyncError> {
@@ -52,22 +59,22 @@ pub fn parse_master_key_str(raw: &str) -> Result<[u8; 32], SyncError> {
         ));
     }
 
-    let decoded = if trimmed.len() == MASTER_KEY_BYTES * 2
-        && trimmed.bytes().all(|b| b.is_ascii_hexdigit())
-    {
-        hex::decode(trimmed).map_err(|err| {
-            SyncError::SecretStore(format!("Invalid hex credential master key: {err}"))
-        })?
-    } else if let Ok(bytes) = URL_SAFE_NO_PAD.decode(trimmed) {
-        bytes
-    } else if let Ok(bytes) = BASE64_STANDARD.decode(trimmed) {
-        bytes
-    } else {
-        return Err(SyncError::SecretStore(
-            "Credential master key must be 64 hex chars or base64 encoding of 32 bytes."
-                .to_string(),
-        ));
-    };
+    let decoded = Zeroizing::new(
+        if trimmed.len() == MASTER_KEY_BYTES * 2 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+            hex::decode(trimmed).map_err(|err| {
+                SyncError::SecretStore(format!("Invalid hex credential master key: {err}"))
+            })?
+        } else if let Ok(bytes) = URL_SAFE_NO_PAD.decode(trimmed) {
+            bytes
+        } else if let Ok(bytes) = BASE64_STANDARD.decode(trimmed) {
+            bytes
+        } else {
+            return Err(SyncError::SecretStore(
+                "Credential master key must be 64 hex chars or base64 encoding of 32 bytes."
+                    .to_string(),
+            ));
+        },
+    );
 
     if decoded.len() != MASTER_KEY_BYTES {
         return Err(SyncError::SecretStore(format!(
@@ -93,22 +100,35 @@ pub fn generate_random_master_key() -> Result<[u8; 32], SyncError> {
 }
 
 pub fn derive_keyring_account_id(app_data_dir: &Path) -> String {
-    let normalized = std::path::absolute(app_data_dir)
-        .unwrap_or_else(|_| app_data_dir.to_path_buf())
-        .to_string_lossy()
-        .to_string();
+    let resolved = std::fs::canonicalize(app_data_dir).unwrap_or_else(|_| {
+        std::path::absolute(app_data_dir).unwrap_or_else(|_| app_data_dir.to_path_buf())
+    });
+    let raw = resolved.to_string_lossy();
+    #[cfg(windows)]
+    let normalized = {
+        let stripped = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+            format!(r"\\{unc}")
+        } else if let Some(path) = raw.strip_prefix(r"\\?\") {
+            path.to_string()
+        } else {
+            raw.into_owned()
+        };
+        stripped.to_ascii_lowercase()
+    };
+    #[cfg(not(windows))]
+    let normalized = raw;
     let hash = hex::encode(Sha256::digest(normalized.as_bytes()));
     format!("master-key-{}", &hash[..16])
 }
 
 pub fn load_or_create_file_master_key(path: &Path) -> Result<[u8; 32], SyncError> {
     if path.exists() {
-        let content = fs::read_to_string(path).map_err(|err| {
+        let content = Zeroizing::new(fs::read_to_string(path).map_err(|err| {
             SyncError::SecretStore(format!(
                 "Failed to read fallback credential master key '{}': {err}",
                 path.display()
             ))
-        })?;
+        })?);
         return parse_master_key_str(&content);
     }
 
@@ -121,34 +141,34 @@ pub fn load_or_create_file_master_key(path: &Path) -> Result<[u8; 32], SyncError
         })?;
     }
 
-    let key = generate_random_master_key()?;
+    let key = Zeroizing::new(generate_random_master_key()?);
     let encoded = Zeroizing::new(encode_master_key_hex(&key));
     let tmp_path = path.with_extension(format!("key.tmp.{}", uuid::Uuid::new_v4()));
     write_restricted_key_file(&tmp_path, encoded.as_bytes())?;
-    if let Err(err) = fs::rename(&tmp_path, path) {
-        let _ = fs::remove_file(&tmp_path);
-        // Another concurrent caller may have written the key first.
-        if path.exists() {
-            let existing = fs::read_to_string(path).map_err(|read_err| {
+    let publish_res = fs::hard_link(&tmp_path, path);
+    let _ = fs::remove_file(&tmp_path);
+    match publish_res {
+        Ok(()) => Ok(*key),
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists || path.exists() => {
+            let existing = Zeroizing::new(fs::read_to_string(path).map_err(|read_err| {
                 SyncError::SecretStore(format!(
                     "Failed to read concurrent fallback credential master key '{}': {read_err}",
                     path.display()
                 ))
-            })?;
-            return parse_master_key_str(&existing);
+            })?);
+            parse_master_key_str(&existing)
         }
-        return Err(SyncError::SecretStore(format!(
+        Err(err) => Err(SyncError::SecretStore(format!(
             "Failed to finalize fallback credential master key '{}': {err}",
             path.display()
-        )));
+        ))),
     }
-    Ok(key)
 }
 
 fn write_restricted_key_file(path: &Path, bytes: &[u8]) -> Result<(), SyncError> {
+    use std::io::Write;
     #[cfg(unix)]
     {
-        use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
 
         let mut file = fs::OpenOptions::new()
@@ -177,9 +197,25 @@ fn write_restricted_key_file(path: &Path, bytes: &[u8]) -> Result<(), SyncError>
     }
     #[cfg(not(unix))]
     {
-        fs::write(path, bytes).map_err(|err| {
+        let mut file = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(path)
+            .map_err(|err| {
+                SyncError::SecretStore(format!(
+                    "Failed to create temporary credential key file '{}': {err}",
+                    path.display()
+                ))
+            })?;
+        file.write_all(bytes).map_err(|err| {
             SyncError::SecretStore(format!(
                 "Failed to write temporary credential key file '{}': {err}",
+                path.display()
+            ))
+        })?;
+        file.sync_all().map_err(|err| {
+            SyncError::SecretStore(format!(
+                "Failed to sync temporary credential key file '{}': {err}",
                 path.display()
             ))
         })?;
@@ -287,11 +323,19 @@ where
                     SyncError::Crypto(format!("Failed to decrypt local credential '{entity_id}'."))
                 })?,
         );
-        serde_json::from_slice(&plaintext).map_err(|err| {
-            SyncError::Crypto(format!(
-                "Failed to decode local credential '{entity_id}': {err}"
-            ))
-        })
+        let payload: SyncedCredentialPayload =
+            serde_json::from_slice(&plaintext).map_err(|err| {
+                SyncError::Crypto(format!(
+                    "Failed to decode local credential '{entity_id}': {err}"
+                ))
+            })?;
+        let expected_entity_id = payload.category.entity_id(payload.target_id.trim());
+        if expected_entity_id != entity_id {
+            return Err(SyncError::Crypto(format!(
+                "Credential payload identity mismatch for '{entity_id}'."
+            )));
+        }
+        Ok(payload)
     }
 
     pub fn list_records_sync(&self) -> Result<Vec<LocalCredentialRecord>, SyncError> {
@@ -431,11 +475,13 @@ where
         }
         let cleaned = clean_fields(record.payload.fields.clone());
         let expected_entity_id = record.payload.category.entity_id(target_id);
-        let entity_id = if record.entity_id.trim().is_empty() {
-            expected_entity_id
-        } else {
-            record.entity_id.clone()
-        };
+        if !record.entity_id.trim().is_empty() && record.entity_id.trim() != expected_entity_id {
+            return Err(SyncError::LocalRepository(format!(
+                "Credential entityId '{}' does not match canonical '{expected_entity_id}'.",
+                record.entity_id
+            )));
+        }
+        let entity_id = expected_entity_id;
         if cleaned.is_empty() {
             return Ok(None);
         }
@@ -537,16 +583,51 @@ where
             return Ok(0);
         }
 
-        let raw_app_config = self
+        let legacy_row = self
             .db
-            .with_connection(crate::config_store::app_config::load_base_config_json)
+            .with_connection(|conn| {
+                conn.query_row(
+                    "SELECT config, http_server_api_key FROM app_config WHERE id = 1",
+                    [],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                )
+                .optional()
+                .map_err(crate::DatabaseError::QueryError)
+            })
             .map_err(|err| SyncError::LocalRepository(err.to_string()))?;
 
         let mut migrated_count = 0usize;
-        if let Some(ref raw_json) = raw_app_config
-            && let Ok(val) = serde_json::from_str::<Value>(raw_json)
-        {
-            let records = extract_config_credentials(&val, updated_at_ms);
+        let parsed_legacy = if let Some((raw_json, col_http_api_key)) = legacy_row {
+            let val = serde_json::from_str::<Value>(&raw_json).map_err(|err| {
+                SyncError::LocalRepository(format!(
+                    "Failed to parse legacy app_config JSON during credential migration: {err}"
+                ))
+            })?;
+            let (split_portable, split_device) = split_flat_app_config(&val).map_err(|err| {
+                SyncError::LocalRepository(format!(
+                    "Failed to split legacy app_config during credential migration: {err}"
+                ))
+            })?;
+            let mut records = extract_config_credentials(&val, updated_at_ms);
+            let trimmed_col_key = col_http_api_key.trim();
+            if !trimmed_col_key.is_empty()
+                && !records
+                    .iter()
+                    .any(|r| r.entity_id == "http_api_server::default")
+            {
+                records.push(LocalCredentialRecord {
+                    entity_id: "http_api_server::default".to_string(),
+                    payload: SyncedCredentialPayload {
+                        category: CredentialCategory::HttpApiServer,
+                        target_id: "default".to_string(),
+                        fields: BTreeMap::from([(
+                            "apiKey".to_string(),
+                            trimmed_col_key.to_string(),
+                        )]),
+                        updated_at_ms,
+                    },
+                });
+            }
             for record in &records {
                 let existing =
                     self.get_fields_sync(record.payload.category, &record.payload.target_id)?;
@@ -563,15 +644,15 @@ where
                     migrated_count += 1;
                 }
             }
-        }
+            Some((split_portable, split_device))
+        } else {
+            None
+        };
 
         let updated_at_i64 = i64::try_from(updated_at_ms).unwrap_or(i64::MAX);
         self.db
             .with_rw_transaction(|tx| {
-                if let Some(ref raw_json) = raw_app_config
-                    && let Ok(val) = serde_json::from_str::<Value>(raw_json)
-                    && let Ok((split_portable, split_device)) = split_flat_app_config(&val)
-                {
+                if let Some((split_portable, split_device)) = parsed_legacy {
                     let portable = crate::config_store::layered::load_portable_in_tx(tx)?
                         .unwrap_or(split_portable);
                     let device = crate::config_store::layered::load_device_in_tx(tx)?
@@ -993,6 +1074,67 @@ mod tests {
                 .and_then(|f| f.get("apiKey").cloned())
                 .as_deref(),
             Some("dg-new")
+        );
+    }
+
+    #[test]
+    fn migrates_wrapped_sona_config_and_http_column_and_preserves_existing_file_key() {
+        let temp = tempfile::tempdir().unwrap();
+        let db_dir = temp.path().join("db");
+        std::fs::create_dir_all(&db_dir).unwrap();
+        let db = Arc::new(crate::Database::open(&db_dir).unwrap());
+        let wrapped = json!({
+            "sona-config": {
+                "llmSettings": {
+                    "providers": {
+                        "openai": { "apiKey": "sk-wrapped-mig" }
+                    }
+                }
+            }
+        });
+        db.with_rw_transaction(|tx| {
+            tx.execute(
+                "INSERT INTO app_config (id, config, config_version, updated_at, http_server_api_key)
+                 VALUES (1, ?1, 10, 555, 'http-col-secret')",
+                [wrapped.to_string()],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let store = SqliteLocalCredentialStore::new(
+            Arc::clone(&db),
+            Arc::new(StaticMasterKeyProvider([3_u8; 32])),
+        );
+        let migrated = store
+            .migrate_legacy_app_config_credentials_sync(1234)
+            .unwrap();
+        assert_eq!(migrated, 2);
+        assert_eq!(
+            store
+                .get_fields_sync(CredentialCategory::LlmProvider, "openai")
+                .unwrap()
+                .and_then(|f| f.get("apiKey").cloned())
+                .as_deref(),
+            Some("sk-wrapped-mig")
+        );
+        assert_eq!(
+            store
+                .get_fields_sync(CredentialCategory::HttpApiServer, "default")
+                .unwrap()
+                .and_then(|f| f.get("apiKey").cloned())
+                .as_deref(),
+            Some("http-col-secret")
+        );
+
+        // Concurrent/existing file master key is never overwritten
+        let key_file = temp.path().join(".fallback.key");
+        let k1 = load_or_create_file_master_key(&key_file).unwrap();
+        let k2 = load_or_create_file_master_key(&key_file).unwrap();
+        assert_eq!(k1, k2);
+        assert_eq!(
+            derive_keyring_account_id(&db_dir),
+            derive_keyring_account_id(&std::fs::canonicalize(&db_dir).unwrap())
         );
     }
 }

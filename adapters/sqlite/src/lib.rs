@@ -40,9 +40,10 @@ pub use history_mutation_repository::DeferredSqliteHistoryMutationRepository;
 pub use history_query_repository::LazySqliteHistoryQueryRepository;
 pub use history_store::SqliteHistoryStore;
 pub use local_credentials::{
-    ENV_CREDENTIAL_MASTER_KEY, MasterKeyProvider, SealedCredentialRow, SqliteLocalCredentialStore,
-    StaticMasterKeyProvider, derive_keyring_account_id, encode_master_key_hex,
-    generate_random_master_key, load_or_create_file_master_key, parse_master_key_str,
+    ENV_CREDENTIAL_KEY_HEX, ENV_CREDENTIAL_MASTER_KEY, MasterKeyProvider, SealedCredentialRow,
+    SqliteLocalCredentialStore, StaticMasterKeyProvider, derive_keyring_account_id,
+    encode_master_key_hex, generate_random_master_key, load_or_create_file_master_key,
+    parse_master_key_str,
 };
 pub use project::{SqliteProjectAdapter, SqliteProjectRepository};
 pub use schema::CURRENT_SCHEMA_VERSION;

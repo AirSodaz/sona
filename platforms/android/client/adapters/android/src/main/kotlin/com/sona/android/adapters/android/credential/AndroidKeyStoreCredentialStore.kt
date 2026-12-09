@@ -20,6 +20,7 @@ import com.sona.android.application.recording.OnlineAsrProviderIds
 import com.sona.android.application.recording.OnlineBatchCredential
 import com.sona.android.application.sync.AppCredentialBridgePort
 import com.sona.android.application.sync.AppCredentialRecord
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 import java.security.MessageDigest
@@ -51,6 +52,7 @@ import kotlinx.serialization.json.put
 internal data class LegacyBatchMigrationSource(
     val settings: BatchCredentialSettingsPort,
     val resolver: BatchCredentialResolverPort,
+    val close: suspend () -> Unit = {},
 )
 
 /**
@@ -95,6 +97,34 @@ class AndroidKeyStoreCredentialStore internal constructor(
         }
     }
 
+    private suspend fun setFieldsLocked(
+        canonical: CanonicalEntity,
+        cleaned: Map<String, String>,
+        updatedAtMs: Long,
+    ): Boolean {
+        val existing = loadRecordLocked(canonical.entityId)
+        if (existing != null && existing.fields == cleaned) {
+            return false
+        }
+        val wire = encodePayloadJson(
+            category = canonical.category,
+            targetId = canonical.targetId,
+            fields = cleaned,
+            updatedAtMs = updatedAtMs,
+        )
+        val plaintext = wire.encodeToByteArray()
+        val slotId = slotStorageId(canonical.entityId)
+        val envelopeRecord = try {
+            encryptPayload(cipherForSlot(slotId), plaintext)
+        } finally {
+            plaintext.fill(0)
+        }
+        dataStore.edit { prefs ->
+            writeEntitySlot(prefs, canonical.entityId, slotId, envelopeRecord)
+        }
+        return true
+    }
+
     suspend fun setFields(
         category: String,
         targetId: String,
@@ -110,27 +140,7 @@ class AndroidKeyStoreCredentialStore internal constructor(
         }
         ensureMigrated()
         val changed = operations.withLock {
-            val existing = loadRecordLocked(canonical.entityId)
-            if (existing != null && existing.fields == cleaned) {
-                return@withLock false
-            }
-            val wire = encodePayloadJson(
-                category = canonical.category,
-                targetId = canonical.targetId,
-                fields = cleaned,
-                updatedAtMs = updatedAtMs,
-            )
-            val plaintext = wire.encodeToByteArray()
-            val slotId = slotStorageId(canonical.entityId)
-            val envelopeRecord = try {
-                encryptPayload(cipherForSlot(slotId), plaintext)
-            } finally {
-                plaintext.fill(0)
-            }
-            dataStore.edit { prefs ->
-                writeEntitySlot(prefs, canonical.entityId, slotId, envelopeRecord)
-            }
-            true
+            setFieldsLocked(canonical, cleaned, updatedAtMs)
         }
         if (changed) {
             changeCounter.value += 1
@@ -219,17 +229,21 @@ class AndroidKeyStoreCredentialStore internal constructor(
                 clearProviderApiKey(normalizedId)
                 return
             }
+            val canonical = canonicalEntity(CATEGORY_LLM_PROVIDER, normalizedId) ?: return
             ensureMigrated()
-            val existing = getFields(CATEGORY_LLM_PROVIDER, normalizedId).orEmpty()
-            val merged = existing.toMutableMap().apply {
-                put("apiKey", apiKey)
+            val changed = operations.withLock {
+                val existing = loadRecordLocked(canonical.entityId)?.fields.orEmpty()
+                val merged = cleanFields(
+                    existing.toMutableMap().apply {
+                        put("apiKey", apiKey)
+                    },
+                )
+                setFieldsLocked(canonical, merged, clockMillis())
             }
-            setFields(
-                category = CATEGORY_LLM_PROVIDER,
-                targetId = normalizedId,
-                fields = merged,
-                notifyLocalChange = true,
-            )
+            if (changed) {
+                changeCounter.value += 1
+                onLocalChange()
+            }
         }
 
         override suspend fun clearProviderApiKey(providerId: String) {
@@ -239,9 +253,29 @@ class AndroidKeyStoreCredentialStore internal constructor(
         }
 
         override suspend fun clearAll() {
-            val ids = listCategoryTargetIds(CATEGORY_LLM_PROVIDER)
-            ids.forEach { targetId ->
-                deleteEntity(buildEntityId(CATEGORY_LLM_PROVIDER, targetId), notifyLocalChange = true)
+            ensureMigrated()
+            val deletedAny = operations.withLock {
+                val prefs = dataStore.data.first()
+                val targets = readConfiguredEntities(prefs)
+                    .mapNotNull { entityId ->
+                        parseEntityId(entityId)
+                            ?.takeIf { it.category == CATEGORY_LLM_PROVIDER }
+                            ?.let { it to slotStorageId(it.entityId) }
+                    }
+                if (targets.isEmpty()) return@withLock false
+                dataStore.edit { mutablePrefs ->
+                    targets.forEach { (parsed, slotId) ->
+                        removeEntitySlot(mutablePrefs, parsed.entityId, slotId)
+                    }
+                }
+                targets.forEach { (_, slotId) ->
+                    cipherForSlot(slotId).deleteKey()
+                }
+                true
+            }
+            if (deletedAny) {
+                changeCounter.value += 1
+                onLocalChange()
             }
         }
     }
@@ -255,6 +289,10 @@ class AndroidKeyStoreCredentialStore internal constructor(
             } catch (error: CancellationException) {
                 throw error
             } catch (_: BatchCredentialPersistenceException) {
+                // Keep settings usable; runtime load retries migration.
+            } catch (_: CredentialCipherException) {
+                // Keep settings usable; runtime load retries migration.
+            } catch (_: IOException) {
                 // Keep settings usable; runtime load retries migration.
             }
             emitAll(
@@ -292,10 +330,12 @@ class AndroidKeyStoreCredentialStore internal constructor(
 
         override suspend fun selectProvider(providerId: String) {
             val normalizedId = requireValidBatchProviderId(providerId)
-            ensureMigrated()
-            operations.withLock {
-                dataStore.edit { prefs ->
-                    prefs[SELECTED_BATCH_PROVIDER_KEY] = normalizedId
+            mapBatchPersistenceErrors {
+                ensureMigrated()
+                operations.withLock {
+                    dataStore.edit { prefs ->
+                        prefs[SELECTED_BATCH_PROVIDER_KEY] = normalizedId
+                    }
                 }
             }
         }
@@ -310,49 +350,94 @@ class AndroidKeyStoreCredentialStore internal constructor(
             } finally {
                 plaintext.fill(0)
             }
-            ensureMigrated()
-            val existing = getFields(CATEGORY_ASR_ONLINE, normalizedId).orEmpty()
-            val merged = existing.toMutableMap().apply {
-                put("apiKey", credential.apiKey)
-            }
-            setFields(
+            val canonical = CanonicalEntity(
                 category = CATEGORY_ASR_ONLINE,
                 targetId = normalizedId,
-                fields = merged,
-                notifyLocalChange = true,
+                entityId = buildEntityId(CATEGORY_ASR_ONLINE, normalizedId),
             )
+            val changed = mapBatchPersistenceErrors {
+                ensureMigrated()
+                operations.withLock {
+                    val slotId = slotStorageId(canonical.entityId)
+                    val prefs = dataStore.data.first()
+                    if (CredentialEnvelope.inspect(readEntitySlot(prefs, slotId)) is CredentialEnvelopeState.Unsupported) {
+                        throw BatchCredentialPersistenceException(CredentialErrorCode.UNSUPPORTED_FORMAT)
+                    }
+                    val existing = loadRecordLocked(canonical.entityId, failOnUnsupported = true)?.fields.orEmpty()
+                    val merged = cleanFields(
+                        existing.toMutableMap().apply {
+                            put("apiKey", credential.apiKey)
+                        },
+                    )
+                    setFieldsLocked(canonical, merged, clockMillis())
+                }
+            }
+            if (changed) {
+                changeCounter.value += 1
+                onLocalChange()
+            }
         }
 
         override suspend fun clear(providerId: String) {
             val normalizedId = requireValidBatchProviderId(providerId)
-            deleteEntity(buildEntityId(CATEGORY_ASR_ONLINE, normalizedId), notifyLocalChange = true)
+            mapBatchPersistenceErrors {
+                deleteEntity(buildEntityId(CATEGORY_ASR_ONLINE, normalizedId), notifyLocalChange = true)
+            }
         }
 
-        override suspend fun loadActive(): ActiveBatchCredential? {
+        override suspend fun loadActive(): ActiveBatchCredential? = mapBatchPersistenceErrors {
             ensureMigrated()
-            val selectedId = operations.withLock {
+            operations.withLock {
                 val prefs = dataStore.data.first()
-                normalizeBatchProviderStorageId(prefs[SELECTED_BATCH_PROVIDER_KEY])
+                val selectedId = normalizeBatchProviderStorageId(prefs[SELECTED_BATCH_PROVIDER_KEY])
                     ?: OnlineAsrProviderIds.VOLCENGINE_DOUBAO
-            }
-            return load(selectedId)?.let { cred ->
-                ActiveBatchCredential(providerId = selectedId, credential = cred)
+                loadBatchCredentialLocked(selectedId)?.let { cred ->
+                    ActiveBatchCredential(providerId = selectedId, credential = cred)
+                }
             }
         }
 
         override suspend fun load(providerId: String): OnlineBatchCredential? {
             val normalizedId = requireValidBatchProviderId(providerId)
-            val fields = getFields(CATEGORY_ASR_ONLINE, normalizedId) ?: return null
+            return mapBatchPersistenceErrors {
+                ensureMigrated()
+                operations.withLock {
+                    loadBatchCredentialLocked(normalizedId)
+                }
+            }
+        }
+
+        private suspend fun loadBatchCredentialLocked(normalizedId: String): OnlineBatchCredential? {
+            val entityId = buildEntityId(CATEGORY_ASR_ONLINE, normalizedId)
+            val fields = loadRecordLocked(entityId, failOnUnsupported = true)?.fields ?: return null
             val apiKey = extractPrimaryApiKey(fields) ?: return null
             val bytes = apiKey.encodeToByteArray()
             val tooLarge = bytes.size > MAX_API_KEY_UTF8_BYTES
             bytes.fill(0)
             if (tooLarge) {
-                deleteEntity(buildEntityId(CATEGORY_ASR_ONLINE, normalizedId), notifyLocalChange = false)
+                val slotId = slotStorageId(entityId)
+                dataStore.edit { removeEntitySlot(it, entityId, slotId) }
+                cipherForSlot(slotId).deleteKey()
+                changeCounter.value += 1
                 return null
             }
             return OnlineBatchCredential(apiKey)
         }
+
+        private suspend fun <T> mapBatchPersistenceErrors(block: suspend () -> T): T =
+            try {
+                block()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: BatchCredentialPersistenceException) {
+                throw error
+            } catch (_: CredentialCipherException) {
+                throw BatchCredentialPersistenceException(CredentialErrorCode.STORAGE_UNAVAILABLE)
+            } catch (_: IOException) {
+                throw BatchCredentialPersistenceException(CredentialErrorCode.STORAGE_UNAVAILABLE)
+            } catch (_: Exception) {
+                throw BatchCredentialPersistenceException(CredentialErrorCode.STORAGE_UNAVAILABLE)
+            }
 
         private fun requireValidBatchProviderId(providerId: String): String {
             val normalized = normalizeBatchProviderStorageId(providerId)
@@ -377,80 +462,88 @@ class AndroidKeyStoreCredentialStore internal constructor(
             val stagedEntries = linkedMapOf<String, AppCredentialRecord>()
 
             val llmLegacy = legacyLlmFactory()
-            if (llmLegacy != null) {
-                val now = clockMillis()
-                for (providerId in llmLegacy.listConfiguredProviderIds()) {
-                    val trimmed = providerId.trim()
-                    if (trimmed.isEmpty()) continue
-                    val entityId = buildEntityId(CATEGORY_LLM_PROVIDER, trimmed)
-                    if (entityId in existingEntities) continue
-                    val apiKey = llmLegacy.loadApiKey(trimmed)?.takeIf { it.isNotBlank() } ?: continue
-                    stagedEntries[entityId] = AppCredentialRecord(
-                        entityId = entityId,
-                        category = CATEGORY_LLM_PROVIDER,
-                        targetId = trimmed,
-                        fields = mapOf("apiKey" to apiKey),
-                        updatedAtMs = now,
-                    )
-                }
-            }
-
-            var migratedSelectedBatchProvider: String? = null
             val batchLegacy = legacyBatchFactory()
-            if (batchLegacy != null) {
-                val now = clockMillis()
-                val batchConfig = batchLegacy.settings.configuration.first()
-                migratedSelectedBatchProvider = normalizeBatchProviderStorageId(batchConfig.selectedProviderId)
-                for (providerId in batchConfig.configuredProviderIds) {
-                    val canonicalId = OnlineAsrProviderIds.normalizeLegacyId(providerId) ?: continue
-                    val entityId = buildEntityId(CATEGORY_ASR_ONLINE, canonicalId)
-                    if (entityId in existingEntities) continue
-                    val apiKey = batchLegacy.resolver.load(providerId)?.apiKey?.takeIf { it.isNotBlank() }
-                        ?: continue
-                    stagedEntries[entityId] = AppCredentialRecord(
-                        entityId = entityId,
-                        category = CATEGORY_ASR_ONLINE,
-                        targetId = canonicalId,
-                        fields = mapOf("apiKey" to apiKey),
-                        updatedAtMs = now,
-                    )
+            try {
+                if (llmLegacy != null) {
+                    val now = clockMillis()
+                    for (providerId in llmLegacy.listConfiguredProviderIds()) {
+                        val trimmed = providerId.trim()
+                        if (trimmed.isEmpty()) continue
+                        val entityId = buildEntityId(CATEGORY_LLM_PROVIDER, trimmed)
+                        if (entityId in existingEntities) continue
+                        val apiKey = llmLegacy.loadApiKey(trimmed)?.takeIf { it.isNotBlank() } ?: continue
+                        stagedEntries[entityId] = AppCredentialRecord(
+                            entityId = entityId,
+                            category = CATEGORY_LLM_PROVIDER,
+                            targetId = trimmed,
+                            fields = mapOf("apiKey" to apiKey),
+                            updatedAtMs = now,
+                        )
+                    }
                 }
-            }
 
-            val encryptedEntries = stagedEntries.values.map { record ->
-                val slotId = slotStorageId(record.entityId)
-                val plaintext = encodePayloadJson(
-                    category = record.category,
-                    targetId = record.targetId,
-                    fields = record.fields,
-                    updatedAtMs = record.updatedAtMs,
-                ).encodeToByteArray()
-                val encrypted = try {
-                    encryptPayload(cipherForSlot(slotId), plaintext)
-                } finally {
-                    plaintext.fill(0)
+                var migratedSelectedBatchProvider: String? = null
+                if (batchLegacy != null) {
+                    val now = clockMillis()
+                    val batchConfig = batchLegacy.settings.configuration.first()
+                    migratedSelectedBatchProvider = normalizeBatchProviderStorageId(batchConfig.selectedProviderId)
+                    for (providerId in batchConfig.configuredProviderIds) {
+                        val canonicalId = OnlineAsrProviderIds.normalizeLegacyId(providerId) ?: continue
+                        val entityId = buildEntityId(CATEGORY_ASR_ONLINE, canonicalId)
+                        if (entityId in existingEntities) continue
+                        val apiKey = batchLegacy.resolver.load(providerId)?.apiKey?.takeIf { it.isNotBlank() }
+                            ?: continue
+                        stagedEntries[entityId] = AppCredentialRecord(
+                            entityId = entityId,
+                            category = CATEGORY_ASR_ONLINE,
+                            targetId = canonicalId,
+                            fields = mapOf("apiKey" to apiKey),
+                            updatedAtMs = now,
+                        )
+                    }
                 }
-                Triple(record.entityId, slotId, encrypted)
-            }
 
-            dataStore.edit { mutablePrefs ->
-                encryptedEntries.forEach { (entityId, slotId, record) ->
-                    writeEntitySlot(mutablePrefs, entityId, slotId, record)
+                val encryptedEntries = stagedEntries.values.map { record ->
+                    val slotId = slotStorageId(record.entityId)
+                    val plaintext = encodePayloadJson(
+                        category = record.category,
+                        targetId = record.targetId,
+                        fields = record.fields,
+                        updatedAtMs = record.updatedAtMs,
+                    ).encodeToByteArray()
+                    val encrypted = try {
+                        encryptPayload(cipherForSlot(slotId), plaintext)
+                    } finally {
+                        plaintext.fill(0)
+                    }
+                    Triple(record.entityId, slotId, encrypted)
                 }
-                if (mutablePrefs[SELECTED_BATCH_PROVIDER_KEY] == null && migratedSelectedBatchProvider != null) {
-                    mutablePrefs[SELECTED_BATCH_PROVIDER_KEY] = migratedSelectedBatchProvider
-                }
-                mutablePrefs[LEGACY_MIGRATION_VERSION_KEY] = 1
-            }
 
-            if (encryptedEntries.isNotEmpty()) {
-                changeCounter.value += 1
+                dataStore.edit { mutablePrefs ->
+                    encryptedEntries.forEach { (entityId, slotId, record) ->
+                        writeEntitySlot(mutablePrefs, entityId, slotId, record)
+                    }
+                    if (mutablePrefs[SELECTED_BATCH_PROVIDER_KEY] == null && migratedSelectedBatchProvider != null) {
+                        mutablePrefs[SELECTED_BATCH_PROVIDER_KEY] = migratedSelectedBatchProvider
+                    }
+                    mutablePrefs[LEGACY_MIGRATION_VERSION_KEY] = 1
+                }
+
+                if (encryptedEntries.isNotEmpty()) {
+                    changeCounter.value += 1
+                }
+                legacyMigrationCompleted = true
+            } finally {
+                (llmLegacy as? AndroidLlmCredentialStore)?.closeAndAwait()
+                batchLegacy?.close?.invoke()
             }
-            legacyMigrationCompleted = true
         }
     }
 
-    private suspend fun loadRecordLocked(entityId: String): AppCredentialRecord? {
+    private suspend fun loadRecordLocked(
+        entityId: String,
+        failOnUnsupported: Boolean = false,
+    ): AppCredentialRecord? {
         val prefs = dataStore.data.first()
         val slotId = slotStorageId(entityId)
         val slotRecord = readEntitySlot(prefs, slotId)
@@ -465,7 +558,12 @@ class AndroidKeyStoreCredentialStore internal constructor(
                 changeCounter.value += 1
                 return null
             }
-            is CredentialEnvelopeState.Unsupported -> return null
+            is CredentialEnvelopeState.Unsupported -> {
+                if (failOnUnsupported) {
+                    throw BatchCredentialPersistenceException(CredentialErrorCode.UNSUPPORTED_FORMAT)
+                }
+                return null
+            }
         }
 
         val plaintext = try {
@@ -495,7 +593,14 @@ class AndroidKeyStoreCredentialStore internal constructor(
             plaintext.fill(0)
         }
 
-        return decodePayloadJson(parsedId, jsonText)
+        val decoded = decodePayloadJson(parsedId, jsonText)
+        if (decoded == null) {
+            dataStore.edit { removeEntitySlot(it, parsedId.entityId, slotId) }
+            cipherForSlot(slotId).deleteKey()
+            changeCounter.value += 1
+            return null
+        }
+        return decoded
     }
 
     private fun encryptPayload(cipher: CredentialCipher, plaintext: ByteArray): CredentialRecord {
@@ -717,8 +822,6 @@ class AndroidKeyStoreCredentialStore internal constructor(
                 scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
                 produceFile = { appContext.noBackupFilesDir.resolve(DATASTORE_FILE_NAME) },
             )
-            var cachedLegacyLlm: AndroidLlmCredentialStore? = null
-            var cachedLegacyBatch: AndroidBatchCredentialRepository? = null
             return AndroidKeyStoreCredentialStore(
                 dataStore = store,
                 cipherForSlot = { slotId ->
@@ -730,9 +833,7 @@ class AndroidKeyStoreCredentialStore internal constructor(
                     if (!file.exists()) {
                         null
                     } else {
-                        cachedLegacyLlm ?: AndroidLlmCredentialStore.create(appContext).also {
-                            cachedLegacyLlm = it
-                        }
+                        AndroidLlmCredentialStore.create(appContext)
                     }
                 },
                 legacyBatchFactory = {
@@ -741,10 +842,12 @@ class AndroidKeyStoreCredentialStore internal constructor(
                     if (!hasBatch && !hasStreaming) {
                         null
                     } else {
-                        val repo = cachedLegacyBatch ?: AndroidBatchCredentialRepository.create(appContext).also {
-                            cachedLegacyBatch = it
-                        }
-                        LegacyBatchMigrationSource(settings = repo, resolver = repo)
+                        val repo = AndroidBatchCredentialRepository.create(appContext)
+                        LegacyBatchMigrationSource(
+                            settings = repo,
+                            resolver = repo,
+                            close = repo::closeAndAwait,
+                        )
                     }
                 },
             )

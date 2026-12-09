@@ -31,13 +31,56 @@ export async function deleteCredential(entityId: string): Promise<void> {
  */
 export function isCredentialFieldKey(key: string): boolean {
   const normalized = key.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+  if (
+    normalized === 'tokenlimitkey' ||
+    normalized === 'tokenlimit' ||
+    normalized.endsWith('tokens')
+  ) {
+    return false;
+  }
   return (
     normalized.includes('apikey') ||
+    normalized.includes('accesskey') ||
+    normalized.includes('appkey') ||
+    normalized.includes('privatekey') ||
     normalized.includes('token') ||
     normalized.includes('secret') ||
     normalized.includes('password') ||
     normalized.includes('credential')
   );
+}
+
+function stripSecretsRecursively(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(stripSecretsRecursively);
+  }
+  if (
+    value !== null &&
+    typeof value === 'object' &&
+    Object.getPrototypeOf(value) === Object.prototype
+  ) {
+    const clean: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+      if (isCredentialFieldKey(key) || val === undefined) {
+        continue;
+      }
+      clean[key] = stripSecretsRecursively(val);
+    }
+    return clean;
+  }
+  return value;
+}
+
+export function stripSecretsFromConfigValue(value: unknown): unknown {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return stripSecretsRecursively(value);
+  }
+  const obj = value as Record<string, unknown>;
+  const clean = stripSecretsRecursively(obj) as Record<string, unknown>;
+  if ('networkProxy' in obj && obj.networkProxy !== undefined) {
+    clean.networkProxy = obj.networkProxy;
+  }
+  return clean;
 }
 
 /**

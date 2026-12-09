@@ -1,4 +1,5 @@
 import type { AppConfig } from '../types/config';
+import { stripSecretsFromConfigValue } from './credentialService';
 import { getAppSetting, loadAppConfig, saveAppConfig, setAppSetting } from './tauri/app';
 import { emit, listen, type UnlistenFn } from './tauri/platform/events';
 
@@ -15,7 +16,8 @@ interface SettingUpdatePayload<T = unknown> {
 }
 
 async function emitSettingUpdated(key: string, value: unknown): Promise<void> {
-  await emit(APP_SETTING_UPDATED_EVENT, { key, value });
+  const sanitizedValue = key === STORE_KEY_CONFIG ? stripSecretsFromConfigValue(value) : value;
+  await emit(APP_SETTING_UPDATED_EVENT, { key, value: sanitizedValue });
 }
 
 export const settingsStore = {

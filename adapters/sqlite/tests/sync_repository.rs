@@ -4336,3 +4336,178 @@ fn save_config_reconciles_dictionary_content_into_library_when_unified_sets_are_
     assert_eq!(unified_rep.rules[0].from, "a");
     assert_eq!(unified_rep.rules[0].to, "b");
 }
+
+#[test]
+fn scope_expansion_preserves_active_media_server_and_batch_reconcile_respects_hlc_order() {
+    use sona_core::sync::{HybridLogicalClock, SyncApplicationRepository, SyncVersion};
+    use sona_sqlite::SqliteUnifiedConfigAdapter;
+
+    let make_op = |op_id: &str,
+                   dev_id: &str,
+                   seq: u64,
+                   physical_ms: u64,
+                   logical: u32,
+                   kind: SyncEntityKind,
+                   entity_id: &str,
+                   field: &str,
+                   value: serde_json::Value| SyncOperation {
+        operation_id: op_id.to_string(),
+        source_device_id: dev_id.to_string(),
+        source_sequence: seq,
+        causal_context: SyncCausalContext::default(),
+        version: SyncVersion {
+            clock: HybridLogicalClock {
+                physical_ms,
+                logical,
+            },
+            device_id: dev_id.to_string(),
+            operation_id: op_id.to_string(),
+        },
+        entity: SyncEntityKey {
+            kind,
+            id: entity_id.to_string(),
+        },
+        kind: SyncOperationKind::SetField {
+            field: field.to_string(),
+            value,
+        },
+    };
+
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let content_only_scope = SyncScopeConfig::from_preset(SyncPresetV1::Content);
+    let full_scope = SyncScopeConfig::from_preset(SyncPresetV1::Full);
+    let repo = RealSqliteSyncRepository::initialize_with_scope(
+        Arc::clone(&db),
+        Arc::new(FixedClock),
+        "vault-a",
+        "device-local",
+        SyncPresetV1::Content,
+        &content_only_scope,
+    )
+    .unwrap();
+
+    // Pull activeMediaServerId and mediaServers while media_servers scope is disabled,
+    // then expand scope to Full and verify activeMediaServerId survives.
+    repo.runtime_repository()
+        .apply_remote_segments_batch(
+            &content_only_scope,
+            &[
+                SyncRemoteSegment {
+                    device_id: "device-b".to_string(),
+                    sequence: 1,
+                    cipher_hash: "h1".to_string(),
+                    operations: vec![make_op(
+                        "op-active",
+                        "device-b",
+                        1,
+                        100,
+                        0,
+                        SyncEntityKind::Setting,
+                        "app-config::activeMediaServerId",
+                        "value",
+                        json!("srv-1"),
+                    )],
+                },
+                SyncRemoteSegment {
+                    device_id: "device-b".to_string(),
+                    sequence: 2,
+                    cipher_hash: "h2".to_string(),
+                    operations: vec![make_op(
+                        "op-servers",
+                        "device-b",
+                        1,
+                        101,
+                        0,
+                        SyncEntityKind::Setting,
+                        "app-config::mediaServers",
+                        "value",
+                        json!([{
+                            "id": "srv-1",
+                            "name": "Emby",
+                            "serverType": "emby",
+                            "serverUrl": "https://emby.example.com"
+                        }]),
+                    )],
+                },
+            ],
+        )
+        .unwrap();
+
+    repo.update_scope_non_destructive(&full_scope).unwrap();
+    let unified = SqliteUnifiedConfigAdapter::new(Arc::clone(&db), Arc::new(FixedClock));
+    let portable_after_expand = unified.load_portable().unwrap();
+    assert_eq!(
+        portable_after_expand
+            .media_servers
+            .active_media_server_id
+            .as_deref(),
+        Some("srv-1")
+    );
+
+    // Multi-segment batch where legacy VocabularyRule has newer HLC than dictionaryContent:
+    // the newer Library change must win and update dictionaryContent rather than reverting.
+    repo.runtime_repository()
+        .apply_remote_segments_batch(
+            &full_scope,
+            &[
+                SyncRemoteSegment {
+                    device_id: "device-b".to_string(),
+                    sequence: 3,
+                    cipher_hash: "h3".to_string(),
+                    operations: vec![make_op(
+                        "op-dict",
+                        "device-b",
+                        1,
+                        200,
+                        0,
+                        SyncEntityKind::Setting,
+                        "app-config::dictionaryContent",
+                        "value",
+                        json!("- OlderTerm"),
+                    )],
+                },
+                SyncRemoteSegment {
+                    device_id: "device-c".to_string(),
+                    sequence: 1,
+                    cipher_hash: "h4".to_string(),
+                    operations: vec![
+                        make_op(
+                            "op-hw-set",
+                            "device-c",
+                            1,
+                            300,
+                            0,
+                            SyncEntityKind::VocabularySet,
+                            "hotword::unified-hotwords",
+                            "name",
+                            json!("Unified Hotwords"),
+                        ),
+                        make_op(
+                            "op-hw-rule",
+                            "device-c",
+                            2,
+                            300,
+                            1,
+                            SyncEntityKind::VocabularyRule,
+                            "hotword::unified-hotwords::hw_0",
+                            "text",
+                            json!("NewerLegacyWord"),
+                        ),
+                    ],
+                },
+            ],
+        )
+        .unwrap();
+
+    let portable_after_batch = unified.load_portable().unwrap();
+    assert!(
+        portable_after_batch
+            .dictionary_content
+            .contains("NewerLegacyWord")
+    );
+    assert!(
+        !portable_after_batch
+            .dictionary_content
+            .contains("OlderTerm")
+    );
+}

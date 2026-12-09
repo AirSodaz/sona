@@ -2722,7 +2722,7 @@ pub fn build_sync_status_with_scope(
         protocol_version: context.protocol_version,
         upgrade_available: context
             .protocol_version
-            .is_some_and(|version| version < SYNC_PROTOCOL_VERSION),
+            .is_some_and(|version| version == sona_core::sync::SYNC_LEGACY_PROTOCOL_VERSION_V3),
         recommended_poll_interval_ms: context.recommended_poll_interval_ms,
         last_success_at_ms: retry.last_success_at_ms,
         pending_operation_count: context.pending_operation_count,

@@ -64,6 +64,7 @@ export function isVoiceTypingScopeName(name?: string | null): boolean {
     lower === 'voice-typing' ||
     lower === 'voice_typing' ||
     trimmed === '语音输入' ||
+    trimmed === '语音输入法' ||
     trimmed === '語音輸入' ||
     trimmed === '音声入力' ||
     trimmed === '음성 입력' ||
@@ -152,10 +153,12 @@ export function parseYamlDictionary(
       }
 
       // Check if line is a term under current project: "    - Term"
-      if (currentProject && trimmed.startsWith('-')) {
-        const term = parseTermLine(trimmed, lineNum);
-        if (term) {
-          currentProject.terms.push(term);
+      if (trimmed.startsWith('-')) {
+        if (currentProject) {
+          const term = parseTermLine(trimmed, lineNum);
+          if (term) {
+            currentProject.terms.push(term);
+          }
         }
         continue;
       }
@@ -182,8 +185,10 @@ function parseTermLine(trimmedLine: string, lineNum: number): DictionaryTerm | n
 
   if (ARROW_REGEX.test(content)) {
     const parts = content.split(ARROW_REGEX);
+    if (parts.length !== 2) return null;
     const from = parts[0]?.trim() || '';
     const to = parts[1]?.trim() || '';
+    if (!from || !to) return null;
     return {
       raw: trimmedLine,
       text: to,
@@ -633,24 +638,17 @@ export function syncUnifiedSetsFromDictionary(
   const globalReplacements: TextReplacementRuleSet['rules'] = [];
   const seenWords = new Set<string>();
 
-  for (const term of parsed.globalTerms) {
+  for (const [idx, term] of parsed.globalTerms.entries()) {
     if (term.isReplacement && term.from && term.to) {
       globalReplacements.push({
-        id: `unified-rep-${globalReplacements.length + 1}`,
+        id: `rep_${idx}`,
         from: term.from,
         to: term.to,
       });
-      if (!seenWords.has(term.to)) {
-        seenWords.add(term.to);
-        globalHotwords.push({
-          id: `unified-hw-${globalHotwords.length + 1}`,
-          text: term.to,
-        });
-      }
-    } else if (term.text && !seenWords.has(term.text)) {
+    } else if (!term.isReplacement && term.text && !seenWords.has(term.text)) {
       seenWords.add(term.text);
       globalHotwords.push({
-        id: `unified-hw-${globalHotwords.length + 1}`,
+        id: `hw_${idx}`,
         text: term.text,
       });
     }

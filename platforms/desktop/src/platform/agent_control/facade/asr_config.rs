@@ -11,6 +11,31 @@ fn configured_gpu_acceleration(config: &serde_json::Value) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+pub(super) fn load_config_with_asr_credentials(
+    services: &crate::services::DesktopServices,
+) -> Result<serde_json::Value, String> {
+    let mut cfg = services
+        .config
+        .load()
+        .map_err(|e| format!("Failed to load config: {e}"))?
+        .unwrap_or_else(|| serde_json::json!({}));
+    let records = services
+        .credentials
+        .list_records_sync()
+        .map_err(|e| format!("Failed to load ASR credentials: {e}"))?;
+    for record in &records {
+        if matches!(
+            record.payload.category,
+            sona_core::sync::CredentialCategory::AsrOnline
+                | sona_core::sync::CredentialCategory::AsrBatch
+                | sona_core::sync::CredentialCategory::AsrStreaming
+        ) {
+            sona_core::config::upsert_config_credential(&mut cfg, record);
+        }
+    }
+    Ok(cfg)
+}
+
 pub fn resolve_batch_asr_request_from_config(
     config: &serde_json::Value,
     language_override: Option<&str>,

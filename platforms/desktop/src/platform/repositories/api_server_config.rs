@@ -7,7 +7,7 @@ use sona_core::runtime::serve::{
 };
 use sona_core::sync::CredentialCategory;
 use sona_runtime_fs::SystemClock;
-use sona_sqlite::{Database, DatabaseError, SqliteAppConfigAdapter};
+use sona_sqlite::{Database, DatabaseError, SqliteAppConfigAdapter, SqliteUnifiedConfigAdapter};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -59,15 +59,22 @@ fn load_sqlite_serve_startup_settings(
     database: Option<Arc<Database>>,
 ) -> Option<ServeStartupSettings> {
     let app_local_data_dir = provider.resolve_path(PathKind::AppLocalData).ok()?;
-    with_config_adapter(&app_local_data_dir, database, |adapter| {
-        adapter.load_serve_startup_settings()
-    })
-    .map_err(|error| {
-        log::warn!("[API Server] Failed to load SQLite startup settings: {error}");
-        error
-    })
-    .ok()
-    .flatten()
+    let database =
+        database_for_app_local_data_dir_or_open(&app_local_data_dir, database, Database::open)
+            .map_err(|error| {
+                log::warn!("[API Server] Failed to open SQLite for startup settings: {error}");
+                error
+            })
+            .ok()?;
+    let adapter = SqliteUnifiedConfigAdapter::new(database, Arc::new(SystemClock));
+    adapter
+        .load_serve_startup_settings()
+        .map_err(|error| {
+            log::warn!("[API Server] Failed to load SQLite startup settings: {error}");
+            error
+        })
+        .ok()
+        .flatten()
 }
 
 fn load_app_config_for_server(provider: &dyn PathPort) -> Option<serde_json::Value> {
@@ -136,19 +143,34 @@ pub fn load_api_server_startup_settings_for_app<R: tauri::Runtime>(
                 .map(|config| serve_startup_settings_from_app_config(&config))
                 .unwrap_or_default()
         };
-    if settings
-        .config
-        .api_key
-        .as_deref()
-        .is_none_or(|k| k.trim().is_empty())
-        && let Some(services) = app.try_state::<DesktopServices>()
-        && let Ok(Some(fields)) = services
+    if let Some(services) = app.try_state::<DesktopServices>() {
+        match services
             .credentials
             .get_fields_sync(CredentialCategory::HttpApiServer, "default")
-        && let Some(api_key) = fields.get("apiKey").or_else(|| fields.get("api_key"))
-        && !api_key.trim().is_empty()
-    {
-        settings.config.api_key = Some(api_key.clone());
+        {
+            Ok(Some(fields)) => {
+                if let Some(api_key) = fields.get("apiKey").or_else(|| fields.get("api_key"))
+                    && !api_key.trim().is_empty()
+                {
+                    settings.config.api_key = Some(api_key.clone());
+                } else {
+                    settings.config.api_key = None;
+                }
+            }
+            Ok(None) => {
+                settings.config.api_key = None;
+            }
+            Err(_) => {
+                if settings
+                    .config
+                    .api_key
+                    .as_deref()
+                    .is_none_or(|k| k.trim().is_empty())
+                {
+                    settings.config.api_key = None;
+                }
+            }
+        }
     }
     settings
 }
@@ -505,7 +527,7 @@ mod tests {
         assert!(settings.enabled);
         assert_eq!(settings.config.host.as_deref(), Some("0.0.0.0"));
         assert_eq!(settings.config.port, Some(15555));
-        assert_eq!(settings.config.api_key.as_deref(), Some("sqlite-secret"));
+        assert!(settings.config.api_key.as_deref().is_none_or(str::is_empty));
         assert_eq!(settings.config.max_concurrent, Some(3));
         assert_eq!(settings.config.max_queue_size, Some(12));
         assert_eq!(settings.config.max_upload_size_mb, Some(99));
@@ -545,7 +567,7 @@ mod tests {
         assert!(settings.enabled);
         assert_eq!(settings.config.host.as_deref(), Some("0.0.0.0"));
         assert_eq!(settings.config.port, Some(16666));
-        assert_eq!(settings.config.api_key.as_deref(), Some("column-secret"));
+        assert!(settings.config.api_key.as_deref().is_none_or(str::is_empty));
         assert_eq!(settings.config.max_concurrent, Some(5));
         assert_eq!(settings.config.max_queue_size, Some(44));
         assert_eq!(settings.config.max_upload_size_mb, Some(256));

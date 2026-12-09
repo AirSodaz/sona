@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { setPersistedConfigBaseline } from '../../services/configPersistenceService';
 import { settingsStore } from '../../services/storageService';
 import { emit } from '../../services/tauri/platform/events';
 import { DEFAULT_CONFIG, useConfigStore } from '../../stores/configStore';
@@ -22,6 +23,7 @@ vi.mock('../../services/tauri/platform/events', () => ({
 describe('useConfigPersistence', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    setPersistedConfigBaseline(null);
   });
 
   it('flushes pending config changes immediately on flushConfigPersistence', async () => {

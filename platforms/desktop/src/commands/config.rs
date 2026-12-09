@@ -17,8 +17,19 @@ pub fn load_app_config(services: State<'_, DesktopServices>) -> Result<Option<Va
     let Some(mut config) = services.config.load()? else {
         return Ok(None);
     };
-    if let Ok(records) = services.credentials.list_records_sync() {
-        for record in &records {
+    let records = services.credentials.list_records_sync().map_err(|err| {
+        log::error!("[Config] Failed to load local credentials during load_app_config: {err}");
+        err.to_string()
+    })?;
+    for record in &records {
+        if matches!(
+            record.payload.category,
+            CredentialCategory::LlmProvider
+                | CredentialCategory::LlmModel
+                | CredentialCategory::AsrOnline
+                | CredentialCategory::MediaServer
+                | CredentialCategory::HttpApiServer
+        ) {
             upsert_config_credential(&mut config, record);
         }
     }

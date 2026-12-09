@@ -3,7 +3,7 @@ use serde_json::Value;
 use crate::config::service::app_config_stored_state_from_value;
 use sona_core::config::{
     compose_portable_backup_config, extract_config_credentials, migrate_app_config,
-    split_flat_app_config, upsert_config_credential,
+    split_flat_app_config,
 };
 use sona_core::ports::time::ClockPort;
 
@@ -62,7 +62,7 @@ impl<'a> BackupService<'a> {
                 .unwrap_or_else(SyncCredentialScopes::all);
             let extracted = extract_config_credentials(&dataset.config, now_ms.max(0) as u64);
             let mut merged = std::collections::BTreeMap::<String, LocalCredentialRecord>::new();
-            for record in dataset.credentials.drain(..).chain(extracted) {
+            for record in extracted.into_iter().chain(dataset.credentials.drain(..)) {
                 if scopes.allows_category(record.payload.category) {
                     merged.insert(record.entity_id.clone(), record);
                 }
@@ -199,31 +199,46 @@ impl<'a> BackupService<'a> {
             dataset,
         } = session;
         let BackupDataset {
-            mut config,
+            config,
             tags,
             history,
             automation,
             analytics_content,
             credentials,
         } = dataset;
+        let now_ms = self.now_ms()?;
         let restored_credentials = if request.restore_credentials {
-            for record in &credentials {
-                upsert_config_credential(&mut config, record);
+            let inline = extract_config_credentials(&config, now_ms.max(0) as u64);
+            let mut merged = std::collections::BTreeMap::<String, LocalCredentialRecord>::new();
+            for record in inline.into_iter().chain(credentials) {
+                merged.insert(record.entity_id.clone(), record);
             }
-            credentials
+            merged.into_values().collect()
         } else {
             Vec::new()
         };
-        let migration = migrate_app_config(Some(config), request.default_rule_set_name.clone());
-        // Restoring v4/v5/v6 backups never overwrites target DeviceConfig: extract Portable + Library only.
-        let portable_only = strip_device_fields_for_portable_backup(&migration.config)?;
-        let mut portable_with_creds = portable_only;
-        if request.restore_credentials {
-            for record in &restored_credentials {
-                upsert_config_credential(&mut portable_with_creds, record);
-            }
-        }
-        let config_state = app_config_stored_state_from_value(&portable_with_creds, self.now_ms()?)
+        let unwrapped = config
+            .get("sona-config")
+            .filter(|v| v.is_object())
+            .or_else(|| config.get("sona_config").filter(|v| v.is_object()))
+            .or_else(|| config.get("config").filter(|v| v.is_object()))
+            .unwrap_or(&config);
+        let needs_legacy_migration = manifest.schema_version
+            < sona_core::backup::BACKUP_SCHEMA_VERSION
+            || unwrapped
+                .get("configVersion")
+                .and_then(Value::as_i64)
+                .is_some_and(|v| v < sona_core::config::CURRENT_CONFIG_VERSION)
+            || unwrapped.get("textReplacements").is_some()
+            || unwrapped.get("hotwords").is_some();
+        let portable_only = if needs_legacy_migration {
+            let migration = migrate_app_config(Some(config), request.default_rule_set_name.clone());
+            // Restoring v4/v5 backups never overwrites target DeviceConfig: extract Portable + Library only.
+            strip_device_fields_for_portable_backup(&migration.config)?
+        } else {
+            strip_device_fields_for_portable_backup(&config)?
+        };
+        let config_state = app_config_stored_state_from_value(&portable_only, now_ms)
             .map_err(|error| BackupError::Config(error.to_string()))?;
         self.state.replace_all(BackupRestoreDataset {
             import_id,
@@ -234,6 +249,7 @@ impl<'a> BackupService<'a> {
             automation,
             analytics_content,
             credentials: restored_credentials,
+            restore_credentials: request.restore_credentials,
         })
     }
 

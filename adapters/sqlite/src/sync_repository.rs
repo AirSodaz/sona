@@ -308,7 +308,7 @@ impl SqliteSyncRepository {
                     projected_conflict_count =
                         projected_conflict_count.saturating_add(applied.conflict_count);
                 }
-                reconcile_dictionary_after_remote_apply(&transaction, &tracker, now_ms)?;
+                reconcile_dictionary_after_remote_apply(&transaction, &tracker, now_ms, false)?;
                 seed_local_diff_after_join_in_transaction(&transaction, scope)?;
                 let local_operation_count =
                     transaction.query_row("SELECT COUNT(*) FROM sync_outbox", [], |row| {
@@ -534,6 +534,7 @@ impl SqliteSyncRepository {
                             transaction,
                             &tracker,
                             resolved_at_ms,
+                            true,
                         )?;
                     }
                     SyncConflictResolution::KeepBoth => {
@@ -1196,6 +1197,7 @@ fn materialize_newly_enabled_remote_versions(
     ops_to_apply.sort_by_key(|op| {
         (
             entity_dependency_rank(op.entity.kind),
+            setting_dependency_rank(op),
             op.entity.kind,
             op.entity.id.clone(),
             operation_field(&op.kind).to_string(),
@@ -1219,6 +1221,7 @@ fn materialize_newly_enabled_remote_versions(
         transaction,
         &tracker,
         self_clock_fallback_ms(transaction),
+        false,
     )?;
     Ok(())
 }
@@ -2350,7 +2353,7 @@ impl SyncLocalRepository for SqliteSyncRepository {
                     now_ms,
                     &mut tracker,
                 )?;
-                reconcile_dictionary_after_remote_apply(transaction, &tracker, now_ms)?;
+                reconcile_dictionary_after_remote_apply(transaction, &tracker, now_ms, false)?;
                 Ok(applied)
             })
             .map_err(sync_database_error)
@@ -2372,7 +2375,7 @@ impl SyncLocalRepository for SqliteSyncRepository {
                     now_ms,
                     &mut tracker,
                 )?;
-                reconcile_dictionary_after_remote_apply(transaction, &tracker, now_ms)?;
+                reconcile_dictionary_after_remote_apply(transaction, &tracker, now_ms, false)?;
                 Ok(applied)
             })
             .map_err(sync_database_error)
@@ -2402,7 +2405,7 @@ impl SyncLocalRepository for SqliteSyncRepository {
                     total.applied_operation_count += applied.applied_operation_count;
                     total.conflict_count += applied.conflict_count;
                 }
-                reconcile_dictionary_after_remote_apply(transaction, &tracker, now_ms)?;
+                reconcile_dictionary_after_remote_apply(transaction, &tracker, now_ms, false)?;
                 Ok(total)
             })
             .map_err(sync_database_error)
@@ -2559,9 +2562,17 @@ impl SqliteSyncRepository {
 #[derive(Default)]
 struct DictionaryReconcileTracker {
     dictionary_content_changed: bool,
+    dictionary_content_version: Option<SyncVersion>,
     unified_vocabulary_changed: bool,
+    unified_vocabulary_version: Option<SyncVersion>,
     unified_hotwords_deleted: bool,
     unified_replacements_deleted: bool,
+}
+
+fn update_max_version(slot: &mut Option<SyncVersion>, candidate: &SyncVersion) {
+    if slot.as_ref().is_none_or(|current| candidate > current) {
+        *slot = Some(candidate.clone());
+    }
 }
 
 impl DictionaryReconcileTracker {
@@ -2569,15 +2580,18 @@ impl DictionaryReconcileTracker {
         match operation.entity.kind {
             SyncEntityKind::Setting if operation.entity.id == "app-config::dictionaryContent" => {
                 self.dictionary_content_changed = true;
+                update_max_version(&mut self.dictionary_content_version, &operation.version);
             }
             SyncEntityKind::VocabularySet => {
                 if operation.entity.id == "hotword::unified-hotwords" {
                     self.unified_vocabulary_changed = true;
+                    update_max_version(&mut self.unified_vocabulary_version, &operation.version);
                     if matches!(operation.kind, SyncOperationKind::DeleteEntity) {
                         self.unified_hotwords_deleted = true;
                     }
                 } else if operation.entity.id == "text_replacement::unified-replacements" {
                     self.unified_vocabulary_changed = true;
+                    update_max_version(&mut self.unified_vocabulary_version, &operation.version);
                     if matches!(operation.kind, SyncOperationKind::DeleteEntity) {
                         self.unified_replacements_deleted = true;
                     }
@@ -2594,6 +2608,7 @@ impl DictionaryReconcileTracker {
                         .starts_with("text_replacement::unified-replacements::") =>
             {
                 self.unified_vocabulary_changed = true;
+                update_max_version(&mut self.unified_vocabulary_version, &operation.version);
             }
             _ => {}
         }
@@ -2616,6 +2631,7 @@ fn reconcile_dictionary_after_remote_apply(
     transaction: &Transaction<'_>,
     tracker: &DictionaryReconcileTracker,
     now_ms: u64,
+    record_derived_to_outbox: bool,
 ) -> Result<(), DatabaseError> {
     if !tracker.dictionary_content_changed && !tracker.unified_vocabulary_changed {
         return Ok(());
@@ -2639,9 +2655,21 @@ fn reconcile_dictionary_after_remote_apply(
         })
         .unwrap_or_else(|| i64::try_from(now_ms).unwrap_or(0));
 
-    if tracker.dictionary_content_changed {
+    let dict_clock = tracker
+        .dictionary_content_version
+        .as_ref()
+        .map(|v| &v.clock);
+    let vocab_clock = tracker
+        .unified_vocabulary_version
+        .as_ref()
+        .map(|v| &v.clock);
+    let prefer_library_over_dictionary = tracker.unified_vocabulary_changed
+        && (!tracker.dictionary_content_changed || vocab_clock > dict_clock);
+
+    if !prefer_library_over_dictionary {
         let portable = crate::config_store::layered::load_portable_or_default_in_tx(transaction)?;
-        let mut library = crate::config_store::library::load(transaction)?;
+        let previous_library = crate::config_store::library::load(transaction)?;
+        let mut library = previous_library.clone();
         if sona_core::vocabulary::reconcile_library_from_dictionary(
             &mut library,
             &portable.dictionary_content,
@@ -2660,11 +2688,21 @@ fn reconcile_dictionary_after_remote_apply(
                 updated_at,
                 None,
             )?;
+            if record_derived_to_outbox {
+                crate::config_store::record_library_sync(
+                    transaction,
+                    &previous_library,
+                    &library,
+                    updated_at,
+                    None,
+                )?;
+            }
         }
         return Ok(());
     }
 
-    let mut portable = crate::config_store::layered::load_portable_or_default_in_tx(transaction)?;
+    let previous_portable = crate::config_store::layered::load_portable_in_tx(transaction)?;
+    let mut portable = previous_portable.clone().unwrap_or_default();
     let library = crate::config_store::library::load(transaction)?;
     if let Some(next_content) =
         sona_core::vocabulary::reconcile_dictionary_from_library_with_deletes(
@@ -2687,6 +2725,15 @@ fn reconcile_dictionary_after_remote_apply(
             updated_at,
             None,
         )?;
+        if record_derived_to_outbox {
+            crate::config_store::record_portable_config_sync_from_model(
+                transaction,
+                previous_portable.as_ref(),
+                &portable,
+                updated_at,
+                None,
+            )?;
+        }
     }
 
     Ok(())
@@ -4142,6 +4189,33 @@ fn apply_app_config_field(
     if let Some(entry) = sona_core::config::find_portable_entry_by_entity_id(entity_id) {
         (entry.apply)(&mut portable, value)
             .map_err(|err| DatabaseError::Internal(err.to_string()))?;
+        if entity_id == "app-config::mediaServers"
+            && portable.media_servers.active_media_server_id.is_none()
+            && let Some(op_json) = transaction
+                .query_row(
+                    "SELECT operation_json FROM sync_entity_versions
+                     WHERE entity_kind = ?1 AND entity_id = 'app-config::activeMediaServerId' AND field_name = 'value'",
+                    [entity_kind_json(SyncEntityKind::Setting)?],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?
+            && let Ok(op) = serde_json::from_str::<SyncOperation>(&op_json)
+            && let SyncOperationKind::SetField {
+                value: Value::String(saved_id),
+                ..
+            } = op.kind
+        {
+            let trimmed = saved_id.trim();
+            if !trimmed.is_empty()
+                && portable
+                    .media_servers
+                    .servers
+                    .iter()
+                    .any(|server| server.id == trimmed)
+            {
+                portable.media_servers.active_media_server_id = Some(trimmed.to_string());
+            }
+        }
     } else if sona_core::config::is_legacy_envelope_setting_key(setting_key) {
         sona_core::config::apply_legacy_envelope_setting(&mut portable, setting_key, value)
             .map_err(|err| DatabaseError::Internal(err.to_string()))?;
@@ -4192,6 +4266,12 @@ fn remove_app_config_field(
     }
     let Some(entry) = sona_core::config::find_portable_entry_by_entity_id(entity_id) else {
         if portable_setting_entity_key(entity_id).is_some() {
+            return Ok(());
+        }
+        if entity_id.starts_with("app-config::") {
+            log::debug!(
+                "[Sync] Skipping DeleteEntity for unknown future setting key '{entity_id}'"
+            );
             return Ok(());
         }
         return Err(DatabaseError::Internal(

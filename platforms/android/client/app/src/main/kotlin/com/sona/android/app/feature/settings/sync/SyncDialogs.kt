@@ -531,15 +531,18 @@ private fun SyncLiveQrScannerDialog(
                                             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                                             .build()
                                         analysis.setAnalyzer(cameraExecutor) { imageProxy ->
-                                            if (!scanHandled.get()) {
-                                                val decoded = decodeQrFromImageProxy(imageProxy, reader)
-                                                if (!decoded.isNullOrBlank() && scanHandled.compareAndSet(false, true)) {
-                                                    ContextCompat.getMainExecutor(ctx).execute {
-                                                        onScanned(decoded)
+                                            try {
+                                                if (!scanHandled.get()) {
+                                                    val decoded = decodeQrFromImageProxy(imageProxy, reader)
+                                                    if (!decoded.isNullOrBlank() && scanHandled.compareAndSet(false, true)) {
+                                                        ContextCompat.getMainExecutor(ctx).execute {
+                                                            onScanned(decoded)
+                                                        }
                                                     }
                                                 }
+                                            } finally {
+                                                imageProxy.close()
                                             }
-                                            imageProxy.close()
                                         }
                                         val bound = runCatching {
                                             cameraProvider.unbindAll()

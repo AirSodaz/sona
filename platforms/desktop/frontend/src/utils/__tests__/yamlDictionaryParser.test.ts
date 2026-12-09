@@ -11,6 +11,7 @@ import {
   parseYamlDictionary,
   removeTermFromYamlDictionary,
   serializeToYamlDictionary,
+  syncUnifiedSetsFromDictionary,
   updateTermInYamlDictionary,
   VOICE_TYPING_SCOPE_ID,
   validateYamlDictionary,
@@ -386,5 +387,54 @@ projects:
     });
     expect(formatHotwordWithWeight('sherpa-onnx', 2.0)).toBe('sherpa-onnx :2.0');
     expect(formatHotwordWithWeight('Sona', '')).toBe('Sona');
+  });
+
+  it('recognizes 语音输入法 and ignores orphaned project items or malformed replacement lines', () => {
+    expect(isVoiceTypingScopeName('语音输入法')).toBe(true);
+
+    const yaml = `
+- KeepGlobal
+
+projects:
+  - OrphanItemUnderProjects
+  Weekly Review (id:proj-1):
+    - a -> b -> c
+    - -> MissingFrom
+    - MissingTo ->
+    - Valid -> Term
+`;
+    const parsed = parseYamlDictionary(yaml, mockProjects);
+    expect(parsed.globalTerms.map((t) => t.text)).toEqual(['KeepGlobal']);
+    expect(parsed.projects[0].terms).toHaveLength(1);
+    expect(parsed.projects[0].terms[0]).toMatchObject({
+      from: 'Valid',
+      to: 'Term',
+      isReplacement: true,
+    });
+  });
+
+  it('does not promote replacement targets into unified hotwords and aligns unified rule IDs with Rust', () => {
+    const synced = syncUnifiedSetsFromDictionary('- Sona\n- kube -> Kubernetes\n- DeepSeek\n');
+
+    expect(synced.hotwordSets).toEqual([
+      {
+        id: 'unified-hotwords',
+        name: 'Unified Hotwords',
+        enabled: true,
+        rules: [
+          { id: 'hw_0', text: 'Sona' },
+          { id: 'hw_2', text: 'DeepSeek' },
+        ],
+      },
+    ]);
+    expect(synced.textReplacementSets).toEqual([
+      {
+        id: 'unified-replacements',
+        name: 'Unified Replacements',
+        enabled: true,
+        ignoreCase: false,
+        rules: [{ id: 'rep_1', from: 'kube', to: 'Kubernetes' }],
+      },
+    ]);
   });
 });

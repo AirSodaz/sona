@@ -2,7 +2,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_CONFIG, useConfigStore } from '../../stores/configStore';
 import type { AppConfig } from '../../types/config';
 import {
+  applyExternalConfigUpdateToBaseline,
   flushConfigPersistence,
+  mergeExternalConfigPreservingCredentials,
   persistConfigImmediately,
   scheduleConfigPersistence,
   setPersistedConfigBaseline,
@@ -91,7 +93,7 @@ describe('configPersistenceService', () => {
     expect(patchDeviceConfig).toHaveBeenCalledTimes(1);
     expect(patchDeviceConfig).toHaveBeenCalledWith({
       general: { theme: 'dark' },
-      transcription: { language: 'en', enableItn: false },
+      transcription: { language: 'en', enableITN: false },
     });
     expect(patchPortableConfig).not.toHaveBeenCalled();
     expect(setCredentialFields).not.toHaveBeenCalled();
@@ -303,6 +305,118 @@ describe('configPersistenceService', () => {
     vi.clearAllMocks();
     await persistConfigImmediately({ theme: 'dark' });
     expect(settingsStore.set).not.toHaveBeenCalled();
+    expect(patchDeviceConfig).toHaveBeenCalledWith({ general: { theme: 'dark' } });
+  });
+
+  it('preserves maxOutputTokens, tokenLimitKey, and uses enableITN key in patches', async () => {
+    const base: AppConfig = {
+      ...DEFAULT_CONFIG,
+      enableITN: true,
+      llmSettings: {
+        ...DEFAULT_CONFIG.llmSettings,
+        providers: {
+          open_ai: { apiKey: '', tokenLimitKey: 'max_completion_tokens' } as never,
+        },
+        models: {
+          m1: {
+            id: 'm1',
+            provider: 'open_ai',
+            model: 'gpt-4o',
+            maxOutputTokens: 2048,
+            apiKey: 'sk-keep',
+          } as never,
+        },
+      } as AppConfig['llmSettings'],
+    };
+    useConfigStore.getState().setConfig(base);
+    setPersistedConfigBaseline(base);
+
+    await persistConfigImmediately({
+      enableITN: false,
+      llmSettings: {
+        ...base.llmSettings,
+        providers: {
+          open_ai: { apiKey: '', tokenLimitKey: 'max_output_tokens' } as never,
+        },
+        models: {
+          m1: {
+            id: 'm1',
+            provider: 'open_ai',
+            model: 'gpt-4o',
+            maxOutputTokens: 4096,
+            apiKey: 'sk-keep',
+          } as never,
+        },
+      } as AppConfig['llmSettings'],
+    });
+
+    expect(patchPortableConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        llmCatalog: expect.objectContaining({
+          providers: { open_ai: { tokenLimitKey: 'max_output_tokens' } },
+          models: { m1: { id: 'm1', provider: 'open_ai', model: 'gpt-4o', maxOutputTokens: 4096 } },
+        }),
+      })
+    );
+    expect(patchDeviceConfig).toHaveBeenCalledWith({
+      transcription: { enableITN: false },
+    });
+  });
+
+  it('does not delete credentials after applying stripped external baseline update', async () => {
+    const current: AppConfig = {
+      ...DEFAULT_CONFIG,
+      httpServerApiKey: 'http-secret',
+      llmSettings: {
+        ...DEFAULT_CONFIG.llmSettings,
+        providers: {
+          open_ai: { apiKey: 'sk-openai' } as never,
+        },
+      } as AppConfig['llmSettings'],
+    };
+    useConfigStore.getState().setConfig(current);
+    setPersistedConfigBaseline(current);
+
+    const merged = mergeExternalConfigPreservingCredentials(current, {
+      theme: 'light',
+      httpServerApiKey: '',
+      llmSettings: {
+        ...DEFAULT_CONFIG.llmSettings,
+        providers: {
+          open_ai: {} as never,
+        },
+      } as AppConfig['llmSettings'],
+    });
+    applyExternalConfigUpdateToBaseline(merged);
+    useConfigStore.getState().setConfig(merged);
+
+    vi.clearAllMocks();
+    await persistConfigImmediately({ appLanguage: 'en' });
+    expect(deleteCredential).not.toHaveBeenCalled();
+    expect(patchDeviceConfig).toHaveBeenCalledWith({ general: { appLanguage: 'en' } });
+  });
+
+  it('serializes concurrent flushConfigPersistence calls and records baseline after null-baseline save', async () => {
+    let releaseFirstSave: (() => void) | undefined;
+    vi.mocked(settingsStore.set).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseFirstSave = resolve;
+        })
+    );
+
+    const first = { ...DEFAULT_CONFIG, theme: 'light' as const };
+    const second = { ...DEFAULT_CONFIG, theme: 'dark' as const };
+    scheduleConfigPersistence(first);
+    const flushOne = flushConfigPersistence();
+
+    scheduleConfigPersistence(second);
+    const flushTwo = flushConfigPersistence();
+
+    releaseFirstSave?.();
+    await Promise.all([flushOne, flushTwo]);
+
+    expect(settingsStore.set).toHaveBeenCalledTimes(1);
     expect(patchDeviceConfig).toHaveBeenCalledWith({ general: { theme: 'dark' } });
   });
 });

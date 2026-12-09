@@ -63,7 +63,7 @@ export const SYNC_MODULES: readonly SyncModuleDescriptor[] = [
     labelKey: 'settings.sync.scope_module_ai_asr',
     defaultLabel: 'AI & transcription model configs',
     descKey: 'settings.sync.scope_module_ai_asr_desc',
-    defaultDesc: 'LLM providers, model endpoints, and ASR selections (API keys controlled below).',
+    defaultDesc: 'LLM providers and model endpoints (API keys controlled below).',
   },
   {
     key: 'automationRules',

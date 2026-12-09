@@ -1,6 +1,8 @@
 package com.sona.android.adapters.android.credential
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
 import com.sona.android.application.llm.LlmCredentialStorePort
 import com.sona.android.application.recording.ActiveBatchCredential
 import com.sona.android.application.recording.BatchCredentialConfiguration
@@ -262,5 +264,132 @@ class AndroidKeyStoreCredentialStoreTest {
             envelope.ciphertext.copyOfRange(16, envelope.ciphertext.size)
 
         override fun deleteKey() = Unit
+    }
+
+    @Test
+    fun `cleans up corrupted decoded json payload slot and deletes keystore key`() = runBlocking {
+        val dataStore = PreferenceDataStoreFactory.create(
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+            produceFile = { tempFolder.newFile("corrupt_payload.preferences_pb") },
+        )
+        var deletedKeys = 0
+        val ciphers = mutableMapOf<String, CredentialCipher>()
+        val store = AndroidKeyStoreCredentialStore(
+            dataStore = dataStore,
+            cipherForSlot = { id ->
+                ciphers.getOrPut(id) {
+                    object : CredentialCipher {
+                        override fun encrypt(plaintext: ByteArray): CredentialEnvelope {
+                            val copy = plaintext.copyOf()
+                            plaintext.fill(0)
+                            return CredentialEnvelope(ByteArray(12) { 1 }, ByteArray(16) + copy)
+                        }
+
+                        override fun decrypt(envelope: CredentialEnvelope): ByteArray =
+                            envelope.ciphertext.copyOfRange(16, envelope.ciphertext.size)
+
+                        override fun deleteKey() {
+                            deletedKeys += 1
+                        }
+                    }
+                }
+            },
+        )
+        val entityId = AndroidKeyStoreCredentialStore.buildEntityId("llm_provider", "openai")
+        val slotId = AndroidKeyStoreCredentialStore.slotStorageId(entityId)
+        val badBytes = "not-json".encodeToByteArray()
+        val envelope = InMemoryCredentialCipher().encrypt(badBytes).toRecord()
+        dataStore.edit { prefs ->
+            prefs[stringPreferencesKey("configured_entities")] = """["$entityId"]"""
+            prefs[stringPreferencesKey("cred_${slotId}_format")] = envelope.formatVersion.toString()
+            prefs[stringPreferencesKey("cred_${slotId}_iv")] = envelope.ivBase64!!
+            prefs[stringPreferencesKey("cred_${slotId}_ciphertext")] = envelope.ciphertextBase64!!
+        }
+
+        val initialChanges = store.credentialChanges.first()
+        assertNull(store.getFields("llm_provider", "openai"))
+        assertEquals(1, deletedKeys)
+        assertTrue(store.credentialChanges.first() > initialChanges)
+        assertTrue(store.listLocalCredentials().isEmpty())
+    }
+
+    @Test
+    fun `throws UNSUPPORTED_FORMAT and STORAGE_UNAVAILABLE in UnifiedBatchCredentialAdapter`() = runBlocking {
+        val dataStore = PreferenceDataStoreFactory.create(
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+            produceFile = { tempFolder.newFile("batch_errors.preferences_pb") },
+        )
+        var failWithCipherError = false
+        val store = AndroidKeyStoreCredentialStore(
+            dataStore = dataStore,
+            cipherForSlot = {
+                object : CredentialCipher {
+                    override fun encrypt(plaintext: ByteArray): CredentialEnvelope {
+                        if (failWithCipherError) {
+                            throw CredentialCipherException(CredentialCipherFailureKind.TEMPORARY)
+                        }
+                        return InMemoryCredentialCipher().encrypt(plaintext)
+                    }
+
+                    override fun decrypt(envelope: CredentialEnvelope): ByteArray {
+                        if (failWithCipherError) {
+                            throw CredentialCipherException(CredentialCipherFailureKind.TEMPORARY)
+                        }
+                        return InMemoryCredentialCipher().decrypt(envelope)
+                    }
+
+                    override fun deleteKey() = Unit
+                }
+            },
+        )
+        val batch = store.asBatchCredentialRepository()
+
+        val deepgramEntityId = AndroidKeyStoreCredentialStore.buildEntityId("asr_online", "deepgram")
+        val slotId = AndroidKeyStoreCredentialStore.slotStorageId(deepgramEntityId)
+        dataStore.edit { prefs ->
+            prefs[stringPreferencesKey("configured_entities")] = """["$deepgramEntityId"]"""
+            prefs[stringPreferencesKey("cred_${slotId}_format")] = "999"
+            prefs[stringPreferencesKey("cred_${slotId}_iv")] = "AQID"
+            prefs[stringPreferencesKey("cred_${slotId}_ciphertext")] = "AQID"
+        }
+
+        val loadErr = try {
+            batch.load("deepgram")
+            error("expected UNSUPPORTED_FORMAT")
+        } catch (err: BatchCredentialPersistenceException) {
+            err
+        }
+        assertEquals(CredentialErrorCode.UNSUPPORTED_FORMAT, loadErr.code)
+
+        val saveErr = try {
+            batch.save("deepgram", OnlineBatchCredential("dg-key"))
+            error("expected UNSUPPORTED_FORMAT")
+        } catch (err: BatchCredentialPersistenceException) {
+            err
+        }
+        assertEquals(CredentialErrorCode.UNSUPPORTED_FORMAT, saveErr.code)
+
+        failWithCipherError = true
+        val cipherErr = try {
+            batch.save("openai-whisper", OnlineBatchCredential("oai-key"))
+            error("expected STORAGE_UNAVAILABLE")
+        } catch (err: BatchCredentialPersistenceException) {
+            err
+        }
+        assertEquals(CredentialErrorCode.STORAGE_UNAVAILABLE, cipherErr.code)
+    }
+
+    @Test
+    fun `clearAll removes all llm provider credentials with a single change notification`() = runBlocking {
+        var localChanges = 0
+        val store = createStore("clear_all.preferences_pb") { localChanges += 1 }
+        val llm = store.asLlmCredentialStore()
+        llm.saveProviderApiKey("openai", "sk-1")
+        llm.saveProviderApiKey("anthropic", "sk-2")
+        localChanges = 0
+
+        llm.clearAll()
+        assertEquals(emptySet<String>(), llm.listConfiguredProviderIds())
+        assertEquals(1, localChanges)
     }
 }

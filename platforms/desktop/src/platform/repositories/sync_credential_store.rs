@@ -9,9 +9,9 @@ use sona_core::sync::{
     CredentialCategory, LocalCredentialRecord, SyncCredentialStorePort, SyncError,
 };
 use sona_sqlite::{
-    ENV_CREDENTIAL_MASTER_KEY, MasterKeyProvider, SealedCredentialRow, SqliteLocalCredentialStore,
-    SqliteTransaction, derive_keyring_account_id, encode_master_key_hex,
-    generate_random_master_key, parse_master_key_str,
+    ENV_CREDENTIAL_KEY_HEX, ENV_CREDENTIAL_MASTER_KEY, MasterKeyProvider, SealedCredentialRow,
+    SqliteLocalCredentialStore, SqliteTransaction, derive_keyring_account_id,
+    encode_master_key_hex, generate_random_master_key, parse_master_key_str,
 };
 
 use crate::platform::database::DesktopSqliteState;
@@ -43,22 +43,19 @@ impl DesktopMasterKeyProvider {
         }
 
         let account_id = derive_keyring_account_id(&self.app_local_data_dir);
-        match load_or_create_keyring_master_key(CREDENTIAL_KEYRING_SERVICE, &account_id) {
+        let fallback_path = self.app_local_data_dir.join(FALLBACK_KEY_FILE_NAME);
+        match load_or_import_keyring_master_key(
+            CREDENTIAL_KEYRING_SERVICE,
+            &account_id,
+            &fallback_path,
+        ) {
             Ok(key) => Ok(key),
             Err(keyring_err) => {
-                let fallback_path = self.app_local_data_dir.join(FALLBACK_KEY_FILE_NAME);
                 log::warn!(
                     "[Credentials] OS Keyring unavailable ({keyring_err}); using restricted fallback key file at '{}'",
                     fallback_path.display()
                 );
-                #[cfg(windows)]
-                {
-                    load_or_create_windows_dpapi_master_key(&fallback_path)
-                }
-                #[cfg(not(windows))]
-                {
-                    sona_sqlite::load_or_create_file_master_key(&fallback_path)
-                }
+                load_or_create_fallback_master_key(&fallback_path)
             }
         }
     }
@@ -72,21 +69,50 @@ impl MasterKeyProvider for DesktopMasterKeyProvider {
         if let Some(key) = *guard {
             return Ok(key);
         }
-        let env_val = std::env::var(ENV_CREDENTIAL_MASTER_KEY).ok();
+        let env_val = std::env::var(ENV_CREDENTIAL_MASTER_KEY)
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| {
+                std::env::var(ENV_CREDENTIAL_KEY_HEX)
+                    .ok()
+                    .filter(|v| !v.trim().is_empty())
+            });
         let resolved = self.resolve_with_env_override(env_val)?;
         *guard = Some(resolved);
         Ok(resolved)
     }
 }
 
-fn load_or_create_keyring_master_key(service: &str, account: &str) -> Result<[u8; 32], SyncError> {
+fn load_or_create_fallback_master_key(
+    fallback_path: &std::path::Path,
+) -> Result<[u8; 32], SyncError> {
+    #[cfg(windows)]
+    {
+        load_or_create_windows_dpapi_master_key(fallback_path)
+    }
+    #[cfg(not(windows))]
+    {
+        sona_sqlite::load_or_create_file_master_key(fallback_path)
+    }
+}
+
+fn load_or_import_keyring_master_key(
+    service: &str,
+    account: &str,
+    fallback_path: &std::path::Path,
+) -> Result<[u8; 32], SyncError> {
     let entry =
         Entry::new(service, account).map_err(|err| SyncError::SecretStore(err.to_string()))?;
     match entry.get_secret() {
         Ok(secret) => decode_keyring_secret(&secret),
         Err(KeyringError::NoEntry) => {
-            let generated = generate_random_master_key()?;
-            let encoded = encode_master_key_hex(&generated);
+            let key = if fallback_path.is_file() {
+                // Prevent keyring/fallback split-brain if a fallback key was already created.
+                load_or_create_fallback_master_key(fallback_path)?
+            } else {
+                generate_random_master_key()?
+            };
+            let encoded = encode_master_key_hex(&key);
             entry
                 .set_secret(encoded.as_bytes())
                 .map_err(|err| SyncError::SecretStore(err.to_string()))?;
@@ -95,12 +121,12 @@ fn load_or_create_keyring_master_key(service: &str, account: &str) -> Result<[u8
                 .get_secret()
                 .map_err(|err| SyncError::SecretStore(err.to_string()))?;
             let readback = decode_keyring_secret(&stored)?;
-            if readback != generated {
+            if readback != key {
                 return Err(SyncError::SecretStore(
                     "Keyring master key readback verification failed.".to_string(),
                 ));
             }
-            Ok(generated)
+            Ok(key)
         }
         Err(err) => Err(SyncError::SecretStore(err.to_string())),
     }
@@ -350,6 +376,9 @@ fn dpapi_protect(plaintext: &[u8]) -> Result<Vec<u8>, SyncError> {
     let len = usize::try_from(output.cbData).map_err(|_| {
         SyncError::SecretStore("DPAPI output length conversion failed.".to_string())
     })?;
+    if len == 0 {
+        return Ok(Vec::new());
+    }
     let bytes = unsafe { std::slice::from_raw_parts(output.pbData, len) }.to_vec();
     Ok(bytes)
 }
@@ -396,6 +425,9 @@ fn dpapi_unprotect(ciphertext: &[u8]) -> Result<Vec<u8>, SyncError> {
         SyncError::SecretStore("DPAPI output length conversion failed.".to_string())
     })?;
     let _guard = LocalAllocGuard(output.pbData, len);
+    if len == 0 {
+        return Ok(Vec::new());
+    }
     let bytes = unsafe { std::slice::from_raw_parts(output.pbData, len) }.to_vec();
     Ok(bytes)
 }
@@ -578,5 +610,14 @@ mod tests {
         assert_eq!(migrated, legacy_key);
         let migrated_raw = std::fs::read_to_string(&legacy_path).unwrap();
         assert!(migrated_raw.starts_with("dpapi:"));
+    }
+
+    #[test]
+    fn fallback_master_key_is_reused_deterministically() {
+        let temp = tempfile::tempdir().unwrap();
+        let fallback = temp.path().join(FALLBACK_KEY_FILE_NAME);
+        let first = load_or_create_fallback_master_key(&fallback).unwrap();
+        let second = load_or_create_fallback_master_key(&fallback).unwrap();
+        assert_eq!(first, second);
     }
 }

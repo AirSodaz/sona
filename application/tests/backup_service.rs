@@ -1,4 +1,4 @@
-﻿use std::collections::VecDeque;
+use std::collections::VecDeque;
 use std::sync::Mutex;
 
 use serde_json::{Value, json};
@@ -54,6 +54,7 @@ enum ArchiveCall {
 #[derive(Default)]
 struct RecordingArchive {
     calls: Mutex<Vec<ArchiveCall>>,
+    exported_datasets: Mutex<Vec<BackupDataset>>,
     write_result: Mutex<Option<Result<(), BackupError>>>,
     prepare_result: Mutex<Option<Result<PreparedBackupImport, BackupError>>>,
     load_result: Mutex<Option<Result<PreparedBackupSession, BackupError>>>,
@@ -89,6 +90,7 @@ impl BackupArchivePort for RecordingArchive {
         dataset: &BackupDataset,
         _encryption_password: Option<&str>,
     ) -> Result<(), BackupError> {
+        self.exported_datasets.lock().unwrap().push(dataset.clone());
         self.calls.lock().unwrap().push(ArchiveCall::Write {
             archive_path: archive_path.to_string(),
             manifest: manifest.clone(),
@@ -562,5 +564,141 @@ fn one_shot_import_prepares_applies_and_disposes_the_session() {
             ArchiveCall::Load("prepared-8".to_string()),
             ArchiveCall::Dispose("prepared-8".to_string()),
         ]
+    );
+}
+
+#[test]
+fn export_prefers_secure_store_credentials_over_legacy_config_extracts() {
+    use sona_core::sync::{CredentialCategory, LocalCredentialRecord, SyncedCredentialPayload};
+    use std::collections::BTreeMap;
+
+    let archive = RecordingArchive::default();
+    let mut snap = dataset(json!({
+        "llmSettings": {
+            "providers": {
+                "openai": { "apiKey": "stale-legacy-key" }
+            }
+        }
+    }));
+    snap.credentials.push(LocalCredentialRecord {
+        entity_id: "llm_provider::openai".to_string(),
+        payload: SyncedCredentialPayload {
+            category: CredentialCategory::LlmProvider,
+            target_id: "openai".to_string(),
+            fields: BTreeMap::from([("apiKey".to_string(), "authoritative-store-key".to_string())]),
+            updated_at_ms: 900,
+        },
+    });
+    let state = RecordingState::with_snapshot(snap);
+    let service = service(&archive, &state);
+
+    service
+        .export_archive(BackupExportRequest {
+            archive_path: "out.sona-backup".to_string(),
+            app_version: "0.10.8".to_string(),
+            include_credentials: true,
+            encryption_password: Some("pass".to_string()),
+            credential_scopes: None,
+        })
+        .unwrap();
+
+    let exported = archive.exported_datasets.lock().unwrap();
+    let openai = exported[0]
+        .credentials
+        .iter()
+        .find(|c| c.entity_id == "llm_provider::openai")
+        .unwrap();
+    assert_eq!(
+        openai.payload.fields.get("apiKey").map(String::as_str),
+        Some("authoritative-store-key")
+    );
+}
+
+#[test]
+fn apply_v4_preserves_inline_credentials_and_v6_preserves_portable_fields_without_legacy_migration()
+{
+    // 1) Legacy v4 backup with inline credentials and restore_credentials=true
+    let mut v4_session = session(
+        "v4-inline",
+        json!({
+            "configVersion": 10,
+            "llmSettings": {
+                "providers": {
+                    "openai": { "apiKey": "sk-v4-inline" }
+                }
+            }
+        }),
+    );
+    v4_session.manifest.schema_version = sona_core::backup::BACKUP_LEGACY_SCHEMA_VERSION_V4;
+    let archive = RecordingArchive::default();
+    archive.set_load(Ok(v4_session));
+    let state = RecordingState::default();
+    let service_inst = service(&archive, &state);
+
+    service_inst
+        .apply_prepared_import(BackupApplyPreparedImportRequest {
+            import_id: "v4-inline".to_string(),
+            default_rule_set_name: "Imported Rules".to_string(),
+            restore_credentials: true,
+        })
+        .unwrap();
+
+    let calls = state.restore_calls.lock().unwrap();
+    assert!(calls[0].restore_credentials);
+    assert_eq!(calls[0].credentials.len(), 1);
+    assert_eq!(
+        calls[0].credentials[0]
+            .payload
+            .fields
+            .get("apiKey")
+            .map(String::as_str),
+        Some("sk-v4-inline")
+    );
+    assert!(
+        !calls[0]
+            .config_state
+            .base_config_json
+            .contains("sk-v4-inline")
+    );
+    drop(calls);
+
+    // 2) v6 portable backup keeps polishKeywords and custom online ASR providers intact
+    let v6_session = session(
+        "v6-portable",
+        json!({
+            "configVersion": CURRENT_CONFIG_VERSION,
+            "polishKeywords": "k8s,sona",
+            "asr": {
+                "providers": {
+                    "online": {
+                        "custom-asr": { "model": "custom-1", "batchEndpoint": "https://asr.example.com" }
+                    }
+                }
+            },
+            "llmSettings": {
+                "providers": {}
+            }
+        }),
+    );
+    let archive2 = RecordingArchive::default();
+    archive2.set_load(Ok(v6_session));
+    let state2 = RecordingState::default();
+    let service2 = service(&archive2, &state2);
+    service2
+        .apply_prepared_import(BackupApplyPreparedImportRequest {
+            import_id: "v6-portable".to_string(),
+            default_rule_set_name: "Imported Rules".to_string(),
+            restore_credentials: false,
+        })
+        .unwrap();
+
+    let calls2 = state2.restore_calls.lock().unwrap();
+    assert!(!calls2[0].restore_credentials);
+    assert!(calls2[0].credentials.is_empty());
+    let base: Value = serde_json::from_str(&calls2[0].config_state.base_config_json).unwrap();
+    assert_eq!(base["polishKeywords"], "k8s,sona");
+    assert_eq!(
+        base["asr"]["providers"]["online"]["custom-asr"]["batchEndpoint"],
+        "https://asr.example.com"
     );
 }

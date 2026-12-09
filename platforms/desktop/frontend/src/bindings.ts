@@ -5288,21 +5288,24 @@ export type TranscriptionDevicePatch_Deserialize = {
 	liveLanguage?: string | null,
 	batchLanguage?: string | null,
 	enableTimeline?: boolean | null,
-	enableItn?: boolean | null,
 	batchVadEnabled?: boolean | null,
 	liveVadBufferSize?: number | null,
 	batchVadBufferSize?: number | null,
 	maxConcurrent?: number | null,
 	translationLanguage?: string | null,
 	llmRequestTimeoutSeconds?: number | null,
-};
+} & ({
+	enableITN?: boolean | null,
+} & {
+	enableItn?: boolean | null,
+});
 
 export type TranscriptionDevicePatch_Serialize = {
 	language?: string | null,
 	liveLanguage?: string | null,
 	batchLanguage?: string | null,
 	enableTimeline?: boolean | null,
-	enableItn?: boolean | null,
+	enableITN?: boolean | null,
 	batchVadEnabled?: boolean | null,
 	liveVadBufferSize?: number | null,
 	batchVadBufferSize?: number | null,

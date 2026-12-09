@@ -9,24 +9,24 @@ import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStoreFile
+import com.sona.android.adapters.android.credential.BatchCredentialDataStore
 import com.sona.android.application.recording.AsrModelSelection
 import com.sona.android.application.recording.AsrSelectionSlot
 import com.sona.android.application.recording.OnlineAsrProviderIds
 import com.sona.android.application.settings.AppLogLevel
-import com.sona.android.application.settings.AppearanceSettings
 import com.sona.android.application.settings.ColorPalettePreset
 import com.sona.android.application.settings.ColorSource
 import com.sona.android.application.settings.ContrastLevel
-import com.sona.android.application.settings.GeneralSettings
 import com.sona.android.application.settings.GitHubMirrorStrategy
 import com.sona.android.application.settings.HuggingFaceMirrorStrategy
 import com.sona.android.application.settings.LegacyAndroidSettingsSnapshot
 import com.sona.android.application.settings.LegacyAndroidSettingsSource
+import com.sona.android.application.settings.LegacyAppearanceSettingsPatch
+import com.sona.android.application.settings.LegacyGeneralSettingsPatch
 import com.sona.android.application.settings.MeteredDownloadPolicy
 import com.sona.android.application.settings.MirrorPreferences
 import com.sona.android.application.settings.PaletteStyle
 import com.sona.android.application.settings.ReadingLineSpacing
-import com.sona.android.application.settings.ReadingPreferences
 import com.sona.android.application.settings.ReadingTextSize
 import com.sona.android.application.settings.ThemeMode
 import com.sona.android.application.settings.TranscriptDisplayMode
@@ -34,8 +34,9 @@ import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 
 /**
  * Reads legacy Jetpack DataStore settings files (`appearance_settings`, `general_settings`,
@@ -52,27 +53,54 @@ class AndroidLegacyDataStoreSettingsSource(
         val appearanceFile = appContext.preferencesDataStoreFile(APPEARANCE_DATASTORE_NAME)
         val generalFile = appContext.preferencesDataStoreFile(GENERAL_DATASTORE_NAME)
         val recognitionFile = appContext.preferencesDataStoreFile(RECOGNITION_DATASTORE_NAME)
+        val batchCredentialFile = BatchCredentialDataStore.defaultFile(appContext)
 
-        if (!appearanceFile.exists() && !generalFile.exists() && !recognitionFile.exists()) {
+        if (
+            !appearanceFile.exists() &&
+            !generalFile.exists() &&
+            !recognitionFile.exists() &&
+            !batchCredentialFile.exists()
+        ) {
             return null
         }
 
-        val appearance = readPreferencesIfPresent(appearanceFile)?.let(::parseAppearance)
-        val general = readPreferencesIfPresent(generalFile)?.let(::parseGeneral)
+        val appearancePatch = readPreferencesIfPresent(appearanceFile)?.let(::parseAppearancePatch)
+        val generalPatch = readPreferencesIfPresent(generalFile)?.let(::parseGeneralPatch)
         val recognitionPrefs = readPreferencesIfPresent(recognitionFile)
+        val batchPrefs = readPreferencesIfPresent(batchCredentialFile)
+        val selectedBatchProviderId = batchPrefs?.get(BATCH_SELECTED_PROVIDER_KEY)
+            ?.let(OnlineAsrProviderIds::normalizeLegacyId)
 
         return LegacyAndroidSettingsSnapshot(
-            appearance = appearance,
-            general = general,
+            appearancePatch = appearancePatch,
+            generalPatch = generalPatch,
+            selectedOnlineBatchProviderId = selectedBatchProviderId,
             liveSelection = recognitionPrefs?.let { readSelection(it, AsrSelectionSlot.LIVE) },
             batchSelection = recognitionPrefs?.let { readSelection(it, AsrSelectionSlot.BATCH) },
             localModelRevision = recognitionPrefs?.get(MODEL_REVISION) ?: 0,
         )
     }
 
+    override suspend fun cleanupLegacyFiles() {
+        withContext(Dispatchers.IO) {
+            listOf(
+                appContext.preferencesDataStoreFile(APPEARANCE_DATASTORE_NAME),
+                appContext.preferencesDataStoreFile(GENERAL_DATASTORE_NAME),
+                appContext.preferencesDataStoreFile(RECOGNITION_DATASTORE_NAME),
+            ).forEach { file ->
+                runCatching {
+                    if (file.exists()) {
+                        file.delete()
+                    }
+                }
+            }
+        }
+    }
+
     private suspend fun readPreferencesIfPresent(file: File): Preferences? {
         if (!file.exists()) return null
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val job = SupervisorJob()
+        val scope = CoroutineScope(job + Dispatchers.IO)
         return try {
             val store = PreferenceDataStoreFactory.create(
                 corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
@@ -81,61 +109,55 @@ class AndroidLegacyDataStoreSettingsSource(
             )
             store.data.first()
         } finally {
-            scope.cancel()
+            job.cancelAndJoin()
         }
     }
 
-    private fun parseAppearance(preferences: Preferences): AppearanceSettings {
+    private fun parseAppearancePatch(preferences: Preferences): LegacyAppearanceSettingsPatch {
         val storedColorSource = preferences[COLOR_SOURCE]
         val resolvedColorSource = when {
             storedColorSource != null -> ColorSource.fromWireValue(storedColorSource)
             preferences[DYNAMIC_COLOR_ENABLED] == true -> ColorSource.SYSTEM_DYNAMIC
-            else -> ColorSource.PRESET
+            preferences[DYNAMIC_COLOR_ENABLED] == false -> ColorSource.PRESET
+            else -> null
         }
-        return AppearanceSettings(
-            themeMode = ThemeMode.fromWireValue(preferences[THEME_MODE]),
-            pureBlackDarkEnabled = preferences[PURE_BLACK_DARK_ENABLED] ?: false,
+        return LegacyAppearanceSettingsPatch(
+            themeMode = preferences[THEME_MODE]?.let(ThemeMode::fromWireValue),
+            pureBlackDarkEnabled = preferences[PURE_BLACK_DARK_ENABLED],
             colorSource = resolvedColorSource,
-            palettePreset = ColorPalettePreset.fromWireValue(preferences[PALETTE_PRESET]),
-            customSeedColorArgb = (
-                preferences[CUSTOM_SEED_COLOR_ARGB]
-                    ?: AppearanceSettings.DEFAULT_CUSTOM_SEED_COLOR_ARGB
-                ) or 0xFF000000.toInt(),
-            paletteStyle = PaletteStyle.fromWireValue(preferences[PALETTE_STYLE]),
-            contrastLevel = ContrastLevel.fromWireValue(preferences[CONTRAST_LEVEL]),
-            readingPreferences = ReadingPreferences(
-                textSize = ReadingTextSize.fromWireValue(preferences[READING_TEXT_SIZE]),
-                lineSpacing = ReadingLineSpacing.fromWireValue(preferences[READING_LINE_SPACING]),
-                showTimestamps = preferences[READING_SHOW_TIMESTAMPS] ?: true,
-                displayMode = TranscriptDisplayMode.fromWireValue(preferences[READING_DISPLAY_MODE]),
-            ),
+            palettePreset = preferences[PALETTE_PRESET]?.let(ColorPalettePreset::fromWireValue),
+            customSeedColorArgb = preferences[CUSTOM_SEED_COLOR_ARGB]?.let { it or 0xFF000000.toInt() },
+            paletteStyle = preferences[PALETTE_STYLE]?.let(PaletteStyle::fromWireValue),
+            contrastLevel = preferences[CONTRAST_LEVEL]?.let(ContrastLevel::fromWireValue),
+            readingTextSize = preferences[READING_TEXT_SIZE]?.let(ReadingTextSize::fromWireValue),
+            readingLineSpacing = preferences[READING_LINE_SPACING]?.let(ReadingLineSpacing::fromWireValue),
+            readingShowTimestamps = preferences[READING_SHOW_TIMESTAMPS],
+            readingDisplayMode = preferences[READING_DISPLAY_MODE]?.let(TranscriptDisplayMode::fromWireValue),
         )
     }
 
-    private fun parseGeneral(preferences: Preferences): GeneralSettings {
-        val legacyMirrors = MirrorPreferences.fromLegacyMirror(preferences[DOWNLOAD_MIRROR])
+    private fun parseGeneralPatch(preferences: Preferences): LegacyGeneralSettingsPatch {
+        val legacyMirrors = preferences[DOWNLOAD_MIRROR]?.let(MirrorPreferences::fromLegacyMirror)
         val githubMirror = preferences[GITHUB_MIRROR]
             ?.let(GitHubMirrorStrategy::fromWireValue)
-            ?: legacyMirrors.githubMirror
+            ?: legacyMirrors?.githubMirror
         val huggingfaceMirror = preferences[HUGGINGFACE_MIRROR]
             ?.let(HuggingFaceMirrorStrategy::fromWireValue)
-            ?: legacyMirrors.huggingfaceMirror
+            ?: legacyMirrors?.huggingfaceMirror
         val meteredDownloadPolicy = preferences[METERED_DOWNLOAD_POLICY]
             ?.let(MeteredDownloadPolicy::fromWireValue)
-            ?: if (preferences[WIFI_ONLY_UPDATES] == true) {
-                MeteredDownloadPolicy.BLOCK
-            } else {
-                MeteredDownloadPolicy.ASK
+            ?: preferences[WIFI_ONLY_UPDATES]?.let { wifiOnly ->
+                if (wifiOnly) MeteredDownloadPolicy.BLOCK else MeteredDownloadPolicy.ASK
             }
-        return GeneralSettings(
-            autoCheckUpdates = preferences[AUTO_CHECK_UPDATES] ?: true,
+        return LegacyGeneralSettingsPatch(
+            autoCheckUpdates = preferences[AUTO_CHECK_UPDATES],
             ignoredUpdateVersionCode = preferences[IGNORED_UPDATE_VERSION_CODE],
             githubMirror = githubMirror,
             githubCustomMirrorUrl = preferences[GITHUB_CUSTOM_MIRROR_URL]?.takeIf { it.isNotBlank() },
             huggingfaceMirror = huggingfaceMirror,
             huggingfaceCustomMirrorUrl = preferences[HUGGINGFACE_CUSTOM_MIRROR_URL]?.takeIf { it.isNotBlank() },
             meteredDownloadPolicy = meteredDownloadPolicy,
-            logLevel = AppLogLevel.fromWireValue(preferences[LOG_LEVEL], defaultLogLevel),
+            logLevel = preferences[LOG_LEVEL]?.let { AppLogLevel.fromWireValue(it, defaultLogLevel) },
         )
     }
 
@@ -191,5 +213,6 @@ class AndroidLegacyDataStoreSettingsSource(
         private val BATCH_SELECTION_KIND = stringPreferencesKey("batch_selection_kind")
         private val BATCH_SELECTION_VALUE = stringPreferencesKey("batch_selection_value")
         private val BATCH_SELECTION_MODEL = stringPreferencesKey("batch_selection_model")
+        private val BATCH_SELECTED_PROVIDER_KEY = stringPreferencesKey("selected_provider")
     }
 }

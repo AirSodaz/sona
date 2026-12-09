@@ -434,20 +434,27 @@ class UniffiVocabularyConfigAdapter internal constructor(
     private suspend fun mutateWithSnapshot(
         transform: (VocabularySettingsSnapshot) -> List<Pair<String, kotlinx.serialization.json.JsonElement>>,
     ) {
-        appConfigStore.update { root ->
-            val snapshot = parseVocabularySettings(root)
-            val updates = transform(snapshot)
-            val keys = updates.map { it.first }.toSet()
-            buildJsonObject {
-                root.forEach { (key, value) ->
-                    if (key !in keys) put(key, value)
-                }
-                updates.forEach { (key, value) ->
-                    put(key, value)
+        val runMutation: suspend () -> Unit = {
+            appConfigStore.update { root ->
+                val snapshot = parseVocabularySettings(root)
+                val updates = transform(snapshot)
+                val keys = updates.map { it.first }.toSet()
+                buildJsonObject {
+                    root.forEach { (key, value) ->
+                        if (key !in keys) put(key, value)
+                    }
+                    updates.forEach { (key, value) ->
+                        put(key, value)
+                    }
                 }
             }
         }
-        unifiedConfig?.reload()
+        val repo = unifiedConfig
+        if (repo != null) {
+            repo.withExclusiveAppConfigMutation { runMutation() }
+        } else {
+            runMutation()
+        }
     }
 
     private fun mergeLayeredVocabularySettings(

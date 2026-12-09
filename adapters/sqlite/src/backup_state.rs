@@ -8,9 +8,7 @@ use sona_core::automation::repository::AutomationRepositoryState;
 use sona_core::backup::{
     BackupApplyResult, BackupDataset, BackupError, BackupRestoreDataset, BackupStateRepository,
 };
-use sona_core::config::{
-    compose_portable_backup_config, extract_config_credentials, split_flat_app_config,
-};
+use sona_core::config::{compose_portable_backup_config, split_flat_app_config};
 
 use crate::automation::{
     delete_automation_in_transaction, insert_automation_in_transaction,
@@ -134,14 +132,6 @@ where
                         );
                     }
                 }
-                let credentials = serde_json::from_str::<Value>(&config_state.base_config_json)
-                    .map(|val| {
-                        extract_config_credentials(
-                            &val,
-                            u64::try_from(config_state.updated_at).unwrap_or(0),
-                        )
-                    })
-                    .unwrap_or_default();
                 let tags = load_projects_in_transaction(tx)?;
                 let history = load_history_backup_in_transaction(tx)?;
                 let automation = load_automation_in_transaction(tx)?;
@@ -152,7 +142,7 @@ where
                     history,
                     automation,
                     analytics_content,
-                    credentials,
+                    credentials: Vec::new(),
                 })
             })
             .map_err(backup_state_error)

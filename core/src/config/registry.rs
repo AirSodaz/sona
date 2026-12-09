@@ -314,39 +314,64 @@ pub fn apply_legacy_envelope_setting(
 }
 
 pub fn is_localhost_url(url: &str) -> bool {
-    let lower = url.trim().to_ascii_lowercase();
-    lower.contains("://localhost")
-        || lower.contains("://127.0.0.1")
-        || lower.contains("://[::1]")
-        || lower.contains("://0.0.0.0")
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let after_scheme = trimmed
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(trimmed);
+    let authority = after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    let host_port = authority
+        .rsplit_once('@')
+        .map(|(_, hp)| hp)
+        .unwrap_or(authority);
+    let host = if let Some(bracketed) = host_port.strip_prefix('[') {
+        bracketed
+            .split(']')
+            .next()
+            .map(|inner| format!("[{}]", inner.to_ascii_lowercase()))
+            .unwrap_or_default()
+    } else {
+        host_port
+            .split(':')
+            .next()
+            .unwrap_or("")
+            .trim_end_matches('.')
+            .to_ascii_lowercase()
+    };
+    matches!(
+        host.as_str(),
+        "localhost" | "127.0.0.1" | "0.0.0.0" | "[::1]"
+    )
 }
+
+const ENDPOINT_FIELD_KEYS: &[&str] = &[
+    "baseUrl",
+    "apiHost",
+    "endpoint",
+    "url",
+    "batchEndpoint",
+    "streamingEndpoint",
+];
 
 pub fn sanitize_portable_providers(value: &Value) -> Value {
     match value {
         Value::Object(map) => Value::Object(
             map.iter()
-                .filter(|(_, val)| {
-                    !val.as_object().is_some_and(|obj| {
-                        ["baseUrl", "apiHost", "endpoint", "url"]
-                            .iter()
-                            .filter_map(|k| obj.get(*k).and_then(Value::as_str))
-                            .any(is_localhost_url)
-                    })
-                })
+                .filter(|(_, val)| !val.as_object().is_some_and(has_localhost_endpoint))
                 .map(|(k, v)| (k.clone(), sanitize_portable_providers(v)))
                 .collect(),
         ),
         Value::Array(items) => Value::Array(
             items
                 .iter()
-                .filter(|val| {
-                    !val.as_object().is_some_and(|obj| {
-                        ["baseUrl", "apiHost", "endpoint", "url"]
-                            .iter()
-                            .filter_map(|k| obj.get(*k).and_then(Value::as_str))
-                            .any(is_localhost_url)
-                    })
-                })
+                .filter(|val| !val.as_object().is_some_and(has_localhost_endpoint))
                 .map(sanitize_portable_providers)
                 .collect(),
         ),
@@ -386,7 +411,7 @@ fn is_sensitive_key(key: &str, strip_paths: bool) -> bool {
 }
 
 fn has_localhost_endpoint(obj: &Map<String, Value>) -> bool {
-    ["baseUrl", "apiHost", "endpoint", "url"]
+    ENDPOINT_FIELD_KEYS
         .iter()
         .filter_map(|k| obj.get(*k).and_then(Value::as_str))
         .any(is_localhost_url)
@@ -509,16 +534,63 @@ fn remove_asr_providers(portable: &mut PortableConfig) {
     portable.asr_providers = AsrProvidersPortableConfig::default();
 }
 
+fn filter_localhost_custom_providers(
+    value: &Value,
+    local_provider_ids: &BTreeSet<String>,
+) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .filter(|(key, val)| {
+                    let id = val
+                        .as_object()
+                        .and_then(|o| o.get("id"))
+                        .and_then(Value::as_str)
+                        .unwrap_or(key.as_str());
+                    !local_provider_ids.contains(id)
+                })
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .filter(|val| {
+                    val.as_object()
+                        .and_then(|o| o.get("id"))
+                        .and_then(Value::as_str)
+                        .is_none_or(|id| !local_provider_ids.contains(id))
+                })
+                .cloned()
+                .collect(),
+        ),
+        _ => value.clone(),
+    }
+}
+
 fn extract_llm_providers(portable: &PortableConfig) -> Option<Value> {
     let mut out = Map::new();
     let val = serde_json::to_value(&portable.llm_catalog).ok()?;
     let obj = val.as_object()?;
+    let local_provider_ids: BTreeSet<String> = obj
+        .get("providers")
+        .and_then(Value::as_object)
+        .map(|providers| {
+            providers
+                .iter()
+                .filter(|(_, val)| val.as_object().is_some_and(has_localhost_endpoint))
+                .map(|(id, _)| id.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+
     for key in ["providers", "customProviders", "models", "modelOrder"] {
         if let Some(entry) = obj.get(key) {
-            out.insert(
-                key.to_string(),
-                sanitize_portable_providers(&redact_sensitive_config(entry, false)),
-            );
+            let mut sanitized = sanitize_portable_providers(&redact_sensitive_config(entry, false));
+            if key == "customProviders" && !local_provider_ids.is_empty() {
+                sanitized = filter_localhost_custom_providers(&sanitized, &local_provider_ids);
+            }
+            out.insert(key.to_string(), sanitized);
         }
     }
     if out.is_empty() {
@@ -530,7 +602,10 @@ fn extract_llm_providers(portable: &PortableConfig) -> Option<Value> {
 
 fn apply_llm_providers(portable: &mut PortableConfig, value: &Value) -> Result<(), ConfigError> {
     let Some(incoming_map) = value.as_object() else {
-        return Ok(());
+        return Err(ConfigError::Validation {
+            field: "llm.providers".to_string(),
+            reason: "llm.providers must be a JSON object.".to_string(),
+        });
     };
     let existing_val = serde_json::to_value(&portable.llm_catalog).map_err(ConfigError::Json)?;
     let mut current_map = existing_val.as_object().cloned().unwrap_or_default();
@@ -742,5 +817,84 @@ mod tests {
                 "{key} should extract None after applying cleared_wire_value"
             );
         }
+    }
+
+    #[test]
+    fn localhost_filtering_handles_asr_endpoints_custom_providers_and_exact_hosts() {
+        assert!(is_localhost_url("http://localhost:11434/v1"));
+        assert!(is_localhost_url("https://user:pass@127.0.0.1:8080/api"));
+        assert!(is_localhost_url("http://[::1]:8000"));
+        assert!(is_localhost_url("ws://0.0.0.0:9000/ws"));
+        assert!(!is_localhost_url("https://localhost.example.com/v1"));
+        assert!(!is_localhost_url("https://127.0.0.1.nip.io/v1"));
+        assert!(!is_localhost_url("http://127.0.0.10/v1"));
+
+        let mut cfg = PortableConfig::default();
+        cfg.asr_providers.online.insert(
+            "local-asr".to_string(),
+            super::super::layered::OnlineAsrProviderPortableConfig {
+                batch_endpoint: Some("http://127.0.0.1:8081/transcribe".to_string()),
+                ..Default::default()
+            },
+        );
+        cfg.asr_providers.online.insert(
+            "remote-asr".to_string(),
+            super::super::layered::OnlineAsrProviderPortableConfig {
+                streaming_endpoint: Some("https://localhost.example.com/ws".to_string()),
+                ..Default::default()
+            },
+        );
+        let asr_entry = find_portable_entry_by_key("asr.providers").unwrap();
+        let exported_asr = (asr_entry.extract)(&cfg).unwrap();
+        assert!(exported_asr["online"].get("local-asr").is_none());
+        assert!(exported_asr["online"].get("remote-asr").is_some());
+
+        // Applying remote ASR without local-asr preserves existing local localhost provider.
+        (asr_entry.apply)(
+            &mut cfg,
+            &json!({
+                "online": {
+                    "remote-asr": { "streamingEndpoint": "https://api.example.com/ws" }
+                }
+            }),
+        )
+        .unwrap();
+        assert!(cfg.asr_providers.online.contains_key("local-asr"));
+
+        // Localhost custom LLM provider is filtered from both `providers` and `customProviders`.
+        cfg.llm_catalog.providers.insert(
+            "ollama-local".to_string(),
+            super::super::layered::LlmProviderPortableConfig {
+                api_host: Some("http://localhost:11434/v1".to_string()),
+                ..Default::default()
+            },
+        );
+        cfg.llm_catalog.custom_providers = json!([
+            { "id": "ollama-local", "name": "Ollama", "strategy": "openai" },
+            { "id": "remote-custom", "name": "Remote", "strategy": "openai" }
+        ]);
+        cfg.llm_catalog.models.insert(
+            "m1".to_string(),
+            json!({
+                "id": "m1",
+                "metadata": { "maxOutputTokens": 8192, "tokenLimitKey": "max_completion_tokens" }
+            }),
+        );
+        let llm_entry = find_portable_entry_by_key("llm.providers").unwrap();
+        let exported_llm = (llm_entry.extract)(&cfg).unwrap();
+        assert!(exported_llm["providers"].get("ollama-local").is_none());
+        let custom_arr = exported_llm["customProviders"].as_array().unwrap();
+        assert_eq!(custom_arr.len(), 1);
+        assert_eq!(custom_arr[0]["id"], "remote-custom");
+        assert_eq!(
+            exported_llm["models"]["m1"]["metadata"]["maxOutputTokens"],
+            json!(8192)
+        );
+        assert_eq!(
+            exported_llm["models"]["m1"]["metadata"]["tokenLimitKey"],
+            json!("max_completion_tokens")
+        );
+
+        assert!((llm_entry.apply)(&mut cfg, &json!("invalid")).is_err());
     }
 }

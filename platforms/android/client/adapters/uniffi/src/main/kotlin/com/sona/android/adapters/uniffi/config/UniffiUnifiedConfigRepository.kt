@@ -6,6 +6,8 @@ import com.sona.android.application.recording.OnlineAsrProviderIds
 import com.sona.android.application.settings.AppLogLevel
 import com.sona.android.application.settings.LegacyAndroidSettingsSnapshot
 import com.sona.android.application.settings.LegacyAndroidSettingsSource
+import com.sona.android.application.settings.LegacyAppearanceSettingsPatch
+import com.sona.android.application.settings.LegacyGeneralSettingsPatch
 import com.sona.android.application.settings.ThemeMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -85,7 +87,7 @@ data class AsrProvidersPortableDto(
 data class TextProcessingPortableDto(
     val summaryEnabled: Boolean = true,
     val summaryTemplateId: String = "general",
-    val polishPresetId: String = "general",
+    val polishPresetId: String = "clean",
     val polishKeywords: String = "",
     val polishContext: String? = null,
     val polishScenario: String? = null,
@@ -105,7 +107,7 @@ data class TextProcessingPortableDto(
             return TextProcessingPortableDto(
                 summaryEnabled = obj["summaryEnabled"]?.jsonPrimitive?.booleanOrNull ?: true,
                 summaryTemplateId = obj["summaryTemplateId"]?.jsonPrimitive?.contentOrNull ?: "general",
-                polishPresetId = obj["polishPresetId"]?.jsonPrimitive?.contentOrNull ?: "general",
+                polishPresetId = obj["polishPresetId"]?.jsonPrimitive?.contentOrNull ?: "clean",
                 polishKeywords = obj["polishKeywords"]?.jsonPrimitive?.contentOrNull ?: "",
                 polishContext = obj["polishContext"]?.let { if (it is JsonNull) null else it.jsonPrimitive.contentOrNull },
                 polishScenario = obj["polishScenario"]?.let { if (it is JsonNull) null else it.jsonPrimitive.contentOrNull },
@@ -313,7 +315,7 @@ data class AsrSelectionsDto(
 
 data class EngineSelectionsDeviceDto(
     val asr: AsrSelectionsDto = AsrSelectionsDto(),
-    val llmActiveProvider: String? = "open_ai",
+    val llmActiveProvider: String? = "google_translate_free",
     val llmSelections: JsonObject = buildJsonObject {},
 ) {
     fun toJsonObject(): JsonObject = buildJsonObject {
@@ -327,8 +329,12 @@ data class EngineSelectionsDeviceDto(
             if (obj == null) return EngineSelectionsDeviceDto()
             return EngineSelectionsDeviceDto(
                 asr = AsrSelectionsDto.fromJsonObject(obj["asr"] as? JsonObject),
-                llmActiveProvider = obj["llmActiveProvider"]?.let {
-                    if (it is JsonNull) null else it.jsonPrimitive.contentOrNull
+                llmActiveProvider = if (obj.containsKey("llmActiveProvider")) {
+                    obj["llmActiveProvider"]?.let {
+                        if (it is JsonNull) null else it.jsonPrimitive.contentOrNull
+                    }
+                } else {
+                    "google_translate_free"
                 },
                 llmSelections = (obj["llmSelections"] as? JsonObject) ?: buildJsonObject {},
             )
@@ -489,10 +495,23 @@ class UniffiUnifiedConfigRepository internal constructor(
     suspend fun reload() {
         withContext(Dispatchers.IO) {
             mutex.withLock {
-                portableState.value = loadPortableFromBindingLocked()
-                deviceState.value = loadAndMigrateDeviceLocked()
+                reloadLocked()
             }
         }
+    }
+
+    internal suspend fun <T> withExclusiveAppConfigMutation(action: suspend () -> T): T =
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                action().also {
+                    reloadLocked()
+                }
+            }
+        }
+
+    private suspend fun reloadLocked() {
+        portableState.value = loadPortableFromBindingLocked()
+        deviceState.value = loadAndMigrateDeviceLocked()
     }
 
     suspend fun patchPortable(patch: JsonObject): PortableConfigDto {
@@ -630,16 +649,27 @@ class UniffiUnifiedConfigRepository internal constructor(
         val legacy = legacySettingsSource?.readIfPresent()
         val migrationPatch = buildLegacyMigrationPatch(loaded, legacy)
         val raw = bindings.patchDeviceJson(appDataDir, migrationPatch.toString())
-        return decodeDevice(raw)
+        val migrated = decodeDevice(raw)
+        if (migrated.android.datastoreMigrationVersion >= 1) {
+            runCatching { legacySettingsSource?.cleanupLegacyFiles() }
+        }
+        return migrated
     }
 
     private fun buildLegacyMigrationPatch(
         current: DeviceConfigDto,
         legacy: LegacyAndroidSettingsSnapshot?,
     ): JsonObject {
-        val appearance = legacy?.appearance
-        val general = legacy?.general
-        val resolvedLogLevel = general?.logLevel?.wireValue ?: defaultLogLevel.wireValue
+        val appearance = legacy?.appearancePatch ?: legacy?.appearance?.let(LegacyAppearanceSettingsPatch::fromFull)
+        val general = legacy?.generalPatch ?: legacy?.general?.let(LegacyGeneralSettingsPatch::fromFull)
+
+        val currentReading = current.android.readingPreferences
+        val nextReading = currentReading.copy(
+            textSize = appearance?.readingTextSize?.wireValue ?: currentReading.textSize,
+            lineSpacing = appearance?.readingLineSpacing?.wireValue ?: currentReading.lineSpacing,
+            showTimestamps = appearance?.readingShowTimestamps ?: currentReading.showTimestamps,
+            displayMode = appearance?.readingDisplayMode?.wireValue ?: currentReading.displayMode,
+        )
 
         val nextAndroid = current.android.copy(
             pureBlackDarkEnabled = appearance?.pureBlackDarkEnabled ?: current.android.pureBlackDarkEnabled,
@@ -648,14 +678,7 @@ class UniffiUnifiedConfigRepository internal constructor(
             customSeedColorArgb = appearance?.customSeedColorArgb ?: current.android.customSeedColorArgb,
             paletteStyle = appearance?.paletteStyle?.wireValue ?: current.android.paletteStyle,
             contrastLevel = appearance?.contrastLevel?.wireValue ?: current.android.contrastLevel,
-            readingPreferences = appearance?.readingPreferences?.let {
-                AndroidReadingPreferencesDto(
-                    textSize = it.textSize.wireValue,
-                    lineSpacing = it.lineSpacing.wireValue,
-                    showTimestamps = it.showTimestamps,
-                    displayMode = it.displayMode.wireValue,
-                )
-            } ?: current.android.readingPreferences,
+            readingPreferences = nextReading,
             ignoredUpdateVersionCode = general?.ignoredUpdateVersionCode ?: current.android.ignoredUpdateVersionCode,
             localModelRevision = if ((legacy?.localModelRevision ?: 0) > current.android.localModelRevision) {
                 legacy?.localModelRevision ?: current.android.localModelRevision
@@ -666,35 +689,52 @@ class UniffiUnifiedConfigRepository internal constructor(
         )
 
         val generalPatch = buildJsonObject {
-            if (appearance != null) {
+            appearance?.themeMode?.let { mode ->
                 put(
                     "theme",
-                    if (appearance.themeMode == ThemeMode.FOLLOW_SYSTEM) "auto" else appearance.themeMode.wireValue,
+                    if (mode == ThemeMode.FOLLOW_SYSTEM) "auto" else mode.wireValue,
                 )
             }
-            if (general != null) {
-                put("autoCheckUpdates", general.autoCheckUpdates)
-                put("logLevel", general.logLevel.wireValue)
-            } else if (defaultLogLevel != AppLogLevel.INFO && current.general.logLevel == "info") {
+            general?.autoCheckUpdates?.let { put("autoCheckUpdates", it) }
+            val resolvedLogLevel = general?.logLevel?.wireValue
+                ?: defaultLogLevel.takeIf { it != AppLogLevel.INFO && current.general.logLevel == "info" }?.wireValue
+            if (resolvedLogLevel != null) {
                 put("logLevel", resolvedLogLevel)
             }
         }
 
         val networkPatch = general?.let { gen ->
             buildJsonObject {
-                put("githubMirror", gen.githubMirror.wireValue)
-                put("githubCustomMirrorUrl", gen.githubCustomMirrorUrl.orEmpty())
-                put("huggingfaceMirror", gen.huggingfaceMirror.wireValue)
-                put("huggingfaceCustomMirrorUrl", gen.huggingfaceCustomMirrorUrl.orEmpty())
-                put("meteredDownloadPolicy", gen.meteredDownloadPolicy.wireValue)
-            }
+                gen.githubMirror?.let { put("githubMirror", it.wireValue) }
+                gen.githubCustomMirrorUrl?.let { put("githubCustomMirrorUrl", it) }
+                gen.huggingfaceMirror?.let { put("huggingfaceMirror", it.wireValue) }
+                gen.huggingfaceCustomMirrorUrl?.let { put("huggingfaceCustomMirrorUrl", it) }
+                gen.meteredDownloadPolicy?.let { put("meteredDownloadPolicy", it.wireValue) }
+            }.takeIf { it.isNotEmpty() }
         }
 
-        val hasLegacyAsr = legacy?.liveSelection != null || legacy?.batchSelection != null
+        val fallbackBatchProviderId = legacy?.selectedOnlineBatchProviderId
+            ?.let(OnlineAsrProviderIds::normalizeLegacyId)
+        val hasLegacyAsr = legacy?.liveSelection != null ||
+            legacy?.batchSelection != null ||
+            fallbackBatchProviderId != null
         val enginePatch = if (hasLegacyAsr) {
+            val migratedBatch = when {
+                legacy?.batchSelection != null -> legacy.batchSelection.toDto(AsrMode.BATCH)
+                fallbackBatchProviderId != null && current.engineSelections.asr.batch.providerId.isNullOrBlank() ->
+                    current.engineSelections.asr.batch.copy(
+                        engine = if (current.engineSelections.asr.batch.modelId.isNullOrBlank()) {
+                            "online"
+                        } else {
+                            current.engineSelections.asr.batch.engine
+                        },
+                        providerId = fallbackBatchProviderId,
+                    )
+                else -> current.engineSelections.asr.batch
+            }
             val nextAsr = current.engineSelections.asr.copy(
-                live = legacy.liveSelection?.toDto(AsrMode.STREAMING) ?: current.engineSelections.asr.live,
-                batch = legacy.batchSelection?.toDto(AsrMode.BATCH) ?: current.engineSelections.asr.batch,
+                live = legacy?.liveSelection?.toDto(AsrMode.STREAMING) ?: current.engineSelections.asr.live,
+                batch = migratedBatch,
             )
             buildJsonObject {
                 put("asr", nextAsr.toJsonObject())

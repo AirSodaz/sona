@@ -104,8 +104,14 @@ pub fn init(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         .app_log_dir()
         .unwrap_or_else(|_| app_local_data_dir.join("logs"));
 
+    let default_app_local_data_dir = app
+        .path()
+        .app_local_data_dir()
+        .unwrap_or_else(|_| app_local_data_dir.clone());
+
     let desktop_services = crate::services::DesktopServices::builder()
         .app_local_data_dir(app_local_data_dir.clone())
+        .credential_key_dir(default_app_local_data_dir)
         .app_log_dir(app_log_dir)
         .sqlite(sqlite_for_services)
         .event_emitter(event_emitter)

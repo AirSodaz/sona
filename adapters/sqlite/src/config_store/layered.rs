@@ -196,7 +196,12 @@ pub(crate) fn load_startup_projection(
         return Ok(Some(projection));
     }
 
-    super::app_config::load_startup_projection(conn)
+    Ok(
+        super::app_config::load_startup_projection(conn)?.map(|mut projection| {
+            projection.api_key.clear();
+            projection
+        }),
+    )
 }
 
 /// Keeps the legacy `app_config` shadow row synchronized during Phase 1 so existing Desktop/UniFFI

@@ -1,7 +1,7 @@
 use serde_json::Value;
 use sona_core::config::{
     ConfigError, DeviceConfig, DeviceConfigPatch, PortableConfig, PortableConfigPatch,
-    strip_config_credentials,
+    strip_config_credentials, strip_secret_keys_from_value,
 };
 use sona_core::runtime::serve::ServeStartupSettings;
 use sona_runtime_fs::SystemClock;
@@ -68,7 +68,14 @@ impl AppConfigService {
 
     pub fn save_stripped_legacy(&self, config: &Value) -> Result<(), String> {
         let mut sanitized = config.clone();
+        let saved_proxy = sanitized.get("networkProxy").cloned();
         strip_config_credentials(&mut sanitized);
+        strip_secret_keys_from_value(&mut sanitized);
+        if let Some(proxy) = saved_proxy
+            && let Some(obj) = sanitized.as_object_mut()
+        {
+            obj.insert("networkProxy".to_string(), proxy);
+        }
         self.run_context(|adapter| adapter.save_config(&sanitized))
     }
 

@@ -102,10 +102,12 @@ import com.sona.android.application.vocabulary.VocabularyConfigPort
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -143,14 +145,18 @@ class SonaAppContainer(context: Context) {
     ).also { logger ->
         UniffiMobileLoggerAdapter.setSink(logger::append)
         processScope.launch(Dispatchers.IO) {
-            try {
-                generalSettingsRepository.settings.collect { settings ->
-                    logger.applyLogLevel(settings.logLevel)
+            generalSettingsRepository.settings
+                .retryWhen { cause, _ ->
+                    if (cause is kotlinx.coroutines.CancellationException) {
+                        false
+                    } else {
+                        delay(1_000L)
+                        true
+                    }
                 }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-            }
+                .collect { settings ->
+                    runCatching { logger.applyLogLevel(settings.logLevel) }
+                }
         }
     }
     private val appUpdates = AndroidAppUpdateAdapter(appContext)

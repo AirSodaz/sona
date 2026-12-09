@@ -135,6 +135,7 @@ pub struct DesktopServicesBuilder {
     emitter: Option<Arc<dyn EventEmitterPort>>,
     history_state: Option<HistoryRepositoryState>,
     backup_state: Option<PreparedBackupImportState>,
+    credential_key_dir: Option<PathBuf>,
     credential_master_key_provider: Option<Arc<dyn MasterKeyProvider>>,
     audio: Option<Arc<AudioState>>,
     asr: Option<Arc<AsrState>>,
@@ -185,6 +186,11 @@ impl DesktopServicesBuilder {
 
     pub fn credential_master_key_provider(mut self, provider: Arc<dyn MasterKeyProvider>) -> Self {
         self.credential_master_key_provider = Some(provider);
+        self
+    }
+
+    pub fn credential_key_dir(mut self, path: PathBuf) -> Self {
+        self.credential_key_dir = Some(path);
         self
     }
 
@@ -243,15 +249,19 @@ impl DesktopServicesBuilder {
 
         let history_state = self.history_state.unwrap_or_default();
         let backup_state = self.backup_state.unwrap_or_default();
+        let credential_key_dir = self
+            .credential_key_dir
+            .unwrap_or_else(|| app_local_data_dir.clone());
         let key_provider: Arc<dyn MasterKeyProvider> =
             self.credential_master_key_provider.unwrap_or_else(|| {
                 #[cfg(test)]
                 {
+                    let _ = &credential_key_dir;
                     Arc::new(sona_sqlite::StaticMasterKeyProvider([0x42_u8; 32]))
                 }
                 #[cfg(not(test))]
                 {
-                    Arc::new(DesktopMasterKeyProvider::new(app_local_data_dir.clone()))
+                    Arc::new(DesktopMasterKeyProvider::new(credential_key_dir))
                 }
             });
 

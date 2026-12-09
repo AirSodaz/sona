@@ -955,6 +955,7 @@ mod tests {
                     updated_at_ms: 99,
                 },
             }],
+            restore_credentials: true,
         };
 
         SharedContextBackupStateRepository::new(path_arg(&destination_dir))

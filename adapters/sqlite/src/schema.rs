@@ -167,57 +167,73 @@ fn migrate_v18(tx: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
                     |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
                 )
                 .optional()?
-            && let Ok(raw_value) = serde_json::from_str::<serde_json::Value>(&raw_json)
-            && let Ok((portable, device)) = sona_core::config::split_flat_app_config(&raw_value)
         {
-            let portable_json = serde_json::to_string(&portable)
-                .map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?;
-            let device_json = serde_json::to_string(&device)
-                .map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?;
-            let projection = device.startup_projection();
-            tx.execute(
-                "INSERT INTO config_portable (id, payload_json, schema_version, updated_at)
-                 VALUES (1, ?1, ?2, ?3)
-                 ON CONFLICT(id) DO NOTHING",
-                rusqlite::params![
-                    portable_json,
-                    sona_core::config::CURRENT_LAYERED_CONFIG_VERSION,
-                    updated_at,
-                ],
-            )?;
-            tx.execute(
-                "INSERT INTO config_device (
-                    id, payload_json, schema_version, updated_at, http_server_enabled,
-                    http_server_host, http_server_port, http_server_max_concurrent,
-                    http_server_max_queue_size, http_server_max_upload_size_mb,
-                    http_server_job_ttl_minutes, http_server_max_streaming,
-                    http_server_ip_whitelist, gpu_acceleration
-                 )
-                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
-                 ON CONFLICT(id) DO NOTHING",
-                rusqlite::params![
-                    device_json,
-                    sona_core::config::CURRENT_LAYERED_CONFIG_VERSION,
-                    updated_at,
-                    projection.http_server_enabled as i64,
-                    projection.host,
-                    projection.port,
-                    projection.max_concurrent,
-                    projection.max_queue_size,
-                    projection.max_upload_size_mb,
-                    projection.job_ttl_minutes,
-                    projection.max_streaming,
-                    projection.ip_whitelist,
-                    projection.gpu_acceleration,
-                ],
-            )?;
+            match serde_json::from_str::<serde_json::Value>(&raw_json) {
+                Ok(raw_value) => match sona_core::config::split_flat_app_config(&raw_value) {
+                    Ok((portable, device)) => {
+                        let portable_json = serde_json::to_string(&portable).map_err(|err| {
+                            rusqlite::Error::ToSqlConversionFailure(Box::new(err))
+                        })?;
+                        let device_json = serde_json::to_string(&device).map_err(|err| {
+                            rusqlite::Error::ToSqlConversionFailure(Box::new(err))
+                        })?;
+                        let projection = device.startup_projection();
+                        tx.execute(
+                                "INSERT INTO config_portable (id, payload_json, schema_version, updated_at)
+                                 VALUES (1, ?1, ?2, ?3)
+                                 ON CONFLICT(id) DO NOTHING",
+                                rusqlite::params![
+                                    portable_json,
+                                    sona_core::config::CURRENT_LAYERED_CONFIG_VERSION,
+                                    updated_at,
+                                ],
+                            )?;
+                        tx.execute(
+                                "INSERT INTO config_device (
+                                    id, payload_json, schema_version, updated_at, http_server_enabled,
+                                    http_server_host, http_server_port, http_server_max_concurrent,
+                                    http_server_max_queue_size, http_server_max_upload_size_mb,
+                                    http_server_job_ttl_minutes, http_server_max_streaming,
+                                    http_server_ip_whitelist, gpu_acceleration
+                                 )
+                                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                                 ON CONFLICT(id) DO NOTHING",
+                                rusqlite::params![
+                                    device_json,
+                                    sona_core::config::CURRENT_LAYERED_CONFIG_VERSION,
+                                    updated_at,
+                                    projection.http_server_enabled as i64,
+                                    projection.host,
+                                    projection.port,
+                                    projection.max_concurrent,
+                                    projection.max_queue_size,
+                                    projection.max_upload_size_mb,
+                                    projection.job_ttl_minutes,
+                                    projection.max_streaming,
+                                    projection.ip_whitelist,
+                                    projection.gpu_acceleration,
+                                ],
+                            )?;
+                    }
+                    Err(err) => {
+                        log::warn!(
+                            "[SQLite v18 migration] Failed to split legacy app_config row: {err}"
+                        );
+                    }
+                },
+                Err(err) => {
+                    log::warn!(
+                        "[SQLite v18 migration] Failed to parse legacy app_config JSON: {err}"
+                    );
+                }
+            }
         }
     }
 
     if has_table(tx, "sync_outbox")? {
         let mut stmt = tx.prepare_cached(
             "DELETE FROM sync_outbox
-             WHERE entity_kind IN ('\"Setting\"', 'Setting', 'setting')
+             WHERE entity_kind IN ('\"setting\"', '\"Setting\"', 'Setting', 'setting')
                AND entity_id = ?1",
         )?;
         for entity_id in sona_core::config::RETIRED_SETTING_ENTITY_IDS {
@@ -229,7 +245,7 @@ fn migrate_v18(tx: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
         let mut stmt = tx.prepare_cached(
             "UPDATE sync_conflicts
              SET resolved_at = 0
-             WHERE entity_kind IN ('\"Setting\"', 'Setting', 'setting')
+             WHERE entity_kind IN ('\"setting\"', '\"Setting\"', 'Setting', 'setting')
                AND entity_id = ?1
                AND resolved_at IS NULL",
         )?;
@@ -2915,15 +2931,15 @@ mod tests {
         tx.execute(
             "INSERT INTO sync_outbox (operation_id, entity_kind, entity_id, field_name, operation_json, created_at)
              VALUES
-                ('op-retired', '\"Setting\"', 'app-config::language', 'value', '{}', 100),
-                ('op-active', '\"Setting\"', 'app-config::polishKeywords', 'value', '{}', 101)",
+                ('op-retired', '\"setting\"', 'app-config::language', 'value', '{}', 100),
+                ('op-active', '\"setting\"', 'app-config::polishKeywords', 'value', '{}', 101)",
             [],
         )
         .unwrap();
 
         tx.execute(
             "INSERT INTO sync_conflicts (conflict_id, entity_kind, entity_id, field_name, conflict_json, created_at, resolved_at)
-             VALUES ('c-retired', '\"Setting\"', 'app-config::asr.selections', 'value', '{}', 100, NULL)",
+             VALUES ('c-retired', '\"setting\"', 'app-config::asr.selections', 'value', '{}', 100, NULL)",
             [],
         )
         .unwrap();

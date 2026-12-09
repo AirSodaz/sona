@@ -70,14 +70,13 @@ impl BackupStateRepository for DesktopBackupStateRepository {
             let local_creds = credentials
                 .list_records_sync()
                 .map_err(|err| BackupError::State(err.to_string()))?;
-            if !local_creds.is_empty() {
-                dataset.credentials = local_creds;
-            }
+            dataset.credentials = local_creds;
         }
         Ok(dataset)
     }
 
     fn replace_all(&self, dataset: BackupRestoreDataset) -> Result<BackupApplyResult, BackupError> {
+        let restore_credentials = dataset.restore_credentials;
         let restored_credentials = dataset.credentials;
         let mut clean_state = dataset.config_state;
         if let Ok(mut raw) =
@@ -88,12 +87,16 @@ impl BackupStateRepository for DesktopBackupStateRepository {
                 clean_state.base_config_json = cleaned_json;
             }
         }
-        let prepared_sealed = if let Some(credentials) = &self.credentials {
-            Some(
-                credentials
-                    .seal_records_sync(&restored_credentials)
-                    .map_err(|err| BackupError::State(err.to_string()))?,
-            )
+        let prepared_sealed = if restore_credentials {
+            if let Some(credentials) = &self.credentials {
+                Some(
+                    credentials
+                        .seal_records_sync(&restored_credentials)
+                        .map_err(|err| BackupError::State(err.to_string()))?,
+                )
+            } else {
+                None
+            }
         } else {
             None
         };
@@ -106,10 +109,11 @@ impl BackupStateRepository for DesktopBackupStateRepository {
             automation: dataset.automation,
             analytics_content: dataset.analytics_content,
             credentials: Vec::new(),
+            restore_credentials,
         };
         self.inner
             .replace_all_with_tx_hook(sanitized_dataset, |tx| {
-                if let Some(sealed) = prepared_sealed.as_deref() {
+                if restore_credentials && let Some(sealed) = prepared_sealed.as_deref() {
                     DesktopCredentialStore::replace_records_in_tx(tx, sealed)?;
                 }
                 Ok(())
@@ -568,6 +572,7 @@ mod tests {
                     updated_at_ms: 200,
                 },
             }],
+            restore_credentials: true,
         };
 
         repo.replace_all(restore_dataset).unwrap();
@@ -601,6 +606,79 @@ mod tests {
             !serde_json::to_string(&app_cfg)
                 .unwrap()
                 .contains("emby-restored")
+        );
+
+        // Restoring with restore_credentials=false preserves existing local credentials
+        let preserve_dataset = BackupRestoreDataset {
+            import_id: "restore-preserve-creds".to_string(),
+            manifest: sona_core::backup::BackupManifest {
+                schema_version: sona_core::backup::BACKUP_SCHEMA_VERSION,
+                created_at: "2026-12-09T00:00:00.000Z".to_string(),
+                app_version: "0.10.8".to_string(),
+                history_mode: sona_core::backup::BACKUP_HISTORY_MODE.to_string(),
+                encrypted: false,
+                has_credentials: false,
+                scopes: sona_core::backup::BackupManifestScopes {
+                    config: true,
+                    workspace: true,
+                    history: true,
+                    automation: true,
+                    analytics: true,
+                    credentials: false,
+                },
+                counts: sona_core::backup::BackupManifestCounts {
+                    tags: 0,
+                    history_items: 0,
+                    transcript_files: 0,
+                    summary_files: 0,
+                    automation_rules: 0,
+                    automation_processed_entries: 0,
+                    analytics_files: 1,
+                    credentials: 0,
+                },
+            },
+            config_state: sona_core::config::AppConfigStoredState {
+                base_config_json: serde_json::json!({}).to_string(),
+                library: sona_core::config::AppConfigLibrary::default(),
+                config_version: sona_core::config::CURRENT_CONFIG_VERSION,
+                updated_at: 300,
+                startup_projection: sona_core::config::AppConfigStartupProjection {
+                    http_server_enabled: false,
+                    host: "127.0.0.1".to_string(),
+                    port: 14200,
+                    api_key: String::new(),
+                    max_concurrent: 2,
+                    max_queue_size: 100,
+                    max_upload_size_mb: 50,
+                    job_ttl_minutes: 60,
+                    max_streaming: 4,
+                    ip_whitelist: "localhost".to_string(),
+                    gpu_acceleration: "auto".to_string(),
+                },
+            },
+            tags: Vec::new(),
+            history: HistoryBackupSnapshot {
+                items: Vec::new(),
+                transcript_files: Vec::new(),
+                summary_files: Vec::new(),
+                snapshot_files: Vec::new(),
+            },
+            automation: sona_core::automation::repository::AutomationRepositoryState::default(),
+            analytics_content: "[]".to_string(),
+            credentials: Vec::new(),
+            restore_credentials: false,
+        };
+        repo.replace_all(preserve_dataset).unwrap();
+        assert_eq!(
+            credentials
+                .get_fields_sync(
+                    sona_core::sync::CredentialCategory::MediaServer,
+                    "srv-restored"
+                )
+                .unwrap()
+                .and_then(|f| f.get("apiKey").cloned())
+                .as_deref(),
+            Some("emby-restored")
         );
     }
 }

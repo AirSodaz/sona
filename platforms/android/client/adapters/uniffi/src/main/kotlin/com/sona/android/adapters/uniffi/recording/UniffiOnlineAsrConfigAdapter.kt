@@ -70,6 +70,7 @@ class UniffiOnlineAsrConfigAdapter internal constructor(
                 val updatedOnline = transformOnlineMap(
                     existingOnline = JsonObject(current.asrProviders.online),
                     normalizedId = normalizedId,
+                    emitNullDeletions = true,
                     transform = transform,
                 )
                 buildJsonObject {
@@ -88,7 +89,12 @@ class UniffiOnlineAsrConfigAdapter internal constructor(
             val existingAsr = sonaConfig["asr"] as? JsonObject ?: defaultAsrObject()
             val existingProviders = existingAsr["providers"] as? JsonObject ?: buildJsonObject {}
             val existingOnline = existingProviders["online"] as? JsonObject ?: buildJsonObject {}
-            val updatedOnline = transformOnlineMap(existingOnline, normalizedId, transform)
+            val updatedOnline = transformOnlineMap(
+                existingOnline = existingOnline,
+                normalizedId = normalizedId,
+                emitNullDeletions = false,
+                transform = transform,
+            )
             val updatedProviders = buildJsonObject {
                 existingProviders.forEach { (key, value) ->
                     if (key != "online") put(key, value)
@@ -116,6 +122,7 @@ class UniffiOnlineAsrConfigAdapter internal constructor(
     private fun transformOnlineMap(
         existingOnline: JsonObject,
         normalizedId: String,
+        emitNullDeletions: Boolean,
         transform: (OnlineAsrProviderConfig) -> OnlineAsrProviderConfig,
     ): JsonObject {
         val legacyEntry = existingOnline.entries
@@ -144,6 +151,7 @@ class UniffiOnlineAsrConfigAdapter internal constructor(
                 serializeProviderConfig(
                     existingObj = existingProviderObj,
                     config = updatedConfig,
+                    emitNullDeletions = emitNullDeletions,
                 ),
             )
         }
@@ -208,6 +216,7 @@ private fun parseProviderConfig(obj: JsonObject): OnlineAsrProviderConfig {
 private fun serializeProviderConfig(
     existingObj: JsonObject?,
     config: OnlineAsrProviderConfig,
+    emitNullDeletions: Boolean,
 ): JsonObject = buildJsonObject {
     existingObj?.forEach { (key, value) ->
         if (
@@ -217,6 +226,15 @@ private fun serializeProviderConfig(
             !(value is JsonPrimitive && value.isString)
         ) {
             put(key, value)
+        } else if (
+            emitNullDeletions &&
+            key !in KNOWN_ONLINE_ASR_KEYS &&
+            value !is JsonNull &&
+            value is JsonPrimitive &&
+            value.isString &&
+            config.extraFields[key]?.trim().isNullOrEmpty()
+        ) {
+            put(key, JsonNull)
         }
     }
     config.model?.trim()?.takeIf(String::isNotEmpty)?.let { put("model", it) }
@@ -226,7 +244,6 @@ private fun serializeProviderConfig(
     config.streamingResourceId?.trim()?.takeIf(String::isNotEmpty)?.let { put("streamingResourceId", it) }
     config.addedModels
         ?.mapNotNull { it.trim().takeIf(String::isNotEmpty) }
-        ?.takeIf { it.isNotEmpty() }
         ?.let { models ->
             put(
                 "addedModels",

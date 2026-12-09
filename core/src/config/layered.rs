@@ -304,66 +304,69 @@ impl PortableConfig {
     }
 
     pub fn apply_patch(&mut self, patch: &PortableConfigPatch) -> Result<(), ConfigError> {
+        let mut candidate = self.clone();
         match &patch.asr_providers {
             PatchField::Unchanged => {}
             PatchField::Clear => {
-                self.asr_providers = AsrProvidersPortableConfig::default();
+                candidate.asr_providers = AsrProvidersPortableConfig::default();
             }
             PatchField::Set(next) => {
                 let mut merged = next.clone();
-                merge_missing_extra(&mut merged.extra, &self.asr_providers.extra);
+                merge_missing_extra(&mut merged.extra, &candidate.asr_providers.extra);
                 for (id, provider) in &mut merged.online {
-                    if let Some(prev_provider) = self.asr_providers.online.get(id) {
+                    if let Some(prev_provider) = candidate.asr_providers.online.get(id) {
                         merge_missing_extra(&mut provider.extra, &prev_provider.extra);
                     }
                 }
-                self.asr_providers = merged;
+                candidate.asr_providers = merged;
             }
         }
         match &patch.llm_catalog {
             PatchField::Unchanged => {}
             PatchField::Clear => {
-                self.llm_catalog = LlmCatalogPortableConfig::default();
+                candidate.llm_catalog = LlmCatalogPortableConfig::default();
             }
             PatchField::Set(next) => {
                 let mut merged = next.clone();
-                merge_missing_extra(&mut merged.extra, &self.llm_catalog.extra);
+                merge_missing_extra(&mut merged.extra, &candidate.llm_catalog.extra);
                 for (id, provider) in &mut merged.providers {
-                    if let Some(prev_provider) = self.llm_catalog.providers.get(id) {
+                    if let Some(prev_provider) = candidate.llm_catalog.providers.get(id) {
                         merge_missing_extra(&mut provider.extra, &prev_provider.extra);
                     }
                 }
-                self.llm_catalog = merged;
+                candidate.llm_catalog = merged;
             }
         }
         if let Some(tp) = &patch.text_processing {
             tp.summary_enabled
-                .apply_with_default(&mut self.text_processing.summary_enabled, || true);
+                .apply_with_default(&mut candidate.text_processing.summary_enabled, || true);
             tp.summary_template_id
-                .apply_with_default(&mut self.text_processing.summary_template_id, || {
+                .apply_with_default(&mut candidate.text_processing.summary_template_id, || {
                     DEFAULT_SUMMARY_TEMPLATE_ID.to_string()
                 });
             tp.polish_preset_id
-                .apply_with_default(&mut self.text_processing.polish_preset_id, || {
+                .apply_with_default(&mut candidate.text_processing.polish_preset_id, || {
                     DEFAULT_POLISH_PRESET_ID.to_string()
                 });
             tp.polish_keywords
-                .apply_with_default(&mut self.text_processing.polish_keywords, String::new);
+                .apply_with_default(&mut candidate.text_processing.polish_keywords, String::new);
             tp.polish_context
-                .apply_option(&mut self.text_processing.polish_context);
+                .apply_option(&mut candidate.text_processing.polish_context);
             tp.polish_scenario
-                .apply_option(&mut self.text_processing.polish_scenario);
+                .apply_option(&mut candidate.text_processing.polish_scenario);
         }
         if let Some(ms) = &patch.media_servers {
             ms.servers
-                .apply_with_default(&mut self.media_servers.servers, Vec::new);
+                .apply_with_default(&mut candidate.media_servers.servers, Vec::new);
             ms.active_media_server_id
-                .apply_option(&mut self.media_servers.active_media_server_id);
+                .apply_option(&mut candidate.media_servers.active_media_server_id);
         }
         patch
             .dictionary_content
-            .apply_with_default(&mut self.dictionary_content, String::new);
-        self.normalize_and_validate()
+            .apply_with_default(&mut candidate.dictionary_content, String::new);
+        candidate.normalize_and_validate()?;
+        *self = candidate;
+        Ok(())
     }
 
     pub fn normalize_and_validate(&mut self) -> Result<(), ConfigError> {
@@ -382,12 +385,16 @@ impl PortableConfig {
             strip_secret_keys_from_value(model);
         }
 
-        // Deduplicate model_order preserving original order and filtering empty IDs.
+        // Deduplicate model_order preserving original order, trimming whitespace, and filtering empty IDs.
         let mut seen = BTreeSet::new();
-        self.llm_catalog.model_order.retain(|id| {
+        let mut trimmed_order = Vec::with_capacity(self.llm_catalog.model_order.len());
+        for id in &self.llm_catalog.model_order {
             let trimmed = id.trim();
-            !trimmed.is_empty() && seen.insert(trimmed.to_string())
-        });
+            if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+                trimmed_order.push(trimmed.to_string());
+            }
+        }
+        self.llm_catalog.model_order = trimmed_order;
 
         // Normalize text processing defaults & legacy enum wrappers.
         self.text_processing.summary_template_id =
@@ -926,7 +933,12 @@ pub struct TranscriptionDevicePatch {
     pub batch_language: PatchField<String>,
     #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
     pub enable_timeline: PatchField<bool>,
-    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    #[serde(
+        default,
+        rename = "enableITN",
+        alias = "enableItn",
+        skip_serializing_if = "PatchField::is_unchanged"
+    )]
     pub enable_itn: PatchField<bool>,
     #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
     pub batch_vad_enabled: PatchField<bool>,
@@ -1212,95 +1224,112 @@ pub struct DeviceConfigPatch {
 
 impl DeviceConfig {
     pub fn apply_patch(&mut self, patch: &DeviceConfigPatch) -> Result<(), ConfigError> {
+        let mut candidate = self.clone();
         if let Some(general) = &patch.general {
             general
                 .app_language
-                .apply_with_default(&mut self.general.app_language, || {
+                .apply_with_default(&mut candidate.general.app_language, || {
                     AppLanguagePreference::Auto
                 });
             general
                 .theme
-                .apply_with_default(&mut self.general.theme, || AppTheme::Auto);
+                .apply_with_default(&mut candidate.general.theme, || AppTheme::Auto);
             general
                 .auto_check_updates
-                .apply_with_default(&mut self.general.auto_check_updates, || true);
+                .apply_with_default(&mut candidate.general.auto_check_updates, || true);
             general
                 .log_level
-                .apply_with_default(&mut self.general.log_level, || AppLogLevel::Info);
+                .apply_with_default(&mut candidate.general.log_level, || AppLogLevel::Info);
         }
         if let Some(network) = &patch.network {
-            network
-                .network_proxy
-                .apply_with_default(&mut self.network.network_proxy, NetworkProxyConfig::default);
+            network.network_proxy.apply_with_default(
+                &mut candidate.network.network_proxy,
+                NetworkProxyConfig::default,
+            );
             network
                 .github_mirror
-                .apply_with_default(&mut self.network.github_mirror, || "auto".to_string());
+                .apply_with_default(&mut candidate.network.github_mirror, || "auto".to_string());
             network
                 .github_custom_mirror_url
-                .apply_with_default(&mut self.network.github_custom_mirror_url, String::new);
+                .apply_with_default(&mut candidate.network.github_custom_mirror_url, String::new);
             network
                 .huggingface_mirror
-                .apply_with_default(&mut self.network.huggingface_mirror, || "auto".to_string());
-            network
-                .huggingface_custom_mirror_url
-                .apply_with_default(&mut self.network.huggingface_custom_mirror_url, String::new);
+                .apply_with_default(&mut candidate.network.huggingface_mirror, || {
+                    "auto".to_string()
+                });
+            network.huggingface_custom_mirror_url.apply_with_default(
+                &mut candidate.network.huggingface_custom_mirror_url,
+                String::new,
+            );
             network
                 .metered_download_policy
-                .apply_with_default(&mut self.network.metered_download_policy, || {
+                .apply_with_default(&mut candidate.network.metered_download_policy, || {
                     "ask".to_string()
                 });
         }
         if let Some(tx) = &patch.transcription {
             tx.language
-                .apply_with_default(&mut self.transcription.language, || "auto".to_string());
+                .apply_with_default(&mut candidate.transcription.language, || "auto".to_string());
             tx.live_language
-                .apply_option(&mut self.transcription.live_language);
+                .apply_option(&mut candidate.transcription.live_language);
             tx.batch_language
-                .apply_with_default(&mut self.transcription.batch_language, || {
+                .apply_with_default(&mut candidate.transcription.batch_language, || {
                     "auto".to_string()
                 });
             tx.enable_timeline
-                .apply_with_default(&mut self.transcription.enable_timeline, || false);
+                .apply_with_default(&mut candidate.transcription.enable_timeline, || false);
             tx.enable_itn
-                .apply_with_default(&mut self.transcription.enable_itn, || true);
+                .apply_with_default(&mut candidate.transcription.enable_itn, || true);
             tx.batch_vad_enabled
-                .apply_with_default(&mut self.transcription.batch_vad_enabled, || true);
+                .apply_with_default(&mut candidate.transcription.batch_vad_enabled, || true);
             tx.live_vad_buffer_size
-                .apply_with_default(&mut self.transcription.live_vad_buffer_size, || 5.0);
+                .apply_with_default(&mut candidate.transcription.live_vad_buffer_size, || 5.0);
             tx.batch_vad_buffer_size
-                .apply_with_default(&mut self.transcription.batch_vad_buffer_size, || 5.0);
+                .apply_with_default(&mut candidate.transcription.batch_vad_buffer_size, || 5.0);
             tx.max_concurrent
-                .apply_with_default(&mut self.transcription.max_concurrent, || 2);
+                .apply_with_default(&mut candidate.transcription.max_concurrent, || 2);
             tx.translation_language
-                .apply_with_default(&mut self.transcription.translation_language, || {
+                .apply_with_default(&mut candidate.transcription.translation_language, || {
                     "zh".to_string()
                 });
             tx.llm_request_timeout_seconds
-                .apply_option(&mut self.transcription.llm_request_timeout_seconds);
+                .apply_option(&mut candidate.transcription.llm_request_timeout_seconds);
         }
         if let Some(sel) = &patch.engine_selections {
-            sel.asr
-                .apply_with_default(&mut self.engine_selections.asr, AppAsrSelections::default);
+            sel.asr.apply_with_default(
+                &mut candidate.engine_selections.asr,
+                AppAsrSelections::default,
+            );
             sel.llm_active_provider
-                .apply_option(&mut self.engine_selections.llm_active_provider);
-            sel.llm_selections
-                .apply_with_default(&mut self.engine_selections.llm_selections, BTreeMap::new);
+                .apply_option(&mut candidate.engine_selections.llm_active_provider);
+            sel.llm_selections.apply_with_default(
+                &mut candidate.engine_selections.llm_selections,
+                BTreeMap::new,
+            );
         }
         if let Some(local_models) = &patch.local_models {
-            apply_local_models_patch(&mut self.local_models, local_models);
+            apply_local_models_patch(&mut candidate.local_models, local_models);
         }
         if let Some(desktop) = &patch.desktop {
-            apply_desktop_patch(&mut self.desktop, desktop);
+            apply_desktop_patch(&mut candidate.desktop, desktop);
         }
         patch
             .android
-            .apply_with_default(&mut self.android, AndroidDeviceConfig::default);
-        self.normalize_and_validate()
+            .apply_with_default(&mut candidate.android, AndroidDeviceConfig::default);
+        candidate.normalize_and_validate()?;
+        *self = candidate;
+        Ok(())
     }
 
     pub fn normalize_and_validate(&mut self) -> Result<(), ConfigError> {
         strip_secret_keys_from_map(&mut self.extra);
         strip_secret_keys_from_map(&mut self.desktop.extra);
+        for val in self.engine_selections.llm_selections.values_mut() {
+            strip_secret_keys_from_value(val);
+        }
+        if let Some(emby_settings) = self.desktop.emby_processing_settings.as_mut() {
+            strip_secret_keys_from_value(emby_settings);
+        }
         self.extra.remove("httpServerApiKey");
         self.extra.remove("http_server_api_key");
         self.desktop.extra.remove("httpServerApiKey");
@@ -1378,6 +1407,7 @@ fn merge_missing_extra(target: &mut BTreeMap<String, Value>, previous: &BTreeMap
     for (key, value) in previous {
         target.entry(key.clone()).or_insert_with(|| value.clone());
     }
+    target.retain(|_, v| !v.is_null());
 }
 
 fn apply_local_models_patch(target: &mut LocalModelsDeviceConfig, patch: &LocalModelsDevicePatch) {
@@ -1757,9 +1787,11 @@ pub(crate) fn normalize_id_string(raw: &str) -> Option<String> {
             .and_then(Value::as_str)
     {
         let inner = inner.trim();
-        if !inner.is_empty() {
-            return Some(inner.to_string());
-        }
+        return if inner.is_empty() {
+            None
+        } else {
+            Some(inner.to_string())
+        };
     }
     Some(trimmed.to_string())
 }
@@ -1770,6 +1802,22 @@ pub(crate) fn unwrap_app_config_payload(raw: &Value) -> &Value {
         .or_else(|| raw.get("sona_config").filter(|v| v.is_object()))
         .or_else(|| raw.get("config").filter(|v| v.is_object()))
         .unwrap_or(raw)
+}
+
+pub(crate) fn unwrap_app_config_payload_mut(raw: &mut Value) -> &mut Value {
+    let key = if raw.get("sona-config").is_some_and(Value::is_object) {
+        Some("sona-config")
+    } else if raw.get("sona_config").is_some_and(Value::is_object) {
+        Some("sona_config")
+    } else if raw.get("config").is_some_and(Value::is_object) {
+        Some("config")
+    } else {
+        None
+    };
+    match key {
+        Some(k) => raw.get_mut(k).expect("checked object"),
+        None => raw,
+    }
 }
 
 /// Splits a legacy flat `app_config` JSON (or a layered `{ "portable": ..., "device": ... }` archive)
@@ -1783,7 +1831,9 @@ pub fn split_flat_app_config(raw: &Value) -> Result<(PortableConfig, DeviceConfi
         });
     };
 
-    if obj.contains_key("portable") || obj.contains_key("device") {
+    if obj.get("portable").is_some_and(Value::is_object)
+        || obj.get("device").is_some_and(Value::is_object)
+    {
         let mut portable: PortableConfig = obj
             .get("portable")
             .cloned()
@@ -1805,8 +1855,15 @@ pub fn split_flat_app_config(raw: &Value) -> Result<(PortableConfig, DeviceConfi
 
     // Parse via the existing tolerant `AppConfig` schema after stripping secret fields
     // and handling a couple of historical aliases.
+    // Preserve `networkProxy` (including its `password` field) since proxy auth is not stored in `LocalCredentialStorePort`.
+    let saved_network_proxy = obj.get("networkProxy").cloned();
     let mut sanitized = Value::Object(obj.clone());
     strip_secret_keys_from_value(&mut sanitized);
+    if let Some(proxy) = saved_network_proxy
+        && let Some(map) = sanitized.as_object_mut()
+    {
+        map.insert("networkProxy".to_string(), proxy);
+    }
     if let Some(map) = sanitized.as_object_mut() {
         // Flatten any legacy {"Builtin": id} / {"Custom": id} template/preset values.
         for key in ["summaryTemplateId", "polishPresetId"] {
@@ -1856,6 +1913,23 @@ pub fn split_flat_app_config(raw: &Value) -> Result<(PortableConfig, DeviceConfi
         let providers_val = serde_json::to_value(providers).map_err(ConfigError::Json)?;
         portable.asr_providers =
             serde_json::from_value(providers_val).map_err(ConfigError::Json)?;
+        for (legacy_key, canonical_id) in [
+            ("volcengineDoubao", "volcengine-doubao"),
+            ("volcengine_doubao", "volcengine-doubao"),
+            ("groqWhisper", "groq-whisper"),
+            ("groq_whisper", "groq-whisper"),
+        ] {
+            if let Some(legacy_val) = portable.asr_providers.extra.remove(legacy_key)
+                && !portable.asr_providers.online.contains_key(canonical_id)
+                && let Ok(parsed_provider) =
+                    serde_json::from_value::<OnlineAsrProviderPortableConfig>(legacy_val)
+            {
+                portable
+                    .asr_providers
+                    .online
+                    .insert(canonical_id.to_string(), parsed_provider);
+            }
+        }
     }
 
     if let Some(llm_val) = &typed.llm_settings
@@ -1945,6 +2019,15 @@ pub fn split_flat_app_config(raw: &Value) -> Result<(PortableConfig, DeviceConfi
         device.general.log_level = v;
     }
 
+    if let Some(legacy_mirror) = typed.model_download_mirror.as_deref() {
+        let prefs = crate::network::MirrorPreferences::from_legacy_mirror(legacy_mirror);
+        if typed.github_mirror.is_none() {
+            device.network.github_mirror = prefs.github_mirror.as_str().to_string();
+        }
+        if typed.huggingface_mirror.is_none() {
+            device.network.huggingface_mirror = prefs.huggingface_mirror.as_str().to_string();
+        }
+    }
     if let Some(v) = typed.network_proxy {
         device.network.network_proxy = v;
     }
@@ -2508,7 +2591,7 @@ pub(crate) fn strip_secret_keys_from_map(map: &mut BTreeMap<String, Value>) {
     }
 }
 
-pub(crate) fn strip_secret_keys_from_value(value: &mut Value) {
+pub fn strip_secret_keys_from_value(value: &mut Value) {
     match value {
         Value::Object(map) => {
             map.retain(|key, _| !is_credential_field_key(key));
@@ -2813,5 +2896,149 @@ mod tests {
                 "device config leaked {secret}: {device_json}"
             );
         }
+    }
+
+    #[test]
+    fn patches_are_atomic_preserve_enable_itn_and_delete_null_extra_keys() {
+        let mut portable = PortableConfig::default();
+        let mut initial_extra = BTreeMap::new();
+        initial_extra.insert("customRegion".to_string(), json!("cn-east"));
+        initial_extra.insert("keepMe".to_string(), json!("yes"));
+        portable.asr_providers.online.insert(
+            "volcengine-doubao".to_string(),
+            OnlineAsrProviderPortableConfig {
+                model: Some("seed-asr".to_string()),
+                extra: initial_extra,
+                ..Default::default()
+            },
+        );
+        portable.media_servers.servers.push(MediaServerMetadata {
+            id: "srv-1".to_string(),
+            name: "Home".to_string(),
+            server_type: MediaServerType::Emby,
+            server_url: "https://emby.local".to_string(),
+            username: None,
+            admin_user_id: None,
+            allow_invalid_certs: false,
+            created_at: 0,
+            updated_at: 0,
+        });
+
+        // Invalid mediaServers patch must roll back earlier fields atomically.
+        let invalid_patch: PortableConfigPatch = serde_json::from_value(json!({
+            "dictionaryContent": "- ShouldRollback",
+            "mediaServers": {
+                "servers": [{
+                    "id": "bad",
+                    "name": "Bad",
+                    "serverType": "emby",
+                    "serverUrl": "   "
+                }]
+            }
+        }))
+        .unwrap();
+        assert!(portable.apply_patch(&invalid_patch).is_err());
+        assert_eq!(portable.dictionary_content, "");
+        assert_eq!(portable.media_servers.servers[0].id, "srv-1");
+
+        // Null in extra explicitly deletes that key while omitting another key preserves it.
+        let delete_extra_patch: PortableConfigPatch = serde_json::from_value(json!({
+            "asrProviders": {
+                "online": {
+                    "volcengine-doubao": {
+                        "model": "seed-asr",
+                        "customRegion": null
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        portable.apply_patch(&delete_extra_patch).unwrap();
+        let volc = portable
+            .asr_providers
+            .online
+            .get("volcengine-doubao")
+            .unwrap();
+        assert!(!volc.extra.contains_key("customRegion"));
+        assert_eq!(
+            volc.extra.get("keepMe").and_then(Value::as_str),
+            Some("yes")
+        );
+
+        // enableITN alias works on TranscriptionDevicePatch
+        let mut device = DeviceConfig::default();
+        assert!(device.transcription.enable_itn);
+        let dev_patch: DeviceConfigPatch = serde_json::from_value(json!({
+            "transcription": { "enableITN": false }
+        }))
+        .unwrap();
+        device.apply_patch(&dev_patch).unwrap();
+        assert!(!device.transcription.enable_itn);
+    }
+
+    #[test]
+    fn split_flat_app_config_preserves_proxy_password_migrates_mirror_and_folds_legacy_asr() {
+        let raw = json!({
+            "device": "desktop-flag-not-an-object",
+            "modelDownloadMirror": "direct",
+            "networkProxy": {
+                "mode": "custom",
+                "url": "http://127.0.0.1:7890",
+                "username": "alice",
+                "password": "proxy-secret-password"
+            },
+            "llmSettings": {
+                "models": {
+                    "gpt-4o": {
+                        "id": "gpt-4o",
+                        "provider": "openai",
+                        "model": "gpt-4o",
+                        "metadata": {
+                            "maxOutputTokens": 4096,
+                            "tokenLimitKey": "max_completion_tokens"
+                        }
+                    }
+                }
+            },
+            "asr": {
+                "providers": {
+                    "volcengineDoubao": { "model": "seed-asr", "apiKey": "secret-volc" }
+                }
+            }
+        });
+
+        let (portable, device) = split_flat_app_config(&raw).unwrap();
+        assert_eq!(
+            device.network.network_proxy.password.as_deref(),
+            Some("proxy-secret-password")
+        );
+        assert_eq!(device.network.github_mirror, "direct");
+        assert_eq!(device.network.huggingface_mirror, "direct");
+        assert_eq!(
+            device.extra.get("device").and_then(Value::as_str),
+            Some("desktop-flag-not-an-object")
+        );
+        assert_eq!(
+            portable.llm_catalog.models["gpt-4o"]["metadata"]["maxOutputTokens"],
+            json!(4096)
+        );
+        assert_eq!(
+            portable.llm_catalog.models["gpt-4o"]["metadata"]["tokenLimitKey"],
+            json!("max_completion_tokens")
+        );
+        assert_eq!(
+            portable
+                .asr_providers
+                .online
+                .get("volcengine-doubao")
+                .and_then(|p| p.model.as_deref()),
+            Some("seed-asr")
+        );
+        assert!(
+            !portable
+                .asr_providers
+                .extra
+                .contains_key("volcengineDoubao")
+        );
     }
 }

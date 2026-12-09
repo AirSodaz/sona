@@ -50,6 +50,10 @@ class AndroidBatchCredentialRepository internal constructor(
     @Volatile
     private var legacyMigrationComplete = legacyStreamingCredential == null
 
+    internal suspend fun closeAndAwait() {
+        (store as? BatchCredentialDataStore)?.closeAndAwait()
+    }
+
     override val configuration: Flow<BatchCredentialConfiguration> = flow {
         try {
             migrateLegacyStreamingCredential()

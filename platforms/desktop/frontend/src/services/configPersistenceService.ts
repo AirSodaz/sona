@@ -15,6 +15,7 @@ import {
   deleteCredential,
   isCredentialFieldKey,
   setCredentialFields,
+  stripSecretsFromConfigValue,
 } from './credentialService';
 import { STORE_KEY_CONFIG, settingsStore } from './storageService';
 import { patchDeviceConfig, patchPortableConfig } from './tauri/app';
@@ -26,6 +27,7 @@ let pendingGeneration = 0;
 let committedGeneration = 0;
 let activeFlushPromise: Promise<void> | null = null;
 let persistedBaseline: AppConfig | null = null;
+let baselineVersion = 0;
 
 interface CredentialEntry {
   entityId: string;
@@ -251,20 +253,7 @@ function deepEqual(a: unknown, b: unknown): boolean {
 }
 
 function stripSecretsFromValue(value: unknown): unknown {
-  if (Array.isArray(value)) {
-    return value.map(stripSecretsFromValue);
-  }
-  if (isPlainObject(value)) {
-    const clean: Record<string, unknown> = {};
-    for (const [key, val] of Object.entries(value)) {
-      if (isCredentialFieldKey(key) || val === undefined) {
-        continue;
-      }
-      clean[key] = stripSecretsFromValue(val);
-    }
-    return clean;
-  }
-  return value;
+  return stripSecretsFromConfigValue(value);
 }
 
 function extractSecretFields(obj: Record<string, unknown>): Record<string, string> {
@@ -593,12 +582,7 @@ function diffConfigsForPersistence(baseline: AppConfig, next: AppConfig): Persis
     hasDeviceChanges = true;
   }
 
-  const transcriptionPatch = buildChangedFieldsPatch(
-    TRANSCRIPTION_DEVICE_KEYS,
-    prevRaw,
-    nextRaw,
-    (key) => (key === 'enableITN' ? 'enableItn' : key)
-  );
+  const transcriptionPatch = buildChangedFieldsPatch(TRANSCRIPTION_DEVICE_KEYS, prevRaw, nextRaw);
   if (transcriptionPatch) {
     devicePatch.transcription =
       transcriptionPatch as DeviceConfigPatch_Deserialize['transcription'];
@@ -663,10 +647,171 @@ function diffConfigsForPersistence(baseline: AppConfig, next: AppConfig): Persis
 
 export function setPersistedConfigBaseline(config: AppConfig | null): void {
   persistedBaseline = config ? cloneConfig(config) : null;
+  baselineVersion += 1;
+}
+
+function mergeCredentialFieldsById(currentList: unknown, incomingList: unknown): unknown {
+  if (!Array.isArray(incomingList)) {
+    return incomingList;
+  }
+  const currentById = new Map<string, Record<string, unknown>>();
+  if (Array.isArray(currentList)) {
+    for (const item of currentList) {
+      if (isPlainObject(item) && typeof item.id === 'string' && item.id.length > 0) {
+        currentById.set(item.id, item);
+      }
+    }
+  }
+  return incomingList.map((item) => {
+    if (!isPlainObject(item) || typeof item.id !== 'string') {
+      return item;
+    }
+    const existing = currentById.get(item.id);
+    if (!existing) {
+      return item;
+    }
+    const merged: Record<string, unknown> = { ...item };
+    for (const [key, curVal] of Object.entries(existing)) {
+      if (
+        isCredentialFieldKey(key) &&
+        typeof curVal === 'string' &&
+        curVal.length > 0 &&
+        (typeof merged[key] !== 'string' || merged[key].length === 0)
+      ) {
+        merged[key] = curVal;
+      }
+    }
+    return merged;
+  });
+}
+
+function mergeCredentialFieldsByKey(currentMap: unknown, incomingMap: unknown): unknown {
+  if (!isPlainObject(incomingMap)) {
+    return incomingMap;
+  }
+  const existingMap = isPlainObject(currentMap) ? currentMap : {};
+  const mergedMap: Record<string, unknown> = { ...incomingMap };
+  for (const [entryKey, incomingEntry] of Object.entries(incomingMap)) {
+    const existingEntry = existingMap[entryKey];
+    if (!isPlainObject(incomingEntry) || !isPlainObject(existingEntry)) {
+      continue;
+    }
+    const mergedEntry: Record<string, unknown> = { ...incomingEntry };
+    for (const [fieldKey, curVal] of Object.entries(existingEntry)) {
+      if (
+        isCredentialFieldKey(fieldKey) &&
+        typeof curVal === 'string' &&
+        curVal.length > 0 &&
+        (typeof mergedEntry[fieldKey] !== 'string' || mergedEntry[fieldKey].length === 0)
+      ) {
+        mergedEntry[fieldKey] = curVal;
+      }
+    }
+    mergedMap[entryKey] = mergedEntry;
+  }
+  return mergedMap;
+}
+
+export function mergeExternalConfigPreservingCredentials(
+  current: AppConfig,
+  incoming: Partial<AppConfig>
+): AppConfig {
+  const curRaw = current as unknown as Record<string, unknown>;
+  const incRaw = incoming as unknown as Record<string, unknown>;
+  const merged: Record<string, unknown> = {
+    ...curRaw,
+    ...incRaw,
+  };
+
+  for (const scalarSecretKey of ['httpServerApiKey', 'embyApiKey', 'embyToken'] as const) {
+    const curVal = curRaw[scalarSecretKey];
+    const incVal = incRaw[scalarSecretKey];
+    if (
+      typeof curVal === 'string' &&
+      curVal.length > 0 &&
+      (typeof incVal !== 'string' || incVal.length === 0)
+    ) {
+      merged[scalarSecretKey] = curVal;
+    }
+  }
+
+  const curLlm = current.llmSettings;
+  const incLlm = incoming.llmSettings;
+  if (isPlainObject(curLlm) && isPlainObject(incLlm)) {
+    const nextLlm: Record<string, unknown> = { ...curLlm, ...incLlm };
+    if (incLlm.providers !== undefined) {
+      nextLlm.providers = mergeCredentialFieldsByKey(curLlm.providers, incLlm.providers);
+    }
+    if (incLlm.models !== undefined) {
+      nextLlm.models = mergeCredentialFieldsByKey(curLlm.models, incLlm.models);
+    }
+    merged.llmSettings = nextLlm;
+  }
+
+  const curAsr = current.asr;
+  const incAsr = incoming.asr;
+  if (
+    isPlainObject(curAsr) &&
+    isPlainObject(incAsr) &&
+    isPlainObject(curAsr.providers) &&
+    isPlainObject(incAsr.providers)
+  ) {
+    const curAsrProviders = curAsr.providers as unknown as Record<string, unknown>;
+    const incAsrProviders = incAsr.providers as unknown as Record<string, unknown>;
+    const nextProviders: Record<string, unknown> = {
+      ...curAsrProviders,
+      ...incAsrProviders,
+    };
+    if (incAsrProviders.online !== undefined) {
+      nextProviders.online = mergeCredentialFieldsByKey(
+        curAsrProviders.online,
+        incAsrProviders.online
+      );
+    }
+    for (const legacyKey of [
+      'volcengineDoubao',
+      'volcengine_doubao',
+      'groqWhisper',
+      'groq_whisper',
+    ]) {
+      const curLegacy = curAsrProviders[legacyKey];
+      const incLegacy = incAsrProviders[legacyKey];
+      if (isPlainObject(curLegacy) && isPlainObject(incLegacy)) {
+        const patchedLegacy: Record<string, unknown> = { ...incLegacy };
+        for (const [k, curVal] of Object.entries(curLegacy)) {
+          if (
+            isCredentialFieldKey(k) &&
+            typeof curVal === 'string' &&
+            curVal.length > 0 &&
+            (typeof patchedLegacy[k] !== 'string' || patchedLegacy[k].length === 0)
+          ) {
+            patchedLegacy[k] = curVal;
+          }
+        }
+        nextProviders[legacyKey] = patchedLegacy;
+      }
+    }
+    merged.asr = {
+      ...curAsr,
+      ...incAsr,
+      providers: nextProviders,
+    };
+  }
+
+  if (incoming.mediaServers !== undefined) {
+    merged.mediaServers = mergeCredentialFieldsById(current.mediaServers, incoming.mediaServers);
+  }
+
+  return merged as unknown as AppConfig;
+}
+
+export function applyExternalConfigUpdateToBaseline(updated: AppConfig): void {
+  persistedBaseline = cloneConfig(updated);
+  baselineVersion += 1;
 }
 
 export async function flushConfigPersistence(): Promise<void> {
-  if (activeFlushPromise) {
+  while (activeFlushPromise) {
     await activeFlushPromise;
   }
   if (pendingConfig === null || committedGeneration >= pendingGeneration) {
@@ -677,6 +822,7 @@ export async function flushConfigPersistence(): Promise<void> {
 
   let configToSave = pendingConfig;
   const targetGeneration = pendingGeneration;
+  const startBaselineVersion = baselineVersion;
 
   activeFlushPromise = (async () => {
     try {
@@ -740,6 +886,8 @@ export async function flushConfigPersistence(): Promise<void> {
             await emit('asr-config-updated');
           }
         }
+      }
+      if (baselineVersion === startBaselineVersion) {
         persistedBaseline = cloneConfig(configToSave);
       }
 

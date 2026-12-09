@@ -77,6 +77,22 @@ pub(crate) fn replace_state_in_transaction(
     let dict_changed = prev_dict != portable.dictionary_content;
     let unified_changed =
         unified_sets_snapshot(&previous_library) != unified_sets_snapshot(&effective_library);
+    let unified_hotwords_deleted = previous_library
+        .hotword_sets
+        .iter()
+        .any(|s| s.id == sona_core::vocabulary::UNIFIED_HOTWORDS_SET_ID)
+        && !effective_library
+            .hotword_sets
+            .iter()
+            .any(|s| s.id == sona_core::vocabulary::UNIFIED_HOTWORDS_SET_ID);
+    let unified_replacements_deleted = previous_library
+        .text_replacement_sets
+        .iter()
+        .any(|s| s.id == sona_core::vocabulary::UNIFIED_REPLACEMENTS_SET_ID)
+        && !effective_library
+            .text_replacement_sets
+            .iter()
+            .any(|s| s.id == sona_core::vocabulary::UNIFIED_REPLACEMENTS_SET_ID);
     let mut dict_updated_from_library = false;
 
     if dict_changed && !unified_changed {
@@ -86,10 +102,13 @@ pub(crate) fn replace_state_in_transaction(
         );
     } else if unified_changed
         && !dict_changed
-        && let Some(reconciled_dict) = sona_core::vocabulary::reconcile_dictionary_from_library(
-            &portable.dictionary_content,
-            &effective_library,
-        )
+        && let Some(reconciled_dict) =
+            sona_core::vocabulary::reconcile_dictionary_from_library_with_deletes(
+                &portable.dictionary_content,
+                &effective_library,
+                unified_hotwords_deleted,
+                unified_replacements_deleted,
+            )
     {
         portable.dictionary_content = reconciled_dict;
         portable
@@ -103,12 +122,16 @@ pub(crate) fn replace_state_in_transaction(
     layered::save_device_in_tx(tx, &device, state.updated_at)?;
     let mut effective_state = state.clone();
     effective_state.library = effective_library.clone();
-    if dict_updated_from_library && let Some(mut base_obj) = raw_value.as_object().cloned() {
-        base_obj.insert(
-            "dictionaryContent".to_string(),
-            serde_json::json!(&portable.dictionary_content),
-        );
-        effective_state.base_config_json = serde_json::to_string(&base_obj)?;
+    if dict_updated_from_library {
+        let mut updated_raw = raw_value;
+        let inner = unwrap_app_config_value_mut(&mut updated_raw);
+        if let Some(obj) = inner.as_object_mut() {
+            obj.insert(
+                "dictionaryContent".to_string(),
+                serde_json::json!(&portable.dictionary_content),
+            );
+            effective_state.base_config_json = serde_json::to_string(&updated_raw)?;
+        }
     }
     app_config::replace(tx, &effective_state)?;
     record_portable_config_sync_from_model(
@@ -165,15 +188,28 @@ pub(crate) fn replace_portable_and_library_for_backup_in_transaction(
     library: &AppConfigLibrary,
     updated_at: i64,
 ) -> Result<(), DatabaseError> {
-    let previous_library = library::load(tx)?;
     library::replace(tx, library, updated_at)?;
     layered::save_portable_in_tx(tx, portable, updated_at)?;
     if layered::load_device_in_tx(tx)?.is_none() {
         layered::save_device_in_tx(tx, preserved_device, updated_at)?;
     }
-    layered::sync_shadow_from_layered_in_tx(tx, portable, preserved_device, updated_at, Some(&[]))?;
-    record_portable_config_sync_from_model(tx, None, portable, updated_at, None)?;
-    record_library_sync(tx, &previous_library, library, updated_at, None)
+    layered::sync_shadow_from_layered_in_tx(tx, portable, preserved_device, updated_at, Some(&[]))
+}
+
+fn unwrap_app_config_value_mut(raw: &mut Value) -> &mut Value {
+    let key = if raw.get("sona-config").is_some_and(Value::is_object) {
+        Some("sona-config")
+    } else if raw.get("sona_config").is_some_and(Value::is_object) {
+        Some("sona_config")
+    } else if raw.get("config").is_some_and(Value::is_object) {
+        Some("config")
+    } else {
+        None
+    };
+    match key {
+        Some(k) => raw.get_mut(k).expect("checked object"),
+        None => raw,
+    }
 }
 
 pub(crate) fn record_portable_config_sync_from_model(
@@ -218,7 +254,7 @@ pub(crate) fn record_portable_config_sync_from_model(
     Ok(())
 }
 
-fn record_library_sync(
+pub(crate) fn record_library_sync(
     tx: &Transaction<'_>,
     previous: &sona_core::config::AppConfigLibrary,
     current: &sona_core::config::AppConfigLibrary,
@@ -708,47 +744,26 @@ where
         clean.normalize_and_validate()?;
         self.get_db()
             .map_err(|error| ConfigError::Repository(error.to_string()))?
+            .with_rw_transaction(|tx| save_portable_tx_with_sync(tx, None, &clean, updated_at))
+            .map_err(|error| ConfigError::Repository(error.to_string()))
+    }
+
+    fn patch_portable(
+        &self,
+        patch: &sona_core::config::PortableConfigPatch,
+        updated_at: i64,
+    ) -> Result<PortableConfig, ConfigError> {
+        self.get_db()
+            .map_err(|error| ConfigError::Repository(error.to_string()))?
             .with_rw_transaction(|tx| {
-                let previous_portable = layered::load_portable_in_tx(tx)?;
-                let dictionary_changed = previous_portable
-                    .as_ref()
-                    .map(|prev| prev.dictionary_content != clean.dictionary_content)
-                    .unwrap_or_else(|| !clean.dictionary_content.trim().is_empty());
-
-                layered::save_portable_in_tx(tx, &clean, updated_at)?;
-                record_portable_config_sync_from_model(
-                    tx,
-                    previous_portable.as_ref(),
-                    &clean,
-                    updated_at,
-                    None,
-                )?;
-
-                if dictionary_changed {
-                    let previous_library = library::load(tx)?;
-                    let mut next_library = previous_library.clone();
-                    if sona_core::vocabulary::reconcile_library_from_dictionary(
-                        &mut next_library,
-                        &clean.dictionary_content,
-                    ) {
-                        library::replace_hotword_and_replacement_sets(
-                            tx,
-                            &next_library.hotword_sets,
-                            &next_library.text_replacement_sets,
-                            updated_at,
-                        )?;
-                        record_library_sync(
-                            tx,
-                            &previous_library,
-                            &next_library,
-                            updated_at,
-                            None,
-                        )?;
-                    }
-                }
-
-                let device = layered::load_device_or_default_in_tx(tx)?;
-                layered::sync_shadow_from_layered_in_tx(tx, &clean, &device, updated_at, None)
+                let previous = layered::load_portable_in_tx(tx)?;
+                let mut next = previous
+                    .clone()
+                    .unwrap_or_else(PortableConfig::default_seeded);
+                next.apply_patch(patch)
+                    .map_err(|err| DatabaseError::Internal(err.to_string()))?;
+                save_portable_tx_with_sync(tx, previous.as_ref(), &next, updated_at)?;
+                Ok(next)
             })
             .map_err(|error| ConfigError::Repository(error.to_string()))
     }
@@ -773,10 +788,71 @@ where
             .map_err(|error| ConfigError::Repository(error.to_string()))
     }
 
+    fn patch_device(
+        &self,
+        patch: &sona_core::config::DeviceConfigPatch,
+        updated_at: i64,
+    ) -> Result<DeviceConfig, ConfigError> {
+        self.get_db()
+            .map_err(|error| ConfigError::Repository(error.to_string()))?
+            .with_rw_transaction(|tx| {
+                let mut next = layered::load_device_or_default_in_tx(tx)?;
+                next.apply_patch(patch)
+                    .map_err(|err| DatabaseError::Internal(err.to_string()))?;
+                layered::save_device_in_tx(tx, &next, updated_at)?;
+                let portable = layered::load_portable_or_default_in_tx(tx)?;
+                layered::sync_shadow_from_layered_in_tx(tx, &portable, &next, updated_at, None)?;
+                Ok(next)
+            })
+            .map_err(|error| ConfigError::Repository(error.to_string()))
+    }
+
     fn load_startup_projection(&self) -> Result<Option<AppConfigStartupProjection>, ConfigError> {
         self.get_db()
             .map_err(|error| ConfigError::Repository(error.to_string()))?
             .with_connection(layered::load_startup_projection)
             .map_err(|error| ConfigError::Repository(error.to_string()))
     }
+}
+
+fn save_portable_tx_with_sync(
+    tx: &Transaction<'_>,
+    preloaded_previous: Option<&PortableConfig>,
+    clean: &PortableConfig,
+    updated_at: i64,
+) -> Result<(), DatabaseError> {
+    let loaded_prev;
+    let previous_portable = match preloaded_previous {
+        Some(prev) => Some(prev),
+        None => {
+            loaded_prev = layered::load_portable_in_tx(tx)?;
+            loaded_prev.as_ref()
+        }
+    };
+    let dictionary_changed = previous_portable
+        .map(|prev| prev.dictionary_content != clean.dictionary_content)
+        .unwrap_or_else(|| !clean.dictionary_content.trim().is_empty());
+
+    layered::save_portable_in_tx(tx, clean, updated_at)?;
+    record_portable_config_sync_from_model(tx, previous_portable, clean, updated_at, None)?;
+
+    if dictionary_changed {
+        let previous_library = library::load(tx)?;
+        let mut next_library = previous_library.clone();
+        if sona_core::vocabulary::reconcile_library_from_dictionary(
+            &mut next_library,
+            &clean.dictionary_content,
+        ) {
+            library::replace_hotword_and_replacement_sets(
+                tx,
+                &next_library.hotword_sets,
+                &next_library.text_replacement_sets,
+                updated_at,
+            )?;
+            record_library_sync(tx, &previous_library, &next_library, updated_at, None)?;
+        }
+    }
+
+    let device = layered::load_device_or_default_in_tx(tx)?;
+    layered::sync_shadow_from_layered_in_tx(tx, clean, &device, updated_at, None)
 }

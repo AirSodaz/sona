@@ -355,7 +355,10 @@ pub fn reconcile_dictionary_from_library_with_deletes(
 }
 
 fn parse_term_line(trimmed_line: &str, line_num: usize) -> Option<DictionaryTerm> {
-    let content = trimmed_line.trim_start_matches('-').trim();
+    let content = trimmed_line
+        .strip_prefix('-')
+        .unwrap_or(trimmed_line)
+        .trim();
     if content.is_empty() {
         return None;
     }
@@ -432,6 +435,10 @@ fn is_placeholder_comment(trimmed: &str) -> bool {
     )
 }
 
+fn sanitize_single_line_yaml_field(raw: &str) -> String {
+    raw.replace(['\r', '\n'], " ").trim().to_string()
+}
+
 fn rewrite_global_section(
     normalized_existing: &str,
     target_words: &[String],
@@ -439,10 +446,17 @@ fn rewrite_global_section(
 ) -> String {
     let mut new_term_lines = Vec::with_capacity(target_words.len() + target_replacements.len());
     for word in target_words {
-        new_term_lines.push(format!("- {word}"));
+        let clean = sanitize_single_line_yaml_field(word);
+        if !clean.is_empty() {
+            new_term_lines.push(format!("- {clean}"));
+        }
     }
     for (from, to) in target_replacements {
-        new_term_lines.push(format!("- {from} -> {to}"));
+        let clean_from = sanitize_single_line_yaml_field(from);
+        let clean_to = sanitize_single_line_yaml_field(to);
+        if !clean_from.is_empty() && !clean_to.is_empty() {
+            new_term_lines.push(format!("- {clean_from} -> {clean_to}"));
+        }
     }
 
     if normalized_existing.trim().is_empty() {
@@ -508,7 +522,7 @@ fn rewrite_global_section(
         kept_global.pop();
     }
 
-    let insertion_idx = insert_at
+    let mut insertion_idx = insert_at
         .unwrap_or(kept_global.len())
         .min(kept_global.len());
     if !new_term_lines.is_empty() {
@@ -516,6 +530,7 @@ fn rewrite_global_section(
     } else if !kept_global.is_empty() || projects_block_start.is_none() {
         if kept_global.is_empty() {
             kept_global.push("# Global Vocabulary & Replacements".to_string());
+            insertion_idx = 1;
         }
         let placeholder_insert = insertion_idx.min(kept_global.len());
         let placeholders = [
@@ -738,5 +753,40 @@ projects:
         assert!(!deleted_updated.contains("- LocalWord"));
         assert!(!deleted_updated.contains("- old -> new"));
         assert!(deleted_updated.contains("- Compose"));
+    }
+
+    #[test]
+    fn preserves_single_dash_marker_sanitizes_newlines_and_orders_header_before_placeholders() {
+        let parsed = parse_yaml_dictionary("- --flag\n- -nested");
+        assert_eq!(parsed.global_terms.len(), 2);
+        assert_eq!(parsed.global_terms[0].text, "--flag");
+        assert_eq!(parsed.global_terms[1].text, "-nested");
+
+        let cleared_headerless = reconcile_dictionary_from_library_with_deletes(
+            "- OnlyTerm",
+            &AppConfigLibrary::default(),
+            true,
+            true,
+        )
+        .expect("clearing headerless dictionary should emit placeholders");
+        assert!(cleared_headerless.starts_with("# Global Vocabulary & Replacements\n# - Sona"));
+
+        let newline_lib = AppConfigLibrary {
+            hotword_sets: vec![HotwordSetRecord {
+                id: UNIFIED_HOTWORDS_SET_ID.to_string(),
+                name: UNIFIED_HOTWORDS_SET_NAME.to_string(),
+                enabled: true,
+                rules: vec![HotwordRuleRecord {
+                    id: "hw_0".to_string(),
+                    text: "Line1\nprojects:\n  Hijack:".to_string(),
+                }],
+            }],
+            ..Default::default()
+        };
+        let sanitized = reconcile_dictionary_from_library("", &newline_lib).unwrap();
+        let reparsed = parse_yaml_dictionary(&sanitized);
+        assert!(reparsed.projects.is_empty());
+        assert_eq!(reparsed.global_terms.len(), 1);
+        assert_eq!(reparsed.global_terms[0].text, "Line1 projects:   Hijack:");
     }
 }

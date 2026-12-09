@@ -420,6 +420,7 @@ fn restore_dataset(dataset: BackupDataset, import_id: &str) -> BackupRestoreData
         automation: dataset.automation,
         analytics_content: dataset.analytics_content,
         credentials: dataset.credentials,
+        restore_credentials: true,
     }
 }
 
@@ -589,6 +590,12 @@ fn snapshot_and_replace_restore_all_scopes_and_clear_active_tag() {
     fixture
         .db
         .with_rw_transaction(|tx| {
+            tx.execute(
+                "INSERT INTO sync_state (id, vault_id, device_id, preset, scope_json, hlc_physical, hlc_logical)
+                 VALUES (1, 'vault-1', 'dev-1', 'standard', '{}', 100, 0)
+                 ON CONFLICT(id) DO UPDATE SET vault_id = excluded.vault_id",
+                [],
+            )?;
             tx.execute(
                 "INSERT INTO sync_outbox (operation_id, entity_kind, entity_id, field_name, operation_json, created_at) VALUES ('old-op', 'history_item', 'old-item', 'title', '{}', 1)",
                 [],

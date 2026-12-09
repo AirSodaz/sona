@@ -1,4 +1,8 @@
 import { useEffect } from 'react';
+import {
+  applyExternalConfigUpdateToBaseline,
+  mergeExternalConfigPreservingCredentials,
+} from '../services/configPersistenceService';
 import { historyService } from '../services/historyService';
 import { APP_SETTING_UPDATED_EVENT, STORE_KEY_CONFIG } from '../services/storageService';
 import { documentMutationCoordinator } from '../services/task/documentMutationCoordinator';
@@ -194,20 +198,17 @@ export function useAgentControlSync(): void {
             if (!key) return;
             const currentConfig = useConfigStore.getState().config;
             if (key === STORE_KEY_CONFIG && typeof value === 'object' && value !== null) {
-              const incoming = value as Record<string, unknown>;
-              let changed = false;
-              for (const [k, v] of Object.entries(incoming)) {
-                if (JSON.stringify(currentConfig[k as keyof AppConfig]) !== JSON.stringify(v)) {
-                  changed = true;
-                  break;
-                }
-              }
-              if (changed) {
-                useConfigStore.getState().setConfig(value as Partial<AppConfig>);
+              const incoming = value as Partial<AppConfig>;
+              const merged = mergeExternalConfigPreservingCredentials(currentConfig, incoming);
+              if (JSON.stringify(currentConfig) !== JSON.stringify(merged)) {
+                applyExternalConfigUpdateToBaseline(merged);
+                useConfigStore.getState().setConfig(merged);
               }
             } else if (!key.startsWith('sona-') && key in currentConfig) {
               const currentVal = currentConfig[key as keyof AppConfig];
               if (JSON.stringify(currentVal) !== JSON.stringify(value)) {
+                const updated = { ...currentConfig, [key]: value } as AppConfig;
+                applyExternalConfigUpdateToBaseline(updated);
                 useConfigStore.getState().setConfig({ [key]: value } as Partial<AppConfig>);
               }
             }

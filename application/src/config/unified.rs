@@ -35,11 +35,8 @@ impl<'a> UnifiedConfigService<'a> {
         &self,
         patch: &PortableConfigPatch,
     ) -> Result<PortableConfig, ConfigError> {
-        let mut config = self.load_portable()?;
-        config.apply_patch(patch)?;
         let updated_at = self.now_ms()?;
-        self.store.save_portable(&config, updated_at)?;
-        Ok(config)
+        self.store.patch_portable(patch, updated_at)
     }
 
     pub fn load_device(&self) -> Result<DeviceConfig, ConfigError> {
@@ -54,11 +51,8 @@ impl<'a> UnifiedConfigService<'a> {
     }
 
     pub fn patch_device(&self, patch: &DeviceConfigPatch) -> Result<DeviceConfig, ConfigError> {
-        let mut config = self.load_device()?;
-        config.apply_patch(patch)?;
         let updated_at = self.now_ms()?;
-        self.store.save_device(&config, updated_at)?;
-        Ok(config)
+        self.store.patch_device(patch, updated_at)
     }
 
     pub fn load_startup_projection(

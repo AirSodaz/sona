@@ -60,6 +60,7 @@ pub struct BackupRestoreDataset {
     pub automation: AutomationRepositoryState,
     pub analytics_content: String,
     pub credentials: Vec<LocalCredentialRecord>,
+    pub restore_credentials: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]

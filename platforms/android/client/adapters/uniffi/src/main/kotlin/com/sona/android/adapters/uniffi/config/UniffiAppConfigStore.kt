@@ -85,6 +85,7 @@ class UniffiAppConfigStore internal constructor(
 
     internal suspend fun update(transform: (JsonObject) -> JsonObject): JsonObject =
         withContext(Dispatchers.IO) {
+            var didMutate = false
             val persisted = mutex.withLock {
                 val root = loadRootObject()
                 val (containerKey, inner) = unwrapContainer(root)
@@ -93,6 +94,7 @@ class UniffiAppConfigStore internal constructor(
                     state.value = inner
                     return@withLock inner
                 }
+                didMutate = true
                 val updatedRoot = if (containerKey != null) {
                     buildJsonObject {
                         root.forEach { (key, value) ->
@@ -107,7 +109,9 @@ class UniffiAppConfigStore internal constructor(
                 state.value = updatedInner
                 updatedInner
             }
-            onLocalChange()
+            if (didMutate) {
+                onLocalChange()
+            }
             persisted
         }
 

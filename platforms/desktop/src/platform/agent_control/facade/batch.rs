@@ -1,7 +1,7 @@
 use crate::services::DesktopServices;
 use sona_core::export::{ExportFormat, ExportMode};
 
-use super::asr_config::resolve_batch_asr_request_from_config;
+use super::asr_config::{load_config_with_asr_credentials, resolve_batch_asr_request_from_config};
 use super::types::{
     ExportTranscriptRequest, ExportTranscriptResult, TranscribeFileRequest, TranscribeFileResult,
 };
@@ -16,11 +16,7 @@ pub async fn transcribe_file(
         return Err(format!("File not found: {}", req.file_path));
     }
 
-    let cfg_val = services
-        .config
-        .load()
-        .map_err(|e| format!("Failed to load config: {e}"))?
-        .unwrap_or_else(|| serde_json::json!({}));
+    let cfg_val = load_config_with_asr_credentials(services)?;
     let asr_req = resolve_batch_asr_request_from_config(&cfg_val, req.language.as_deref())?;
 
     let save_to = req.save_to_path.as_ref().map(std::path::PathBuf::from);
