@@ -12,17 +12,29 @@ import type { AutomationProcessedEntry, AutomationRule } from '../../../types/au
 import type { AppConfig } from '../../../types/config';
 import type { TaskLedgerRecord, TaskLedgerSnapshot } from '../../../types/taskLedger';
 import {
+  deleteCredential,
+  getCredentialFields,
+  listCredentialStatuses,
+  setCredentialFields,
+} from '../../credentialService';
+import {
   getAppSetting,
   getAsrRuntimeMetrics,
   getDiagnosticsCoreSnapshot,
   getModelCatalogSnapshot,
   getModelMemorySnapshot,
   loadAppConfig,
+  loadDeviceConfig,
+  loadPortableConfig,
   migrateAppConfig,
   openLogFolder,
+  patchDeviceConfig,
+  patchPortableConfig,
   resolveEffectiveConfig,
   resolveModelCatalogSelectedIds,
   saveAppConfig,
+  saveDeviceConfig,
+  savePortableConfig,
   setAppSetting,
   setLogLevel,
   setMinimizeToTray,
@@ -97,6 +109,10 @@ import {
   storageSetModelsDirectory,
 } from '../storage';
 import { createSyncVault, joinSyncVault, previewSyncJoin, testWebDavSyncProvider } from '../sync';
+import {
+  notifySyncLocalChangeForCommand,
+  subscribeToSyncLocalChanges,
+} from '../syncLocalChangeBus';
 import {
   getAuxWindowState,
   getFocusedSelectionText,
@@ -1100,6 +1116,87 @@ describe('tauri boundary wrappers', () => {
       key: 'sona-onboarding',
       value: onboarding,
     });
+  });
+
+  it('layered config and credential wrappers invoke their Tauri commands', async () => {
+    const portable = { asrProviders: { online: {} } } as any;
+    const device = { general: { theme: 'dark' } } as any;
+    const credStatus = {
+      entityId: 'credential:llm_provider:open_ai',
+      category: 'llm_provider',
+      targetId: 'open_ai',
+      configured: true,
+      fieldKeys: ['apiKey'],
+      updatedAtMs: 1234,
+    };
+
+    vi.mocked(invoke)
+      .mockResolvedValueOnce(portable)
+      .mockResolvedValueOnce(portable)
+      .mockResolvedValueOnce(portable)
+      .mockResolvedValueOnce(device)
+      .mockResolvedValueOnce(device)
+      .mockResolvedValueOnce(device)
+      .mockResolvedValueOnce([credStatus])
+      .mockResolvedValueOnce({ apiKey: 'sk-test' })
+      .mockResolvedValueOnce(credStatus)
+      .mockResolvedValueOnce(undefined);
+
+    await expect(loadPortableConfig()).resolves.toEqual(portable);
+    await expect(savePortableConfig(portable)).resolves.toEqual(portable);
+    await expect(patchPortableConfig({ dictionaryContent: 'sona' })).resolves.toEqual(portable);
+    await expect(loadDeviceConfig()).resolves.toEqual(device);
+    await expect(saveDeviceConfig(device)).resolves.toEqual(device);
+    await expect(patchDeviceConfig({ general: { theme: 'dark' } })).resolves.toEqual(device);
+    await expect(listCredentialStatuses()).resolves.toEqual([credStatus]);
+    await expect(getCredentialFields('llm_provider', 'open_ai')).resolves.toEqual({
+      apiKey: 'sk-test',
+    });
+    await expect(
+      setCredentialFields('llm_provider', 'open_ai', { apiKey: 'sk-test' })
+    ).resolves.toEqual(credStatus);
+    await expect(deleteCredential('credential:llm_provider:open_ai')).resolves.toBeUndefined();
+
+    expect(invoke).toHaveBeenCalledWith(TauriCommand.app.loadPortableConfig);
+    expect(invoke).toHaveBeenCalledWith(TauriCommand.app.savePortableConfig, { config: portable });
+    expect(invoke).toHaveBeenCalledWith(TauriCommand.app.patchPortableConfig, {
+      patch: { dictionaryContent: 'sona' },
+    });
+    expect(invoke).toHaveBeenCalledWith(TauriCommand.app.loadDeviceConfig);
+    expect(invoke).toHaveBeenCalledWith(TauriCommand.app.saveDeviceConfig, { config: device });
+    expect(invoke).toHaveBeenCalledWith(TauriCommand.app.patchDeviceConfig, {
+      patch: { general: { theme: 'dark' } },
+    });
+    expect(invoke).toHaveBeenCalledWith(TauriCommand.credentials.listStatuses);
+    expect(invoke).toHaveBeenCalledWith(TauriCommand.credentials.getFields, {
+      category: 'llm_provider',
+      targetId: 'open_ai',
+    });
+    expect(invoke).toHaveBeenCalledWith(TauriCommand.credentials.setFields, {
+      category: 'llm_provider',
+      targetId: 'open_ai',
+      fields: { apiKey: 'sk-test' },
+    });
+    expect(invoke).toHaveBeenCalledWith(TauriCommand.credentials.delete, {
+      entityId: 'credential:llm_provider:open_ai',
+    });
+  });
+
+  it('syncLocalChangeBus notifies only for portable config and credential mutations, not device config', () => {
+    const listener = vi.fn();
+    const unsubscribe = subscribeToSyncLocalChanges(listener);
+
+    notifySyncLocalChangeForCommand(TauriCommand.app.savePortableConfig);
+    notifySyncLocalChangeForCommand(TauriCommand.app.patchPortableConfig);
+    notifySyncLocalChangeForCommand(TauriCommand.credentials.setFields);
+    notifySyncLocalChangeForCommand(TauriCommand.credentials.delete);
+    expect(listener).toHaveBeenCalledTimes(4);
+
+    notifySyncLocalChangeForCommand(TauriCommand.app.saveDeviceConfig);
+    notifySyncLocalChangeForCommand(TauriCommand.app.patchDeviceConfig);
+    expect(listener).toHaveBeenCalledTimes(4);
+
+    unsubscribe();
   });
 
   it('audio wrappers adapt capture arguments and return values', async () => {

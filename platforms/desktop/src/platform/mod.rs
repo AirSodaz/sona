@@ -43,5 +43,6 @@ pub use repositories::llm_usage;
 pub use repositories::project as project_repository;
 pub use repositories::recovery as recovery_repository;
 pub use repositories::sync;
+pub use repositories::sync_credential_store;
 pub use repositories::sync_secret_store;
 pub use repositories::task_ledger as task_ledger_repository;

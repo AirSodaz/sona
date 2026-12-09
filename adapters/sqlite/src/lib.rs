@@ -14,6 +14,7 @@ mod history_query_repository;
 pub mod history_store;
 mod legacy_change_time;
 pub mod llm_usage;
+pub mod local_credentials;
 pub mod ports;
 pub mod project;
 pub mod schema;
@@ -38,6 +39,11 @@ pub use history_mutation_repository::DeferredSqliteHistoryMutationRepository;
 #[cfg(any(test, feature = "test-support"))]
 pub use history_query_repository::LazySqliteHistoryQueryRepository;
 pub use history_store::SqliteHistoryStore;
+pub use local_credentials::{
+    ENV_CREDENTIAL_MASTER_KEY, MasterKeyProvider, SqliteLocalCredentialStore,
+    StaticMasterKeyProvider, derive_keyring_account_id, encode_master_key_hex,
+    generate_random_master_key, load_or_create_file_master_key, parse_master_key_str,
+};
 pub use project::{SqliteProjectAdapter, SqliteProjectRepository};
 pub use schema::CURRENT_SCHEMA_VERSION;
 #[cfg(any(test, feature = "test-support"))]

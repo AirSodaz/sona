@@ -676,10 +676,19 @@ fn resolve_effective_translation(services: &DesktopServices) -> ResolvedTranslat
                 .and_then(|s| s.get("apiHost"))
                 .and_then(|v| v.as_str())
                 .unwrap_or_default();
-            let api_key = provider_settings
+            let mut api_key = provider_settings
                 .and_then(|s| s.get("apiKey"))
                 .and_then(|v| v.as_str())
-                .unwrap_or_default();
+                .unwrap_or_default()
+                .to_string();
+            if api_key.trim().is_empty()
+                && let Ok(Some(fields)) = services
+                    .credentials
+                    .get_fields_sync(sona_core::sync::CredentialCategory::LlmProvider, prov_str)
+                && let Some(secret) = fields.get("apiKey").or_else(|| fields.get("api_key"))
+            {
+                api_key = secret.clone();
+            }
             let model_str = model_entry
                 .and_then(|e| e.get("model"))
                 .and_then(|m| m.as_str())

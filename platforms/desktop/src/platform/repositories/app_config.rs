@@ -1,9 +1,13 @@
 use serde_json::Value;
-use sona_core::config::ConfigError;
+use sona_core::config::{
+    ConfigError, DeviceConfig, DeviceConfigPatch, PortableConfig, PortableConfigPatch,
+    strip_config_credentials,
+};
+use sona_core::runtime::serve::ServeStartupSettings;
 use sona_runtime_fs::SystemClock;
 #[cfg(test)]
 use sona_sqlite::Database;
-use sona_sqlite::SqliteAppConfigAdapter;
+use sona_sqlite::{SqliteAppConfigAdapter, SqliteUnifiedConfigAdapter};
 use std::sync::Arc;
 
 use crate::platform::database::DesktopSqliteState;
@@ -45,12 +49,55 @@ impl AppConfigService {
         operation(&adapter).map_err(map_err_string)
     }
 
+    fn run_unified_context<T>(
+        &self,
+        operation: impl FnOnce(&SqliteUnifiedConfigAdapter) -> Result<T, ConfigError>,
+    ) -> Result<T, String> {
+        let context = self.sqlite.current_context()?;
+        let adapter = context.unified_config_adapter(Arc::new(SystemClock));
+        operation(&adapter).map_err(map_err_string)
+    }
+
     pub fn load(&self) -> Result<Option<Value>, String> {
         self.run_context(|adapter| adapter.load_config())
     }
 
     pub fn save(&self, config: &Value) -> Result<(), String> {
         self.run_context(|adapter| adapter.save_config(config))
+    }
+
+    pub fn save_stripped_legacy(&self, config: &Value) -> Result<(), String> {
+        let mut sanitized = config.clone();
+        strip_config_credentials(&mut sanitized);
+        self.run_context(|adapter| adapter.save_config(&sanitized))
+    }
+
+    pub fn load_portable(&self) -> Result<PortableConfig, String> {
+        self.run_unified_context(|adapter| adapter.load_portable())
+    }
+
+    pub fn save_portable(&self, config: PortableConfig) -> Result<PortableConfig, String> {
+        self.run_unified_context(|adapter| adapter.save_portable(config))
+    }
+
+    pub fn patch_portable(&self, patch: &PortableConfigPatch) -> Result<PortableConfig, String> {
+        self.run_unified_context(|adapter| adapter.patch_portable(patch))
+    }
+
+    pub fn load_device(&self) -> Result<DeviceConfig, String> {
+        self.run_unified_context(|adapter| adapter.load_device())
+    }
+
+    pub fn save_device(&self, config: DeviceConfig) -> Result<DeviceConfig, String> {
+        self.run_unified_context(|adapter| adapter.save_device(config))
+    }
+
+    pub fn patch_device(&self, patch: &DeviceConfigPatch) -> Result<DeviceConfig, String> {
+        self.run_unified_context(|adapter| adapter.patch_device(patch))
+    }
+
+    pub fn load_serve_startup_settings(&self) -> Result<Option<ServeStartupSettings>, String> {
+        self.run_unified_context(|adapter| adapter.load_serve_startup_settings())
     }
 
     pub fn get_setting(&self, key: &str) -> Result<Option<Value>, String> {

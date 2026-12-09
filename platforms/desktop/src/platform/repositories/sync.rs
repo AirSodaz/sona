@@ -20,7 +20,7 @@ use sona_sync_s3::S3SyncProviderFactory;
 use sona_sync_webdav::{WebDavObjectStore, WebDavObjectStoreConfig, WebDavSyncProviderFactory};
 use tokio::sync::Mutex;
 
-use super::sync_credential_store::DesktopSyncCredentialStore;
+use super::sync_credential_store::DesktopCredentialStore;
 use super::sync_secret_store::SystemSyncSecretStore;
 use crate::platform::database::DesktopSqliteState;
 
@@ -154,6 +154,7 @@ pub struct DesktopSyncManager {
 struct DesktopSyncManagerInner {
     config_path: std::sync::RwLock<PathBuf>,
     sqlite: std::sync::RwLock<Option<DesktopSqliteState>>,
+    credentials: std::sync::RwLock<Option<Arc<DesktopCredentialStore>>>,
     application: Mutex<Option<Arc<SyncApplication>>>,
 }
 
@@ -163,6 +164,7 @@ impl Default for DesktopSyncManager {
             inner: Arc::new(DesktopSyncManagerInner {
                 config_path: std::sync::RwLock::new(PathBuf::new()),
                 sqlite: std::sync::RwLock::new(None),
+                credentials: std::sync::RwLock::new(None),
                 application: Mutex::new(None),
             }),
         }
@@ -170,22 +172,35 @@ impl Default for DesktopSyncManager {
 }
 
 impl DesktopSyncManager {
-    pub fn new(config_path: PathBuf, sqlite: DesktopSqliteState) -> Self {
+    pub fn new(
+        config_path: PathBuf,
+        sqlite: DesktopSqliteState,
+        credentials: Arc<DesktopCredentialStore>,
+    ) -> Self {
         Self {
             inner: Arc::new(DesktopSyncManagerInner {
                 config_path: std::sync::RwLock::new(config_path),
                 sqlite: std::sync::RwLock::new(Some(sqlite)),
+                credentials: std::sync::RwLock::new(Some(credentials)),
                 application: Mutex::new(None),
             }),
         }
     }
 
-    pub fn configure(&self, config_path: PathBuf, sqlite: DesktopSqliteState) {
+    pub fn configure(
+        &self,
+        config_path: PathBuf,
+        sqlite: DesktopSqliteState,
+        credentials: Arc<DesktopCredentialStore>,
+    ) {
         if let Ok(mut path_guard) = self.inner.config_path.write() {
             *path_guard = config_path;
         }
         if let Ok(mut sqlite_guard) = self.inner.sqlite.write() {
             *sqlite_guard = Some(sqlite);
+        }
+        if let Ok(mut cred_guard) = self.inner.credentials.write() {
+            *cred_guard = Some(credentials);
         }
     }
 
@@ -223,6 +238,18 @@ impl DesktopSyncManager {
             .map_err(|e| e.to_string())?
             .clone();
         let context = sqlite.current_context()?;
+        let credentials = self
+            .inner
+            .credentials
+            .read()
+            .map_err(|e| e.to_string())?
+            .clone()
+            .unwrap_or_else(|| {
+                Arc::new(DesktopCredentialStore::new(
+                    sqlite.clone(),
+                    context.app_data_dir().to_path_buf(),
+                ))
+            });
         let application = Arc::new(
             SyncApplication::new(
                 Arc::new(JsonFileSyncConfigStore::new(config_path)),
@@ -234,7 +261,7 @@ impl DesktopSyncManager {
                 Arc::new(SystemSyncSecretStore),
                 Arc::new(SystemSyncApplicationEnvironment),
             )
-            .with_credential_store(Arc::new(DesktopSyncCredentialStore::new(sqlite))),
+            .with_credential_store(credentials),
         );
         *shared = Some(Arc::clone(&application));
         Ok(application)
@@ -718,8 +745,14 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let ctx = Arc::new(sona_sqlite::SqliteApplicationContext::open(temp.path()).unwrap());
         let sqlite = DesktopSqliteState::new(ctx);
+        let credentials = Arc::new(
+            crate::platform::repositories::sync_credential_store::DesktopCredentialStore::with_key_provider(
+                sqlite.clone(),
+                Arc::new(sona_sqlite::StaticMasterKeyProvider([0x42; 32])),
+            ),
+        );
         let config_path = temp.path().join("sync.json");
-        let manager = DesktopSyncManager::new(config_path, sqlite);
+        let manager = DesktopSyncManager::new(config_path, sqlite, credentials);
 
         let status = manager.get_status().await.unwrap();
         assert_eq!(status.state, sona_core::sync::SyncLifecycleState::Disabled);

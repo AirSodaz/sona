@@ -139,10 +139,11 @@ pub fn init(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         mcp_controller.start(Some(app.handle().clone()), agent_facade);
     }
     let media_server_registry = crate::integrations::media_server::MediaServerRegistry::new();
-    if let Some(config_val) = initial_config.as_ref() {
+    if let Some(config_val) = desktop_services.config.load().ok().flatten().as_ref().or(initial_config.as_ref()) {
         crate::commands::media_server::hydrate_media_server_registry(
             &media_server_registry,
             config_val,
+            Some(&desktop_services.credentials),
         );
     }
     app.manage(media_server_registry);
@@ -156,7 +157,20 @@ pub fn init(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             .or_else(|| config_val.get("emby_token"))
             .or_else(|| config_val.get("embyApiKey"))
             .or_else(|| config_val.get("emby_api_key"))
-            .and_then(|v| v.as_str());
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                desktop_services
+                    .credentials
+                    .get_fields_sync(
+                        sona_core::sync::CredentialCategory::MediaServer,
+                        "default-emby",
+                    )
+                    .ok()
+                    .flatten()
+                    .and_then(|f| f.get("apiKey").cloned())
+            });
         let username = config_val
             .get("embyUsername")
             .or_else(|| config_val.get("emby_username"))
@@ -177,7 +191,7 @@ pub fn init(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             .filter(|s| !s.is_empty())
             .map(|s| s.to_string());
 
-        if let (Some(url), Some(key)) = (server_url, api_key)
+        if let (Some(url), Some(key)) = (server_url, api_key.as_deref())
             && !url.trim().is_empty()
             && !key.trim().is_empty()
         {

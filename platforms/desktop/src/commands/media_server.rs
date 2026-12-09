@@ -93,12 +93,16 @@ pub async fn media_server_login(
     })
 }
 
-pub(crate) fn hydrate_media_server_registry(registry: &MediaServerRegistry, config_val: &Value) {
+pub(crate) fn hydrate_media_server_registry(
+    registry: &MediaServerRegistry,
+    config_val: &Value,
+    credentials: Option<&crate::platform::sync_credential_store::DesktopCredentialStore>,
+) {
     let media_servers_val = config_val
         .get("mediaServers")
         .or_else(|| config_val.get("media_servers"));
     let has_explicit_media_servers = media_servers_val.is_some_and(|v| v.is_array());
-    let profiles: Vec<MediaServerProfile> = media_servers_val
+    let mut profiles: Vec<MediaServerProfile> = media_servers_val
         .and_then(|v| serde_json::from_value(v.clone()).ok())
         .unwrap_or_default();
 
@@ -108,6 +112,18 @@ pub(crate) fn hydrate_media_server_registry(registry: &MediaServerRegistry, conf
         .and_then(|v| v.as_str());
 
     if !profiles.is_empty() {
+        for profile in &mut profiles {
+            if profile.api_key.trim().is_empty()
+                && let Some(creds) = credentials
+                && let Ok(Some(fields)) = creds.get_fields_sync(
+                    sona_core::sync::CredentialCategory::MediaServer,
+                    &profile.id,
+                )
+                && let Some(api_key) = fields.get("apiKey").or_else(|| fields.get("api_key"))
+            {
+                profile.api_key = api_key.clone();
+            }
+        }
         for profile in profiles {
             if let Err(e) = registry.register(profile) {
                 log::warn!("[MediaServer] Failed to register profile on startup: {e}");
@@ -126,7 +142,21 @@ pub(crate) fn hydrate_media_server_registry(registry: &MediaServerRegistry, conf
             .or_else(|| config_val.get("emby_token"))
             .or_else(|| config_val.get("embyApiKey"))
             .or_else(|| config_val.get("emby_api_key"))
-            .and_then(|v| v.as_str());
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                credentials
+                    .and_then(|c| {
+                        c.get_fields_sync(
+                            sona_core::sync::CredentialCategory::MediaServer,
+                            "default-emby",
+                        )
+                        .ok()
+                        .flatten()
+                    })
+                    .and_then(|f| f.get("apiKey").cloned())
+            });
         let username = config_val
             .get("embyUsername")
             .or_else(|| config_val.get("emby_username"))
@@ -181,9 +211,20 @@ pub(crate) fn list_profiles_from_state(
     if let Some(servers) = config
         .as_ref()
         .and_then(|c| c.get("mediaServers").or_else(|| c.get("media_servers")))
-        && let Ok(profiles) = serde_json::from_value::<Vec<MediaServerProfile>>(servers.clone())
+        && let Ok(mut profiles) = serde_json::from_value::<Vec<MediaServerProfile>>(servers.clone())
         && (!profiles.is_empty() || registry.list_profiles().is_empty())
     {
+        for profile in &mut profiles {
+            if profile.api_key.trim().is_empty()
+                && let Ok(Some(fields)) = services.credentials.get_fields_sync(
+                    sona_core::sync::CredentialCategory::MediaServer,
+                    &profile.id,
+                )
+                && let Some(api_key) = fields.get("apiKey").or_else(|| fields.get("api_key"))
+            {
+                profile.api_key = api_key.clone();
+            }
+        }
         return Ok(profiles);
     }
     Ok(registry.list_profiles())
@@ -405,7 +446,17 @@ pub(crate) fn save_profile_to_state(
         }
     }
 
-    services.config.save(&config)?;
+    let now_ms = sona_core::ports::time::ClockPort::now_ms(&sona_runtime_fs::SystemClock).unwrap_or(0);
+    services
+        .credentials
+        .set_fields_sync(
+            sona_core::sync::CredentialCategory::MediaServer,
+            &profile.id,
+            std::collections::BTreeMap::from([("apiKey".to_string(), profile.api_key.clone())]),
+            now_ms,
+        )
+        .map_err(|e| e.to_string())?;
+    services.config.save_stripped_legacy(&config)?;
 
     registry
         .register(profile.clone())
@@ -415,7 +466,9 @@ pub(crate) fn save_profile_to_state(
         let _ = registry.set_active(&next_active_id);
     }
 
-    emit_config_updated(services, &config);
+    let mut stripped_emit = config;
+    sona_core::config::strip_config_credentials(&mut stripped_emit);
+    emit_config_updated(services, &stripped_emit);
     Ok(legacy_action)
 }
 
@@ -514,13 +567,16 @@ pub(crate) fn delete_profile_from_state(
         }
     }
 
-    services.config.save(&config)?;
+    services.config.save_stripped_legacy(&config)?;
+    let _ = services.credentials.delete_sync(&format!("media_server::{profile_id}"));
     registry.unregister(profile_id);
     if let Some(ref id) = next_active {
         let _ = registry.set_active(id);
     }
 
-    emit_config_updated(services, &config);
+    let mut stripped_emit = config;
+    sona_core::config::strip_config_credentials(&mut stripped_emit);
+    emit_config_updated(services, &stripped_emit);
     Ok(should_clear_legacy_emby)
 }
 
@@ -591,8 +647,10 @@ pub fn media_server_set_active_profile(
         );
     }
 
-    services.config.save(&config)?;
-    emit_config_updated(&services, &config);
+    services.config.save_stripped_legacy(&config)?;
+    let mut stripped_emit = config;
+    sona_core::config::strip_config_credentials(&mut stripped_emit);
+    emit_config_updated(&services, &stripped_emit);
     Ok(())
 }
 
@@ -1289,7 +1347,7 @@ mod tests {
         services.config.save(&legacy_config).unwrap();
 
         let registry = MediaServerRegistry::new();
-        hydrate_media_server_registry(&registry, &legacy_config);
+        hydrate_media_server_registry(&registry, &legacy_config, None);
         assert_eq!(registry.get_active_id(), Some("default-emby".to_string()));
 
         let jellyfin = MediaServerProfile {
@@ -1334,7 +1392,7 @@ mod tests {
         services.config.save(&legacy_config).unwrap();
 
         let registry = MediaServerRegistry::new();
-        hydrate_media_server_registry(&registry, &legacy_config);
+        hydrate_media_server_registry(&registry, &legacy_config, None);
         assert_eq!(registry.list_profiles().len(), 1);
 
         let cleared_legacy =
@@ -1353,7 +1411,7 @@ mod tests {
         assert!(saved_cfg.get("embyAllowInvalidCerts").is_none());
 
         let restarted_registry = MediaServerRegistry::new();
-        hydrate_media_server_registry(&restarted_registry, &saved_cfg);
+        hydrate_media_server_registry(&restarted_registry, &saved_cfg, None);
         assert!(restarted_registry.list_profiles().is_empty());
         assert!(
             list_profiles_from_state(&services, &restarted_registry)
@@ -1616,7 +1674,7 @@ mod tests {
         services.config.save(&initial_config).unwrap();
 
         let registry = MediaServerRegistry::new();
-        hydrate_media_server_registry(&registry, &initial_config);
+        hydrate_media_server_registry(&registry, &initial_config, None);
 
         let updated_default = MediaServerProfile {
             id: "default-emby".to_string(),
@@ -1645,7 +1703,16 @@ mod tests {
 
         let saved_cfg = services.config.load().unwrap().unwrap();
         assert_eq!(saved_cfg["embyServerUrl"], "http://new-emby.local:8096");
-        assert_eq!(saved_cfg["embyApiKey"], "new-key");
+        assert!(!serde_json::to_string(&saved_cfg).unwrap().contains("new-key"));
+        assert_eq!(
+            services
+                .credentials
+                .get_fields_sync(sona_core::sync::CredentialCategory::MediaServer, "default-emby")
+                .unwrap()
+                .and_then(|f| f.get("apiKey").cloned())
+                .as_deref(),
+            Some("new-key")
+        );
         assert_eq!(saved_cfg["embyUsername"], "new-admin");
         assert_eq!(saved_cfg["embyAdminUserId"], "uid-99");
         assert_eq!(saved_cfg["embyAllowInvalidCerts"], true);
@@ -1690,7 +1757,7 @@ mod tests {
         services.config.save(&initial_config).unwrap();
 
         let registry = MediaServerRegistry::new();
-        hydrate_media_server_registry(&registry, &initial_config);
+        hydrate_media_server_registry(&registry, &initial_config, None);
 
         let cleared = delete_profile_from_state(&services, &registry, "jf-1").unwrap();
         assert!(cleared);

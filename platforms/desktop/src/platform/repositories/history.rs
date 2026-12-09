@@ -5,8 +5,10 @@ use sona_application::history::HistoryMutationService;
 use sona_application::history::HistoryQueryService;
 use sona_archive::FsBackupAdapter;
 use sona_core::backup::{
-    BackupApplyPreparedImportRequest, BackupError, BackupExportRequest, BackupPrepareImportRequest,
+    BackupApplyPreparedImportRequest, BackupApplyResult, BackupDataset, BackupError,
+    BackupExportRequest, BackupPrepareImportRequest, BackupRestoreDataset, BackupStateRepository,
 };
+use sona_core::config::strip_config_credentials;
 use sona_core::history::mutation_repository::HistoryMutationError;
 use sona_core::history_store::{HistoryStore, HistoryStoreError};
 use sona_runtime_fs::{SystemClock, UuidGenerator};
@@ -16,6 +18,7 @@ pub use sqlite_store::SqliteHistoryStore;
 use std::sync::Arc;
 
 use crate::platform::database::DesktopSqliteState;
+use crate::platform::sync_credential_store::DesktopCredentialStore;
 use crate::services::db_runner::{
     map_err_string, run_sqlite_task_locked_transport, run_sqlite_task_transport, spawn_blocking_map,
 };
@@ -46,12 +49,76 @@ pub(crate) fn history_store(context: &SqliteApplicationContext) -> SqliteHistory
     context.history_store(Arc::new(SystemClock), Arc::new(UuidGenerator))
 }
 
+pub struct DesktopBackupStateRepository {
+    inner: SqliteBackupStateRepository,
+    credentials: Option<Arc<DesktopCredentialStore>>,
+}
+
+impl DesktopBackupStateRepository {
+    pub fn new(
+        inner: SqliteBackupStateRepository,
+        credentials: Option<Arc<DesktopCredentialStore>>,
+    ) -> Self {
+        Self { inner, credentials }
+    }
+}
+
+impl BackupStateRepository for DesktopBackupStateRepository {
+    fn snapshot(&self) -> Result<BackupDataset, BackupError> {
+        let mut dataset = self.inner.snapshot()?;
+        if let Some(credentials) = &self.credentials {
+            let local_creds = credentials
+                .list_records_sync()
+                .map_err(|err| BackupError::State(err.to_string()))?;
+            if !local_creds.is_empty() {
+                dataset.credentials = local_creds;
+            }
+        }
+        Ok(dataset)
+    }
+
+    fn replace_all(&self, dataset: BackupRestoreDataset) -> Result<BackupApplyResult, BackupError> {
+        let restored_credentials = dataset.credentials;
+        let mut clean_state = dataset.config_state;
+        if let Ok(mut raw) = serde_json::from_str::<serde_json::Value>(&clean_state.base_config_json)
+        {
+            strip_config_credentials(&mut raw);
+            if let Ok(cleaned_json) = serde_json::to_string(&raw) {
+                clean_state.base_config_json = cleaned_json;
+            }
+        }
+        let result = self.inner.replace_all(BackupRestoreDataset {
+            import_id: dataset.import_id,
+            manifest: dataset.manifest,
+            config_state: clean_state,
+            tags: dataset.tags,
+            history: dataset.history,
+            automation: dataset.automation,
+            analytics_content: dataset.analytics_content,
+            credentials: if self.credentials.is_some() {
+                Vec::new()
+            } else {
+                restored_credentials.clone()
+            },
+        })?;
+        if let Some(credentials) = &self.credentials {
+            for record in &restored_credentials {
+                credentials
+                    .upsert_record_sync(record)
+                    .map_err(|err| BackupError::State(err.to_string()))?;
+            }
+        }
+        Ok(result)
+    }
+}
+
 /// Pure Rust History domain service without any Tauri dependency.
 #[derive(Clone)]
 pub struct HistoryService {
     sqlite: DesktopSqliteState,
     state: HistoryRepositoryState,
     backup_state: PreparedBackupImportState,
+    credentials: Option<Arc<DesktopCredentialStore>>,
 }
 
 impl HistoryService {
@@ -64,6 +131,21 @@ impl HistoryService {
             sqlite,
             state,
             backup_state,
+            credentials: None,
+        }
+    }
+
+    pub fn with_credentials(
+        sqlite: DesktopSqliteState,
+        state: HistoryRepositoryState,
+        backup_state: PreparedBackupImportState,
+        credentials: Arc<DesktopCredentialStore>,
+    ) -> Self {
+        Self {
+            sqlite,
+            state,
+            backup_state,
+            credentials: Some(credentials),
         }
     }
 
@@ -127,7 +209,13 @@ impl HistoryService {
         &self,
         request: ExportBackupArchiveRequest,
     ) -> Result<BackupManifest, String> {
-        export_backup_archive(&self.sqlite, &self.backup_state, request).await
+        export_backup_archive(
+            &self.sqlite,
+            &self.backup_state,
+            self.credentials.clone(),
+            request,
+        )
+        .await
     }
 
     pub async fn prepare_backup_import(
@@ -135,7 +223,14 @@ impl HistoryService {
         archive_path: String,
         password: Option<String>,
     ) -> Result<PreparedBackupImport, String> {
-        prepare_backup_import(&self.sqlite, &self.backup_state, archive_path, password).await
+        prepare_backup_import(
+            &self.sqlite,
+            &self.backup_state,
+            self.credentials.clone(),
+            archive_path,
+            password,
+        )
+        .await
     }
 
     pub async fn apply_prepared_history_import(
@@ -146,6 +241,7 @@ impl HistoryService {
         apply_prepared_history_import(
             &self.sqlite,
             &self.backup_state,
+            self.credentials.clone(),
             import_id,
             restore_credentials,
         )
@@ -153,7 +249,13 @@ impl HistoryService {
     }
 
     pub async fn dispose_prepared_backup_import(&self, import_id: String) -> Result<(), String> {
-        dispose_prepared_backup_import(&self.sqlite, &self.backup_state, import_id).await
+        dispose_prepared_backup_import(
+            &self.sqlite,
+            &self.backup_state,
+            self.credentials.clone(),
+            import_id,
+        )
+        .await
     }
 
     pub fn ensure_history_folder(&self) -> Result<std::path::PathBuf, String> {
@@ -233,18 +335,20 @@ where
 async fn run_backup_adapter_task<T, F>(
     sqlite: &DesktopSqliteState,
     state: &PreparedBackupImportState,
+    credentials: Option<Arc<DesktopCredentialStore>>,
     task: F,
 ) -> Result<T, String>
 where
     T: Send + 'static,
-    F: FnOnce(&FsBackupAdapter<SqliteBackupStateRepository, SystemClock>) -> Result<T, BackupError>
+    F: FnOnce(&FsBackupAdapter<DesktopBackupStateRepository, SystemClock>) -> Result<T, BackupError>
         + Send
         + 'static,
 {
     let context = sqlite.current_context()?;
     let archive = state.archive();
     spawn_blocking_map(move || {
-        let repository = context.backup_state_repository();
+        let repository =
+            DesktopBackupStateRepository::new(context.backup_state_repository(), credentials);
         let adapter = FsBackupAdapter::with_archive(archive, repository, SystemClock);
         task(&adapter)
     })
@@ -254,9 +358,10 @@ where
 pub async fn export_backup_archive(
     sqlite: &DesktopSqliteState,
     state: &PreparedBackupImportState,
+    credentials: Option<Arc<DesktopCredentialStore>>,
     request: ExportBackupArchiveRequest,
 ) -> Result<BackupManifest, String> {
-    run_backup_adapter_task(sqlite, state, move |adapter| {
+    run_backup_adapter_task(sqlite, state, credentials, move |adapter| {
         adapter.export_archive(BackupExportRequest {
             archive_path: request.archive_path,
             app_version: request.app_version,
@@ -271,10 +376,11 @@ pub async fn export_backup_archive(
 pub async fn prepare_backup_import(
     sqlite: &DesktopSqliteState,
     state: &PreparedBackupImportState,
+    credentials: Option<Arc<DesktopCredentialStore>>,
     archive_path: String,
     password: Option<String>,
 ) -> Result<PreparedBackupImport, String> {
-    run_backup_adapter_task(sqlite, state, move |adapter| {
+    run_backup_adapter_task(sqlite, state, credentials, move |adapter| {
         adapter.prepare_import(BackupPrepareImportRequest {
             archive_path,
             password,
@@ -286,10 +392,11 @@ pub async fn prepare_backup_import(
 pub async fn apply_prepared_history_import(
     sqlite: &DesktopSqliteState,
     state: &PreparedBackupImportState,
+    credentials: Option<Arc<DesktopCredentialStore>>,
     import_id: String,
     restore_credentials: bool,
 ) -> Result<(), String> {
-    run_backup_adapter_task(sqlite, state, move |adapter| {
+    run_backup_adapter_task(sqlite, state, credentials, move |adapter| {
         adapter
             .apply_prepared_import(BackupApplyPreparedImportRequest {
                 import_id,
@@ -304,9 +411,10 @@ pub async fn apply_prepared_history_import(
 pub async fn dispose_prepared_backup_import(
     sqlite: &DesktopSqliteState,
     state: &PreparedBackupImportState,
+    credentials: Option<Arc<DesktopCredentialStore>>,
     import_id: String,
 ) -> Result<(), String> {
-    run_backup_adapter_task(sqlite, state, move |adapter| {
+    run_backup_adapter_task(sqlite, state, credentials, move |adapter| {
         adapter.dispose_prepared_import(&import_id)
     })
     .await

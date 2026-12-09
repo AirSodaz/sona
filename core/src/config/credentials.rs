@@ -7,6 +7,7 @@ use serde_json::{Map, Value};
 use crate::sync::{CredentialCategory, LocalCredentialRecord, SyncError, SyncedCredentialPayload};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct CredentialStatus {
     pub entity_id: String,
@@ -14,6 +15,7 @@ pub struct CredentialStatus {
     pub target_id: String,
     pub configured: bool,
     pub field_keys: Vec<String>,
+    #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
     pub updated_at_ms: u64,
 }
 

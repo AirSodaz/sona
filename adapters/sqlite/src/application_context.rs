@@ -8,11 +8,11 @@ use sona_core::ports::time::ClockPort;
 use sona_core::project::ports::ProjectIdGenerator;
 
 use crate::{
-    Database, DatabaseError, SqliteAppConfigAdapter, SqliteAutomationAdapter,
+    Database, DatabaseError, MasterKeyProvider, SqliteAppConfigAdapter, SqliteAutomationAdapter,
     SqliteAutomationRepository, SqliteBackupStateRepository, SqliteDashboardService,
-    SqliteHistoryStore, SqliteLedgerRepository, SqliteProjectAdapter, SqliteProjectRepository,
-    SqliteSyncRepositoryFactory, SqliteTaskLedgerAdapter, SqliteUnifiedConfigAdapter,
-    create_dashboard_service,
+    SqliteHistoryStore, SqliteLedgerRepository, SqliteLocalCredentialStore, SqliteProjectAdapter,
+    SqliteProjectRepository, SqliteSyncRepositoryFactory, SqliteTaskLedgerAdapter,
+    SqliteUnifiedConfigAdapter, create_dashboard_service,
 };
 
 /// Shared SQLite composition root for one application-data directory.
@@ -142,6 +142,13 @@ impl SqliteApplicationContext {
         clock: Arc<dyn ClockPort>,
     ) -> SqliteSyncRepositoryFactory {
         SqliteSyncRepositoryFactory::new(self.database(), clock)
+    }
+
+    pub fn local_credential_store(
+        &self,
+        key_provider: Arc<dyn MasterKeyProvider>,
+    ) -> SqliteLocalCredentialStore {
+        SqliteLocalCredentialStore::new(self.database(), key_provider)
     }
 }
 

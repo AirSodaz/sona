@@ -27,6 +27,7 @@ import type { HistoryItem } from '../types/history';
 import type { SyncCredentialScopes } from '../types/sync';
 import { extractErrorMessage } from '../utils/errorUtils';
 import { logger } from '../utils/logger';
+import { setPersistedConfigBaseline } from './configPersistenceService';
 import { historyService } from './historyService';
 import { STORE_KEY_CONFIG, settingsStore } from './storageService';
 import {
@@ -400,6 +401,7 @@ export const backupService = createBackupService({
     const config = await settingsStore.get<AppConfig>(STORE_KEY_CONFIG);
     if (!config) throw new Error('Restored backup config is missing.');
     useConfigStore.getState().setConfig(config);
+    setPersistedConfigBaseline(config);
     await settingsStore.notifyExternalUpdate(STORE_KEY_CONFIG, config);
   },
   loadProjects: () => useProjectStore.getState().loadProjects(),

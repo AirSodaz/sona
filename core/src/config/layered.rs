@@ -80,7 +80,15 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for PatchField<T> {
     }
 }
 
+#[cfg(feature = "specta")]
+impl<T: specta::Type> specta::Type for PatchField<T> {
+    fn definition(types: &mut specta::Types) -> specta::datatype::DataType {
+        <Option<T> as specta::Type>::definition(types)
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(default, rename_all = "camelCase")]
 pub struct OnlineAsrProviderPortableConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -96,19 +104,23 @@ pub struct OnlineAsrProviderPortableConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub streaming_resource_id: Option<String>,
     #[serde(flatten)]
+    #[cfg_attr(feature = "specta", specta(skip))]
     pub extra: BTreeMap<String, Value>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(default, rename_all = "camelCase")]
 pub struct AsrProvidersPortableConfig {
     #[serde(default)]
     pub online: BTreeMap<String, OnlineAsrProviderPortableConfig>,
     #[serde(flatten)]
+    #[cfg_attr(feature = "specta", specta(skip))]
     pub extra: BTreeMap<String, Value>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(default, rename_all = "camelCase")]
 pub struct LlmProviderPortableConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -122,17 +134,22 @@ pub struct LlmProviderPortableConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_region: Option<String>,
     #[serde(flatten)]
+    #[cfg_attr(feature = "specta", specta(skip))]
     pub extra: BTreeMap<String, Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(default, rename_all = "camelCase")]
 pub struct LlmCatalogPortableConfig {
     pub providers: BTreeMap<String, LlmProviderPortableConfig>,
+    #[cfg_attr(feature = "specta", specta(type = specta_typescript::Unknown))]
     pub custom_providers: Value,
+    #[cfg_attr(feature = "specta", specta(type = BTreeMap<String, specta_typescript::Unknown>))]
     pub models: BTreeMap<String, Value>,
     pub model_order: Vec<String>,
     #[serde(flatten)]
+    #[cfg_attr(feature = "specta", specta(skip))]
     pub extra: BTreeMap<String, Value>,
 }
 
@@ -157,6 +174,7 @@ impl Default for LlmCatalogPortableConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(default, rename_all = "camelCase")]
 pub struct TextProcessingPortableConfig {
     pub summary_enabled: bool,
@@ -185,6 +203,7 @@ impl Default for TextProcessingPortableConfig {
 /// Non-secret media server metadata stored in `PortableConfig`.
 /// Credentials are stored exclusively in `LocalCredentialStorePort`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct MediaServerMetadata {
     pub id: String,
@@ -198,12 +217,15 @@ pub struct MediaServerMetadata {
     #[serde(default)]
     pub allow_invalid_certs: bool,
     #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
     pub created_at: i64,
     #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
     pub updated_at: i64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(default, rename_all = "camelCase")]
 pub struct MediaServersPortableConfig {
     pub servers: Vec<MediaServerMetadata>,
@@ -213,6 +235,7 @@ pub struct MediaServersPortableConfig {
 
 /// Layer 1: Cross-device portable configuration (strictly zero plaintext secrets).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(default, rename_all = "camelCase")]
 pub struct PortableConfig {
     pub asr_providers: AsrProvidersPortableConfig,
@@ -223,6 +246,7 @@ pub struct PortableConfig {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(default, rename_all = "camelCase")]
 pub struct TextProcessingPortablePatch {
     #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
@@ -240,6 +264,7 @@ pub struct TextProcessingPortablePatch {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(default, rename_all = "camelCase")]
 pub struct MediaServersPortablePatch {
     #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
@@ -249,6 +274,7 @@ pub struct MediaServersPortablePatch {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(default, rename_all = "camelCase")]
 pub struct PortableConfigPatch {
     #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
@@ -385,6 +411,7 @@ impl PortableConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(default, rename_all = "camelCase")]
 pub struct GeneralDeviceConfig {
     pub app_language: AppLanguagePreference,
@@ -405,6 +432,7 @@ impl Default for GeneralDeviceConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(default, rename_all = "camelCase")]
 pub struct NetworkDeviceConfig {
     pub network_proxy: NetworkProxyConfig,
@@ -429,6 +457,7 @@ impl Default for NetworkDeviceConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(default, rename_all = "camelCase")]
 pub struct TranscriptionDeviceConfig {
     pub language: String,
@@ -441,6 +470,7 @@ pub struct TranscriptionDeviceConfig {
     pub batch_vad_enabled: bool,
     pub live_vad_buffer_size: f64,
     pub batch_vad_buffer_size: f64,
+    #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
     pub max_concurrent: i64,
     pub translation_language: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -466,11 +496,13 @@ impl Default for TranscriptionDeviceConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(default, rename_all = "camelCase")]
 pub struct EngineSelectionsDeviceConfig {
     pub asr: AppAsrSelections,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub llm_active_provider: Option<String>,
+    #[cfg_attr(feature = "specta", specta(type = BTreeMap<String, specta_typescript::Unknown>))]
     pub llm_selections: BTreeMap<String, Value>,
 }
 
@@ -485,6 +517,7 @@ impl Default for EngineSelectionsDeviceConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(default, rename_all = "camelCase")]
 pub struct LocalModelsDeviceConfig {
     pub streaming_model_path: String,
@@ -528,6 +561,7 @@ impl Default for LocalModelsDeviceConfig {
 
 /// Desktop-only device configuration (excludes secrets such as `httpServerApiKey`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(default, rename_all = "camelCase")]
 pub struct DesktopDeviceConfig {
     pub font: AppFont,
@@ -600,15 +634,22 @@ pub struct DesktopDeviceConfig {
     pub voice_typing_context_rules: Vec<VoiceTypingContextRuleRecord>,
     pub http_server_enabled: bool,
     pub http_server_host: String,
+    #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
     pub http_server_port: i64,
+    #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
     pub http_server_max_concurrent: i64,
+    #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
     pub http_server_max_queue_size: i64,
+    #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
     pub http_server_max_streaming: i64,
     #[serde(rename = "httpServerMaxUploadSizeMB", alias = "httpServerMaxUploadSizeMb")]
+    #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
     pub http_server_max_upload_size_mb: i64,
+    #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
     pub http_server_job_ttl_minutes: i64,
     pub http_server_ip_whitelist: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "specta", specta(type = Option<specta_typescript::Number>))]
     pub history_audio_retention_days: Option<i64>,
     pub mcp_enabled: bool,
     pub mcp_permission_mode: String,
@@ -627,16 +668,19 @@ pub struct DesktopDeviceConfig {
         alias = "emby_tool_overrides",
         skip_serializing_if = "Option::is_none"
     )]
+    #[cfg_attr(feature = "specta", specta(type = Option<specta_typescript::Unknown>))]
     pub emby_processing_settings: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync_auto_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "specta", specta(type = Option<specta_typescript::Number>))]
     pub sync_interval_minutes: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync_header_pill_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enable_cloud_sync: Option<bool>,
     #[serde(flatten)]
+    #[cfg_attr(feature = "specta", specta(skip))]
     pub extra: BTreeMap<String, Value>,
 }
 
@@ -735,6 +779,7 @@ impl Default for DesktopDeviceConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(default, rename_all = "camelCase")]
 pub struct AndroidReadingPreferences {
     pub text_size: String,
@@ -755,6 +800,7 @@ impl Default for AndroidReadingPreferences {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(default, rename_all = "camelCase")]
 pub struct AndroidDeviceConfig {
     pub pure_black_dark_enabled: bool,
@@ -789,6 +835,7 @@ impl Default for AndroidDeviceConfig {
 
 /// Layer 2: Device-local configuration (never synced, zero plaintext secrets).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(default, rename_all = "camelCase")]
 pub struct DeviceConfig {
     pub general: GeneralDeviceConfig,
@@ -799,10 +846,12 @@ pub struct DeviceConfig {
     pub desktop: DesktopDeviceConfig,
     pub android: AndroidDeviceConfig,
     #[serde(flatten)]
+    #[cfg_attr(feature = "specta", specta(skip))]
     pub extra: BTreeMap<String, Value>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(default, rename_all = "camelCase")]
 pub struct GeneralDevicePatch {
     #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
@@ -816,6 +865,7 @@ pub struct GeneralDevicePatch {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(default, rename_all = "camelCase")]
 pub struct NetworkDevicePatch {
     #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
@@ -833,6 +883,7 @@ pub struct NetworkDevicePatch {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(default, rename_all = "camelCase")]
 pub struct TranscriptionDevicePatch {
     #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
@@ -852,6 +903,7 @@ pub struct TranscriptionDevicePatch {
     #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
     pub batch_vad_buffer_size: PatchField<f64>,
     #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    #[cfg_attr(feature = "specta", specta(type = Option<specta_typescript::Number>))]
     pub max_concurrent: PatchField<i64>,
     #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
     pub translation_language: PatchField<String>,
@@ -860,6 +912,7 @@ pub struct TranscriptionDevicePatch {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(default, rename_all = "camelCase")]
 pub struct EngineSelectionsDevicePatch {
     #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
@@ -867,10 +920,15 @@ pub struct EngineSelectionsDevicePatch {
     #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
     pub llm_active_provider: PatchField<String>,
     #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    #[cfg_attr(
+        feature = "specta",
+        specta(type = Option<BTreeMap<String, specta_typescript::Unknown>>)
+    )]
     pub llm_selections: PatchField<BTreeMap<String, Value>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(default, rename_all = "camelCase")]
 pub struct DeviceConfigPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]

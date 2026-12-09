@@ -19,6 +19,12 @@ export const TauriCommand = {
     getDiagnosticsCoreSnapshot: 'get_diagnostics_core_snapshot',
     loadAppConfig: 'load_app_config',
     saveAppConfig: 'save_app_config',
+    loadPortableConfig: 'load_portable_config',
+    savePortableConfig: 'save_portable_config',
+    patchPortableConfig: 'patch_portable_config',
+    loadDeviceConfig: 'load_device_config',
+    saveDeviceConfig: 'save_device_config',
+    patchDeviceConfig: 'patch_device_config',
     getAppSetting: 'get_app_setting',
     setAppSetting: 'set_app_setting',
     migrateAppConfig: 'migrate_app_config',
@@ -294,6 +300,12 @@ export const TauriCommand = {
     testProxy: 'test_network_proxy',
     checkAppUpdate: 'check_app_update_with_network',
     downloadAndInstallAppUpdate: 'download_and_install_app_update',
+  },
+  credentials: {
+    listStatuses: 'list_credential_statuses',
+    getFields: 'get_credential_fields',
+    setFields: 'set_credential_fields',
+    delete: 'delete_credential',
   },
 } as const;
 

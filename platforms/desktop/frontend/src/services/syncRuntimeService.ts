@@ -10,6 +10,7 @@ import { useTranscriptSessionStore } from '../stores/transcriptSessionStore';
 import type { AppConfig } from '../types/config';
 import type { SyncActivityTrigger, SyncRunResult, SyncStatusSnapshot } from '../types/sync';
 import { logger } from '../utils/logger';
+import { setPersistedConfigBaseline } from './configPersistenceService';
 import { STORE_KEY_CONFIG, settingsStore } from './storageService';
 import { notifyRemoteSyncApplied, subscribeToSyncLocalChanges } from './syncLocalChangeBus';
 import { getSyncStatus, runSyncNow } from './syncOperations';
@@ -432,6 +433,7 @@ export class SyncRuntimeService {
       const config = await settingsStore.get<AppConfig>(STORE_KEY_CONFIG);
       if (config) {
         useConfigStore.getState().setConfig(config);
+        setPersistedConfigBaseline(config);
         await settingsStore.notifyExternalUpdate(STORE_KEY_CONFIG, config);
       }
     } catch (error) {

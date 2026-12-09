@@ -1,3 +1,11 @@
+import type {
+  DeviceConfig_Deserialize,
+  DeviceConfig_Serialize,
+  DeviceConfigPatch_Deserialize,
+  PortableConfig_Deserialize,
+  PortableConfig_Serialize,
+  PortableConfigPatch_Deserialize,
+} from '../../bindings';
 import type { AppConfig, AppLogLevel, ResolvedAppTheme } from '../../types/config';
 import type { DiagnosticsCoreFactsSnapshot, DiagnosticsCoreInput } from '../../types/diagnostics';
 import { flattenAppConfig } from '../../types/llm';
@@ -110,6 +118,38 @@ export async function loadAppConfig(): Promise<AppConfig | null> {
 
 export async function saveAppConfig(config: AppConfig): Promise<void> {
   await invokeTauri(TauriCommand.app.saveAppConfig, { config });
+}
+
+export async function loadPortableConfig(): Promise<PortableConfig_Serialize> {
+  return invokeTauri(TauriCommand.app.loadPortableConfig);
+}
+
+export async function savePortableConfig(
+  config: PortableConfig_Deserialize
+): Promise<PortableConfig_Serialize> {
+  return invokeTauri(TauriCommand.app.savePortableConfig, { config });
+}
+
+export async function patchPortableConfig(
+  patch: PortableConfigPatch_Deserialize
+): Promise<PortableConfig_Serialize> {
+  return invokeTauri(TauriCommand.app.patchPortableConfig, { patch });
+}
+
+export async function loadDeviceConfig(): Promise<DeviceConfig_Serialize> {
+  return invokeTauri(TauriCommand.app.loadDeviceConfig);
+}
+
+export async function saveDeviceConfig(
+  config: DeviceConfig_Deserialize
+): Promise<DeviceConfig_Serialize> {
+  return invokeTauri(TauriCommand.app.saveDeviceConfig, { config });
+}
+
+export async function patchDeviceConfig(
+  patch: DeviceConfigPatch_Deserialize
+): Promise<DeviceConfig_Serialize> {
+  return invokeTauri(TauriCommand.app.patchDeviceConfig, { patch });
 }
 
 export async function getAppSetting<T = unknown>(key: string): Promise<T | null> {

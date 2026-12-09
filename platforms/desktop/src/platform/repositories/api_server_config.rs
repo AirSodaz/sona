@@ -1,13 +1,17 @@
 use crate::platform::paths::{PathKind, PathPort, TauriPathProvider};
+use crate::services::DesktopServices;
 use sona_core::config::ConfigError;
+use sona_core::config::credentials::upsert_config_credential;
 use sona_core::runtime::serve::{
     ServeStartupSettings, online_asr_config_from_app_config, serve_startup_settings_from_app_config,
 };
+use sona_core::sync::CredentialCategory;
 use sona_runtime_fs::SystemClock;
 use sona_sqlite::{Database, DatabaseError, SqliteAppConfigAdapter};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
+use tauri::Manager;
 
 fn database_for_app_local_data_dir_or_open(
     app_local_data_dir: &Path,
@@ -87,12 +91,27 @@ pub fn load_online_asr_config_for_app<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
 ) -> HashMap<String, serde_json::Value> {
     let provider = TauriPathProvider::from_app(app);
-    load_app_config_for_server_with_database(
+    let mut config = load_app_config_for_server_with_database(
         &provider,
         crate::platform::database::try_sqlite_database(app).ok(),
-    )
-    .map(|config| online_asr_config_from_app_config(&config))
-    .unwrap_or_default()
+    );
+    if let (Some(cfg), Some(services)) = (config.as_mut(), app.try_state::<DesktopServices>())
+        && let Ok(records) = services.credentials.list_records_sync()
+    {
+        for record in &records {
+            if matches!(
+                record.payload.category,
+                CredentialCategory::AsrOnline
+                    | CredentialCategory::AsrBatch
+                    | CredentialCategory::AsrStreaming
+            ) {
+                upsert_config_credential(cfg, record);
+            }
+        }
+    }
+    config
+        .map(|cfg| online_asr_config_from_app_config(&cfg))
+        .unwrap_or_default()
 }
 
 pub fn load_api_server_startup_settings(provider: &dyn PathPort) -> ServeStartupSettings {
@@ -109,12 +128,29 @@ pub fn load_api_server_startup_settings_for_app<R: tauri::Runtime>(
 ) -> ServeStartupSettings {
     let provider = TauriPathProvider::from_app(app);
     let database = crate::platform::database::try_sqlite_database(app).ok();
-    if let Some(settings) = load_sqlite_serve_startup_settings(&provider, database.clone()) {
-        return settings;
+    let mut settings = if let Some(s) = load_sqlite_serve_startup_settings(&provider, database.clone())
+    {
+        s
+    } else {
+        load_app_config_for_server_with_database(&provider, database)
+            .map(|config| serve_startup_settings_from_app_config(&config))
+            .unwrap_or_default()
+    };
+    if settings
+        .config
+        .api_key
+        .as_deref()
+        .is_none_or(|k| k.trim().is_empty())
+        && let Some(services) = app.try_state::<DesktopServices>()
+        && let Ok(Some(fields)) = services
+            .credentials
+            .get_fields_sync(CredentialCategory::HttpApiServer, "default")
+        && let Some(api_key) = fields.get("apiKey").or_else(|| fields.get("api_key"))
+        && !api_key.trim().is_empty()
+    {
+        settings.config.api_key = Some(api_key.clone());
     }
-    load_app_config_for_server_with_database(&provider, database)
-        .map(|config| serve_startup_settings_from_app_config(&config))
-        .unwrap_or_default()
+    settings
 }
 
 pub fn load_ffmpeg_path(provider: &dyn PathPort) -> Option<String> {
@@ -169,8 +205,20 @@ pub fn load_feature_llm_config_for_app<R: tauri::Runtime>(
 ) -> Option<sona_core::llm::requests::LlmConfig> {
     let provider = TauriPathProvider::from_app(app);
     let database = crate::platform::database::try_sqlite_database(app).ok();
-    load_app_config_for_server_with_database(&provider, database)
-        .and_then(|config| resolve_feature_llm_config_from_app_config(&config, feature))
+    let mut config = load_app_config_for_server_with_database(&provider, database)?;
+    if let Some(services) = app.try_state::<DesktopServices>()
+        && let Ok(records) = services.credentials.list_records_sync()
+    {
+        for record in &records {
+            if matches!(
+                record.payload.category,
+                CredentialCategory::LlmProvider | CredentialCategory::LlmModel
+            ) {
+                upsert_config_credential(&mut config, record);
+            }
+        }
+    }
+    resolve_feature_llm_config_from_app_config(&config, feature)
 }
 
 pub fn resolve_feature_llm_config_from_app_config(
@@ -588,5 +636,123 @@ mod tests {
         let ms = resolve_feature_llm_config_from_app_config(&ms_config, "translation").unwrap();
         assert_eq!(ms.base_url, "https://api.cognitive.microsofttranslator.com");
         assert_eq!(ms.api_region.as_deref(), Some("eastasia"));
+    }
+
+    #[test]
+    fn runtime_credential_helpers_overlay_encrypted_secrets_over_clean_config() {
+        use sona_core::config::{DeviceConfig, PortableConfig};
+        use sona_core::sync::{LocalCredentialRecord, SyncedCredentialPayload};
+        use sona_sqlite::StaticMasterKeyProvider;
+
+        let temp = tempfile::tempdir().unwrap();
+        let ctx = Arc::new(sona_sqlite::SqliteApplicationContext::open(temp.path()).unwrap());
+        let sqlite = crate::platform::database::DesktopSqliteState::new(Arc::clone(&ctx));
+        let creds = crate::platform::sync_credential_store::DesktopCredentialStore::with_key_provider(
+            sqlite,
+            Arc::new(StaticMasterKeyProvider([0x33_u8; 32])),
+        );
+        let unified = ctx.unified_config_adapter(Arc::new(SystemClock));
+
+        let mut device = DeviceConfig::default();
+        device.desktop.http_server_enabled = true;
+        device.engine_selections.llm_selections.insert(
+            "summaryModelId".to_string(),
+            serde_json::json!("gpt-4o"),
+        );
+        unified.save_device(device).unwrap();
+
+        let mut portable = PortableConfig::default();
+        portable.asr_providers.online.insert(
+            "deepgram".to_string(),
+            serde_json::from_value(serde_json::json!({ "model": "nova-2" })).unwrap(),
+        );
+        portable.llm_catalog.providers.insert(
+            "openai".to_string(),
+            serde_json::from_value(serde_json::json!({ "apiHost": "https://api.openai.com/v1" }))
+                .unwrap(),
+        );
+        portable.llm_catalog.models.insert(
+            "gpt-4o".to_string(),
+            serde_json::json!({ "id": "gpt-4o", "provider": "openai", "model": "gpt-4o" }),
+        );
+        unified.save_portable(portable).unwrap();
+
+        creds
+            .upsert_record_sync(&LocalCredentialRecord {
+                entity_id: "http_api_server::default".to_string(),
+                payload: SyncedCredentialPayload {
+                    category: CredentialCategory::HttpApiServer,
+                    target_id: "default".to_string(),
+                    fields: std::collections::BTreeMap::from([(
+                        "apiKey".to_string(),
+                        "http-enc-key".to_string(),
+                    )]),
+                    updated_at_ms: 100,
+                },
+            })
+            .unwrap();
+        creds
+            .upsert_record_sync(&LocalCredentialRecord {
+                entity_id: "llm_provider::openai".to_string(),
+                payload: SyncedCredentialPayload {
+                    category: CredentialCategory::LlmProvider,
+                    target_id: "openai".to_string(),
+                    fields: std::collections::BTreeMap::from([(
+                        "apiKey".to_string(),
+                        "sk-enc-openai".to_string(),
+                    )]),
+                    updated_at_ms: 100,
+                },
+            })
+            .unwrap();
+        creds
+            .upsert_record_sync(&LocalCredentialRecord {
+                entity_id: "asr_online::deepgram".to_string(),
+                payload: SyncedCredentialPayload {
+                    category: CredentialCategory::AsrOnline,
+                    target_id: "deepgram".to_string(),
+                    fields: std::collections::BTreeMap::from([(
+                        "apiKey".to_string(),
+                        "dg-enc-key".to_string(),
+                    )]),
+                    updated_at_ms: 100,
+                },
+            })
+            .unwrap();
+
+        // Startup settings from SQLite have empty api_key; credential store overlays it.
+        let mut settings = unified.load_serve_startup_settings().unwrap().unwrap();
+        assert!(settings.enabled);
+        assert!(settings.config.api_key.as_deref().is_none_or(str::is_empty));
+        let http_fields = creds
+            .get_fields_sync(CredentialCategory::HttpApiServer, "default")
+            .unwrap()
+            .unwrap();
+        settings.config.api_key = http_fields.get("apiKey").cloned();
+        assert_eq!(settings.config.api_key.as_deref(), Some("http-enc-key"));
+
+        // Raw SQLite config payload has zero secrets; overlaying encrypted credentials resolves LLM & ASR configs.
+        let mut cfg = ctx
+            .app_config_adapter(Arc::new(SystemClock))
+            .load_app_config_payload()
+            .unwrap()
+            .unwrap();
+        let cfg_str = serde_json::to_string(&cfg).unwrap();
+        assert!(!cfg_str.contains("http-enc-key"));
+        assert!(!cfg_str.contains("sk-enc-openai"));
+        assert!(!cfg_str.contains("dg-enc-key"));
+
+        for record in creds.list_records_sync().unwrap() {
+            upsert_config_credential(&mut cfg, &record);
+        }
+        let llm = resolve_feature_llm_config_from_app_config(&cfg, "summary").unwrap();
+        assert_eq!(llm.api_key, "sk-enc-openai");
+        let asr = online_asr_config_from_app_config(&cfg);
+        assert_eq!(
+            asr.get("deepgram")
+                .and_then(|v| v.get("apiKey"))
+                .and_then(serde_json::Value::as_str),
+            Some("dg-enc-key")
+        );
     }
 }

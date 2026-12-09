@@ -1,91 +1,244 @@
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use serde_json::{Map, Value};
-use sona_core::config::credentials::{
-    delete_config_credential, extract_config_credentials, upsert_config_credential,
+use keyring::{Entry, Error as KeyringError};
+use sona_core::config::{CredentialStatus, LocalCredentialStorePort};
+use sona_core::sync::{
+    CredentialCategory, LocalCredentialRecord, SyncCredentialStorePort, SyncError,
 };
-use sona_core::ports::time::ClockPort;
-use sona_core::sync::{LocalCredentialRecord, SyncCredentialStorePort, SyncError};
-use sona_runtime_fs::SystemClock;
+use sona_sqlite::{
+    ENV_CREDENTIAL_MASTER_KEY, MasterKeyProvider, SqliteLocalCredentialStore,
+    derive_keyring_account_id, encode_master_key_hex, generate_random_master_key,
+    load_or_create_file_master_key, parse_master_key_str,
+};
 
 use crate::platform::database::DesktopSqliteState;
 
-/// Reads and writes synced credential profiles from Desktop's `app_config` JSON store.
-pub struct DesktopSyncCredentialStore {
-    sqlite: DesktopSqliteState,
+const CREDENTIAL_KEYRING_SERVICE: &str = "com.asoda.sona.credentials";
+const FALLBACK_KEY_FILE_NAME: &str = ".sona-credential-master.key";
+
+pub struct DesktopMasterKeyProvider {
+    app_local_data_dir: PathBuf,
+    cached: Mutex<Option<[u8; 32]>>,
 }
 
-impl DesktopSyncCredentialStore {
-    pub fn new(sqlite: DesktopSqliteState) -> Self {
-        Self { sqlite }
+impl DesktopMasterKeyProvider {
+    pub fn new(app_local_data_dir: PathBuf) -> Self {
+        Self {
+            app_local_data_dir,
+            cached: Mutex::new(None),
+        }
+    }
+
+    fn resolve_with_env_override(&self, env_override: Option<String>) -> Result<[u8; 32], SyncError> {
+        if let Some(raw_env) = env_override
+            && !raw_env.trim().is_empty()
+        {
+            return parse_master_key_str(&raw_env);
+        }
+
+        let account_id = derive_keyring_account_id(&self.app_local_data_dir);
+        match load_or_create_keyring_master_key(CREDENTIAL_KEYRING_SERVICE, &account_id) {
+            Ok(key) => Ok(key),
+            Err(keyring_err) => {
+                let fallback_path = self.app_local_data_dir.join(FALLBACK_KEY_FILE_NAME);
+                log::warn!(
+                    "[Credentials] OS Keyring unavailable ({keyring_err}); using restricted fallback key file at '{}'",
+                    fallback_path.display()
+                );
+                load_or_create_file_master_key(&fallback_path)
+            }
+        }
     }
 }
 
-#[async_trait]
-impl SyncCredentialStorePort for DesktopSyncCredentialStore {
-    async fn list_local_credentials(&self) -> Result<Vec<LocalCredentialRecord>, SyncError> {
+impl MasterKeyProvider for DesktopMasterKeyProvider {
+    fn load_or_create_master_key(&self) -> Result<[u8; 32], SyncError> {
+        let mut guard = self.cached.lock().map_err(|_| {
+            SyncError::SecretStore("Credential master key cache mutex was poisoned.".to_string())
+        })?;
+        if let Some(key) = *guard {
+            return Ok(key);
+        }
+        let env_val = std::env::var(ENV_CREDENTIAL_MASTER_KEY).ok();
+        let resolved = self.resolve_with_env_override(env_val)?;
+        *guard = Some(resolved);
+        Ok(resolved)
+    }
+}
+
+fn load_or_create_keyring_master_key(service: &str, account: &str) -> Result<[u8; 32], SyncError> {
+    let entry =
+        Entry::new(service, account).map_err(|err| SyncError::SecretStore(err.to_string()))?;
+    match entry.get_secret() {
+        Ok(secret) => decode_keyring_secret(&secret),
+        Err(KeyringError::NoEntry) => {
+            let generated = generate_random_master_key()?;
+            let encoded = encode_master_key_hex(&generated);
+            entry
+                .set_secret(encoded.as_bytes())
+                .map_err(|err| SyncError::SecretStore(err.to_string()))?;
+            // Verify readback to avoid silent truncation/persistence issues.
+            let stored = entry
+                .get_secret()
+                .map_err(|err| SyncError::SecretStore(err.to_string()))?;
+            let readback = decode_keyring_secret(&stored)?;
+            if readback != generated {
+                return Err(SyncError::SecretStore(
+                    "Keyring master key readback verification failed.".to_string(),
+                ));
+            }
+            Ok(generated)
+        }
+        Err(err) => Err(SyncError::SecretStore(err.to_string())),
+    }
+}
+
+fn decode_keyring_secret(bytes: &[u8]) -> Result<[u8; 32], SyncError> {
+    if bytes.len() == 32 {
+        let mut key = [0_u8; 32];
+        key.copy_from_slice(bytes);
+        return Ok(key);
+    }
+    let as_str = std::str::from_utf8(bytes)
+        .map_err(|err| SyncError::SecretStore(format!("Invalid UTF-8 in keyring secret: {err}")))?;
+    parse_master_key_str(as_str)
+}
+
+/// Encrypted local SQLite credential store for Desktop (`local_credentials` table + OS Keyring/env master key).
+#[derive(Clone)]
+pub struct DesktopCredentialStore {
+    sqlite: DesktopSqliteState,
+    key_provider: Arc<dyn MasterKeyProvider>,
+}
+
+pub type DesktopSyncCredentialStore = DesktopCredentialStore;
+
+impl DesktopCredentialStore {
+    pub fn new(sqlite: DesktopSqliteState, app_local_data_dir: PathBuf) -> Self {
+        Self::with_key_provider(
+            sqlite,
+            Arc::new(DesktopMasterKeyProvider::new(app_local_data_dir)),
+        )
+    }
+
+    pub fn with_key_provider(
+        sqlite: DesktopSqliteState,
+        key_provider: Arc<dyn MasterKeyProvider>,
+    ) -> Self {
+        Self {
+            sqlite,
+            key_provider,
+        }
+    }
+
+    fn store(&self) -> Result<SqliteLocalCredentialStore, SyncError> {
         let context = self
             .sqlite
             .current_context()
             .map_err(SyncError::LocalRepository)?;
-        let adapter = context.app_config_adapter(Arc::new(SystemClock));
-        let config = adapter
-            .load_config()
-            .map_err(|error| SyncError::LocalRepository(error.to_string()))?;
-        let Some(config) = config else {
-            return Ok(Vec::new());
-        };
-        let now_ms = SystemClock.now_ms().unwrap_or(0);
-        Ok(extract_config_credentials(&config, now_ms))
+        Ok(context.local_credential_store(Arc::clone(&self.key_provider)))
+    }
+
+    pub fn list_statuses_sync(&self) -> Result<Vec<CredentialStatus>, SyncError> {
+        self.store()?.list_statuses_sync()
+    }
+
+    pub fn list_records_sync(&self) -> Result<Vec<LocalCredentialRecord>, SyncError> {
+        self.store()?.list_records_sync()
+    }
+
+    pub fn get_fields_sync(
+        &self,
+        category: CredentialCategory,
+        target_id: &str,
+    ) -> Result<Option<BTreeMap<String, String>>, SyncError> {
+        self.store()?.get_fields_sync(category, target_id)
+    }
+
+    pub fn set_fields_sync(
+        &self,
+        category: CredentialCategory,
+        target_id: &str,
+        fields: BTreeMap<String, String>,
+        updated_at_ms: u64,
+    ) -> Result<CredentialStatus, SyncError> {
+        self.store()?
+            .set_fields_sync(category, target_id, fields, updated_at_ms)
+    }
+
+    pub fn upsert_record_sync(&self, record: &LocalCredentialRecord) -> Result<bool, SyncError> {
+        self.store()?.upsert_record_sync(record)
+    }
+
+    pub fn delete_sync(&self, entity_id: &str) -> Result<(), SyncError> {
+        self.store()?.delete_sync(entity_id)
+    }
+
+    pub fn migrate_legacy_app_config_credentials_sync(
+        &self,
+        updated_at_ms: u64,
+    ) -> Result<usize, SyncError> {
+        self.store()?
+            .migrate_legacy_app_config_credentials_sync(updated_at_ms)
+    }
+}
+
+#[async_trait]
+impl LocalCredentialStorePort for DesktopCredentialStore {
+    async fn list_statuses(&self) -> Result<Vec<CredentialStatus>, SyncError> {
+        self.list_statuses_sync()
+    }
+
+    async fn list_records(&self) -> Result<Vec<LocalCredentialRecord>, SyncError> {
+        self.list_records_sync()
+    }
+
+    async fn get_fields(
+        &self,
+        category: CredentialCategory,
+        target_id: &str,
+    ) -> Result<Option<BTreeMap<String, String>>, SyncError> {
+        self.get_fields_sync(category, target_id)
+    }
+
+    async fn set_fields(
+        &self,
+        category: CredentialCategory,
+        target_id: &str,
+        fields: BTreeMap<String, String>,
+        updated_at_ms: u64,
+    ) -> Result<(), SyncError> {
+        self.set_fields_sync(category, target_id, fields, updated_at_ms)
+            .map(|_| ())
+    }
+
+    async fn upsert_record(&self, record: &LocalCredentialRecord) -> Result<bool, SyncError> {
+        self.upsert_record_sync(record)
+    }
+
+    async fn delete(&self, entity_id: &str) -> Result<(), SyncError> {
+        self.delete_sync(entity_id)
+    }
+}
+
+#[async_trait]
+impl SyncCredentialStorePort for DesktopCredentialStore {
+    async fn list_local_credentials(&self) -> Result<Vec<LocalCredentialRecord>, SyncError> {
+        self.list_records_sync()
     }
 
     async fn upsert_local_credential(
         &self,
         record: &LocalCredentialRecord,
     ) -> Result<bool, SyncError> {
-        let context = self
-            .sqlite
-            .current_context()
-            .map_err(SyncError::LocalRepository)?;
-        let adapter = context.app_config_adapter(Arc::new(SystemClock));
-        let mut config = adapter
-            .load_config()
-            .map_err(|error| SyncError::LocalRepository(error.to_string()))?
-            .unwrap_or_else(|| Value::Object(Map::new()));
-        if upsert_config_credential(&mut config, record) {
-            adapter
-                .save_config_without_sync(&config)
-                .map_err(|error| SyncError::LocalRepository(error.to_string()))?;
-            return Ok(true);
-        }
-        let already_present = extract_config_credentials(&config, 0)
-            .iter()
-            .any(|existing| {
-                existing.entity_id == record.entity_id
-                    && existing.payload.fields == record.payload.fields
-            });
-        Ok(already_present)
+        self.upsert_record_sync(record)
     }
 
     async fn delete_local_credential(&self, entity_id: &str) -> Result<(), SyncError> {
-        let context = self
-            .sqlite
-            .current_context()
-            .map_err(SyncError::LocalRepository)?;
-        let adapter = context.app_config_adapter(Arc::new(SystemClock));
-        let Some(mut config) = adapter
-            .load_config()
-            .map_err(|error| SyncError::LocalRepository(error.to_string()))?
-        else {
-            return Ok(());
-        };
-        if delete_config_credential(&mut config, entity_id) {
-            adapter
-                .save_config_without_sync(&config)
-                .map_err(|error| SyncError::LocalRepository(error.to_string()))?;
-        }
-        Ok(())
+        self.delete_sync(entity_id)
     }
 }
 
@@ -97,11 +250,13 @@ mod tests {
     use sona_core::sync::{
         CredentialCategory, SyncPresetV1, SyncRepositoryFactory, SyncedCredentialPayload,
     };
+    use sona_runtime_fs::SystemClock;
+    use sona_sqlite::StaticMasterKeyProvider;
 
     use super::*;
 
     #[tokio::test]
-    async fn upsert_and_delete_credential_do_not_enqueue_portable_settings_in_outbox() {
+    async fn upsert_and_delete_credential_encrypt_locally_without_enqueueing_outbox() {
         let temp = tempfile::tempdir().unwrap();
         let ctx = Arc::new(sona_sqlite::SqliteApplicationContext::open(temp.path()).unwrap());
         let sqlite = DesktopSqliteState::new(Arc::clone(&ctx));
@@ -112,7 +267,7 @@ mod tests {
                 "llmSettings": {
                     "activeProvider": "openai",
                     "providers": {
-                        "openai": { "baseUrl": "https://api.openai.com/v1" }
+                        "openai": { "apiHost": "https://api.openai.com/v1" }
                     }
                 }
             }))
@@ -124,7 +279,10 @@ mod tests {
             .unwrap();
         let baseline_pending = repo.pending_operation_count().unwrap();
 
-        let store = DesktopSyncCredentialStore::new(sqlite);
+        let store = DesktopCredentialStore::with_key_provider(
+            sqlite,
+            Arc::new(StaticMasterKeyProvider([0x11_u8; 32])),
+        );
         assert!(
             store
                 .upsert_local_credential(&LocalCredentialRecord {
@@ -139,26 +297,25 @@ mod tests {
                 .await
                 .unwrap()
         );
-        assert!(
-            !store
-                .upsert_local_credential(&LocalCredentialRecord {
-                    entity_id: "media_server::0".to_string(),
-                    payload: SyncedCredentialPayload {
-                        category: CredentialCategory::MediaServer,
-                        target_id: "0".to_string(),
-                        fields: BTreeMap::from([("apiKey".to_string(), "emby-token".to_string())]),
-                        updated_at_ms: 1_000,
-                    },
-                })
-                .await
-                .unwrap()
-        );
 
         assert_eq!(repo.pending_operation_count().unwrap(), baseline_pending);
-        let updated = adapter.load_config().unwrap().unwrap();
         assert_eq!(
-            updated["llmSettings"]["providers"]["openai"]["apiKey"],
-            "sk-test-123"
+            store
+                .get_fields_sync(CredentialCategory::LlmProvider, "openai")
+                .unwrap()
+                .and_then(|f| f.get("apiKey").cloned())
+                .as_deref(),
+            Some("sk-test-123")
+        );
+
+        // Plaintext secret must NEVER leak into app_config, config_portable, or config_device.
+        let app_cfg = adapter.load_config().unwrap().unwrap();
+        assert!(!serde_json::to_string(&app_cfg).unwrap().contains("sk-test-123"));
+        let unified = ctx.unified_config_adapter(Arc::new(SystemClock));
+        assert!(
+            !serde_json::to_string(&unified.load_portable().unwrap())
+                .unwrap()
+                .contains("sk-test-123")
         );
 
         store
@@ -166,7 +323,21 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(repo.pending_operation_count().unwrap(), baseline_pending);
-        let cleared = adapter.load_config().unwrap().unwrap();
-        assert_eq!(cleared["llmSettings"]["providers"]["openai"]["apiKey"], "");
+        assert_eq!(
+            store
+                .get_fields_sync(CredentialCategory::LlmProvider, "openai")
+                .unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn master_key_provider_prefers_valid_env_key() {
+        let temp = tempfile::tempdir().unwrap();
+        let provider = DesktopMasterKeyProvider::new(temp.path().to_path_buf());
+        let expected = [0xAB_u8; 32];
+        let hex_key = encode_master_key_hex(&expected);
+        let resolved = provider.resolve_with_env_override(Some(hex_key)).unwrap();
+        assert_eq!(resolved, expected);
     }
 }

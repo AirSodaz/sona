@@ -13,6 +13,7 @@ import {
   ONBOARDING_STORAGE_KEY,
 } from '../../utils/onboarding';
 import { migrateConfig } from '../configMigrationService';
+import { setPersistedConfigBaseline } from '../configPersistenceService';
 import { STORE_KEY_CONFIG, STORE_KEY_ONBOARDING, settingsStore } from '../storageService';
 
 interface HydratedOnboardingResult {
@@ -123,6 +124,7 @@ export async function hydrateAppStartupState(): Promise<void> {
       onboardingLegacyKeyToClear: onboarding.clearLegacyOnboarding,
       firstRunLegacyKeyToClear: onboarding.clearLegacyFirstRun,
     });
+    setPersistedConfigBaseline(loadedConfig);
   } catch (error) {
     logger.error('[Startup] Failed to hydrate app startup state:', error);
     // Ensure onboarding opens if pending even if Tauri hydration fails (e.g. browser dev)

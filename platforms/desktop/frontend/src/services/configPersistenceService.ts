@@ -1,7 +1,24 @@
+import type {
+  AppAsrSelections_Deserialize,
+  CredentialCategory,
+  DesktopDeviceConfig_Deserialize,
+  DeviceConfigPatch_Deserialize,
+  LlmCatalogPortableConfig_Deserialize,
+  LocalModelsDeviceConfig_Deserialize,
+  MediaServerMetadata_Deserialize,
+  PortableConfigPatch_Deserialize,
+} from '../bindings';
 import { useConfigStore } from '../stores/configStore';
 import type { AppConfig } from '../types/config';
 import { logger } from '../utils/logger';
+import {
+  buildCredentialEntityId,
+  deleteCredential,
+  isCredentialFieldKey,
+  setCredentialFields,
+} from './credentialService';
 import { STORE_KEY_CONFIG, settingsStore } from './storageService';
+import { patchDeviceConfig, patchPortableConfig } from './tauri/app';
 import { emit } from './tauri/platform/events';
 
 let pendingTimer: number | NodeJS.Timeout | undefined;
@@ -9,6 +26,660 @@ let pendingConfig: AppConfig | null = null;
 let pendingGeneration = 0;
 let committedGeneration = 0;
 let activeFlushPromise: Promise<void> | null = null;
+let persistedBaseline: AppConfig | null = null;
+
+interface CredentialEntry {
+  entityId: string;
+  category: CredentialCategory;
+  targetId: string;
+  fields: Record<string, string>;
+}
+
+const LIBRARY_FALLBACK_KEYS = new Set([
+  'summaryCustomTemplates',
+  'polishCustomPresets',
+  'textReplacementSets',
+  'hotwordSets',
+  'polishKeywordSets',
+  'speakerProfiles',
+  'hotwords',
+  'textReplacements',
+]);
+
+const TEXT_PROCESSING_KEYS = [
+  'summaryEnabled',
+  'summaryTemplateId',
+  'polishPresetId',
+  'polishKeywords',
+  'polishContext',
+  'polishScenario',
+] as const;
+
+const GENERAL_DEVICE_KEYS = ['appLanguage', 'theme', 'autoCheckUpdates', 'logLevel'] as const;
+
+const NETWORK_DEVICE_KEYS = [
+  'networkProxy',
+  'githubMirror',
+  'githubCustomMirrorUrl',
+  'huggingfaceMirror',
+  'huggingfaceCustomMirrorUrl',
+  'meteredDownloadPolicy',
+] as const;
+
+const TRANSCRIPTION_DEVICE_KEYS = [
+  'language',
+  'liveLanguage',
+  'batchLanguage',
+  'enableTimeline',
+  'enableITN',
+  'batchVadEnabled',
+  'liveVadBufferSize',
+  'batchVadBufferSize',
+  'maxConcurrent',
+  'translationLanguage',
+  'llmRequestTimeoutSeconds',
+] as const;
+
+const LOCAL_MODELS_DEVICE_KEYS = [
+  'streamingModelPath',
+  'batchModelPath',
+  'livePunctuationModelPath',
+  'liveVadModelPath',
+  'liveSpeakerSegmentationModelPath',
+  'liveSpeakerEmbeddingModelPath',
+  'liveAlignmentModelPath',
+  'liveSpeakerDiarizationEnabled',
+  'batchPunctuationModelPath',
+  'batchVadModelPath',
+  'batchSpeakerSegmentationModelPath',
+  'batchSpeakerEmbeddingModelPath',
+  'batchAlignmentModelPath',
+  'batchSpeakerDiarizationEnabled',
+  'speakerDiarizationSensitivity',
+] as const;
+
+const DESKTOP_DEVICE_KEYS = [
+  'font',
+  'minimizeToTrayOnExit',
+  'autoStart',
+  'silentStart',
+  'projectsViewMode',
+  'liveRecordShortcut',
+  'microphoneId',
+  'microphoneBoost',
+  'systemAudioDeviceId',
+  'muteDuringRecording',
+  'keepMicrophoneActive',
+  'ffmpegEnabled',
+  'ffmpegPath',
+  'gpuAcceleration',
+  'localModelReleaseMode',
+  'gameModeEnabled',
+  'gameModeProcessList',
+  'liveSentenceOnly',
+  'lockWindow',
+  'alwaysOnTop',
+  'startOnLaunch',
+  'captionWindowWidth',
+  'captionWindowX',
+  'captionWindowY',
+  'captionFontSize',
+  'captionFontColor',
+  'captionTranslationFontSize',
+  'captionTranslationFontColor',
+  'captionBackgroundColor',
+  'captionBackgroundOpacity',
+  'captionDisplayMode',
+  'captionBilingualOrder',
+  'captionDisplayPriority',
+  'captionTextStroke',
+  'captionStrokeWidth',
+  'captionStrokeColor',
+  'captionTextShadow',
+  'captionTextAlign',
+  'captionDisappearDelay',
+  'captionLockShortcut',
+  'realtimeTranslationEnabled',
+  'realtimeTranslationSourceLanguage',
+  'realtimeTranslationTargetLanguage',
+  'realtimeTranslationEngine',
+  'realtimeTranslationModelId',
+  'voiceTypingEnabled',
+  'voiceTypingShortcut',
+  'voiceTypingTranslateShortcut',
+  'voiceTypingTargetLanguage',
+  'voiceTypingMode',
+  'voiceTypingProcessingMode',
+  'voiceTypingSoundEnabled',
+  'voiceTypingCjkSpacingEnabled',
+  'voiceTypingPolishPrompt',
+  'voiceTypingPlacement',
+  'voiceTypingRealtimePreview',
+  'voiceTypingQuickRecallShortcut',
+  'voiceTypingContextAwarenessEnabled',
+  'voiceTypingContextPreset',
+  'voiceTypingContextRules',
+  'httpServerEnabled',
+  'httpServerHost',
+  'httpServerPort',
+  'httpServerMaxConcurrent',
+  'httpServerMaxQueueSize',
+  'httpServerMaxStreaming',
+  'httpServerMaxUploadSizeMB',
+  'httpServerJobTtlMinutes',
+  'httpServerIpWhitelist',
+  'historyAudioRetentionDays',
+  'mcpEnabled',
+  'mcpPermissionMode',
+  'mcpAllowRecording',
+  'mcpAllowTranscriptEdit',
+  'mcpAllowDestructive',
+  'mcpAllowSettingsUpdate',
+  'mcpAllowModelManagement',
+  'mcpNotifyOnMutation',
+  'mcpAuditLogEnabled',
+  'syncAutoEnabled',
+  'syncIntervalMinutes',
+  'syncHeaderPillMode',
+  'enableCloudSync',
+  'embyProcessingSettings',
+] as const;
+
+const KNOWN_HANDLED_KEYS = new Set<string>([
+  ...TEXT_PROCESSING_KEYS,
+  ...GENERAL_DEVICE_KEYS,
+  ...NETWORK_DEVICE_KEYS,
+  ...TRANSCRIPTION_DEVICE_KEYS,
+  ...LOCAL_MODELS_DEVICE_KEYS,
+  ...DESKTOP_DEVICE_KEYS,
+  'mediaServers',
+  'activeMediaServerId',
+  'dictionaryContent',
+  'llmSettings',
+  'asr',
+  'httpServerApiKey',
+  'android',
+  'configVersion',
+]);
+
+function cloneConfig(config: AppConfig): AppConfig {
+  if (typeof structuredClone === 'function') {
+    try {
+      return structuredClone(config);
+    } catch {
+      // Fallback below for non-cloneable test mocks
+    }
+  }
+  return JSON.parse(JSON.stringify(config)) as AppConfig;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function deepEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) {
+    return true;
+  }
+  if (typeof a !== typeof b || a === null || b === null) {
+    return false;
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) {
+      return false;
+    }
+    for (let i = 0; i < a.length; i += 1) {
+      if (!deepEqual(a[i], b[i])) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (isPlainObject(a) && isPlainObject(b)) {
+    const keysA = Object.keys(a).filter((k) => a[k] !== undefined);
+    const keysB = Object.keys(b).filter((k) => b[k] !== undefined);
+    if (keysA.length !== keysB.length) {
+      return false;
+    }
+    for (const key of keysA) {
+      if (!Object.hasOwn(b, key) || !deepEqual(a[key], b[key])) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
+function stripSecretsFromValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(stripSecretsFromValue);
+  }
+  if (isPlainObject(value)) {
+    const clean: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(value)) {
+      if (isCredentialFieldKey(key) || val === undefined) {
+        continue;
+      }
+      clean[key] = stripSecretsFromValue(val);
+    }
+    return clean;
+  }
+  return value;
+}
+
+function extractSecretFields(obj: Record<string, unknown>): Record<string, string> {
+  const fields: Record<string, string> = {};
+  for (const [key, value] of Object.entries(obj)) {
+    if (isCredentialFieldKey(key) && typeof value === 'string' && value.trim().length > 0) {
+      fields[key] = value;
+    }
+  }
+  return fields;
+}
+
+function addCredentialEntry(
+  map: Map<string, CredentialEntry>,
+  category: CredentialCategory,
+  targetId: string,
+  fields: Record<string, string>
+): void {
+  const trimmedTarget = targetId.trim();
+  if (!trimmedTarget || Object.keys(fields).length === 0) {
+    return;
+  }
+  const entityId = buildCredentialEntityId(category, trimmedTarget);
+  map.set(entityId, { entityId, category, targetId: trimmedTarget, fields });
+}
+
+function extractCredentials(config: AppConfig): Map<string, CredentialEntry> {
+  const map = new Map<string, CredentialEntry>();
+  const raw = config as unknown as Record<string, unknown>;
+
+  if (isPlainObject(raw.llmSettings)) {
+    if (isPlainObject(raw.llmSettings.providers)) {
+      for (const [providerId, providerVal] of Object.entries(raw.llmSettings.providers)) {
+        if (isPlainObject(providerVal)) {
+          addCredentialEntry(map, 'llm_provider', providerId, extractSecretFields(providerVal));
+        }
+      }
+    }
+    if (isPlainObject(raw.llmSettings.models)) {
+      for (const [modelId, modelVal] of Object.entries(raw.llmSettings.models)) {
+        if (isPlainObject(modelVal)) {
+          addCredentialEntry(map, 'llm_model', modelId, extractSecretFields(modelVal));
+        }
+      }
+    }
+  }
+
+  if (isPlainObject(raw.asr) && isPlainObject(raw.asr.providers)) {
+    const providers = raw.asr.providers;
+    if (isPlainObject(providers.online)) {
+      for (const [providerId, providerVal] of Object.entries(providers.online)) {
+        if (isPlainObject(providerVal)) {
+          addCredentialEntry(map, 'asr_online', providerId, extractSecretFields(providerVal));
+        }
+      }
+    }
+    for (const [legacyKey, canonicalId] of [
+      ['volcengineDoubao', 'volcengine-doubao'],
+      ['volcengine_doubao', 'volcengine-doubao'],
+      ['groqWhisper', 'groq-whisper'],
+      ['groq_whisper', 'groq-whisper'],
+    ] as const) {
+      const legacyVal = providers[legacyKey];
+      const canonicalEntityId = buildCredentialEntityId('asr_online', canonicalId);
+      if (isPlainObject(legacyVal) && !map.has(canonicalEntityId)) {
+        addCredentialEntry(map, 'asr_online', canonicalId, extractSecretFields(legacyVal));
+      }
+    }
+  }
+
+  if (Array.isArray(raw.mediaServers)) {
+    for (const server of raw.mediaServers) {
+      if (isPlainObject(server) && typeof server.id === 'string') {
+        addCredentialEntry(map, 'media_server', server.id, extractSecretFields(server));
+      }
+    }
+  } else {
+    const legacyKey = raw.embyApiKey ?? raw.embyToken;
+    if (typeof legacyKey === 'string' && legacyKey.trim().length > 0) {
+      addCredentialEntry(map, 'media_server', 'default-emby', { apiKey: legacyKey });
+    }
+  }
+
+  if (typeof raw.httpServerApiKey === 'string' && raw.httpServerApiKey.trim().length > 0) {
+    addCredentialEntry(map, 'http_api_server', 'default', { apiKey: raw.httpServerApiKey });
+  }
+
+  return map;
+}
+
+function projectSanitizedMediaServers(
+  servers: AppConfig['mediaServers']
+): MediaServerMetadata_Deserialize[] | undefined {
+  if (!servers) {
+    return undefined;
+  }
+  return servers
+    .filter((s) => s.id.trim().length > 0 && s.serverUrl.trim().length > 0)
+    .map((s) => ({
+      id: s.id.trim(),
+      name: s.name,
+      serverType: s.serverType,
+      serverUrl: s.serverUrl.trim(),
+      username: s.username ?? null,
+      adminUserId: s.adminUserId ?? null,
+      allowInvalidCerts: s.allowInvalidCerts ?? false,
+      createdAt: s.createdAt ?? 0,
+      updatedAt: s.updatedAt ?? 0,
+    }));
+}
+
+function extractSanitizedLlmCatalog(
+  llmSettings: unknown
+): LlmCatalogPortableConfig_Deserialize | undefined {
+  if (!isPlainObject(llmSettings)) {
+    return undefined;
+  }
+  const catalog: Record<string, unknown> = {};
+  for (const key of ['providers', 'customProviders', 'models', 'modelOrder']) {
+    if (llmSettings[key] !== undefined) {
+      catalog[key] = stripSecretsFromValue(llmSettings[key]);
+    }
+  }
+  return catalog as LlmCatalogPortableConfig_Deserialize;
+}
+
+function buildLocalModelsConfig(config: AppConfig): LocalModelsDeviceConfig_Deserialize {
+  const out: Record<string, unknown> = {};
+  const raw = config as unknown as Record<string, unknown>;
+  for (const key of LOCAL_MODELS_DEVICE_KEYS) {
+    if (raw[key] !== undefined) {
+      out[key] = raw[key];
+    }
+  }
+  return out as LocalModelsDeviceConfig_Deserialize;
+}
+
+function buildDesktopDeviceConfig(config: AppConfig): DesktopDeviceConfig_Deserialize {
+  const out: Record<string, unknown> = {};
+  const raw = config as unknown as Record<string, unknown>;
+  for (const key of DESKTOP_DEVICE_KEYS) {
+    if (raw[key] !== undefined) {
+      out[key] = raw[key];
+    }
+  }
+  return out as DesktopDeviceConfig_Deserialize;
+}
+
+interface PersistencePlan {
+  fallbackToFullSave: boolean;
+  credentialSets: CredentialEntry[];
+  credentialDeletes: string[];
+  portablePatch: PortableConfigPatch_Deserialize | null;
+  devicePatch: DeviceConfigPatch_Deserialize | null;
+}
+
+function diffConfigsForPersistence(baseline: AppConfig, next: AppConfig): PersistencePlan {
+  const prevCreds = extractCredentials(baseline);
+  const nextCreds = extractCredentials(next);
+  const credentialSets: CredentialEntry[] = [];
+  const credentialDeletes: string[] = [];
+
+  for (const [entityId, nextEntry] of nextCreds) {
+    const prevEntry = prevCreds.get(entityId);
+    if (!prevEntry || !deepEqual(prevEntry.fields, nextEntry.fields)) {
+      credentialSets.push(nextEntry);
+    }
+  }
+  for (const entityId of prevCreds.keys()) {
+    if (!nextCreds.has(entityId)) {
+      credentialDeletes.push(entityId);
+    }
+  }
+
+  const prevRaw = baseline as unknown as Record<string, unknown>;
+  const nextRaw = next as unknown as Record<string, unknown>;
+  const allTopKeys = new Set([...Object.keys(prevRaw), ...Object.keys(nextRaw)]);
+
+  for (const key of allTopKeys) {
+    if (deepEqual(prevRaw[key], nextRaw[key])) {
+      continue;
+    }
+    if (LIBRARY_FALLBACK_KEYS.has(key) || !KNOWN_HANDLED_KEYS.has(key)) {
+      return {
+        fallbackToFullSave: true,
+        credentialSets: [],
+        credentialDeletes: [],
+        portablePatch: null,
+        devicePatch: null,
+      };
+    }
+  }
+
+  const portablePatch: PortableConfigPatch_Deserialize = {};
+  let hasPortableChanges = false;
+
+  const textPatch: Record<string, unknown> = {};
+  for (const key of TEXT_PROCESSING_KEYS) {
+    if (!deepEqual(prevRaw[key], nextRaw[key])) {
+      textPatch[key] = nextRaw[key] ?? null;
+    }
+  }
+  if (Object.keys(textPatch).length > 0) {
+    portablePatch.textProcessing = textPatch as PortableConfigPatch_Deserialize['textProcessing'];
+    hasPortableChanges = true;
+  }
+
+  const prevMediaMeta = projectSanitizedMediaServers(baseline.mediaServers);
+  const nextMediaMeta = projectSanitizedMediaServers(next.mediaServers);
+  const mediaPatch: Record<string, unknown> = {};
+  if (!deepEqual(prevMediaMeta, nextMediaMeta)) {
+    mediaPatch.servers = nextMediaMeta ?? [];
+  }
+  if (!deepEqual(baseline.activeMediaServerId, next.activeMediaServerId)) {
+    mediaPatch.activeMediaServerId = next.activeMediaServerId ?? null;
+  }
+  if (Object.keys(mediaPatch).length > 0) {
+    portablePatch.mediaServers = mediaPatch as PortableConfigPatch_Deserialize['mediaServers'];
+    hasPortableChanges = true;
+  }
+
+  const prevDict = prevRaw.dictionaryContent;
+  const nextDict = nextRaw.dictionaryContent;
+  if (!deepEqual(prevDict, nextDict)) {
+    portablePatch.dictionaryContent = typeof nextDict === 'string' ? nextDict : '';
+    hasPortableChanges = true;
+  }
+
+  const prevLlmCatalog = extractSanitizedLlmCatalog(prevRaw.llmSettings);
+  const nextLlmCatalog = extractSanitizedLlmCatalog(nextRaw.llmSettings);
+  if (!deepEqual(prevLlmCatalog, nextLlmCatalog)) {
+    if (!nextLlmCatalog) {
+      return {
+        fallbackToFullSave: true,
+        credentialSets: [],
+        credentialDeletes: [],
+        portablePatch: null,
+        devicePatch: null,
+      };
+    }
+    portablePatch.llmCatalog = nextLlmCatalog;
+    hasPortableChanges = true;
+  }
+
+  // Check unknown keys inside llmSettings or asr
+  const prevLlmObj = isPlainObject(prevRaw.llmSettings) ? prevRaw.llmSettings : {};
+  const nextLlmObj = isPlainObject(nextRaw.llmSettings) ? nextRaw.llmSettings : {};
+  for (const llmKey of new Set([...Object.keys(prevLlmObj), ...Object.keys(nextLlmObj)])) {
+    if (
+      ![
+        'providers',
+        'customProviders',
+        'models',
+        'modelOrder',
+        'activeProvider',
+        'selections',
+      ].includes(llmKey) &&
+      !deepEqual(prevLlmObj[llmKey], nextLlmObj[llmKey])
+    ) {
+      return {
+        fallbackToFullSave: true,
+        credentialSets: [],
+        credentialDeletes: [],
+        portablePatch: null,
+        devicePatch: null,
+      };
+    }
+  }
+
+  const prevAsrObj = isPlainObject(prevRaw.asr) ? prevRaw.asr : {};
+  const nextAsrObj = isPlainObject(nextRaw.asr) ? nextRaw.asr : {};
+  for (const asrKey of new Set([...Object.keys(prevAsrObj), ...Object.keys(nextAsrObj)])) {
+    if (
+      !['selections', 'providers'].includes(asrKey) &&
+      !deepEqual(prevAsrObj[asrKey], nextAsrObj[asrKey])
+    ) {
+      return {
+        fallbackToFullSave: true,
+        credentialSets: [],
+        credentialDeletes: [],
+        portablePatch: null,
+        devicePatch: null,
+      };
+    }
+  }
+  const prevAsrProviders = isPlainObject(prevAsrObj.providers) ? prevAsrObj.providers : {};
+  const nextAsrProviders = isPlainObject(nextAsrObj.providers) ? nextAsrObj.providers : {};
+  for (const provKey of new Set([
+    ...Object.keys(prevAsrProviders),
+    ...Object.keys(nextAsrProviders),
+  ])) {
+    if (
+      provKey !== 'online' &&
+      !deepEqual(
+        stripSecretsFromValue(prevAsrProviders[provKey]),
+        stripSecretsFromValue(nextAsrProviders[provKey])
+      )
+    ) {
+      return {
+        fallbackToFullSave: true,
+        credentialSets: [],
+        credentialDeletes: [],
+        portablePatch: null,
+        devicePatch: null,
+      };
+    }
+  }
+  const prevOnlineAsr = stripSecretsFromValue(prevAsrProviders.online);
+  const nextOnlineAsr = stripSecretsFromValue(nextAsrProviders.online);
+  if (!deepEqual(prevOnlineAsr, nextOnlineAsr)) {
+    portablePatch.asrProviders = {
+      online: (isPlainObject(nextOnlineAsr) ? nextOnlineAsr : {}) as Record<
+        string,
+        Record<string, unknown>
+      >,
+    };
+    hasPortableChanges = true;
+  }
+
+  const devicePatch: DeviceConfigPatch_Deserialize = {};
+  let hasDeviceChanges = false;
+
+  const generalPatch: Record<string, unknown> = {};
+  for (const key of GENERAL_DEVICE_KEYS) {
+    if (!deepEqual(prevRaw[key], nextRaw[key])) {
+      generalPatch[key] = nextRaw[key] ?? null;
+    }
+  }
+  if (Object.keys(generalPatch).length > 0) {
+    devicePatch.general = generalPatch as DeviceConfigPatch_Deserialize['general'];
+    hasDeviceChanges = true;
+  }
+
+  const networkPatch: Record<string, unknown> = {};
+  for (const key of NETWORK_DEVICE_KEYS) {
+    if (!deepEqual(prevRaw[key], nextRaw[key])) {
+      networkPatch[key] = nextRaw[key] ?? null;
+    }
+  }
+  if (Object.keys(networkPatch).length > 0) {
+    devicePatch.network = networkPatch as DeviceConfigPatch_Deserialize['network'];
+    hasDeviceChanges = true;
+  }
+
+  const transcriptionPatch: Record<string, unknown> = {};
+  for (const key of TRANSCRIPTION_DEVICE_KEYS) {
+    if (!deepEqual(prevRaw[key], nextRaw[key])) {
+      const patchKey = key === 'enableITN' ? 'enableItn' : key;
+      transcriptionPatch[patchKey] = nextRaw[key] ?? null;
+    }
+  }
+  if (Object.keys(transcriptionPatch).length > 0) {
+    devicePatch.transcription =
+      transcriptionPatch as DeviceConfigPatch_Deserialize['transcription'];
+    hasDeviceChanges = true;
+  }
+
+  const engineSelectionsPatch: Record<string, unknown> = {};
+  if (!deepEqual(prevAsrObj.selections, nextAsrObj.selections)) {
+    engineSelectionsPatch.asr = (nextAsrObj.selections ??
+      null) as AppAsrSelections_Deserialize | null;
+  }
+  if (!deepEqual(prevLlmObj.activeProvider, nextLlmObj.activeProvider)) {
+    engineSelectionsPatch.llmActiveProvider =
+      typeof nextLlmObj.activeProvider === 'string' ? nextLlmObj.activeProvider : null;
+  }
+  if (!deepEqual(prevLlmObj.selections, nextLlmObj.selections)) {
+    engineSelectionsPatch.llmSelections = isPlainObject(nextLlmObj.selections)
+      ? (nextLlmObj.selections as Partial<Record<string, unknown>>)
+      : null;
+  }
+  if (Object.keys(engineSelectionsPatch).length > 0) {
+    devicePatch.engineSelections =
+      engineSelectionsPatch as DeviceConfigPatch_Deserialize['engineSelections'];
+    hasDeviceChanges = true;
+  }
+
+  if (LOCAL_MODELS_DEVICE_KEYS.some((key) => !deepEqual(prevRaw[key], nextRaw[key]))) {
+    devicePatch.localModels = buildLocalModelsConfig(next);
+    hasDeviceChanges = true;
+  }
+
+  if (DESKTOP_DEVICE_KEYS.some((key) => !deepEqual(prevRaw[key], nextRaw[key]))) {
+    devicePatch.desktop = buildDesktopDeviceConfig(next);
+    hasDeviceChanges = true;
+  }
+
+  if (!deepEqual(prevRaw.android, nextRaw.android)) {
+    if (isPlainObject(nextRaw.android)) {
+      devicePatch.android = nextRaw.android as DeviceConfigPatch_Deserialize['android'];
+      hasDeviceChanges = true;
+    } else {
+      return {
+        fallbackToFullSave: true,
+        credentialSets: [],
+        credentialDeletes: [],
+        portablePatch: null,
+        devicePatch: null,
+      };
+    }
+  }
+
+  return {
+    fallbackToFullSave: false,
+    credentialSets,
+    credentialDeletes,
+    portablePatch: hasPortableChanges ? portablePatch : null,
+    devicePatch: hasDeviceChanges ? devicePatch : null,
+  };
+}
+
+export function setPersistedConfigBaseline(config: AppConfig | null): void {
+  persistedBaseline = config ? cloneConfig(config) : null;
+}
 
 export async function flushConfigPersistence(): Promise<void> {
   if (activeFlushPromise) {
@@ -25,8 +696,41 @@ export async function flushConfigPersistence(): Promise<void> {
 
   activeFlushPromise = (async () => {
     try {
-      await settingsStore.set(STORE_KEY_CONFIG, configToSave);
-      await emit('asr-config-updated');
+      if (persistedBaseline === null) {
+        await settingsStore.set(STORE_KEY_CONFIG, configToSave);
+        await emit('asr-config-updated');
+      } else {
+        const plan = diffConfigsForPersistence(persistedBaseline, configToSave);
+        if (plan.fallbackToFullSave) {
+          await settingsStore.set(STORE_KEY_CONFIG, configToSave);
+          await emit('asr-config-updated');
+        } else {
+          const hasAnyMutation =
+            plan.credentialSets.length > 0 ||
+            plan.credentialDeletes.length > 0 ||
+            plan.devicePatch !== null ||
+            plan.portablePatch !== null;
+
+          if (hasAnyMutation) {
+            for (const entry of plan.credentialSets) {
+              await setCredentialFields(entry.category, entry.targetId, entry.fields);
+            }
+            for (const entityId of plan.credentialDeletes) {
+              await deleteCredential(entityId);
+            }
+            if (plan.devicePatch !== null) {
+              await patchDeviceConfig(plan.devicePatch);
+            }
+            if (plan.portablePatch !== null) {
+              await patchPortableConfig(plan.portablePatch);
+            }
+            await settingsStore.notifyExternalUpdate?.(STORE_KEY_CONFIG, configToSave);
+            await emit('asr-config-updated');
+          }
+        }
+        persistedBaseline = cloneConfig(configToSave);
+      }
+
       if (committedGeneration < targetGeneration) {
         committedGeneration = targetGeneration;
       }
@@ -47,10 +751,8 @@ export async function flushConfigPersistence(): Promise<void> {
 export function scheduleConfigPersistence(config: AppConfig): void {
   pendingConfig = config;
   pendingGeneration += 1;
-
   clearTimeout(pendingTimer);
   pendingTimer = setTimeout(() => {
-    pendingTimer = undefined;
     void flushConfigPersistence().catch((e) => {
       logger.error('Failed to save config to store:', e);
     });
@@ -58,10 +760,10 @@ export function scheduleConfigPersistence(config: AppConfig): void {
 }
 
 export async function persistConfigImmediately(patch: Partial<AppConfig>): Promise<void> {
-  useConfigStore.getState().setConfig(patch);
-  pendingConfig = useConfigStore.getState().config;
+  const { config, setConfig } = useConfigStore.getState();
+  const next = { ...config, ...patch };
+  setConfig(next);
+  pendingConfig = next;
   pendingGeneration += 1;
-  clearTimeout(pendingTimer);
-  pendingTimer = undefined;
   await flushConfigPersistence();
 }

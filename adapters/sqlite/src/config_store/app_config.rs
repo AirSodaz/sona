@@ -43,7 +43,7 @@ pub(super) fn load(tx: &Transaction<'_>) -> Result<Option<BaseConfigRow>, Databa
     }))
 }
 
-pub(super) fn load_base_config_json(
+pub(crate) fn load_base_config_json(
     connection: &Connection,
 ) -> Result<Option<String>, DatabaseError> {
     let mut statement = connection.prepare_cached("SELECT config FROM app_config WHERE id = 1")?;

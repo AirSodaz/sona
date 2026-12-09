@@ -3,6 +3,10 @@ type SyncLocalChangeListener = () => void;
 const listeners = new Set<SyncLocalChangeListener>();
 const SYNC_RELEVANT_MUTATIONS: Record<string, true> = {
   save_app_config: true,
+  save_portable_config: true,
+  patch_portable_config: true,
+  set_credential_fields: true,
+  delete_credential: true,
   set_app_setting: true,
   migrate_app_config: true,
   history_complete_live_draft: true,
