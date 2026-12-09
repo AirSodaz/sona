@@ -1,4 +1,5 @@
 mod app_config;
+pub(crate) mod layered;
 mod library;
 mod settings;
 
@@ -7,14 +8,17 @@ use std::sync::Arc;
 
 use rusqlite::Transaction;
 use serde_json::Value;
-use sona_application::config::AppConfigRepositoryService;
+use sona_application::config::{AppConfigRepositoryService, app_config_stored_state_from_value};
 use sona_core::config::{
-    AppConfigRepositorySnapshot, AppConfigStartupProjection, AppConfigStore, AppConfigStoredState,
-    ConfigError,
+    AppConfigLibrary, AppConfigRepositorySnapshot, AppConfigStartupProjection, AppConfigStore,
+    AppConfigStoredState, CURRENT_CONFIG_VERSION, ConfigError, DeviceConfig, PORTABLE_CONFIG_ENTRIES,
+    PortableConfig, UnifiedConfigStore, compose_flat_app_config, split_flat_app_config,
 };
 use sona_core::ports::time::ClockPort;
 use sona_core::runtime::serve::ServeStartupSettings;
-use sona_core::sync::{SyncEntityKind, SyncScopeConfig};
+use sona_core::sync::{LocalCredentialRecord, SyncEntityKind, SyncScopeConfig};
+
+pub use layered::SqliteUnifiedConfigAdapter;
 
 use crate::{
     DatabaseError,
@@ -25,38 +29,33 @@ use crate::{
     },
 };
 
-const PORTABLE_CONFIG_FIELDS: &[&str] = &[
-    "language",
-    "enableTimeline",
-    "enableITN",
-    "batchVadEnabled",
-    "vadBufferSize",
-    "maxConcurrent",
-    "mediaServers",
-    "activeMediaServerId",
-    "summaryEnabled",
-    "summaryTemplateId",
-    "translationLanguage",
-    "polishKeywords",
-    "polishPresetId",
-    "polishContext",
-    "polishScenario",
-];
-
 pub(crate) fn load_state_in_transaction(
     tx: &Transaction<'_>,
 ) -> Result<Option<AppConfigStoredState>, DatabaseError> {
-    let Some(base) = app_config::load(tx)? else {
+    if let Some(base) = app_config::load(tx)? {
+        let library = library::load(tx)?;
+        return Ok(Some(AppConfigStoredState {
+            base_config_json: base.base_config_json,
+            library,
+            config_version: base.config_version,
+            updated_at: base.updated_at,
+            startup_projection: base.startup_projection,
+        }));
+    }
+
+    let portable = layered::load_portable_in_tx(tx)?;
+    let device = layered::load_device_in_tx(tx)?;
+    if portable.is_none() && device.is_none() {
         return Ok(None);
-    };
-    let library = library::load(tx)?;
-    Ok(Some(AppConfigStoredState {
-        base_config_json: base.base_config_json,
-        library,
-        config_version: base.config_version,
-        updated_at: base.updated_at,
-        startup_projection: base.startup_projection,
-    }))
+    }
+    let portable = portable.unwrap_or_default();
+    let device = device.unwrap_or_default();
+    let composed = compose_flat_app_config(&portable, &device);
+    let mut state = app_config_stored_state_from_value(&composed, 0)
+        .map_err(|err| DatabaseError::Internal(err.to_string()))?;
+    state.config_version = CURRENT_CONFIG_VERSION;
+    state.library = library::load(tx)?;
+    Ok(Some(state))
 }
 
 pub(crate) fn replace_state_in_transaction(
@@ -64,9 +63,14 @@ pub(crate) fn replace_state_in_transaction(
     state: &AppConfigStoredState,
 ) -> Result<(), DatabaseError> {
     let previous_library = library::load(tx)?;
+    let raw_value: Value = serde_json::from_str(&state.base_config_json)?;
+    let (portable, device) = split_flat_app_config(&raw_value)
+        .map_err(|err| DatabaseError::Internal(err.to_string()))?;
     library::replace(tx, &state.library, state.updated_at)?;
+    layered::save_portable_in_tx(tx, &portable, state.updated_at)?;
+    layered::save_device_in_tx(tx, &device, state.updated_at)?;
     app_config::replace(tx, state)?;
-    record_portable_config_sync(tx, state, None)?;
+    record_portable_config_sync_from_model(tx, &portable, state.updated_at, None)?;
     record_library_sync(
         tx,
         &previous_library,
@@ -80,174 +84,62 @@ pub(crate) fn replace_state_without_sync_in_transaction(
     tx: &Transaction<'_>,
     state: &AppConfigStoredState,
 ) -> Result<(), DatabaseError> {
+    let raw_value: Value = serde_json::from_str(&state.base_config_json)?;
+    let (portable, device) = split_flat_app_config(&raw_value)
+        .map_err(|err| DatabaseError::Internal(err.to_string()))?;
     library::replace(tx, &state.library, state.updated_at)?;
+    layered::save_portable_in_tx(tx, &portable, state.updated_at)?;
+    layered::save_device_in_tx(tx, &device, state.updated_at)?;
     app_config::replace(tx, state)
 }
 
-fn record_portable_config_sync(
+pub(crate) fn replace_portable_and_library_for_backup_in_transaction(
     tx: &Transaction<'_>,
-    state: &AppConfigStoredState,
+    portable: &PortableConfig,
+    preserved_device: &DeviceConfig,
+    library: &AppConfigLibrary,
+    updated_at: i64,
+    restored_credentials: &[LocalCredentialRecord],
+) -> Result<(), DatabaseError> {
+    let previous_library = library::load(tx)?;
+    library::replace(tx, library, updated_at)?;
+    layered::save_portable_in_tx(tx, portable, updated_at)?;
+    if layered::load_device_in_tx(tx)?.is_none() {
+        layered::save_device_in_tx(tx, preserved_device, updated_at)?;
+    }
+    layered::sync_shadow_from_layered_in_tx(
+        tx,
+        portable,
+        preserved_device,
+        updated_at,
+        Some(restored_credentials),
+    )?;
+    record_portable_config_sync_from_model(tx, portable, updated_at, None)?;
+    record_library_sync(tx, &previous_library, library, updated_at, None)
+}
+
+pub(crate) fn record_portable_config_sync_from_model(
+    tx: &Transaction<'_>,
+    portable: &PortableConfig,
+    updated_at: i64,
     prev_scope: Option<&SyncScopeConfig>,
 ) -> Result<(), DatabaseError> {
-    let config: Value = serde_json::from_str(&state.base_config_json)?;
-    let object = config.as_object().ok_or_else(|| {
-        DatabaseError::Internal("App config must be a JSON object for sync.".to_string())
-    })?;
-    let now_ms = u64::try_from(state.updated_at).unwrap_or(0);
-    for field in PORTABLE_CONFIG_FIELDS {
-        let Some(value) = object.get(*field) else {
+    let now_ms = u64::try_from(updated_at).unwrap_or(0);
+    for entry in PORTABLE_CONFIG_ENTRIES {
+        let Some(value) = (entry.extract)(portable) else {
             continue;
-        };
-        let value = match *field {
-            "mediaServers" => redact_sensitive_config(value, false),
-            _ => value.clone(),
         };
         let _ = record_config_field(
             tx,
             SyncEntityKind::Setting,
-            &format!("app-config::{field}"),
+            entry.entity_id,
             "value",
             value,
             now_ms,
             prev_scope,
         )?;
     }
-    if let Some(asr) = object.get("asr").and_then(Value::as_object) {
-        if let Some(providers) = asr.get("providers") {
-            let _ = record_config_field(
-                tx,
-                SyncEntityKind::Setting,
-                "app-config::asr.providers",
-                "value",
-                sanitize_portable_providers(&redact_sensitive_config(providers, true)),
-                now_ms,
-                prev_scope,
-            )?;
-        }
-        if let Some(selections) = asr.get("selections") {
-            let _ = record_config_field(
-                tx,
-                SyncEntityKind::Setting,
-                "app-config::asr.selections",
-                "value",
-                redact_sensitive_config(selections, true),
-                now_ms,
-                prev_scope,
-            )?;
-        }
-    }
-    if let Some(llm) = object.get("llmSettings").and_then(Value::as_object) {
-        let mut llm_providers = serde_json::Map::new();
-        for key in ["providers", "customProviders", "models", "modelOrder"] {
-            if let Some(val) = llm.get(key) {
-                let sanitized = sanitize_portable_providers(&redact_sensitive_config(val, false));
-                llm_providers.insert(key.to_string(), sanitized);
-            }
-        }
-        if !llm_providers.is_empty() {
-            let _ = record_config_field(
-                tx,
-                SyncEntityKind::Setting,
-                "app-config::llm.providers",
-                "value",
-                Value::Object(llm_providers),
-                now_ms,
-                prev_scope,
-            )?;
-        }
-        let mut llm_selection = serde_json::Map::new();
-        for key in ["activeProvider", "selections"] {
-            if let Some(val) = llm.get(key) {
-                llm_selection.insert(key.to_string(), val.clone());
-            }
-        }
-        if !llm_selection.is_empty() {
-            let _ = record_config_field(
-                tx,
-                SyncEntityKind::Setting,
-                "app-config::llm.activeSelection",
-                "value",
-                Value::Object(llm_selection),
-                now_ms,
-                prev_scope,
-            )?;
-        }
-    }
     Ok(())
-}
-
-fn is_localhost_url(url: &str) -> bool {
-    let lower = url.trim().to_ascii_lowercase();
-    lower.contains("://localhost")
-        || lower.contains("://127.0.0.1")
-        || lower.contains("://[::1]")
-        || lower.contains("://0.0.0.0")
-}
-
-fn sanitize_portable_providers(value: &Value) -> Value {
-    match value {
-        Value::Object(map) => Value::Object(
-            map.iter()
-                .filter(|(_, val)| {
-                    !val.as_object().is_some_and(|obj| {
-                        ["baseUrl", "apiHost", "endpoint", "url"]
-                            .iter()
-                            .filter_map(|k| obj.get(*k).and_then(Value::as_str))
-                            .any(is_localhost_url)
-                    })
-                })
-                .map(|(k, v)| (k.clone(), sanitize_portable_providers(v)))
-                .collect(),
-        ),
-        Value::Array(items) => Value::Array(
-            items
-                .iter()
-                .filter(|val| {
-                    !val.as_object().is_some_and(|obj| {
-                        ["baseUrl", "apiHost", "endpoint", "url"]
-                            .iter()
-                            .filter_map(|k| obj.get(*k).and_then(Value::as_str))
-                            .any(is_localhost_url)
-                    })
-                })
-                .map(sanitize_portable_providers)
-                .collect(),
-        ),
-        _ => value.clone(),
-    }
-}
-
-fn redact_sensitive_config(value: &Value, strip_paths: bool) -> Value {
-    match value {
-        Value::Object(object) => Value::Object(
-            object
-                .iter()
-                .filter(|(key, _)| !is_sensitive_config_key(key, strip_paths))
-                .map(|(key, value)| (key.clone(), redact_sensitive_config(value, strip_paths)))
-                .collect(),
-        ),
-        Value::Array(values) => Value::Array(
-            values
-                .iter()
-                .map(|value| redact_sensitive_config(value, strip_paths))
-                .collect(),
-        ),
-        _ => value.clone(),
-    }
-}
-
-fn is_sensitive_config_key(key: &str, strip_paths: bool) -> bool {
-    let normalized = key
-        .chars()
-        .filter(|character| character.is_ascii_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect::<String>();
-    normalized.contains("apikey")
-        || normalized.contains("token")
-        || normalized.contains("secret")
-        || normalized.contains("password")
-        || normalized.contains("credential")
-        || (strip_paths && (normalized.ends_with("path") || normalized.contains("directory")))
 }
 
 fn record_library_sync(
@@ -467,24 +359,29 @@ fn seed_sync_config_baseline_with_filter(
     prev_scope: Option<&SyncScopeConfig>,
 ) -> Result<(), DatabaseError> {
     let library = library::load(tx)?;
-    if let Some(state) = load_state_in_transaction(tx)? {
-        record_portable_config_sync(tx, &state, prev_scope)?;
-        record_library_sync(
-            tx,
-            &sona_core::config::AppConfigLibrary::default(),
-            &library,
-            state.updated_at,
-            prev_scope,
-        )?;
-    } else {
-        record_library_sync(
-            tx,
-            &sona_core::config::AppConfigLibrary::default(),
-            &library,
-            0,
-            prev_scope,
-        )?;
+    let portable = layered::load_portable_in_tx(tx)?;
+    let updated_at = tx
+        .query_row("SELECT updated_at FROM config_portable WHERE id = 1", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .ok()
+        .or_else(|| {
+            tx.query_row("SELECT updated_at FROM app_config WHERE id = 1", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .ok()
+        })
+        .unwrap_or(0);
+    if let Some(portable) = portable {
+        record_portable_config_sync_from_model(tx, &portable, updated_at, prev_scope)?;
     }
+    record_library_sync(
+        tx,
+        &sona_core::config::AppConfigLibrary::default(),
+        &library,
+        updated_at,
+        prev_scope,
+    )?;
     Ok(())
 }
 
@@ -711,6 +608,59 @@ where
         self.get_db()
             .map_err(|error| ConfigError::Repository(error.to_string()))?
             .with_rw_transaction(|tx| settings::set(tx, key, &value_json))
+            .map_err(|error| ConfigError::Repository(error.to_string()))
+    }
+}
+
+impl<D> UnifiedConfigStore for SqliteConfigStore<D>
+where
+    D: DatabasePort,
+{
+    fn load_portable(&self) -> Result<Option<PortableConfig>, ConfigError> {
+        self.get_db()
+            .map_err(|error| ConfigError::Repository(error.to_string()))?
+            .with_connection(layered::load_portable_from_conn)
+            .map_err(|error| ConfigError::Repository(error.to_string()))
+    }
+
+    fn save_portable(&self, config: &PortableConfig, updated_at: i64) -> Result<(), ConfigError> {
+        let mut clean = config.clone();
+        clean.normalize_and_validate()?;
+        self.get_db()
+            .map_err(|error| ConfigError::Repository(error.to_string()))?
+            .with_rw_transaction(|tx| {
+                layered::save_portable_in_tx(tx, &clean, updated_at)?;
+                record_portable_config_sync_from_model(tx, &clean, updated_at, None)?;
+                let device = layered::load_device_or_default_in_tx(tx)?;
+                layered::sync_shadow_from_layered_in_tx(tx, &clean, &device, updated_at, None)
+            })
+            .map_err(|error| ConfigError::Repository(error.to_string()))
+    }
+
+    fn load_device(&self) -> Result<Option<DeviceConfig>, ConfigError> {
+        self.get_db()
+            .map_err(|error| ConfigError::Repository(error.to_string()))?
+            .with_connection(layered::load_device_from_conn)
+            .map_err(|error| ConfigError::Repository(error.to_string()))
+    }
+
+    fn save_device(&self, config: &DeviceConfig, updated_at: i64) -> Result<(), ConfigError> {
+        let mut clean = config.clone();
+        clean.normalize_and_validate()?;
+        self.get_db()
+            .map_err(|error| ConfigError::Repository(error.to_string()))?
+            .with_rw_transaction(|tx| {
+                layered::save_device_in_tx(tx, &clean, updated_at)?;
+                let portable = layered::load_portable_or_default_in_tx(tx)?;
+                layered::sync_shadow_from_layered_in_tx(tx, &portable, &clean, updated_at, None)
+            })
+            .map_err(|error| ConfigError::Repository(error.to_string()))
+    }
+
+    fn load_startup_projection(&self) -> Result<Option<AppConfigStartupProjection>, ConfigError> {
+        self.get_db()
+            .map_err(|error| ConfigError::Repository(error.to_string()))?
+            .with_connection(layered::load_startup_projection)
             .map_err(|error| ConfigError::Repository(error.to_string()))
     }
 }

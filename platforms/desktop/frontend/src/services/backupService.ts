@@ -15,6 +15,7 @@ import { useTranscriptSessionStore } from '../stores/transcriptSessionStore';
 import {
   BACKUP_HISTORY_MODE,
   BACKUP_LEGACY_SCHEMA_VERSION_V4,
+  BACKUP_LEGACY_SCHEMA_VERSION_V5,
   BACKUP_SCHEMA_VERSION,
   type BackupManifestV1,
   type BackupOperationBlocker,
@@ -76,6 +77,7 @@ function validateManifest(raw: unknown): BackupManifestV1 {
 
   if (
     source.schemaVersion !== BACKUP_SCHEMA_VERSION &&
+    source.schemaVersion !== BACKUP_LEGACY_SCHEMA_VERSION_V5 &&
     source.schemaVersion !== BACKUP_LEGACY_SCHEMA_VERSION_V4
   ) {
     throw new Error(`Unsupported backup schema version: ${String(source.schemaVersion)}`);
@@ -95,7 +97,9 @@ function validateManifest(raw: unknown): BackupManifestV1 {
   const schemaVersion =
     source.schemaVersion === BACKUP_LEGACY_SCHEMA_VERSION_V4
       ? BACKUP_LEGACY_SCHEMA_VERSION_V4
-      : BACKUP_SCHEMA_VERSION;
+      : source.schemaVersion === BACKUP_LEGACY_SCHEMA_VERSION_V5
+        ? BACKUP_LEGACY_SCHEMA_VERSION_V5
+        : BACKUP_SCHEMA_VERSION;
 
   return {
     schemaVersion,

@@ -59,15 +59,22 @@ fn segment_validation_rejects_wrong_version_and_oversized_batches() {
     };
     valid.validate().unwrap();
 
-    let mut future = valid.clone();
-    future.protocol_version = 1;
-    assert!(
-        future
-            .validate()
-            .unwrap_err()
-            .to_string()
-            .contains("version")
-    );
+    let mut v3 = valid.clone();
+    v3.protocol_version = sona_core::sync::SYNC_LEGACY_PROTOCOL_VERSION_V3;
+    v3.validate().unwrap();
+
+    for unsupported_version in [1, 2, sona_core::sync::SYNC_PROTOCOL_VERSION + 1] {
+        let mut unsupported = valid.clone();
+        unsupported.protocol_version = unsupported_version;
+        assert!(
+            unsupported
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("version"),
+            "protocol version {unsupported_version} should be rejected"
+        );
+    }
 
     let mut oversized = valid;
     oversized.operations = (0..=MAX_SEGMENT_OPERATIONS as u64).map(operation).collect();

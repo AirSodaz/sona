@@ -661,4 +661,16 @@ describe('backupService', () => {
       },
     });
   });
+
+  it('accepts v6 backup manifest alongside v4 and v5 compatibility', async () => {
+    testContext.saveMock.mockResolvedValue('/backups/sona-v6-backup.tar.bz2');
+    testContext.invokeMock.mockResolvedValue({
+      ...makeManifest(),
+      schemaVersion: 6,
+    });
+
+    const exported = await exportBackup();
+
+    expect(exported?.manifest.schemaVersion).toBe(6);
+  });
 });

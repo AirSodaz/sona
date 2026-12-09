@@ -2,15 +2,18 @@ pub mod canonical_json;
 pub mod credentials;
 pub mod defaults;
 pub mod error;
+pub mod layered;
 pub mod migration;
+pub mod registry;
 pub mod repository;
 pub mod types;
 
 pub use canonical_json::*;
 pub use credentials::*;
-
 pub use defaults::*;
 pub use error::ConfigError;
+pub use layered::*;
+pub use registry::*;
 pub use repository::*;
 pub use types::*;
 

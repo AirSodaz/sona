@@ -5,14 +5,13 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use sona_core::ports::time::{ClockError, ClockPort};
 use sona_core::sync::{
-    CredentialCategory, LocalCredentialRecord, SYNC_LEGACY_PROTOCOL_VERSION_V2,
-    SYNC_LEGACY_PROTOCOL_VERSION_V3, SYNC_PROTOCOL_VERSION, StoredCredentialEnvelope,
-    SyncConditionalGetResult, SyncCredentialStorePort, SyncDeleteResult, SyncError,
-    SyncLifecycleState, SyncListPage, SyncLocalRepository, SyncLocalRuntimeState, SyncObject,
-    SyncObjectKey, SyncObjectMetadata, SyncObjectPrefix, SyncObjectStore,
-    SyncObjectStoreCapabilities, SyncOperation, SyncPresetV1, SyncPublishedCheckpoint,
-    SyncPublishedSegment, SyncPutResult, SyncRemoteApplyResult, SyncRemoteSegment,
-    SyncRepositoryFactory, SyncRunResult, SyncScopeConfig, SyncSecretStore,
+    CredentialCategory, LocalCredentialRecord, SYNC_LEGACY_PROTOCOL_VERSION_V3,
+    SYNC_PROTOCOL_VERSION, StoredCredentialEnvelope, SyncConditionalGetResult,
+    SyncCredentialStorePort, SyncDeleteResult, SyncError, SyncLifecycleState, SyncListPage,
+    SyncLocalRepository, SyncLocalRuntimeState, SyncObject, SyncObjectKey, SyncObjectMetadata,
+    SyncObjectPrefix, SyncObjectStore, SyncObjectStoreCapabilities, SyncOperation, SyncPresetV1,
+    SyncPublishedCheckpoint, SyncPublishedSegment, SyncPutResult, SyncRemoteApplyResult,
+    SyncRemoteSegment, SyncRepositoryFactory, SyncRunResult, SyncScopeConfig, SyncSecretStore,
     SyncedCredentialPayload,
 };
 use sona_sqlite::{Database, SqliteSyncRepositoryFactory as RealSqliteSyncRepositoryFactory};
@@ -1559,7 +1558,6 @@ async fn encrypted_pairing_and_single_password_unlock_syncs_credentials_across_d
     );
     assert_eq!(SYNC_PROTOCOL_VERSION, 4);
     assert_eq!(SYNC_LEGACY_PROTOCOL_VERSION_V3, 3);
-    assert_ne!(SYNC_LEGACY_PROTOCOL_VERSION_V2, SYNC_PROTOCOL_VERSION);
 }
 
 #[tokio::test]
@@ -2419,9 +2417,9 @@ async fn pull_first_join_prefers_remote_defaults_and_preserves_distinct_local_it
         .await
         .unwrap();
 
-    // Seed remote setting on dev-a, then push.
+    // Seed remote portable setting and local device setting on dev-a, then push.
     sona_sqlite::SqliteAppConfigAdapter::new(Arc::clone(&db_a), Arc::new(RepositoryClock))
-        .save_config(&serde_json::json!({ "language": "en-US" }))
+        .save_config(&serde_json::json!({ "language": "en-US", "polishKeywords": "remote-term" }))
         .unwrap();
     app_a
         .run_with_trigger(sona_core::sync::SyncActivityTrigger::Manual)
@@ -2450,19 +2448,21 @@ async fn pull_first_join_prefers_remote_defaults_and_preserves_distinct_local_it
         .await
         .unwrap();
 
-    // Pull-first join pulled dev-a's state before seeding dev-b's pre-existing settings defaults.
+    // Pull-first join pulled dev-a's portable state without clobbering dev-b's device-local language.
     let conflicts = app_b.list_conflicts().unwrap();
     assert_eq!(
         conflicts.len(),
         0,
         "Pull-first join must not generate spurious setting conflicts on fresh join"
     );
+    let payload_b = config_b.load_app_config_payload().unwrap().unwrap();
     assert_eq!(
-        config_b
-            .load_app_config_payload()
-            .unwrap()
-            .and_then(|v| v.get("language").cloned()),
-        Some(serde_json::json!("en-US"))
+        payload_b.get("language").cloned(),
+        Some(serde_json::json!("zh-CN"))
+    );
+    assert_eq!(
+        payload_b.get("polishKeywords").cloned(),
+        Some(serde_json::json!("remote-term"))
     );
 }
 

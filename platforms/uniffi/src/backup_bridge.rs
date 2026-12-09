@@ -303,7 +303,7 @@ mod tests {
     fn legacy_config(label: &str) -> Value {
         json!({
             "configVersion": 1,
-            "sourceMarker": label,
+            "polishContext": label,
             "textReplacements": [{"from": "Sonna", "to": "Sona"}],
             "summaryCustomTemplates": [],
             "polishCustomPresets": [],
@@ -572,6 +572,15 @@ mod tests {
         assert_eq!(prepared_workspace_names(&archive), prepared_before);
         assert!(directory_entries(&destination_dir).is_empty());
 
+        // Simulate a legacy v1 archive payload containing unmigrated `textReplacements`
+        // so import exercises `migrate_app_config(..., "Imported Rules")`.
+        rewrite_archive(&archive, |contents| {
+            update_json(&contents.join("config/sona-config.json"), |cfg| {
+                cfg["configVersion"] = json!(1);
+                cfg["textReplacements"] = json!([{"from": "Sonna", "to": "Sona"}]);
+            });
+        });
+
         let result_json = import_backup_archive_json(
             path_arg(&destination_dir),
             path_arg(&archive),
@@ -602,7 +611,7 @@ mod tests {
             restored.config["configVersion"],
             json!(CURRENT_CONFIG_VERSION)
         );
-        assert_eq!(restored.config["sourceMarker"], "source");
+        assert_eq!(restored.config["polishContext"], "source");
         assert_eq!(
             restored.config["textReplacementSets"][0]["id"],
             "default-set"

@@ -3,10 +3,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use rusqlite::OptionalExtension;
-use sona_application::config::app_config_value_from_stored_state;
+use serde_json::Value;
 use sona_core::automation::repository::AutomationRepositoryState;
 use sona_core::backup::{
     BackupApplyResult, BackupDataset, BackupError, BackupRestoreDataset, BackupStateRepository,
+};
+use sona_core::config::{
+    compose_portable_backup_config, extract_config_credentials, split_flat_app_config,
 };
 
 use crate::automation::{
@@ -14,7 +17,8 @@ use crate::automation::{
     load_automation_in_transaction,
 };
 use crate::config_store::{
-    clear_setting_in_transaction, load_state_in_transaction, replace_state_in_transaction,
+    clear_setting_in_transaction, load_state_in_transaction,
+    replace_portable_and_library_for_backup_in_transaction,
 };
 use crate::history_store::{
     PreparedHistoryRestore, acquire_history_file_lock, delete_history_in_transaction,
@@ -65,8 +69,54 @@ where
                 let config_state = load_state_in_transaction(tx)?.ok_or_else(|| {
                     DatabaseError::NotFoundError("Application config is missing.".to_string())
                 })?;
-                let config = app_config_value_from_stored_state(config_state)
-                    .map_err(|error| DatabaseError::Internal(error.to_string()))?;
+                let portable = crate::config_store::layered::load_portable_or_default_in_tx(tx)?;
+                let mut config = compose_portable_backup_config(&portable);
+                if let Some(config_map) = config.as_object_mut() {
+                    if !config_state.library.summary_templates.is_empty() {
+                        config_map.insert(
+                            "summaryCustomTemplates".to_string(),
+                            serde_json::to_value(&config_state.library.summary_templates)?,
+                        );
+                    }
+                    if !config_state.library.polish_presets.is_empty() {
+                        config_map.insert(
+                            "polishCustomPresets".to_string(),
+                            serde_json::to_value(&config_state.library.polish_presets)?,
+                        );
+                    }
+                    if !config_state.library.text_replacement_sets.is_empty() {
+                        config_map.insert(
+                            "textReplacementSets".to_string(),
+                            serde_json::to_value(&config_state.library.text_replacement_sets)?,
+                        );
+                    }
+                    if !config_state.library.hotword_sets.is_empty() {
+                        config_map.insert(
+                            "hotwordSets".to_string(),
+                            serde_json::to_value(&config_state.library.hotword_sets)?,
+                        );
+                    }
+                    if !config_state.library.polish_keyword_sets.is_empty() {
+                        config_map.insert(
+                            "polishKeywordSets".to_string(),
+                            serde_json::to_value(&config_state.library.polish_keyword_sets)?,
+                        );
+                    }
+                    if !config_state.library.speaker_profiles.is_empty() {
+                        config_map.insert(
+                            "speakerProfiles".to_string(),
+                            serde_json::to_value(&config_state.library.speaker_profiles)?,
+                        );
+                    }
+                }
+                let credentials = serde_json::from_str::<Value>(&config_state.base_config_json)
+                    .map(|val| {
+                        extract_config_credentials(
+                            &val,
+                            u64::try_from(config_state.updated_at).unwrap_or(0),
+                        )
+                    })
+                    .unwrap_or_default();
                 let tags = load_projects_in_transaction(tx)?;
                 let history = load_history_backup_in_transaction(tx)?;
                 let automation = load_automation_in_transaction(tx)?;
@@ -77,7 +127,7 @@ where
                     history,
                     automation,
                     analytics_content,
-                    credentials: Vec::new(),
+                    credentials,
                 })
             })
             .map_err(backup_state_error)
@@ -149,7 +199,21 @@ fn apply_backup_restore(
     delete_history_in_transaction(tx)?;
     delete_projects_in_transaction(tx)?;
 
-    replace_state_in_transaction(tx, &dataset.config_state)?;
+    let preserved_device = crate::config_store::layered::load_device_or_default_in_tx(tx)?;
+    let raw_val: Value = serde_json::from_str(&dataset.config_state.base_config_json)?;
+    let (mut restored_portable, _) = split_flat_app_config(&raw_val)
+        .map_err(|error| DatabaseError::Internal(error.to_string()))?;
+    restored_portable
+        .normalize_and_validate()
+        .map_err(|error| DatabaseError::Internal(error.to_string()))?;
+    replace_portable_and_library_for_backup_in_transaction(
+        tx,
+        &restored_portable,
+        &preserved_device,
+        &dataset.config_state.library,
+        dataset.config_state.updated_at,
+        &dataset.credentials,
+    )?;
     clear_setting_in_transaction(tx, LEGACY_ACTIVE_TAG_SETTINGS_KEY)?;
     clear_setting_in_transaction(tx, crate::project::ACTIVE_PROJECT_SETTINGS_KEY)?;
     insert_projects_in_transaction(tx, &dataset.tags)?;

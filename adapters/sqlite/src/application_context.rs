@@ -11,7 +11,8 @@ use crate::{
     Database, DatabaseError, SqliteAppConfigAdapter, SqliteAutomationAdapter,
     SqliteAutomationRepository, SqliteBackupStateRepository, SqliteDashboardService,
     SqliteHistoryStore, SqliteLedgerRepository, SqliteProjectAdapter, SqliteProjectRepository,
-    SqliteSyncRepositoryFactory, SqliteTaskLedgerAdapter, create_dashboard_service,
+    SqliteSyncRepositoryFactory, SqliteTaskLedgerAdapter, SqliteUnifiedConfigAdapter,
+    create_dashboard_service,
 };
 
 /// Shared SQLite composition root for one application-data directory.
@@ -83,6 +84,10 @@ impl SqliteApplicationContext {
 
     pub fn app_config_adapter(&self, clock: Arc<dyn ClockPort>) -> SqliteAppConfigAdapter {
         SqliteAppConfigAdapter::new(self.database(), clock)
+    }
+
+    pub fn unified_config_adapter(&self, clock: Arc<dyn ClockPort>) -> SqliteUnifiedConfigAdapter {
+        SqliteUnifiedConfigAdapter::new(self.database(), clock)
     }
 
     pub fn automation_adapter(

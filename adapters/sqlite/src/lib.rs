@@ -29,7 +29,7 @@ pub use automation::{
 pub use backup_state::{SqliteBackupStateRepository, validate_backup_restore_dataset};
 #[cfg(any(test, feature = "test-support"))]
 pub use backup_state_repository::LazySqliteBackupStateRepository;
-pub use config_store::{SqliteAppConfigAdapter, SqliteConfigStore};
+pub use config_store::{SqliteAppConfigAdapter, SqliteConfigStore, SqliteUnifiedConfigAdapter};
 pub use dashboard_repository::{
     SqliteDashboardService, create_dashboard_service, load_dashboard_snapshot,
 };

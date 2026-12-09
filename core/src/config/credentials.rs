@@ -1,8 +1,44 @@
 use std::collections::BTreeMap;
 
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::sync::{CredentialCategory, LocalCredentialRecord, SyncedCredentialPayload};
+use crate::sync::{CredentialCategory, LocalCredentialRecord, SyncError, SyncedCredentialPayload};
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CredentialStatus {
+    pub entity_id: String,
+    pub category: CredentialCategory,
+    pub target_id: String,
+    pub configured: bool,
+    pub field_keys: Vec<String>,
+    pub updated_at_ms: u64,
+}
+
+/// Platform-agnostic secure local credential store port.
+/// Desktop implements this with OS Keyring master-key + SQLite AEAD envelope encryption;
+/// Android implements it with AndroidKeyStore-backed encrypted storage.
+#[async_trait]
+pub trait LocalCredentialStorePort: Send + Sync {
+    async fn list_statuses(&self) -> Result<Vec<CredentialStatus>, SyncError>;
+    async fn list_records(&self) -> Result<Vec<LocalCredentialRecord>, SyncError>;
+    async fn get_fields(
+        &self,
+        category: CredentialCategory,
+        target_id: &str,
+    ) -> Result<Option<BTreeMap<String, String>>, SyncError>;
+    async fn set_fields(
+        &self,
+        category: CredentialCategory,
+        target_id: &str,
+        fields: BTreeMap<String, String>,
+        updated_at_ms: u64,
+    ) -> Result<(), SyncError>;
+    async fn upsert_record(&self, record: &LocalCredentialRecord) -> Result<bool, SyncError>;
+    async fn delete(&self, entity_id: &str) -> Result<(), SyncError>;
+}
 
 /// Returns true if a JSON field name represents a secret/credential key.
 pub fn is_credential_field_key(key: &str) -> bool {

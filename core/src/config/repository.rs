@@ -4,6 +4,7 @@ use serde_json::Value;
 use specta::Type;
 
 use super::ConfigError;
+use super::layered::{DeviceConfig, PortableConfig};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "specta", derive(Type))]
@@ -193,4 +194,12 @@ pub trait AppConfigStore: Send + Sync {
     fn replace_state(&self, state: AppConfigStoredState) -> Result<(), ConfigError>;
     fn load_setting_json(&self, key: &str) -> Result<Option<String>, ConfigError>;
     fn set_setting_json(&self, key: &str, value_json: String) -> Result<(), ConfigError>;
+}
+
+pub trait UnifiedConfigStore: Send + Sync {
+    fn load_portable(&self) -> Result<Option<PortableConfig>, ConfigError>;
+    fn save_portable(&self, config: &PortableConfig, updated_at: i64) -> Result<(), ConfigError>;
+    fn load_device(&self) -> Result<Option<DeviceConfig>, ConfigError>;
+    fn save_device(&self, config: &DeviceConfig, updated_at: i64) -> Result<(), ConfigError>;
+    fn load_startup_projection(&self) -> Result<Option<AppConfigStartupProjection>, ConfigError>;
 }

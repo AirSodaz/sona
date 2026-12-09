@@ -3,7 +3,6 @@ use std::sync::Arc;
 
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::Value;
-use sona_core::config::is_credential_field_key;
 use sona_core::history::transcript_payload::{
     canonicalize_history_transcript_segments, normalize_history_transcript_segments,
 };
@@ -975,7 +974,6 @@ fn seed_sync_baseline_for_scope_in_transaction(
     if scope.vocabularies
         || scope.templates_and_prompts
         || scope.speaker_profiles
-        || scope.general_settings
         || scope.ai_and_asr_configs
         || scope.media_servers
     {
@@ -1012,7 +1010,6 @@ fn seed_local_diff_after_join_in_transaction(
     if scope.vocabularies
         || scope.templates_and_prompts
         || scope.speaker_profiles
-        || scope.general_settings
         || scope.ai_and_asr_configs
         || scope.media_servers
     {
@@ -1215,9 +1212,7 @@ fn seed_missing_baseline_for_newly_enabled_scope(
     let config_newly_enabled = (!prev_scope.vocabularies && next_scope.vocabularies)
         || (!prev_scope.templates_and_prompts && next_scope.templates_and_prompts)
         || (!prev_scope.speaker_profiles && next_scope.speaker_profiles)
-        || (!prev_scope.general_settings && next_scope.general_settings)
         || (!prev_scope.ai_and_asr_configs && next_scope.ai_and_asr_configs)
-        || (!prev_scope.sync_active_engine_selections && next_scope.sync_active_engine_selections)
         || (!prev_scope.media_servers && next_scope.media_servers);
     let automation_newly_enabled = !prev_scope.automation_rules && next_scope.automation_rules;
 
@@ -3926,7 +3921,7 @@ fn apply_app_config_field(
     field: &str,
     value: &Value,
 ) -> Result<(), DatabaseError> {
-    if retired_setting_entity_key(entity_id).is_some() {
+    if sona_core::config::is_retired_setting_entity_id(entity_id) {
         require_field(field, "value")?;
         return Ok(());
     }
@@ -3934,283 +3929,99 @@ fn apply_app_config_field(
         return unsupported_field(SyncEntityKind::Setting, field);
     };
     require_field(field, "value")?;
-    let current = transaction
-        .query_row("SELECT config FROM app_config WHERE id = 1", [], |row| {
-            row.get::<_, String>(0)
+
+    let mut portable = crate::config_store::layered::load_portable_or_default_in_tx(transaction)?;
+    if let Some(entry) = sona_core::config::find_portable_entry_by_entity_id(entity_id) {
+        (entry.apply)(&mut portable, value)
+            .map_err(|err| DatabaseError::Internal(err.to_string()))?;
+    } else if sona_core::config::is_legacy_envelope_setting_key(setting_key) {
+        sona_core::config::apply_legacy_envelope_setting(&mut portable, setting_key, value)
+            .map_err(|err| DatabaseError::Internal(err.to_string()))?;
+    } else {
+        return unsupported_field(SyncEntityKind::Setting, field);
+    }
+
+    portable
+        .normalize_and_validate()
+        .map_err(|err| DatabaseError::Internal(err.to_string()))?;
+
+    let updated_at = transaction
+        .query_row("SELECT updated_at FROM config_portable WHERE id = 1", [], |row| {
+            row.get::<_, i64>(0)
         })
         .optional()?
-        .unwrap_or_else(|| "{}".to_string());
-    let mut config = serde_json::from_str::<Value>(&current)?;
-    let object = config.as_object_mut().ok_or_else(|| {
-        DatabaseError::Internal("Stored app config is not a JSON object.".to_string())
-    })?;
-    let sync_active_selections = load_scope_sync_active_engine_selections(transaction)?;
-    match setting_key {
-        "llmSettings" | "asr" => {
-            let incoming = if sync_active_selections {
-                value.clone()
-            } else {
-                strip_engine_selection_keys(setting_key, value)
-            };
-            let merged_value = if let Some(existing) = object.get(setting_key) {
-                let base = merge_preserving_local_credentials(existing, &incoming);
-                preserve_local_localhost_providers(existing, &base)
-            } else {
-                incoming
-            };
-            object.insert(setting_key.to_string(), merged_value);
-        }
-        "asr.providers" => {
-            let asr_entry = object
-                .entry("asr".to_string())
-                .or_insert_with(|| Value::Object(serde_json::Map::new()));
-            if !asr_entry.is_object() {
-                *asr_entry = Value::Object(serde_json::Map::new());
-            }
-            if let Some(asr_map) = asr_entry.as_object_mut() {
-                let merged_providers = if let Some(existing) = asr_map.get("providers") {
-                    let base = merge_preserving_local_credentials(existing, value);
-                    preserve_local_localhost_providers(existing, &base)
-                } else {
-                    value.clone()
-                };
-                asr_map.insert("providers".to_string(), merged_providers);
-            }
-        }
-        "asr.selections" => {
-            if !sync_active_selections {
-                return Ok(());
-            }
-            let asr_entry = object
-                .entry("asr".to_string())
-                .or_insert_with(|| Value::Object(serde_json::Map::new()));
-            if !asr_entry.is_object() {
-                *asr_entry = Value::Object(serde_json::Map::new());
-            }
-            if let Some(asr_map) = asr_entry.as_object_mut() {
-                asr_map.insert("selections".to_string(), value.clone());
-            }
-        }
-        "llm.providers" => {
-            let llm_entry = object
-                .entry("llmSettings".to_string())
-                .or_insert_with(|| Value::Object(serde_json::Map::new()));
-            if !llm_entry.is_object() {
-                *llm_entry = Value::Object(serde_json::Map::new());
-            }
-            if let (Some(llm_map), Some(incoming_map)) =
-                (llm_entry.as_object_mut(), value.as_object())
-            {
-                let existing_providers_snapshot = llm_map.get("providers").cloned();
-                for key in ["providers", "customProviders", "models", "modelOrder"] {
-                    let Some(incoming_val) = incoming_map.get(key) else {
-                        continue;
-                    };
-                    let merged_val = if let Some(existing_val) = llm_map.get(key) {
-                        let base = merge_preserving_local_credentials(existing_val, incoming_val);
-                        match key {
-                            "providers" => preserve_local_localhost_providers(existing_val, &base),
-                            "customProviders" => {
-                                let with_inline =
-                                    preserve_local_localhost_providers(existing_val, &base);
-                                preserve_local_localhost_custom_provider_entries(
-                                    existing_val,
-                                    &with_inline,
-                                    existing_providers_snapshot.as_ref(),
-                                )
-                            }
-                            _ => base,
-                        }
-                    } else {
-                        incoming_val.clone()
-                    };
-                    llm_map.insert(key.to_string(), merged_val);
-                }
-            }
-        }
-        "llm.activeSelection" => {
-            if !sync_active_selections {
-                return Ok(());
-            }
-            let llm_entry = object
-                .entry("llmSettings".to_string())
-                .or_insert_with(|| Value::Object(serde_json::Map::new()));
-            if !llm_entry.is_object() {
-                *llm_entry = Value::Object(serde_json::Map::new());
-            }
-            if let (Some(llm_map), Some(incoming_map)) =
-                (llm_entry.as_object_mut(), value.as_object())
-            {
-                for key in ["activeProvider", "selections"] {
-                    if let Some(val) = incoming_map.get(key) {
-                        llm_map.insert(key.to_string(), val.clone());
-                    }
-                }
-            }
-        }
-        "mediaServers" => {
-            let merged_value = if let Some(existing) = object.get(setting_key) {
-                merge_media_servers_preserving_credentials(existing, value)
-            } else {
-                value.clone()
-            };
-            object.insert(setting_key.to_string(), merged_value);
-        }
-        "summaryTemplateId" | "polishPresetId" => {
-            let normalized = normalize_legacy_template_or_preset_id(value);
-            object.insert(setting_key.to_string(), normalized);
-        }
-        _ => {
-            object.insert(setting_key.to_string(), value.clone());
-        }
-    };
-    transaction.execute(
-        "INSERT INTO app_config (id, config) VALUES (1, ?1)
-         ON CONFLICT(id) DO UPDATE SET config = excluded.config",
-        [serde_json::to_string(&config)?],
+        .or_else(|| {
+            transaction
+                .query_row("SELECT updated_at FROM app_config WHERE id = 1", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .ok()
+        })
+        .unwrap_or(0);
+
+    crate::config_store::layered::save_portable_in_tx(transaction, &portable, updated_at)?;
+    let device = crate::config_store::layered::load_device_or_default_in_tx(transaction)?;
+    crate::config_store::layered::sync_shadow_from_layered_in_tx(
+        transaction,
+        &portable,
+        &device,
+        updated_at,
+        None,
     )?;
     Ok(())
-}
-
-fn normalize_legacy_template_or_preset_id(value: &Value) -> Value {
-    if let Some(obj) = value.as_object()
-        && let Some(id) = obj
-            .get("Builtin")
-            .or_else(|| obj.get("Custom"))
-            .and_then(Value::as_str)
-    {
-        return Value::String(id.to_string());
-    }
-    value.clone()
 }
 
 fn remove_app_config_field(
     transaction: &Transaction<'_>,
     entity_id: &str,
 ) -> Result<(), DatabaseError> {
-    if retired_setting_entity_key(entity_id).is_some() {
+    if sona_core::config::is_retired_setting_entity_id(entity_id) {
         return Ok(());
     }
-    let setting_key = portable_setting_entity_key(entity_id)
-        .ok_or_else(|| DatabaseError::Internal("Sync setting entity ID is invalid.".to_string()))?;
-    let Some(current) = transaction
-        .query_row("SELECT config FROM app_config WHERE id = 1", [], |row| {
-            row.get::<_, String>(0)
-        })
-        .optional()?
-    else {
+    let Some(entry) = sona_core::config::find_portable_entry_by_entity_id(entity_id) else {
+        if portable_setting_entity_key(entity_id).is_some() {
+            return Ok(());
+        }
+        return Err(DatabaseError::Internal(
+            "Sync setting entity ID is invalid.".to_string(),
+        ));
+    };
+
+    let Some(mut portable) = crate::config_store::layered::load_portable_in_tx(transaction)? else {
         return Ok(());
     };
-    let mut config = serde_json::from_str::<Value>(&current)?;
-    let object = config.as_object_mut().ok_or_else(|| {
-        DatabaseError::Internal("Stored app config is not a JSON object.".to_string())
-    })?;
-    object.remove(setting_key);
-    transaction.execute(
-        "UPDATE app_config SET config = ?1 WHERE id = 1",
-        [serde_json::to_string(&config)?],
+    (entry.remove)(&mut portable);
+    portable
+        .normalize_and_validate()
+        .map_err(|err| DatabaseError::Internal(err.to_string()))?;
+
+    let updated_at = transaction
+        .query_row("SELECT updated_at FROM config_portable WHERE id = 1", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .optional()?
+        .unwrap_or(0);
+    crate::config_store::layered::save_portable_in_tx(transaction, &portable, updated_at)?;
+    let device = crate::config_store::layered::load_device_or_default_in_tx(transaction)?;
+    crate::config_store::layered::sync_shadow_from_layered_in_tx(
+        transaction,
+        &portable,
+        &device,
+        updated_at,
+        None,
     )?;
     Ok(())
 }
 
-fn operation_allowed_field_for_setting(field: &str) -> bool {
-    matches!(
-        field,
-        "language"
-            | "enableTimeline"
-            | "enableITN"
-            | "batchVadEnabled"
-            | "vadBufferSize"
-            | "maxConcurrent"
-            | "llmSettings"
-            | "llm.providers"
-            | "llm.activeSelection"
-            | "asr"
-            | "asr.providers"
-            | "asr.selections"
-            | "mediaServers"
-            | "activeMediaServerId"
-            | "summaryEnabled"
-            | "summaryTemplateId"
-            | "translationLanguage"
-            | "polishKeywords"
-            | "polishPresetId"
-            | "polishContext"
-            | "polishScenario"
-    )
-}
-
-fn merge_preserving_local_credentials(existing: &Value, incoming: &Value) -> Value {
-    match (existing, incoming) {
-        (Value::Object(existing_map), Value::Object(incoming_map)) => {
-            let mut merged = incoming_map.clone();
-            for (key, existing_val) in existing_map {
-                if is_credential_field_key(key) {
-                    if let Some(secret) = existing_val.as_str()
-                        && !secret.is_empty()
-                    {
-                        merged.insert(key.clone(), existing_val.clone());
-                    }
-                } else if let Some(incoming_val) = incoming_map.get(key) {
-                    merged.insert(
-                        key.clone(),
-                        merge_preserving_local_credentials(existing_val, incoming_val),
-                    );
-                }
-            }
-            Value::Object(merged)
-        }
-        _ => incoming.clone(),
-    }
-}
-
-fn merge_media_servers_preserving_credentials(existing: &Value, incoming: &Value) -> Value {
-    let (Some(existing_arr), Some(incoming_arr)) = (existing.as_array(), incoming.as_array())
-    else {
-        return incoming.clone();
-    };
-    let existing_by_id: BTreeMap<&str, &serde_json::Map<String, Value>> = existing_arr
-        .iter()
-        .filter_map(|item| item.as_object())
-        .filter_map(|obj| obj.get("id").and_then(Value::as_str).map(|id| (id, obj)))
-        .collect();
-    let merged = incoming_arr
-        .iter()
-        .map(|item| {
-            let Some(incoming_obj) = item.as_object() else {
-                return item.clone();
-            };
-            let Some(id) = incoming_obj.get("id").and_then(Value::as_str) else {
-                return item.clone();
-            };
-            let Some(existing_obj) = existing_by_id.get(id) else {
-                return item.clone();
-            };
-            let mut out = incoming_obj.clone();
-            for (key, val) in *existing_obj {
-                if is_credential_field_key(key)
-                    && let Some(secret) = val.as_str()
-                    && !secret.is_empty()
-                {
-                    out.insert(key.clone(), val.clone());
-                }
-            }
-            Value::Object(out)
-        })
-        .collect();
-    Value::Array(merged)
-}
-
 fn retired_setting_key(field: &str) -> bool {
-    matches!(
-        field,
-        "autoPolish" | "autoPolishFrequency" | "autoTranslate" | "autoSummary"
-    )
+    sona_core::config::is_retired_setting_key(field)
 }
 
 fn portable_setting_entity_key(entity_id: &str) -> Option<&str> {
     let setting_key = entity_id.strip_prefix("app-config::")?;
-    operation_allowed_field_for_setting(setting_key).then_some(setting_key)
+    (sona_core::config::find_portable_entry_by_key(setting_key).is_some()
+        || sona_core::config::is_legacy_envelope_setting_key(setting_key))
+    .then_some(setting_key)
 }
 
 fn retired_setting_entity_key(entity_id: &str) -> Option<&str> {
@@ -4549,120 +4360,6 @@ fn sync_database_error(error: DatabaseError) -> SyncError {
 
 fn sync_serialization_error(error: serde_json::Error) -> SyncError {
     SyncError::LocalRepository(error.to_string())
-}
-
-fn load_scope_sync_active_engine_selections(
-    transaction: &Transaction<'_>,
-) -> Result<bool, DatabaseError> {
-    let row = transaction
-        .query_row(
-            "SELECT preset, scope_json FROM sync_state WHERE id = 1",
-            [],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
-        )
-        .optional()?;
-    match row {
-        Some((preset_str, scope_json)) => {
-            Ok(parse_scope_or_preset(preset_str, scope_json)?.sync_active_engine_selections)
-        }
-        None => Ok(false),
-    }
-}
-
-fn strip_engine_selection_keys(setting_key: &str, value: &Value) -> Value {
-    let Some(map) = value.as_object() else {
-        return value.clone();
-    };
-    let mut copy = map.clone();
-    match setting_key {
-        "asr" => {
-            copy.remove("selections");
-        }
-        "llmSettings" => {
-            copy.remove("activeProvider");
-            copy.remove("selections");
-        }
-        _ => {}
-    }
-    Value::Object(copy)
-}
-
-fn is_localhost_endpoint_str(s: &str) -> bool {
-    let lower = s.trim().to_ascii_lowercase();
-    lower.contains("://localhost")
-        || lower.contains("://127.0.0.1")
-        || lower.contains("://[::1]")
-        || lower.contains("://0.0.0.0")
-}
-
-fn has_localhost_endpoint_value(value: &Value) -> bool {
-    value.as_object().is_some_and(|obj| {
-        ["baseUrl", "apiHost", "endpoint", "url"]
-            .iter()
-            .filter_map(|k| obj.get(*k).and_then(Value::as_str))
-            .any(is_localhost_endpoint_str)
-    })
-}
-
-fn preserve_local_localhost_providers(existing: &Value, merged: &Value) -> Value {
-    match (existing, merged) {
-        (Value::Object(existing_map), Value::Object(merged_map)) => {
-            let mut out = merged_map.clone();
-            for (key, existing_val) in existing_map {
-                if let Some(merged_val) = out.get(key).cloned() {
-                    out.insert(
-                        key.clone(),
-                        preserve_local_localhost_providers(existing_val, &merged_val),
-                    );
-                } else if has_localhost_endpoint_value(existing_val) {
-                    out.insert(key.clone(), existing_val.clone());
-                }
-            }
-            Value::Object(out)
-        }
-        (Value::Array(existing_arr), Value::Array(merged_arr)) => {
-            let mut out = merged_arr.clone();
-            for item in existing_arr {
-                if !has_localhost_endpoint_value(item) {
-                    continue;
-                }
-                let id = item.get("id").and_then(Value::as_str);
-                if id.is_none_or(|id_str| {
-                    !out.iter()
-                        .any(|m| m.get("id").and_then(Value::as_str) == Some(id_str))
-                }) {
-                    out.push(item.clone());
-                }
-            }
-            Value::Array(out)
-        }
-        _ => merged.clone(),
-    }
-}
-
-fn preserve_local_localhost_custom_provider_entries(
-    existing_custom: &Value,
-    merged_custom: &Value,
-    existing_providers: Option<&Value>,
-) -> Value {
-    let (Some(existing_map), Some(merged_map), Some(providers_map)) = (
-        existing_custom.as_object(),
-        merged_custom.as_object(),
-        existing_providers.and_then(Value::as_object),
-    ) else {
-        return merged_custom.clone();
-    };
-    let mut out = merged_map.clone();
-    for (id, entry) in existing_map {
-        if !out.contains_key(id)
-            && providers_map
-                .get(id)
-                .is_some_and(has_localhost_endpoint_value)
-        {
-            out.insert(id.clone(), entry.clone());
-        }
-    }
-    Value::Object(out)
 }
 
 fn reorder_transcript_json_segments(mut segments: Vec<Value>, order_ids: &[String]) -> Vec<Value> {

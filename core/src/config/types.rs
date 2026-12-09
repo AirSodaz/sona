@@ -35,6 +35,7 @@ pub enum AppLanguagePreference {
 #[cfg_attr(feature = "specta", derive(Type))]
 #[serde(rename_all = "lowercase")]
 pub enum AppTheme {
+    #[serde(alias = "system")]
     Auto,
     Light,
     Dark,

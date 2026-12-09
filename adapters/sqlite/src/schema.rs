@@ -1,7 +1,7 @@
 use super::{Database, DatabaseError};
 use rusqlite::OptionalExtension;
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 17;
+pub const CURRENT_SCHEMA_VERSION: i64 = 18;
 const MIN_SUPPORTED_SCHEMA_VERSION: i64 = 11;
 
 /// Initializes a new database at the current schema baseline or upgrades supported legacy databases.
@@ -54,6 +54,10 @@ pub fn run_migrations(db: &Database) -> Result<(), DatabaseError> {
             if applied_version < 17 {
                 migrate_v17(tx)?;
                 tx.execute("INSERT INTO schema_version (version) VALUES (?1)", [17])?;
+            }
+            if applied_version < 18 {
+                migrate_v18(tx)?;
+                tx.execute("INSERT INTO schema_version (version) VALUES (?1)", [18])?;
             }
         }
         Ok(())
@@ -109,7 +113,133 @@ fn initialize_current_schema(tx: &rusqlite::Transaction) -> Result<(), rusqlite:
     migrate_v14(tx)?;
     migrate_v15(tx)?;
     migrate_v16(tx)?;
-    migrate_v17(tx)
+    migrate_v17(tx)?;
+    migrate_v18(tx)
+}
+
+fn migrate_v18(tx: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS config_portable (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            payload_json TEXT NOT NULL DEFAULT '{}',
+            schema_version INTEGER NOT NULL DEFAULT 11,
+            updated_at INTEGER NOT NULL DEFAULT 0
+        );
+
+        CREATE TABLE IF NOT EXISTS config_device (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            payload_json TEXT NOT NULL DEFAULT '{}',
+            schema_version INTEGER NOT NULL DEFAULT 11,
+            updated_at INTEGER NOT NULL DEFAULT 0,
+            http_server_enabled INTEGER NOT NULL DEFAULT 0,
+            http_server_host TEXT NOT NULL DEFAULT '127.0.0.1',
+            http_server_port INTEGER NOT NULL DEFAULT 14200,
+            http_server_max_concurrent INTEGER NOT NULL DEFAULT 2,
+            http_server_max_queue_size INTEGER NOT NULL DEFAULT 100,
+            http_server_max_upload_size_mb INTEGER NOT NULL DEFAULT 50,
+            http_server_job_ttl_minutes INTEGER NOT NULL DEFAULT 60,
+            http_server_max_streaming INTEGER NOT NULL DEFAULT 2,
+            http_server_ip_whitelist TEXT NOT NULL DEFAULT 'localhost',
+            gpu_acceleration TEXT NOT NULL DEFAULT 'auto'
+        );
+
+        CREATE TABLE IF NOT EXISTS local_credentials (
+            entity_id TEXT PRIMARY KEY,
+            category TEXT NOT NULL,
+            target_id TEXT NOT NULL,
+            nonce BLOB NOT NULL,
+            ciphertext BLOB NOT NULL,
+            updated_at INTEGER NOT NULL
+        );",
+    )?;
+
+    if has_table(tx, "app_config")? {
+        let portable_count: i64 =
+            tx.query_row("SELECT COUNT(*) FROM config_portable", [], |row| row.get(0))?;
+        let device_count: i64 =
+            tx.query_row("SELECT COUNT(*) FROM config_device", [], |row| row.get(0))?;
+        if portable_count == 0 && device_count == 0
+            && let Some((raw_json, updated_at)) = tx
+                .query_row(
+                    "SELECT config, updated_at FROM app_config WHERE id = 1",
+                    [],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+                )
+                .optional()?
+            && let Ok(raw_value) = serde_json::from_str::<serde_json::Value>(&raw_json)
+            && let Ok((portable, device)) = sona_core::config::split_flat_app_config(&raw_value)
+        {
+            let portable_json = serde_json::to_string(&portable).map_err(|err| {
+                rusqlite::Error::ToSqlConversionFailure(Box::new(err))
+            })?;
+            let device_json = serde_json::to_string(&device).map_err(|err| {
+                rusqlite::Error::ToSqlConversionFailure(Box::new(err))
+            })?;
+            let projection = device.startup_projection();
+            tx.execute(
+                "INSERT INTO config_portable (id, payload_json, schema_version, updated_at)
+                 VALUES (1, ?1, ?2, ?3)
+                 ON CONFLICT(id) DO NOTHING",
+                rusqlite::params![
+                    portable_json,
+                    sona_core::config::CURRENT_LAYERED_CONFIG_VERSION,
+                    updated_at,
+                ],
+            )?;
+            tx.execute(
+                "INSERT INTO config_device (
+                    id, payload_json, schema_version, updated_at, http_server_enabled,
+                    http_server_host, http_server_port, http_server_max_concurrent,
+                    http_server_max_queue_size, http_server_max_upload_size_mb,
+                    http_server_job_ttl_minutes, http_server_max_streaming,
+                    http_server_ip_whitelist, gpu_acceleration
+                 )
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                 ON CONFLICT(id) DO NOTHING",
+                rusqlite::params![
+                    device_json,
+                    sona_core::config::CURRENT_LAYERED_CONFIG_VERSION,
+                    updated_at,
+                    projection.http_server_enabled as i64,
+                    projection.host,
+                    projection.port,
+                    projection.max_concurrent,
+                    projection.max_queue_size,
+                    projection.max_upload_size_mb,
+                    projection.job_ttl_minutes,
+                    projection.max_streaming,
+                    projection.ip_whitelist,
+                    projection.gpu_acceleration,
+                ],
+            )?;
+        }
+    }
+
+    if has_table(tx, "sync_outbox")? {
+        let mut stmt = tx.prepare_cached(
+            "DELETE FROM sync_outbox
+             WHERE entity_kind IN ('\"Setting\"', 'Setting', 'setting')
+               AND entity_id = ?1",
+        )?;
+        for entity_id in sona_core::config::RETIRED_SETTING_ENTITY_IDS {
+            stmt.execute([*entity_id])?;
+        }
+    }
+
+    if has_table(tx, "sync_conflicts")? {
+        let mut stmt = tx.prepare_cached(
+            "UPDATE sync_conflicts
+             SET resolved_at = 0
+             WHERE entity_kind IN ('\"Setting\"', 'Setting', 'setting')
+               AND entity_id = ?1
+               AND resolved_at IS NULL",
+        )?;
+        for entity_id in sona_core::config::RETIRED_SETTING_ENTITY_IDS {
+            stmt.execute([*entity_id])?;
+        }
+    }
+
+    Ok(())
 }
 
 fn migrate_v17(tx: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
@@ -2708,5 +2838,159 @@ mod tests {
             Ok(())
         })
         .unwrap();
+    }
+
+    #[test]
+    fn schema_v18_splits_app_config_strips_secrets_and_cleans_retired_sync_rows() {
+        let mut connection = rusqlite::Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch("ATTACH DATABASE ':memory:' AS analytics; PRAGMA foreign_keys = ON;")
+            .unwrap();
+        let tx = connection.transaction().unwrap();
+        migrate_v1(&tx).unwrap();
+        migrate_v2(&tx).unwrap();
+        migrate_v3(&tx).unwrap();
+        migrate_v4(&tx).unwrap();
+        migrate_v5(&tx).unwrap();
+        migrate_v6(&tx).unwrap();
+        migrate_v7(&tx).unwrap();
+        migrate_v8(&tx).unwrap();
+        migrate_v9(&tx).unwrap();
+        migrate_v10(&tx).unwrap();
+        migrate_v11(&tx).unwrap();
+        migrate_v12(&tx).unwrap();
+        migrate_v13(&tx).unwrap();
+        migrate_v14(&tx).unwrap();
+        migrate_v15(&tx).unwrap();
+        migrate_v16(&tx).unwrap();
+        migrate_v17(&tx).unwrap();
+
+        let legacy_app_config = json!({
+            "configVersion": 10,
+            "theme": "dark",
+            "language": "en",
+            "translationLanguage": "ja",
+            "polishKeywords": "audio,meeting",
+            "httpServerEnabled": true,
+            "httpServerApiKey": "sk-http-secret",
+            "llmSettings": {
+                "activeProvider": "openai",
+                "providers": {
+                    "openai": {
+                        "apiHost": "https://api.openai.com/v1",
+                        "apiKey": "sk-openai-secret"
+                    }
+                },
+                "selections": {
+                    "summary": { "provider": "openai" }
+                }
+            },
+            "asr": {
+                "selections": {
+                    "batch": { "engine": "local", "mode": "batch", "modelPath": "C:\\models\\sherpa" }
+                },
+                "providers": {
+                    "online": {
+                        "deepgram": { "apiKey": "sk-asr-secret", "model": "nova-2" }
+                    }
+                }
+            },
+            "mediaServers": [
+                {
+                    "id": "srv-1",
+                    "name": "Home",
+                    "serverType": "emby",
+                    "serverUrl": "https://emby.local",
+                    "apiKey": "sk-emby-secret"
+                }
+            ]
+        });
+
+        tx.execute(
+            "INSERT INTO app_config (id, config, config_version, updated_at, http_server_enabled, http_server_api_key)
+             VALUES (1, ?1, 10, 4242, 1, 'sk-http-secret')",
+            [legacy_app_config.to_string()],
+        )
+        .unwrap();
+
+        tx.execute(
+            "INSERT INTO sync_outbox (operation_id, entity_kind, entity_id, field_name, operation_json, created_at)
+             VALUES
+                ('op-retired', '\"Setting\"', 'app-config::language', 'value', '{}', 100),
+                ('op-active', '\"Setting\"', 'app-config::polishKeywords', 'value', '{}', 101)",
+            [],
+        )
+        .unwrap();
+
+        tx.execute(
+            "INSERT INTO sync_conflicts (conflict_id, entity_kind, entity_id, field_name, conflict_json, created_at, resolved_at)
+             VALUES ('c-retired', '\"Setting\"', 'app-config::asr.selections', 'value', '{}', 100, NULL)",
+            [],
+        )
+        .unwrap();
+
+        migrate_v18(&tx).unwrap();
+        // Verify idempotency when run a second time on already-migrated DB.
+        migrate_v18(&tx).unwrap();
+
+        let (portable_json, portable_updated): (String, i64) = tx
+            .query_row(
+                "SELECT payload_json, updated_at FROM config_portable WHERE id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(portable_updated, 4242);
+        for secret in ["sk-http-secret", "sk-openai-secret", "sk-asr-secret", "sk-emby-secret", "apiKey"] {
+            assert!(!portable_json.contains(secret), "config_portable leaked {secret}");
+        }
+        let portable: sona_core::config::PortableConfig =
+            serde_json::from_str(&portable_json).unwrap();
+        assert_eq!(portable.text_processing.polish_keywords, "audio,meeting");
+        assert_eq!(portable.media_servers.servers.len(), 1);
+
+        let (device_json, http_enabled): (String, i64) = tx
+            .query_row(
+                "SELECT payload_json, http_server_enabled FROM config_device WHERE id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(http_enabled, 1);
+        assert!(!device_json.contains("sk-"));
+        let device: sona_core::config::DeviceConfig = serde_json::from_str(&device_json).unwrap();
+        assert_eq!(device.general.theme, sona_core::config::AppTheme::Dark);
+        assert_eq!(device.transcription.language, "en");
+        assert_eq!(device.transcription.translation_language, "ja");
+        assert_eq!(
+            device.engine_selections.llm_active_provider.as_deref(),
+            Some("openai")
+        );
+        assert_eq!(
+            device.engine_selections.asr.batch.model_path,
+            "C:\\models\\sherpa"
+        );
+
+        let remaining_outbox: Vec<String> = {
+            let mut stmt = tx
+                .prepare("SELECT operation_id FROM sync_outbox ORDER BY operation_id")
+                .unwrap();
+            stmt.query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+        };
+        assert_eq!(remaining_outbox, vec!["op-active"]);
+
+        let conflict_resolved_at: Option<i64> = tx
+            .query_row(
+                "SELECT resolved_at FROM sync_conflicts WHERE conflict_id = 'c-retired'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(conflict_resolved_at, Some(0));
+
+        tx.commit().unwrap();
     }
 }

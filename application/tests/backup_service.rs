@@ -291,7 +291,7 @@ fn export_builds_manifest_from_the_typed_snapshot_and_writes_it() {
         })
         .unwrap();
 
-    assert_eq!(result.schema_version, 5);
+    assert_eq!(result.schema_version, 6);
     assert_eq!(result.created_at, "2026-07-13T00:00:00.123Z");
     assert_eq!(result.history_mode, "light");
     assert_eq!(result.counts.analytics_files, 1);

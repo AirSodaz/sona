@@ -11,13 +11,13 @@ use futures_util::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sona_core::sync::{
-    CredentialCategory, LocalCredentialRecord, SYNC_LEGACY_PROTOCOL_VERSION_V2,
-    SYNC_LEGACY_PROTOCOL_VERSION_V3, SYNC_PROTOCOL_VERSION, SyncActivityEntry, SyncActivityOutcome,
-    SyncActivityTrigger, SyncConflictDetail, SyncConflictResolution, SyncConflictSummary,
-    SyncCredentialScopes, SyncCredentialStorePort, SyncDevicePlatform, SyncDeviceRecord, SyncError,
-    SyncErrorSnapshot, SyncLifecycleState, SyncLocalRepository, SyncObject, SyncObjectPrefix,
-    SyncObjectStore, SyncPresetV1, SyncPutResult, SyncRepositoryFactory, SyncRunResult,
-    SyncScopeConfig, SyncSecretStore, SyncStatusSnapshot,
+    CredentialCategory, LocalCredentialRecord, SYNC_LEGACY_PROTOCOL_VERSION_V3,
+    SYNC_PROTOCOL_VERSION, SyncActivityEntry, SyncActivityOutcome, SyncActivityTrigger,
+    SyncConflictDetail, SyncConflictResolution, SyncConflictSummary, SyncCredentialScopes,
+    SyncCredentialStorePort, SyncDevicePlatform, SyncDeviceRecord, SyncError, SyncErrorSnapshot,
+    SyncLifecycleState, SyncLocalRepository, SyncObject, SyncObjectPrefix, SyncObjectStore,
+    SyncPresetV1, SyncPutResult, SyncRepositoryFactory, SyncRunResult, SyncScopeConfig,
+    SyncSecretStore, SyncStatusSnapshot,
 };
 use tokio::sync::Mutex;
 
@@ -473,8 +473,7 @@ impl SyncApplication {
 
         let mut discovered = Vec::new();
         for (header, _) in headers.into_iter().flatten() {
-            let needs_upgrade = header.protocol_version == SYNC_LEGACY_PROTOCOL_VERSION_V2
-                || header.protocol_version == SYNC_LEGACY_PROTOCOL_VERSION_V3;
+            let needs_upgrade = header.protocol_version == SYNC_LEGACY_PROTOCOL_VERSION_V3;
             if header.protocol_version == SYNC_PROTOCOL_VERSION || needs_upgrade {
                 discovered.push(DiscoveredVaultSummary {
                     vault_id: header.vault_id,
