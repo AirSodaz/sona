@@ -35,6 +35,7 @@ pub struct SpeakerProfile {
     pub scope: String,
     #[serde(default)]
     pub project_ids: Vec<String>,
+    #[serde(default)]
     pub samples: Vec<SpeakerProfileSample>,
 }
 

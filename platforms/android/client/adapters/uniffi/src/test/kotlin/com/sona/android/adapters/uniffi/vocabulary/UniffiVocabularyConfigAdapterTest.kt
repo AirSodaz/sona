@@ -235,4 +235,34 @@ class UniffiVocabularyConfigAdapterTest {
             assertTrue(afterMove.dictionaryContent.contains("Mobile (id:p1):"))
             assertTrue(afterMove.dictionaryContent.contains("- MovedTerm"))
         }
+
+    @Test
+    fun `reconcileAfterSync skips saveConfigJson when config is unchanged`() = runTest {
+        var saveCalls = 0
+        val storedJson = """
+            {
+              "asr": {
+                "providers": {
+                  "online": { "deepgram": { "model": "nova-3" } }
+                }
+              },
+              "hotwordSets": []
+            }
+        """.trimIndent()
+        val store = UniffiAppConfigStore(
+            appDataDir = "/data/test",
+            onLocalChange = {},
+            bindings = object : UniffiAppConfigBindings {
+                override fun loadConfigJson(appDataDir: String): String? = storedJson
+                override fun saveConfigJson(appDataDir: String, configJson: String) {
+                    saveCalls += 1
+                }
+            },
+        )
+        val adapter = UniffiVocabularyConfigAdapter(store)
+
+        adapter.reconcileAfterSync()
+
+        assertEquals(0, saveCalls)
+    }
 }

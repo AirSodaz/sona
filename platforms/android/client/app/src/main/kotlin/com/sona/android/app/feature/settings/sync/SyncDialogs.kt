@@ -7,32 +7,30 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.Color
-import android.graphics.ImageDecoder
 import android.net.Uri
-import android.os.Build
 import android.provider.Settings
+import android.util.Size
+import android.view.MotionEvent
 import android.view.ViewGroup
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
-import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
-import androidx.core.graphics.createBitmap
-import androidx.core.graphics.set
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -92,8 +90,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -107,15 +106,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import com.google.zxing.BarcodeFormat
-import com.google.zxing.BinaryBitmap
-import com.google.zxing.DecodeHintType
-import com.google.zxing.EncodeHintType
-import com.google.zxing.MultiFormatReader
-import com.google.zxing.PlanarYUVLuminanceSource
-import com.google.zxing.RGBLuminanceSource
-import com.google.zxing.common.HybridBinarizer
-import com.google.zxing.qrcode.QRCodeWriter
+import com.google.zxing.qrcode.QRCodeReader
 import com.sona.android.app.R
 import com.sona.android.app.ui.component.SonaCardDefaults
 import com.sona.android.app.ui.liquid.LiquidSegmentedControl
@@ -175,7 +166,7 @@ internal fun ImportPairingCodeDialog(
         coroutineScope.launch {
             val decoded = runCatching {
                 withContext(Dispatchers.IO) {
-                    decodeSampledBitmap(context, uri, maxDimensionPx = 1024)?.let { bitmap ->
+                    decodeSampledBitmap(context, uri, maxDimensionPx = 2560)?.let { bitmap ->
                         try {
                             decodeQrCodeFromBitmap(bitmap)
                         } finally {
@@ -459,17 +450,7 @@ private fun SyncLiveQrScannerDialog(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
-    val reader = remember {
-        MultiFormatReader().apply {
-            setHints(
-                mapOf(
-                    DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
-                    DecodeHintType.TRY_HARDER to true,
-                    DecodeHintType.ALSO_INVERTED to true,
-                ),
-            )
-        }
-    }
+    val reader = remember { QRCodeReader() }
     val scanHandled = remember { AtomicBoolean(false) }
     var disposed by remember { mutableStateOf(false) }
     var cameraError by remember { mutableStateOf(false) }
@@ -500,7 +481,7 @@ private fun SyncLiveQrScannerDialog(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(280.dp)
+                    .height(320.dp)
                     .clip(RoundedCornerShape(16.dp))
                     .background(MaterialTheme.colorScheme.surfaceContainerHighest),
                 contentAlignment = Alignment.Center,
@@ -537,7 +518,16 @@ private fun SyncLiveQrScannerDialog(
                                         val preview = Preview.Builder().build().also {
                                             it.surfaceProvider = previewView.surfaceProvider
                                         }
+                                        val resolutionSelector = ResolutionSelector.Builder()
+                                            .setResolutionStrategy(
+                                                ResolutionStrategy(
+                                                    Size(1920, 1080),
+                                                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
+                                                ),
+                                            )
+                                            .build()
                                         val analysis = ImageAnalysis.Builder()
+                                            .setResolutionSelector(resolutionSelector)
                                             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                                             .build()
                                         analysis.setAnalyzer(cameraExecutor) { imageProxy ->
@@ -560,7 +550,47 @@ private fun SyncLiveQrScannerDialog(
                                                 analysis,
                                             )
                                         }
-                                        if (bound.isFailure) {
+                                        bound.onSuccess { camera ->
+                                            previewView.post {
+                                                if (disposed || previewView.width <= 0 || previewView.height <= 0) {
+                                                    return@post
+                                                }
+                                                val point = previewView.meteringPointFactory.createPoint(
+                                                    previewView.width / 2f,
+                                                    previewView.height / 2f,
+                                                )
+                                                val action = FocusMeteringAction.Builder(
+                                                    point,
+                                                    FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE,
+                                                )
+                                                    .setAutoCancelDuration(3, TimeUnit.SECONDS)
+                                                    .build()
+                                                runCatching { camera.cameraControl.startFocusAndMetering(action) }
+                                            }
+                                            previewView.setOnTouchListener { view, event ->
+                                                when (event.action) {
+                                                    MotionEvent.ACTION_DOWN -> true
+                                                    MotionEvent.ACTION_UP -> {
+                                                        view.performClick()
+                                                        val point = previewView.meteringPointFactory.createPoint(
+                                                            event.x,
+                                                            event.y,
+                                                        )
+                                                        val action = FocusMeteringAction.Builder(
+                                                            point,
+                                                            FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE,
+                                                        )
+                                                            .setAutoCancelDuration(3, TimeUnit.SECONDS)
+                                                            .build()
+                                                        runCatching {
+                                                            camera.cameraControl.startFocusAndMetering(action)
+                                                        }
+                                                        true
+                                                    }
+                                                    else -> false
+                                                }
+                                            }
+                                        }.onFailure {
                                             cameraError = true
                                         }
                                     },
@@ -585,38 +615,6 @@ private fun SyncLiveQrScannerDialog(
             }
         }
     }
-}
-
-private fun decodeQrFromImageProxy(
-    imageProxy: ImageProxy,
-    reader: MultiFormatReader,
-): String? {
-    val plane = imageProxy.planes.firstOrNull() ?: return null
-    val buffer = plane.buffer
-    val data = ByteArray(buffer.remaining())
-    buffer.get(data)
-    val rowStride = plane.rowStride
-    val width = imageProxy.width
-    val height = imageProxy.height
-    val yData = if (rowStride == width) {
-        data
-    } else {
-        ByteArray(width * height).also { compact ->
-            for (row in 0 until height) {
-                val srcOffset = row * rowStride
-                if (srcOffset + width <= data.size) {
-                    System.arraycopy(data, srcOffset, compact, row * width, width)
-                }
-            }
-        }
-    }
-    val source = PlanarYUVLuminanceSource(yData, width, height, 0, 0, width, height, false)
-    val binaryBitmap = BinaryBitmap(HybridBinarizer(source))
-    return runCatching {
-        reader.decodeWithState(binaryBitmap).text
-    }.also {
-        reader.reset()
-    }.getOrNull()
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -834,15 +832,16 @@ internal fun PairNewDeviceDialog(
                 ) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surface,
+                        color = Color.White,
                         modifier = Modifier
-                            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp))
-                            .padding(8.dp),
+                            .background(Color.White, RoundedCornerShape(12.dp))
+                            .padding(10.dp),
                     ) {
                         Image(
                             bitmap = bitmap,
                             contentDescription = stringResource(R.string.sync_pairing_qr_alt),
-                            modifier = Modifier.size(180.dp),
+                            filterQuality = FilterQuality.None,
+                            modifier = Modifier.size(220.dp),
                         )
                     }
                 }
@@ -886,26 +885,6 @@ internal fun PairNewDeviceDialog(
             }
         }
     }
-}
-
-private fun generateQrImageBitmap(content: String, sizePx: Int = 512): ImageBitmap? {
-    if (content.isBlank()) return null
-    return runCatching {
-        val matrix = QRCodeWriter().encode(
-            content,
-            BarcodeFormat.QR_CODE,
-            sizePx,
-            sizePx,
-            mapOf(EncodeHintType.MARGIN to 1),
-        )
-        val bitmap = createBitmap(sizePx, sizePx)
-        for (x in 0 until sizePx) {
-            for (y in 0 until sizePx) {
-                bitmap[x, y] = if (matrix.get(x, y)) Color.BLACK else Color.WHITE
-            }
-        }
-        bitmap.asImageBitmap()
-    }.getOrNull()
 }
 
 @Composable
@@ -1419,71 +1398,6 @@ internal fun EditStorageProviderDialog(
         }
     }
 }
-
-private fun decodeSampledBitmap(
-    context: Context,
-    uri: Uri,
-    maxDimensionPx: Int,
-): Bitmap? {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-        return ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->
-            val maxDim = maxOf(info.size.width, info.size.height)
-            if (maxDim > maxDimensionPx && maxDim > 0) {
-                val scale = maxDimensionPx.toFloat() / maxDim.toFloat()
-                decoder.setTargetSize(
-                    (info.size.width * scale).toInt().coerceAtLeast(1),
-                    (info.size.height * scale).toInt().coerceAtLeast(1),
-                )
-            }
-            decoder.isMutableRequired = false
-            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-        }
-    }
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    context.contentResolver.openInputStream(uri)?.use { input ->
-        BitmapFactory.decodeStream(input, null, bounds)
-    } ?: return null
-    var sampleSize = 1
-    while (
-        bounds.outWidth / sampleSize > maxDimensionPx ||
-        bounds.outHeight / sampleSize > maxDimensionPx
-    ) {
-        sampleSize *= 2
-    }
-    val decodeOpts = BitmapFactory.Options().apply {
-        inSampleSize = sampleSize
-        inPreferredConfig = Bitmap.Config.ARGB_8888
-    }
-    return context.contentResolver.openInputStream(uri)?.use { input ->
-        BitmapFactory.decodeStream(input, null, decodeOpts)
-    }
-}
-
-internal fun decodeQrCodeFromBitmap(bitmap: Bitmap): String? = runCatching {
-    val softwareBitmap = if (bitmap.config == Bitmap.Config.ARGB_8888) {
-        bitmap
-    } else {
-        bitmap.copy(Bitmap.Config.ARGB_8888, false)
-    }
-    try {
-        val width = softwareBitmap.width
-        val height = softwareBitmap.height
-        val pixels = IntArray(width * height)
-        softwareBitmap.getPixels(pixels, 0, width, 0, 0, width, height)
-        val source = RGBLuminanceSource(width, height, pixels)
-        val binaryBitmap = BinaryBitmap(HybridBinarizer(source))
-        val hints = mapOf(
-            DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
-            DecodeHintType.TRY_HARDER to true,
-            DecodeHintType.ALSO_INVERTED to true,
-        )
-        MultiFormatReader().decode(binaryBitmap, hints).text
-    } finally {
-        if (softwareBitmap !== bitmap && !softwareBitmap.isRecycled) {
-            softwareBitmap.recycle()
-        }
-    }
-}.getOrNull()
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this

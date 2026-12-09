@@ -49,9 +49,7 @@ class UniffiAppConfigStore internal constructor(
     }
 
     internal val configFlow: Flow<JsonObject> = flow {
-        if (state.value == null) {
-            reload()
-        }
+        ensureLoaded()
         state.collect { latest ->
             if (latest != null) {
                 emit(latest)
@@ -59,9 +57,18 @@ class UniffiAppConfigStore internal constructor(
         }
     }
 
-    internal suspend fun current(): JsonObject {
+    internal suspend fun current(): JsonObject = ensureLoaded()
+
+    private suspend fun ensureLoaded(): JsonObject {
         state.value?.let { return it }
-        return reload()
+        return withContext(Dispatchers.IO) {
+            mutex.withLock {
+                state.value?.let { return@withLock it }
+                val loaded = unwrapContainer(loadRootObject()).second
+                state.value = loaded
+                loaded
+            }
+        }
     }
 
     suspend fun reloadConfig() {
@@ -90,6 +97,10 @@ class UniffiAppConfigStore internal constructor(
             val root = loadRootObject()
             val (containerKey, inner) = unwrapContainer(root)
             val updatedInner = transform(inner)
+            if (updatedInner == inner) {
+                state.value = inner
+                return@withLock inner
+            }
             val updatedRoot = if (containerKey != null) {
                 buildJsonObject {
                     root.forEach { (key, value) ->
@@ -101,9 +112,8 @@ class UniffiAppConfigStore internal constructor(
                 updatedInner
             }
             bindings.saveConfigJson(appDataDir, updatedRoot.toString())
-            val reloaded = unwrapContainer(loadRootObject()).second
-            state.value = reloaded
-            reloaded
+            state.value = updatedInner
+            updatedInner
         }
         if (notifyLocalChange) {
             onLocalChange()

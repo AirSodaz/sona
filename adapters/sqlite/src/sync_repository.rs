@@ -4056,6 +4056,10 @@ fn apply_app_config_field(
             };
             object.insert(setting_key.to_string(), merged_value);
         }
+        "summaryTemplateId" | "polishPresetId" => {
+            let normalized = normalize_legacy_template_or_preset_id(value);
+            object.insert(setting_key.to_string(), normalized);
+        }
         _ => {
             object.insert(setting_key.to_string(), value.clone());
         }
@@ -4066,6 +4070,18 @@ fn apply_app_config_field(
         [serde_json::to_string(&config)?],
     )?;
     Ok(())
+}
+
+fn normalize_legacy_template_or_preset_id(value: &Value) -> Value {
+    if let Some(obj) = value.as_object()
+        && let Some(id) = obj
+            .get("Builtin")
+            .or_else(|| obj.get("Custom"))
+            .and_then(Value::as_str)
+    {
+        return Value::String(id.to_string());
+    }
+    value.clone()
 }
 
 fn remove_app_config_field(

@@ -570,3 +570,44 @@ fn migration_v10_repairs_dirty_network_fields_and_is_idempotent() {
     assert!(!second.migrated);
     assert_eq!(second.config, first.config);
 }
+
+#[test]
+fn typed_app_config_validation_accepts_synced_partial_asr_and_redacted_fields() {
+    let asr_providers_only = json!({
+        "asr": {
+            "providers": {
+                "online": {
+                    "deepgram": { "model": "nova-3" }
+                }
+            }
+        }
+    });
+    validate_app_config(&asr_providers_only)
+        .expect("synced asr.providers without selections should validate");
+
+    let asr_redacted_model_path = json!({
+        "asr": {
+            "selections": {
+                "live": { "engine": "online", "mode": "streaming", "providerId": "deepgram" },
+                "caption": { "engine": "local", "mode": "streaming" },
+                "voiceTyping": { "engine": "local", "mode": "streaming" },
+                "batch": { "engine": "local", "mode": "batch" }
+            }
+        }
+    });
+    validate_app_config(&asr_redacted_model_path)
+        .expect("synced asr.selections with redacted modelPath should validate");
+
+    let redacted_media_servers = json!({
+        "mediaServers": [
+            {
+                "id": "srv-1",
+                "name": "Home Emby",
+                "serverType": "emby",
+                "serverUrl": "https://emby.example.com"
+            }
+        ]
+    });
+    validate_app_config(&redacted_media_servers)
+        .expect("synced mediaServers with redacted apiKey should validate");
+}

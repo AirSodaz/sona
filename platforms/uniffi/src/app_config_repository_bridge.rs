@@ -277,4 +277,106 @@ mod tests {
             Some(json!({"ok": true}).to_string())
         );
     }
+
+    #[test]
+    fn synced_config_operations_load_modify_and_save_via_app_config_bridge() {
+        use sona_core::sync::{
+            HybridLogicalClock, SyncEntityKey, SyncEntityKind, SyncOperation, SyncOperationKind,
+            SyncPresetV1, SyncRemoteSegment, SyncRepositoryFactory, SyncScopeConfig, SyncVersion,
+        };
+        use sona_runtime_fs::SystemClock;
+
+        let dir = TestDir::new();
+        let context = crate::application_context::ContextSource::from(dir.context())
+            .resolve()
+            .unwrap();
+        let scope = SyncScopeConfig::from_preset(SyncPresetV1::Full);
+        let app_repo = context
+            .sqlite()
+            .sync_repository_factory(std::sync::Arc::new(SystemClock))
+            .initialize_for_join_with_scope("vault-1", "device-1", &scope)
+            .unwrap();
+        let repo = app_repo.runtime_repository();
+
+        let make_op = |seq: u64, entity_id: &str, value: Value| {
+            let operation_id = format!("op-{seq}");
+            SyncOperation {
+                operation_id: operation_id.clone(),
+                source_device_id: "remote-desktop".to_string(),
+                source_sequence: seq,
+                entity: SyncEntityKey {
+                    kind: SyncEntityKind::Setting,
+                    id: entity_id.to_string(),
+                },
+                kind: SyncOperationKind::SetField {
+                    field: "value".to_string(),
+                    value,
+                },
+                version: SyncVersion {
+                    clock: HybridLogicalClock {
+                        physical_ms: 1_000 + seq,
+                        logical: 0,
+                    },
+                    device_id: "remote-desktop".to_string(),
+                    operation_id,
+                },
+                causal_context: Default::default(),
+            }
+        };
+
+        repo.apply_remote_segments_batch(
+            &scope,
+            &[SyncRemoteSegment {
+                device_id: "remote-desktop".to_string(),
+                sequence: 1,
+                cipher_hash: "hash-1".to_string(),
+                operations: vec![
+                    make_op(
+                        1,
+                        "app-config::asr.providers",
+                        json!({ "online": { "deepgram": { "model": "nova-3" } } }),
+                    ),
+                    make_op(
+                        2,
+                        "app-config::asr.selections",
+                        json!({
+                            "live": { "engine": "online", "mode": "streaming", "providerId": "deepgram" },
+                            "caption": { "engine": "local", "mode": "streaming" },
+                            "voiceTyping": { "engine": "local", "mode": "streaming" },
+                            "batch": { "engine": "local", "mode": "batch" }
+                        }),
+                    ),
+                    make_op(
+                        3,
+                        "app-config::mediaServers",
+                        json!([{
+                            "id": "srv-1",
+                            "name": "Emby",
+                            "serverType": "emby",
+                            "serverUrl": "https://emby.example.com"
+                        }]),
+                    ),
+                    make_op(
+                        4,
+                        "app-config::summaryTemplateId",
+                        json!({ "Builtin": "general" }),
+                    ),
+                ],
+            }],
+        )
+        .unwrap();
+
+        let loaded_raw = load_app_config_json(dir.context())
+            .unwrap()
+            .expect("synced config should exist");
+        let mut loaded: Value = serde_json::from_str(&loaded_raw).unwrap();
+        assert_eq!(loaded["summaryTemplateId"], json!("general"));
+        loaded
+            .as_object_mut()
+            .unwrap()
+            .insert("dictionaryContent".to_string(), json!("Sona\n"));
+
+        save_app_config_json(dir.context(), loaded.to_string())
+            .expect("modified synced config should pass validate_app_config and save");
+    }
 }

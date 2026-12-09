@@ -129,4 +129,18 @@ describe('syncPairing', () => {
     const qrUrl = await generatePairingQrDataUrl('sonasync://v3?data=abc123');
     expect(qrUrl).toMatch(/^data:image\/png;base64,/);
   });
+
+  it('generates crisp integer-scaled QR PNGs >= 400px for realistic ~900-char v3 tokens', async () => {
+    const realisticToken = `sonasync://v3?data=${'A'.repeat(880)}`;
+    const qrUrl = await generatePairingQrDataUrl(realisticToken);
+    const base64 = qrUrl.replace(/^data:image\/png;base64,/, '');
+    const binary = atob(base64);
+    const bytes = Uint8Array.from(binary, (ch) => ch.charCodeAt(0));
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    // PNG IHDR chunk starts at byte 16 (width uint32BE, height uint32BE)
+    const width = view.getUint32(16, false);
+    const height = view.getUint32(20, false);
+    expect(width).toBe(height);
+    expect(width).toBeGreaterThanOrEqual(400);
+  });
 });

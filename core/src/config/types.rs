@@ -113,10 +113,13 @@ pub enum GpuAcceleration {
 #[cfg_attr(feature = "specta", derive(Type))]
 #[serde(rename_all = "camelCase")]
 pub struct AppAsrModelSelection {
+    #[serde(default = "default_asr_engine")]
     pub engine: AsrEngine,
+    #[serde(default = "default_asr_mode")]
     pub mode: AsrMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_id: Option<String>,
+    #[serde(default)]
     pub model_path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_id: Option<String>,
@@ -124,14 +127,65 @@ pub struct AppAsrModelSelection {
     pub profile_id: Option<String>,
 }
 
+fn default_asr_engine() -> AsrEngine {
+    AsrEngine::Local
+}
+
+fn default_asr_mode() -> AsrMode {
+    AsrMode::Streaming
+}
+
+fn default_streaming_asr_selection() -> AppAsrModelSelection {
+    AppAsrModelSelection {
+        engine: AsrEngine::Local,
+        mode: AsrMode::Streaming,
+        model_id: None,
+        model_path: String::new(),
+        provider_id: None,
+        profile_id: None,
+    }
+}
+
+fn default_batch_asr_selection() -> AppAsrModelSelection {
+    AppAsrModelSelection {
+        engine: AsrEngine::Local,
+        mode: AsrMode::Batch,
+        model_id: None,
+        model_path: String::new(),
+        provider_id: None,
+        profile_id: None,
+    }
+}
+
+impl Default for AppAsrModelSelection {
+    fn default() -> Self {
+        default_streaming_asr_selection()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "specta", derive(Type))]
 #[serde(rename_all = "camelCase")]
 pub struct AppAsrSelections {
+    #[serde(default = "default_streaming_asr_selection")]
     pub live: AppAsrModelSelection,
+    #[serde(default = "default_streaming_asr_selection")]
     pub caption: AppAsrModelSelection,
+    #[serde(default = "default_streaming_asr_selection")]
     pub voice_typing: AppAsrModelSelection,
+    #[serde(default = "default_batch_asr_selection")]
     pub batch: AppAsrModelSelection,
+}
+
+impl Default for AppAsrSelections {
+    fn default() -> Self {
+        Self {
+            live: default_streaming_asr_selection(),
+            caption: default_streaming_asr_selection(),
+            voice_typing: default_streaming_asr_selection(),
+            batch: default_batch_asr_selection(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -161,10 +215,11 @@ pub struct AppAsrProviderConfig {
     pub extra: BTreeMap<String, Value>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "specta", derive(Type))]
 #[serde(rename_all = "camelCase")]
 pub struct AppAsrConfig {
+    #[serde(default)]
     pub selections: AppAsrSelections,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub providers: Option<AppAsrProviderConfig>,
@@ -189,6 +244,7 @@ pub struct MediaServerProfile {
     pub name: String,
     pub server_type: MediaServerType,
     pub server_url: String,
+    #[serde(default)]
     pub api_key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
@@ -196,11 +252,13 @@ pub struct MediaServerProfile {
     pub admin_user_id: Option<String>,
     #[serde(default)]
     pub allow_invalid_certs: bool,
+    #[serde(default)]
     #[cfg_attr(
         feature = "specta",
         specta(type = specta_typescript::Number)
     )]
     pub created_at: i64,
+    #[serde(default)]
     #[cfg_attr(
         feature = "specta",
         specta(type = specta_typescript::Number)
@@ -252,6 +310,7 @@ pub struct AppConfig {
     pub ffmpeg_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ffmpeg_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asr: Option<AppAsrConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub streaming_model_path: Option<String>,

@@ -2,7 +2,7 @@
 export type AppAsrConfig = AppAsrConfig_Serialize | AppAsrConfig_Deserialize;
 
 export type AppAsrConfig_Deserialize = {
-	selections: AppAsrSelections_Deserialize,
+	selections?: AppAsrSelections_Deserialize,
 	providers?: AppAsrProviderConfig_Deserialize | null,
 };
 
@@ -14,10 +14,10 @@ export type AppAsrConfig_Serialize = {
 export type AppAsrModelSelection = AppAsrModelSelection_Serialize | AppAsrModelSelection_Deserialize;
 
 export type AppAsrModelSelection_Deserialize = {
-	engine: AsrEngine_Deserialize,
-	mode: AsrMode_Deserialize,
+	engine?: AsrEngine_Deserialize,
+	mode?: AsrMode_Deserialize,
 	modelId?: string | null,
-	modelPath: string,
+	modelPath?: string,
 	providerId?: string | null,
 	profileId?: string | null,
 };
@@ -48,10 +48,10 @@ export type AppAsrProviderConfig_Serialize = {
 export type AppAsrSelections = AppAsrSelections_Serialize | AppAsrSelections_Deserialize;
 
 export type AppAsrSelections_Deserialize = {
-	live: AppAsrModelSelection_Deserialize,
-	caption: AppAsrModelSelection_Deserialize,
-	voiceTyping: AppAsrModelSelection_Deserialize,
-	batch: AppAsrModelSelection_Deserialize,
+	live?: AppAsrModelSelection_Deserialize,
+	caption?: AppAsrModelSelection_Deserialize,
+	voiceTyping?: AppAsrModelSelection_Deserialize,
+	batch?: AppAsrModelSelection_Deserialize,
 };
 
 export type AppAsrSelections_Serialize = {
@@ -255,7 +255,7 @@ export type AppConfig_Serialize = {
 	keepMicrophoneActive?: boolean,
 	ffmpegEnabled?: boolean,
 	ffmpegPath?: string,
-	asr: AppAsrConfig_Serialize | null,
+	asr?: AppAsrConfig_Serialize,
 	streamingModelPath?: string,
 	batchModelPath?: string,
 	livePunctuationModelPath?: string,
@@ -2392,12 +2392,12 @@ export type MediaServerProfile_Deserialize = {
 	name: string,
 	serverType: MediaServerType,
 	serverUrl: string,
-	apiKey: string,
+	apiKey?: string,
 	username?: string | null,
 	adminUserId?: string | null,
 	allowInvalidCerts?: boolean,
-	createdAt: number,
-	updatedAt: number,
+	createdAt?: number,
+	updatedAt?: number,
 };
 
 export type MediaServerProfile_Serialize = {
@@ -3630,7 +3630,7 @@ export type SpeakerProfile_Deserialize = {
 	enabled: boolean,
 	scope?: string,
 	projectIds?: string[],
-	samples: SpeakerProfileSample[],
+	samples?: SpeakerProfileSample[],
 };
 
 export type SpeakerProfile_Serialize = {

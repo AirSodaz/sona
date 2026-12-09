@@ -538,6 +538,25 @@ class SyncSettingsViewModelTest {
         assertEquals(2, scheduler.periodic)
     }
 
+    @Test
+    fun `joinWithPairingToken refreshes state when post-persist failure occurs`() = runTest {
+        val sync = FakeSyncPort().apply {
+            current = status(SyncLifecycleState.DISABLED)
+            joinWithTokenHook = {
+                current = status(SyncLifecycleState.IDLE).copy(vaultId = "vault-joined", providerId = "webdav")
+                throw IllegalStateException("post-join failure")
+            }
+        }
+        val viewModel = SyncSettingsViewModel(sync, FakeScheduler(), FakeFiles)
+
+        viewModel.joinWithPairingToken("sonasync://v3?data=encrypted", "123456")
+        advanceUntilIdle()
+
+        assertEquals(SyncLifecycleState.IDLE, viewModel.state.value.status.state)
+        assertEquals("vault-joined", viewModel.state.value.status.vaultId)
+        assertEquals(SyncUiError.OPERATION_FAILED, viewModel.state.value.errorCategory)
+    }
+
     private class FakePolicyPort : SyncPolicyPort {
         private val flow = MutableStateFlow(SyncPolicy())
         val current: SyncPolicy get() = flow.value
@@ -581,6 +600,7 @@ class SyncSettingsViewModelTest {
         var failure: Exception? = null
         var previewJoinFailure: Exception? = null
         var joinFailure: Exception? = null
+        var joinWithTokenHook: (() -> Unit)? = null
         var conflictsToReturn: List<SyncConflict> = emptyList()
         val resolvedConflicts = mutableListOf<String>()
         var devicesToReturn = mutableListOf<SyncDeviceRecord>()
@@ -661,6 +681,7 @@ class SyncSettingsViewModelTest {
             scope: SyncScopeConfig?,
         ): SyncRunResult {
             joinWithTokenCalls += 1
+            joinWithTokenHook?.invoke()
             return SyncRunResult(0, 0, 0, 0, 0)
         }
         override suspend fun unlock(providerPassword: String, masterPassword: String) = current
