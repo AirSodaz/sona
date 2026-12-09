@@ -70,7 +70,7 @@ impl AppConfigService {
         let mut sanitized = config.clone();
         let saved_proxy = sanitized.get("networkProxy").cloned();
         strip_config_credentials(&mut sanitized);
-        strip_secret_keys_from_value(&mut sanitized);
+        strip_secret_keys_from_value(&mut sanitized, false);
         if let Some(proxy) = saved_proxy
             && let Some(obj) = sanitized.as_object_mut()
         {

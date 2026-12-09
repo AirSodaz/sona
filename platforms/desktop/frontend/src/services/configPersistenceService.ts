@@ -685,12 +685,25 @@ function mergeCredentialFieldsById(currentList: unknown, incomingList: unknown):
   });
 }
 
+function hasNonEmptyCredentialField(entry: Record<string, unknown>): boolean {
+  return Object.entries(entry).some(
+    ([key, value]) => isCredentialFieldKey(key) && typeof value === 'string' && value.length > 0
+  );
+}
+
 function mergeCredentialFieldsByKey(currentMap: unknown, incomingMap: unknown): unknown {
   if (!isPlainObject(incomingMap)) {
     return incomingMap;
   }
   const existingMap = isPlainObject(currentMap) ? currentMap : {};
   const mergedMap: Record<string, unknown> = { ...incomingMap };
+  // A credential-bearing entry the incoming snapshot dropped must not lose its secret.
+  for (const [entryKey, existingEntry] of Object.entries(existingMap)) {
+    if (entryKey in mergedMap) continue;
+    if (isPlainObject(existingEntry) && hasNonEmptyCredentialField(existingEntry)) {
+      mergedMap[entryKey] = existingEntry;
+    }
+  }
   for (const [entryKey, incomingEntry] of Object.entries(incomingMap)) {
     const existingEntry = existingMap[entryKey];
     if (!isPlainObject(incomingEntry) || !isPlainObject(existingEntry)) {
@@ -828,12 +841,10 @@ export async function flushConfigPersistence(): Promise<void> {
     try {
       if (persistedBaseline === null) {
         await settingsStore.set(STORE_KEY_CONFIG, configToSave);
-        await emit('asr-config-updated');
       } else {
         const plan = diffConfigsForPersistence(persistedBaseline, configToSave);
         if (plan.fallbackToFullSave) {
           await settingsStore.set(STORE_KEY_CONFIG, configToSave);
-          await emit('asr-config-updated');
         } else {
           const hasAnyMutation =
             plan.credentialSets.length > 0 ||
@@ -883,10 +894,10 @@ export async function flushConfigPersistence(): Promise<void> {
               }
             }
             await settingsStore.notifyExternalUpdate?.(STORE_KEY_CONFIG, configToSave);
-            await emit('asr-config-updated');
           }
         }
       }
+      await emit('asr-config-updated');
       if (baselineVersion === startBaselineVersion) {
         persistedBaseline = cloneConfig(configToSave);
       }

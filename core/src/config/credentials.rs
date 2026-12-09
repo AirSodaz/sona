@@ -42,6 +42,30 @@ pub trait LocalCredentialStorePort: Send + Sync {
     async fn delete(&self, entity_id: &str) -> Result<(), SyncError>;
 }
 
+/// Every credential entity id still referenced by the portable config.
+/// Rows for portable categories that are absent here are orphans and may be purged.
+pub fn portable_credential_entity_ids(
+    portable: &super::layered::PortableConfig,
+) -> std::collections::BTreeSet<String> {
+    let mut ids = std::collections::BTreeSet::new();
+    for id in portable.llm_catalog.providers.keys() {
+        ids.insert(CredentialCategory::LlmProvider.entity_id(id));
+    }
+    for id in portable.llm_catalog.models.keys() {
+        ids.insert(CredentialCategory::LlmModel.entity_id(id));
+    }
+    for id in portable.asr_providers.online.keys() {
+        ids.insert(CredentialCategory::AsrOnline.entity_id(id));
+    }
+    for server in &portable.media_servers.servers {
+        let id = server.id.trim();
+        if !id.is_empty() {
+            ids.insert(CredentialCategory::MediaServer.entity_id(id));
+        }
+    }
+    ids
+}
+
 /// Returns true if a JSON field name represents a secret/credential key.
 pub fn is_credential_field_key(key: &str) -> bool {
     let normalized: String = key

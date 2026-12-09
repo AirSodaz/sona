@@ -54,6 +54,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -286,7 +287,7 @@ class UniffiUnifiedConfigRepositoryTest {
                 onLocalChange = { syncChanges += 1 },
                 bindings = object : UniffiAppConfigBindings {
                     override fun loadConfigJson(appDataDir: String): String? = legacyStoreJson
-                    override fun saveConfigJson(appDataDir: String, configJson: String) {
+                    override suspend fun saveConfigJson(appDataDir: String, configJson: String) {
                         legacyStoreJson = configJson
                     }
                 },
@@ -456,7 +457,7 @@ class UniffiUnifiedConfigRepositoryTest {
             onLocalChange = { changes += 1 },
             bindings = object : UniffiAppConfigBindings {
                 override fun loadConfigJson(appDataDir: String) = raw
-                override fun saveConfigJson(appDataDir: String, configJson: String) {
+                override suspend fun saveConfigJson(appDataDir: String, configJson: String) {
                     error("should not write on no-op update")
                 }
             },
@@ -464,6 +465,66 @@ class UniffiUnifiedConfigRepositoryTest {
 
         store.update { current -> current }
         assertEquals(0, changes)
+    }
+
+    @Test
+    fun `updatePortable patches the freshest portable snapshot`() = runBlocking {
+        val json = Json {
+            ignoreUnknownKeys = true
+            encodeDefaults = true
+        }
+        val snapshotA = PortableConfigDto(
+            asrProviders = AsrProvidersPortableDto(
+                online = mapOf("deepgram" to buildJsonObject { put("model", "nova-2") }),
+            ),
+        ).toJsonObject().toString()
+        val snapshotB = PortableConfigDto(
+            asrProviders = AsrProvidersPortableDto(
+                online = mapOf(
+                    "deepgram" to buildJsonObject { put("model", "nova-2") },
+                    "groq" to buildJsonObject { put("model", "whisper-large-v3") },
+                ),
+            ),
+        ).toJsonObject().toString()
+
+        var portableLoads = 0
+        var patched: JsonObject? = null
+        val bindings = object : UniffiLayeredConfigBindings {
+            override fun loadPortableJson(appDataDir: String): String =
+                if (portableLoads++ == 0) snapshotA else snapshotB
+
+            override fun savePortableJson(appDataDir: String, configJson: String): String = configJson
+
+            override fun patchPortableJson(appDataDir: String, patchJson: String): String {
+                patched = json.parseToJsonElement(patchJson).jsonObject
+                return snapshotB
+            }
+
+            override fun loadDeviceJson(appDataDir: String): String =
+                DeviceConfigDto().toJsonObject().toString()
+
+            override fun saveDeviceJson(appDataDir: String, configJson: String): String = configJson
+
+            override fun patchDeviceJson(appDataDir: String, patchJson: String): String = patchJson
+        }
+
+        val repo = UniffiUnifiedConfigRepository(
+            appDataDir = "/data/test",
+            onPortableLocalChange = {},
+            legacySettingsSource = null,
+            defaultLogLevel = AppLogLevel.INFO,
+            bindings = bindings,
+        )
+
+        // Prime the cached snapshot with A; sync then applies B before this update runs.
+        repo.currentPortable()
+        repo.updatePortable { current ->
+            buildJsonObject { put("asrProviders", current.asrProviders.toJsonObject()) }
+        }
+
+        val online = patched!!["asrProviders"]!!.jsonObject["online"]!!.jsonObject
+        assertTrue("patch must carry the sync-applied provider", online.containsKey("groq"))
+        assertTrue(online.containsKey("deepgram"))
     }
 
     private class FakeLayeredConfigBindings : UniffiLayeredConfigBindings {

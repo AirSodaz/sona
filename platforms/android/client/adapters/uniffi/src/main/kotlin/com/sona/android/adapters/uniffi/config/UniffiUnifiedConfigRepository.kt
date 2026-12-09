@@ -530,6 +530,9 @@ class UniffiUnifiedConfigRepository internal constructor(
         var didMutate = false
         val updated = withContext(Dispatchers.IO) {
             mutex.withLock {
+                // Re-read the portable snapshot: sync may have applied entries since the cache was filled,
+                // and the transform patches whatever it sees.
+                portableState.value = loadPortableFromBindingLocked()
                 val current = ensurePortableLoadedLocked()
                 val patch = transform(current)
                 if (patch.isEmpty()) {
@@ -552,6 +555,7 @@ class UniffiUnifiedConfigRepository internal constructor(
         var didMutatePortable = false
         val updated = withContext(Dispatchers.IO) {
             mutex.withLock {
+                portableState.value = loadPortableFromBindingLocked()
                 val portable = ensurePortableLoadedLocked()
                 val device = ensureDeviceLoadedLocked()
                 val (portablePatch, devicePatch) = transform(portable, device)

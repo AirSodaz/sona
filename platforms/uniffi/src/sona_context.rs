@@ -967,8 +967,8 @@ impl SonaContext {
         app_config_repository_bridge::load_app_config_json(self.source())
     }
 
-    pub fn save_app_config_json(&self, config_json: String) -> SonaCoreBindingResult<()> {
-        app_config_repository_bridge::save_app_config_json(self.source(), config_json)
+    pub async fn save_app_config_json(&self, config_json: String) -> SonaCoreBindingResult<()> {
+        app_config_repository_bridge::save_app_config_json(self.source(), config_json).await
     }
 
     pub fn get_app_setting_json(&self, key: String) -> SonaCoreBindingResult<Option<String>> {

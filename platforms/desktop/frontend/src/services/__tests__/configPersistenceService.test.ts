@@ -398,6 +398,65 @@ describe('configPersistenceService', () => {
     expect(patchDeviceConfig).toHaveBeenCalledWith({ general: { appLanguage: 'en' } });
   });
 
+  it('keeps credential-bearing current-only providers and drops secret-less ones', () => {
+    const current = {
+      ...DEFAULT_CONFIG,
+      llmSettings: {
+        ...DEFAULT_CONFIG.llmSettings,
+        providers: {
+          open_ai: { apiKey: 'sk-openai', apiHost: 'https://api.openai.com/v1' },
+          secret_ai: { apiKey: 'sk-secret', apiHost: 'https://secret.example.com' },
+          plain_ai: { apiHost: 'https://plain.example.com' },
+        },
+        models: {
+          m1: { id: 'm1', provider: 'open_ai', model: 'gpt-4o', apiKey: 'sk-model' },
+        },
+      },
+    } as unknown as AppConfig;
+
+    const merged = mergeExternalConfigPreservingCredentials(current, {
+      llmSettings: {
+        ...DEFAULT_CONFIG.llmSettings,
+        providers: {
+          open_ai: { apiHost: 'https://api.openai.com/v1' },
+        },
+        models: {},
+      },
+    } as unknown as Partial<AppConfig>);
+
+    const llm = merged.llmSettings as unknown as {
+      providers: Record<string, Record<string, unknown>>;
+      models: Record<string, Record<string, unknown>>;
+    };
+    const providers = llm.providers;
+    // Blank credential field per entry is still filled from the current config.
+    expect(providers.open_ai.apiKey).toBe('sk-openai');
+    // A credential-bearing provider the incoming snapshot dropped keeps its secret.
+    expect(providers.secret_ai).toEqual({
+      apiKey: 'sk-secret',
+      apiHost: 'https://secret.example.com',
+    });
+    // A secret-less provider the incoming snapshot dropped stays dropped.
+    expect(providers.plain_ai).toBeUndefined();
+    // Same rule for models.
+    expect(llm.models.m1.apiKey).toBe('sk-model');
+  });
+
+  it('emits asr-config-updated even when the diff is empty', async () => {
+    const base: AppConfig = { ...DEFAULT_CONFIG };
+    useConfigStore.getState().setConfig(base);
+    setPersistedConfigBaseline(base);
+
+    scheduleConfigPersistence({ ...base });
+    await flushConfigPersistence();
+
+    expect(settingsStore.set).not.toHaveBeenCalled();
+    expect(patchDeviceConfig).not.toHaveBeenCalled();
+    expect(patchPortableConfig).not.toHaveBeenCalled();
+    expect(setCredentialFields).not.toHaveBeenCalled();
+    expect(emit).toHaveBeenCalledWith('asr-config-updated');
+  });
+
   it('serializes concurrent flushConfigPersistence calls and records baseline after null-baseline save', async () => {
     let releaseFirstSave: (() => void) | undefined;
     vi.mocked(settingsStore.set).mockImplementationOnce(

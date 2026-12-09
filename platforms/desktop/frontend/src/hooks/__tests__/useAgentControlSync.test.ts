@@ -22,6 +22,20 @@ vi.mock('../../stores/transcriptCoordinator', () => ({
     useTranscriptStore.getState().setSegmentsForHistory(historyId, segments),
 }));
 
+const { flushConfigPersistenceMock } = vi.hoisted(() => ({
+  flushConfigPersistenceMock: vi.fn(),
+}));
+
+vi.mock('../../services/configPersistenceService', async () => {
+  const actual = await vi.importActual<typeof import('../../services/configPersistenceService')>(
+    '../../services/configPersistenceService'
+  );
+  return {
+    ...actual,
+    flushConfigPersistence: () => flushConfigPersistenceMock(),
+  };
+});
+
 const listeners = new Map<string, (...args: unknown[]) => unknown>();
 const unlistenMocks = new Map<string, Mock>();
 
@@ -56,6 +70,8 @@ vi.mock('../../services/historyService', () => ({
 describe('useAgentControlSync', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    flushConfigPersistenceMock.mockReset();
+    flushConfigPersistenceMock.mockResolvedValue(undefined);
     listeners.clear();
     unlistenMocks.clear();
     useTranscriptRuntimeStore.setState({
@@ -578,6 +594,50 @@ describe('useAgentControlSync', () => {
     await waitFor(() => {
       expect(getSpy).toHaveBeenCalledWith(STORE_KEY_CONFIG);
       expect(useConfigStore.getState().config.httpServerApiKey).toBe('reloaded-http-secret');
+    });
+    getSpy.mockRestore();
+  });
+
+  it('applies the authoritative reload only after a pending flush completes', async () => {
+    let releaseFlush: (() => void) | undefined;
+    flushConfigPersistenceMock.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseFlush = resolve;
+        })
+    );
+    const getSpy = vi.spyOn(settingsStore, 'get').mockResolvedValueOnce({
+      ...DEFAULT_CONFIG,
+      httpServerApiKey: 'authoritative-secret',
+    } as never);
+
+    renderHook(() => useAgentControlSync());
+    await waitFor(() => {
+      expect(listeners.has(APP_SETTING_UPDATED_EVENT)).toBe(true);
+    });
+
+    await act(async () => {
+      void listeners.get(APP_SETTING_UPDATED_EVENT)?.({
+        payload: {
+          key: STORE_KEY_CONFIG,
+          value: { httpServerApiKey: '' },
+          credentialsUpdated: true,
+        },
+      });
+    });
+
+    // The reload must wait for the in-flight flush.
+    expect(flushConfigPersistenceMock).toHaveBeenCalledTimes(1);
+    expect(getSpy).not.toHaveBeenCalled();
+    expect(useConfigStore.getState().config.httpServerApiKey).not.toBe('authoritative-secret');
+
+    await act(async () => {
+      releaseFlush?.();
+    });
+
+    await waitFor(() => {
+      expect(getSpy).toHaveBeenCalledWith(STORE_KEY_CONFIG);
+      expect(useConfigStore.getState().config.httpServerApiKey).toBe('authoritative-secret');
     });
     getSpy.mockRestore();
   });

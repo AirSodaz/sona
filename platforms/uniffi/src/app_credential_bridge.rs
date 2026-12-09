@@ -38,6 +38,10 @@ impl HostAppCredentialStore {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(bridge);
     }
 
+    pub(crate) fn is_registered(&self) -> bool {
+        self.registered().is_some()
+    }
+
     fn registered(&self) -> Option<Arc<dyn FfiAppCredentialBridge>> {
         self.registration
             .read()

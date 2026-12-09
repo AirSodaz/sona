@@ -46,7 +46,7 @@ class UniffiLlmCatalogAdapterTest {
             onLocalChange = {},
             bindings = object : UniffiAppConfigBindings {
                 override fun loadConfigJson(appDataDir: String): String? = json
-                override fun saveConfigJson(appDataDir: String, configJson: String) {
+                override suspend fun saveConfigJson(appDataDir: String, configJson: String) {
                     json = configJson
                 }
             },

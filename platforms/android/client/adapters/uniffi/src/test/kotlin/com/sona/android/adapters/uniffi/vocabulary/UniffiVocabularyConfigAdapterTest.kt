@@ -35,7 +35,7 @@ class UniffiVocabularyConfigAdapterTest {
                 onLocalChange = { syncCount += 1 },
                 bindings = object : UniffiAppConfigBindings {
                     override fun loadConfigJson(appDataDir: String): String? = storedJson
-                    override fun saveConfigJson(appDataDir: String, configJson: String) {
+                    override suspend fun saveConfigJson(appDataDir: String, configJson: String) {
                         storedJson = configJson
                     }
                 },
@@ -98,7 +98,7 @@ class UniffiVocabularyConfigAdapterTest {
                 onLocalChange = {},
                 bindings = object : UniffiAppConfigBindings {
                     override fun loadConfigJson(appDataDir: String): String? = storedJson
-                    override fun saveConfigJson(appDataDir: String, configJson: String) {
+                    override suspend fun saveConfigJson(appDataDir: String, configJson: String) {
                         storedJson = configJson
                     }
                 },
@@ -153,7 +153,7 @@ class UniffiVocabularyConfigAdapterTest {
                 onLocalChange = {},
                 bindings = object : UniffiAppConfigBindings {
                     override fun loadConfigJson(appDataDir: String): String? = storedJson
-                    override fun saveConfigJson(appDataDir: String, configJson: String) {
+                    override suspend fun saveConfigJson(appDataDir: String, configJson: String) {
                         storedJson = configJson
                     }
                 },
@@ -216,7 +216,7 @@ class UniffiVocabularyConfigAdapterTest {
                         reloadCalls += 1
                         return """{"dictionaryContent": ${portableJson["dictionaryContent"]}}"""
                     }
-                    override fun saveConfigJson(appDataDir: String, configJson: String) {
+                    override suspend fun saveConfigJson(appDataDir: String, configJson: String) {
                         saveConfigCalls += 1
                     }
                 },
@@ -291,7 +291,7 @@ class UniffiVocabularyConfigAdapterTest {
                 onLocalChange = {},
                 bindings = object : UniffiAppConfigBindings {
                     override fun loadConfigJson(appDataDir: String): String = baseStoredJson
-                    override fun saveConfigJson(appDataDir: String, configJson: String) = Unit
+                    override suspend fun saveConfigJson(appDataDir: String, configJson: String) = Unit
                 },
             )
             val adapter = UniffiVocabularyConfigAdapter(store, unified)

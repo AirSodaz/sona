@@ -4,8 +4,10 @@ use crate::{SonaCoreBindingError, SonaCoreBindingResult};
 use serde_json::Value;
 use sona_core::config::{
     ConfigError, DeviceConfig, DeviceConfigPatch, PortableConfig, PortableConfigPatch,
-    validate_app_config,
+    extract_config_credentials, validate_app_config,
 };
+use sona_core::ports::time::ClockPort;
+use sona_core::sync::SyncCredentialStorePort;
 use sona_runtime_fs::SystemClock;
 use sona_sqlite::{SqliteAppConfigAdapter, SqliteUnifiedConfigAdapter};
 
@@ -17,7 +19,7 @@ pub(crate) fn load_app_config_json(
         .transpose()
 }
 
-pub(crate) fn save_app_config_json(
+pub(crate) async fn save_app_config_json(
     context: impl Into<ContextSource>,
     config_json: String,
 ) -> SonaCoreBindingResult<()> {
@@ -25,7 +27,50 @@ pub(crate) fn save_app_config_json(
     validate_app_config(&config).map_err(|error| SonaCoreBindingError::InvalidInput {
         reason: format!("Invalid app config: {error}"),
     })?;
-    with_app_config_adapter(context, |adapter| adapter.save_config(&config))
+
+    let context = context.into().resolve().map_err(config_repository_error)?;
+    let adapter = context
+        .sqlite()
+        .app_config_adapter(std::sync::Arc::new(SystemClock));
+
+    let now_ms = SystemClock.now_ms().unwrap_or(0);
+    let mut records: std::collections::BTreeMap<String, sona_core::sync::LocalCredentialRecord> =
+        std::collections::BTreeMap::new();
+    if let Some(existing) = adapter.load_config().map_err(config_repository_error)? {
+        for record in extract_config_credentials(&existing, now_ms) {
+            records.insert(record.entity_id.clone(), record);
+        }
+    }
+    for record in extract_config_credentials(&config, now_ms) {
+        records.insert(record.entity_id.clone(), record);
+    }
+
+    if !records.is_empty() {
+        let store = context.app_credential_store();
+        if !store.is_registered() {
+            return Err(SonaCoreBindingError::InvalidInput {
+                reason: "Refusing to persist app config containing credentials: no host credential store is registered.".to_string(),
+            });
+        }
+        for record in records.values() {
+            store.upsert_local_credential(record).await.map_err(|err| {
+                SonaCoreBindingError::ConfigRepository {
+                    reason: err.to_string(),
+                }
+            })?;
+        }
+    }
+
+    let mut stripped = config.clone();
+    sona_core::config::strip_secret_keys_from_value(&mut stripped, false);
+    adapter
+        .save_config(&stripped)
+        .map_err(config_repository_error)?;
+    context
+        .sqlite()
+        .mark_credential_migration_done()
+        .map_err(config_repository_error)?;
+    Ok(())
 }
 
 pub(crate) fn get_app_setting_json(
@@ -223,11 +268,13 @@ mod tests {
         assert_eq!(load_app_config_json(dir.context()).unwrap(), None);
     }
 
-    #[test]
-    fn save_and_load_round_trip_complete_config_and_repair_ids() {
+    #[tokio::test]
+    async fn save_and_load_round_trip_complete_config_and_repair_ids() {
         let dir = TestDir::new();
 
-        save_app_config_json(dir.context(), full_config().to_string()).unwrap();
+        save_app_config_json(dir.context(), full_config().to_string())
+            .await
+            .unwrap();
         let loaded: Value =
             serde_json::from_str(&load_app_config_json(dir.context()).unwrap().unwrap()).unwrap();
         let config = &loaded["sona-config"];
@@ -290,38 +337,44 @@ mod tests {
         }
     }
 
-    #[test]
-    fn malformed_json_is_rejected_before_database_open() {
+    #[tokio::test]
+    async fn malformed_json_is_rejected_before_database_open() {
         let dir = TestDir::new();
         let file_path = dir.file_path();
 
         for error in [
-            save_app_config_json(file_path.clone(), "{".into()).unwrap_err(),
+            save_app_config_json(file_path.clone(), "{".into())
+                .await
+                .unwrap_err(),
             set_app_setting_json(file_path, "key".into(), "{".into()).unwrap_err(),
         ] {
             assert!(matches!(error, SonaCoreBindingError::InvalidInput { .. }));
         }
     }
 
-    #[test]
-    fn invalid_known_app_config_fields_are_rejected_before_save() {
+    #[tokio::test]
+    async fn invalid_known_app_config_fields_are_rejected_before_save() {
         let dir = TestDir::new();
         let invalid = json!({"appLanguage": 42});
 
-        let error = save_app_config_json(dir.context(), invalid.to_string()).unwrap_err();
+        let error = save_app_config_json(dir.context(), invalid.to_string())
+            .await
+            .unwrap_err();
 
         assert!(matches!(error, SonaCoreBindingError::InvalidInput { .. }));
         assert_eq!(load_app_config_json(dir.context()).unwrap(), None);
     }
 
-    #[test]
-    fn database_open_errors_use_config_repository_variant() {
+    #[tokio::test]
+    async fn database_open_errors_use_config_repository_variant() {
         let dir = TestDir::new();
         let file_path = dir.file_path();
 
         for error in [
             load_app_config_json(file_path.clone()).unwrap_err(),
-            save_app_config_json(file_path.clone(), full_config().to_string()).unwrap_err(),
+            save_app_config_json(file_path.clone(), full_config().to_string())
+                .await
+                .unwrap_err(),
             get_app_setting_json(file_path.clone(), "key".into()).unwrap_err(),
             set_app_setting_json(file_path, "key".into(), json!(true).to_string()).unwrap_err(),
         ] {
@@ -334,12 +387,14 @@ mod tests {
 
     /// Guards the exported UniFFI surface, not this module: the `crate::`
     /// functions are the binding boundary that must keep delegating here.
-    #[test]
-    fn exported_binding_delegates_all_repository_operations() {
+    #[tokio::test]
+    async fn exported_binding_delegates_all_repository_operations() {
         let dir = TestDir::new();
         let context = dir.context();
 
-        crate::save_app_config_json(context.clone(), full_config().to_string()).unwrap();
+        crate::save_app_config_json(context.clone(), full_config().to_string())
+            .await
+            .unwrap();
         assert!(
             crate::load_app_config_json(context.clone())
                 .unwrap()
@@ -357,8 +412,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn synced_config_operations_load_modify_and_save_via_app_config_bridge() {
+    #[tokio::test]
+    async fn synced_config_operations_load_modify_and_save_via_app_config_bridge() {
         use sona_core::sync::{
             HybridLogicalClock, SyncEntityKey, SyncEntityKind, SyncOperation, SyncOperationKind,
             SyncPresetV1, SyncRemoteSegment, SyncRepositoryFactory, SyncScopeConfig, SyncVersion,
@@ -456,6 +511,7 @@ mod tests {
             .insert("dictionaryContent".to_string(), json!("Sona\n"));
 
         save_app_config_json(dir.context(), loaded.to_string())
+            .await
             .expect("modified synced config should pass validate_app_config and save");
     }
 

@@ -380,9 +380,9 @@ impl PortableConfig {
         for provider in self.llm_catalog.providers.values_mut() {
             strip_secret_keys_from_map(&mut provider.extra);
         }
-        strip_secret_keys_from_value(&mut self.llm_catalog.custom_providers);
+        strip_secret_keys_from_value(&mut self.llm_catalog.custom_providers, true);
         for model in self.llm_catalog.models.values_mut() {
-            strip_secret_keys_from_value(model);
+            strip_secret_keys_from_value(model, false);
         }
 
         // Deduplicate model_order preserving original order, trimming whitespace, and filtering empty IDs.
@@ -1325,10 +1325,10 @@ impl DeviceConfig {
         strip_secret_keys_from_map(&mut self.extra);
         strip_secret_keys_from_map(&mut self.desktop.extra);
         for val in self.engine_selections.llm_selections.values_mut() {
-            strip_secret_keys_from_value(val);
+            strip_secret_keys_from_value(val, false);
         }
         if let Some(emby_settings) = self.desktop.emby_processing_settings.as_mut() {
-            strip_secret_keys_from_value(emby_settings);
+            strip_secret_keys_from_value(emby_settings, false);
         }
         self.extra.remove("httpServerApiKey");
         self.extra.remove("http_server_api_key");
@@ -1449,7 +1449,10 @@ impl DeviceConfig {
     }
 }
 
-fn merge_missing_extra(target: &mut BTreeMap<String, Value>, previous: &BTreeMap<String, Value>) {
+pub(crate) fn merge_missing_extra(
+    target: &mut BTreeMap<String, Value>,
+    previous: &BTreeMap<String, Value>,
+) {
     for (key, value) in previous {
         target.entry(key.clone()).or_insert_with(|| value.clone());
     }
@@ -1904,7 +1907,7 @@ pub fn split_flat_app_config(raw: &Value) -> Result<(PortableConfig, DeviceConfi
     // Preserve `networkProxy` (including its `password` field) since proxy auth is not stored in `LocalCredentialStorePort`.
     let saved_network_proxy = obj.get("networkProxy").cloned();
     let mut sanitized = Value::Object(obj.clone());
-    strip_secret_keys_from_value(&mut sanitized);
+    strip_secret_keys_from_value(&mut sanitized, false);
     if let Some(proxy) = saved_network_proxy
         && let Some(map) = sanitized.as_object_mut()
     {
@@ -2628,24 +2631,37 @@ fn is_handled_extra_key(key: &str) -> bool {
     )
 }
 
+/// Object keys whose *keys* are user-chosen identifiers (provider/model ids), not field names.
+/// Secret stripping must never delete entries from these maps, even when an identifier itself
+/// looks credential-like (e.g. `my-secret-llm`, `token-asr`).
+pub(crate) const CREDENTIAL_ID_MAP_KEYS: &[&str] =
+    &["providers", "customProviders", "models", "online"];
+
 pub(crate) fn strip_secret_keys_from_map(map: &mut BTreeMap<String, Value>) {
     map.retain(|key, _| !is_credential_field_key(key));
     for value in map.values_mut() {
-        strip_secret_keys_from_value(value);
+        strip_secret_keys_from_value(value, false);
     }
 }
 
-pub fn strip_secret_keys_from_value(value: &mut Value) {
+pub fn strip_secret_keys_from_value(value: &mut Value, root_is_id_map: bool) {
     match value {
         Value::Object(map) => {
-            map.retain(|key, _| !is_credential_field_key(key));
-            for val in map.values_mut() {
-                strip_secret_keys_from_value(val);
+            if root_is_id_map {
+                for val in map.values_mut() {
+                    strip_secret_keys_from_value(val, false);
+                }
+            } else {
+                map.retain(|key, _| !is_credential_field_key(key));
+                for (key, val) in map.iter_mut() {
+                    let child_is_id_map = CREDENTIAL_ID_MAP_KEYS.contains(&key.as_str());
+                    strip_secret_keys_from_value(val, child_is_id_map);
+                }
             }
         }
         Value::Array(items) => {
             for item in items {
-                strip_secret_keys_from_value(item);
+                strip_secret_keys_from_value(item, false);
             }
         }
         _ => {}

@@ -1501,11 +1501,11 @@ pub fn load_app_config_json(app_data_dir: String) -> SonaCoreBindingResult<Optio
 }
 
 #[uniffi::export]
-pub fn save_app_config_json(
+pub async fn save_app_config_json(
     app_data_dir: String,
     config_json: String,
 ) -> SonaCoreBindingResult<()> {
-    app_config_repository_bridge::save_app_config_json(app_data_dir, config_json)
+    app_config_repository_bridge::save_app_config_json(app_data_dir, config_json).await
 }
 
 #[uniffi::export]

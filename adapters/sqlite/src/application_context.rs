@@ -150,6 +150,10 @@ impl SqliteApplicationContext {
     ) -> SqliteLocalCredentialStore {
         SqliteLocalCredentialStore::new(self.database(), key_provider)
     }
+
+    pub fn mark_credential_migration_done(&self) -> Result<(), DatabaseError> {
+        crate::local_credentials::mark_credential_migration_done(self.database().as_ref())
+    }
 }
 
 impl fmt::Debug for SqliteApplicationContext {
