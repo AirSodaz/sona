@@ -109,65 +109,6 @@ class UniffiVocabularyConfigAdapter internal constructor(
         unifiedConfig?.reload()
     }
 
-    suspend fun reconcileAfterSync() {
-        appConfigStore.updateLocalOnly { root ->
-            if ("hotwordSets" !in root && "textReplacementSets" !in root) {
-                return@updateLocalOnly root
-            }
-            val hotwordSets = parseHotwordSets(root["hotwordSets"] as? JsonArray)
-            val replacementSets = parseReplacementSets(root["textReplacementSets"] as? JsonArray)
-            val rawContent = root["dictionaryContent"].asStringOrEmpty()
-            val unifiedHotwords = hotwordSets.firstOrNull { it.id == UNIFIED_HOTWORDS_ID }
-            val unifiedReplacements = replacementSets.firstOrNull { it.id == UNIFIED_REPLACEMENTS_ID }
-            if (unifiedHotwords == null && unifiedReplacements == null) {
-                return@updateLocalOnly root
-            }
-            val parsed = YamlDictionaryCodec.parse(rawContent)
-            val currentGlobalWords = parsed.globalTerms
-                .filter { !it.isReplacement && it.text.isNotBlank() }
-                .map { it.text.trim() }
-            val currentGlobalReplacements = parsed.globalTerms.mapNotNull { term ->
-                val from = term.from?.trim().orEmpty()
-                val to = term.to?.trim().orEmpty()
-                if (term.isReplacement && from.isNotEmpty() && to.isNotEmpty()) from to to else null
-            }
-            val targetHotwordSets = if (unifiedHotwords != null) {
-                listOfNotNull(unifiedHotwords.takeIf { it.enabled })
-            } else {
-                YamlDictionaryCodec.toHotwordSets(parsed)
-            }
-            val targetReplacementSets = if (unifiedReplacements != null) {
-                listOfNotNull(unifiedReplacements.takeIf { it.enabled })
-            } else {
-                YamlDictionaryCodec.toTextReplacementSets(parsed)
-            }
-            val syncedWords = targetHotwordSets
-                .flatMap { it.rules }
-                .mapNotNull { it.text.trim().takeIf(String::isNotEmpty) }
-            val syncedReplacements = targetReplacementSets
-                .flatMap { it.rules }
-                .mapNotNull { rule ->
-                    val from = rule.from.trim()
-                    val to = rule.to.trim()
-                    if (from.isNotEmpty() && to.isNotEmpty()) from to to else null
-                }
-            if (currentGlobalWords == syncedWords && currentGlobalReplacements == syncedReplacements) {
-                return@updateLocalOnly root
-            }
-            val nextContent = YamlDictionaryCodec.syncGlobalTerms(
-                existingContent = rawContent,
-                hotwordSets = targetHotwordSets,
-                textReplacementSets = targetReplacementSets,
-            )
-            buildJsonObject {
-                root.forEach { (key, value) ->
-                    if (key != "dictionaryContent") put(key, value)
-                }
-                put("dictionaryContent", nextContent)
-            }
-        }
-    }
-
     override suspend fun currentSettings(): VocabularySettingsSnapshot {
         val base = parseVocabularySettings(appConfigStore.current())
         val repo = unifiedConfig ?: return base
@@ -464,6 +405,17 @@ class UniffiVocabularyConfigAdapter internal constructor(
         knownProjects: List<KnownProjectRef>,
         transform: (String) -> String,
     ) {
+        if (unifiedConfig != null) {
+            val currentContent = currentSettings().dictionaryContent
+            val updatedContent = transform(currentContent)
+            unifiedConfig.patchPortable(
+                buildJsonObject {
+                    put("dictionaryContent", updatedContent)
+                },
+            )
+            appConfigStore.reload()
+            return
+        }
         mutateWithSnapshot { snapshot ->
             val updatedContent = transform(snapshot.dictionaryContent)
             val parsed = YamlDictionaryCodec.parse(updatedContent, knownProjects)

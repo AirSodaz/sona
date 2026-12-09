@@ -249,4 +249,23 @@ class UniffiSyncMappingTest {
         assertEquals(1L, log.conflictCount)
         assertEquals(420L, log.durationMillis)
     }
+
+    @Test
+    fun `matchedPreset ignores retired generalSettings and syncActiveEngineSelections flags`() {
+        val legacyStandard = SyncScopeConfig.fromPreset(SyncPreset.STANDARD).copy(
+            generalSettings = true,
+            syncActiveEngineSelections = true,
+        )
+        assertEquals(SyncPreset.STANDARD, legacyStandard.matchedPreset())
+        assertEquals(
+            SyncScopeConfig.fromPreset(SyncPreset.STANDARD),
+            legacyStandard.normalizedForPresetMatch(),
+        )
+
+        val legacyFull = SyncScopeConfig.fromPreset(SyncPreset.FULL).copy(
+            generalSettings = true,
+            syncActiveEngineSelections = true,
+        )
+        assertEquals(SyncPreset.FULL, legacyFull.matchedPreset())
+    }
 }

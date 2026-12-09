@@ -48,8 +48,6 @@ interface UnifiedDictionarySectionProps {
   onUpdateContent: (content: string) => void;
   hotwordSets?: HotwordRuleSet[];
   textReplacementSets?: TextReplacementRuleSet[];
-  onUpdateHotwordSets?: (sets: HotwordRuleSet[]) => void;
-  onUpdateTextReplacementSets?: (sets: TextReplacementRuleSet[]) => void;
 }
 
 export interface VisualTermItem {
@@ -71,8 +69,6 @@ export function UnifiedDictionarySection({
   onUpdateContent,
   hotwordSets = [],
   textReplacementSets = [],
-  onUpdateHotwordSets,
-  onUpdateTextReplacementSets,
 }: UnifiedDictionarySectionProps): React.JSX.Element {
   const { t } = useTranslation();
   const projects = useProjectStore((state) => state.projects);
@@ -125,55 +121,13 @@ export function UnifiedDictionarySection({
     }
   }, [content, text]);
 
-  // Sync changes up to parent and legacy stores
+  // Sync changes up to parent portable config; Rust SQLite reconciles Library tables atomically
   const syncChanges = useCallback(
     (newText: string) => {
       setText(newText);
       onUpdateContent(newText);
-
-      // Parse and sync to legacy sets for backwards compatibility
-      if (onUpdateHotwordSets || onUpdateTextReplacementSets) {
-        const parsed = parseYamlDictionary(newText, projects);
-
-        if (onUpdateHotwordSets) {
-          const globalHotwords = parsed.globalTerms
-            .filter((term) => !term.isReplacement && term.text)
-            .map((term, idx) => ({ id: `hw_${idx}`, text: term.text }));
-          onUpdateHotwordSets([
-            {
-              id: 'unified-hotwords',
-              name: 'Unified Hotwords',
-              enabled: true,
-              rules: globalHotwords,
-            },
-          ]);
-        }
-
-        if (onUpdateTextReplacementSets) {
-          const globalReplacements = parsed.globalTerms.flatMap((term, idx) =>
-            term.isReplacement && term.from && term.to
-              ? [
-                  {
-                    id: `rep_${idx}`,
-                    from: term.from,
-                    to: term.to,
-                  },
-                ]
-              : []
-          );
-          onUpdateTextReplacementSets([
-            {
-              id: 'unified-replacements',
-              name: 'Unified Replacements',
-              enabled: true,
-              ignoreCase: false,
-              rules: globalReplacements,
-            },
-          ]);
-        }
-      }
     },
-    [onUpdateContent, onUpdateHotwordSets, onUpdateTextReplacementSets, projects]
+    [onUpdateContent]
   );
 
   // Diagnostics

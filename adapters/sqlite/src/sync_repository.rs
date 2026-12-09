@@ -293,6 +293,7 @@ impl SqliteSyncRepository {
                 seed_user_content_baseline_for_scope_in_transaction(&transaction, scope, now_ms)?;
                 let mut remote_operation_count = 0_u64;
                 let mut projected_conflict_count = 0_u64;
+                let mut tracker = DictionaryReconcileTracker::default();
                 for segment in remote_segments {
                     remote_operation_count = remote_operation_count.saturating_add(
                         u64::try_from(segment.operations.len()).unwrap_or(u64::MAX),
@@ -302,10 +303,12 @@ impl SqliteSyncRepository {
                         Some(scope),
                         segment,
                         now_ms,
+                        &mut tracker,
                     )?;
                     projected_conflict_count =
                         projected_conflict_count.saturating_add(applied.conflict_count);
                 }
+                reconcile_dictionary_after_remote_apply(&transaction, &tracker, now_ms)?;
                 seed_local_diff_after_join_in_transaction(&transaction, scope)?;
                 let local_operation_count =
                     transaction.query_row("SELECT COUNT(*) FROM sync_outbox", [], |row| {
@@ -450,6 +453,7 @@ impl SqliteSyncRepository {
                 match resolution {
                     SyncConflictResolution::KeepCurrent => {}
                     SyncConflictResolution::UseConflicting => {
+                        let mut tracker = DictionaryReconcileTracker::default();
                         if !conflict.entity_snapshot.is_empty() {
                             let mut ops = conflict.entity_snapshot.clone();
                             let loser_key = (
@@ -486,6 +490,9 @@ impl SqliteSyncRepository {
                                     None,
                                 )?;
                                 let applied = apply_domain_operation(transaction, &op)?;
+                                if applied {
+                                    tracker.record(&op);
+                                }
                                 if !applied || op.entity.kind == SyncEntityKind::CredentialProfile {
                                     let kind_json = entity_kind_json(op.entity.kind)?;
                                     let field_name = operation_field(&op.kind);
@@ -507,6 +514,9 @@ impl SqliteSyncRepository {
                                 None,
                             )?;
                             let applied = apply_domain_operation(transaction, &conflict.loser)?;
+                            if applied {
+                                tracker.record(&conflict.loser);
+                            }
                             if !applied
                                 || conflict.loser.entity.kind == SyncEntityKind::CredentialProfile
                             {
@@ -520,6 +530,11 @@ impl SqliteSyncRepository {
                                 )?;
                             }
                         }
+                        reconcile_dictionary_after_remote_apply(
+                            transaction,
+                            &tracker,
+                            resolved_at_ms,
+                        )?;
                     }
                     SyncConflictResolution::KeepBoth => {
                         preserve_conflicting_transcript_snapshot(
@@ -1186,8 +1201,10 @@ fn materialize_newly_enabled_remote_versions(
             operation_field(&op.kind).to_string(),
         )
     });
+    let mut tracker = DictionaryReconcileTracker::default();
     for op in ops_to_apply {
         if apply_domain_operation(transaction, &op)? {
+            tracker.record(&op);
             let kind_json = entity_kind_json(op.entity.kind)?;
             let field_name = operation_field(&op.kind);
             transaction.execute(
@@ -1198,6 +1215,7 @@ fn materialize_newly_enabled_remote_versions(
             )?;
         }
     }
+    reconcile_dictionary_after_remote_apply(transaction, &tracker, self_clock_fallback_ms(transaction))?;
     Ok(())
 }
 
@@ -2320,7 +2338,16 @@ impl SyncLocalRepository for SqliteSyncRepository {
         let now_ms = self.clock.now_ms()?;
         self.db
             .with_rw_transaction(|transaction| {
-                apply_remote_segment_in_transaction(transaction, None, segment, now_ms)
+                let mut tracker = DictionaryReconcileTracker::default();
+                let applied = apply_remote_segment_in_transaction(
+                    transaction,
+                    None,
+                    segment,
+                    now_ms,
+                    &mut tracker,
+                )?;
+                reconcile_dictionary_after_remote_apply(transaction, &tracker, now_ms)?;
+                Ok(applied)
             })
             .map_err(sync_database_error)
     }
@@ -2333,7 +2360,16 @@ impl SyncLocalRepository for SqliteSyncRepository {
         let now_ms = self.clock.now_ms()?;
         self.db
             .with_rw_transaction(|transaction| {
-                apply_remote_segment_in_transaction(transaction, Some(scope), segment, now_ms)
+                let mut tracker = DictionaryReconcileTracker::default();
+                let applied = apply_remote_segment_in_transaction(
+                    transaction,
+                    Some(scope),
+                    segment,
+                    now_ms,
+                    &mut tracker,
+                )?;
+                reconcile_dictionary_after_remote_apply(transaction, &tracker, now_ms)?;
+                Ok(applied)
             })
             .map_err(sync_database_error)
     }
@@ -2350,16 +2386,19 @@ impl SyncLocalRepository for SqliteSyncRepository {
         self.db
             .with_rw_transaction(|transaction| {
                 let mut total = SyncRemoteApplyResult::default();
+                let mut tracker = DictionaryReconcileTracker::default();
                 for segment in segments {
                     let applied = apply_remote_segment_in_transaction(
                         transaction,
                         Some(scope),
                         segment,
                         now_ms,
+                        &mut tracker,
                     )?;
                     total.applied_operation_count += applied.applied_operation_count;
                     total.conflict_count += applied.conflict_count;
                 }
+                reconcile_dictionary_after_remote_apply(transaction, &tracker, now_ms)?;
                 Ok(total)
             })
             .map_err(sync_database_error)
@@ -2513,11 +2552,138 @@ impl SqliteSyncRepository {
     }
 }
 
+#[derive(Default)]
+struct DictionaryReconcileTracker {
+    dictionary_content_changed: bool,
+    unified_vocabulary_changed: bool,
+    unified_hotwords_deleted: bool,
+    unified_replacements_deleted: bool,
+}
+
+impl DictionaryReconcileTracker {
+    fn record(&mut self, operation: &SyncOperation) {
+        match operation.entity.kind {
+            SyncEntityKind::Setting if operation.entity.id == "app-config::dictionaryContent" => {
+                self.dictionary_content_changed = true;
+            }
+            SyncEntityKind::VocabularySet => {
+                if operation.entity.id == "hotword::unified-hotwords" {
+                    self.unified_vocabulary_changed = true;
+                    if matches!(operation.kind, SyncOperationKind::DeleteEntity) {
+                        self.unified_hotwords_deleted = true;
+                    }
+                } else if operation.entity.id == "text_replacement::unified-replacements" {
+                    self.unified_vocabulary_changed = true;
+                    if matches!(operation.kind, SyncOperationKind::DeleteEntity) {
+                        self.unified_replacements_deleted = true;
+                    }
+                }
+            }
+            SyncEntityKind::VocabularyRule => {
+                if operation.entity.id.starts_with("hotword::unified-hotwords::")
+                    || operation
+                        .entity
+                        .id
+                        .starts_with("text_replacement::unified-replacements::")
+                {
+                    self.unified_vocabulary_changed = true;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn self_clock_fallback_ms(transaction: &Transaction<'_>) -> u64 {
+    transaction
+        .query_row("SELECT hlc_physical FROM sync_state WHERE id = 1", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .ok()
+        .and_then(|v| u64::try_from(v).ok())
+        .unwrap_or(0)
+}
+
+fn reconcile_dictionary_after_remote_apply(
+    transaction: &Transaction<'_>,
+    tracker: &DictionaryReconcileTracker,
+    now_ms: u64,
+) -> Result<(), DatabaseError> {
+    if !tracker.dictionary_content_changed && !tracker.unified_vocabulary_changed {
+        return Ok(());
+    }
+
+    let updated_at = transaction
+        .query_row("SELECT updated_at FROM config_portable WHERE id = 1", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .optional()?
+        .or_else(|| {
+            transaction
+                .query_row("SELECT updated_at FROM app_config WHERE id = 1", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .ok()
+        })
+        .unwrap_or_else(|| i64::try_from(now_ms).unwrap_or(0));
+
+    if tracker.dictionary_content_changed {
+        let portable = crate::config_store::layered::load_portable_or_default_in_tx(transaction)?;
+        let mut library = crate::config_store::library::load(transaction)?;
+        if sona_core::vocabulary::reconcile_library_from_dictionary(
+            &mut library,
+            &portable.dictionary_content,
+        ) {
+            crate::config_store::library::replace_hotword_and_replacement_sets(
+                transaction,
+                &library.hotword_sets,
+                &library.text_replacement_sets,
+                updated_at,
+            )?;
+            let device = crate::config_store::layered::load_device_or_default_in_tx(transaction)?;
+            crate::config_store::layered::sync_shadow_from_layered_in_tx(
+                transaction,
+                &portable,
+                &device,
+                updated_at,
+                None,
+            )?;
+        }
+        return Ok(());
+    }
+
+    let mut portable = crate::config_store::layered::load_portable_or_default_in_tx(transaction)?;
+    let library = crate::config_store::library::load(transaction)?;
+    if let Some(next_content) = sona_core::vocabulary::reconcile_dictionary_from_library_with_deletes(
+        &portable.dictionary_content,
+        &library,
+        tracker.unified_hotwords_deleted,
+        tracker.unified_replacements_deleted,
+    ) {
+        portable.dictionary_content = next_content;
+        portable
+            .normalize_and_validate()
+            .map_err(|err| DatabaseError::Internal(err.to_string()))?;
+        crate::config_store::layered::save_portable_in_tx(transaction, &portable, updated_at)?;
+        let device = crate::config_store::layered::load_device_or_default_in_tx(transaction)?;
+        crate::config_store::layered::sync_shadow_from_layered_in_tx(
+            transaction,
+            &portable,
+            &device,
+            updated_at,
+            None,
+        )?;
+    }
+
+    Ok(())
+}
+
 fn apply_remote_segment_in_transaction(
     transaction: &Transaction<'_>,
     explicit_scope: Option<&SyncScopeConfig>,
     segment: &SyncRemoteSegment,
     local_now_ms: u64,
+    tracker: &mut DictionaryReconcileTracker,
 ) -> Result<SyncRemoteApplyResult, DatabaseError> {
     let (preset_str, scope_json): (String, Option<String>) = transaction.query_row(
         "SELECT preset, scope_json FROM sync_state WHERE id = 1",
@@ -2545,7 +2711,12 @@ fn apply_remote_segment_in_transaction(
     }
 
     let mut ordered_operations = segment.operations.clone();
-    ordered_operations.sort_by_key(|operation| entity_dependency_rank(operation.entity.kind));
+    ordered_operations.sort_by_key(|operation| {
+        (
+            entity_dependency_rank(operation.entity.kind),
+            setting_dependency_rank(operation),
+        )
+    });
 
     let mut result = SyncRemoteApplyResult::default();
     for operation in ordered_operations {
@@ -2614,6 +2785,7 @@ fn apply_remote_segment_in_transaction(
         )?;
         if domain_changed {
             result.applied_operation_count += 1;
+            tracker.record(&operation);
         }
     }
     observe_remote_clocks(transaction, &segment.operations, local_now_ms)?;
@@ -3320,6 +3492,17 @@ fn entity_dependency_rank(kind: SyncEntityKind) -> u8 {
         | SyncEntityKind::HistorySummary
         | SyncEntityKind::TranscriptSnapshot => 2,
         SyncEntityKind::TranscriptSegment => 3,
+    }
+}
+
+fn setting_dependency_rank(operation: &SyncOperation) -> u8 {
+    if operation.entity.kind != SyncEntityKind::Setting {
+        return 0;
+    }
+    match operation.entity.id.as_str() {
+        "app-config::mediaServers" => 0,
+        "app-config::activeMediaServerId" => 2,
+        _ => 1,
     }
 }
 

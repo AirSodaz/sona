@@ -65,18 +65,24 @@ data class SyncScopeConfig(
     val vocabularies: Boolean = true,
     val templatesAndPrompts: Boolean = true,
     val speakerProfiles: Boolean = true,
-    val generalSettings: Boolean = true,
+    val generalSettings: Boolean = false,
     val aiAndAsrConfigs: Boolean = true,
     val syncActiveEngineSelections: Boolean = false,
     val automationRules: Boolean = false,
     val mediaServers: Boolean = false,
     val credentials: SyncCredentialScopes = SyncCredentialScopes.fromPreset(SyncPreset.STANDARD),
 ) {
-    fun matchedPreset(): SyncPreset? = when {
-        this == fromPreset(SyncPreset.CONTENT) -> SyncPreset.CONTENT
-        this == fromPreset(SyncPreset.STANDARD) -> SyncPreset.STANDARD
-        this == fromPreset(SyncPreset.FULL) -> SyncPreset.FULL
-        else -> null
+    fun normalizedForPresetMatch(): SyncScopeConfig =
+        copy(generalSettings = false, syncActiveEngineSelections = false)
+
+    fun matchedPreset(): SyncPreset? {
+        val normalized = normalizedForPresetMatch()
+        return when (normalized) {
+            fromPreset(SyncPreset.CONTENT) -> SyncPreset.CONTENT
+            fromPreset(SyncPreset.STANDARD) -> SyncPreset.STANDARD
+            fromPreset(SyncPreset.FULL) -> SyncPreset.FULL
+            else -> null
+        }
     }
 
     companion object {
@@ -98,7 +104,7 @@ data class SyncScopeConfig(
                 vocabularies = true,
                 templatesAndPrompts = true,
                 speakerProfiles = true,
-                generalSettings = true,
+                generalSettings = false,
                 aiAndAsrConfigs = true,
                 syncActiveEngineSelections = false,
                 automationRules = false,
@@ -110,7 +116,7 @@ data class SyncScopeConfig(
                 vocabularies = true,
                 templatesAndPrompts = true,
                 speakerProfiles = true,
-                generalSettings = true,
+                generalSettings = false,
                 aiAndAsrConfigs = true,
                 syncActiveEngineSelections = false,
                 automationRules = true,

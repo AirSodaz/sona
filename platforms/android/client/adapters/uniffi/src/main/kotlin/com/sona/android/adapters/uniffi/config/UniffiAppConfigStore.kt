@@ -84,42 +84,32 @@ class UniffiAppConfigStore internal constructor(
     }
 
     internal suspend fun update(transform: (JsonObject) -> JsonObject): JsonObject =
-        mutateConfig(notifyLocalChange = true, transform = transform)
-
-    internal suspend fun updateLocalOnly(transform: (JsonObject) -> JsonObject): JsonObject =
-        mutateConfig(notifyLocalChange = false, transform = transform)
-
-    private suspend fun mutateConfig(
-        notifyLocalChange: Boolean,
-        transform: (JsonObject) -> JsonObject,
-    ): JsonObject = withContext(Dispatchers.IO) {
-        val persisted = mutex.withLock {
-            val root = loadRootObject()
-            val (containerKey, inner) = unwrapContainer(root)
-            val updatedInner = transform(inner)
-            if (updatedInner == inner) {
-                state.value = inner
-                return@withLock inner
-            }
-            val updatedRoot = if (containerKey != null) {
-                buildJsonObject {
-                    root.forEach { (key, value) ->
-                        if (key != containerKey) put(key, value)
-                    }
-                    put(containerKey, updatedInner)
+        withContext(Dispatchers.IO) {
+            val persisted = mutex.withLock {
+                val root = loadRootObject()
+                val (containerKey, inner) = unwrapContainer(root)
+                val updatedInner = transform(inner)
+                if (updatedInner == inner) {
+                    state.value = inner
+                    return@withLock inner
                 }
-            } else {
+                val updatedRoot = if (containerKey != null) {
+                    buildJsonObject {
+                        root.forEach { (key, value) ->
+                            if (key != containerKey) put(key, value)
+                        }
+                        put(containerKey, updatedInner)
+                    }
+                } else {
+                    updatedInner
+                }
+                bindings.saveConfigJson(appDataDir, updatedRoot.toString())
+                state.value = updatedInner
                 updatedInner
             }
-            bindings.saveConfigJson(appDataDir, updatedRoot.toString())
-            state.value = updatedInner
-            updatedInner
-        }
-        if (notifyLocalChange) {
             onLocalChange()
+            persisted
         }
-        persisted
-    }
 
     private fun loadRootObject(): JsonObject {
         val raw = bindings.loadConfigJson(appDataDir)?.trim().orEmpty()

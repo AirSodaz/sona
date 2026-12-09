@@ -1739,7 +1739,7 @@
       "sync_interval_hint": "How often to poll the remote vault when changes occur.",
       "header_pill_mode_label": "Top Header Sync Indicator",
       "header_pill_mode_hint": "Choose when the cloud sync pill appears in the app header.",
-      "customize_modules_secrets_count": "Customize Modules & Encrypted Secrets ({{modules}}/8 modules · {{creds}}/4 keys)",
+      "customize_modules_secrets_count": "Customize Modules & Encrypted Secrets ({{modules}}/7 modules · {{creds}}/4 keys)",
       "devices_and_activity_title": "Devices & Sync Activity Log",
       "devices_and_activity_hint": "{{devices}} registered devices · {{logs}} recent sync runs",
       "devices_list_title": "Registered Devices",

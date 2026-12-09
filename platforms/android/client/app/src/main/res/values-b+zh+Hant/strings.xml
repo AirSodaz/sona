@@ -483,8 +483,6 @@
     <string name="sync_scope_module_templates_desc">自訂 AI 摘要範本與潤飾預設提示詞。</string>
     <string name="sync_scope_module_speakers">說話人設定</string>
     <string name="sync_scope_module_speakers_desc">說話人名稱、備註與中繼資料（不含聲紋音訊樣本）。</string>
-    <string name="sync_scope_module_general">應用程式偏好設定</string>
-    <string name="sync_scope_module_general_desc">佈景主題、語言、字型等跨裝置偏好設定。</string>
     <string name="sync_scope_module_ai_asr">AI 與辨識模型設定</string>
     <string name="sync_scope_module_ai_asr_desc">LLM 提供者、端點與 ASR 選項（API 金鑰於下方獨立控制）。</string>
     <string name="sync_scope_module_automation">自動化規則</string>
@@ -565,7 +563,7 @@
     <string name="sync_diff_field_label">欄位：%1$s</string>
     <string name="sync_refresh_action">重新整理</string>
     <string name="sync_preset_privacy_desc">同步工作區與設定（不含 API 金鑰）</string>
-    <string name="sync_customize_scope_summary">自訂同步模組與金鑰（%1$d/8 · %2$d/4 項金鑰）</string>
+    <string name="sync_customize_scope_summary">自訂同步模組與金鑰（%1$d/7 · %2$d/4 項金鑰）</string>
     <string name="sync_activity_outcome_success">成功</string>
     <string name="sync_activity_outcome_partial">有衝突</string>
     <string name="sync_activity_outcome_error">失敗</string>
@@ -734,8 +732,6 @@
     <string name="create_menu_close_description">關閉新增選單</string>
     <string name="create_option_live_recording">即時錄音</string>
     <string name="create_option_batch_transcription">批次轉錄</string>
-    <string name="sync_scope_sync_active_engine_selections">跨端同步目前選用的引擎與硬體參數</string>
-    <string name="sync_scope_sync_active_engine_selections_desc">預設關閉以保持桌面端本機模型與行動端獨立互不覆蓋；模型供應商與 API 金鑰仍會正常同步。</string>
     <string name="sync_rate_limit_hint">雲端儲存服務觸發請求頻率限制，將於下次重試時間自動恢復同步。</string>
     <string name="sync_v4_upgrade_title">可升級同步庫協定至 v4</string>
     <string name="sync_v4_upgrade_action">立即升級</string>

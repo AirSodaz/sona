@@ -1739,7 +1739,7 @@
       "sync_interval_hint": "변경 사항이 있을 때 백그라운드 동기화 빈도입니다.",
       "header_pill_mode_label": "상단 헤더 동기화 표시기",
       "header_pill_mode_hint": "창 헤더에 클라우드 동기화 배지를 표시할 시점을 선택합니다.",
-      "customize_modules_secrets_count": "모듈 및 암호화 키 사용자 지정 ({{modules}}/8개 모듈 · {{creds}}/4개 키)",
+      "customize_modules_secrets_count": "모듈 및 암호화 키 사용자 지정 ({{modules}}/7개 모듈 · {{creds}}/4개 키)",
       "devices_and_activity_title": "등록된 기기 및 동기화 활동 로그",
       "devices_and_activity_hint": "등록된 기기 {{devices}}대 · 최근 동기화 {{logs}}건",
       "devices_list_title": "등록된 기기",

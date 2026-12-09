@@ -3839,3 +3839,284 @@ fn remote_retired_keys_are_silently_ignored_and_legacy_envelopes_preserve_device
             .is_some()
     );
 }
+
+#[test]
+fn local_dictionary_content_edit_reconciles_unified_sets_in_single_tx_and_preserves_custom_sets() {
+    use sona_core::config::PortableConfig;
+    use sona_core::vocabulary::{UNIFIED_HOTWORDS_SET_ID, UNIFIED_REPLACEMENTS_SET_ID};
+    use sona_sqlite::SqliteUnifiedConfigAdapter;
+
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let app_adapter = SqliteAppConfigAdapter::new(Arc::clone(&db), Arc::new(FixedClock));
+    app_adapter
+        .save_config(&json!({
+            "hotwordSets": [
+                {
+                    "id": "custom-hw",
+                    "name": "Custom Hotwords",
+                    "enabled": true,
+                    "rules": [{ "id": "chw-1", "text": "ExtraWord" }]
+                }
+            ],
+            "textReplacementSets": [
+                {
+                    "id": "custom-rep",
+                    "name": "Custom Replacements",
+                    "enabled": true,
+                    "ignoreCase": true,
+                    "rules": [{ "id": "crep-1", "from": "sona", "to": "Sona" }]
+                }
+            ]
+        }))
+        .unwrap();
+
+    let sync = SqliteSyncRepository::initialize(
+        Arc::clone(&db),
+        "vault-dict-local",
+        "device-a",
+        SyncPresetV1::Standard,
+    )
+    .unwrap();
+    // Clear initial seed baseline outbox so we inspect only the incremental dictionary edit
+    db.with_rw_transaction(|tx| {
+        tx.execute("DELETE FROM sync_outbox", [])?;
+        Ok(())
+    })
+    .unwrap();
+
+    let unified = SqliteUnifiedConfigAdapter::new(Arc::clone(&db), Arc::new(FixedClock));
+    let mut portable = PortableConfig::default();
+    portable.dictionary_content =
+        "# Header\n- DeepSeek :2.0\n- k8s -> Kubernetes\n\nprojects:\n  Voice Typing (id:voice-typing):\n    - DictationOnly\n"
+            .to_string();
+    unified.save_portable(portable).unwrap();
+
+    let state = app_adapter.load_config().unwrap().unwrap();
+    let hw_sets = state["hotwordSets"].as_array().unwrap();
+    assert_eq!(hw_sets.len(), 2);
+    assert_eq!(hw_sets[0]["id"], UNIFIED_HOTWORDS_SET_ID);
+    assert_eq!(hw_sets[0]["rules"][0]["text"], "DeepSeek :2.0");
+    assert_eq!(hw_sets[1]["id"], "custom-hw");
+
+    let rep_sets = state["textReplacementSets"].as_array().unwrap();
+    assert_eq!(rep_sets.len(), 2);
+    assert_eq!(rep_sets[0]["id"], UNIFIED_REPLACEMENTS_SET_ID);
+    assert_eq!(rep_sets[0]["rules"][0]["from"], "k8s");
+    assert_eq!(rep_sets[0]["rules"][0]["to"], "Kubernetes");
+    assert_eq!(rep_sets[1]["id"], "custom-rep");
+
+    let pending = sync
+        .load_pending_operations(SyncPresetV1::Standard, 256, usize::MAX)
+        .unwrap();
+    assert!(
+        pending
+            .iter()
+            .any(|op| op.entity.kind == SyncEntityKind::Setting
+                && op.entity.id == "app-config::dictionaryContent")
+    );
+    assert!(
+        pending
+            .iter()
+            .any(|op| op.entity.kind == SyncEntityKind::VocabularySet
+                && op.entity.id == "hotword::unified-hotwords")
+    );
+    assert!(
+        pending
+            .iter()
+            .any(|op| op.entity.kind == SyncEntityKind::VocabularyRule
+                && op.entity.id.starts_with("text_replacement::unified-replacements::"))
+    );
+}
+
+#[test]
+fn remote_dictionary_content_batch_rebuilds_unified_sets_without_writing_outbox() {
+    use sona_sqlite::SqliteUnifiedConfigAdapter;
+
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let app_adapter = SqliteAppConfigAdapter::new(Arc::clone(&db), Arc::new(FixedClock));
+    app_adapter
+        .save_config(&json!({
+            "dictionaryContent": "- StaleGlobal",
+            "hotwordSets": [
+                {
+                    "id": "custom-hw",
+                    "name": "Custom",
+                    "enabled": true,
+                    "rules": [{ "id": "c1", "text": "KeepCustom" }]
+                }
+            ]
+        }))
+        .unwrap();
+
+    let sync = SqliteSyncRepository::initialize(
+        Arc::clone(&db),
+        "vault-dict-remote",
+        "device-a",
+        SyncPresetV1::Standard,
+    )
+    .unwrap();
+    db.with_rw_transaction(|tx| {
+        tx.execute("DELETE FROM sync_outbox", [])?;
+        Ok(())
+    })
+    .unwrap();
+
+    let mut op_dict = field_operation(
+        "op-dict-1",
+        "device-b",
+        1,
+        SyncEntityKind::Setting,
+        "app-config::dictionaryContent",
+        "value",
+        json!("- RemoteWord :1.5\n- foo -> bar\n\nprojects:\n  Client (id:p1):\n    - ProjectOnly"),
+    );
+    op_dict.version.clock.physical_ms = 10_000;
+    let mut op_hw_set = field_operation(
+        "op-hw-set",
+        "device-b",
+        2,
+        SyncEntityKind::VocabularySet,
+        "hotword::unified-hotwords",
+        "name",
+        json!("Unified Hotwords"),
+    );
+    op_hw_set.version.clock.physical_ms = 10_000;
+    let mut op_hw_rule = field_operation(
+        "op-hw-rule",
+        "device-b",
+        3,
+        SyncEntityKind::VocabularyRule,
+        "hotword::unified-hotwords::hw_0",
+        "text",
+        json!("ShouldBeOverriddenByDict"),
+    );
+    op_hw_rule.version.clock.physical_ms = 10_000;
+
+    sync.apply_remote_segments_batch(
+        &SyncScopeConfig::from_preset(SyncPresetV1::Standard),
+        &[SyncRemoteSegment {
+            device_id: "device-b".to_string(),
+            sequence: 1,
+            cipher_hash: "hash-dict-authoritative".to_string(),
+            operations: vec![op_dict, op_hw_set, op_hw_rule],
+        }],
+    )
+    .unwrap();
+
+    let unified = SqliteUnifiedConfigAdapter::new(Arc::clone(&db), Arc::new(FixedClock));
+    let portable = unified.load_portable().unwrap();
+    assert!(portable.dictionary_content.contains("- RemoteWord :1.5"));
+
+    let state = app_adapter.load_config().unwrap().unwrap();
+    let hw_sets = state["hotwordSets"].as_array().unwrap();
+    let unified_hw = hw_sets
+        .iter()
+        .find(|s| s["id"] == "unified-hotwords")
+        .unwrap();
+    assert_eq!(unified_hw["rules"].as_array().unwrap().len(), 1);
+    assert_eq!(unified_hw["rules"][0]["text"], "RemoteWord :1.5");
+    assert!(hw_sets.iter().any(|s| s["id"] == "custom-hw"));
+
+    let rep_sets = state["textReplacementSets"].as_array().unwrap();
+    let unified_rep = rep_sets
+        .iter()
+        .find(|s| s["id"] == "unified-replacements")
+        .unwrap();
+    assert_eq!(unified_rep["rules"][0]["from"], "foo");
+    assert_eq!(unified_rep["rules"][0]["to"], "bar");
+
+    let pending = sync
+        .load_pending_operations(SyncPresetV1::Standard, 256, usize::MAX)
+        .unwrap();
+    assert!(
+        pending.is_empty(),
+        "remote dictionary reconciliation must not re-enqueue sync_outbox: {pending:?}"
+    );
+}
+
+#[test]
+fn remote_legacy_vocabulary_batch_merges_into_dictionary_preserving_comments_and_projects() {
+    use sona_sqlite::SqliteUnifiedConfigAdapter;
+
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let unified = SqliteUnifiedConfigAdapter::new(Arc::clone(&db), Arc::new(FixedClock));
+    let mut initial_portable = sona_core::config::PortableConfig::default();
+    initial_portable.dictionary_content = "\
+# My Personal Header
+- OldLocalWord
+
+# Project Specific Terms & Replacements
+projects:
+  Voice Typing (id:voice-typing):
+    - DictationTerm
+  Mobile (id:p1):
+    # Project note
+    - Compose"
+        .to_string();
+    unified.save_portable(initial_portable).unwrap();
+
+    let sync = SqliteSyncRepository::initialize(
+        Arc::clone(&db),
+        "vault-dict-legacy",
+        "device-a",
+        SyncPresetV1::Standard,
+    )
+    .unwrap();
+    db.with_rw_transaction(|tx| {
+        tx.execute("DELETE FROM sync_outbox", [])?;
+        Ok(())
+    })
+    .unwrap();
+
+    let mut op_vset = field_operation(
+        "op-vset-hw",
+        "legacy-device",
+        1,
+        SyncEntityKind::VocabularySet,
+        "hotword::unified-hotwords",
+        "enabled",
+        json!(true),
+    );
+    op_vset.version.clock.physical_ms = 10_000;
+    let mut op_vrule = field_operation(
+        "op-vrule-hw",
+        "legacy-device",
+        2,
+        SyncEntityKind::VocabularyRule,
+        "hotword::unified-hotwords::hw_0",
+        "text",
+        json!("LegacySyncedWord"),
+    );
+    op_vrule.version.clock.physical_ms = 10_000;
+
+    sync.apply_remote_segments_batch(
+        &SyncScopeConfig::from_preset(SyncPresetV1::Standard),
+        &[SyncRemoteSegment {
+            device_id: "legacy-device".to_string(),
+            sequence: 1,
+            cipher_hash: "hash-legacy-vocab".to_string(),
+            operations: vec![op_vset, op_vrule],
+        }],
+    )
+    .unwrap();
+
+    let updated = unified.load_portable().unwrap();
+    assert!(updated.dictionary_content.contains("# My Personal Header"));
+    assert!(updated.dictionary_content.contains("- LegacySyncedWord"));
+    assert!(!updated.dictionary_content.contains("- OldLocalWord"));
+    assert!(updated.dictionary_content.contains("Voice Typing (id:voice-typing):"));
+    assert!(updated.dictionary_content.contains("    - DictationTerm"));
+    assert!(
+        updated
+            .dictionary_content
+            .contains("  Mobile (id:p1):\n    # Project note\n    - Compose")
+    );
+
+    let pending = sync
+        .load_pending_operations(SyncPresetV1::Standard, 256, usize::MAX)
+        .unwrap();
+    assert!(
+        pending.is_empty(),
+        "legacy remote vocabulary reconciliation must not enqueue sync_outbox: {pending:?}"
+    );
+}

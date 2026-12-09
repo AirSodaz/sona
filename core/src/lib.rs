@@ -26,3 +26,4 @@ pub mod sync;
 pub mod task_ledger;
 pub mod text;
 pub mod transcription;
+pub mod vocabulary;

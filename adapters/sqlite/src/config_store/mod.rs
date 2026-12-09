@@ -1,6 +1,6 @@
 pub(crate) mod app_config;
 pub(crate) mod layered;
-mod library;
+pub(crate) mod library;
 mod settings;
 
 use std::collections::BTreeSet;
@@ -629,8 +629,38 @@ where
         self.get_db()
             .map_err(|error| ConfigError::Repository(error.to_string()))?
             .with_rw_transaction(|tx| {
+                let previous_portable = layered::load_portable_in_tx(tx)?;
+                let dictionary_changed = previous_portable
+                    .as_ref()
+                    .map(|prev| prev.dictionary_content != clean.dictionary_content)
+                    .unwrap_or_else(|| !clean.dictionary_content.trim().is_empty());
+
                 layered::save_portable_in_tx(tx, &clean, updated_at)?;
                 record_portable_config_sync_from_model(tx, &clean, updated_at, None)?;
+
+                if dictionary_changed {
+                    let previous_library = library::load(tx)?;
+                    let mut next_library = previous_library.clone();
+                    if sona_core::vocabulary::reconcile_library_from_dictionary(
+                        &mut next_library,
+                        &clean.dictionary_content,
+                    ) {
+                        library::replace_hotword_and_replacement_sets(
+                            tx,
+                            &next_library.hotword_sets,
+                            &next_library.text_replacement_sets,
+                            updated_at,
+                        )?;
+                        record_library_sync(
+                            tx,
+                            &previous_library,
+                            &next_library,
+                            updated_at,
+                            None,
+                        )?;
+                    }
+                }
+
                 let device = layered::load_device_or_default_in_tx(tx)?;
                 layered::sync_shadow_from_layered_in_tx(tx, &clean, &device, updated_at, None)
             })

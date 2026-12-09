@@ -99,7 +99,6 @@ import com.sona.android.application.llm.LlmRuntimeCatalogPort
 import com.sona.android.application.llm.LlmTaskException
 import com.sona.android.application.llm.LlmTaskPort
 import com.sona.android.application.vocabulary.VocabularyConfigPort
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -195,17 +194,6 @@ class SonaAppContainer(context: Context) {
         onSyncDataChanged = {
             appConfigStore.reloadConfig()
             unifiedConfigRepository.reload()
-            try {
-                vocabularyConfigAdapter.reconcileAfterSync()
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                fileLogger.append(
-                    AppLogLevel.WARN.wireValue,
-                    "Sync",
-                    "Vocabulary post-sync reconciliation failed: ${error.message ?: error.javaClass.simpleName}",
-                )
-            }
             _syncDataChangedEvents.tryEmit(Unit)
         },
     )
