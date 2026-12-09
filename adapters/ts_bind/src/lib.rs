@@ -29,10 +29,20 @@ pub use sona_core::backup::{
     BackupPrepareImportRequest, PreparedBackupImport,
 };
 pub use sona_core::config::{
-    AppAsrConfig, AppAsrModelSelection, AppAsrProviderConfig, AppAsrSelections, AppConfig, AppFont,
-    AppLanguagePreference, AppLogLevel, AppTheme, GpuAcceleration, HotwordRuleRecord,
-    HotwordSetRecord, PolishKeywordSetRecord, PolishPresetRecord, ProjectsViewMode,
-    SummaryTemplateRecord, TextReplacementRuleRecord, TextReplacementSetRecord, VoiceTypingMode,
+    AndroidDeviceConfig, AndroidReadingPreferences, AppAsrConfig, AppAsrModelSelection,
+    AppAsrProviderConfig, AppAsrSelections, AppConfig, AppFont, AppLanguagePreference, AppLogLevel,
+    AppTheme, AsrProvidersPortableConfig, CredentialStatus, DesktopDeviceConfig,
+    DesktopDevicePatch, DeviceConfig, DeviceConfigPatch, EngineSelectionsDeviceConfig,
+    EngineSelectionsDevicePatch, GeneralDeviceConfig, GeneralDevicePatch, GpuAcceleration,
+    HotwordRuleRecord, HotwordSetRecord, LlmCatalogPortableConfig, LlmProviderPortableConfig,
+    LocalModelsDeviceConfig, LocalModelsDevicePatch, MediaServerMetadata, MediaServerType,
+    MediaServersPortableConfig, MediaServersPortablePatch, NetworkDeviceConfig, NetworkDevicePatch,
+    OnlineAsrProviderPortableConfig, PolishKeywordSetRecord, PolishPresetRecord, PortableConfig,
+    PortableConfigPatch, ProjectsViewMode, SummaryTemplateRecord, TextProcessingPortableConfig,
+    TextProcessingPortablePatch, TextReplacementRuleRecord, TextReplacementSetRecord,
+    TranscriptionDeviceConfig, TranscriptionDevicePatch, VoiceTypingContextRuleRecord,
+    VoiceTypingMode, VoiceTypingPlacement, VoiceTypingPlatformAppsRecord,
+    VoiceTypingProcessingMode,
 };
 pub use sona_core::dashboard::models::{
     ContentStats, ContentTrendPoint, DashboardSnapshotDomainModel, DashboardUsageBucket,
@@ -665,6 +675,39 @@ pub fn desktop_types() -> specta::Types {
         .register::<HotwordSetRecord>()
         .register::<PolishKeywordSetRecord>()
         .register::<AppConfig>()
+        .register::<CredentialStatus>()
+        .register::<MediaServerType>()
+        .register::<VoiceTypingProcessingMode>()
+        .register::<VoiceTypingPlacement>()
+        .register::<VoiceTypingPlatformAppsRecord>()
+        .register::<VoiceTypingContextRuleRecord>()
+        .register::<OnlineAsrProviderPortableConfig>()
+        .register::<AsrProvidersPortableConfig>()
+        .register::<LlmProviderPortableConfig>()
+        .register::<LlmCatalogPortableConfig>()
+        .register::<TextProcessingPortableConfig>()
+        .register::<MediaServerMetadata>()
+        .register::<MediaServersPortableConfig>()
+        .register::<PortableConfig>()
+        .register::<TextProcessingPortablePatch>()
+        .register::<MediaServersPortablePatch>()
+        .register::<PortableConfigPatch>()
+        .register::<GeneralDeviceConfig>()
+        .register::<NetworkDeviceConfig>()
+        .register::<TranscriptionDeviceConfig>()
+        .register::<EngineSelectionsDeviceConfig>()
+        .register::<LocalModelsDeviceConfig>()
+        .register::<DesktopDeviceConfig>()
+        .register::<AndroidReadingPreferences>()
+        .register::<AndroidDeviceConfig>()
+        .register::<DeviceConfig>()
+        .register::<GeneralDevicePatch>()
+        .register::<NetworkDevicePatch>()
+        .register::<TranscriptionDevicePatch>()
+        .register::<EngineSelectionsDevicePatch>()
+        .register::<LocalModelsDevicePatch>()
+        .register::<DesktopDevicePatch>()
+        .register::<DeviceConfigPatch>()
         .register::<LlmProviderStrategy>()
         .register::<LlmConfig>()
         .register::<LlmGenerateRequest>()
@@ -939,6 +982,39 @@ const EXPORTED_CORE_TYPE_NAMES: &[&str] = &[
     "HotwordSetRecord",
     "PolishKeywordSetRecord",
     "AppConfig",
+    "CredentialStatus",
+    "MediaServerType",
+    "VoiceTypingProcessingMode",
+    "VoiceTypingPlacement",
+    "VoiceTypingPlatformAppsRecord",
+    "VoiceTypingContextRuleRecord",
+    "OnlineAsrProviderPortableConfig",
+    "AsrProvidersPortableConfig",
+    "LlmProviderPortableConfig",
+    "LlmCatalogPortableConfig",
+    "TextProcessingPortableConfig",
+    "MediaServerMetadata",
+    "MediaServersPortableConfig",
+    "PortableConfig",
+    "TextProcessingPortablePatch",
+    "MediaServersPortablePatch",
+    "PortableConfigPatch",
+    "GeneralDeviceConfig",
+    "NetworkDeviceConfig",
+    "TranscriptionDeviceConfig",
+    "EngineSelectionsDeviceConfig",
+    "LocalModelsDeviceConfig",
+    "DesktopDeviceConfig",
+    "AndroidReadingPreferences",
+    "AndroidDeviceConfig",
+    "DeviceConfig",
+    "GeneralDevicePatch",
+    "NetworkDevicePatch",
+    "TranscriptionDevicePatch",
+    "EngineSelectionsDevicePatch",
+    "LocalModelsDevicePatch",
+    "DesktopDevicePatch",
+    "DeviceConfigPatch",
     "MessageRole",
     "StandardMessage",
     "StandardLlmRequest",
@@ -1463,7 +1539,7 @@ mod tests {
             "asr?: AppAsrConfig_Deserialize | null",
             "llmSettings?: unknown | null",
             "export type AppAsrSelections =",
-            "voiceTyping: AppAsrModelSelection_Deserialize",
+            "voiceTyping?: AppAsrModelSelection_Deserialize",
         ] {
             assert!(bindings.contains(expected), "missing {expected}");
         }

@@ -3,26 +3,19 @@ package com.sona.android.adapters.uniffi.sync
 import com.sona.android.application.sync.AppCredentialBridgePort
 import com.sona.android.application.sync.AppCredentialRecord
 import kotlinx.coroutines.CancellationException
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
 import uniffi.sona_uniffi_bind.FfiAppCredentialBridge
 import uniffi.sona_uniffi_bind.SonaCoreBindingException
 import uniffi.sona_uniffi_bind.registerAppCredentialBridgeForAppDataDir
-
-@Serializable
-internal data class WireCredentialPayload(
-    val category: String,
-    val targetId: String,
-    val fields: Map<String, String>,
-    val updatedAtMs: Long,
-)
-
-@Serializable
-internal data class WireLocalCredentialRecord(
-    val entityId: String,
-    val payload: WireCredentialPayload,
-)
 
 internal class UniffiAppCredentialBridgeAdapter(
     private val delegate: AppCredentialBridgePort,
@@ -33,33 +26,56 @@ internal class UniffiAppCredentialBridgeAdapter(
     }
 
     override suspend fun listLocalCredentialsJson(): String = mapFailure {
-        val records = delegate.listLocalCredentials().map { record ->
-            WireLocalCredentialRecord(
-                entityId = record.entityId,
-                payload = WireCredentialPayload(
-                    category = record.category,
-                    targetId = record.targetId,
-                    fields = record.fields,
-                    updatedAtMs = record.updatedAtMs,
-                ),
-            )
-        }
-        json.encodeToString(records)
+        val records = delegate.listLocalCredentials()
+        buildJsonArray {
+            records.forEach { record ->
+                add(
+                    buildJsonObject {
+                        put("entityId", record.entityId)
+                        put(
+                            "payload",
+                            buildJsonObject {
+                                put("category", record.category)
+                                put("targetId", record.targetId)
+                                put(
+                                    "fields",
+                                    buildJsonObject {
+                                        record.fields.forEach { (k, v) -> put(k, v) }
+                                    },
+                                )
+                                put("updatedAtMs", record.updatedAtMs)
+                            },
+                        )
+                    },
+                )
+            }
+        }.toString()
     }
 
-    override suspend fun upsertLocalCredentialJson(recordJson: String): Boolean {
-        return mapFailure {
-            val wire = json.decodeFromString<WireLocalCredentialRecord>(recordJson)
-            delegate.upsertLocalCredential(
-                AppCredentialRecord(
-                    entityId = wire.entityId,
-                    category = wire.payload.category,
-                    targetId = wire.payload.targetId,
-                    fields = wire.payload.fields,
-                    updatedAtMs = wire.payload.updatedAtMs,
-                ),
-            )
+    override suspend fun upsertLocalCredentialJson(recordJson: String): Boolean = mapFailure {
+        val obj = json.parseToJsonElement(recordJson).jsonObject
+        val entityId = obj["entityId"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val payloadObj = (obj["payload"] as? JsonObject)
+            ?: throw IllegalArgumentException("Missing credential payload.")
+        val category = payloadObj["category"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val targetId = payloadObj["targetId"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val fieldsObj = (payloadObj["fields"] as? JsonObject) ?: buildJsonObject {}
+        val fields = buildMap {
+            fieldsObj.forEach { (k, v) ->
+                val value = v.jsonPrimitive.contentOrNull
+                if (value != null) put(k, value)
+            }
         }
+        val updatedAtMs = payloadObj["updatedAtMs"]?.jsonPrimitive?.longOrNull ?: 0L
+        delegate.upsertLocalCredential(
+            AppCredentialRecord(
+                entityId = entityId,
+                category = category,
+                targetId = targetId,
+                fields = fields,
+                updatedAtMs = updatedAtMs,
+            ),
+        )
     }
 
     override suspend fun deleteLocalCredential(entityId: String) {

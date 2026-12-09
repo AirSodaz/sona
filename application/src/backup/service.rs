@@ -1,7 +1,10 @@
 use serde_json::Value;
 
 use crate::config::service::app_config_stored_state_from_value;
-use sona_core::config::migrate_app_config;
+use sona_core::config::{
+    compose_portable_backup_config, extract_config_credentials, migrate_app_config,
+    split_flat_app_config,
+};
 use sona_core::ports::time::ClockPort;
 
 use sona_core::backup::{
@@ -10,7 +13,6 @@ use sona_core::backup::{
     BackupPrepareImportRequest, BackupRestoreDataset, BackupStateRepository, PreparedBackupImport,
     PreparedBackupSession, build_backup_manifest_v5, validate_backup_manifest,
 };
-use sona_core::config::{extract_config_credentials, upsert_config_credential};
 use sona_core::sync::{LocalCredentialRecord, SyncCredentialScopes};
 
 pub struct BackupService<'a> {
@@ -49,10 +51,13 @@ impl<'a> BackupService<'a> {
             ));
         }
 
-        let mut dataset = self.state.snapshot().map_err(|err| {
-            log::error!("[BackupService] export_archive failed to snapshot state: {err:?}");
-            err
-        })?;
+        let mut dataset = self
+            .state
+            .snapshot_for_export(request.include_credentials)
+            .map_err(|err| {
+                log::error!("[BackupService] export_archive failed to snapshot state: {err:?}");
+                err
+            })?;
         let now_ms = self.now_ms()?;
         if request.include_credentials {
             let scopes = request
@@ -60,7 +65,7 @@ impl<'a> BackupService<'a> {
                 .unwrap_or_else(SyncCredentialScopes::all);
             let extracted = extract_config_credentials(&dataset.config, now_ms.max(0) as u64);
             let mut merged = std::collections::BTreeMap::<String, LocalCredentialRecord>::new();
-            for record in dataset.credentials.drain(..).chain(extracted) {
+            for record in extracted.into_iter().chain(dataset.credentials.drain(..)) {
                 if scopes.allows_category(record.payload.category) {
                     merged.insert(record.entity_id.clone(), record);
                 }
@@ -70,6 +75,8 @@ impl<'a> BackupService<'a> {
             dataset.credentials.clear();
         }
         sona_core::config::strip_config_credentials(&mut dataset.config);
+        // Backup v6 exports PortableConfig + Library only (never DeviceConfig).
+        dataset.config = strip_device_fields_for_portable_backup(&dataset.config)?;
         validate_dataset(&dataset).map_err(|err| {
             log::error!("[BackupService] export_archive dataset validation failed: {err:?}");
             err
@@ -195,23 +202,51 @@ impl<'a> BackupService<'a> {
             dataset,
         } = session;
         let BackupDataset {
-            mut config,
+            config,
             tags,
             history,
             automation,
             analytics_content,
             credentials,
         } = dataset;
+        let now_ms = self.now_ms()?;
         let restored_credentials = if request.restore_credentials {
-            for record in &credentials {
-                upsert_config_credential(&mut config, record);
+            let inline = extract_config_credentials(&config, now_ms.max(0) as u64);
+            let mut merged = std::collections::BTreeMap::<String, LocalCredentialRecord>::new();
+            for record in inline.into_iter().chain(credentials) {
+                merged.insert(record.entity_id.clone(), record);
             }
-            credentials
+            merged.into_values().collect()
         } else {
             Vec::new()
         };
-        let migration = migrate_app_config(Some(config), request.default_rule_set_name.clone());
-        let config_state = app_config_stored_state_from_value(&migration.config, self.now_ms()?)
+        let should_restore_credentials =
+            request.restore_credentials && !restored_credentials.is_empty();
+        let unwrapped = config
+            .get("sona-config")
+            .filter(|v| v.is_object())
+            .or_else(|| config.get("sona_config").filter(|v| v.is_object()))
+            .or_else(|| config.get("config").filter(|v| v.is_object()))
+            .unwrap_or(&config);
+        let needs_legacy_migration = manifest.schema_version
+            < sona_core::backup::BACKUP_SCHEMA_VERSION
+            || unwrapped
+                .get("configVersion")
+                .and_then(Value::as_i64)
+                .is_some_and(|v| v < sona_core::config::CURRENT_CONFIG_VERSION)
+            || unwrapped.get("textReplacements").is_some()
+            || unwrapped.get("hotwords").is_some();
+        let portable_only = if needs_legacy_migration {
+            let migration = migrate_app_config(
+                Some(unwrapped.clone()),
+                request.default_rule_set_name.clone(),
+            );
+            // Restoring v4/v5 backups never overwrites target DeviceConfig: extract Portable + Library only.
+            strip_device_fields_for_portable_backup(&migration.config)?
+        } else {
+            strip_device_fields_for_portable_backup(&config)?
+        };
+        let config_state = app_config_stored_state_from_value(&portable_only, now_ms)
             .map_err(|error| BackupError::Config(error.to_string()))?;
         self.state.replace_all(BackupRestoreDataset {
             import_id,
@@ -222,6 +257,7 @@ impl<'a> BackupService<'a> {
             automation,
             analytics_content,
             credentials: restored_credentials,
+            restore_credentials: should_restore_credentials,
         })
     }
 
@@ -382,6 +418,34 @@ fn ensure_analytics_json(content: &str) -> Result<(), BackupError> {
     Err(BackupError::InvalidBackup(
         "Backup analytics must be an object or an array.".to_string(),
     ))
+}
+
+fn strip_device_fields_for_portable_backup(config: &Value) -> Result<Value, BackupError> {
+    let (portable, _) =
+        split_flat_app_config(config).map_err(|error| BackupError::Config(error.to_string()))?;
+    let mut out = compose_portable_backup_config(&portable);
+    let source_payload = config
+        .get("sona-config")
+        .filter(|v| v.is_object())
+        .or_else(|| config.get("sona_config").filter(|v| v.is_object()))
+        .or_else(|| config.get("config").filter(|v| v.is_object()))
+        .unwrap_or(config);
+    if let (Some(target_map), Some(source_map)) = (out.as_object_mut(), source_payload.as_object())
+    {
+        for library_key in [
+            "summaryCustomTemplates",
+            "polishCustomPresets",
+            "textReplacementSets",
+            "hotwordSets",
+            "polishKeywordSets",
+            "speakerProfiles",
+        ] {
+            if let Some(value) = source_map.get(library_key) {
+                target_map.insert(library_key.to_string(), value.clone());
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn require_non_empty(value: &str, field: &str) -> Result<(), BackupError> {

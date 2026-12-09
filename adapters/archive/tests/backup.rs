@@ -541,16 +541,26 @@ fn export_archive_strips_sensitive_api_keys_from_config() {
     );
     let parsed: Value = serde_json::from_slice(&config_json_bytes).unwrap();
 
-    assert_eq!(parsed["language"], "en");
-    assert_eq!(parsed["httpServerApiKey"], "");
-    assert_eq!(parsed["llmSettings"]["providers"]["openai"]["apiKey"], "");
+    assert!(parsed.get("language").is_none());
+    assert!(parsed.get("httpServerApiKey").is_none());
+    assert!(
+        parsed["llmSettings"]["providers"]["openai"]
+            .get("apiKey")
+            .is_none()
+    );
     assert_eq!(
         parsed["llmSettings"]["providers"]["openai"]["model"],
         "gpt-4o"
     );
-    assert_eq!(
-        parsed["asr"]["providers"]["online"]["doubao"]["api_key"],
-        ""
+    assert!(
+        parsed["asr"]["providers"]["online"]["doubao"]
+            .get("api_key")
+            .is_none()
+    );
+    assert!(
+        parsed["asr"]["providers"]["online"]["doubao"]
+            .get("apiKey")
+            .is_none()
     );
     assert_eq!(
         parsed["asr"]["providers"]["online"]["doubao"]["app_id"],
@@ -1019,7 +1029,7 @@ fn rejects_unsupported_manifest_policy_and_count_mismatches() {
     let mut invalid_manifests = Vec::new();
 
     let mut unsupported_schema = manifest();
-    unsupported_schema.schema_version = 6;
+    unsupported_schema.schema_version = 7;
     invalid_manifests.push(unsupported_schema);
     let mut unsupported_mode = manifest();
     unsupported_mode.history_mode = "full".to_string();
@@ -1395,7 +1405,7 @@ fn encrypted_v5_backup_protects_and_restores_all_credentials() {
         })
         .unwrap();
 
-    assert_eq!(manifest.schema_version, 5);
+    assert_eq!(manifest.schema_version, 6);
     assert!(manifest.encrypted);
     assert!(manifest.has_credentials);
     assert_eq!(manifest.counts.credentials, 4);
@@ -1436,9 +1446,20 @@ fn encrypted_v5_backup_protects_and_restores_all_credentials() {
     // Load prepared session and verify credentials are present while config was stripped
     let session = repository.load_prepared(&prepared.import_id).unwrap();
     assert_eq!(session.dataset.credentials.len(), 4);
+    assert!(
+        session.dataset.config["llmSettings"]["providers"]["openai"]
+            .get("apiKey")
+            .is_none()
+    );
     assert_eq!(
-        session.dataset.config["llmSettings"]["providers"]["openai"]["apiKey"],
-        ""
+        session.dataset.config["llmSettings"]["providers"]["openai"]["model"],
+        "gpt-4o"
+    );
+    assert!(session.dataset.config.get("language").is_none());
+    assert!(
+        session.dataset.config["mediaServers"][0]
+            .get("apiKey")
+            .is_none()
     );
 }
 

@@ -8,7 +8,6 @@ use super::SyncError;
 
 pub const SYNC_PROTOCOL_VERSION: u64 = 4;
 pub const SYNC_LEGACY_PROTOCOL_VERSION_V3: u64 = 3;
-pub const SYNC_LEGACY_PROTOCOL_VERSION_V2: u64 = 2;
 pub const MAX_SYNC_CLOCK_SKEW_MS: u64 = 15 * 60 * 1_000;
 pub const MAX_HLC_FUTURE_DRIFT_MS: u64 = 60 * 60 * 1_000;
 
@@ -128,7 +127,7 @@ impl SyncScopeConfig {
                 vocabularies: true,
                 templates_and_prompts: true,
                 speaker_profiles: true,
-                general_settings: true,
+                general_settings: false,
                 ai_and_asr_configs: true,
                 sync_active_engine_selections: false,
                 automation_rules: false,
@@ -140,7 +139,7 @@ impl SyncScopeConfig {
                 vocabularies: true,
                 templates_and_prompts: true,
                 speaker_profiles: true,
-                general_settings: true,
+                general_settings: false,
                 ai_and_asr_configs: true,
                 sync_active_engine_selections: false,
                 automation_rules: true,
@@ -150,23 +149,24 @@ impl SyncScopeConfig {
         }
     }
 
-    /// Legacy v2 preset mapping without credentials (used for migrating v2 vaults cleanly).
-    pub fn from_legacy_v2_preset(preset: SyncPresetV1) -> Self {
-        let mut scope = Self::from_preset(preset);
-        scope.credentials = SyncCredentialScopes::none();
-        scope.media_servers = false;
-        scope
-    }
-
     pub fn matched_preset(&self) -> Option<SyncPresetV1> {
-        if *self == Self::from_preset(SyncPresetV1::Content) {
+        let normalized = self.normalized_for_preset_match();
+        if normalized == Self::from_preset(SyncPresetV1::Content) {
             Some(SyncPresetV1::Content)
-        } else if *self == Self::from_preset(SyncPresetV1::Standard) {
+        } else if normalized == Self::from_preset(SyncPresetV1::Standard) {
             Some(SyncPresetV1::Standard)
-        } else if *self == Self::from_preset(SyncPresetV1::Full) {
+        } else if normalized == Self::from_preset(SyncPresetV1::Full) {
             Some(SyncPresetV1::Full)
         } else {
             None
+        }
+    }
+
+    fn normalized_for_preset_match(self) -> Self {
+        Self {
+            general_settings: false,
+            sync_active_engine_selections: false,
+            ..self
         }
     }
 
@@ -184,7 +184,7 @@ impl SyncScopeConfig {
             }
             SyncEntityKind::SpeakerProfile => self.speaker_profiles,
             SyncEntityKind::Setting => {
-                self.general_settings
+                self.vocabularies
                     || self.templates_and_prompts
                     || self.ai_and_asr_configs
                     || self.media_servers
@@ -197,27 +197,13 @@ impl SyncScopeConfig {
     }
 
     pub fn allows_setting_key(&self, key: &str) -> bool {
-        match key {
-            "language" | "enableTimeline" | "enableITN" | "batchVadEnabled" => {
-                self.general_settings
-            }
-            "vadBufferSize" | "maxConcurrent" => {
-                self.general_settings && self.sync_active_engine_selections
-            }
-            "summaryEnabled"
-            | "summaryTemplateId"
-            | "translationLanguage"
-            | "polishKeywords"
-            | "polishPresetId"
-            | "polishContext"
-            | "polishScenario" => self.templates_and_prompts,
-            "llmSettings" | "asr" | "asr.providers" | "llm.providers" => self.ai_and_asr_configs,
-            "asr.selections" | "llm.activeSelection" => {
-                self.ai_and_asr_configs && self.sync_active_engine_selections
-            }
-            "mediaServers" | "activeMediaServerId" => self.media_servers,
-            _ => false,
+        if let Some(entry) = crate::config::registry::find_portable_entry_by_key(key) {
+            return entry.scope_gate.allows(self);
         }
+        if crate::config::registry::is_legacy_envelope_setting_key(key) {
+            return self.ai_and_asr_configs;
+        }
+        false
     }
 }
 

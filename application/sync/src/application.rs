@@ -11,13 +11,13 @@ use futures_util::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sona_core::sync::{
-    CredentialCategory, LocalCredentialRecord, SYNC_LEGACY_PROTOCOL_VERSION_V2,
-    SYNC_LEGACY_PROTOCOL_VERSION_V3, SYNC_PROTOCOL_VERSION, SyncActivityEntry, SyncActivityOutcome,
-    SyncActivityTrigger, SyncConflictDetail, SyncConflictResolution, SyncConflictSummary,
-    SyncCredentialScopes, SyncCredentialStorePort, SyncDevicePlatform, SyncDeviceRecord, SyncError,
-    SyncErrorSnapshot, SyncLifecycleState, SyncLocalRepository, SyncObject, SyncObjectPrefix,
-    SyncObjectStore, SyncPresetV1, SyncPutResult, SyncRepositoryFactory, SyncRunResult,
-    SyncScopeConfig, SyncSecretStore, SyncStatusSnapshot,
+    CredentialCategory, LocalCredentialRecord, SYNC_LEGACY_PROTOCOL_VERSION_V3,
+    SYNC_PROTOCOL_VERSION, SyncActivityEntry, SyncActivityOutcome, SyncActivityTrigger,
+    SyncConflictDetail, SyncConflictResolution, SyncConflictSummary, SyncCredentialScopes,
+    SyncCredentialStorePort, SyncDevicePlatform, SyncDeviceRecord, SyncError, SyncErrorSnapshot,
+    SyncLifecycleState, SyncLocalRepository, SyncObject, SyncObjectPrefix, SyncObjectStore,
+    SyncPresetV1, SyncPutResult, SyncRepositoryFactory, SyncRunResult, SyncScopeConfig,
+    SyncSecretStore, SyncStatusSnapshot,
 };
 use tokio::sync::Mutex;
 
@@ -473,8 +473,7 @@ impl SyncApplication {
 
         let mut discovered = Vec::new();
         for (header, _) in headers.into_iter().flatten() {
-            let needs_upgrade = header.protocol_version == SYNC_LEGACY_PROTOCOL_VERSION_V2
-                || header.protocol_version == SYNC_LEGACY_PROTOCOL_VERSION_V3;
+            let needs_upgrade = header.protocol_version == SYNC_LEGACY_PROTOCOL_VERSION_V3;
             if header.protocol_version == SYNC_PROTOCOL_VERSION || needs_upgrade {
                 discovered.push(DiscoveredVaultSummary {
                     vault_id: header.vault_id,
@@ -2723,7 +2722,7 @@ pub fn build_sync_status_with_scope(
         protocol_version: context.protocol_version,
         upgrade_available: context
             .protocol_version
-            .is_some_and(|version| version < SYNC_PROTOCOL_VERSION),
+            .is_some_and(|version| version == sona_core::sync::SYNC_LEGACY_PROTOCOL_VERSION_V3),
         recommended_poll_interval_ms: context.recommended_poll_interval_ms,
         last_success_at_ms: retry.last_success_at_ms,
         pending_operation_count: context.pending_operation_count,

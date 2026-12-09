@@ -233,10 +233,17 @@ class SyncSettingsViewModel(
         password: String,
         scope: SyncScopeConfig? = null,
     ) = launchAction("join", upgradeVaultIdHint = vaultId) {
-        val runResult = if (scope != null) {
-            sync.join(provider, vaultId, password, scope)
-        } else {
-            sync.join(provider, vaultId, password)
+        val runResult = try {
+            if (scope != null) {
+                sync.join(provider, vaultId, password, scope)
+            } else {
+                sync.join(provider, vaultId, password)
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            runCatching { refreshState() }
+            throw error
         }
         scheduler.schedulePeriodic(mutableState.value.syncPolicy)
         mutableState.update {
@@ -260,7 +267,14 @@ class SyncSettingsViewModel(
         providerPassword: String? = null,
         scope: SyncScopeConfig? = null,
     ) = launchAction("join_pairing") {
-        val runResult = sync.joinWithPairingToken(token, secret, providerPassword, scope)
+        val runResult = try {
+            sync.joinWithPairingToken(token, secret, providerPassword, scope)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            runCatching { refreshState() }
+            throw error
+        }
         scheduler.schedulePeriodic(mutableState.value.syncPolicy)
         mutableState.update {
             it.copy(

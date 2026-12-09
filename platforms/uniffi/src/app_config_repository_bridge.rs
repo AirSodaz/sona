@@ -2,9 +2,12 @@ use crate::application_context::ContextSource;
 use crate::json_bridge::parse_core_json;
 use crate::{SonaCoreBindingError, SonaCoreBindingResult};
 use serde_json::Value;
-use sona_core::config::{ConfigError, validate_app_config};
+use sona_core::config::{
+    ConfigError, DeviceConfig, DeviceConfigPatch, PortableConfig, PortableConfigPatch,
+    validate_app_config,
+};
 use sona_runtime_fs::SystemClock;
-use sona_sqlite::SqliteAppConfigAdapter;
+use sona_sqlite::{SqliteAppConfigAdapter, SqliteUnifiedConfigAdapter};
 
 pub(crate) fn load_app_config_json(
     context: impl Into<ContextSource>,
@@ -43,6 +46,79 @@ pub(crate) fn set_app_setting_json(
     with_app_config_adapter(context, |adapter| adapter.set_setting(&key, &value))
 }
 
+pub(crate) fn load_portable_config_json(
+    context: impl Into<ContextSource>,
+) -> SonaCoreBindingResult<String> {
+    let portable = with_unified_config_adapter(context, |adapter| adapter.load_portable())?;
+    serde_json::to_string(&portable).map_err(config_repository_error)
+}
+
+pub(crate) fn save_portable_config_json(
+    context: impl Into<ContextSource>,
+    config_json: String,
+) -> SonaCoreBindingResult<String> {
+    let config: PortableConfig = parse_layered_json(&config_json, "portable config")?;
+    let saved = with_unified_config_adapter(context, |adapter| adapter.save_portable(config))?;
+    serde_json::to_string(&saved).map_err(config_repository_error)
+}
+
+pub(crate) fn patch_portable_config_json(
+    context: impl Into<ContextSource>,
+    patch_json: String,
+) -> SonaCoreBindingResult<String> {
+    let patch: PortableConfigPatch = parse_layered_json(&patch_json, "portable config patch")?;
+    let saved = with_unified_config_adapter(context, |adapter| adapter.patch_portable(&patch))?;
+    serde_json::to_string(&saved).map_err(config_repository_error)
+}
+
+pub(crate) fn load_device_config_json(
+    context: impl Into<ContextSource>,
+) -> SonaCoreBindingResult<String> {
+    let device = with_unified_config_adapter(context, |adapter| adapter.load_device())?;
+    serde_json::to_string(&device).map_err(config_repository_error)
+}
+
+pub(crate) fn save_device_config_json(
+    context: impl Into<ContextSource>,
+    config_json: String,
+) -> SonaCoreBindingResult<String> {
+    let config: DeviceConfig = parse_layered_json(&config_json, "device config")?;
+    let saved = with_unified_config_adapter(context, |adapter| adapter.save_device(config))?;
+    serde_json::to_string(&saved).map_err(config_repository_error)
+}
+
+pub(crate) fn patch_device_config_json(
+    context: impl Into<ContextSource>,
+    patch_json: String,
+) -> SonaCoreBindingResult<String> {
+    let patch: DeviceConfigPatch = parse_layered_json(&patch_json, "device config patch")?;
+    let saved = with_unified_config_adapter(context, |adapter| adapter.patch_device(&patch))?;
+    serde_json::to_string(&saved).map_err(config_repository_error)
+}
+
+fn parse_layered_json<T: serde::de::DeserializeOwned>(
+    raw: &str,
+    label: &str,
+) -> SonaCoreBindingResult<T> {
+    serde_json::from_str(raw).map_err(|error| SonaCoreBindingError::InvalidInput {
+        reason: format!("Invalid {label} JSON: {error}"),
+    })
+}
+
+fn with_unified_config_adapter<T, F>(
+    context: impl Into<ContextSource>,
+    operation: F,
+) -> SonaCoreBindingResult<T>
+where
+    F: FnOnce(&SqliteUnifiedConfigAdapter) -> Result<T, ConfigError>,
+{
+    let context = context.into().resolve().map_err(config_repository_error)?;
+    let adapter = context
+        .sqlite()
+        .unified_config_adapter(std::sync::Arc::new(SystemClock));
+    operation(&adapter).map_err(config_repository_error)
+}
+
 fn with_app_config_adapter<T, F>(
     context: impl Into<ContextSource>,
     operation: F,
@@ -66,7 +142,10 @@ fn config_repository_error(reason: impl ToString) -> SonaCoreBindingError {
 #[cfg(test)]
 mod tests {
     use super::{
-        get_app_setting_json, load_app_config_json, save_app_config_json, set_app_setting_json,
+        get_app_setting_json, load_app_config_json, load_device_config_json,
+        load_portable_config_json, patch_device_config_json, patch_portable_config_json,
+        save_app_config_json, save_device_config_json, save_portable_config_json,
+        set_app_setting_json,
     };
     use crate::SonaCoreBindingError;
     use serde_json::{Value, json};
@@ -276,5 +355,355 @@ mod tests {
             crate::get_app_setting_json(context, "facade".into()).unwrap(),
             Some(json!({"ok": true}).to_string())
         );
+    }
+
+    #[test]
+    fn synced_config_operations_load_modify_and_save_via_app_config_bridge() {
+        use sona_core::sync::{
+            HybridLogicalClock, SyncEntityKey, SyncEntityKind, SyncOperation, SyncOperationKind,
+            SyncPresetV1, SyncRemoteSegment, SyncRepositoryFactory, SyncScopeConfig, SyncVersion,
+        };
+        use sona_runtime_fs::SystemClock;
+
+        let dir = TestDir::new();
+        let context = crate::application_context::ContextSource::from(dir.context())
+            .resolve()
+            .unwrap();
+        let scope = SyncScopeConfig::from_preset(SyncPresetV1::Full);
+        let app_repo = context
+            .sqlite()
+            .sync_repository_factory(std::sync::Arc::new(SystemClock))
+            .initialize_for_join_with_scope("vault-1", "device-1", &scope)
+            .unwrap();
+        let repo = app_repo.runtime_repository();
+
+        let make_op = |seq: u64, entity_id: &str, value: Value| {
+            let operation_id = format!("op-{seq}");
+            SyncOperation {
+                operation_id: operation_id.clone(),
+                source_device_id: "remote-desktop".to_string(),
+                source_sequence: seq,
+                entity: SyncEntityKey {
+                    kind: SyncEntityKind::Setting,
+                    id: entity_id.to_string(),
+                },
+                kind: SyncOperationKind::SetField {
+                    field: "value".to_string(),
+                    value,
+                },
+                version: SyncVersion {
+                    clock: HybridLogicalClock {
+                        physical_ms: 1_000 + seq,
+                        logical: 0,
+                    },
+                    device_id: "remote-desktop".to_string(),
+                    operation_id,
+                },
+                causal_context: Default::default(),
+            }
+        };
+
+        repo.apply_remote_segments_batch(
+            &scope,
+            &[SyncRemoteSegment {
+                device_id: "remote-desktop".to_string(),
+                sequence: 1,
+                cipher_hash: "hash-1".to_string(),
+                operations: vec![
+                    make_op(
+                        1,
+                        "app-config::asr.providers",
+                        json!({ "online": { "deepgram": { "model": "nova-3" } } }),
+                    ),
+                    make_op(
+                        2,
+                        "app-config::asr.selections",
+                        json!({
+                            "live": { "engine": "online", "mode": "streaming", "providerId": "deepgram" },
+                            "caption": { "engine": "local", "mode": "streaming" },
+                            "voiceTyping": { "engine": "local", "mode": "streaming" },
+                            "batch": { "engine": "local", "mode": "batch" }
+                        }),
+                    ),
+                    make_op(
+                        3,
+                        "app-config::mediaServers",
+                        json!([{
+                            "id": "srv-1",
+                            "name": "Emby",
+                            "serverType": "emby",
+                            "serverUrl": "https://emby.example.com"
+                        }]),
+                    ),
+                    make_op(
+                        4,
+                        "app-config::summaryTemplateId",
+                        json!({ "Builtin": "general" }),
+                    ),
+                ],
+            }],
+        )
+        .unwrap();
+
+        let loaded_raw = load_app_config_json(dir.context())
+            .unwrap()
+            .expect("synced config should exist");
+        let mut loaded: Value = serde_json::from_str(&loaded_raw).unwrap();
+        assert_eq!(loaded["summaryTemplateId"], json!("general"));
+        loaded
+            .as_object_mut()
+            .unwrap()
+            .insert("dictionaryContent".to_string(), json!("Sona\n"));
+
+        save_app_config_json(dir.context(), loaded.to_string())
+            .expect("modified synced config should pass validate_app_config and save");
+    }
+
+    #[test]
+    fn portable_config_save_load_and_patch_round_trip() {
+        use sona_core::sync::{SyncPresetV1, SyncRepositoryFactory, SyncScopeConfig};
+        use sona_runtime_fs::SystemClock;
+
+        let dir = TestDir::new();
+        let context = crate::application_context::ContextSource::from(dir.context())
+            .resolve()
+            .unwrap();
+        let scope = SyncScopeConfig::from_preset(SyncPresetV1::Full);
+        context
+            .sqlite()
+            .sync_repository_factory(std::sync::Arc::new(SystemClock))
+            .initialize_for_join_with_scope("vault-1", "device-1", &scope)
+            .unwrap();
+
+        let initial: Value =
+            serde_json::from_str(&load_portable_config_json(dir.context()).unwrap()).unwrap();
+        assert_eq!(initial["textProcessing"]["summaryEnabled"], json!(true));
+
+        let saved_raw = save_portable_config_json(
+            dir.context(),
+            json!({
+                "asrProviders": {
+                    "online": {
+                        "deepgram": { "model": "nova-3", "apiKey": "secret-should-strip" }
+                    }
+                },
+                "llmCatalog": {
+                    "providers": {
+                        "open_ai": { "apiHost": "https://api.openai.com/v1", "apiKey": "sk-strip" }
+                    },
+                    "customProviders": {},
+                    "models": {},
+                    "modelOrder": []
+                },
+                "textProcessing": {
+                    "summaryEnabled": false,
+                    "summaryTemplateId": "general",
+                    "polishPresetId": "general",
+                    "polishKeywords": "",
+                    "polishContext": "Keep context"
+                },
+                "mediaServers": {
+                    "servers": [],
+                    "activeMediaServerId": "srv-1"
+                },
+                "dictionaryContent": "Sona\n"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let saved: Value = serde_json::from_str(&saved_raw).unwrap();
+        assert_eq!(saved["textProcessing"]["summaryEnabled"], json!(false));
+        assert!(
+            saved["asrProviders"]["online"]["deepgram"]
+                .get("apiKey")
+                .is_none()
+        );
+        assert!(
+            saved["llmCatalog"]["providers"]["open_ai"]
+                .get("apiKey")
+                .is_none()
+        );
+
+        // PatchField Set / Unchanged / Clear semantics
+        let patched_raw = patch_portable_config_json(
+            dir.context(),
+            json!({
+                "textProcessing": {
+                    "polishPresetId": "concise",
+                    "polishContext": null
+                },
+                "mediaServers": {
+                    "activeMediaServerId": null
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let patched: Value = serde_json::from_str(&patched_raw).unwrap();
+        assert_eq!(patched["textProcessing"]["summaryEnabled"], json!(false));
+        assert_eq!(
+            patched["textProcessing"]["polishPresetId"],
+            json!("concise")
+        );
+        assert!(patched["textProcessing"].get("polishContext").is_none());
+        assert!(patched["mediaServers"].get("activeMediaServerId").is_none());
+        assert_eq!(patched["dictionaryContent"], json!("Sona\n"));
+
+        // Verify sync_outbox recorded portable changes
+        let context = crate::application_context::ContextSource::from(dir.context())
+            .resolve()
+            .unwrap();
+        let outbox_count: i64 = context
+            .sqlite()
+            .database()
+            .with_read_connection(|conn| {
+                conn.query_row("SELECT COUNT(*) FROM sync_outbox", [], |row| row.get(0))
+                    .map_err(Into::into)
+            })
+            .unwrap();
+        assert!(outbox_count > 0);
+    }
+
+    #[test]
+    fn device_config_save_load_and_patch_round_trip() {
+        use sona_core::sync::{SyncPresetV1, SyncRepositoryFactory, SyncScopeConfig};
+        use sona_runtime_fs::SystemClock;
+
+        let dir = TestDir::new();
+        let context = crate::application_context::ContextSource::from(dir.context())
+            .resolve()
+            .unwrap();
+        let scope = SyncScopeConfig::from_preset(SyncPresetV1::Full);
+        context
+            .sqlite()
+            .sync_repository_factory(std::sync::Arc::new(SystemClock))
+            .initialize_for_join_with_scope("vault-1", "device-1", &scope)
+            .unwrap();
+
+        let initial: Value =
+            serde_json::from_str(&load_device_config_json(dir.context()).unwrap()).unwrap();
+        assert_eq!(initial["android"]["palettePreset"], json!("terracotta"));
+        assert_eq!(
+            initial["android"]["readingPreferences"]["displayMode"],
+            json!("bilingual")
+        );
+
+        let saved_raw = save_device_config_json(
+            dir.context(),
+            json!({
+                "general": {
+                    "appLanguage": "zh",
+                    "theme": "dark",
+                    "autoCheckUpdates": false,
+                    "logLevel": "debug"
+                },
+                "network": {
+                    "githubMirror": "custom",
+                    "githubCustomMirrorUrl": "https://mirror.example/",
+                    "meteredDownloadPolicy": "block"
+                },
+                "transcription": {
+                    "translationLanguage": "ja",
+                    "llmRequestTimeoutSeconds": 90.0
+                },
+                "android": {
+                    "pureBlackDarkEnabled": true,
+                    "colorSource": "system_dynamic",
+                    "datastoreMigrationVersion": 1
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let saved: Value = serde_json::from_str(&saved_raw).unwrap();
+        assert_eq!(saved["general"]["theme"], json!("dark"));
+        assert_eq!(saved["android"]["pureBlackDarkEnabled"], json!(true));
+        assert_eq!(saved["android"]["datastoreMigrationVersion"], json!(1));
+
+        let patched_raw = patch_device_config_json(
+            dir.context(),
+            json!({
+                "general": { "theme": "auto" },
+                "engineSelections": {
+                    "llmActiveProvider": "deep_seek"
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let patched: Value = serde_json::from_str(&patched_raw).unwrap();
+        assert_eq!(patched["general"]["theme"], json!("auto"));
+        assert_eq!(patched["general"]["appLanguage"], json!("zh"));
+        assert_eq!(
+            patched["engineSelections"]["llmActiveProvider"],
+            json!("deep_seek")
+        );
+        assert_eq!(patched["android"]["pureBlackDarkEnabled"], json!(true));
+
+        // Device config updates must NEVER enqueue sync_outbox entries
+        let context = crate::application_context::ContextSource::from(dir.context())
+            .resolve()
+            .unwrap();
+        let outbox_count: i64 = context
+            .sqlite()
+            .database()
+            .with_read_connection(|conn| {
+                conn.query_row("SELECT COUNT(*) FROM sync_outbox", [], |row| row.get(0))
+                    .map_err(Into::into)
+            })
+            .unwrap();
+        assert_eq!(outbox_count, 0);
+    }
+
+    #[test]
+    fn layered_config_invalid_json_is_rejected_before_db_open() {
+        let dir = TestDir::new();
+        let file_path = dir.file_path();
+
+        for error in [
+            save_portable_config_json(file_path.clone(), "{".into()).unwrap_err(),
+            patch_portable_config_json(file_path.clone(), "{".into()).unwrap_err(),
+            save_device_config_json(file_path.clone(), "{".into()).unwrap_err(),
+            patch_device_config_json(file_path, "{".into()).unwrap_err(),
+        ] {
+            assert!(matches!(error, SonaCoreBindingError::InvalidInput { .. }));
+        }
+    }
+
+    #[test]
+    fn exported_binding_delegates_layered_config_operations() {
+        let dir = TestDir::new();
+        let context = dir.context();
+
+        let patched_portable = crate::patch_portable_config_json(
+            context.clone(),
+            json!({ "textProcessing": { "summaryEnabled": false } }).to_string(),
+        )
+        .unwrap();
+        let portable_val: Value = serde_json::from_str(&patched_portable).unwrap();
+        assert_eq!(
+            portable_val["textProcessing"]["summaryEnabled"],
+            json!(false)
+        );
+
+        let loaded_portable: Value =
+            serde_json::from_str(&crate::load_portable_config_json(context.clone()).unwrap())
+                .unwrap();
+        assert_eq!(
+            loaded_portable["textProcessing"]["summaryEnabled"],
+            json!(false)
+        );
+
+        let patched_device = crate::patch_device_config_json(
+            context.clone(),
+            json!({ "general": { "theme": "light" } }).to_string(),
+        )
+        .unwrap();
+        let device_val: Value = serde_json::from_str(&patched_device).unwrap();
+        assert_eq!(device_val["general"]["theme"], json!("light"));
+
+        let loaded_device: Value =
+            serde_json::from_str(&crate::load_device_config_json(context).unwrap()).unwrap();
+        assert_eq!(loaded_device["general"]["theme"], json!("light"));
     }
 }

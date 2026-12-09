@@ -1,6 +1,9 @@
 package com.sona.android.adapters.uniffi.vocabulary
 
+import com.sona.android.adapters.uniffi.config.DeviceConfigDto
+import com.sona.android.adapters.uniffi.config.PortableConfigDto
 import com.sona.android.adapters.uniffi.config.UniffiAppConfigStore
+import com.sona.android.adapters.uniffi.config.UniffiUnifiedConfigRepository
 import com.sona.android.adapters.uniffi.recording.toApplication
 import com.sona.android.adapters.uniffi.recording.toFfi
 import com.sona.android.application.recording.TranscriptSegment
@@ -24,6 +27,7 @@ import com.sona.android.application.vocabulary.VocabularySettingsSnapshot
 import com.sona.android.application.vocabulary.YamlDictionaryCodec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
@@ -59,82 +63,61 @@ internal object GeneratedUniffiVocabularyBindings : UniffiVocabularyBindings {
 
 class UniffiVocabularyConfigAdapter internal constructor(
     private val appConfigStore: UniffiAppConfigStore,
+    private val unifiedConfig: UniffiUnifiedConfigRepository?,
     private val bindings: UniffiVocabularyBindings,
 ) : VocabularyConfigPort {
 
+    internal constructor(
+        appConfigStore: UniffiAppConfigStore,
+        bindings: UniffiVocabularyBindings,
+    ) : this(
+        appConfigStore = appConfigStore,
+        unifiedConfig = null,
+        bindings = bindings,
+    )
+
     constructor(appConfigStore: UniffiAppConfigStore) : this(
         appConfigStore = appConfigStore,
+        unifiedConfig = null,
+        bindings = GeneratedUniffiVocabularyBindings,
+    )
+
+    constructor(
+        appConfigStore: UniffiAppConfigStore,
+        unifiedConfig: UniffiUnifiedConfigRepository,
+    ) : this(
+        appConfigStore = appConfigStore,
+        unifiedConfig = unifiedConfig,
         bindings = GeneratedUniffiVocabularyBindings,
     )
 
     override val settings: Flow<VocabularySettingsSnapshot> =
-        appConfigStore.configFlow.map(::parseVocabularySettings)
+        if (unifiedConfig != null) {
+            combine(
+                appConfigStore.configFlow,
+                unifiedConfig.portableFlow,
+                unifiedConfig.deviceFlow,
+            ) { root, portable, device ->
+                mergeLayeredVocabularySettings(parseVocabularySettings(root), portable, device)
+            }
+        } else {
+            appConfigStore.configFlow.map(::parseVocabularySettings)
+        }
 
     suspend fun refreshFromStore() {
         appConfigStore.reload()
+        unifiedConfig?.reload()
     }
 
-    suspend fun reconcileAfterSync() {
-        appConfigStore.updateLocalOnly { root ->
-            if ("hotwordSets" !in root && "textReplacementSets" !in root) {
-                return@updateLocalOnly root
-            }
-            val hotwordSets = parseHotwordSets(root["hotwordSets"] as? JsonArray)
-            val replacementSets = parseReplacementSets(root["textReplacementSets"] as? JsonArray)
-            val rawContent = root["dictionaryContent"].asStringOrEmpty()
-            val unifiedHotwords = hotwordSets.firstOrNull { it.id == UNIFIED_HOTWORDS_ID }
-            val unifiedReplacements = replacementSets.firstOrNull { it.id == UNIFIED_REPLACEMENTS_ID }
-            if (unifiedHotwords == null && unifiedReplacements == null) {
-                return@updateLocalOnly root
-            }
-            val parsed = YamlDictionaryCodec.parse(rawContent)
-            val currentGlobalWords = parsed.globalTerms
-                .filter { !it.isReplacement && it.text.isNotBlank() }
-                .map { it.text.trim() }
-            val currentGlobalReplacements = parsed.globalTerms.mapNotNull { term ->
-                val from = term.from?.trim().orEmpty()
-                val to = term.to?.trim().orEmpty()
-                if (term.isReplacement && from.isNotEmpty() && to.isNotEmpty()) from to to else null
-            }
-            val targetHotwordSets = if (unifiedHotwords != null) {
-                listOfNotNull(unifiedHotwords.takeIf { it.enabled })
-            } else {
-                YamlDictionaryCodec.toHotwordSets(parsed)
-            }
-            val targetReplacementSets = if (unifiedReplacements != null) {
-                listOfNotNull(unifiedReplacements.takeIf { it.enabled })
-            } else {
-                YamlDictionaryCodec.toTextReplacementSets(parsed)
-            }
-            val syncedWords = targetHotwordSets
-                .flatMap { it.rules }
-                .mapNotNull { it.text.trim().takeIf(String::isNotEmpty) }
-            val syncedReplacements = targetReplacementSets
-                .flatMap { it.rules }
-                .mapNotNull { rule ->
-                    val from = rule.from.trim()
-                    val to = rule.to.trim()
-                    if (from.isNotEmpty() && to.isNotEmpty()) from to to else null
-                }
-            if (currentGlobalWords == syncedWords && currentGlobalReplacements == syncedReplacements) {
-                return@updateLocalOnly root
-            }
-            val nextContent = YamlDictionaryCodec.syncGlobalTerms(
-                existingContent = rawContent,
-                hotwordSets = targetHotwordSets,
-                textReplacementSets = targetReplacementSets,
-            )
-            buildJsonObject {
-                root.forEach { (key, value) ->
-                    if (key != "dictionaryContent") put(key, value)
-                }
-                put("dictionaryContent", nextContent)
-            }
-        }
+    override suspend fun currentSettings(): VocabularySettingsSnapshot {
+        val base = parseVocabularySettings(appConfigStore.current())
+        val repo = unifiedConfig ?: return base
+        return mergeLayeredVocabularySettings(
+            base = base,
+            portable = repo.currentPortable(),
+            device = repo.currentDevice(),
+        )
     }
-
-    override suspend fun currentSettings(): VocabularySettingsSnapshot =
-        parseVocabularySettings(appConfigStore.current())
 
     override suspend fun updateDictionaryContent(
         content: String,
@@ -225,6 +208,14 @@ class UniffiVocabularyConfigAdapter internal constructor(
 
     override suspend fun savePolishPresetId(presetId: String) {
         val normalized = presetId.trim().ifEmpty { DEFAULT_POLISH_PRESET_ID }
+        if (unifiedConfig != null) {
+            unifiedConfig.patchPortable(
+                buildJsonObject {
+                    put("textProcessing", buildJsonObject { put("polishPresetId", normalized) })
+                },
+            )
+            return
+        }
         updateRootKeys("polishPresetId" to JsonPrimitiveString(normalized))
     }
 
@@ -278,10 +269,26 @@ class UniffiVocabularyConfigAdapter internal constructor(
 
     override suspend fun saveTranslationLanguage(languageCode: String) {
         val normalized = languageCode.trim().ifEmpty { DEFAULT_TRANSLATION_LANGUAGE }
+        if (unifiedConfig != null) {
+            unifiedConfig.patchDevice(
+                buildJsonObject {
+                    put("transcription", buildJsonObject { put("translationLanguage", normalized) })
+                },
+            )
+            return
+        }
         updateRootKeys("translationLanguage" to JsonPrimitiveString(normalized))
     }
 
     override suspend fun saveSummaryEnabled(enabled: Boolean) {
+        if (unifiedConfig != null) {
+            unifiedConfig.patchPortable(
+                buildJsonObject {
+                    put("textProcessing", buildJsonObject { put("summaryEnabled", enabled) })
+                },
+            )
+            return
+        }
         appConfigStore.update { root ->
             buildJsonObject {
                 root.forEach { (key, value) ->
@@ -294,6 +301,14 @@ class UniffiVocabularyConfigAdapter internal constructor(
 
     override suspend fun saveSummaryTemplateId(templateId: String) {
         val normalized = templateId.trim().ifEmpty { DEFAULT_SUMMARY_TEMPLATE_ID }
+        if (unifiedConfig != null) {
+            unifiedConfig.patchPortable(
+                buildJsonObject {
+                    put("textProcessing", buildJsonObject { put("summaryTemplateId", normalized) })
+                },
+            )
+            return
+        }
         updateRootKeys("summaryTemplateId" to JsonPrimitiveString(normalized))
     }
 
@@ -347,10 +362,12 @@ class UniffiVocabularyConfigAdapter internal constructor(
             )
         }
         val hotwords = snapshot.hotwordSets
-            .filter { it.enabled }
+            .filter { it.enabled && (unifiedConfig == null || it.id != UNIFIED_HOTWORDS_ID) }
             .flatMap { set -> set.rules.mapNotNull { it.text.trim().takeIf(String::isNotEmpty) } }
             .distinct()
-        val replacements = snapshot.textReplacementSets.filter { it.enabled && it.rules.isNotEmpty() }
+        val replacements = snapshot.textReplacementSets.filter {
+            it.enabled && (unifiedConfig == null || it.id != UNIFIED_REPLACEMENTS_ID) && it.rules.isNotEmpty()
+        }
         return ResolvedVocabularyTerms(
             hotwords = hotwords,
             hotwordsText = hotwords.joinToString("\n").takeIf { it.isNotBlank() },
@@ -390,6 +407,15 @@ class UniffiVocabularyConfigAdapter internal constructor(
         knownProjects: List<KnownProjectRef>,
         transform: (String) -> String,
     ) {
+        if (unifiedConfig != null) {
+            unifiedConfig.updatePortable { current ->
+                buildJsonObject {
+                    put("dictionaryContent", transform(current.dictionaryContent))
+                }
+            }
+            appConfigStore.reload()
+            return
+        }
         mutateWithSnapshot { snapshot ->
             val updatedContent = transform(snapshot.dictionaryContent)
             val parsed = YamlDictionaryCodec.parse(updatedContent, knownProjects)
@@ -408,19 +434,45 @@ class UniffiVocabularyConfigAdapter internal constructor(
     private suspend fun mutateWithSnapshot(
         transform: (VocabularySettingsSnapshot) -> List<Pair<String, kotlinx.serialization.json.JsonElement>>,
     ) {
-        appConfigStore.update { root ->
-            val snapshot = parseVocabularySettings(root)
-            val updates = transform(snapshot)
-            val keys = updates.map { it.first }.toSet()
-            buildJsonObject {
-                root.forEach { (key, value) ->
-                    if (key !in keys) put(key, value)
-                }
-                updates.forEach { (key, value) ->
-                    put(key, value)
+        val runMutation: suspend () -> Unit = {
+            appConfigStore.update { root ->
+                val snapshot = parseVocabularySettings(root)
+                val updates = transform(snapshot)
+                val keys = updates.map { it.first }.toSet()
+                buildJsonObject {
+                    root.forEach { (key, value) ->
+                        if (key !in keys) put(key, value)
+                    }
+                    updates.forEach { (key, value) ->
+                        put(key, value)
+                    }
                 }
             }
         }
+        val repo = unifiedConfig
+        if (repo != null) {
+            repo.withExclusiveAppConfigMutation { runMutation() }
+        } else {
+            runMutation()
+        }
+    }
+
+    private fun mergeLayeredVocabularySettings(
+        base: VocabularySettingsSnapshot,
+        portable: PortableConfigDto,
+        device: DeviceConfigDto,
+    ): VocabularySettingsSnapshot {
+        val layeredContent = portable.dictionaryContent
+        return base.copy(
+            dictionaryContent = layeredContent,
+            polishPresetId = portable.textProcessing.polishPresetId.trim().ifEmpty { base.polishPresetId },
+            polishKeywords = portable.textProcessing.polishKeywords,
+            translationLanguage = device.transcription.translationLanguage.trim()
+                .ifEmpty { base.translationLanguage },
+            summaryEnabled = portable.textProcessing.summaryEnabled,
+            summaryTemplateId = portable.textProcessing.summaryTemplateId.trim()
+                .ifEmpty { base.summaryTemplateId },
+        )
     }
 
     private suspend fun updateRootKeys(vararg pairs: Pair<String, kotlinx.serialization.json.JsonElement>) {
@@ -445,7 +497,8 @@ class UniffiVocabularyConfigAdapter internal constructor(
         val rawContent = root["dictionaryContent"].asStringOrEmpty()
         val unifiedHotwords = hotwordSets.filter { it.id == UNIFIED_HOTWORDS_ID && it.enabled && it.rules.isNotEmpty() }
         val unifiedReplacements = replacementSets.filter { it.id == UNIFIED_REPLACEMENTS_ID && it.enabled && it.rules.isNotEmpty() }
-        val effectiveContent = if (rawContent.isBlank() &&
+        val effectiveContent = if ("dictionaryContent" !in root &&
+            rawContent.isBlank() &&
             (unifiedHotwords.isNotEmpty() || unifiedReplacements.isNotEmpty())
         ) {
             YamlDictionaryCodec.serialize(unifiedHotwords, unifiedReplacements)

@@ -57,9 +57,11 @@ class GeneralDiagnosticsViewModel(
     private val onUpdateCacheCleared: (() -> Unit)? = null,
     private val build: AppBuildInfo? = null,
     private val networkStatus: NetworkStatusPort? = null,
+    deferInitialLoad: Boolean = false,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(GeneralDiagnosticsUiState())
     val state: StateFlow<GeneralDiagnosticsUiState> = mutableState.asStateFlow()
+    private var hasLoadedInitial = false
 
     init {
         viewModelScope.launch {
@@ -67,10 +69,19 @@ class GeneralDiagnosticsViewModel(
                 mutableState.update { it.copy(settings = settings) }
             }
         }
+        if (!deferInitialLoad) {
+            ensureLoaded()
+        }
+    }
+
+    fun ensureLoaded() {
+        if (hasLoadedInitial) return
+        hasLoadedInitial = true
         refresh()
     }
 
     fun refresh() {
+        hasLoadedInitial = true
         refreshNetworkStatus()
         refreshStorage()
         refreshDiagnostics()
@@ -302,6 +313,7 @@ class GeneralDiagnosticsViewModel(
             onUpdateCacheCleared: (() -> Unit)? = null,
             build: AppBuildInfo? = null,
             networkStatus: NetworkStatusPort? = null,
+            deferInitialLoad: Boolean = false,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -317,6 +329,7 @@ class GeneralDiagnosticsViewModel(
                     onUpdateCacheCleared = onUpdateCacheCleared,
                     build = build,
                     networkStatus = networkStatus,
+                    deferInitialLoad = deferInitialLoad,
                 ) as T
             }
         }

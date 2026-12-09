@@ -39,7 +39,11 @@ class VocabularySettingsViewModelTest {
             val workspace = FakeProjectWorkspacePort(
                 listOf(ProjectRecord("p1", "Design", "", "", "", 0L, 0L, 0L)),
             )
-            val vm = VocabularySettingsViewModel(vocab, workspace)
+            val vm = VocabularySettingsViewModel(
+                vocab,
+                workspace,
+                parseDispatcher = mainDispatcherRule.dispatcher,
+            )
             advanceUntilIdle()
 
             vm.addTerm(DictionaryTermInput(text = "Sona", weight = 2.0), DictionaryScopeTarget.Global)
@@ -67,7 +71,10 @@ class VocabularySettingsViewModelTest {
     fun `updates polish presets keyword sets translation language and summary templates`() =
         runTest(mainDispatcherRule.dispatcher) {
             val vocab = FakeVocabularyConfigPort()
-            val vm = VocabularySettingsViewModel(vocab)
+            val vm = VocabularySettingsViewModel(
+                vocab,
+                parseDispatcher = mainDispatcherRule.dispatcher,
+            )
             advanceUntilIdle()
 
             vm.upsertPolishCustomPreset(PolishCustomPreset("p-custom", "Code", "Keep snake_case"))

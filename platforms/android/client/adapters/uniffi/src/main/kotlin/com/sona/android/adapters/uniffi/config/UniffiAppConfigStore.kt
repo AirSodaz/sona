@@ -49,9 +49,7 @@ class UniffiAppConfigStore internal constructor(
     }
 
     internal val configFlow: Flow<JsonObject> = flow {
-        if (state.value == null) {
-            reload()
-        }
+        ensureLoaded()
         state.collect { latest ->
             if (latest != null) {
                 emit(latest)
@@ -59,9 +57,18 @@ class UniffiAppConfigStore internal constructor(
         }
     }
 
-    internal suspend fun current(): JsonObject {
+    internal suspend fun current(): JsonObject = ensureLoaded()
+
+    private suspend fun ensureLoaded(): JsonObject {
         state.value?.let { return it }
-        return reload()
+        return withContext(Dispatchers.IO) {
+            mutex.withLock {
+                state.value?.let { return@withLock it }
+                val loaded = unwrapContainer(loadRootObject()).second
+                state.value = loaded
+                loaded
+            }
+        }
     }
 
     suspend fun reloadConfig() {
@@ -77,39 +84,36 @@ class UniffiAppConfigStore internal constructor(
     }
 
     internal suspend fun update(transform: (JsonObject) -> JsonObject): JsonObject =
-        mutateConfig(notifyLocalChange = true, transform = transform)
-
-    internal suspend fun updateLocalOnly(transform: (JsonObject) -> JsonObject): JsonObject =
-        mutateConfig(notifyLocalChange = false, transform = transform)
-
-    private suspend fun mutateConfig(
-        notifyLocalChange: Boolean,
-        transform: (JsonObject) -> JsonObject,
-    ): JsonObject = withContext(Dispatchers.IO) {
-        val persisted = mutex.withLock {
-            val root = loadRootObject()
-            val (containerKey, inner) = unwrapContainer(root)
-            val updatedInner = transform(inner)
-            val updatedRoot = if (containerKey != null) {
-                buildJsonObject {
-                    root.forEach { (key, value) ->
-                        if (key != containerKey) put(key, value)
-                    }
-                    put(containerKey, updatedInner)
+        withContext(Dispatchers.IO) {
+            var didMutate = false
+            val persisted = mutex.withLock {
+                val root = loadRootObject()
+                val (containerKey, inner) = unwrapContainer(root)
+                val updatedInner = transform(inner)
+                if (updatedInner == inner) {
+                    state.value = inner
+                    return@withLock inner
                 }
-            } else {
+                didMutate = true
+                val updatedRoot = if (containerKey != null) {
+                    buildJsonObject {
+                        root.forEach { (key, value) ->
+                            if (key != containerKey) put(key, value)
+                        }
+                        put(containerKey, updatedInner)
+                    }
+                } else {
+                    updatedInner
+                }
+                bindings.saveConfigJson(appDataDir, updatedRoot.toString())
+                state.value = updatedInner
                 updatedInner
             }
-            bindings.saveConfigJson(appDataDir, updatedRoot.toString())
-            val reloaded = unwrapContainer(loadRootObject()).second
-            state.value = reloaded
-            reloaded
+            if (didMutate) {
+                onLocalChange()
+            }
+            persisted
         }
-        if (notifyLocalChange) {
-            onLocalChange()
-        }
-        persisted
-    }
 
     private fun loadRootObject(): JsonObject {
         val raw = bindings.loadConfigJson(appDataDir)?.trim().orEmpty()

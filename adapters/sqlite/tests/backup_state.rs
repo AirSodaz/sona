@@ -420,6 +420,7 @@ fn restore_dataset(dataset: BackupDataset, import_id: &str) -> BackupRestoreData
         automation: dataset.automation,
         analytics_content: dataset.analytics_content,
         credentials: dataset.credentials,
+        restore_credentials: true,
     }
 }
 
@@ -589,6 +590,12 @@ fn snapshot_and_replace_restore_all_scopes_and_clear_active_tag() {
     fixture
         .db
         .with_rw_transaction(|tx| {
+            tx.execute(
+                "INSERT INTO sync_state (id, vault_id, device_id, preset, scope_json, hlc_physical, hlc_logical)
+                 VALUES (1, 'vault-1', 'dev-1', 'standard', '{}', 100, 0)
+                 ON CONFLICT(id) DO UPDATE SET vault_id = excluded.vault_id",
+                [],
+            )?;
             tx.execute(
                 "INSERT INTO sync_outbox (operation_id, entity_kind, entity_id, field_name, operation_json, created_at) VALUES ('old-op', 'history_item', 'old-item', 'title', '{}', 1)",
                 [],
@@ -844,8 +851,8 @@ fn snapshots_are_consistent_across_main_and_analytics_with_an_independent_writer
         .db
         .with_rw_transaction(|transaction| {
             transaction.execute(
-                "UPDATE app_config SET config = ?1 WHERE id = 1",
-                [json!({"marker": "A"}).to_string()],
+                "UPDATE config_portable SET payload_json = ?1 WHERE id = 1",
+                [json!({"textProcessing": {"polishKeywords": "A"}}).to_string()],
             )?;
             transaction.execute("DELETE FROM analytics.llm_usage", [])?;
             transaction.execute(
@@ -925,8 +932,8 @@ fn snapshots_are_consistent_across_main_and_analytics_with_an_independent_writer
             .unwrap();
         transaction
             .execute(
-                "UPDATE app_config SET config = ?1 WHERE id = 1",
-                [json!({"marker": "B"}).to_string()],
+                "UPDATE config_portable SET payload_json = ?1 WHERE id = 1",
+                [json!({"textProcessing": {"polishKeywords": "B"}}).to_string()],
             )
             .unwrap();
         transaction
@@ -956,7 +963,7 @@ fn snapshots_are_consistent_across_main_and_analytics_with_an_independent_writer
         .unwrap();
     assert!(main_writer_was_blocked);
     assert!(analytics_writer_was_blocked);
-    assert_eq!(snapshot.config["marker"], "A");
+    assert_eq!(snapshot.config["polishKeywords"], "A");
     let analytics: Value = serde_json::from_str(&snapshot.analytics_content).unwrap();
     assert_eq!(analytics[0]["provider"], "A");
 
@@ -965,7 +972,7 @@ fn snapshots_are_consistent_across_main_and_analytics_with_an_independent_writer
     snapshot_worker.join().unwrap();
 
     let after = fresh_snapshot(fixture.root.path());
-    assert_eq!(after.config["marker"], "B");
+    assert_eq!(after.config["polishKeywords"], "B");
     let analytics: Value = serde_json::from_str(&after.analytics_content).unwrap();
     assert_eq!(analytics[0]["provider"], "B");
 }
@@ -1133,6 +1140,59 @@ fn backup_history_contains_only_complete_items() {
             .all(|item| item.status == HistoryItemStatus::Complete)
     );
     assert!(!snapshot.history.items.iter().any(|item| item.id == "draft"));
+}
+
+#[test]
+fn backup_v6_snapshot_excludes_device_config_and_restore_preserves_target_device_config() {
+    use sona_core::config::{AppTheme, DeviceConfig, UnifiedConfigStore};
+
+    let fixture = Fixture::new();
+    let config_store = SqliteConfigStore::new(Arc::clone(&fixture.db));
+    let mut target_device = DeviceConfig::default();
+    target_device.general.theme = AppTheme::Dark;
+    target_device.transcription.language = "ja".to_string();
+    target_device.transcription.translation_language = "en".to_string();
+    target_device.desktop.http_server_enabled = true;
+    config_store.save_device(&target_device, 100).unwrap();
+
+    let snapshot = fixture.repository.snapshot().unwrap();
+    for excluded_device_key in [
+        "theme",
+        "language",
+        "translationLanguage",
+        "httpServerEnabled",
+    ] {
+        assert!(
+            snapshot.config.get(excluded_device_key).is_none(),
+            "backup v6 snapshot must exclude DeviceConfig key {excluded_device_key}"
+        );
+    }
+
+    let mut replacement = snapshot;
+    replacement.config = json!({
+        "configVersion": 5,
+        "theme": "light",
+        "language": "fr",
+        "translationLanguage": "de",
+        "httpServerEnabled": false,
+        "polishKeywords": "restored-portable"
+    });
+    fixture
+        .repository
+        .replace_all(restore_dataset(replacement, "import-v5-compat"))
+        .unwrap();
+
+    let preserved_device = config_store.load_device().unwrap().unwrap();
+    assert_eq!(preserved_device.general.theme, AppTheme::Dark);
+    assert_eq!(preserved_device.transcription.language, "ja");
+    assert_eq!(preserved_device.transcription.translation_language, "en");
+    assert!(preserved_device.desktop.http_server_enabled);
+
+    let restored_portable = config_store.load_portable().unwrap().unwrap();
+    assert_eq!(
+        restored_portable.text_processing.polish_keywords,
+        "restored-portable"
+    );
 }
 
 fn _assert_history_shape_is_owned(_: HistoryBackupSnapshot) {}

@@ -1739,7 +1739,7 @@
       "sync_interval_hint": "存在本地或远端变更时后台轮询与同步的频率。",
       "header_pill_mode_label": "顶部同步状态徽章",
       "header_pill_mode_hint": "设置窗口顶部标题栏中云同步状态指示器的显示方式。",
-      "customize_modules_secrets_count": "自定义同步模块与加密密钥（{{modules}}/8 个模块 · {{creds}}/4 项密钥）",
+      "customize_modules_secrets_count": "自定义同步模块与加密密钥（{{modules}}/7 个模块 · {{creds}}/4 项密钥）",
       "devices_and_activity_title": "同步设备与最近活动日志",
       "devices_and_activity_hint": "{{devices}} 台已登记设备 · {{logs}} 条最近同步记录",
       "devices_list_title": "已登记设备",

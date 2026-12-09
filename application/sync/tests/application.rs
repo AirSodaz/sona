@@ -5,14 +5,13 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use sona_core::ports::time::{ClockError, ClockPort};
 use sona_core::sync::{
-    CredentialCategory, LocalCredentialRecord, SYNC_LEGACY_PROTOCOL_VERSION_V2,
-    SYNC_LEGACY_PROTOCOL_VERSION_V3, SYNC_PROTOCOL_VERSION, StoredCredentialEnvelope,
-    SyncConditionalGetResult, SyncCredentialStorePort, SyncDeleteResult, SyncError,
-    SyncLifecycleState, SyncListPage, SyncLocalRepository, SyncLocalRuntimeState, SyncObject,
-    SyncObjectKey, SyncObjectMetadata, SyncObjectPrefix, SyncObjectStore,
-    SyncObjectStoreCapabilities, SyncOperation, SyncPresetV1, SyncPublishedCheckpoint,
-    SyncPublishedSegment, SyncPutResult, SyncRemoteApplyResult, SyncRemoteSegment,
-    SyncRepositoryFactory, SyncRunResult, SyncScopeConfig, SyncSecretStore,
+    CredentialCategory, LocalCredentialRecord, SYNC_LEGACY_PROTOCOL_VERSION_V3,
+    SYNC_PROTOCOL_VERSION, StoredCredentialEnvelope, SyncConditionalGetResult,
+    SyncCredentialStorePort, SyncDeleteResult, SyncError, SyncLifecycleState, SyncListPage,
+    SyncLocalRepository, SyncLocalRuntimeState, SyncObject, SyncObjectKey, SyncObjectMetadata,
+    SyncObjectPrefix, SyncObjectStore, SyncObjectStoreCapabilities, SyncOperation, SyncPresetV1,
+    SyncPublishedCheckpoint, SyncPublishedSegment, SyncPutResult, SyncRemoteApplyResult,
+    SyncRemoteSegment, SyncRepositoryFactory, SyncRunResult, SyncScopeConfig, SyncSecretStore,
     SyncedCredentialPayload,
 };
 use sona_sqlite::{Database, SqliteSyncRepositoryFactory as RealSqliteSyncRepositoryFactory};
@@ -1559,7 +1558,6 @@ async fn encrypted_pairing_and_single_password_unlock_syncs_credentials_across_d
     );
     assert_eq!(SYNC_PROTOCOL_VERSION, 4);
     assert_eq!(SYNC_LEGACY_PROTOCOL_VERSION_V3, 3);
-    assert_ne!(SYNC_LEGACY_PROTOCOL_VERSION_V2, SYNC_PROTOCOL_VERSION);
 }
 
 #[tokio::test]
@@ -2419,9 +2417,9 @@ async fn pull_first_join_prefers_remote_defaults_and_preserves_distinct_local_it
         .await
         .unwrap();
 
-    // Seed remote setting on dev-a, then push.
+    // Seed remote portable setting and local device setting on dev-a, then push.
     sona_sqlite::SqliteAppConfigAdapter::new(Arc::clone(&db_a), Arc::new(RepositoryClock))
-        .save_config(&serde_json::json!({ "language": "en-US" }))
+        .save_config(&serde_json::json!({ "language": "en-US", "polishKeywords": "remote-term" }))
         .unwrap();
     app_a
         .run_with_trigger(sona_core::sync::SyncActivityTrigger::Manual)
@@ -2450,19 +2448,21 @@ async fn pull_first_join_prefers_remote_defaults_and_preserves_distinct_local_it
         .await
         .unwrap();
 
-    // Pull-first join pulled dev-a's state before seeding dev-b's pre-existing settings defaults.
+    // Pull-first join pulled dev-a's portable state without clobbering dev-b's device-local language.
     let conflicts = app_b.list_conflicts().unwrap();
     assert_eq!(
         conflicts.len(),
         0,
         "Pull-first join must not generate spurious setting conflicts on fresh join"
     );
+    let payload_b = config_b.load_app_config_payload().unwrap().unwrap();
     assert_eq!(
-        config_b
-            .load_app_config_payload()
-            .unwrap()
-            .and_then(|v| v.get("language").cloned()),
-        Some(serde_json::json!("en-US"))
+        payload_b.get("language").cloned(),
+        Some(serde_json::json!("zh-CN"))
+    );
+    assert_eq!(
+        payload_b.get("polishKeywords").cloned(),
+        Some(serde_json::json!("remote-term"))
     );
 }
 
@@ -3094,4 +3094,264 @@ async fn remove_device_propagates_manifest_revocation_failure() {
         err.to_string().contains("manifest changed concurrently"),
         "expected manifest revocation error to propagate, got: {err}"
     );
+}
+
+#[tokio::test]
+async fn cross_platform_pairing_multifield_credentials_dictionary_and_offline_conflict_roundtrip() {
+    use sona_core::config::{
+        AppTheme, DeviceConfig, MediaServerMetadata, MediaServerType, PortableConfig,
+    };
+    use sona_core::sync::SyncConflictResolution;
+    use sona_sqlite::SqliteUnifiedConfigAdapter;
+    use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+
+    struct ConfigurableClock(Arc<AtomicU64>);
+    impl ClockPort for ConfigurableClock {
+        fn now_ms(&self) -> Result<u64, ClockError> {
+            Ok(self.0.load(AtomicOrdering::SeqCst))
+        }
+    }
+
+    let desktop_time = Arc::new(AtomicU64::new(1_000));
+    let android_time = Arc::new(AtomicU64::new(1_000));
+    let desktop_clock = Arc::new(ConfigurableClock(Arc::clone(&desktop_time)));
+    let android_clock = Arc::new(ConfigurableClock(Arc::clone(&android_time)));
+
+    let store = Arc::new(MemoryStore::default());
+    let providers = SyncProviderRegistry::new([Arc::new(TestProviderFactory {
+        store: store.clone(),
+    }) as Arc<dyn SyncProviderFactory>]);
+    let provider_input = SyncProviderInput {
+        provider_id: "test".to_string(),
+        configuration: serde_json::json!({
+            "serverUrl": "https://dav.example.com/",
+            "remoteRoot": "Sona",
+            "username": "alice",
+            "password": "provider-secret",
+        }),
+    };
+
+    let db_desktop = Arc::new(Database::open_in_memory().unwrap());
+    let cfg_desktop =
+        SqliteUnifiedConfigAdapter::new(Arc::clone(&db_desktop), desktop_clock.clone());
+    let mut desktop_device = DeviceConfig::default();
+    desktop_device.general.theme = AppTheme::Dark;
+    desktop_device.transcription.language = "ja".to_string();
+    desktop_device.transcription.translation_language = "en".to_string();
+    desktop_device.engine_selections.llm_active_provider = Some("local-ollama".to_string());
+    cfg_desktop.save_device(desktop_device).unwrap();
+
+    let desktop_portable = PortableConfig {
+        dictionary_content: "# Team Header\n- DeepSeek :2.0\n- k8s -> Kubernetes\n\nprojects:\n  Voice Typing (id:voice-typing):\n    - QuickDictation\n"
+            .to_string(),
+        media_servers: sona_core::config::MediaServersPortableConfig {
+            servers: vec![MediaServerMetadata {
+                id: "emby-home".to_string(),
+                name: "Home Emby".to_string(),
+                server_type: MediaServerType::Emby,
+                server_url: "https://emby.example.com".to_string(),
+                username: None,
+                admin_user_id: None,
+                allow_invalid_certs: false,
+                created_at: 0,
+                updated_at: 0,
+            }],
+            active_media_server_id: Some("emby-home".to_string()),
+        },
+        ..Default::default()
+    };
+    cfg_desktop.save_portable(desktop_portable).unwrap();
+
+    let cred_desktop = Arc::new(MemoryCredentialPort::default());
+    cred_desktop.records.lock().unwrap().insert(
+        "asr_online::volcengine".to_string(),
+        LocalCredentialRecord {
+            entity_id: "asr_online::volcengine".to_string(),
+            payload: SyncedCredentialPayload {
+                category: CredentialCategory::AsrOnline,
+                target_id: "volcengine".to_string(),
+                fields: BTreeMap::from([
+                    ("apiKey".to_string(), "volc-api".to_string()),
+                    ("appKey".to_string(), "volc-app".to_string()),
+                    ("accessKey".to_string(), "volc-access".to_string()),
+                ]),
+                updated_at_ms: 1_000,
+            },
+        },
+    );
+
+    let desktop = SyncApplication::new(
+        Arc::new(MemoryConfigStore::default()),
+        Arc::new(RealSqliteSyncRepositoryFactory::new(
+            Arc::clone(&db_desktop),
+            desktop_clock.clone(),
+        )),
+        providers.clone(),
+        Arc::new(MemorySecretStore::default()),
+        Arc::new(FixedEnvironment::new(["vault-cross-e2e", "dev-desktop"])),
+    )
+    .with_credential_store(cred_desktop.clone());
+
+    desktop
+        .create(
+            provider_input.clone(),
+            SyncPresetV1::Full,
+            TEST_MASTER_PASSWORD,
+            false,
+        )
+        .await
+        .unwrap();
+
+    let pairing_bundle = desktop
+        .create_pairing_bundle(PairingSecretMode::Pin, true, None)
+        .await
+        .unwrap();
+    let pairing_pin = pairing_bundle.pin.as_deref().unwrap();
+
+    let db_android = Arc::new(Database::open_in_memory().unwrap());
+    let cfg_android =
+        SqliteUnifiedConfigAdapter::new(Arc::clone(&db_android), android_clock.clone());
+    let mut android_device = DeviceConfig::default();
+    android_device.general.theme = AppTheme::Light;
+    android_device.transcription.language = "zh-CN".to_string();
+    android_device.transcription.translation_language = "zh-CN".to_string();
+    android_device.engine_selections.llm_active_provider = Some("openai".to_string());
+    cfg_android.save_device(android_device).unwrap();
+
+    let cred_android = Arc::new(MemoryCredentialPort::default());
+    let android = SyncApplication::new(
+        Arc::new(MemoryConfigStore::default()),
+        Arc::new(RealSqliteSyncRepositoryFactory::new(
+            Arc::clone(&db_android),
+            android_clock.clone(),
+        )),
+        providers,
+        Arc::new(MemorySecretStore::default()),
+        Arc::new(FixedEnvironment::new(["dev-android"])),
+    )
+    .with_credential_store(cred_android.clone());
+
+    android
+        .join_with_pairing_token(
+            &pairing_bundle.token,
+            pairing_pin,
+            None,
+            Some(SyncScopeConfig::from_preset(SyncPresetV1::Full)),
+        )
+        .await
+        .unwrap();
+
+    // 1. Multi-field ASR credentials synced losslessly without dropping fields
+    let android_volc = cred_android
+        .records
+        .lock()
+        .unwrap()
+        .get("asr_online::volcengine")
+        .cloned()
+        .expect("volcengine multi-field credential must sync to Android");
+    assert_eq!(
+        android_volc
+            .payload
+            .fields
+            .get("apiKey")
+            .map(String::as_str),
+        Some("volc-api")
+    );
+    assert_eq!(
+        android_volc
+            .payload
+            .fields
+            .get("appKey")
+            .map(String::as_str),
+        Some("volc-app")
+    );
+    assert_eq!(
+        android_volc
+            .payload
+            .fields
+            .get("accessKey")
+            .map(String::as_str),
+        Some("volc-access")
+    );
+
+    // 2. Portable config (dictionaryContent + mediaServers) & Library unified sets reconciled on Android,
+    //    while Android's DeviceConfig stays completely isolated.
+    let android_portable = cfg_android.load_portable().unwrap();
+    assert!(
+        android_portable
+            .dictionary_content
+            .contains("- DeepSeek :2.0")
+    );
+    assert_eq!(
+        android_portable
+            .media_servers
+            .active_media_server_id
+            .as_deref(),
+        Some("emby-home")
+    );
+    let android_device_after = cfg_android.load_device().unwrap();
+    assert_eq!(android_device_after.general.theme, AppTheme::Light);
+    assert_eq!(android_device_after.transcription.language, "zh-CN");
+    assert_eq!(
+        android_device_after
+            .engine_selections
+            .llm_active_provider
+            .as_deref(),
+        Some("openai")
+    );
+
+    // Zero ping-pong outbox after remote apply
+    assert_eq!(android.status().await.unwrap().pending_operation_count, 0);
+
+    // 3. Offline concurrent edits on dictionaryContent -> conflict -> UseConflicting reconciles Library + Portable
+    desktop_time.store(5_000, AtomicOrdering::SeqCst);
+    let mut d_edit = cfg_desktop.load_portable().unwrap();
+    d_edit.dictionary_content = "- DesktopWinningWord".to_string();
+    cfg_desktop.save_portable(d_edit).unwrap();
+    desktop.run().await.unwrap();
+
+    android_time.store(2_000, AtomicOrdering::SeqCst);
+    let mut a_edit = cfg_android.load_portable().unwrap();
+    a_edit.dictionary_content = "- AndroidConflictingWord\n- typo -> FixedTypo".to_string();
+    cfg_android.save_portable(a_edit).unwrap();
+
+    android.run().await.unwrap();
+    let conflicts = android.list_conflicts().unwrap();
+    let dict_conflict = conflicts
+        .iter()
+        .find(|c| c.entity.id == "app-config::dictionaryContent")
+        .expect("concurrent dictionaryContent edit should produce conflict");
+
+    android
+        .resolve_conflict(
+            &dict_conflict.conflict_id,
+            SyncConflictResolution::UseConflicting,
+        )
+        .unwrap();
+
+    let resolved_portable = cfg_android.load_portable().unwrap();
+    assert_eq!(
+        resolved_portable.dictionary_content,
+        "- AndroidConflictingWord\n- typo -> FixedTypo"
+    );
+    let sqlite_android = sona_sqlite::SqliteAppConfigAdapter::new(
+        Arc::clone(&db_android),
+        Arc::new(RepositoryClock),
+    );
+    let app_json = sqlite_android.load_config().unwrap().unwrap();
+    let unified_hw = app_json["hotwordSets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "unified-hotwords")
+        .unwrap();
+    assert_eq!(unified_hw["rules"][0]["text"], "AndroidConflictingWord");
+    let unified_rep = app_json["textReplacementSets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "unified-replacements")
+        .unwrap();
+    assert_eq!(unified_rep["rules"][0]["from"], "typo");
+    assert_eq!(unified_rep["rules"][0]["to"], "FixedTypo");
 }

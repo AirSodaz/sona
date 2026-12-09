@@ -16,7 +16,6 @@ import type {
   ModelConfig,
   OnlineAsrProviderConfig,
   OnlineAsrProviderId,
-  TextReplacementRuleSet,
 } from '../types/config';
 import type { ModelCatalogSnapshot, ModelInfo } from '../types/modelCatalog';
 import type { EffectivePipelineSnapshot, ProjectPipelineConfig } from '../types/project';
@@ -31,8 +30,9 @@ import {
   scenarioModelFieldKey,
 } from '../utils/scenarioModels';
 import {
-  getTermsForProject,
-  parseYamlDictionary,
+  hasDictionaryTerms,
+  resolveEffectiveHotwordsList,
+  resolveEffectiveTextReplacementSets,
   VOICE_TYPING_SCOPE_ID,
 } from '../utils/yamlDictionaryParser';
 import { modelService, PRESET_MODELS_MAP } from './modelService';
@@ -137,34 +137,13 @@ export class AsrConfigService {
     config: AppConfig,
     slot?: AsrSelectionSlot
   ): TranscriptPostprocessOptions => {
-    if (config.dictionaryContent?.trim()) {
-      const parsed = parseYamlDictionary(config.dictionaryContent);
-      const projectId = slot === 'voiceTyping' ? VOICE_TYPING_SCOPE_ID : undefined;
-      const terms = getTermsForProject(parsed, projectId);
-      const textReplacementSets: TextReplacementRuleSet[] = [];
-
-      if (terms.replacements.length > 0) {
-        textReplacementSets.push({
-          id: 'unified-dictionary-replacements',
-          name: 'Unified Dictionary',
-          enabled: true,
-          ignoreCase: false,
-          rules: terms.replacements.map((r, i) => ({
-            id: `rep_${i}`,
-            from: r.from,
-            to: r.to,
-          })),
-        });
-      }
-
-      return {
-        textReplacementSets,
-        dropFinalDotSegments: true,
-      };
-    }
-
+    const projectId = slot === 'voiceTyping' ? VOICE_TYPING_SCOPE_ID : undefined;
     return {
-      textReplacementSets: config.textReplacementSets || [],
+      textReplacementSets: resolveEffectiveTextReplacementSets(
+        config.dictionaryContent,
+        config.textReplacementSets,
+        projectId
+      ),
       dropFinalDotSegments: true,
     };
   };
@@ -643,18 +622,12 @@ export class AsrConfigService {
   };
 
   private buildHotwords = (config: AppConfig, slot?: AsrSelectionSlot): string | null => {
-    if (config.dictionaryContent?.trim()) {
-      const parsed = parseYamlDictionary(config.dictionaryContent);
-      const projectId = slot === 'voiceTyping' ? VOICE_TYPING_SCOPE_ID : undefined;
-      const terms = getTermsForProject(parsed, projectId);
-      return terms.hotwords.length > 0 ? terms.hotwords.join(',') : null;
-    }
-
-    const words =
-      config.hotwordSets
-        ?.filter((set) => set.enabled)
-        .flatMap((set) => set.rules.map((rule) => rule.text.trim()))
-        .filter(Boolean) ?? [];
+    const projectId = slot === 'voiceTyping' ? VOICE_TYPING_SCOPE_ID : undefined;
+    const words = resolveEffectiveHotwordsList(
+      config.dictionaryContent,
+      config.hotwordSets,
+      projectId
+    );
     return words.length > 0 ? words.join(',') : null;
   };
 
@@ -664,17 +637,15 @@ export class AsrConfigService {
     projectId?: string | null,
     projectName?: string
   ): string | null => {
-    if (config.dictionaryContent?.trim()) {
-      const parsed = parseYamlDictionary(config.dictionaryContent);
-      const terms = getTermsForProject(parsed, projectId, projectName);
-      return terms.hotwords.length > 0 ? terms.hotwords.join(',') : null;
+    const baseWords = resolveEffectiveHotwordsList(
+      config.dictionaryContent,
+      config.hotwordSets,
+      projectId,
+      projectName
+    );
+    if (hasDictionaryTerms(config.dictionaryContent)) {
+      return baseWords.length > 0 ? baseWords.join(',') : null;
     }
-
-    const baseWords =
-      config.hotwordSets
-        ?.filter((set) => set.enabled)
-        .flatMap((set) => set.rules.map((rule) => rule.text.trim()))
-        .filter(Boolean) ?? [];
 
     const customTerms = pipeline?.customTerms ?? [];
     const pipelineWords: string[] = [];

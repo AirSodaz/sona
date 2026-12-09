@@ -3,7 +3,6 @@ use std::sync::Arc;
 
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::Value;
-use sona_core::config::is_credential_field_key;
 use sona_core::history::transcript_payload::{
     canonicalize_history_transcript_segments, normalize_history_transcript_segments,
 };
@@ -294,6 +293,7 @@ impl SqliteSyncRepository {
                 seed_user_content_baseline_for_scope_in_transaction(&transaction, scope, now_ms)?;
                 let mut remote_operation_count = 0_u64;
                 let mut projected_conflict_count = 0_u64;
+                let mut tracker = DictionaryReconcileTracker::default();
                 for segment in remote_segments {
                     remote_operation_count = remote_operation_count.saturating_add(
                         u64::try_from(segment.operations.len()).unwrap_or(u64::MAX),
@@ -303,10 +303,12 @@ impl SqliteSyncRepository {
                         Some(scope),
                         segment,
                         now_ms,
+                        &mut tracker,
                     )?;
                     projected_conflict_count =
                         projected_conflict_count.saturating_add(applied.conflict_count);
                 }
+                reconcile_dictionary_after_remote_apply(&transaction, &tracker, now_ms, false)?;
                 seed_local_diff_after_join_in_transaction(&transaction, scope)?;
                 let local_operation_count =
                     transaction.query_row("SELECT COUNT(*) FROM sync_outbox", [], |row| {
@@ -451,6 +453,7 @@ impl SqliteSyncRepository {
                 match resolution {
                     SyncConflictResolution::KeepCurrent => {}
                     SyncConflictResolution::UseConflicting => {
+                        let mut tracker = DictionaryReconcileTracker::default();
                         if !conflict.entity_snapshot.is_empty() {
                             let mut ops = conflict.entity_snapshot.clone();
                             let loser_key = (
@@ -487,6 +490,9 @@ impl SqliteSyncRepository {
                                     None,
                                 )?;
                                 let applied = apply_domain_operation(transaction, &op)?;
+                                if applied {
+                                    tracker.record(&op);
+                                }
                                 if !applied || op.entity.kind == SyncEntityKind::CredentialProfile {
                                     let kind_json = entity_kind_json(op.entity.kind)?;
                                     let field_name = operation_field(&op.kind);
@@ -508,6 +514,9 @@ impl SqliteSyncRepository {
                                 None,
                             )?;
                             let applied = apply_domain_operation(transaction, &conflict.loser)?;
+                            if applied {
+                                tracker.record(&conflict.loser);
+                            }
                             if !applied
                                 || conflict.loser.entity.kind == SyncEntityKind::CredentialProfile
                             {
@@ -521,6 +530,12 @@ impl SqliteSyncRepository {
                                 )?;
                             }
                         }
+                        reconcile_dictionary_after_remote_apply(
+                            transaction,
+                            &tracker,
+                            resolved_at_ms,
+                            true,
+                        )?;
                     }
                     SyncConflictResolution::KeepBoth => {
                         preserve_conflicting_transcript_snapshot(
@@ -591,6 +606,7 @@ impl SqliteSyncRepository {
                     }
                 }
 
+                let prev_scope = SyncScopeConfig::from_preset(current);
                 let next_scope = SyncScopeConfig::from_preset(next);
                 transaction.execute(
                     "UPDATE sync_state
@@ -605,6 +621,11 @@ impl SqliteSyncRepository {
                 if !shrinking {
                     if current == SyncPresetV1::Content && next != SyncPresetV1::Content {
                         crate::config_store::seed_sync_config_baseline_in_transaction(transaction)?;
+                    } else if current != SyncPresetV1::Content && next != SyncPresetV1::Content {
+                        crate::config_store::seed_missing_sync_config_baseline_in_transaction(
+                            transaction,
+                            &prev_scope,
+                        )?;
                     }
                     if current != SyncPresetV1::Full && next == SyncPresetV1::Full {
                         crate::automation::seed_sync_automation_baseline_in_transaction(
@@ -947,6 +968,7 @@ fn sync_entities_excluded_by_preset(
     transaction: &Transaction<'_>,
     next: SyncPresetV1,
 ) -> Result<BTreeSet<(SyncEntityKind, String)>, DatabaseError> {
+    let next_scope = SyncScopeConfig::from_preset(next);
     let mut statement = transaction.prepare_cached(
         "SELECT DISTINCT entity_kind, entity_id
          FROM sync_entity_versions
@@ -959,7 +981,12 @@ fn sync_entities_excluded_by_preset(
     for row in rows {
         let (kind_json, entity_id) = row?;
         let kind: SyncEntityKind = serde_json::from_str(&kind_json)?;
-        if !preset_allows(next, kind) {
+        if kind == SyncEntityKind::Setting
+            && sona_core::config::is_retired_setting_entity_id(&entity_id)
+        {
+            continue;
+        }
+        if !entity_field_allowed_for_scope(&next_scope, kind, &entity_id, DELETE_FIELD) {
             entities.insert((kind, entity_id));
         }
     }
@@ -975,7 +1002,6 @@ fn seed_sync_baseline_for_scope_in_transaction(
     if scope.vocabularies
         || scope.templates_and_prompts
         || scope.speaker_profiles
-        || scope.general_settings
         || scope.ai_and_asr_configs
         || scope.media_servers
     {
@@ -1012,7 +1038,6 @@ fn seed_local_diff_after_join_in_transaction(
     if scope.vocabularies
         || scope.templates_and_prompts
         || scope.speaker_profiles
-        || scope.general_settings
         || scope.ai_and_asr_configs
         || scope.media_servers
     {
@@ -1184,13 +1209,16 @@ fn materialize_newly_enabled_remote_versions(
     ops_to_apply.sort_by_key(|op| {
         (
             entity_dependency_rank(op.entity.kind),
+            setting_dependency_rank(op),
             op.entity.kind,
             op.entity.id.clone(),
             operation_field(&op.kind).to_string(),
         )
     });
+    let mut tracker = DictionaryReconcileTracker::default();
     for op in ops_to_apply {
         if apply_domain_operation(transaction, &op)? {
+            tracker.record(&op);
             let kind_json = entity_kind_json(op.entity.kind)?;
             let field_name = operation_field(&op.kind);
             transaction.execute(
@@ -1201,6 +1229,12 @@ fn materialize_newly_enabled_remote_versions(
             )?;
         }
     }
+    reconcile_dictionary_after_remote_apply(
+        transaction,
+        &tracker,
+        self_clock_fallback_ms(transaction),
+        false,
+    )?;
     Ok(())
 }
 
@@ -1215,9 +1249,7 @@ fn seed_missing_baseline_for_newly_enabled_scope(
     let config_newly_enabled = (!prev_scope.vocabularies && next_scope.vocabularies)
         || (!prev_scope.templates_and_prompts && next_scope.templates_and_prompts)
         || (!prev_scope.speaker_profiles && next_scope.speaker_profiles)
-        || (!prev_scope.general_settings && next_scope.general_settings)
         || (!prev_scope.ai_and_asr_configs && next_scope.ai_and_asr_configs)
-        || (!prev_scope.sync_active_engine_selections && next_scope.sync_active_engine_selections)
         || (!prev_scope.media_servers && next_scope.media_servers);
     let automation_newly_enabled = !prev_scope.automation_rules && next_scope.automation_rules;
 
@@ -2282,6 +2314,7 @@ impl SyncLocalRepository for SqliteSyncRepository {
                 operations.sort_by_key(|operation| {
                     (
                         entity_dependency_rank(operation.entity.kind),
+                        setting_dependency_rank(operation),
                         operation.entity.kind,
                         operation.entity.id.clone(),
                         operation_field(&operation.kind).to_string(),
@@ -2325,7 +2358,16 @@ impl SyncLocalRepository for SqliteSyncRepository {
         let now_ms = self.clock.now_ms()?;
         self.db
             .with_rw_transaction(|transaction| {
-                apply_remote_segment_in_transaction(transaction, None, segment, now_ms)
+                let mut tracker = DictionaryReconcileTracker::default();
+                let applied = apply_remote_segment_in_transaction(
+                    transaction,
+                    None,
+                    segment,
+                    now_ms,
+                    &mut tracker,
+                )?;
+                reconcile_dictionary_after_remote_apply(transaction, &tracker, now_ms, false)?;
+                Ok(applied)
             })
             .map_err(sync_database_error)
     }
@@ -2338,7 +2380,16 @@ impl SyncLocalRepository for SqliteSyncRepository {
         let now_ms = self.clock.now_ms()?;
         self.db
             .with_rw_transaction(|transaction| {
-                apply_remote_segment_in_transaction(transaction, Some(scope), segment, now_ms)
+                let mut tracker = DictionaryReconcileTracker::default();
+                let applied = apply_remote_segment_in_transaction(
+                    transaction,
+                    Some(scope),
+                    segment,
+                    now_ms,
+                    &mut tracker,
+                )?;
+                reconcile_dictionary_after_remote_apply(transaction, &tracker, now_ms, false)?;
+                Ok(applied)
             })
             .map_err(sync_database_error)
     }
@@ -2355,16 +2406,19 @@ impl SyncLocalRepository for SqliteSyncRepository {
         self.db
             .with_rw_transaction(|transaction| {
                 let mut total = SyncRemoteApplyResult::default();
+                let mut tracker = DictionaryReconcileTracker::default();
                 for segment in segments {
                     let applied = apply_remote_segment_in_transaction(
                         transaction,
                         Some(scope),
                         segment,
                         now_ms,
+                        &mut tracker,
                     )?;
                     total.applied_operation_count += applied.applied_operation_count;
                     total.conflict_count += applied.conflict_count;
                 }
+                reconcile_dictionary_after_remote_apply(transaction, &tracker, now_ms, false)?;
                 Ok(total)
             })
             .map_err(sync_database_error)
@@ -2518,11 +2572,203 @@ impl SqliteSyncRepository {
     }
 }
 
+#[derive(Default)]
+struct DictionaryReconcileTracker {
+    dictionary_content_changed: bool,
+    dictionary_content_version: Option<SyncVersion>,
+    unified_vocabulary_changed: bool,
+    unified_vocabulary_version: Option<SyncVersion>,
+    unified_hotwords_deleted: bool,
+    unified_replacements_deleted: bool,
+}
+
+fn update_max_version(slot: &mut Option<SyncVersion>, candidate: &SyncVersion) {
+    if slot.as_ref().is_none_or(|current| candidate > current) {
+        *slot = Some(candidate.clone());
+    }
+}
+
+impl DictionaryReconcileTracker {
+    fn record(&mut self, operation: &SyncOperation) {
+        match operation.entity.kind {
+            SyncEntityKind::Setting if operation.entity.id == "app-config::dictionaryContent" => {
+                self.dictionary_content_changed = true;
+                update_max_version(&mut self.dictionary_content_version, &operation.version);
+            }
+            SyncEntityKind::VocabularySet => {
+                if operation.entity.id == "hotword::unified-hotwords" {
+                    self.unified_vocabulary_changed = true;
+                    update_max_version(&mut self.unified_vocabulary_version, &operation.version);
+                    if matches!(operation.kind, SyncOperationKind::DeleteEntity) {
+                        self.unified_hotwords_deleted = true;
+                    }
+                } else if operation.entity.id == "text_replacement::unified-replacements" {
+                    self.unified_vocabulary_changed = true;
+                    update_max_version(&mut self.unified_vocabulary_version, &operation.version);
+                    if matches!(operation.kind, SyncOperationKind::DeleteEntity) {
+                        self.unified_replacements_deleted = true;
+                    }
+                }
+            }
+            SyncEntityKind::VocabularyRule
+                if operation
+                    .entity
+                    .id
+                    .starts_with("hotword::unified-hotwords::")
+                    || operation
+                        .entity
+                        .id
+                        .starts_with("text_replacement::unified-replacements::") =>
+            {
+                self.unified_vocabulary_changed = true;
+                update_max_version(&mut self.unified_vocabulary_version, &operation.version);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn self_clock_fallback_ms(transaction: &Transaction<'_>) -> u64 {
+    transaction
+        .query_row(
+            "SELECT hlc_physical FROM sync_state WHERE id = 1",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .ok()
+        .and_then(|v| u64::try_from(v).ok())
+        .unwrap_or(0)
+}
+
+fn reconcile_dictionary_after_remote_apply(
+    transaction: &Transaction<'_>,
+    tracker: &DictionaryReconcileTracker,
+    now_ms: u64,
+    record_derived_to_outbox: bool,
+) -> Result<(), DatabaseError> {
+    if !tracker.dictionary_content_changed && !tracker.unified_vocabulary_changed {
+        return Ok(());
+    }
+
+    let updated_at = if record_derived_to_outbox {
+        i64::try_from(now_ms).unwrap_or(i64::MAX)
+    } else {
+        transaction
+            .query_row(
+                "SELECT updated_at FROM config_portable WHERE id = 1",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?
+            .or_else(|| {
+                transaction
+                    .query_row(
+                        "SELECT updated_at FROM app_config WHERE id = 1",
+                        [],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .ok()
+            })
+            .unwrap_or_else(|| i64::try_from(now_ms).unwrap_or(0))
+    };
+
+    let same_device_same_ms_as_dict = match (
+        tracker.dictionary_content_version.as_ref(),
+        tracker.unified_vocabulary_version.as_ref(),
+    ) {
+        (Some(dict_ver), Some(vocab_ver)) => {
+            dict_ver.device_id == vocab_ver.device_id
+                && dict_ver.clock.physical_ms == vocab_ver.clock.physical_ms
+        }
+        _ => false,
+    };
+    let prefer_library_over_dictionary = tracker.unified_vocabulary_changed
+        && (!tracker.dictionary_content_changed
+            || (!same_device_same_ms_as_dict
+                && tracker.unified_vocabulary_version.as_ref()
+                    > tracker.dictionary_content_version.as_ref()));
+
+    if !prefer_library_over_dictionary {
+        let portable = crate::config_store::layered::load_portable_or_default_in_tx(transaction)?;
+        let previous_library = crate::config_store::library::load(transaction)?;
+        let mut library = previous_library.clone();
+        if sona_core::vocabulary::reconcile_library_from_dictionary(
+            &mut library,
+            &portable.dictionary_content,
+        ) {
+            crate::config_store::library::replace_hotword_and_replacement_sets(
+                transaction,
+                &library.hotword_sets,
+                &library.text_replacement_sets,
+                updated_at,
+            )?;
+            let device = crate::config_store::layered::load_device_or_default_in_tx(transaction)?;
+            crate::config_store::layered::sync_shadow_from_layered_in_tx(
+                transaction,
+                &portable,
+                &device,
+                updated_at,
+                None,
+            )?;
+            if record_derived_to_outbox {
+                crate::config_store::record_library_sync(
+                    transaction,
+                    &previous_library,
+                    &library,
+                    updated_at,
+                    None,
+                )?;
+            }
+        }
+        return Ok(());
+    }
+
+    let previous_portable = crate::config_store::layered::load_portable_in_tx(transaction)?;
+    let mut portable = previous_portable
+        .clone()
+        .unwrap_or_else(sona_core::config::PortableConfig::default_seeded);
+    let library = crate::config_store::library::load(transaction)?;
+    if let Some(next_content) =
+        sona_core::vocabulary::reconcile_dictionary_from_library_with_deletes(
+            &portable.dictionary_content,
+            &library,
+            tracker.unified_hotwords_deleted,
+            tracker.unified_replacements_deleted,
+        )
+    {
+        portable.dictionary_content = next_content;
+        portable
+            .normalize_and_validate()
+            .map_err(|err| DatabaseError::Internal(err.to_string()))?;
+        crate::config_store::layered::save_portable_in_tx(transaction, &portable, updated_at)?;
+        let device = crate::config_store::layered::load_device_or_default_in_tx(transaction)?;
+        crate::config_store::layered::sync_shadow_from_layered_in_tx(
+            transaction,
+            &portable,
+            &device,
+            updated_at,
+            None,
+        )?;
+        if record_derived_to_outbox {
+            crate::config_store::record_portable_config_sync_from_model(
+                transaction,
+                previous_portable.as_ref(),
+                &portable,
+                updated_at,
+                None,
+            )?;
+        }
+    }
+
+    Ok(())
+}
+
 fn apply_remote_segment_in_transaction(
     transaction: &Transaction<'_>,
     explicit_scope: Option<&SyncScopeConfig>,
     segment: &SyncRemoteSegment,
     local_now_ms: u64,
+    tracker: &mut DictionaryReconcileTracker,
 ) -> Result<SyncRemoteApplyResult, DatabaseError> {
     let (preset_str, scope_json): (String, Option<String>) = transaction.query_row(
         "SELECT preset, scope_json FROM sync_state WHERE id = 1",
@@ -2550,7 +2796,12 @@ fn apply_remote_segment_in_transaction(
     }
 
     let mut ordered_operations = segment.operations.clone();
-    ordered_operations.sort_by_key(|operation| entity_dependency_rank(operation.entity.kind));
+    ordered_operations.sort_by_key(|operation| {
+        (
+            entity_dependency_rank(operation.entity.kind),
+            setting_dependency_rank(operation),
+        )
+    });
 
     let mut result = SyncRemoteApplyResult::default();
     for operation in ordered_operations {
@@ -2619,6 +2870,7 @@ fn apply_remote_segment_in_transaction(
         )?;
         if domain_changed {
             result.applied_operation_count += 1;
+            tracker.record(&operation);
         }
     }
     observe_remote_clocks(transaction, &segment.operations, local_now_ms)?;
@@ -2891,6 +3143,17 @@ fn load_entity_version(
         load_entity_version_with_state(transaction, entity_kind, entity_id, field_name)?
             .map(|(op, _, _)| op),
     )
+}
+
+pub(crate) fn has_active_setting_value_in_tx(
+    transaction: &Transaction<'_>,
+    entity_id: &str,
+) -> Result<bool, DatabaseError> {
+    let kind_json = entity_kind_json(SyncEntityKind::Setting)?;
+    if load_entity_version(transaction, &kind_json, entity_id, DELETE_FIELD)?.is_some() {
+        return Ok(false);
+    }
+    Ok(load_entity_version(transaction, &kind_json, entity_id, "value")?.is_some())
 }
 
 fn load_entity_version_with_state(
@@ -3328,6 +3591,17 @@ fn entity_dependency_rank(kind: SyncEntityKind) -> u8 {
     }
 }
 
+fn setting_dependency_rank(operation: &SyncOperation) -> u8 {
+    if operation.entity.kind != SyncEntityKind::Setting {
+        return 0;
+    }
+    match operation.entity.id.as_str() {
+        "app-config::mediaServers" => 0,
+        "app-config::activeMediaServerId" => 2,
+        _ => 1,
+    }
+}
+
 fn operation_allowed_for_scope(scope: &SyncScopeConfig, operation: &SyncOperation) -> bool {
     let field = operation_field(&operation.kind);
     entity_field_allowed_for_scope(scope, operation.entity.kind, &operation.entity.id, field)
@@ -3662,10 +3936,7 @@ fn apply_domain_field(
         SyncEntityKind::TranscriptSnapshot => {
             apply_transcript_snapshot_field(transaction, entity_id, field, value)
         }
-        SyncEntityKind::Setting => {
-            apply_app_config_field(transaction, entity_id, field, value)?;
-            Ok(true)
-        }
+        SyncEntityKind::Setting => apply_app_config_field(transaction, entity_id, field, value),
         SyncEntityKind::SummaryTemplate => {
             apply_simple_record_field(
                 transaction,
@@ -3925,276 +4196,160 @@ fn apply_app_config_field(
     entity_id: &str,
     field: &str,
     value: &Value,
-) -> Result<(), DatabaseError> {
-    if retired_setting_entity_key(entity_id).is_some() {
+) -> Result<bool, DatabaseError> {
+    if sona_core::config::is_retired_setting_entity_id(entity_id) {
         require_field(field, "value")?;
-        return Ok(());
+        return Ok(true);
     }
     let Some(setting_key) = portable_setting_entity_key(entity_id) else {
-        return unsupported_field(SyncEntityKind::Setting, field);
+        return unsupported_field(SyncEntityKind::Setting, field).map(|()| false);
     };
     require_field(field, "value")?;
-    let current = transaction
-        .query_row("SELECT config FROM app_config WHERE id = 1", [], |row| {
-            row.get::<_, String>(0)
-        })
+
+    let mut portable = crate::config_store::layered::load_portable_or_default_in_tx(transaction)?;
+    if let Some(entry) = sona_core::config::find_portable_entry_by_entity_id(entity_id) {
+        if let Err(err) = (entry.apply)(&mut portable, value) {
+            log::warn!(
+                "[Sync] Skipping invalid remote setting '{entity_id}' to avoid cursor deadlock: {err}"
+            );
+            return Ok(false);
+        }
+        if entity_id == "app-config::mediaServers"
+            && portable.media_servers.active_media_server_id.is_none()
+            && let Some(op_json) = transaction
+                .query_row(
+                    "SELECT operation_json FROM sync_entity_versions
+                     WHERE entity_kind = ?1 AND entity_id = 'app-config::activeMediaServerId' AND field_name = 'value'",
+                    [entity_kind_json(SyncEntityKind::Setting)?],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?
+            && let Ok(op) = serde_json::from_str::<SyncOperation>(&op_json)
+            && let SyncOperationKind::SetField {
+                value: Value::String(saved_id),
+                ..
+            } = op.kind
+        {
+            let trimmed = saved_id.trim();
+            if !trimmed.is_empty()
+                && portable
+                    .media_servers
+                    .servers
+                    .iter()
+                    .any(|server| server.id == trimmed)
+            {
+                portable.media_servers.active_media_server_id = Some(trimmed.to_string());
+            }
+        }
+    } else if sona_core::config::is_legacy_envelope_setting_key(setting_key) {
+        if let Err(err) =
+            sona_core::config::apply_legacy_envelope_setting(&mut portable, setting_key, value)
+        {
+            log::warn!(
+                "[Sync] Skipping invalid legacy setting '{entity_id}' to avoid cursor deadlock: {err}"
+            );
+            return Ok(false);
+        }
+    } else {
+        return unsupported_field(SyncEntityKind::Setting, field).map(|()| false);
+    }
+
+    if let Err(err) = portable.normalize_and_validate() {
+        log::warn!(
+            "[Sync] Skipping setting '{entity_id}' failing PortableConfig normalization: {err}"
+        );
+        return Ok(false);
+    }
+
+    let updated_at = transaction
+        .query_row(
+            "SELECT updated_at FROM config_portable WHERE id = 1",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
         .optional()?
-        .unwrap_or_else(|| "{}".to_string());
-    let mut config = serde_json::from_str::<Value>(&current)?;
-    let object = config.as_object_mut().ok_or_else(|| {
-        DatabaseError::Internal("Stored app config is not a JSON object.".to_string())
-    })?;
-    let sync_active_selections = load_scope_sync_active_engine_selections(transaction)?;
-    match setting_key {
-        "llmSettings" | "asr" => {
-            let incoming = if sync_active_selections {
-                value.clone()
-            } else {
-                strip_engine_selection_keys(setting_key, value)
-            };
-            let merged_value = if let Some(existing) = object.get(setting_key) {
-                let base = merge_preserving_local_credentials(existing, &incoming);
-                preserve_local_localhost_providers(existing, &base)
-            } else {
-                incoming
-            };
-            object.insert(setting_key.to_string(), merged_value);
-        }
-        "asr.providers" => {
-            let asr_entry = object
-                .entry("asr".to_string())
-                .or_insert_with(|| Value::Object(serde_json::Map::new()));
-            if !asr_entry.is_object() {
-                *asr_entry = Value::Object(serde_json::Map::new());
-            }
-            if let Some(asr_map) = asr_entry.as_object_mut() {
-                let merged_providers = if let Some(existing) = asr_map.get("providers") {
-                    let base = merge_preserving_local_credentials(existing, value);
-                    preserve_local_localhost_providers(existing, &base)
-                } else {
-                    value.clone()
-                };
-                asr_map.insert("providers".to_string(), merged_providers);
-            }
-        }
-        "asr.selections" => {
-            if !sync_active_selections {
-                return Ok(());
-            }
-            let asr_entry = object
-                .entry("asr".to_string())
-                .or_insert_with(|| Value::Object(serde_json::Map::new()));
-            if !asr_entry.is_object() {
-                *asr_entry = Value::Object(serde_json::Map::new());
-            }
-            if let Some(asr_map) = asr_entry.as_object_mut() {
-                asr_map.insert("selections".to_string(), value.clone());
-            }
-        }
-        "llm.providers" => {
-            let llm_entry = object
-                .entry("llmSettings".to_string())
-                .or_insert_with(|| Value::Object(serde_json::Map::new()));
-            if !llm_entry.is_object() {
-                *llm_entry = Value::Object(serde_json::Map::new());
-            }
-            if let (Some(llm_map), Some(incoming_map)) =
-                (llm_entry.as_object_mut(), value.as_object())
-            {
-                let existing_providers_snapshot = llm_map.get("providers").cloned();
-                for key in ["providers", "customProviders", "models", "modelOrder"] {
-                    let Some(incoming_val) = incoming_map.get(key) else {
-                        continue;
-                    };
-                    let merged_val = if let Some(existing_val) = llm_map.get(key) {
-                        let base = merge_preserving_local_credentials(existing_val, incoming_val);
-                        match key {
-                            "providers" => preserve_local_localhost_providers(existing_val, &base),
-                            "customProviders" => {
-                                let with_inline =
-                                    preserve_local_localhost_providers(existing_val, &base);
-                                preserve_local_localhost_custom_provider_entries(
-                                    existing_val,
-                                    &with_inline,
-                                    existing_providers_snapshot.as_ref(),
-                                )
-                            }
-                            _ => base,
-                        }
-                    } else {
-                        incoming_val.clone()
-                    };
-                    llm_map.insert(key.to_string(), merged_val);
-                }
-            }
-        }
-        "llm.activeSelection" => {
-            if !sync_active_selections {
-                return Ok(());
-            }
-            let llm_entry = object
-                .entry("llmSettings".to_string())
-                .or_insert_with(|| Value::Object(serde_json::Map::new()));
-            if !llm_entry.is_object() {
-                *llm_entry = Value::Object(serde_json::Map::new());
-            }
-            if let (Some(llm_map), Some(incoming_map)) =
-                (llm_entry.as_object_mut(), value.as_object())
-            {
-                for key in ["activeProvider", "selections"] {
-                    if let Some(val) = incoming_map.get(key) {
-                        llm_map.insert(key.to_string(), val.clone());
-                    }
-                }
-            }
-        }
-        "mediaServers" => {
-            let merged_value = if let Some(existing) = object.get(setting_key) {
-                merge_media_servers_preserving_credentials(existing, value)
-            } else {
-                value.clone()
-            };
-            object.insert(setting_key.to_string(), merged_value);
-        }
-        _ => {
-            object.insert(setting_key.to_string(), value.clone());
-        }
-    };
-    transaction.execute(
-        "INSERT INTO app_config (id, config) VALUES (1, ?1)
-         ON CONFLICT(id) DO UPDATE SET config = excluded.config",
-        [serde_json::to_string(&config)?],
+        .or_else(|| {
+            transaction
+                .query_row(
+                    "SELECT updated_at FROM app_config WHERE id = 1",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+                .ok()
+        })
+        .unwrap_or(0);
+
+    crate::config_store::layered::save_portable_in_tx(transaction, &portable, updated_at)?;
+    let device = crate::config_store::layered::load_device_or_default_in_tx(transaction)?;
+    crate::config_store::layered::sync_shadow_from_layered_in_tx(
+        transaction,
+        &portable,
+        &device,
+        updated_at,
+        None,
     )?;
-    Ok(())
+    Ok(true)
 }
 
 fn remove_app_config_field(
     transaction: &Transaction<'_>,
     entity_id: &str,
 ) -> Result<(), DatabaseError> {
-    if retired_setting_entity_key(entity_id).is_some() {
+    if sona_core::config::is_retired_setting_entity_id(entity_id) {
         return Ok(());
     }
-    let setting_key = portable_setting_entity_key(entity_id)
-        .ok_or_else(|| DatabaseError::Internal("Sync setting entity ID is invalid.".to_string()))?;
-    let Some(current) = transaction
-        .query_row("SELECT config FROM app_config WHERE id = 1", [], |row| {
-            row.get::<_, String>(0)
-        })
-        .optional()?
-    else {
+    let Some(entry) = sona_core::config::find_portable_entry_by_entity_id(entity_id) else {
+        if portable_setting_entity_key(entity_id).is_some() {
+            return Ok(());
+        }
+        if entity_id.starts_with("app-config::") {
+            log::debug!(
+                "[Sync] Skipping DeleteEntity for unknown future setting key '{entity_id}'"
+            );
+            return Ok(());
+        }
+        return Err(DatabaseError::Internal(
+            "Sync setting entity ID is invalid.".to_string(),
+        ));
+    };
+
+    let Some(mut portable) = crate::config_store::layered::load_portable_in_tx(transaction)? else {
         return Ok(());
     };
-    let mut config = serde_json::from_str::<Value>(&current)?;
-    let object = config.as_object_mut().ok_or_else(|| {
-        DatabaseError::Internal("Stored app config is not a JSON object.".to_string())
-    })?;
-    object.remove(setting_key);
-    transaction.execute(
-        "UPDATE app_config SET config = ?1 WHERE id = 1",
-        [serde_json::to_string(&config)?],
+    (entry.remove)(&mut portable);
+    portable
+        .normalize_and_validate()
+        .map_err(|err| DatabaseError::Internal(err.to_string()))?;
+
+    let updated_at = transaction
+        .query_row(
+            "SELECT updated_at FROM config_portable WHERE id = 1",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()?
+        .unwrap_or(0);
+    crate::config_store::layered::save_portable_in_tx(transaction, &portable, updated_at)?;
+    let device = crate::config_store::layered::load_device_or_default_in_tx(transaction)?;
+    crate::config_store::layered::sync_shadow_from_layered_in_tx(
+        transaction,
+        &portable,
+        &device,
+        updated_at,
+        None,
     )?;
     Ok(())
 }
 
-fn operation_allowed_field_for_setting(field: &str) -> bool {
-    matches!(
-        field,
-        "language"
-            | "enableTimeline"
-            | "enableITN"
-            | "batchVadEnabled"
-            | "vadBufferSize"
-            | "maxConcurrent"
-            | "llmSettings"
-            | "llm.providers"
-            | "llm.activeSelection"
-            | "asr"
-            | "asr.providers"
-            | "asr.selections"
-            | "mediaServers"
-            | "activeMediaServerId"
-            | "summaryEnabled"
-            | "summaryTemplateId"
-            | "translationLanguage"
-            | "polishKeywords"
-            | "polishPresetId"
-            | "polishContext"
-            | "polishScenario"
-    )
-}
-
-fn merge_preserving_local_credentials(existing: &Value, incoming: &Value) -> Value {
-    match (existing, incoming) {
-        (Value::Object(existing_map), Value::Object(incoming_map)) => {
-            let mut merged = incoming_map.clone();
-            for (key, existing_val) in existing_map {
-                if is_credential_field_key(key) {
-                    if let Some(secret) = existing_val.as_str()
-                        && !secret.is_empty()
-                    {
-                        merged.insert(key.clone(), existing_val.clone());
-                    }
-                } else if let Some(incoming_val) = incoming_map.get(key) {
-                    merged.insert(
-                        key.clone(),
-                        merge_preserving_local_credentials(existing_val, incoming_val),
-                    );
-                }
-            }
-            Value::Object(merged)
-        }
-        _ => incoming.clone(),
-    }
-}
-
-fn merge_media_servers_preserving_credentials(existing: &Value, incoming: &Value) -> Value {
-    let (Some(existing_arr), Some(incoming_arr)) = (existing.as_array(), incoming.as_array())
-    else {
-        return incoming.clone();
-    };
-    let existing_by_id: BTreeMap<&str, &serde_json::Map<String, Value>> = existing_arr
-        .iter()
-        .filter_map(|item| item.as_object())
-        .filter_map(|obj| obj.get("id").and_then(Value::as_str).map(|id| (id, obj)))
-        .collect();
-    let merged = incoming_arr
-        .iter()
-        .map(|item| {
-            let Some(incoming_obj) = item.as_object() else {
-                return item.clone();
-            };
-            let Some(id) = incoming_obj.get("id").and_then(Value::as_str) else {
-                return item.clone();
-            };
-            let Some(existing_obj) = existing_by_id.get(id) else {
-                return item.clone();
-            };
-            let mut out = incoming_obj.clone();
-            for (key, val) in *existing_obj {
-                if is_credential_field_key(key)
-                    && let Some(secret) = val.as_str()
-                    && !secret.is_empty()
-                {
-                    out.insert(key.clone(), val.clone());
-                }
-            }
-            Value::Object(out)
-        })
-        .collect();
-    Value::Array(merged)
-}
-
 fn retired_setting_key(field: &str) -> bool {
-    matches!(
-        field,
-        "autoPolish" | "autoPolishFrequency" | "autoTranslate" | "autoSummary"
-    )
+    sona_core::config::is_retired_setting_key(field)
 }
 
 fn portable_setting_entity_key(entity_id: &str) -> Option<&str> {
     let setting_key = entity_id.strip_prefix("app-config::")?;
-    operation_allowed_field_for_setting(setting_key).then_some(setting_key)
+    (sona_core::config::find_portable_entry_by_key(setting_key).is_some()
+        || sona_core::config::is_legacy_envelope_setting_key(setting_key))
+    .then_some(setting_key)
 }
 
 fn retired_setting_entity_key(entity_id: &str) -> Option<&str> {
@@ -4533,120 +4688,6 @@ fn sync_database_error(error: DatabaseError) -> SyncError {
 
 fn sync_serialization_error(error: serde_json::Error) -> SyncError {
     SyncError::LocalRepository(error.to_string())
-}
-
-fn load_scope_sync_active_engine_selections(
-    transaction: &Transaction<'_>,
-) -> Result<bool, DatabaseError> {
-    let row = transaction
-        .query_row(
-            "SELECT preset, scope_json FROM sync_state WHERE id = 1",
-            [],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
-        )
-        .optional()?;
-    match row {
-        Some((preset_str, scope_json)) => {
-            Ok(parse_scope_or_preset(preset_str, scope_json)?.sync_active_engine_selections)
-        }
-        None => Ok(false),
-    }
-}
-
-fn strip_engine_selection_keys(setting_key: &str, value: &Value) -> Value {
-    let Some(map) = value.as_object() else {
-        return value.clone();
-    };
-    let mut copy = map.clone();
-    match setting_key {
-        "asr" => {
-            copy.remove("selections");
-        }
-        "llmSettings" => {
-            copy.remove("activeProvider");
-            copy.remove("selections");
-        }
-        _ => {}
-    }
-    Value::Object(copy)
-}
-
-fn is_localhost_endpoint_str(s: &str) -> bool {
-    let lower = s.trim().to_ascii_lowercase();
-    lower.contains("://localhost")
-        || lower.contains("://127.0.0.1")
-        || lower.contains("://[::1]")
-        || lower.contains("://0.0.0.0")
-}
-
-fn has_localhost_endpoint_value(value: &Value) -> bool {
-    value.as_object().is_some_and(|obj| {
-        ["baseUrl", "apiHost", "endpoint", "url"]
-            .iter()
-            .filter_map(|k| obj.get(*k).and_then(Value::as_str))
-            .any(is_localhost_endpoint_str)
-    })
-}
-
-fn preserve_local_localhost_providers(existing: &Value, merged: &Value) -> Value {
-    match (existing, merged) {
-        (Value::Object(existing_map), Value::Object(merged_map)) => {
-            let mut out = merged_map.clone();
-            for (key, existing_val) in existing_map {
-                if let Some(merged_val) = out.get(key).cloned() {
-                    out.insert(
-                        key.clone(),
-                        preserve_local_localhost_providers(existing_val, &merged_val),
-                    );
-                } else if has_localhost_endpoint_value(existing_val) {
-                    out.insert(key.clone(), existing_val.clone());
-                }
-            }
-            Value::Object(out)
-        }
-        (Value::Array(existing_arr), Value::Array(merged_arr)) => {
-            let mut out = merged_arr.clone();
-            for item in existing_arr {
-                if !has_localhost_endpoint_value(item) {
-                    continue;
-                }
-                let id = item.get("id").and_then(Value::as_str);
-                if id.is_none_or(|id_str| {
-                    !out.iter()
-                        .any(|m| m.get("id").and_then(Value::as_str) == Some(id_str))
-                }) {
-                    out.push(item.clone());
-                }
-            }
-            Value::Array(out)
-        }
-        _ => merged.clone(),
-    }
-}
-
-fn preserve_local_localhost_custom_provider_entries(
-    existing_custom: &Value,
-    merged_custom: &Value,
-    existing_providers: Option<&Value>,
-) -> Value {
-    let (Some(existing_map), Some(merged_map), Some(providers_map)) = (
-        existing_custom.as_object(),
-        merged_custom.as_object(),
-        existing_providers.and_then(Value::as_object),
-    ) else {
-        return merged_custom.clone();
-    };
-    let mut out = merged_map.clone();
-    for (id, entry) in existing_map {
-        if !out.contains_key(id)
-            && providers_map
-                .get(id)
-                .is_some_and(has_localhost_endpoint_value)
-        {
-            out.insert(id.clone(), entry.clone());
-        }
-    }
-    Value::Object(out)
 }
 
 fn reorder_transcript_json_segments(mut segments: Vec<Value>, order_ids: &[String]) -> Vec<Value> {

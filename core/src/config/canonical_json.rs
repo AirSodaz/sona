@@ -33,26 +33,15 @@ pub fn to_canonical_json_string(value: &Value) -> Result<String, serde_json::Err
 
 /// Recursively sanitizes credentials and sensitive API keys in an application configuration JSON value.
 /// Replaces sensitive string values with an empty string (`""`).
+/// Preserves `networkProxy` objects so live proxy credentials remain intact for non-backup callers.
 pub fn strip_config_credentials(config: &mut Value) {
     match config {
         Value::Object(map) => {
             for (key, value) in map.iter_mut() {
-                let lower_key = key.to_ascii_lowercase();
-                if lower_key == "httpserverapikey"
-                    || lower_key == "http_server_api_key"
-                    || lower_key == "embyapikey"
-                    || lower_key == "emby_api_key"
-                    || lower_key == "embytoken"
-                    || lower_key == "emby_token"
-                    || lower_key == "apikey"
-                    || lower_key == "api_key"
-                    || lower_key == "apisecret"
-                    || lower_key == "api_secret"
-                    || lower_key == "accesstoken"
-                    || lower_key == "access_token"
-                    || lower_key == "secretkey"
-                    || lower_key == "secret_key"
-                {
+                if key == "networkProxy" || key == "network_proxy" {
+                    continue;
+                }
+                if super::credentials::is_credential_field_key(key) {
                     if let Value::String(s) = value
                         && !s.is_empty()
                     {
@@ -179,5 +168,59 @@ mod tests {
         assert_eq!(config["mediaServers"][1]["apiKey"], "");
         assert_eq!(config["mediaServers"][0]["name"], "Jellyfin Server");
         assert_eq!(config["mediaServers"][1]["name"], "Emby Server");
+    }
+
+    #[test]
+    fn strips_multifield_secrets_while_preserving_proxy_and_non_secret_token_fields() {
+        let mut config = json!({
+            "networkProxy": {
+                "mode": "custom",
+                "username": "alice",
+                "password": "proxy-password"
+            },
+            "asr": {
+                "providers": {
+                    "online": {
+                        "volcengine-doubao": {
+                            "appKey": "volc-app-key",
+                            "accessKey": "volc-access-key",
+                            "model": "seed-asr"
+                        }
+                    }
+                }
+            },
+            "llmSettings": {
+                "models": {
+                    "m1": {
+                        "privateKey": "priv",
+                        "authToken": "tok",
+                        "metadata": {
+                            "tokenLimitKey": "max_completion_tokens",
+                            "maxOutputTokens": 4096
+                        }
+                    }
+                }
+            }
+        });
+        strip_config_credentials(&mut config);
+        assert_eq!(config["networkProxy"]["password"], "proxy-password");
+        assert_eq!(
+            config["asr"]["providers"]["online"]["volcengine-doubao"]["appKey"],
+            ""
+        );
+        assert_eq!(
+            config["asr"]["providers"]["online"]["volcengine-doubao"]["accessKey"],
+            ""
+        );
+        assert_eq!(
+            config["asr"]["providers"]["online"]["volcengine-doubao"]["model"],
+            "seed-asr"
+        );
+        assert_eq!(config["llmSettings"]["models"]["m1"]["privateKey"], "");
+        assert_eq!(config["llmSettings"]["models"]["m1"]["authToken"], "");
+        assert_eq!(
+            config["llmSettings"]["models"]["m1"]["metadata"]["tokenLimitKey"],
+            "max_completion_tokens"
+        );
     }
 }

@@ -493,8 +493,6 @@
     <string name="sync_scope_module_templates_desc">Custom AI summary templates and polish preset prompts.</string>
     <string name="sync_scope_module_speakers">Speaker profiles</string>
     <string name="sync_scope_module_speakers_desc">Speaker profile names, notes, and metadata (audio samples excluded).</string>
-    <string name="sync_scope_module_general">App preferences</string>
-    <string name="sync_scope_module_general_desc">Theme, language, fonts, and cross-device preferences.</string>
     <string name="sync_scope_module_ai_asr">AI &amp; transcription model configs</string>
     <string name="sync_scope_module_ai_asr_desc">LLM providers, endpoints, and ASR selections (API keys controlled below).</string>
     <string name="sync_scope_module_automation">Automation rules</string>
@@ -575,7 +573,7 @@
     <string name="sync_diff_field_label">Field: %1$s</string>
     <string name="sync_refresh_action">Refresh</string>
     <string name="sync_preset_privacy_desc">Standard workspace without API keys</string>
-    <string name="sync_customize_scope_summary">Customize Modules &amp; Secrets (%1$d/8 · %2$d/4 keys)</string>
+    <string name="sync_customize_scope_summary">Customize Modules &amp; Secrets (%1$d/7 · %2$d/4 keys)</string>
     <string name="sync_activity_outcome_success">Succeeded</string>
     <string name="sync_activity_outcome_partial">Conflicts</string>
     <string name="sync_activity_outcome_error">Failed</string>
@@ -746,8 +744,6 @@
     <string name="create_menu_close_description">Close create menu</string>
     <string name="create_option_live_recording">Live recording</string>
     <string name="create_option_batch_transcription">Batch transcription</string>
-    <string name="sync_scope_sync_active_engine_selections">Sync active engine &amp; hardware selection</string>
-    <string name="sync_scope_sync_active_engine_selections_desc">Off by default so desktop GPU/local models stay independent from mobile. Providers &amp; keys still sync.</string>
     <string name="sync_rate_limit_hint">Cloud provider rate limit reached. Sync will resume automatically at the next scheduled retry.</string>
     <string name="sync_v4_upgrade_title">Vault Upgrade Available (v4)</string>
     <string name="sync_v4_upgrade_action">Upgrade Vault</string>

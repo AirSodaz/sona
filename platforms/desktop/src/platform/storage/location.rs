@@ -765,6 +765,7 @@ pub async fn migrate_data_directory(
         services.sync.configure(
             target_path.join(crate::platform::sync::SYNC_CONFIG_FILE),
             services.sqlite.clone(),
+            services.credentials.clone(),
         );
         services.sync.reset().await;
     }
@@ -873,6 +874,7 @@ pub async fn reset_data_directory(app: &AppHandle) -> Result<StorageDirectoriesI
         services.sync.configure(
             default_data_dir.join(crate::platform::sync::SYNC_CONFIG_FILE),
             services.sqlite.clone(),
+            services.credentials.clone(),
         );
         services.sync.reset().await;
     }

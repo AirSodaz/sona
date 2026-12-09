@@ -426,9 +426,16 @@ pub async fn stop_api_server(
 pub fn start_from_app_handle(app_handle: &tauri::AppHandle) {
     let app_handle = app_handle.clone();
     tauri::async_runtime::spawn(async move {
-        let settings = crate::platform::api_server_config::load_api_server_startup_settings_for_app(
-            &app_handle,
-        );
+        let settings =
+            match crate::platform::api_server_config::load_api_server_startup_settings_for_app(
+                &app_handle,
+            ) {
+                Ok(settings) => settings,
+                Err(err) => {
+                    log::error!("Failed to load API server startup settings safely: {err}");
+                    return;
+                }
+            };
 
         if settings.enabled {
             let runtime_dirs =

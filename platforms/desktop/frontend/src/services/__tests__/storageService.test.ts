@@ -62,7 +62,9 @@ describe('settingsStore SQLite adapter', () => {
   });
 
   it('broadcasts an externally committed config without writing it again', async () => {
-    const { settingsStore, STORE_KEY_CONFIG } = await import('../storageService');
+    const { LOCAL_SETTINGS_EMITTER_ID, settingsStore, STORE_KEY_CONFIG } = await import(
+      '../storageService'
+    );
     const config = { configVersion: 7, theme: 'dark' };
 
     await settingsStore.notifyExternalUpdate(STORE_KEY_CONFIG, config);
@@ -70,8 +72,70 @@ describe('settingsStore SQLite adapter', () => {
     expect(emitMock).toHaveBeenCalledWith('app-setting-updated', {
       key: STORE_KEY_CONFIG,
       value: config,
+      sourceId: LOCAL_SETTINGS_EMITTER_ID,
     });
     expect(saveAppConfigMock).not.toHaveBeenCalled();
     expect(setAppSettingMock).not.toHaveBeenCalled();
+  });
+
+  it('strips plaintext credentials while keeping networkProxy and token limit fields when emitting STORE_KEY_CONFIG', async () => {
+    const { LOCAL_SETTINGS_EMITTER_ID, settingsStore, STORE_KEY_CONFIG } = await import(
+      '../storageService'
+    );
+    const config = {
+      configVersion: 10,
+      httpServerApiKey: 'http-secret',
+      networkProxy: {
+        mode: 'custom',
+        host: '127.0.0.1',
+        port: 7890,
+        password: 'proxy-password',
+      },
+      llmSettings: {
+        providers: {
+          open_ai: {
+            apiKey: 'sk-openai',
+            tokenLimitKey: 'max_completion_tokens',
+          },
+        },
+        models: {
+          m1: {
+            id: 'm1',
+            apiKey: 'sk-model',
+            maxOutputTokens: 4096,
+          },
+        },
+      },
+    };
+
+    await settingsStore.set(STORE_KEY_CONFIG, config);
+
+    expect(saveAppConfigMock).toHaveBeenCalledWith(config);
+    expect(emitMock).toHaveBeenCalledWith('app-setting-updated', {
+      key: STORE_KEY_CONFIG,
+      sourceId: LOCAL_SETTINGS_EMITTER_ID,
+      value: {
+        configVersion: 10,
+        networkProxy: {
+          mode: 'custom',
+          host: '127.0.0.1',
+          port: 7890,
+          password: 'proxy-password',
+        },
+        llmSettings: {
+          providers: {
+            open_ai: {
+              tokenLimitKey: 'max_completion_tokens',
+            },
+          },
+          models: {
+            m1: {
+              id: 'm1',
+              maxOutputTokens: 4096,
+            },
+          },
+        },
+      },
+    });
   });
 });

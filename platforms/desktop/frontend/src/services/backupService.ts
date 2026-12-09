@@ -15,6 +15,7 @@ import { useTranscriptSessionStore } from '../stores/transcriptSessionStore';
 import {
   BACKUP_HISTORY_MODE,
   BACKUP_LEGACY_SCHEMA_VERSION_V4,
+  BACKUP_LEGACY_SCHEMA_VERSION_V5,
   BACKUP_SCHEMA_VERSION,
   type BackupManifestV1,
   type BackupOperationBlocker,
@@ -26,6 +27,7 @@ import type { HistoryItem } from '../types/history';
 import type { SyncCredentialScopes } from '../types/sync';
 import { extractErrorMessage } from '../utils/errorUtils';
 import { logger } from '../utils/logger';
+import { setPersistedConfigBaseline } from './configPersistenceService';
 import { historyService } from './historyService';
 import { STORE_KEY_CONFIG, settingsStore } from './storageService';
 import {
@@ -76,6 +78,7 @@ function validateManifest(raw: unknown): BackupManifestV1 {
 
   if (
     source.schemaVersion !== BACKUP_SCHEMA_VERSION &&
+    source.schemaVersion !== BACKUP_LEGACY_SCHEMA_VERSION_V5 &&
     source.schemaVersion !== BACKUP_LEGACY_SCHEMA_VERSION_V4
   ) {
     throw new Error(`Unsupported backup schema version: ${String(source.schemaVersion)}`);
@@ -95,7 +98,9 @@ function validateManifest(raw: unknown): BackupManifestV1 {
   const schemaVersion =
     source.schemaVersion === BACKUP_LEGACY_SCHEMA_VERSION_V4
       ? BACKUP_LEGACY_SCHEMA_VERSION_V4
-      : BACKUP_SCHEMA_VERSION;
+      : source.schemaVersion === BACKUP_LEGACY_SCHEMA_VERSION_V5
+        ? BACKUP_LEGACY_SCHEMA_VERSION_V5
+        : BACKUP_SCHEMA_VERSION;
 
   return {
     schemaVersion,
@@ -317,8 +322,12 @@ export class BackupService {
       automationStopAttempted = true;
       await this.ports.stopAllAutomation();
       this.ports.cancelPendingAutoSave?.();
-      if (options?.restoreCredentials !== undefined) {
-        await this.ports.applyPreparedHistoryImport(prepared.importId, options.restoreCredentials);
+      const defaultRestoreCredentials = Boolean(
+        prepared.manifest?.hasCredentials || prepared.manifest?.scopes?.credentials
+      );
+      const restoreCredentials = options?.restoreCredentials ?? defaultRestoreCredentials;
+      if (options?.restoreCredentials !== undefined || defaultRestoreCredentials) {
+        await this.ports.applyPreparedHistoryImport(prepared.importId, restoreCredentials);
       } else {
         await this.ports.applyPreparedHistoryImport(prepared.importId);
       }
@@ -396,6 +405,7 @@ export const backupService = createBackupService({
     const config = await settingsStore.get<AppConfig>(STORE_KEY_CONFIG);
     if (!config) throw new Error('Restored backup config is missing.');
     useConfigStore.getState().setConfig(config);
+    setPersistedConfigBaseline(config);
     await settingsStore.notifyExternalUpdate(STORE_KEY_CONFIG, config);
   },
   loadProjects: () => useProjectStore.getState().loadProjects(),

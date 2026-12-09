@@ -154,10 +154,6 @@ export function SettingsVocabularyTab({
             onUpdateContent={(newContent) => updateConfig({ dictionaryContent: newContent })}
             hotwordSets={hotwordSets}
             textReplacementSets={sets}
-            onUpdateHotwordSets={(nextSets) => updateConfig({ hotwordSets: nextSets })}
-            onUpdateTextReplacementSets={(nextSets) =>
-              updateConfig({ textReplacementSets: nextSets })
-            }
           />
         </div>
       )}

@@ -1,8 +1,46 @@
 use std::collections::BTreeMap;
 
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::sync::{CredentialCategory, LocalCredentialRecord, SyncedCredentialPayload};
+use crate::sync::{CredentialCategory, LocalCredentialRecord, SyncError, SyncedCredentialPayload};
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct CredentialStatus {
+    pub entity_id: String,
+    pub category: CredentialCategory,
+    pub target_id: String,
+    pub configured: bool,
+    pub field_keys: Vec<String>,
+    #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
+    pub updated_at_ms: u64,
+}
+
+/// Platform-agnostic secure local credential store port.
+/// Desktop implements this with OS Keyring master-key + SQLite AEAD envelope encryption;
+/// Android implements it with AndroidKeyStore-backed encrypted storage.
+#[async_trait]
+pub trait LocalCredentialStorePort: Send + Sync {
+    async fn list_statuses(&self) -> Result<Vec<CredentialStatus>, SyncError>;
+    async fn list_records(&self) -> Result<Vec<LocalCredentialRecord>, SyncError>;
+    async fn get_fields(
+        &self,
+        category: CredentialCategory,
+        target_id: &str,
+    ) -> Result<Option<BTreeMap<String, String>>, SyncError>;
+    async fn set_fields(
+        &self,
+        category: CredentialCategory,
+        target_id: &str,
+        fields: BTreeMap<String, String>,
+        updated_at_ms: u64,
+    ) -> Result<(), SyncError>;
+    async fn upsert_record(&self, record: &LocalCredentialRecord) -> Result<bool, SyncError>;
+    async fn delete(&self, entity_id: &str) -> Result<(), SyncError>;
+}
 
 /// Returns true if a JSON field name represents a secret/credential key.
 pub fn is_credential_field_key(key: &str) -> bool {
@@ -11,7 +49,14 @@ pub fn is_credential_field_key(key: &str) -> bool {
         .filter(|character| character.is_ascii_alphanumeric())
         .flat_map(char::to_lowercase)
         .collect();
+    if normalized == "tokenlimitkey" || normalized == "tokenlimit" || normalized.ends_with("tokens")
+    {
+        return false;
+    }
     normalized.contains("apikey")
+        || normalized.contains("accesskey")
+        || normalized.contains("appkey")
+        || normalized.contains("privatekey")
         || normalized.contains("token")
         || normalized.contains("secret")
         || normalized.contains("password")
@@ -40,10 +85,12 @@ fn make_record(
     if fields.is_empty() {
         return None;
     }
-    let target_id = target_id.into();
-    if target_id.trim().is_empty() {
+    let raw_target_id = target_id.into();
+    let trimmed = raw_target_id.trim();
+    if trimmed.is_empty() {
         return None;
     }
+    let target_id = trimmed.to_string();
     let entity_id = category.entity_id(&target_id);
     Some(LocalCredentialRecord {
         entity_id,
@@ -61,7 +108,7 @@ pub fn extract_config_credentials(
     config: &Value,
     updated_at_ms: u64,
 ) -> Vec<LocalCredentialRecord> {
-    let Some(root) = config.as_object() else {
+    let Some(root) = super::layered::unwrap_app_config_payload(config).as_object() else {
         return Vec::new();
     };
     let mut records = Vec::new();
@@ -211,7 +258,7 @@ fn ensure_object_field<'a>(
 /// Applies a credential record into a Desktop `app_config` JSON object.
 /// Returns `true` if the configuration object was modified.
 pub fn upsert_config_credential(config: &mut Value, record: &LocalCredentialRecord) -> bool {
-    let Some(root) = config.as_object_mut() else {
+    let Some(root) = super::layered::unwrap_app_config_payload_mut(config).as_object_mut() else {
         return false;
     };
     let payload = &record.payload;
@@ -303,7 +350,7 @@ pub fn delete_config_credential(config: &mut Value, entity_id: &str) -> bool {
         return false;
     };
     let target_id = &entity_id[category.entity_prefix().len()..];
-    let Some(root) = config.as_object_mut() else {
+    let Some(root) = super::layered::unwrap_app_config_payload_mut(config).as_object_mut() else {
         return false;
     };
 
@@ -487,5 +534,85 @@ mod tests {
         ));
         assert_eq!(legacy_emby["embyApiKey"], "");
         assert_eq!(legacy_emby["embyToken"], "");
+    }
+
+    #[test]
+    fn credential_key_classifier_excludes_token_limits_and_includes_access_app_private_keys() {
+        assert!(!is_credential_field_key("maxOutputTokens"));
+        assert!(!is_credential_field_key("maxTokens"));
+        assert!(!is_credential_field_key("maxCompletionTokens"));
+        assert!(!is_credential_field_key("tokenLimitKey"));
+        assert!(!is_credential_field_key("token_limit"));
+
+        assert!(is_credential_field_key("apiKey"));
+        assert!(is_credential_field_key("accessKey"));
+        assert!(is_credential_field_key("appKey"));
+        assert!(is_credential_field_key("privateKey"));
+        assert!(is_credential_field_key("accessToken"));
+        assert!(is_credential_field_key("secretKey"));
+    }
+
+    #[test]
+    fn wrapped_sona_config_envelopes_extract_upsert_and_delete_credentials() {
+        let mut wrapped = json!({
+            "sona-config": {
+                "httpServerApiKey": "http-wrapped",
+                "llmSettings": {
+                    "providers": {
+                        "openai": { "apiKey": "sk-wrapped" }
+                    }
+                },
+                "asr": {
+                    "providers": {
+                        "online": {
+                            "volcengine-doubao": {
+                                "apiKey": "volc-key",
+                                "appKey": "volc-app",
+                                "accessKey": "volc-access"
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+        let extracted = extract_config_credentials(&wrapped, 500);
+        assert_eq!(extracted.len(), 3);
+        let volc = extracted
+            .iter()
+            .find(|r| r.entity_id == "asr_online::volcengine-doubao")
+            .expect("volc credential");
+        assert_eq!(
+            volc.payload.fields.get("appKey").map(String::as_str),
+            Some("volc-app")
+        );
+        assert_eq!(
+            volc.payload.fields.get("accessKey").map(String::as_str),
+            Some("volc-access")
+        );
+
+        assert!(upsert_config_credential(
+            &mut wrapped,
+            &LocalCredentialRecord {
+                entity_id: "llm_provider::anthropic".to_string(),
+                payload: SyncedCredentialPayload {
+                    category: CredentialCategory::LlmProvider,
+                    target_id: "anthropic".to_string(),
+                    fields: BTreeMap::from([("apiKey".to_string(), "sk-ant".to_string())]),
+                    updated_at_ms: 600,
+                },
+            }
+        ));
+        assert_eq!(
+            wrapped["sona-config"]["llmSettings"]["providers"]["anthropic"]["apiKey"],
+            "sk-ant"
+        );
+        assert!(wrapped.get("llmSettings").is_none());
+
+        assert!(delete_config_credential(
+            &mut wrapped,
+            "http_api_server::default"
+        ));
+        assert_eq!(wrapped["sona-config"]["httpServerApiKey"], "");
     }
 }

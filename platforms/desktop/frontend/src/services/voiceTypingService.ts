@@ -7,6 +7,11 @@ import { useVoiceTypingRuntimeStore } from '../stores/voiceTypingRuntimeStore';
 import type { AppConfig } from '../types/config';
 import { extractErrorMessage } from '../utils/errorUtils';
 import { logger } from '../utils/logger';
+import {
+  resolveEffectiveTextReplacementSets,
+  VOICE_TYPING_SCOPE_ID,
+  VOICE_TYPING_SCOPE_NAME,
+} from '../utils/yamlDictionaryParser';
 import { isAsrRequestConfigured } from './asrConfigService';
 import { TauriEvent } from './tauri/events';
 import { listen } from './tauri/platform/events';
@@ -153,7 +158,15 @@ export class VoiceTypingService {
           recoverable: false,
         });
       },
-      getTextReplacements: () => this.ports.getConfig().textReplacementSets,
+      getTextReplacements: () => {
+        const config = this.ports.getConfig();
+        return resolveEffectiveTextReplacementSets(
+          config.dictionaryContent,
+          config.textReplacementSets,
+          VOICE_TYPING_SCOPE_ID,
+          VOICE_TYPING_SCOPE_NAME
+        );
+      },
       getForegroundWindowInfo: () =>
         this.ports.getForegroundWindowInfo
           ? this.ports.getForegroundWindowInfo()

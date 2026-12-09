@@ -1,4 +1,5 @@
 import type { HotwordRuleSet, TextReplacementRuleSet } from '../types/config';
+import { extractReplacementsFromTerms } from './textProcessing';
 
 export interface DictionaryTerm {
   raw: string;
@@ -39,6 +40,14 @@ export interface KnownProjectRef {
 
 export const VOICE_TYPING_SCOPE_ID = 'voice-typing';
 export const VOICE_TYPING_SCOPE_NAME = 'Voice Typing';
+export const UNIFIED_HOTWORDS_SET_ID = 'unified-hotwords';
+export const UNIFIED_HOTWORDS_SET_NAME = 'Unified Hotwords';
+export const UNIFIED_REPLACEMENTS_SET_ID = 'unified-replacements';
+export const UNIFIED_REPLACEMENTS_SET_NAME = 'Unified Replacements';
+
+export function isUnifiedDictionarySetId(id: string): boolean {
+  return id === UNIFIED_HOTWORDS_SET_ID || id === UNIFIED_REPLACEMENTS_SET_ID;
+}
 
 export function isVoiceTypingScopeId(id?: string | null): boolean {
   if (!id) return false;
@@ -55,6 +64,7 @@ export function isVoiceTypingScopeName(name?: string | null): boolean {
     lower === 'voice-typing' ||
     lower === 'voice_typing' ||
     trimmed === '语音输入' ||
+    trimmed === '语音输入法' ||
     trimmed === '語音輸入' ||
     trimmed === '音声入力' ||
     trimmed === '음성 입력' ||
@@ -86,8 +96,8 @@ export function parseYamlDictionary(
     const lineNum = i + 1;
     const trimmed = rawLine.trim();
 
-    // Skip empty lines and comment lines
-    if (!trimmed || trimmed.startsWith('#')) {
+    // Skip empty lines, comment lines, and YAML document markers
+    if (!trimmed || trimmed.startsWith('#') || trimmed === '---' || trimmed === '...') {
       continue;
     }
 
@@ -98,13 +108,19 @@ export function parseYamlDictionary(
       continue;
     }
 
+    // Leaving projects block if an unindented line appears at column 0
+    if (inProjectsSection && !/^\s/.test(rawLine)) {
+      inProjectsSection = false;
+      currentProject = null;
+    }
+
     // Inside projects section
     if (inProjectsSection) {
       // Check if line is a project declaration: "  Project Name (id:123):" or "  Project Name:"
-      // Match 1 or more leading spaces, then project name + optional (id:xxx), ending with colon
-      const projectHeaderMatch = rawLine.match(
-        /^(\s{1,4})(?:["']?(.*?)["']?)(?:\s*\((?:id:)?([a-zA-Z0-9_-]+)\))?\s*:\s*$/
-      );
+      // Exclude list items starting with '-' so bullet entries ending in ':' are not parsed as projects
+      const projectHeaderMatch = !trimmed.startsWith('-')
+        ? rawLine.match(/^(\s{1,4})(?:["']?(.*?)["']?)(?:\s*\((?:id:)?([a-zA-Z0-9_-]+)\))?\s*:\s*$/)
+        : null;
       if (projectHeaderMatch) {
         const rawName = projectHeaderMatch[2]?.trim() || '';
         const explicitId = projectHeaderMatch[3]?.trim();
@@ -143,13 +159,18 @@ export function parseYamlDictionary(
       }
 
       // Check if line is a term under current project: "    - Term"
-      if (currentProject && trimmed.startsWith('-')) {
-        const term = parseTermLine(trimmed, lineNum);
-        if (term) {
-          currentProject.terms.push(term);
+      if (trimmed.startsWith('-')) {
+        if (currentProject) {
+          const term = parseTermLine(trimmed, lineNum);
+          if (term) {
+            currentProject.terms.push(term);
+          }
         }
         continue;
       }
+
+      currentProject = null;
+      continue;
     }
 
     // Root / Global section item
@@ -171,10 +192,30 @@ function parseTermLine(trimmedLine: string, lineNum: number): DictionaryTerm | n
   const content = trimmedLine.replace(/^-\s*/, '').trim();
   if (!content) return null;
 
+  if (content.startsWith('"') && content.endsWith('"') && content.length >= 2) {
+    try {
+      const unquoted = JSON.parse(content);
+      if (typeof unquoted === 'string') {
+        const trimmedUnquoted = unquoted.trim();
+        if (!trimmedUnquoted) return null;
+        return {
+          raw: trimmedLine,
+          text: trimmedUnquoted,
+          isReplacement: false,
+          line: lineNum,
+        };
+      }
+    } catch {
+      // Fall through to arrow / plain term parsing
+    }
+  }
+
   if (ARROW_REGEX.test(content)) {
     const parts = content.split(ARROW_REGEX);
+    if (parts.length !== 2) return null;
     const from = parts[0]?.trim() || '';
     const to = parts[1]?.trim() || '';
+    if (!from || !to) return null;
     return {
       raw: trimmedLine,
       text: to,
@@ -605,6 +646,201 @@ export function getTermsForProject(
     hotwords: Array.from(new Set(hotwords)),
     replacements,
   };
+}
+
+/**
+ * Rebuilds the `unified-hotwords` and `unified-replacements` rule sets from `dictionaryContent`
+ * while preserving custom user-defined rule sets.
+ */
+export function syncUnifiedSetsFromDictionary(
+  dictionaryContent: string,
+  hotwordSets: HotwordRuleSet[] = [],
+  textReplacementSets: TextReplacementRuleSet[] = []
+): {
+  hotwordSets: HotwordRuleSet[];
+  textReplacementSets: TextReplacementRuleSet[];
+} {
+  const parsed = parseYamlDictionary(dictionaryContent);
+  const globalHotwords: HotwordRuleSet['rules'] = [];
+  const globalReplacements: TextReplacementRuleSet['rules'] = [];
+  const seenWords = new Set<string>();
+  const seenReplacements = new Set<string>();
+
+  for (const term of parsed.globalTerms) {
+    if (term.isReplacement && term.from && term.to) {
+      const key = `${term.from}\0${term.to}`;
+      if (!seenReplacements.has(key)) {
+        seenReplacements.add(key);
+        globalReplacements.push({
+          id: `rep_${globalReplacements.length}`,
+          from: term.from,
+          to: term.to,
+        });
+      }
+    } else if (!term.isReplacement && term.text && !seenWords.has(term.text)) {
+      seenWords.add(term.text);
+      globalHotwords.push({
+        id: `hw_${globalHotwords.length}`,
+        text: term.text,
+      });
+    }
+  }
+
+  const existingHotwordSet = hotwordSets.find((s) => s.id === UNIFIED_HOTWORDS_SET_ID);
+  const existingReplacementSet = textReplacementSets.find(
+    (s) => s.id === UNIFIED_REPLACEMENTS_SET_ID
+  );
+  const customHotwordSets = hotwordSets.filter((s) => s.id !== UNIFIED_HOTWORDS_SET_ID);
+  const customReplacementSets = textReplacementSets.filter(
+    (s) => s.id !== UNIFIED_REPLACEMENTS_SET_ID
+  );
+
+  return {
+    hotwordSets:
+      globalHotwords.length > 0 || existingHotwordSet
+        ? [
+            {
+              id: UNIFIED_HOTWORDS_SET_ID,
+              name: existingHotwordSet?.name || UNIFIED_HOTWORDS_SET_NAME,
+              enabled: existingHotwordSet?.enabled ?? true,
+              rules: globalHotwords,
+            },
+            ...customHotwordSets,
+          ]
+        : customHotwordSets,
+    textReplacementSets:
+      globalReplacements.length > 0 || existingReplacementSet
+        ? [
+            {
+              id: UNIFIED_REPLACEMENTS_SET_ID,
+              name: existingReplacementSet?.name || UNIFIED_REPLACEMENTS_SET_NAME,
+              enabled: existingReplacementSet?.enabled ?? true,
+              ignoreCase: existingReplacementSet?.ignoreCase ?? false,
+              rules: globalReplacements,
+            },
+            ...customReplacementSets,
+          ]
+        : customReplacementSets,
+  };
+}
+
+/**
+ * Resolves effective text replacement rule sets, treating `dictionaryContent` as the
+ * authoritative source for unified dictionary terms (even when empty) and stacking custom sets.
+ */
+export function resolveEffectiveTextReplacementSets(
+  dictionaryContent: string | undefined,
+  legacySets: TextReplacementRuleSet[] = [],
+  projectId?: string | null,
+  projectName?: string
+): TextReplacementRuleSet[] {
+  const effective: TextReplacementRuleSet[] = [];
+  const hasDictionarySource = dictionaryContent !== undefined;
+  if (dictionaryContent?.trim()) {
+    const parsed = parseYamlDictionary(dictionaryContent);
+    const terms = getTermsForProject(parsed, projectId ?? undefined, projectName);
+    if (terms.replacements.length > 0) {
+      effective.push({
+        id: 'unified-dictionary-replacements',
+        name: 'Unified Dictionary',
+        enabled: true,
+        ignoreCase: false,
+        rules: terms.replacements.map((r, i) => ({
+          id: `rep_${i}`,
+          from: r.from,
+          to: r.to,
+        })),
+      });
+    }
+  }
+  for (const set of legacySets) {
+    if (hasDictionarySource && set.id === UNIFIED_REPLACEMENTS_SET_ID) {
+      continue;
+    }
+    effective.push(set);
+  }
+  return effective;
+}
+
+/**
+ * Resolves effective hotwords for ASR requests, treating `dictionaryContent` as the
+ * authoritative source for unified dictionary terms (even when empty) and stacking custom sets.
+ */
+export function resolveEffectiveHotwordsList(
+  dictionaryContent: string | undefined,
+  legacySets: HotwordRuleSet[] = [],
+  projectId?: string | null,
+  projectName?: string
+): string[] {
+  const words = new Set<string>();
+  const hasDictionarySource = dictionaryContent !== undefined;
+  if (dictionaryContent?.trim()) {
+    const parsed = parseYamlDictionary(dictionaryContent);
+    const terms = getTermsForProject(parsed, projectId ?? undefined, projectName);
+    for (const hw of terms.hotwords) {
+      const trimmed = hw.trim();
+      if (trimmed) words.add(trimmed);
+    }
+  }
+  for (const set of legacySets) {
+    if (!set.enabled) continue;
+    if (hasDictionarySource && set.id === UNIFIED_HOTWORDS_SET_ID) continue;
+    for (const rule of set.rules) {
+      const trimmed = rule.text.trim();
+      if (trimmed) words.add(trimmed);
+    }
+  }
+  return Array.from(words);
+}
+
+export function hasDictionaryTerms(content: string | undefined): boolean {
+  if (!content?.trim()) {
+    return false;
+  }
+  const parsed = parseYamlDictionary(content);
+  return parsed.globalTerms.length > 0 || parsed.projects.some((p) => p.terms.length > 0);
+}
+
+/**
+ * Resolves effective text replacement rule sets for project pipelines, ignoring stale
+ * `unified-replacements` snapshots whenever `dictionaryContent` is defined.
+ */
+export function resolveEffectivePipelineReplacementSets(
+  dictionaryContent: string | undefined,
+  legacySets: TextReplacementRuleSet[] = [],
+  pipeline: { replacementSetIds?: string[]; customTerms?: string[] } = {},
+  projectId?: string | null
+): TextReplacementRuleSet[] {
+  const effective = resolveEffectiveTextReplacementSets(dictionaryContent, [], projectId);
+  if (hasDictionaryTerms(dictionaryContent)) {
+    return effective;
+  }
+
+  const hasDictionarySource = dictionaryContent !== undefined;
+  if (pipeline.replacementSetIds && pipeline.replacementSetIds.length > 0) {
+    for (const setId of pipeline.replacementSetIds) {
+      if (hasDictionarySource && setId === UNIFIED_REPLACEMENTS_SET_ID) {
+        continue;
+      }
+      const found = legacySets.find((s) => s.id === setId);
+      if (found) {
+        effective.push(found);
+      }
+    }
+  }
+
+  const customReplacements = extractReplacementsFromTerms(pipeline.customTerms);
+  if (customReplacements.length > 0) {
+    effective.push({
+      id: 'pipeline-custom-terms',
+      name: 'Project Terms',
+      enabled: true,
+      ignoreCase: false,
+      rules: customReplacements,
+    });
+  }
+
+  return effective;
 }
 
 /**

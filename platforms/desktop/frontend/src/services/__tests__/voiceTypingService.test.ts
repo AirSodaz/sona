@@ -1777,4 +1777,46 @@ describe('voiceTypingService', () => {
     expect(injectCalls.length).toBe(1);
     expect(injectCalls[0][1].text).toBe('see you tomorrow');
   });
+
+  it('applies voice typing dictionaryContent replacements and ignores stale unified-replacements when cleared', async () => {
+    let onSegment: ((segment: any) => void) | undefined;
+    mocks.config = {
+      ...mocks.defaultConfig,
+      voiceTypingEnabled: true,
+      dictionaryContent: `
+- stale -> ShouldApplyGlobal
+projects:
+  Voice Typing (id:voice-typing):
+    - 我的邮箱 -> asoda@outlook.com
+`,
+      textReplacementSets: [
+        {
+          id: 'unified-replacements',
+          name: 'Unified Replacements',
+          enabled: true,
+          ignoreCase: false,
+          rules: [{ id: 'stale-1', from: '我的邮箱', to: 'stale@example.com' }],
+        },
+      ],
+    };
+    mocks.mockStart.mockImplementation(async (segmentCallback: (segment: any) => void) => {
+      onSegment = segmentCallback;
+    });
+
+    const service = await loadService();
+    await service.startListening();
+    vi.clearAllMocks();
+
+    onSegment?.({ id: 'seg-1', text: '请发送到 我的邮箱', isFinal: true });
+    await flushMicrotasks(8);
+
+    const stopPromise = service.stopListening();
+    await vi.runAllTimersAsync();
+    await stopPromise;
+    await flushMicrotasks(8);
+
+    const injectCalls = getInvokeCalls('inject_text');
+    expect(injectCalls.length).toBe(1);
+    expect(injectCalls[0][1].text).toContain('asoda@outlook.com');
+  });
 });

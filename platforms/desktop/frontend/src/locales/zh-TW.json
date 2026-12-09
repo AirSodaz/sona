@@ -1739,7 +1739,7 @@
       "sync_interval_hint": "偵測到本機或遠端變更時的輪詢同步頻率。",
       "header_pill_mode_label": "頂部同步狀態徽章",
       "header_pill_mode_hint": "選擇視窗標題列中雲端同步指示器的顯示時機。",
-      "customize_modules_secrets_count": "自訂同步模組與加密金鑰（{{modules}}/8 個模組 · {{creds}}/4 項金鑰）",
+      "customize_modules_secrets_count": "自訂同步模組與加密金鑰（{{modules}}/7 個模組 · {{creds}}/4 項金鑰）",
       "devices_and_activity_title": "同步裝置與最近活動紀錄",
       "devices_and_activity_hint": "{{devices}} 台已登記裝置 · {{logs}} 筆最近同步紀錄",
       "devices_list_title": "已登記裝置",

@@ -63,7 +63,7 @@ internal fun SyncScopeMatrix(
 ) {
     val privacyFirstTemplate = SyncScopeConfig.privacyFirst()
     val matchedPreset = value.matchedPreset()
-    val isPrivacyTemplate = value == privacyFirstTemplate
+    val isPrivacyTemplate = value.normalizedForPresetMatch() == privacyFirstTemplate.normalizedForPresetMatch()
     var detailsOpen by rememberSaveable { mutableStateOf(defaultDetailsOpen) }
 
     val moduleCount = listOf(
@@ -71,7 +71,6 @@ internal fun SyncScopeMatrix(
         value.vocabularies,
         value.templatesAndPrompts,
         value.speakerProfiles,
-        value.generalSettings,
         value.aiAndAsrConfigs,
         value.automationRules,
         value.mediaServers,
@@ -177,7 +176,7 @@ internal fun SyncScopeMatrix(
             }
         }
 
-        // Data Module Switches (8 modules)
+        // Data Module Switches (7 active modules)
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             SyncScopeSwitchRow(
                 title = stringResource(R.string.sync_scope_module_projects_history),
@@ -208,30 +207,12 @@ internal fun SyncScopeMatrix(
                 onCheckedChange = { onChange(value.copy(speakerProfiles = it)) },
             )
             SyncScopeSwitchRow(
-                title = stringResource(R.string.sync_scope_module_general),
-                description = stringResource(R.string.sync_scope_module_general_desc),
-                checked = value.generalSettings,
-                enabled = enabled,
-                onCheckedChange = { onChange(value.copy(generalSettings = it)) },
-            )
-            SyncScopeSwitchRow(
                 title = stringResource(R.string.sync_scope_module_ai_asr),
                 description = stringResource(R.string.sync_scope_module_ai_asr_desc),
                 checked = value.aiAndAsrConfigs,
                 enabled = enabled,
                 onCheckedChange = { onChange(value.copy(aiAndAsrConfigs = it)) },
             )
-            if (value.aiAndAsrConfigs) {
-                Column(modifier = Modifier.padding(start = 16.dp)) {
-                    SyncScopeSwitchRow(
-                        title = stringResource(R.string.sync_scope_sync_active_engine_selections),
-                        description = stringResource(R.string.sync_scope_sync_active_engine_selections_desc),
-                        checked = value.syncActiveEngineSelections,
-                        enabled = enabled,
-                        onCheckedChange = { onChange(value.copy(syncActiveEngineSelections = it)) },
-                    )
-                }
-            }
             SyncScopeSwitchRow(
                 title = stringResource(R.string.sync_scope_module_automation),
                 description = stringResource(R.string.sync_scope_module_automation_desc),

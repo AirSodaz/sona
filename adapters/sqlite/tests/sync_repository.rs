@@ -543,6 +543,15 @@ fn pending_operations_are_filtered_by_preset_and_portable_field_whitelist() {
             "device-a",
             0,
             SyncEntityKind::Setting,
+            "app-config::polishKeywords",
+            "value",
+            json!("sona,rust"),
+        ),
+        field_operation(
+            "retired-setting",
+            "device-a",
+            0,
+            SyncEntityKind::Setting,
             "app-config::translationLanguage",
             "value",
             json!("ja"),
@@ -704,6 +713,7 @@ fn config_repository_captures_only_portable_redacted_settings() {
             "configVersion": 7,
             "theme": "dark",
             "microphoneId": "private-microphone",
+            "polishKeywords": "sona,sync",
             "translationLanguage": "ja",
             "llmSettings": {
                 "activeProvider": "openai",
@@ -742,7 +752,8 @@ fn config_repository_captures_only_portable_redacted_settings() {
         .filter(|operation| operation.entity.kind == SyncEntityKind::Setting)
         .map(|operation| operation.entity.id.as_str())
         .collect::<Vec<_>>();
-    assert!(fields.contains(&"app-config::translationLanguage"));
+    assert!(fields.contains(&"app-config::polishKeywords"));
+    assert!(!fields.contains(&"app-config::translationLanguage"));
     assert!(fields.contains(&"app-config::llm.providers"));
     assert!(fields.contains(&"app-config::asr.providers"));
     assert!(!fields.contains(&"app-config::llm.activeSelection"));
@@ -1596,6 +1607,7 @@ fn granular_scope_filters_excluded_setting_and_credential_deletes_on_inbound() {
     config
         .save_config(&json!({
             "language": "en",
+            "activeMediaServerId": "srv-1",
             "llmSettings": { "activeProvider": "openai" }
         }))
         .unwrap();
@@ -1633,11 +1645,11 @@ fn granular_scope_filters_excluded_setting_and_credential_deletes_on_inbound() {
                         "llm_provider::remote-llm",
                     ),
                     delete_operation(
-                        "op-delete-general-setting",
+                        "op-delete-media-server-selection",
                         "device-b",
                         3,
                         SyncEntityKind::Setting,
-                        "app-config::language",
+                        "app-config::activeMediaServerId",
                     ),
                     delete_operation(
                         "op-delete-asr-credential",
@@ -1654,7 +1666,8 @@ fn granular_scope_filters_excluded_setting_and_credential_deletes_on_inbound() {
     assert_eq!(result.applied_operation_count, 2);
     let stored_config = config.load_config().unwrap().unwrap();
     assert_eq!(stored_config["llmSettings"]["activeProvider"], "openai");
-    assert!(stored_config.get("language").is_none());
+    assert!(stored_config.get("activeMediaServerId").is_none());
+    assert_eq!(stored_config["language"], "en");
 }
 
 #[test]
@@ -1672,11 +1685,11 @@ fn granular_scope_filters_excluded_delete_operations_from_outbox_and_checkpoint(
     .unwrap();
     let deletes = vec![
         delete_operation(
-            "op-delete-general-setting",
+            "op-delete-media-server-selection",
             "device-a",
             1,
             SyncEntityKind::Setting,
-            "app-config::language",
+            "app-config::activeMediaServerId",
         ),
         delete_operation(
             "op-delete-llm-setting",
@@ -1719,7 +1732,7 @@ fn granular_scope_filters_excluded_delete_operations_from_outbox_and_checkpoint(
         .map(|operation| operation.entity.id.as_str())
         .collect::<Vec<_>>();
     assert_eq!(pending.len(), 2);
-    assert!(pending_ids.contains(&"app-config::language"));
+    assert!(pending_ids.contains(&"app-config::activeMediaServerId"));
     assert!(pending_ids.contains(&"asr_online::local-asr"));
     assert!(!pending_ids.contains(&"app-config::llmSettings"));
     assert!(!pending_ids.contains(&"llm_provider::local-llm"));
@@ -1739,7 +1752,7 @@ fn granular_scope_filters_excluded_delete_operations_from_outbox_and_checkpoint(
         .map(|operation| operation.entity.id.as_str())
         .collect::<Vec<_>>();
     assert_eq!(checkpoint.len(), 2);
-    assert!(checkpoint_ids.contains(&"app-config::language"));
+    assert!(checkpoint_ids.contains(&"app-config::activeMediaServerId"));
     assert!(checkpoint_ids.contains(&"asr_online::local-asr"));
     assert!(!checkpoint_ids.contains(&"app-config::llmSettings"));
     assert!(!checkpoint_ids.contains(&"llm_provider::local-llm"));
@@ -1823,6 +1836,7 @@ fn enabling_additional_config_subscopes_later_seeds_missing_baselines_without_cl
         AppConfigStoredState {
             base_config_json: serde_json::to_string(&json!({
                 "language": "en",
+                "dictionaryContent": "local:\n  - Local",
                 "activeMediaServerId": "srv-1",
                 "mediaServers": [
                     {
@@ -1875,8 +1889,8 @@ fn enabling_additional_config_subscopes_later_seeds_missing_baselines_without_cl
     )
     .unwrap();
 
-    let general_only = sona_core::sync::SyncScopeConfig {
-        general_settings: true,
+    let vocab_only = sona_core::sync::SyncScopeConfig {
+        vocabularies: true,
         ..sona_core::sync::SyncScopeConfig::from_preset(SyncPresetV1::Content)
     };
     let sync = RealSqliteSyncRepository::initialize_with_scope(
@@ -1885,27 +1899,27 @@ fn enabling_additional_config_subscopes_later_seeds_missing_baselines_without_cl
         "vault-a",
         "device-a",
         SyncPresetV1::Content,
-        &general_only,
+        &vocab_only,
     )
     .unwrap();
 
-    // Receive a remote language update while media_servers / templates / speakers are disabled.
+    // Receive a remote dictionaryContent update while media_servers / templates / speakers are disabled.
     let mut remote_op = field_operation(
-        "op-lang",
+        "op-dict",
         "device-b",
         1,
         SyncEntityKind::Setting,
-        "app-config::language",
+        "app-config::dictionaryContent",
         "value",
-        json!("ja"),
+        json!("remote:\n  - Remote"),
     );
     remote_op.version.clock.physical_ms = 9_000;
     sync.apply_remote_segment_with_scope(
-        &general_only,
+        &vocab_only,
         &SyncRemoteSegment {
             device_id: "device-b".to_string(),
             sequence: 1,
-            cipher_hash: "hash-lang-1".to_string(),
+            cipher_hash: "hash-dict-1".to_string(),
             operations: vec![remote_op],
         },
     )
@@ -1915,7 +1929,7 @@ fn enabling_additional_config_subscopes_later_seeds_missing_baselines_without_cl
         media_servers: true,
         templates_and_prompts: true,
         speaker_profiles: true,
-        ..general_only
+        ..vocab_only
     };
     sync.update_scope_non_destructive(&expanded).unwrap();
 
@@ -1932,10 +1946,10 @@ fn enabling_additional_config_subscopes_later_seeds_missing_baselines_without_cl
     assert!(pending_keys.contains(&(SyncEntityKind::PolishPreset, "polish-1")));
     assert!(pending_keys.contains(&(SyncEntityKind::SpeakerProfile, "spk-1")));
 
-    // Remote general setting value must NOT have been overwritten by local baseline.
+    // Remote portable setting value must NOT have been overwritten by local baseline.
     let saved = AppConfigStore::load_state(&config_repo).unwrap().unwrap();
     let saved_json: serde_json::Value = serde_json::from_str(&saved.base_config_json).unwrap();
-    assert_eq!(saved_json["language"], "ja");
+    assert_eq!(saved_json["dictionaryContent"], "remote:\n  - Remote");
 }
 
 #[test]
@@ -2206,8 +2220,9 @@ fn unchanged_config_save_does_not_requeue_unchanged_fields() {
     let config_repo = SqliteAppConfigAdapter::new(Arc::clone(&db), Arc::new(FixedClock));
     config_repo
         .save_config(&json!({
-            "language": "en",
-            "maxConcurrent": 2
+            "polishKeywords": "alpha",
+            "summaryEnabled": false,
+            "language": "en"
         }))
         .unwrap();
     let sync = SqliteSyncRepository::initialize(
@@ -2238,18 +2253,29 @@ fn unchanged_config_save_does_not_requeue_unchanged_fields() {
     .unwrap();
     assert_eq!(sync.pending_operation_count().unwrap(), 0);
 
-    // Saving config with only language changed must ONLY enqueue app-config::language.
+    // Saving config with only polishKeywords changed must ONLY enqueue app-config::polishKeywords.
     config_repo
         .save_config(&json!({
-            "language": "zh",
-            "maxConcurrent": 2
+            "polishKeywords": "beta",
+            "summaryEnabled": false,
+            "language": "en"
         }))
         .unwrap();
-    let after_lang = sync
+    let after_keywords = sync
         .load_pending_operations(SyncPresetV1::Standard, 256, usize::MAX)
         .unwrap();
-    assert_eq!(after_lang.len(), 1);
-    assert_eq!(after_lang[0].entity.id, "app-config::language");
+    assert_eq!(after_keywords.len(), 1);
+    assert_eq!(after_keywords[0].entity.id, "app-config::polishKeywords");
+    assert_eq!(sync.pending_operation_count().unwrap(), 1);
+
+    // Saving with only device-local `language` changed must emit zero new sync operations.
+    config_repo
+        .save_config(&json!({
+            "polishKeywords": "beta",
+            "summaryEnabled": false,
+            "language": "zh"
+        }))
+        .unwrap();
     assert_eq!(sync.pending_operation_count().unwrap(), 1);
 }
 
@@ -2674,8 +2700,9 @@ fn pull_first_join_skips_defaults_until_seed_diff_and_matches_preview() {
     let config = SqliteAppConfigAdapter::new(Arc::clone(&db), Arc::new(FixedClock));
     config
         .save_config(&json!({
-            "language": "zh-CN",
-            "enableTimeline": false
+            "polishKeywords": "local-kw",
+            "summaryEnabled": false,
+            "language": "zh-CN"
         }))
         .unwrap();
 
@@ -2703,7 +2730,7 @@ fn pull_first_join_skips_defaults_until_seed_diff_and_matches_preview() {
         "Pull-first join must defer settings/defaults until after remote pull"
     );
 
-    // Apply a remote setting for `language` during pull phase.
+    // Apply a remote setting for `polishKeywords` during pull phase.
     repo.runtime_repository()
         .apply_remote_segment_with_scope(
             &scope,
@@ -2712,7 +2739,7 @@ fn pull_first_join_skips_defaults_until_seed_diff_and_matches_preview() {
                 sequence: 1,
                 cipher_hash: "hash-remote-setting".to_string(),
                 operations: vec![SyncOperation {
-                    operation_id: "op-remote-lang".to_string(),
+                    operation_id: "op-remote-kw".to_string(),
                     source_device_id: "device-a".to_string(),
                     source_sequence: 1,
                     causal_context: SyncCausalContext::default(),
@@ -2722,27 +2749,26 @@ fn pull_first_join_skips_defaults_until_seed_diff_and_matches_preview() {
                             logical: 0,
                         },
                         device_id: "device-a".to_string(),
-                        operation_id: "op-remote-lang".to_string(),
+                        operation_id: "op-remote-kw".to_string(),
                     },
                     entity: SyncEntityKey {
                         kind: SyncEntityKind::Setting,
-                        id: "app-config::language".to_string(),
+                        id: "app-config::polishKeywords".to_string(),
                     },
                     kind: SyncOperationKind::SetField {
                         field: "value".to_string(),
-                        value: json!("en-US"),
+                        value: json!("remote-kw"),
                     },
                 }],
             },
         )
         .unwrap();
+    let payload_after_pull = config.load_app_config_payload().unwrap().unwrap();
     assert_eq!(
-        config
-            .load_app_config_payload()
-            .unwrap()
-            .and_then(|v| v.get("language").cloned()),
-        Some(json!("en-US"))
+        payload_after_pull.get("polishKeywords"),
+        Some(&json!("remote-kw"))
     );
+    assert_eq!(payload_after_pull.get("language"), Some(&json!("zh-CN")));
 
     let seeded = repo
         .runtime_repository()
@@ -2757,14 +2783,17 @@ fn pull_first_join_skips_defaults_until_seed_diff_and_matches_preview() {
         after_seed
             .iter()
             .any(|op| op.entity.kind == SyncEntityKind::Setting
-                && op.entity.id == "app-config::enableTimeline")
+                && op.entity.id == "app-config::summaryEnabled")
     );
     assert!(
         !after_seed
             .iter()
             .any(|op| op.entity.kind == SyncEntityKind::Setting
-                && op.entity.id == "app-config::language"),
-        "Remote setting pulled during join must not be overwritten or seeded as local diff"
+                && matches!(
+                    op.entity.id.as_str(),
+                    "app-config::polishKeywords" | "app-config::language"
+                )),
+        "Remote portable setting and local device setting must not be seeded as local diff"
     );
 }
 
@@ -3616,5 +3645,1123 @@ fn transcript_segment_orthogonal_and_disjoint_edits_merge_without_conflict() {
                     .starts_with(&format!("{history_id}::sync-conflict-"))
         }),
         "KeepBoth on TranscriptSegment must enqueue TranscriptSnapshot operations for remote sync"
+    );
+}
+
+#[test]
+fn unified_config_adapter_syncs_portable_and_never_syncs_device() {
+    use sona_core::config::{AppTheme, DeviceConfig, PortableConfig};
+    use sona_sqlite::SqliteUnifiedConfigAdapter;
+
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let sync = SqliteSyncRepository::initialize(
+        Arc::clone(&db),
+        "vault-a",
+        "device-a",
+        SyncPresetV1::Full,
+    )
+    .unwrap();
+    let adapter = SqliteUnifiedConfigAdapter::new(Arc::clone(&db), Arc::new(FixedClock));
+
+    let mut device = DeviceConfig::default();
+    device.general.theme = AppTheme::Dark;
+    device.transcription.language = "ja".to_string();
+    device.transcription.translation_language = "en".to_string();
+    adapter.save_device(device).unwrap();
+
+    let pending_after_device = sync
+        .load_pending_operations(SyncPresetV1::Full, 256, usize::MAX)
+        .unwrap();
+    assert!(
+        !pending_after_device
+            .iter()
+            .any(|op| op.entity.kind == SyncEntityKind::Setting),
+        "save_device must never enqueue sync Setting operations: {pending_after_device:?}"
+    );
+
+    let mut portable = PortableConfig::default();
+    portable.text_processing.polish_keywords = "rust,sona".to_string();
+    portable.dictionary_content = "terms:\n  - Sona".to_string();
+    adapter.save_portable(portable).unwrap();
+
+    let pending_after_portable = sync
+        .load_pending_operations(SyncPresetV1::Full, 256, usize::MAX)
+        .unwrap();
+    let setting_ids = pending_after_portable
+        .iter()
+        .filter(|op| op.entity.kind == SyncEntityKind::Setting)
+        .map(|op| op.entity.id.as_str())
+        .collect::<Vec<_>>();
+    assert!(setting_ids.contains(&"app-config::polishKeywords"));
+    assert!(setting_ids.contains(&"app-config::dictionaryContent"));
+}
+
+#[test]
+fn remote_retired_keys_are_silently_ignored_and_legacy_envelopes_preserve_device_selections() {
+    use sona_core::config::{AppAsrModelSelection, DeviceConfig, PortableConfig};
+    use sona_core::ports::asr::{AsrEngine, AsrMode};
+    use sona_sqlite::SqliteUnifiedConfigAdapter;
+
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let adapter = SqliteUnifiedConfigAdapter::new(Arc::clone(&db), Arc::new(FixedClock));
+
+    let mut initial_device = DeviceConfig::default();
+    initial_device.transcription.language = "zh-CN".to_string();
+    initial_device.transcription.translation_language = "en".to_string();
+    initial_device.engine_selections.llm_active_provider = Some("local-ollama".to_string());
+    initial_device.engine_selections.asr.batch = AppAsrModelSelection {
+        engine: AsrEngine::Local,
+        mode: AsrMode::Batch,
+        model_id: None,
+        model_path: "C:\\models\\sherpa".to_string(),
+        provider_id: None,
+        profile_id: None,
+    };
+    adapter.save_device(initial_device).unwrap();
+
+    let mut initial_portable = PortableConfig::default();
+    initial_portable.llm_catalog.custom_providers = json!({
+        "local-gw": {
+            "id": "local-gw",
+            "name": "Local Gateway",
+            "apiHost": "http://127.0.0.1:11434/v1"
+        }
+    });
+    adapter.save_portable(initial_portable).unwrap();
+
+    let sync = SqliteSyncRepository::initialize(
+        Arc::clone(&db),
+        "vault-a",
+        "device-a",
+        SyncPresetV1::Full,
+    )
+    .unwrap();
+
+    sync.apply_remote_segment(&SyncRemoteSegment {
+        device_id: "device-b".to_string(),
+        sequence: 1,
+        cipher_hash: "hash-legacy-and-retired".to_string(),
+        operations: vec![
+            field_operation(
+                "op-retired-lang",
+                "device-b",
+                1,
+                SyncEntityKind::Setting,
+                "app-config::language",
+                "value",
+                json!("fr"),
+            ),
+            field_operation(
+                "op-retired-asr-sel",
+                "device-b",
+                2,
+                SyncEntityKind::Setting,
+                "app-config::asr.selections",
+                "value",
+                json!({ "batch": { "engine": "online", "provider": "deepgram" } }),
+            ),
+            field_operation(
+                "op-retired-llm-sel",
+                "device-b",
+                3,
+                SyncEntityKind::Setting,
+                "app-config::llm.activeSelection",
+                "value",
+                json!({ "activeProvider": "openai" }),
+            ),
+            field_operation(
+                "op-legacy-asr-env",
+                "device-b",
+                4,
+                SyncEntityKind::Setting,
+                "app-config::asr",
+                "value",
+                json!({
+                    "selections": { "batch": { "engine": "online", "mode": "batch", "providerId": "deepgram" } },
+                    "providers": {
+                        "online": {
+                            "deepgram": { "model": "nova-2", "apiKey": "remote-secret-ignored" }
+                        }
+                    }
+                }),
+            ),
+            field_operation(
+                "op-legacy-llm-env",
+                "device-b",
+                5,
+                SyncEntityKind::Setting,
+                "app-config::llmSettings",
+                "value",
+                json!({
+                    "activeProvider": "openai",
+                    "providers": {
+                        "openai": { "apiHost": "https://api.openai.com/v1", "apiKey": "remote-llm-secret" }
+                    },
+                    "customProviders": {
+                        "remote-cloud": {
+                            "id": "remote-cloud",
+                            "name": "Remote Cloud",
+                            "apiHost": "https://llm.example.com/v1"
+                        }
+                    }
+                }),
+            ),
+        ],
+    })
+    .unwrap();
+
+    let loaded_device = adapter.load_device().unwrap();
+    assert_eq!(loaded_device.transcription.language, "zh-CN");
+    assert_eq!(loaded_device.transcription.translation_language, "en");
+    assert_eq!(
+        loaded_device
+            .engine_selections
+            .llm_active_provider
+            .as_deref(),
+        Some("local-ollama")
+    );
+    assert_eq!(
+        loaded_device.engine_selections.asr.batch.engine,
+        AsrEngine::Local
+    );
+    assert_eq!(
+        loaded_device.engine_selections.asr.batch.model_path,
+        "C:\\models\\sherpa"
+    );
+
+    let loaded_portable = adapter.load_portable().unwrap();
+    assert_eq!(
+        loaded_portable
+            .asr_providers
+            .online
+            .get("deepgram")
+            .and_then(|p| p.model.as_deref()),
+        Some("nova-2")
+    );
+    assert!(loaded_portable.llm_catalog.providers.contains_key("openai"));
+    assert!(
+        loaded_portable
+            .llm_catalog
+            .custom_providers
+            .get("local-gw")
+            .is_some()
+    );
+    assert!(
+        loaded_portable
+            .llm_catalog
+            .custom_providers
+            .get("remote-cloud")
+            .is_some()
+    );
+}
+
+#[test]
+fn local_dictionary_content_edit_reconciles_unified_sets_in_single_tx_and_preserves_custom_sets() {
+    use sona_core::config::PortableConfig;
+    use sona_core::vocabulary::{UNIFIED_HOTWORDS_SET_ID, UNIFIED_REPLACEMENTS_SET_ID};
+    use sona_sqlite::SqliteUnifiedConfigAdapter;
+
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let app_adapter = SqliteAppConfigAdapter::new(Arc::clone(&db), Arc::new(FixedClock));
+    app_adapter
+        .save_config(&json!({
+            "hotwordSets": [
+                {
+                    "id": "custom-hw",
+                    "name": "Custom Hotwords",
+                    "enabled": true,
+                    "rules": [{ "id": "chw-1", "text": "ExtraWord" }]
+                }
+            ],
+            "textReplacementSets": [
+                {
+                    "id": "custom-rep",
+                    "name": "Custom Replacements",
+                    "enabled": true,
+                    "ignoreCase": true,
+                    "rules": [{ "id": "crep-1", "from": "sona", "to": "Sona" }]
+                }
+            ]
+        }))
+        .unwrap();
+
+    let sync = SqliteSyncRepository::initialize(
+        Arc::clone(&db),
+        "vault-dict-local",
+        "device-a",
+        SyncPresetV1::Standard,
+    )
+    .unwrap();
+    // Clear initial seed baseline outbox so we inspect only the incremental dictionary edit
+    db.with_rw_transaction(|tx| {
+        tx.execute("DELETE FROM sync_outbox", [])?;
+        Ok(())
+    })
+    .unwrap();
+
+    let unified = SqliteUnifiedConfigAdapter::new(Arc::clone(&db), Arc::new(FixedClock));
+    let portable = PortableConfig {
+        dictionary_content: "# Header\n- DeepSeek :2.0\n- k8s -> Kubernetes\n\nprojects:\n  Voice Typing (id:voice-typing):\n    - DictationOnly\n"
+            .to_string(),
+        ..Default::default()
+    };
+    unified.save_portable(portable).unwrap();
+
+    let state = app_adapter.load_config().unwrap().unwrap();
+    let hw_sets = state["hotwordSets"].as_array().unwrap();
+    assert_eq!(hw_sets.len(), 2);
+    assert_eq!(hw_sets[0]["id"], UNIFIED_HOTWORDS_SET_ID);
+    assert_eq!(hw_sets[0]["rules"][0]["text"], "DeepSeek :2.0");
+    assert_eq!(hw_sets[1]["id"], "custom-hw");
+
+    let rep_sets = state["textReplacementSets"].as_array().unwrap();
+    assert_eq!(rep_sets.len(), 2);
+    assert_eq!(rep_sets[0]["id"], UNIFIED_REPLACEMENTS_SET_ID);
+    assert_eq!(rep_sets[0]["rules"][0]["from"], "k8s");
+    assert_eq!(rep_sets[0]["rules"][0]["to"], "Kubernetes");
+    assert_eq!(rep_sets[1]["id"], "custom-rep");
+
+    let pending = sync
+        .load_pending_operations(SyncPresetV1::Standard, 256, usize::MAX)
+        .unwrap();
+    assert!(
+        pending
+            .iter()
+            .any(|op| op.entity.kind == SyncEntityKind::Setting
+                && op.entity.id == "app-config::dictionaryContent")
+    );
+    assert!(
+        pending
+            .iter()
+            .any(|op| op.entity.kind == SyncEntityKind::VocabularySet
+                && op.entity.id == "hotword::unified-hotwords")
+    );
+    assert!(pending.iter().any(|op| {
+        op.entity.kind == SyncEntityKind::VocabularyRule
+            && op
+                .entity
+                .id
+                .starts_with("text_replacement::unified-replacements::")
+    }));
+}
+
+#[test]
+fn remote_dictionary_content_batch_rebuilds_unified_sets_without_writing_outbox() {
+    use sona_sqlite::SqliteUnifiedConfigAdapter;
+
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let app_adapter = SqliteAppConfigAdapter::new(Arc::clone(&db), Arc::new(FixedClock));
+    app_adapter
+        .save_config(&json!({
+            "dictionaryContent": "- StaleGlobal",
+            "hotwordSets": [
+                {
+                    "id": "custom-hw",
+                    "name": "Custom",
+                    "enabled": true,
+                    "rules": [{ "id": "c1", "text": "KeepCustom" }]
+                }
+            ]
+        }))
+        .unwrap();
+
+    let sync = SqliteSyncRepository::initialize(
+        Arc::clone(&db),
+        "vault-dict-remote",
+        "device-a",
+        SyncPresetV1::Standard,
+    )
+    .unwrap();
+    db.with_rw_transaction(|tx| {
+        tx.execute("DELETE FROM sync_outbox", [])?;
+        Ok(())
+    })
+    .unwrap();
+
+    let mut op_dict = field_operation(
+        "op-dict-1",
+        "device-b",
+        1,
+        SyncEntityKind::Setting,
+        "app-config::dictionaryContent",
+        "value",
+        json!("- RemoteWord :1.5\n- foo -> bar\n\nprojects:\n  Client (id:p1):\n    - ProjectOnly"),
+    );
+    op_dict.version.clock.physical_ms = 10_000;
+    let mut op_hw_set = field_operation(
+        "op-hw-set",
+        "device-b",
+        2,
+        SyncEntityKind::VocabularySet,
+        "hotword::unified-hotwords",
+        "name",
+        json!("Unified Hotwords"),
+    );
+    op_hw_set.version.clock.physical_ms = 10_000;
+    let mut op_hw_rule = field_operation(
+        "op-hw-rule",
+        "device-b",
+        3,
+        SyncEntityKind::VocabularyRule,
+        "hotword::unified-hotwords::hw_0",
+        "text",
+        json!("ShouldBeOverriddenByDict"),
+    );
+    op_hw_rule.version.clock.physical_ms = 10_000;
+
+    sync.apply_remote_segments_batch(
+        &SyncScopeConfig::from_preset(SyncPresetV1::Standard),
+        &[SyncRemoteSegment {
+            device_id: "device-b".to_string(),
+            sequence: 1,
+            cipher_hash: "hash-dict-authoritative".to_string(),
+            operations: vec![op_dict, op_hw_set, op_hw_rule],
+        }],
+    )
+    .unwrap();
+
+    let unified = SqliteUnifiedConfigAdapter::new(Arc::clone(&db), Arc::new(FixedClock));
+    let portable = unified.load_portable().unwrap();
+    assert!(portable.dictionary_content.contains("- RemoteWord :1.5"));
+
+    let state = app_adapter.load_config().unwrap().unwrap();
+    let hw_sets = state["hotwordSets"].as_array().unwrap();
+    let unified_hw = hw_sets
+        .iter()
+        .find(|s| s["id"] == "unified-hotwords")
+        .unwrap();
+    assert_eq!(unified_hw["rules"].as_array().unwrap().len(), 1);
+    assert_eq!(unified_hw["rules"][0]["text"], "RemoteWord :1.5");
+    assert!(hw_sets.iter().any(|s| s["id"] == "custom-hw"));
+
+    let rep_sets = state["textReplacementSets"].as_array().unwrap();
+    let unified_rep = rep_sets
+        .iter()
+        .find(|s| s["id"] == "unified-replacements")
+        .unwrap();
+    assert_eq!(unified_rep["rules"][0]["from"], "foo");
+    assert_eq!(unified_rep["rules"][0]["to"], "bar");
+
+    let pending = sync
+        .load_pending_operations(SyncPresetV1::Standard, 256, usize::MAX)
+        .unwrap();
+    assert!(
+        pending.is_empty(),
+        "remote dictionary reconciliation must not re-enqueue sync_outbox: {pending:?}"
+    );
+}
+
+#[test]
+fn remote_legacy_vocabulary_batch_merges_into_dictionary_preserving_comments_and_projects() {
+    use sona_sqlite::SqliteUnifiedConfigAdapter;
+
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let unified = SqliteUnifiedConfigAdapter::new(Arc::clone(&db), Arc::new(FixedClock));
+    let initial_portable = sona_core::config::PortableConfig {
+        dictionary_content: "\
+# My Personal Header
+- OldLocalWord
+
+# Project Specific Terms & Replacements
+projects:
+  Voice Typing (id:voice-typing):
+    - DictationTerm
+  Mobile (id:p1):
+    # Project note
+    - Compose"
+            .to_string(),
+        ..Default::default()
+    };
+    unified.save_portable(initial_portable).unwrap();
+
+    let sync = SqliteSyncRepository::initialize(
+        Arc::clone(&db),
+        "vault-dict-legacy",
+        "device-a",
+        SyncPresetV1::Standard,
+    )
+    .unwrap();
+    db.with_rw_transaction(|tx| {
+        tx.execute("DELETE FROM sync_outbox", [])?;
+        Ok(())
+    })
+    .unwrap();
+
+    let mut op_vset = field_operation(
+        "op-vset-hw",
+        "legacy-device",
+        1,
+        SyncEntityKind::VocabularySet,
+        "hotword::unified-hotwords",
+        "enabled",
+        json!(true),
+    );
+    op_vset.version.clock.physical_ms = 10_000;
+    let mut op_vrule = field_operation(
+        "op-vrule-hw",
+        "legacy-device",
+        2,
+        SyncEntityKind::VocabularyRule,
+        "hotword::unified-hotwords::hw_0",
+        "text",
+        json!("LegacySyncedWord"),
+    );
+    op_vrule.version.clock.physical_ms = 10_000;
+
+    sync.apply_remote_segments_batch(
+        &SyncScopeConfig::from_preset(SyncPresetV1::Standard),
+        &[SyncRemoteSegment {
+            device_id: "legacy-device".to_string(),
+            sequence: 1,
+            cipher_hash: "hash-legacy-vocab".to_string(),
+            operations: vec![op_vset, op_vrule],
+        }],
+    )
+    .unwrap();
+
+    let updated = unified.load_portable().unwrap();
+    assert!(updated.dictionary_content.contains("# My Personal Header"));
+    assert!(updated.dictionary_content.contains("- LegacySyncedWord"));
+    assert!(!updated.dictionary_content.contains("- OldLocalWord"));
+    assert!(
+        updated
+            .dictionary_content
+            .contains("Voice Typing (id:voice-typing):")
+    );
+    assert!(updated.dictionary_content.contains("    - DictationTerm"));
+    assert!(
+        updated
+            .dictionary_content
+            .contains("  Mobile (id:p1):\n    # Project note\n    - Compose")
+    );
+
+    let pending = sync
+        .load_pending_operations(SyncPresetV1::Standard, 256, usize::MAX)
+        .unwrap();
+    assert!(
+        pending.is_empty(),
+        "legacy remote vocabulary reconciliation must not enqueue sync_outbox: {pending:?}"
+    );
+}
+
+#[test]
+fn clearing_optional_portable_fields_records_and_applies_sync_clears_without_seeding_empty_defaults()
+ {
+    use sona_core::config::PortableConfig;
+    use sona_sqlite::SqliteUnifiedConfigAdapter;
+
+    let db_a = Arc::new(Database::open_in_memory().unwrap());
+    let db_b = Arc::new(Database::open_in_memory().unwrap());
+    let unified_a = SqliteUnifiedConfigAdapter::new(Arc::clone(&db_a), Arc::new(FixedClock));
+    let unified_b = SqliteUnifiedConfigAdapter::new(Arc::clone(&db_b), Arc::new(FixedClock));
+
+    // Seed vault A with an empty default config: optional unset fields must not emit null ops.
+    let scope = SyncScopeConfig::from_preset(SyncPresetV1::Full);
+    let sync_a = RealSqliteSyncRepository::initialize_with_scope(
+        Arc::clone(&db_a),
+        Arc::new(FixedClock),
+        "vault-clear",
+        "device-a",
+        SyncPresetV1::Full,
+        &scope,
+    )
+    .unwrap();
+    let initial_ops = sync_a
+        .load_pending_operations(SyncPresetV1::Full, 256, usize::MAX)
+        .unwrap();
+    for entity_id in [
+        "app-config::polishContext",
+        "app-config::polishScenario",
+        "app-config::activeMediaServerId",
+        "app-config::dictionaryContent",
+    ] {
+        assert!(
+            !initial_ops.iter().any(|op| op.entity.id == entity_id),
+            "unset default should not seed sync op for {entity_id}"
+        );
+    }
+    db_a.with_rw_transaction(|tx| {
+        tx.execute("DELETE FROM sync_outbox", [])?;
+        Ok(())
+    })
+    .unwrap();
+
+    // Populate optional portable fields on A and apply to B.
+    let mut populated = PortableConfig::default();
+    populated.text_processing.polish_context = Some("sprint".to_string());
+    populated.text_processing.polish_scenario = Some("meeting".to_string());
+    populated
+        .media_servers
+        .servers
+        .push(sona_core::config::MediaServerMetadata {
+            id: "srv-1".to_string(),
+            name: "Home".to_string(),
+            server_type: sona_core::config::MediaServerType::Emby,
+            server_url: "https://emby.local".to_string(),
+            username: None,
+            admin_user_id: None,
+            allow_invalid_certs: false,
+            created_at: 0,
+            updated_at: 0,
+        });
+    populated.media_servers.active_media_server_id = Some("srv-1".to_string());
+    populated.dictionary_content = "- Sona\n- k8s -> Kubernetes".to_string();
+    unified_a.save_portable(populated.clone()).unwrap();
+
+    let ops_populate = sync_a
+        .load_pending_operations(SyncPresetV1::Full, 256, usize::MAX)
+        .unwrap();
+    let sync_b = RealSqliteSyncRepository::initialize_with_scope(
+        Arc::clone(&db_b),
+        Arc::new(FixedClock),
+        "vault-clear",
+        "device-b",
+        SyncPresetV1::Full,
+        &scope,
+    )
+    .unwrap();
+    db_b.with_rw_transaction(|tx| {
+        tx.execute("DELETE FROM sync_outbox", [])?;
+        Ok(())
+    })
+    .unwrap();
+    sync_b
+        .apply_remote_segments_batch(
+            &scope,
+            &[SyncRemoteSegment {
+                device_id: "device-a".to_string(),
+                sequence: 1,
+                cipher_hash: "hash-pop".to_string(),
+                operations: ops_populate,
+            }],
+        )
+        .unwrap();
+    let loaded_b = unified_b.load_portable().unwrap();
+    assert_eq!(
+        loaded_b.text_processing.polish_context.as_deref(),
+        Some("sprint")
+    );
+    assert_eq!(
+        loaded_b.media_servers.active_media_server_id.as_deref(),
+        Some("srv-1")
+    );
+    assert!(loaded_b.dictionary_content.contains("- Sona"));
+
+    db_a.with_rw_transaction(|tx| {
+        tx.execute("DELETE FROM sync_outbox", [])?;
+        Ok(())
+    })
+    .unwrap();
+
+    // Clear all optional portable fields on A and ensure clears sync to B cleanly.
+    let mut cleared = populated;
+    cleared.text_processing.polish_context = None;
+    cleared.text_processing.polish_scenario = None;
+    cleared.media_servers.active_media_server_id = None;
+    cleared.dictionary_content.clear();
+    unified_a.save_portable(cleared).unwrap();
+
+    let ops_clear = sync_a
+        .load_pending_operations(SyncPresetV1::Full, 256, usize::MAX)
+        .unwrap();
+    for entity_id in [
+        "app-config::polishContext",
+        "app-config::polishScenario",
+        "app-config::activeMediaServerId",
+        "app-config::dictionaryContent",
+    ] {
+        assert!(
+            ops_clear.iter().any(|op| op.entity.id == entity_id),
+            "expected clear sync op for {entity_id}, got: {ops_clear:?}"
+        );
+    }
+
+    sync_b
+        .apply_remote_segments_batch(
+            &scope,
+            &[SyncRemoteSegment {
+                device_id: "device-a".to_string(),
+                sequence: 2,
+                cipher_hash: "hash-clear".to_string(),
+                operations: ops_clear,
+            }],
+        )
+        .unwrap();
+    let after_b = unified_b.load_portable().unwrap();
+    assert_eq!(after_b.text_processing.polish_context, None);
+    assert_eq!(after_b.text_processing.polish_scenario, None);
+    assert_eq!(after_b.media_servers.active_media_server_id, None);
+    assert_eq!(after_b.dictionary_content, "");
+}
+
+#[test]
+fn save_config_reconciles_dictionary_content_into_library_when_unified_sets_are_unchanged() {
+    use sona_core::config::{AppConfigStore, PortableConfig};
+    use sona_sqlite::{SqliteConfigStore, SqliteUnifiedConfigAdapter};
+
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let unified = SqliteUnifiedConfigAdapter::new(Arc::clone(&db), Arc::new(FixedClock));
+    let app_cfg = sona_sqlite::SqliteAppConfigAdapter::new(Arc::clone(&db), Arc::new(FixedClock));
+
+    let initial_portable = PortableConfig {
+        dictionary_content: "- InitialWord\n- old -> new".to_string(),
+        ..Default::default()
+    };
+    unified.save_portable(initial_portable).unwrap();
+
+    let mut snapshot = app_cfg.load_config().unwrap().unwrap();
+    // Simulate caller saving full config with updated dictionaryContent while carrying older unified sets
+    snapshot["dictionaryContent"] = json!("- UpdatedWord\n- a -> b");
+    app_cfg.save_config(&snapshot).unwrap();
+
+    let reloaded_state = SqliteConfigStore::new(Arc::clone(&db))
+        .load_state()
+        .unwrap()
+        .unwrap();
+    let unified_hw = reloaded_state
+        .library
+        .hotword_sets
+        .iter()
+        .find(|s| s.id == sona_core::vocabulary::UNIFIED_HOTWORDS_SET_ID)
+        .unwrap();
+    assert_eq!(unified_hw.rules.len(), 1);
+    assert_eq!(unified_hw.rules[0].text, "UpdatedWord");
+    let unified_rep = reloaded_state
+        .library
+        .text_replacement_sets
+        .iter()
+        .find(|s| s.id == sona_core::vocabulary::UNIFIED_REPLACEMENTS_SET_ID)
+        .unwrap();
+    assert_eq!(unified_rep.rules.len(), 1);
+    assert_eq!(unified_rep.rules[0].from, "a");
+    assert_eq!(unified_rep.rules[0].to, "b");
+}
+
+#[test]
+fn scope_expansion_preserves_active_media_server_and_batch_reconcile_respects_hlc_order() {
+    use sona_core::sync::{HybridLogicalClock, SyncApplicationRepository, SyncVersion};
+    use sona_sqlite::SqliteUnifiedConfigAdapter;
+
+    let make_op = |op_id: &str,
+                   dev_id: &str,
+                   seq: u64,
+                   physical_ms: u64,
+                   logical: u32,
+                   kind: SyncEntityKind,
+                   entity_id: &str,
+                   field: &str,
+                   value: serde_json::Value| SyncOperation {
+        operation_id: op_id.to_string(),
+        source_device_id: dev_id.to_string(),
+        source_sequence: seq,
+        causal_context: SyncCausalContext::default(),
+        version: SyncVersion {
+            clock: HybridLogicalClock {
+                physical_ms,
+                logical,
+            },
+            device_id: dev_id.to_string(),
+            operation_id: op_id.to_string(),
+        },
+        entity: SyncEntityKey {
+            kind,
+            id: entity_id.to_string(),
+        },
+        kind: SyncOperationKind::SetField {
+            field: field.to_string(),
+            value,
+        },
+    };
+
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let content_only_scope = SyncScopeConfig::from_preset(SyncPresetV1::Content);
+    let full_scope = SyncScopeConfig::from_preset(SyncPresetV1::Full);
+    let repo = RealSqliteSyncRepository::initialize_with_scope(
+        Arc::clone(&db),
+        Arc::new(FixedClock),
+        "vault-a",
+        "device-local",
+        SyncPresetV1::Content,
+        &content_only_scope,
+    )
+    .unwrap();
+
+    // Pull activeMediaServerId and mediaServers while media_servers scope is disabled,
+    // then expand scope to Full and verify activeMediaServerId survives.
+    repo.runtime_repository()
+        .apply_remote_segments_batch(
+            &content_only_scope,
+            &[
+                SyncRemoteSegment {
+                    device_id: "device-b".to_string(),
+                    sequence: 1,
+                    cipher_hash: "h1".to_string(),
+                    operations: vec![make_op(
+                        "op-active",
+                        "device-b",
+                        1,
+                        100,
+                        0,
+                        SyncEntityKind::Setting,
+                        "app-config::activeMediaServerId",
+                        "value",
+                        json!("srv-1"),
+                    )],
+                },
+                SyncRemoteSegment {
+                    device_id: "device-b".to_string(),
+                    sequence: 2,
+                    cipher_hash: "h2".to_string(),
+                    operations: vec![make_op(
+                        "op-servers",
+                        "device-b",
+                        1,
+                        101,
+                        0,
+                        SyncEntityKind::Setting,
+                        "app-config::mediaServers",
+                        "value",
+                        json!([{
+                            "id": "srv-1",
+                            "name": "Emby",
+                            "serverType": "emby",
+                            "serverUrl": "https://emby.example.com"
+                        }]),
+                    )],
+                },
+            ],
+        )
+        .unwrap();
+
+    repo.update_scope_non_destructive(&full_scope).unwrap();
+    let unified = SqliteUnifiedConfigAdapter::new(Arc::clone(&db), Arc::new(FixedClock));
+    let portable_after_expand = unified.load_portable().unwrap();
+    assert_eq!(
+        portable_after_expand
+            .media_servers
+            .active_media_server_id
+            .as_deref(),
+        Some("srv-1")
+    );
+
+    // Multi-segment batch where legacy VocabularyRule has newer HLC than dictionaryContent:
+    // the newer Library change must win and update dictionaryContent rather than reverting.
+    repo.runtime_repository()
+        .apply_remote_segments_batch(
+            &full_scope,
+            &[
+                SyncRemoteSegment {
+                    device_id: "device-b".to_string(),
+                    sequence: 3,
+                    cipher_hash: "h3".to_string(),
+                    operations: vec![make_op(
+                        "op-dict",
+                        "device-b",
+                        1,
+                        200,
+                        0,
+                        SyncEntityKind::Setting,
+                        "app-config::dictionaryContent",
+                        "value",
+                        json!("- OlderTerm"),
+                    )],
+                },
+                SyncRemoteSegment {
+                    device_id: "device-c".to_string(),
+                    sequence: 1,
+                    cipher_hash: "h4".to_string(),
+                    operations: vec![
+                        make_op(
+                            "op-hw-set",
+                            "device-c",
+                            1,
+                            300,
+                            0,
+                            SyncEntityKind::VocabularySet,
+                            "hotword::unified-hotwords",
+                            "name",
+                            json!("Unified Hotwords"),
+                        ),
+                        make_op(
+                            "op-hw-rule",
+                            "device-c",
+                            2,
+                            300,
+                            1,
+                            SyncEntityKind::VocabularyRule,
+                            "hotword::unified-hotwords::hw_0",
+                            "text",
+                            json!("NewerLegacyWord"),
+                        ),
+                    ],
+                },
+            ],
+        )
+        .unwrap();
+
+    let portable_after_batch = unified.load_portable().unwrap();
+    assert!(
+        portable_after_batch
+            .dictionary_content
+            .contains("NewerLegacyWord")
+    );
+    assert!(
+        !portable_after_batch
+            .dictionary_content
+            .contains("OlderTerm")
+    );
+}
+
+#[test]
+fn saving_device_on_fresh_db_preserves_seeded_online_asr_providers() {
+    use sona_sqlite::SqliteUnifiedConfigAdapter;
+
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let unified = SqliteUnifiedConfigAdapter::new(Arc::clone(&db), Arc::new(FixedClock));
+
+    let mut device = unified.load_device().unwrap();
+    device.general.theme = sona_core::config::AppTheme::Dark;
+    unified.save_device(device).unwrap();
+
+    let portable = unified.load_portable().unwrap();
+    assert!(
+        !portable.asr_providers.online.is_empty(),
+        "saving device config on fresh DB must preserve seeded online ASR providers"
+    );
+}
+
+#[test]
+fn invalid_remote_setting_payload_does_not_deadlock_sync_cursor() {
+    use sona_core::sync::SyncApplicationRepository;
+
+    let make_op = |op_id: &str,
+                   dev_id: &str,
+                   seq: u64,
+                   physical_ms: u64,
+                   logical: u32,
+                   kind: SyncEntityKind,
+                   entity_id: &str,
+                   field: &str,
+                   value: serde_json::Value| SyncOperation {
+        operation_id: op_id.to_string(),
+        source_device_id: dev_id.to_string(),
+        source_sequence: seq,
+        causal_context: SyncCausalContext::default(),
+        version: SyncVersion {
+            clock: HybridLogicalClock {
+                physical_ms,
+                logical,
+            },
+            device_id: dev_id.to_string(),
+            operation_id: op_id.to_string(),
+        },
+        entity: SyncEntityKey {
+            kind,
+            id: entity_id.to_string(),
+        },
+        kind: SyncOperationKind::SetField {
+            field: field.to_string(),
+            value,
+        },
+    };
+
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let full_scope = SyncScopeConfig::from_preset(SyncPresetV1::Full);
+    let repo = RealSqliteSyncRepository::initialize_with_scope(
+        Arc::clone(&db),
+        Arc::new(FixedClock),
+        "vault-a",
+        "device-a",
+        SyncPresetV1::Full,
+        &full_scope,
+    )
+    .unwrap();
+
+    repo.runtime_repository()
+        .apply_remote_segments_batch(
+            &full_scope,
+            &[SyncRemoteSegment {
+                device_id: "device-b".to_string(),
+                sequence: 1,
+                cipher_hash: "h-bad".to_string(),
+                operations: vec![make_op(
+                    "op-bad-setting",
+                    "device-b",
+                    1,
+                    500,
+                    0,
+                    SyncEntityKind::Setting,
+                    "app-config::summaryEnabled",
+                    "value",
+                    json!("not-a-boolean"),
+                )],
+            }],
+        )
+        .unwrap();
+
+    let cursor: i64 = db
+        .with_connection(|connection| {
+            connection
+                .query_row(
+                    "SELECT sequence FROM sync_device_cursors WHERE device_id = 'device-b'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(DatabaseError::from)
+        })
+        .unwrap();
+    assert_eq!(cursor, 1);
+}
+
+#[test]
+fn change_preset_between_standard_and_full_seeds_and_excludes_media_servers() {
+    use sona_sqlite::SqliteUnifiedConfigAdapter;
+
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let unified = SqliteUnifiedConfigAdapter::new(Arc::clone(&db), Arc::new(FixedClock));
+    let mut portable = unified.load_portable().unwrap();
+    portable
+        .media_servers
+        .servers
+        .push(sona_core::config::MediaServerMetadata {
+            id: "srv-1".to_string(),
+            name: "Emby".to_string(),
+            server_type: sona_core::config::MediaServerType::Emby,
+            server_url: "https://emby.local".to_string(),
+            username: None,
+            admin_user_id: None,
+            allow_invalid_certs: false,
+            created_at: 0,
+            updated_at: 0,
+        });
+    unified.save_portable(portable).unwrap();
+
+    let repo = SqliteSyncRepository::initialize(
+        Arc::clone(&db),
+        "vault-a",
+        "device-a",
+        SyncPresetV1::Standard,
+    )
+    .unwrap();
+    repo.change_preset(SyncPresetV1::Full, false).unwrap();
+
+    let full_pending = repo
+        .load_pending_operations(SyncPresetV1::Full, 256, usize::MAX)
+        .unwrap();
+    assert!(
+        full_pending
+            .iter()
+            .any(|op| op.entity.id == "app-config::mediaServers"),
+        "upgrading Standard -> Full must seed mediaServers"
+    );
+
+    let tombstones = repo.change_preset(SyncPresetV1::Standard, true).unwrap();
+    assert!(tombstones >= 1);
+    let standard_pending = repo
+        .load_pending_operations(SyncPresetV1::Standard, 256, usize::MAX)
+        .unwrap();
+    assert!(standard_pending.iter().any(|op| {
+        op.entity.id == "app-config::mediaServers"
+            && matches!(op.kind, SyncOperationKind::DeleteEntity)
+    }));
+}
+
+#[test]
+fn same_device_same_ms_dictionary_and_unified_vocab_prefers_dictionary_content() {
+    use sona_core::config::AppConfigStore;
+    use sona_core::sync::SyncApplicationRepository;
+    use sona_sqlite::{SqliteConfigStore, SqliteUnifiedConfigAdapter};
+
+    let make_op = |op_id: &str,
+                   dev_id: &str,
+                   seq: u64,
+                   physical_ms: u64,
+                   logical: u32,
+                   kind: SyncEntityKind,
+                   entity_id: &str,
+                   field: &str,
+                   value: serde_json::Value| SyncOperation {
+        operation_id: op_id.to_string(),
+        source_device_id: dev_id.to_string(),
+        source_sequence: seq,
+        causal_context: SyncCausalContext::default(),
+        version: SyncVersion {
+            clock: HybridLogicalClock {
+                physical_ms,
+                logical,
+            },
+            device_id: dev_id.to_string(),
+            operation_id: op_id.to_string(),
+        },
+        entity: SyncEntityKey {
+            kind,
+            id: entity_id.to_string(),
+        },
+        kind: SyncOperationKind::SetField {
+            field: field.to_string(),
+            value,
+        },
+    };
+
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let full_scope = SyncScopeConfig::from_preset(SyncPresetV1::Full);
+    let repo = RealSqliteSyncRepository::initialize_with_scope(
+        Arc::clone(&db),
+        Arc::new(FixedClock),
+        "vault-a",
+        "device-a",
+        SyncPresetV1::Full,
+        &full_scope,
+    )
+    .unwrap();
+
+    // Simulate a single save batch from device-b where `dictionaryContent` has logical 0
+    // and derived `unified-hotwords` has logical 1 at the exact same physical_ms.
+    // Even if `unified-hotwords` has a stale empty state, `dictionaryContent` must win.
+    repo.runtime_repository()
+        .apply_remote_segments_batch(
+            &full_scope,
+            &[SyncRemoteSegment {
+                device_id: "device-b".to_string(),
+                sequence: 1,
+                cipher_hash: "h-same-ms".to_string(),
+                operations: vec![
+                    make_op(
+                        "op-dict",
+                        "device-b",
+                        1,
+                        700,
+                        0,
+                        SyncEntityKind::Setting,
+                        "app-config::dictionaryContent",
+                        "value",
+                        json!(
+                            "- AuthoritativeTerm\n\nprojects:\n  Mobile (id:p1):\n    - ScopedTerm"
+                        ),
+                    ),
+                    make_op(
+                        "op-hw-set",
+                        "device-b",
+                        2,
+                        700,
+                        1,
+                        SyncEntityKind::VocabularySet,
+                        "hotword::unified-hotwords",
+                        "name",
+                        json!("Unified Hotwords"),
+                    ),
+                ],
+            }],
+        )
+        .unwrap();
+
+    let unified = SqliteUnifiedConfigAdapter::new(Arc::clone(&db), Arc::new(FixedClock));
+    let portable = unified.load_portable().unwrap();
+    assert!(portable.dictionary_content.contains("AuthoritativeTerm"));
+    let store = SqliteConfigStore::new(Arc::clone(&db));
+    let state = store.load_state().unwrap().unwrap();
+    assert_eq!(
+        state.library.hotword_sets[0].rules[0].text,
+        "AuthoritativeTerm"
     );
 }

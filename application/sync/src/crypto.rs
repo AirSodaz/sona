@@ -15,8 +15,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use sona_core::sync::{
-    SYNC_LEGACY_PROTOCOL_VERSION_V2, SYNC_LEGACY_PROTOCOL_VERSION_V3, SYNC_PROTOCOL_VERSION,
-    SyncDevicePlatform, SyncError, SyncPresetV1, SyncedCredentialPayload,
+    SYNC_LEGACY_PROTOCOL_VERSION_V3, SYNC_PROTOCOL_VERSION, SyncDevicePlatform, SyncError,
+    SyncPresetV1, SyncedCredentialPayload,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -805,7 +805,6 @@ fn credential_envelope_aad(entity_id: &str) -> Vec<u8> {
 fn validate_header(header: &VaultHeaderV1) -> Result<(), SyncError> {
     if header.protocol_version != SYNC_PROTOCOL_VERSION
         && header.protocol_version != SYNC_LEGACY_PROTOCOL_VERSION_V3
-        && header.protocol_version != SYNC_LEGACY_PROTOCOL_VERSION_V2
     {
         return Err(SyncError::Protocol(format!(
             "Unsupported sync protocol version: {}.",

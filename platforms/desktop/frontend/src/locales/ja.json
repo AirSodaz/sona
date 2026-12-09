@@ -1739,7 +1739,7 @@
       "sync_interval_hint": "変更がある場合にバックグラウンドで同期する頻度。",
       "header_pill_mode_label": "ヘッダー同期インジケーター",
       "header_pill_mode_hint": "ウィンドウ上部の同期ステータス表示タイミングを選択します。",
-      "customize_modules_secrets_count": "同期モジュールと暗号化キーのカスタマイズ（{{modules}}/8 モジュール · {{creds}}/4 キー）",
+      "customize_modules_secrets_count": "同期モジュールと暗号化キーのカスタマイズ（{{modules}}/7 モジュール · {{creds}}/4 キー）",
       "devices_and_activity_title": "登録デバイスと同期アクティビティログ",
       "devices_and_activity_hint": "{{devices}} 台の登録デバイス · 最近 {{logs}} 件の同期履歴",
       "devices_list_title": "登録済みデバイス",

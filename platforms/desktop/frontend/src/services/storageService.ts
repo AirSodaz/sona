@@ -1,4 +1,5 @@
 import type { AppConfig } from '../types/config';
+import { stripSecretsFromConfigValue } from './credentialService';
 import { getAppSetting, loadAppConfig, saveAppConfig, setAppSetting } from './tauri/app';
 import { emit, listen, type UnlistenFn } from './tauri/platform/events';
 
@@ -8,14 +9,22 @@ export const STORE_KEY_ACTIVE_PROJECT = 'sona-active-project-id';
 export const STORE_KEY_BACKUP_WEBDAV = 'sona-backup-webdav';
 
 export const APP_SETTING_UPDATED_EVENT = 'app-setting-updated';
+export const LOCAL_SETTINGS_EMITTER_ID = `desktop-ui-${Math.random().toString(36).slice(2, 10)}`;
 
 interface SettingUpdatePayload<T = unknown> {
   key: string;
   value: T;
+  sourceId?: string;
+  credentialsUpdated?: boolean;
 }
 
 async function emitSettingUpdated(key: string, value: unknown): Promise<void> {
-  await emit(APP_SETTING_UPDATED_EVENT, { key, value });
+  const sanitizedValue = key === STORE_KEY_CONFIG ? stripSecretsFromConfigValue(value) : value;
+  await emit(APP_SETTING_UPDATED_EVENT, {
+    key,
+    value: sanitizedValue,
+    sourceId: LOCAL_SETTINGS_EMITTER_ID,
+  });
 }
 
 export const settingsStore = {

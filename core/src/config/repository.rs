@@ -4,6 +4,7 @@ use serde_json::Value;
 use specta::Type;
 
 use super::ConfigError;
+use super::layered::{DeviceConfig, DeviceConfigPatch, PortableConfig, PortableConfigPatch};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "specta", derive(Type))]
@@ -193,4 +194,34 @@ pub trait AppConfigStore: Send + Sync {
     fn replace_state(&self, state: AppConfigStoredState) -> Result<(), ConfigError>;
     fn load_setting_json(&self, key: &str) -> Result<Option<String>, ConfigError>;
     fn set_setting_json(&self, key: &str, value_json: String) -> Result<(), ConfigError>;
+}
+
+pub trait UnifiedConfigStore: Send + Sync {
+    fn load_portable(&self) -> Result<Option<PortableConfig>, ConfigError>;
+    fn save_portable(&self, config: &PortableConfig, updated_at: i64) -> Result<(), ConfigError>;
+    fn patch_portable(
+        &self,
+        patch: &PortableConfigPatch,
+        updated_at: i64,
+    ) -> Result<PortableConfig, ConfigError> {
+        let mut current = self
+            .load_portable()?
+            .unwrap_or_else(PortableConfig::default_seeded);
+        current.apply_patch(patch)?;
+        self.save_portable(&current, updated_at)?;
+        Ok(current)
+    }
+    fn load_device(&self) -> Result<Option<DeviceConfig>, ConfigError>;
+    fn save_device(&self, config: &DeviceConfig, updated_at: i64) -> Result<(), ConfigError>;
+    fn patch_device(
+        &self,
+        patch: &DeviceConfigPatch,
+        updated_at: i64,
+    ) -> Result<DeviceConfig, ConfigError> {
+        let mut current = self.load_device()?.unwrap_or_default();
+        current.apply_patch(patch)?;
+        self.save_device(&current, updated_at)?;
+        Ok(current)
+    }
+    fn load_startup_projection(&self) -> Result<Option<AppConfigStartupProjection>, ConfigError>;
 }

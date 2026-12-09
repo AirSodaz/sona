@@ -80,7 +80,7 @@ class AndroidAppCredentialBridgeTest {
         )
         assertEquals("gsk-abc", batch.load("groq-whisper")?.apiKey)
 
-        // Desktop-only or unmapped categories are safely ignored on Android without marking applied.
+        // Desktop-only or unmapped categories are safely ignored on legacy split bridge without marking applied.
         assertFalse(
             bridge.upsertLocalCredential(
                 AppCredentialRecord(

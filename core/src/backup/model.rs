@@ -9,7 +9,8 @@ use crate::sync::{LocalCredentialRecord, SyncCredentialScopes};
 
 use super::BackupError;
 
-pub const BACKUP_SCHEMA_VERSION: u64 = 5;
+pub const BACKUP_SCHEMA_VERSION: u64 = 6;
+pub const BACKUP_LEGACY_SCHEMA_VERSION_V5: u64 = 5;
 pub const BACKUP_LEGACY_SCHEMA_VERSION_V4: u64 = 4;
 pub const BACKUP_HISTORY_MODE: &str = "light";
 
@@ -59,6 +60,7 @@ pub struct BackupRestoreDataset {
     pub automation: AutomationRepositoryState,
     pub analytics_content: String,
     pub credentials: Vec<LocalCredentialRecord>,
+    pub restore_credentials: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -285,6 +287,7 @@ pub fn build_backup_manifest_v5(
 
 pub fn validate_backup_manifest(manifest: &BackupManifest) -> Result<(), BackupError> {
     if manifest.schema_version != BACKUP_SCHEMA_VERSION
+        && manifest.schema_version != BACKUP_LEGACY_SCHEMA_VERSION_V5
         && manifest.schema_version != BACKUP_LEGACY_SCHEMA_VERSION_V4
     {
         return Err(BackupError::InvalidBackup(format!(

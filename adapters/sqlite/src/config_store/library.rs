@@ -11,7 +11,7 @@ const TEXT_REPLACEMENT: &str = "text_replacement";
 const HOTWORD: &str = "hotword";
 const POLISH_KEYWORD: &str = "polish_keyword";
 
-pub(super) fn load(tx: &Transaction<'_>) -> Result<AppConfigLibrary, DatabaseError> {
+pub(crate) fn load(tx: &Transaction<'_>) -> Result<AppConfigLibrary, DatabaseError> {
     Ok(AppConfigLibrary {
         summary_templates: load_summary_templates(tx)?,
         polish_presets: load_polish_presets(tx)?,
@@ -40,6 +40,24 @@ pub(super) fn replace(
     save_hotword_sets(tx, &library.hotword_sets, updated_at)?;
     save_polish_keyword_sets(tx, &library.polish_keyword_sets, updated_at)?;
     save_speaker_profiles(tx, &library.speaker_profiles, updated_at)
+}
+
+pub(crate) fn replace_hotword_and_replacement_sets(
+    tx: &Transaction<'_>,
+    hotword_sets: &[HotwordSetRecord],
+    text_replacement_sets: &[TextReplacementSetRecord],
+    updated_at: i64,
+) -> Result<(), DatabaseError> {
+    tx.execute(
+        "DELETE FROM vocabulary_rules WHERE set_kind IN (?1, ?2)",
+        rusqlite::params![TEXT_REPLACEMENT, HOTWORD],
+    )?;
+    tx.execute(
+        "DELETE FROM vocabulary_sets WHERE kind IN (?1, ?2)",
+        rusqlite::params![TEXT_REPLACEMENT, HOTWORD],
+    )?;
+    save_text_replacement_sets(tx, text_replacement_sets, updated_at)?;
+    save_hotword_sets(tx, hotword_sets, updated_at)
 }
 
 fn load_summary_templates(

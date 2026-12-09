@@ -59,18 +59,11 @@ export const SYNC_MODULES: readonly SyncModuleDescriptor[] = [
     defaultDesc: 'Speaker profile names, notes, and metadata (voice audio samples excluded).',
   },
   {
-    key: 'generalSettings',
-    labelKey: 'settings.sync.scope_module_general',
-    defaultLabel: 'App preferences',
-    descKey: 'settings.sync.scope_module_general_desc',
-    defaultDesc: 'Theme, language, fonts, and cross-device preferences.',
-  },
-  {
     key: 'aiAndAsrConfigs',
     labelKey: 'settings.sync.scope_module_ai_asr',
     defaultLabel: 'AI & transcription model configs',
     descKey: 'settings.sync.scope_module_ai_asr_desc',
-    defaultDesc: 'LLM providers, model endpoints, and ASR selections (API keys controlled below).',
+    defaultDesc: 'LLM providers and model endpoints (API keys controlled below).',
   },
   {
     key: 'automationRules',
@@ -175,9 +168,7 @@ export function isSyncScopeEqual(a: SyncScopeConfig, b: SyncScopeConfig): boolea
     a.vocabularies === b.vocabularies &&
     a.templatesAndPrompts === b.templatesAndPrompts &&
     a.speakerProfiles === b.speakerProfiles &&
-    a.generalSettings === b.generalSettings &&
     a.aiAndAsrConfigs === b.aiAndAsrConfigs &&
-    Boolean(a.syncActiveEngineSelections) === Boolean(b.syncActiveEngineSelections) &&
     a.automationRules === b.automationRules &&
     a.mediaServers === b.mediaServers &&
     a.credentials.llmProviders === b.credentials.llmProviders &&

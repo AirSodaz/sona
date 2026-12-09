@@ -145,7 +145,7 @@ internal fun SyncConnectedSection(
         state.status.scope ?: SyncScopeConfig.fromPreset(state.status.preset ?: SyncPreset.STANDARD)
     }
     var draftScope by remember(committedScope) { mutableStateOf(committedScope) }
-    val hasPendingScopeChanges = draftScope != committedScope
+    val hasPendingScopeChanges = draftScope.normalizedForPresetMatch() != committedScope.normalizedForPresetMatch()
     var securityExpanded by rememberSaveable(state.recoveryKey != null) {
         mutableStateOf(state.recoveryKey != null)
     }

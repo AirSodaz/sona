@@ -17,7 +17,13 @@ use crate::platform::history_repository::{
 use crate::platform::model_downloads::DownloadState;
 use crate::platform::project_repository::ProjectService;
 use crate::platform::sync::DesktopSyncManager;
+use crate::platform::sync_credential_store::DesktopCredentialStore;
+#[cfg(not(test))]
+use crate::platform::sync_credential_store::DesktopMasterKeyProvider;
 use crate::platform::task_ledger_repository::TaskLedgerService;
+use sona_core::ports::time::ClockPort;
+use sona_runtime_fs::SystemClock;
+use sona_sqlite::MasterKeyProvider;
 
 pub mod db_runner;
 
@@ -102,6 +108,7 @@ pub struct DesktopServices {
     pub projects: Arc<ProjectService>,
     pub history: Arc<HistoryService>,
     pub config: Arc<AppConfigService>,
+    pub credentials: Arc<DesktopCredentialStore>,
     pub sync: Arc<DesktopSyncManager>,
     pub task_ledger: Arc<TaskLedgerService>,
     pub audio: Arc<AudioState>,
@@ -128,6 +135,8 @@ pub struct DesktopServicesBuilder {
     emitter: Option<Arc<dyn EventEmitterPort>>,
     history_state: Option<HistoryRepositoryState>,
     backup_state: Option<PreparedBackupImportState>,
+    credential_key_dir: Option<PathBuf>,
+    credential_master_key_provider: Option<Arc<dyn MasterKeyProvider>>,
     audio: Option<Arc<AudioState>>,
     asr: Option<Arc<AsrState>>,
     downloads: Option<Arc<DownloadState>>,
@@ -172,6 +181,16 @@ impl DesktopServicesBuilder {
 
     pub fn backup_state(mut self, state: PreparedBackupImportState) -> Self {
         self.backup_state = Some(state);
+        self
+    }
+
+    pub fn credential_master_key_provider(mut self, provider: Arc<dyn MasterKeyProvider>) -> Self {
+        self.credential_master_key_provider = Some(provider);
+        self
+    }
+
+    pub fn credential_key_dir(mut self, path: PathBuf) -> Self {
+        self.credential_key_dir = Some(path);
         self
     }
 
@@ -230,15 +249,46 @@ impl DesktopServicesBuilder {
 
         let history_state = self.history_state.unwrap_or_default();
         let backup_state = self.backup_state.unwrap_or_default();
+        let credential_key_dir = self
+            .credential_key_dir
+            .unwrap_or_else(|| app_local_data_dir.clone());
+        let key_provider: Arc<dyn MasterKeyProvider> =
+            self.credential_master_key_provider.unwrap_or_else(|| {
+                #[cfg(test)]
+                {
+                    let _ = &credential_key_dir;
+                    Arc::new(sona_sqlite::StaticMasterKeyProvider([0x42_u8; 32]))
+                }
+                #[cfg(not(test))]
+                {
+                    Arc::new(DesktopMasterKeyProvider::with_sqlite(
+                        credential_key_dir,
+                        sqlite.clone(),
+                    ))
+                }
+            });
 
         let projects = Arc::new(ProjectService::new(sqlite.clone()));
-        let history = Arc::new(HistoryService::new(
+        let credentials = Arc::new(DesktopCredentialStore::with_key_provider(
+            sqlite.clone(),
+            key_provider,
+        ));
+        let now_ms = SystemClock.now_ms().unwrap_or(0);
+        if let Err(err) = credentials.migrate_legacy_app_config_credentials_sync(now_ms) {
+            log::warn!("[Credentials] Legacy credential migration deferred or failed: {err}");
+        }
+        let history = Arc::new(HistoryService::with_credentials(
             sqlite.clone(),
             history_state,
             backup_state,
+            Arc::clone(&credentials),
         ));
         let config = Arc::new(AppConfigService::new(sqlite.clone()));
-        let sync = Arc::new(DesktopSyncManager::new(sync_config_path, sqlite.clone()));
+        let sync = Arc::new(DesktopSyncManager::new(
+            sync_config_path,
+            sqlite.clone(),
+            Arc::clone(&credentials),
+        ));
         let task_ledger = Arc::new(TaskLedgerService::new(sqlite.clone(), Arc::clone(&emitter)));
 
         let audio = self.audio.unwrap_or_else(|| Arc::new(AudioState::new()));
@@ -292,6 +342,7 @@ impl DesktopServicesBuilder {
             projects,
             history,
             config,
+            credentials,
             sync,
             task_ledger,
             audio,

@@ -1,7 +1,12 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 import { historyService } from '../../services/historyService';
-import { APP_SETTING_UPDATED_EVENT, STORE_KEY_CONFIG } from '../../services/storageService';
+import {
+  APP_SETTING_UPDATED_EVENT,
+  LOCAL_SETTINGS_EMITTER_ID,
+  STORE_KEY_CONFIG,
+  settingsStore,
+} from '../../services/storageService';
 import { DEFAULT_CONFIG, useConfigStore } from '../../stores/configStore';
 import { useHistoryStore } from '../../stores/historyStore';
 import { useTaskLedgerStore } from '../../stores/taskLedgerStore';
@@ -439,5 +444,141 @@ describe('useAgentControlSync', () => {
     for (const unlisten of unlistenMocks.values()) {
       expect(unlisten).toHaveBeenCalled();
     }
+  });
+
+  it('preserves in-memory credentials when receiving stripped STORE_KEY_CONFIG events', async () => {
+    const baseAsr = DEFAULT_CONFIG.asr as NonNullable<typeof DEFAULT_CONFIG.asr>;
+    useConfigStore.getState().setConfig({
+      ...DEFAULT_CONFIG,
+      httpServerApiKey: 'http-secret',
+      llmSettings: {
+        ...DEFAULT_CONFIG.llmSettings,
+        providers: {
+          open_ai: { apiKey: 'sk-openai' } as never,
+        },
+        models: {
+          m1: { id: 'm1', provider: 'open_ai', model: 'gpt-4o', apiKey: 'sk-model' } as never,
+        },
+      } as typeof DEFAULT_CONFIG.llmSettings,
+      asr: {
+        ...baseAsr,
+        providers: {
+          ...baseAsr.providers,
+          online: {
+            deepgram: { apiKey: 'dg-secret', model: 'nova-2' },
+          },
+        },
+      } as typeof DEFAULT_CONFIG.asr,
+      mediaServers: [
+        {
+          id: 'emby-1',
+          name: 'Emby',
+          serverUrl: 'http://nas:8096',
+          apiKey: 'emby-secret',
+        } as never,
+      ],
+    });
+
+    renderHook(() => useAgentControlSync());
+    await waitFor(() => {
+      expect(listeners.has(APP_SETTING_UPDATED_EVENT)).toBe(true);
+    });
+
+    await act(async () => {
+      await listeners.get(APP_SETTING_UPDATED_EVENT)?.({
+        payload: {
+          key: STORE_KEY_CONFIG,
+          value: {
+            theme: 'dark',
+            httpServerApiKey: '',
+            llmSettings: {
+              ...DEFAULT_CONFIG.llmSettings,
+              providers: {
+                open_ai: {} as never,
+              },
+              models: {
+                m1: { id: 'm1', provider: 'open_ai', model: 'gpt-4o' } as never,
+              },
+            },
+            asr: {
+              ...baseAsr,
+              providers: {
+                ...baseAsr.providers,
+                online: {
+                  deepgram: { model: 'nova-2' },
+                },
+              },
+            },
+            mediaServers: [{ id: 'emby-1', name: 'Emby', serverUrl: 'http://nas:8096' } as never],
+          },
+        },
+      });
+    });
+
+    const next = useConfigStore.getState().config;
+    expect(next.theme).toBe('dark');
+    expect(next.httpServerApiKey).toBe('http-secret');
+    expect(
+      (next.llmSettings?.providers?.open_ai as unknown as Record<string, unknown>)?.apiKey
+    ).toBe('sk-openai');
+    expect((next.llmSettings?.models?.m1 as unknown as Record<string, unknown>)?.apiKey).toBe(
+      'sk-model'
+    );
+    expect(
+      (next.asr?.providers?.online as Record<string, Record<string, unknown>> | undefined)?.deepgram
+        ?.apiKey
+    ).toBe('dg-secret');
+    expect((next.mediaServers?.[0] as unknown as Record<string, unknown>)?.apiKey).toBe(
+      'emby-secret'
+    );
+  });
+
+  it('ignores self-emitted app-setting-updated events matching LOCAL_SETTINGS_EMITTER_ID', async () => {
+    const initialTheme = useConfigStore.getState().config.theme;
+    const nextTheme = initialTheme === 'dark' ? 'light' : 'dark';
+    renderHook(() => useAgentControlSync());
+    await waitFor(() => {
+      expect(listeners.has(APP_SETTING_UPDATED_EVENT)).toBe(true);
+    });
+
+    await act(async () => {
+      await listeners.get(APP_SETTING_UPDATED_EVENT)?.({
+        payload: {
+          key: STORE_KEY_CONFIG,
+          value: { ...DEFAULT_CONFIG, theme: nextTheme },
+          sourceId: LOCAL_SETTINGS_EMITTER_ID,
+        },
+      });
+    });
+
+    expect(useConfigStore.getState().config.theme).toBe(initialTheme);
+  });
+
+  it('reloads authoritative config when credentialsUpdated is true', async () => {
+    const getSpy = vi.spyOn(settingsStore, 'get').mockResolvedValueOnce({
+      ...DEFAULT_CONFIG,
+      httpServerApiKey: 'reloaded-http-secret',
+    } as never);
+
+    renderHook(() => useAgentControlSync());
+    await waitFor(() => {
+      expect(listeners.has(APP_SETTING_UPDATED_EVENT)).toBe(true);
+    });
+
+    await act(async () => {
+      await listeners.get(APP_SETTING_UPDATED_EVENT)?.({
+        payload: {
+          key: STORE_KEY_CONFIG,
+          value: { httpServerApiKey: '' },
+          credentialsUpdated: true,
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(getSpy).toHaveBeenCalledWith(STORE_KEY_CONFIG);
+      expect(useConfigStore.getState().config.httpServerApiKey).toBe('reloaded-http-secret');
+    });
+    getSpy.mockRestore();
   });
 });

@@ -14,6 +14,7 @@ mod history_query_repository;
 pub mod history_store;
 mod legacy_change_time;
 pub mod llm_usage;
+pub mod local_credentials;
 pub mod ports;
 pub mod project;
 pub mod schema;
@@ -29,7 +30,7 @@ pub use automation::{
 pub use backup_state::{SqliteBackupStateRepository, validate_backup_restore_dataset};
 #[cfg(any(test, feature = "test-support"))]
 pub use backup_state_repository::LazySqliteBackupStateRepository;
-pub use config_store::{SqliteAppConfigAdapter, SqliteConfigStore};
+pub use config_store::{SqliteAppConfigAdapter, SqliteConfigStore, SqliteUnifiedConfigAdapter};
 pub use dashboard_repository::{
     SqliteDashboardService, create_dashboard_service, load_dashboard_snapshot,
 };
@@ -38,6 +39,12 @@ pub use history_mutation_repository::DeferredSqliteHistoryMutationRepository;
 #[cfg(any(test, feature = "test-support"))]
 pub use history_query_repository::LazySqliteHistoryQueryRepository;
 pub use history_store::SqliteHistoryStore;
+pub use local_credentials::{
+    ENV_CREDENTIAL_KEY_HEX, ENV_CREDENTIAL_MASTER_KEY, MasterKeyProvider, SealedCredentialRow,
+    SqliteLocalCredentialStore, StaticMasterKeyProvider, derive_keyring_account_id,
+    encode_master_key_hex, generate_random_master_key, has_any_local_credentials_in_db,
+    load_or_create_file_master_key, parse_master_key_str,
+};
 pub use project::{SqliteProjectAdapter, SqliteProjectRepository};
 pub use schema::CURRENT_SCHEMA_VERSION;
 #[cfg(any(test, feature = "test-support"))]
@@ -50,6 +57,10 @@ pub use sync_repository::{
     SqliteSyncRepository, SqliteSyncRepositoryFactory, record_sync_operation_in_transaction,
 };
 pub use task_ledger::{SqliteLedgerRepository, SqliteTaskLedgerAdapter};
+
+/// Opaque transaction handle re-exported so host adapters can compose atomic SQLite
+/// operations without taking a direct `rusqlite` dependency.
+pub type SqliteTransaction<'a> = rusqlite::Transaction<'a>;
 
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, Transaction, TransactionBehavior};

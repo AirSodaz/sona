@@ -263,17 +263,40 @@ pub async fn emby_login(
         Some(&mut current_config),
     );
 
+    let target_id = current_config
+        .get("activeMediaServerId")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("default-emby")
+        .to_string();
+    let now_ms =
+        sona_core::ports::time::ClockPort::now_ms(&sona_runtime_fs::SystemClock).unwrap_or(0);
+    services
+        .credentials
+        .set_fields_sync(
+            sona_core::sync::CredentialCategory::MediaServer,
+            &target_id,
+            std::collections::BTreeMap::from([(
+                "apiKey".to_string(),
+                login_res.access_token.clone(),
+            )]),
+            now_ms,
+        )
+        .map_err(|e| sanitize_emby_error(e, Some(&login_res.access_token)))?;
+
     services
         .config
-        .save(&current_config)
+        .save_stripped_legacy(&current_config)
         .map_err(|e| sanitize_emby_error(e, Some(&login_res.access_token)))?;
 
     emby_state.set_client(Some(client)).await;
+    sona_core::config::strip_config_credentials(&mut current_config);
     let _ = services.emitter.emit(
         "app-setting-updated",
         serde_json::json!({
             "key": "sona-config",
             "value": &current_config,
+            "credentialsUpdated": true,
         }),
     );
 
@@ -352,16 +375,35 @@ pub async fn emby_save_config(
         }
     }
     sync_legacy_emby_to_registry(&registry, &config, None, Some(&mut current_config));
+    let target_id = current_config
+        .get("activeMediaServerId")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("default-emby")
+        .to_string();
+    let now_ms =
+        sona_core::ports::time::ClockPort::now_ms(&sona_runtime_fs::SystemClock).unwrap_or(0);
+    services
+        .credentials
+        .set_fields_sync(
+            sona_core::sync::CredentialCategory::MediaServer,
+            &target_id,
+            std::collections::BTreeMap::from([("apiKey".to_string(), config.api_key.clone())]),
+            now_ms,
+        )
+        .map_err(|e| sanitize_emby_error(e, Some(&config.api_key)))?;
     services
         .config
-        .save(&current_config)
+        .save_stripped_legacy(&current_config)
         .map_err(|e| sanitize_emby_error(e, Some(&config.api_key)))?;
     emby_state.set_client(Some(client)).await;
+    sona_core::config::strip_config_credentials(&mut current_config);
     let _ = services.emitter.emit(
         "app-setting-updated",
         serde_json::json!({
             "key": "sona-config",
             "value": &current_config,
+            "credentialsUpdated": true,
         }),
     );
     Ok(())
@@ -435,8 +477,122 @@ pub(crate) fn extract_legacy_emby_config(
 pub fn emby_get_config(
     services: State<'_, DesktopServices>,
 ) -> Result<Option<EmbyConnectionConfig>, String> {
-    let config = services.config.load()?;
-    Ok(config.as_ref().and_then(extract_legacy_emby_config))
+    let mut config = services.config.load()?;
+    if let Some(cfg) = config.as_mut() {
+        let target_id = cfg
+            .get("activeMediaServerId")
+            .or_else(|| cfg.get("active_media_server_id"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("default-emby")
+            .to_string();
+        if let Ok(Some(fields)) = services
+            .credentials
+            .get_fields_sync(sona_core::sync::CredentialCategory::MediaServer, &target_id)
+            && let Some(api_key) = fields.get("apiKey").or_else(|| fields.get("api_key"))
+            && let Some(obj) = cfg.as_object_mut()
+        {
+            obj.insert(
+                "embyApiKey".to_string(),
+                serde_json::Value::String(api_key.clone()),
+            );
+        }
+    }
+    if let Some(legacy) = config.as_ref().and_then(extract_legacy_emby_config) {
+        return Ok(Some(legacy));
+    }
+    let Some(cfg) = config.as_ref() else {
+        return Ok(None);
+    };
+    let active_id = cfg
+        .get("activeMediaServerId")
+        .or_else(|| cfg.get("active_media_server_id"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let servers = cfg
+        .get("mediaServers")
+        .or_else(|| cfg.get("media_servers"))
+        .and_then(|v| v.as_array());
+    let Some(servers) = servers else {
+        return Ok(None);
+    };
+    let is_emby = |item: &serde_json::Value| {
+        item.get("serverType")
+            .or_else(|| item.get("server_type"))
+            .and_then(|v| v.as_str())
+            .is_some_and(|t| t.eq_ignore_ascii_case("emby"))
+    };
+    let matched = active_id
+        .and_then(|id| {
+            servers.iter().find(|item| {
+                is_emby(item)
+                    && item
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|s| s.trim() == id)
+            })
+        })
+        .or_else(|| servers.iter().find(|item| is_emby(item)));
+    let Some(entry) = matched else {
+        return Ok(None);
+    };
+    let server_url = entry
+        .get("serverUrl")
+        .or_else(|| entry.get("server_url"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let profile_id = entry
+        .get("id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let api_key = entry
+        .get("apiKey")
+        .or_else(|| entry.get("api_key"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            profile_id.and_then(|id| {
+                services
+                    .credentials
+                    .get_fields_sync(sona_core::sync::CredentialCategory::MediaServer, id)
+                    .ok()
+                    .flatten()
+                    .and_then(|f| f.get("apiKey").or_else(|| f.get("api_key")).cloned())
+                    .map(|k| k.trim().to_string())
+                    .filter(|k| !k.is_empty())
+            })
+        });
+    let (Some(server_url), Some(api_key)) = (server_url, api_key) else {
+        return Ok(None);
+    };
+    Ok(Some(EmbyConnectionConfig {
+        server_url,
+        api_key,
+        username: entry
+            .get("username")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        allow_invalid_certs: entry
+            .get("allowInvalidCerts")
+            .or_else(|| entry.get("allow_invalid_certs"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        admin_user_id: entry
+            .get("adminUserId")
+            .or_else(|| entry.get("admin_user_id"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+    }))
 }
 #[tauri::command(rename_all = "camelCase")]
 pub fn emby_get_processing_settings(
@@ -468,7 +624,8 @@ pub fn emby_save_processing_settings(
     if let Some(obj) = current_config.as_object_mut() {
         obj.insert("embyProcessingSettings".to_string(), settings.clone());
     }
-    services.config.save(&current_config)?;
+    services.config.save_stripped_legacy(&current_config)?;
+    sona_core::config::strip_config_credentials(&mut current_config);
     let _ = services.emitter.emit(
         "app-setting-updated",
         serde_json::json!({

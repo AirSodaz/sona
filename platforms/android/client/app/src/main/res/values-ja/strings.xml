@@ -483,8 +483,6 @@
     <string name="sync_scope_module_templates_desc">カスタム AI 要約テンプレートと推敲プリセットプロンプト。</string>
     <string name="sync_scope_module_speakers">話者プロフィール</string>
     <string name="sync_scope_module_speakers_desc">話者名、メモ、メタデータ（音声サンプルは除外）。</string>
-    <string name="sync_scope_module_general">アプリ設定</string>
-    <string name="sync_scope_module_general_desc">テーマ、言語、フォントなどのデバイス共通設定。</string>
     <string name="sync_scope_module_ai_asr">AI・文字起こしモデル設定</string>
     <string name="sync_scope_module_ai_asr_desc">LLM プロバイダー、エンドポイント、ASR 選択（API キーは下で管理）。</string>
     <string name="sync_scope_module_automation">自動化ルール</string>
@@ -565,7 +563,7 @@
     <string name="sync_diff_field_label">項目: %1$s</string>
     <string name="sync_refresh_action">更新</string>
     <string name="sync_preset_privacy_desc">APIキーを除く標準ワークスペース</string>
-    <string name="sync_customize_scope_summary">同期モジュールとキー (%1$d/8 · %2$d/4)</string>
+    <string name="sync_customize_scope_summary">同期モジュールとキー (%1$d/7 · %2$d/4)</string>
     <string name="sync_activity_outcome_success">成功</string>
     <string name="sync_activity_outcome_partial">競合</string>
     <string name="sync_activity_outcome_error">失敗</string>
@@ -734,8 +732,6 @@
     <string name="create_menu_close_description">作成メニューを閉じる</string>
     <string name="create_option_live_recording">リアルタイム録音</string>
     <string name="create_option_batch_transcription">一括文字起こし</string>
-    <string name="sync_scope_sync_active_engine_selections">使用中のエンジンとハードウェア設定を同期</string>
-    <string name="sync_scope_sync_active_engine_selections_desc">デスクトップのローカルモデル設定とモバイル端末を独立させるため既定でオフです。プロバイダーと API キーは同期されます。</string>
     <string name="sync_rate_limit_hint">クラウドプロバイダーのレート制限に達しました。次の再試行時刻に自動で再開します。</string>
     <string name="sync_v4_upgrade_title">保管庫アップグレードが利用可能 (v4)</string>
     <string name="sync_v4_upgrade_action">今すぐアップグレード</string>

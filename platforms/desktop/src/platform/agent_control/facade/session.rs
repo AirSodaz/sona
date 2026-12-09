@@ -106,14 +106,10 @@ pub async fn start_recording(
     // 1. Resolve ASR request FIRST before creating draft or starting hardware capture
     let resolved_asr_req = match req.asr_request {
         Some(explicit) => Some(explicit),
-        None => match services
-            .config
-            .load()
-            .map_err(|e| format!("Failed to load config: {e}"))?
-        {
-            Some(cfg) => resolve_live_asr_request_from_config(&cfg).ok(),
-            None => None,
-        },
+        None => {
+            let cfg = super::asr_config::load_config_with_asr_credentials(services)?;
+            resolve_live_asr_request_from_config(&cfg).ok()
+        }
     };
 
     let history_id = uuid::Uuid::new_v4().to_string();

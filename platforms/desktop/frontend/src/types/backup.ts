@@ -17,7 +17,8 @@ export type LegacyBackupTag = {
 };
 
 export const BACKUP_LEGACY_SCHEMA_VERSION_V4 = 4 as const;
-export const BACKUP_SCHEMA_VERSION = 5 as const;
+export const BACKUP_LEGACY_SCHEMA_VERSION_V5 = 5 as const;
+export const BACKUP_SCHEMA_VERSION = 6 as const;
 export const BACKUP_HISTORY_MODE = 'light' as const;
 
 export type BackupManifest = GeneratedBackupManifest;

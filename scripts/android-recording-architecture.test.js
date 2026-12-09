@@ -82,6 +82,11 @@ test('Android local ASR catalog, managed downloads, and recording startup are wi
     'kotlin', 'com', 'sona', 'android', 'adapters', 'android', 'settings',
     'AndroidRecognitionSettingsRepository.kt',
   );
+  const recognitionAdapter = clientSource(
+    path.join('adapters', 'uniffi'),
+    'kotlin', 'com', 'sona', 'android', 'adapters', 'uniffi', 'settings',
+    'UniffiRecognitionSettingsAdapter.kt',
+  );
   const storage = clientSource(
     path.join('adapters', 'uniffi'),
     'kotlin', 'com', 'sona', 'android', 'adapters', 'uniffi', 'recording',
@@ -120,6 +125,8 @@ test('Android local ASR catalog, managed downloads, and recording startup are wi
   assert.match(coordinator, /is AsrModelSelection\.Local[\s\S]*StreamingEngineConfig\.LocalSherpa/u);
   assert.match(settingsPort, /interface LocalAsrModelStoragePort/u);
   assert.match(repository, /LocalAsrModelStoragePort/u);
+  assert.match(recognitionAdapter, /RecognitionSettingsPort/u);
+  assert.match(recognitionAdapter, /LocalAsrModelStoragePort/u);
   assert.match(storage, /downloadLocalAsrModel/u);
   assert.match(storage, /validateLocalAsrModel/u);
   assert.match(storage, /deleteLocalAsrModel/u);
@@ -133,7 +140,8 @@ test('Android local ASR catalog, managed downloads, and recording startup are wi
   assert.doesNotMatch(settingsPane, /OpenDocumentTree|DocumentFile|FolderOpen/u);
   assert.doesNotMatch(recordScreen, /SegmentedButton|RecognitionEngine/u);
   assert.match(settingsPane, /LiquidChip/u);
-  assert.match(container, /AndroidRecognitionSettingsRepository/u);
+  assert.match(container, /UniffiRecognitionSettingsAdapter\(/u);
+  assert.match(container, /AndroidLocalAsrDeviceCapabilities\.create\(/u);
 });
 
 test('Android online batch ASR stays behind an application port and Tokio UniFFI adapter', () => {
@@ -276,7 +284,8 @@ test('Android cloud batch transcription is wired end to end behind its own crede
   assert.doesNotMatch(repository, /Log\.|println\(/u);
 
   // Composition and surfaces stay wired to the ports rather than the adapters.
-  assert.match(container, /AndroidBatchCredentialRepository\.create\(appContext\)/u);
+  assert.match(container, /AndroidKeyStoreCredentialStore\.create\(/u);
+  assert.match(container, /unifiedCredentialStore\.asBatchCredentialRepository\(\)/u);
   assert.match(container, /UniffiOnlineBatchTranscriptionAdapter\(/u);
   assert.match(container, /val transcribeRecordingWithCloud = TranscribeRecordingWithCloud\(/u);
   assert.match(container, /val batchCredentialSettings: BatchCredentialSettingsPort/u);
@@ -386,7 +395,8 @@ test('Android recording composition preserves foreground-service, permission, an
     syncWorker,
     /AndroidSyncScheduler\(\s*lazy \{ WorkManager\.getInstance\(context\.applicationContext\) \},/u,
   );
-  assert.match(container, /AndroidBatchCredentialRepository\.create\(appContext\)/u);
+  assert.match(container, /AndroidKeyStoreCredentialStore\.create\(/u);
+  assert.match(container, /unifiedCredentialStore\.asBatchCredentialRepository\(\)/u);
   assert.doesNotMatch(container, /AndroidStreamingCredentialRepository/u);
   assert.match(container, /appContext\.filesDir\.absolutePath/u);
   assert.match(container, /UniffiStreamingProviderCatalogAdapter\(/u);

@@ -1,8 +1,14 @@
 package com.sona.android.adapters.uniffi.recording
 
+import com.sona.android.adapters.uniffi.config.DeviceConfigDto
+import com.sona.android.adapters.uniffi.config.PortableConfigDto
+import com.sona.android.adapters.uniffi.config.UniffiLayeredConfigBindings
+import com.sona.android.adapters.uniffi.config.UniffiUnifiedConfigRepository
 import com.sona.android.application.recording.OnlineAsrProviderConfig
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -257,4 +263,64 @@ class UniffiOnlineAsrConfigAdapterTest {
         assertFalse(deepgram.containsKey("region"))
         assertEquals("true", deepgram.getValue("speakerDiarization").jsonPrimitive.content)
     }
+
+    @Test
+    fun `clearing addedModels persists empty array and clearing extra field emits JsonNull for layered patches`() =
+        runTest {
+            var portableJson = PortableConfigDto(
+                asrProviders = com.sona.android.adapters.uniffi.config.AsrProvidersPortableDto(
+                    online = mapOf(
+                        "deepgram" to recordingJson.parseToJsonElement(
+                            """{"model":"nova-2","addedModels":["nova-2"],"region":"eu"}""",
+                        ).jsonObject,
+                    ),
+                ),
+            ).toJsonObject().toString()
+            var deviceJson = DeviceConfigDto().toJsonObject().toString()
+            val capturedPatches = mutableListOf<String>()
+
+            val repo = UniffiUnifiedConfigRepository(
+                appDataDir = "/data/test",
+                onPortableLocalChange = {},
+                legacySettingsSource = null,
+                defaultLogLevel = com.sona.android.application.settings.AppLogLevel.INFO,
+                bindings = object : UniffiLayeredConfigBindings {
+                    override fun loadPortableJson(appDataDir: String) = portableJson
+                    override fun savePortableJson(appDataDir: String, configJson: String): String {
+                        portableJson = configJson
+                        return portableJson
+                    }
+                    override fun patchPortableJson(appDataDir: String, patchJson: String): String {
+                        capturedPatches += patchJson
+                        val patchObj = recordingJson.parseToJsonElement(patchJson).jsonObject
+                        val onlinePatch = patchObj["asrProviders"]!!.jsonObject["online"]!!.jsonObject
+                        portableJson = PortableConfigDto(
+                            asrProviders = com.sona.android.adapters.uniffi.config.AsrProvidersPortableDto(
+                                online = onlinePatch.mapValues { (_, v) -> v.jsonObject },
+                            ),
+                        ).toJsonObject().toString()
+                        return portableJson
+                    }
+                    override fun loadDeviceJson(appDataDir: String) = deviceJson
+                    override fun saveDeviceJson(appDataDir: String, configJson: String): String {
+                        deviceJson = configJson
+                        return deviceJson
+                    }
+                    override fun patchDeviceJson(appDataDir: String, patchJson: String) = deviceJson
+                },
+            )
+            val adapter = UniffiOnlineAsrConfigAdapter(repo)
+
+            adapter.updateProviderConfig("deepgram") { existing ->
+                existing.copy(addedModels = emptyList()).withFieldUpdated("region", "")
+            }
+
+            val patchDeepgram = recordingJson.parseToJsonElement(capturedPatches.single())
+                .jsonObject
+                .getValue("asrProviders").jsonObject
+                .getValue("online").jsonObject
+                .getValue("deepgram").jsonObject
+            assertEquals(0, patchDeepgram.getValue("addedModels").jsonArray.size)
+            assertEquals(JsonNull, patchDeepgram["region"])
+        }
 }

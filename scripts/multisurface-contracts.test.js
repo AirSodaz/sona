@@ -82,10 +82,11 @@ const syncConflictCenter = read(
 );
 const prGuardrails = read('.github', 'workflows', 'pr-guardrails.yml');
 
-test('desktop backup contract follows Rust schema v5 (with v4 legacy compatibility) and tags', () => {
-  assert.match(coreBackup, /BACKUP_SCHEMA_VERSION:\s*u64\s*=\s*5/u);
+test('desktop backup contract follows Rust schema v6 (with v4/v5 legacy compatibility) and tags', () => {
+  assert.match(coreBackup, /BACKUP_SCHEMA_VERSION:\s*u64\s*=\s*6/u);
+  assert.match(coreBackup, /BACKUP_LEGACY_SCHEMA_VERSION_V5:\s*u64\s*=\s*5/u);
   assert.match(coreBackup, /BACKUP_LEGACY_SCHEMA_VERSION_V4:\s*u64\s*=\s*4/u);
-  assert.match(frontendBackup, /BACKUP_SCHEMA_VERSION\s*=\s*5\s+as const/u);
+  assert.match(frontendBackup, /BACKUP_SCHEMA_VERSION\s*=\s*6\s+as const/u);
   assert.match(
     desktopBindings,
     /export type BackupManifestCounts_Serialize = \{[\s\S]*?\btags: number[;,]/u,
@@ -198,13 +199,28 @@ test('Rust-owned Tauri command contracts stay generated and complete', () => {
     'automationRepository',
     'automation',
     'history',
+    'credentials',
   ];
-  const frontendCommands = commandGroups.flatMap((group) => {
+  const groupCommands = commandGroups.flatMap((group) => {
     const body = new RegExp(`\\n  ${group}: \\{([\\s\\S]*?)\\n  \\},`, 'u')
       .exec(commands)?.[1];
     assert.ok(body, `missing TauriCommand.${group}`);
     return Array.from(body.matchAll(/:\s*'([^']+)'/gu), (match) => match[1]);
   });
+  const appBody = /\n  app: \{([\s\S]*?)\n  \},/u.exec(commands)?.[1];
+  assert.ok(appBody, 'missing TauriCommand.app');
+  const rustOwnedAppConfigCommands = [
+    'load_portable_config',
+    'save_portable_config',
+    'patch_portable_config',
+    'load_device_config',
+    'save_device_config',
+    'patch_device_config',
+  ];
+  for (const cmd of rustOwnedAppConfigCommands) {
+    assert.match(appBody, new RegExp(`:\\s*'${cmd}'`, 'u'), `missing TauriCommand.app.${cmd}`);
+  }
+  const frontendCommands = [...groupCommands, ...rustOwnedAppConfigCommands];
   assert.deepEqual(
     [...registryCommands].sort(),
     [...frontendCommands].sort(),
@@ -217,7 +233,7 @@ test('Rust-owned Tauri command contracts stay generated and complete', () => {
   assert.ok(manualMap, 'frontend contracts must retain a bounded manual map');
   assert.doesNotMatch(
     manualMap,
-    /\[TauriCommand\.(?:project|taskLedger|recovery|automationRepository|automation|history)\./u,
+    /\[TauriCommand\.(?:project|taskLedger|recovery|automationRepository|automation|history|credentials)\.|\[TauriCommand\.app\.(?:load|save|patch)(?:Portable|Device)Config\]/u,
   );
   assert.match(
     contracts,
@@ -1313,6 +1329,13 @@ const UNIFFI_JSON_ONLY_EXPORTS = new Map([
   ['default_config_json', 'dynamic-leaf'],
   ['migrate_app_config_json', 'dynamic-leaf'],
   ['resolve_effective_config_json', 'dynamic-leaf'],
+  // Layered portable/device config snapshots and patches (Phase 2 unified config).
+  ['load_portable_config_json', 'pending-migration'],
+  ['save_portable_config_json', 'pending-migration'],
+  ['patch_portable_config_json', 'pending-migration'],
+  ['load_device_config_json', 'pending-migration'],
+  ['save_device_config_json', 'pending-migration'],
+  ['patch_device_config_json', 'pending-migration'],
   // Provider-specific ASR configuration; parses into a typed record.
   ['volcengine_doubao_asr_config_from_json', 'dynamic-leaf'],
   // Legacy Project compatibility surface; deliberately gains no typed V1 API.

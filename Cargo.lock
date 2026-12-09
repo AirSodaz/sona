@@ -1187,6 +1187,7 @@ dependencies = [
  "cipher",
  "cpufeatures 0.3.1",
  "rand_core 0.10.1",
+ "zeroize",
 ]
 
 [[package]]
@@ -1199,6 +1200,7 @@ dependencies = [
  "chacha20",
  "cipher",
  "poly1305",
+ "zeroize",
 ]
 
 [[package]]
@@ -6437,6 +6439,7 @@ dependencies = [
  "uuid",
  "windows 0.62.2",
  "winreg",
+ "zeroize",
 ]
 
 [[package]]
@@ -6771,10 +6774,14 @@ name = "sona-sqlite"
 version = "0.10.8"
 dependencies = [
  "async-trait",
+ "base64 0.23.1",
+ "chacha20poly1305",
  "chrono",
  "fs3",
  "hex",
+ "hkdf",
  "log",
+ "rand 0.10.4",
  "rusqlite",
  "serde",
  "serde_json",
@@ -6787,6 +6794,7 @@ dependencies = [
  "tokio",
  "uuid",
  "walkdir",
+ "zeroize",
 ]
 
 [[package]]

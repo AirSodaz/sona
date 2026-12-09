@@ -413,7 +413,7 @@ fn non_empty_str(value: &Value) -> Option<&str> {
         .filter(|value| !value.is_empty())
 }
 
-fn startup_settings_from_projection(
+pub(crate) fn startup_settings_from_projection(
     projection: AppConfigStartupProjection,
 ) -> ServeStartupSettings {
     ServeStartupSettings {

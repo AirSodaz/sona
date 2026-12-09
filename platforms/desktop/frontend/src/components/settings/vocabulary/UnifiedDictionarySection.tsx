@@ -26,6 +26,7 @@ import {
   extractHotwordWeight,
   formatHotwordWithWeight,
   formatYamlDictionary,
+  isUnifiedDictionarySetId,
   isVoiceTypingScope,
   parseYamlDictionary,
   removeTermFromYamlDictionary,
@@ -48,8 +49,6 @@ interface UnifiedDictionarySectionProps {
   onUpdateContent: (content: string) => void;
   hotwordSets?: HotwordRuleSet[];
   textReplacementSets?: TextReplacementRuleSet[];
-  onUpdateHotwordSets?: (sets: HotwordRuleSet[]) => void;
-  onUpdateTextReplacementSets?: (sets: TextReplacementRuleSet[]) => void;
 }
 
 export interface VisualTermItem {
@@ -66,26 +65,30 @@ export interface VisualTermItem {
 }
 
 export function UnifiedDictionarySection({
-  content = '',
+  content,
   defaultMode = 'visual',
   onUpdateContent,
   hotwordSets = [],
   textReplacementSets = [],
-  onUpdateHotwordSets,
-  onUpdateTextReplacementSets,
 }: UnifiedDictionarySectionProps): React.JSX.Element {
   const { t } = useTranslation();
   const projects = useProjectStore((state) => state.projects);
 
-  // Initialize content from legacy sets if empty
+  // Treat defined `content` (including `""`) as authoritative; only serialize custom legacy
+  // sets when `content` has never been initialized (`undefined`).
   const initialContent = useMemo(() => {
-    if (content.trim()) {
+    if (content !== undefined) {
       return content;
     }
-    return serializeToYamlDictionary(hotwordSets, textReplacementSets, projects);
+    const customHotwordSets = hotwordSets.filter((s) => !isUnifiedDictionarySetId(s.id));
+    const customReplacementSets = textReplacementSets.filter(
+      (s) => !isUnifiedDictionarySetId(s.id)
+    );
+    return serializeToYamlDictionary(customHotwordSets, customReplacementSets, projects);
   }, [content, hotwordSets, textReplacementSets, projects]);
 
   const [text, setText] = useState(initialContent);
+  const prevContentRef = useRef<string | undefined>(content);
   const [mode, setMode] = useState<'visual' | 'code'>(defaultMode);
   const [scopeFilter, setScopeFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -118,62 +121,22 @@ export function UnifiedDictionarySection({
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
-  // Keep local text in sync when incoming content changes externally
+  // Keep local text in sync only when the incoming `content` prop itself changes externally,
+  // including when cleared to an empty string.
   useEffect(() => {
-    if (content.trim() && content !== text) {
+    if (content !== undefined && content !== prevContentRef.current) {
+      prevContentRef.current = content;
       setText(content);
     }
-  }, [content, text]);
+  }, [content]);
 
-  // Sync changes up to parent and legacy stores
+  // Sync changes up to parent portable config; Rust SQLite reconciles Library tables atomically
   const syncChanges = useCallback(
     (newText: string) => {
       setText(newText);
       onUpdateContent(newText);
-
-      // Parse and sync to legacy sets for backwards compatibility
-      if (onUpdateHotwordSets || onUpdateTextReplacementSets) {
-        const parsed = parseYamlDictionary(newText, projects);
-
-        if (onUpdateHotwordSets) {
-          const globalHotwords = parsed.globalTerms
-            .filter((term) => !term.isReplacement && term.text)
-            .map((term, idx) => ({ id: `hw_${idx}`, text: term.text }));
-          onUpdateHotwordSets([
-            {
-              id: 'unified-hotwords',
-              name: 'Unified Hotwords',
-              enabled: true,
-              rules: globalHotwords,
-            },
-          ]);
-        }
-
-        if (onUpdateTextReplacementSets) {
-          const globalReplacements = parsed.globalTerms.flatMap((term, idx) =>
-            term.isReplacement && term.from && term.to
-              ? [
-                  {
-                    id: `rep_${idx}`,
-                    from: term.from,
-                    to: term.to,
-                  },
-                ]
-              : []
-          );
-          onUpdateTextReplacementSets([
-            {
-              id: 'unified-replacements',
-              name: 'Unified Replacements',
-              enabled: true,
-              ignoreCase: false,
-              rules: globalReplacements,
-            },
-          ]);
-        }
-      }
     },
-    [onUpdateContent, onUpdateHotwordSets, onUpdateTextReplacementSets, projects]
+    [onUpdateContent]
   );
 
   // Diagnostics

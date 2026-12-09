@@ -104,8 +104,14 @@ pub fn init(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         .app_log_dir()
         .unwrap_or_else(|_| app_local_data_dir.join("logs"));
 
+    let default_app_local_data_dir = app
+        .path()
+        .app_local_data_dir()
+        .unwrap_or_else(|_| app_local_data_dir.clone());
+
     let desktop_services = crate::services::DesktopServices::builder()
         .app_local_data_dir(app_local_data_dir.clone())
+        .credential_key_dir(default_app_local_data_dir)
         .app_log_dir(app_log_dir)
         .sqlite(sqlite_for_services)
         .event_emitter(event_emitter)
@@ -139,69 +145,137 @@ pub fn init(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         mcp_controller.start(Some(app.handle().clone()), agent_facade);
     }
     let media_server_registry = crate::integrations::media_server::MediaServerRegistry::new();
-    if let Some(config_val) = initial_config.as_ref() {
+    if let Some(config_val) = desktop_services
+        .config
+        .load()
+        .ok()
+        .flatten()
+        .as_ref()
+        .or(initial_config.as_ref())
+    {
         crate::commands::media_server::hydrate_media_server_registry(
             &media_server_registry,
             config_val,
+            Some(&desktop_services.credentials),
         );
     }
-    app.manage(media_server_registry);
-    let emby_client = if let Some(config_val) = initial_config.as_ref() {
-        let server_url = config_val
-            .get("embyServerUrl")
-            .or_else(|| config_val.get("emby_server_url"))
-            .and_then(|v| v.as_str());
-        let api_key = config_val
-            .get("embyToken")
-            .or_else(|| config_val.get("emby_token"))
-            .or_else(|| config_val.get("embyApiKey"))
-            .or_else(|| config_val.get("emby_api_key"))
-            .and_then(|v| v.as_str());
-        let username = config_val
-            .get("embyUsername")
-            .or_else(|| config_val.get("emby_username"))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_string());
-        let allow_invalid_certs = config_val
-            .get("embyAllowInvalidCerts")
-            .or_else(|| config_val.get("emby_allow_invalid_certs"))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let admin_user_id = config_val
-            .get("embyAdminUserId")
-            .or_else(|| config_val.get("emby_admin_user_id"))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_string());
-
-        if let (Some(url), Some(key)) = (server_url, api_key)
-            && !url.trim().is_empty()
-            && !key.trim().is_empty()
-        {
+    let registry_emby_client = media_server_registry
+        .get(None)
+        .ok()
+        .map(|client| client.profile().clone())
+        .filter(|profile| {
+            profile.server_type == sona_core::config::MediaServerType::Emby
+                && !profile.server_url.trim().is_empty()
+                && !profile.api_key.trim().is_empty()
+        })
+        .or_else(|| {
+            media_server_registry
+                .list_profiles()
+                .into_iter()
+                .find(|profile| {
+                    profile.server_type == sona_core::config::MediaServerType::Emby
+                        && !profile.server_url.trim().is_empty()
+                        && !profile.api_key.trim().is_empty()
+                })
+        })
+        .and_then(|profile| {
             match crate::integrations::emby::EmbyClient::new(
                 crate::integrations::emby::EmbyConnectionConfig {
-                    server_url: url.trim().to_string(),
-                    api_key: key.trim().to_string(),
-                    username,
-                    allow_invalid_certs,
-                    admin_user_id,
+                    server_url: profile.server_url.trim().to_string(),
+                    api_key: profile.api_key.trim().to_string(),
+                    username: profile.username,
+                    allow_invalid_certs: profile.allow_invalid_certs,
+                    admin_user_id: profile.admin_user_id,
                 },
             ) {
                 Ok(client) => Some(client),
                 Err(err) => {
-                    log::warn!("[Emby] Failed to initialize client on startup: {err}");
+                    log::warn!(
+                        "[Emby] Failed to initialize client from media_server_registry on startup: {err}"
+                    );
                     None
                 }
+            }
+        });
+    app.manage(media_server_registry);
+    let emby_client = registry_emby_client.or_else(|| {
+        if let Some(config_val) = initial_config.as_ref() {
+            let server_url = config_val
+                .get("embyServerUrl")
+                .or_else(|| config_val.get("emby_server_url"))
+                .and_then(|v| v.as_str());
+            let active_server_id = config_val
+                .get("activeMediaServerId")
+                .or_else(|| config_val.get("active_media_server_id"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("default-emby");
+            let api_key = config_val
+                .get("embyToken")
+                .or_else(|| config_val.get("emby_token"))
+                .or_else(|| config_val.get("embyApiKey"))
+                .or_else(|| config_val.get("emby_api_key"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
+                .or_else(|| {
+                    desktop_services
+                        .credentials
+                        .get_fields_sync(
+                            sona_core::sync::CredentialCategory::MediaServer,
+                            active_server_id,
+                        )
+                        .ok()
+                        .flatten()
+                        .and_then(|f| f.get("apiKey").or_else(|| f.get("api_key")).cloned())
+                });
+            let username = config_val
+                .get("embyUsername")
+                .or_else(|| config_val.get("emby_username"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string());
+            let allow_invalid_certs = config_val
+                .get("embyAllowInvalidCerts")
+                .or_else(|| config_val.get("emby_allow_invalid_certs"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let admin_user_id = config_val
+                .get("embyAdminUserId")
+                .or_else(|| config_val.get("emby_admin_user_id"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string());
+
+            if let (Some(url), Some(key)) = (server_url, api_key.as_deref())
+                && !url.trim().is_empty()
+                && !key.trim().is_empty()
+            {
+                match crate::integrations::emby::EmbyClient::new(
+                    crate::integrations::emby::EmbyConnectionConfig {
+                        server_url: url.trim().to_string(),
+                        api_key: key.trim().to_string(),
+                        username,
+                        allow_invalid_certs,
+                        admin_user_id,
+                    },
+                ) {
+                    Ok(client) => Some(client),
+                    Err(err) => {
+                        log::warn!("[Emby] Failed to initialize client on startup: {err}");
+                        None
+                    }
+                }
+            } else {
+                None
             }
         } else {
             None
         }
-    } else {
-        None
-    };
+    });
 
     let emby_state = match emby_client {
         Some(client) => crate::integrations::emby::EmbyState::with_client(client),

@@ -286,6 +286,12 @@ android {
 
     buildTypes {
         release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
             if (releaseSigningEnv != null) {
                 signingConfig = signingConfigs.getByName("release")
             }
@@ -309,9 +315,24 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    androidResources {
+        localeFilters += listOf("en", "b+zh+Hans", "b+zh+Hant", "ja", "ko")
+    }
+
     packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
         resources {
-            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            excludes += setOf(
+                "/META-INF/{AL2.0,LGPL2.1}",
+                "/META-INF/LICENSE*",
+                "/META-INF/NOTICE*",
+                "/META-INF/androidx/**/LICENSE.txt",
+                "/META-INF/versions/9/previous-compilation-data.bin",
+                "/DebugProbesKt.bin",
+                "/kotlin-tooling-metadata.json",
+            )
         }
     }
 
@@ -359,7 +380,6 @@ dependencies {
     implementation("androidx.camera:camera-camera2:1.7.0")
     implementation("androidx.camera:camera-lifecycle:1.7.0")
     implementation("androidx.camera:camera-view:1.7.0")
-    implementation("com.google.android.material:material:1.14.0")
     implementation("com.google.zxing:core:3.5.4")
     implementation("org.rustls:rustls-platform-verifier:0.2.0")
 

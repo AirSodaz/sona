@@ -18,6 +18,11 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+
+internal object LegacyBatchDataStoreLock {
+    val mutex = Mutex()
+}
 
 private const val DATASTORE_UNAVAILABLE_MESSAGE = "Batch credential DataStore is unavailable."
 

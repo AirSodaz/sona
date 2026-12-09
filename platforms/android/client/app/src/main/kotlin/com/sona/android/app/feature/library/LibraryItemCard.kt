@@ -42,6 +42,7 @@ import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -115,49 +116,51 @@ internal fun SwipeableLibraryItemRow(
         enableDismissFromEndToStart = !selectionActive,
         gesturesEnabled = !selectionActive,
         backgroundContent = {
-            val bgColor by animateColorAsState(
-                targetValue = when {
-                    inTrash && thresholdReached -> MaterialTheme.colorScheme.primaryContainer
-                    inTrash -> MaterialTheme.colorScheme.surfaceContainerHigh
-                    thresholdReached -> MaterialTheme.colorScheme.errorContainer
-                    else -> MaterialTheme.colorScheme.surfaceContainerHigh
-                },
-                animationSpec = SonaLiquidMotion.effectsFast(),
-                label = "swipeBgColor",
-            )
-            val iconScaleState = animateFloatAsState(
-                targetValue = if (thresholdReached) 1.15f else 0.85f,
-                animationSpec = SonaLiquidMotion.spatialSnappy(),
-                label = "swipeIconScale",
-            )
-            val iconTint by animateColorAsState(
-                targetValue = when {
-                    inTrash && thresholdReached -> MaterialTheme.colorScheme.onPrimaryContainer
-                    thresholdReached -> MaterialTheme.colorScheme.onErrorContainer
-                    else -> MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                animationSpec = SonaLiquidMotion.effectsFast(),
-                label = "swipeIconTint",
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(bgColor, RoundedCornerShape(22.dp))
-                    .padding(horizontal = 24.dp),
-                contentAlignment = Alignment.CenterEnd,
-            ) {
-                Icon(
-                    imageVector = if (inTrash) Icons.Rounded.Restore else Icons.Rounded.Delete,
-                    contentDescription = stringResource(
-                        if (inTrash) R.string.history_restore else R.string.history_move_to_trash,
-                    ),
-                    tint = iconTint,
-                    modifier = Modifier.graphicsLayer {
-                        val s = iconScaleState.value
-                        scaleX = s
-                        scaleY = s
+            if (dismissState.dismissDirection != SwipeToDismissBoxValue.Settled) {
+                val bgColor by animateColorAsState(
+                    targetValue = when {
+                        inTrash && thresholdReached -> MaterialTheme.colorScheme.primaryContainer
+                        inTrash -> MaterialTheme.colorScheme.surfaceContainerHigh
+                        thresholdReached -> MaterialTheme.colorScheme.errorContainer
+                        else -> MaterialTheme.colorScheme.surfaceContainerHigh
                     },
+                    animationSpec = SonaLiquidMotion.effectsFast(),
+                    label = "swipeBgColor",
                 )
+                val iconScaleState = animateFloatAsState(
+                    targetValue = if (thresholdReached) 1.15f else 0.85f,
+                    animationSpec = SonaLiquidMotion.spatialSnappy(),
+                    label = "swipeIconScale",
+                )
+                val iconTint by animateColorAsState(
+                    targetValue = when {
+                        inTrash && thresholdReached -> MaterialTheme.colorScheme.onPrimaryContainer
+                        thresholdReached -> MaterialTheme.colorScheme.onErrorContainer
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    animationSpec = SonaLiquidMotion.effectsFast(),
+                    label = "swipeIconTint",
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(bgColor, RoundedCornerShape(22.dp))
+                        .padding(horizontal = 24.dp),
+                    contentAlignment = Alignment.CenterEnd,
+                ) {
+                    Icon(
+                        imageVector = if (inTrash) Icons.Rounded.Restore else Icons.Rounded.Delete,
+                        contentDescription = stringResource(
+                            if (inTrash) R.string.history_restore else R.string.history_move_to_trash,
+                        ),
+                        tint = iconTint,
+                        modifier = Modifier.graphicsLayer {
+                            val s = iconScaleState.value
+                            scaleX = s
+                            scaleY = s
+                        },
+                    )
+                }
             }
         },
     ) {
@@ -215,10 +218,17 @@ internal fun LibraryItemRow(
         stringResource(R.string.library_status_complete)
     }
 
+    val formattedTimestamp = remember(item.timestampEpochMillis) {
+        formatLibraryTimestamp(item.timestampEpochMillis)
+    }
+    val formattedDuration = remember(item.durationMillis) {
+        formatRecordingTimer(item.durationMillis)
+    }
+
     val accessibilityDescription = stringResource(
         R.string.library_item_metadata,
-        formatLibraryTimestamp(item.timestampEpochMillis),
-        formatRecordingTimer(item.durationMillis),
+        formattedTimestamp,
+        formattedDuration,
         status,
     )
 
@@ -298,7 +308,12 @@ internal fun LibraryItemRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(4.dp))
-                LibraryItemMetadata(item = item, projectName = projectName)
+                LibraryItemMetadata(
+                    item = item,
+                    projectName = projectName,
+                    formattedTimestamp = formattedTimestamp,
+                    formattedDuration = formattedDuration,
+                )
                 val preview = item.searchMatch?.snippet ?: item.previewText
                 if (preview.isNotBlank()) {
                     Spacer(Modifier.height(6.dp))
@@ -344,13 +359,19 @@ private fun highlightedPreview(item: HistoryItem, preview: String) = buildAnnota
 internal fun LibraryItemMetadata(
     item: HistoryItem,
     projectName: String? = null,
+    formattedTimestamp: String = remember(item.timestampEpochMillis) {
+        formatLibraryTimestamp(item.timestampEpochMillis)
+    },
+    formattedDuration: String = remember(item.durationMillis) {
+        formatRecordingTimer(item.durationMillis)
+    },
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(
-            text = formatLibraryTimestamp(item.timestampEpochMillis),
+            text = formattedTimestamp,
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
@@ -362,7 +383,7 @@ internal fun LibraryItemMetadata(
             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
         )
         Text(
-            text = formatRecordingTimer(item.durationMillis),
+            text = formattedDuration,
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.primary,
             fontWeight = FontWeight.SemiBold,

@@ -2,6 +2,9 @@ package com.sona.android.adapters.uniffi.vocabulary
 
 import com.sona.android.adapters.uniffi.config.UniffiAppConfigBindings
 import com.sona.android.adapters.uniffi.config.UniffiAppConfigStore
+import com.sona.android.adapters.uniffi.config.UniffiLayeredConfigBindings
+import com.sona.android.adapters.uniffi.config.UniffiUnifiedConfigRepository
+import com.sona.android.application.settings.AppLogLevel
 import com.sona.android.application.vocabulary.DictionaryScopeTarget
 import com.sona.android.application.vocabulary.DictionaryTermInput
 import com.sona.android.application.vocabulary.KnownProjectRef
@@ -129,14 +132,14 @@ class UniffiVocabularyConfigAdapterTest {
         }
 
     @Test
-    fun `preserves non-unified sets on yaml edit and reconciles sync updates into yaml while keeping projects`() =
+    fun `preserves non-unified sets on legacy store edit`() =
         runTest {
             var storedJson: String? = """
                 {
                   "polishPresetId": {"Builtin": "formal"},
                   "dictionaryContent": "- OldWord\n\nprojects:\n  Mobile (id:p1):\n    - Compose",
                   "hotwordSets": [
-                    {"id": "unified-hotwords", "name": "Unified Hotwords", "enabled": true, "rules": [{"id": "hw_0", "text": "SyncedWord"}]},
+                    {"id": "unified-hotwords", "name": "Unified Hotwords", "enabled": true, "rules": [{"id": "hw_0", "text": "OldWord"}]},
                     {"id": "custom-hw", "name": "Custom", "enabled": true, "rules": [{"id": "hw_c", "text": "ExtraHotword"}]}
                   ],
                   "textReplacementSets": [
@@ -157,17 +160,13 @@ class UniffiVocabularyConfigAdapterTest {
             )
             val adapter = UniffiVocabularyConfigAdapter(store)
 
-            adapter.reconcileAfterSync()
-            val snapshotAfterSync = adapter.currentSettings()
-            assertEquals("formal", snapshotAfterSync.polishPresetId)
-            assertTrue(snapshotAfterSync.dictionaryContent.contains("- SyncedWord"))
-            assertFalse(snapshotAfterSync.dictionaryContent.contains("- OldWord"))
-            assertTrue(snapshotAfterSync.dictionaryContent.contains("Mobile (id:p1):"))
-            assertTrue(snapshotAfterSync.dictionaryContent.contains("- Compose"))
-
-            // Editing YAML preserves custom-hw and custom-rep
+            // Editing YAML preserves custom-hw and custom-rep and project sections
             adapter.addDictionaryTerm(DictionaryTermInput(text = "NewLocal"), DictionaryScopeTarget.Global)
             val afterLocalEdit = adapter.currentSettings()
+            assertEquals("formal", afterLocalEdit.polishPresetId)
+            assertTrue(afterLocalEdit.dictionaryContent.contains("Mobile (id:p1):"))
+            assertTrue(afterLocalEdit.dictionaryContent.contains("- Compose"))
+            assertTrue(afterLocalEdit.dictionaryContent.contains("- NewLocal"))
             assertTrue(afterLocalEdit.hotwordSets.any { it.id == "custom-hw" })
             assertTrue(afterLocalEdit.textReplacementSets.any { it.id == "custom-rep" && it.ignoreCase })
             val resolved = adapter.resolveTermsForProject("p1")
@@ -176,63 +175,137 @@ class UniffiVocabularyConfigAdapterTest {
         }
 
     @Test
-    fun `reconcileAfterSync preserves global dictionary when unified sets are absent and handles partial unified updates`() =
+    fun `routes dictionary updates through unifiedConfig patchPortable and reloads appConfigStore`() =
         runTest {
-            var storedJson: String? = """
-                {
-                  "dictionaryContent": "- LocalWord\n- old -> new",
-                  "hotwordSets": [
-                    {"id": "custom-hw", "name": "Custom", "enabled": true, "rules": [{"id": "c1", "text": "CustomWord"}]}
-                  ],
-                  "textReplacementSets": []
-                }
-            """.trimIndent()
+            var portableJson = Json.parseToJsonElement("""{"dictionaryContent": "- Initial"}""").jsonObject
+            var saveConfigCalls = 0
+            var reloadCalls = 0
+            var lastPatch = ""
+            var portableSyncTriggers = 0
+
+            val unified = UniffiUnifiedConfigRepository(
+                appDataDir = "/data/test",
+                onPortableLocalChange = { portableSyncTriggers += 1 },
+                legacySettingsSource = null,
+                defaultLogLevel = AppLogLevel.INFO,
+                bindings = object : UniffiLayeredConfigBindings {
+                    override fun loadPortableJson(appDataDir: String): String = portableJson.toString()
+                    override fun savePortableJson(appDataDir: String, configJson: String): String {
+                        portableJson = Json.parseToJsonElement(configJson).jsonObject
+                        return portableJson.toString()
+                    }
+                    override fun patchPortableJson(appDataDir: String, patchJson: String): String {
+                        lastPatch = patchJson
+                        val patchObj = Json.parseToJsonElement(patchJson).jsonObject
+                        val dict = patchObj["dictionaryContent"]?.jsonPrimitive?.content.orEmpty()
+                        portableJson = kotlinx.serialization.json.buildJsonObject {
+                            put("dictionaryContent", kotlinx.serialization.json.JsonPrimitive(dict))
+                        }
+                        return portableJson.toString()
+                    }
+                    override fun loadDeviceJson(appDataDir: String): String = "{}"
+                    override fun saveDeviceJson(appDataDir: String, configJson: String): String = configJson
+                    override fun patchDeviceJson(appDataDir: String, patchJson: String): String = patchJson
+                },
+            )
             val store = UniffiAppConfigStore(
                 appDataDir = "/data/test",
                 onLocalChange = {},
                 bindings = object : UniffiAppConfigBindings {
-                    override fun loadConfigJson(appDataDir: String): String? = storedJson
+                    override fun loadConfigJson(appDataDir: String): String? {
+                        reloadCalls += 1
+                        return """{"dictionaryContent": ${portableJson["dictionaryContent"]}}"""
+                    }
                     override fun saveConfigJson(appDataDir: String, configJson: String) {
-                        storedJson = configJson
+                        saveConfigCalls += 1
                     }
                 },
             )
-            val adapter = UniffiVocabularyConfigAdapter(store)
+            val adapter = UniffiVocabularyConfigAdapter(store, unified)
 
-            // Neither unified-hotwords nor unified-replacements is present -> dictionaryContent must stay intact
-            adapter.reconcileAfterSync()
-            val afterMissingUnified = adapter.currentSettings()
-            assertTrue(afterMissingUnified.dictionaryContent.contains("- LocalWord"))
-            assertTrue(afterMissingUnified.dictionaryContent.contains("- old -> new"))
+            adapter.addDictionaryTerm(DictionaryTermInput(text = "AddedViaPatch"), DictionaryScopeTarget.Global)
 
-            // Only unified-hotwords is present -> hotwords update, replacements stay intact
-            storedJson = """
-                {
-                  "dictionaryContent": "- LocalWord\n- old -> new",
-                  "hotwordSets": [
-                    {"id": "unified-hotwords", "name": "Unified Hotwords", "enabled": true, "rules": [{"id": "hw_0", "text": "SyncedOnly"}]}
-                  ],
-                  "textReplacementSets": []
-                }
-            """.trimIndent()
-            adapter.refreshFromStore()
-            adapter.reconcileAfterSync()
-            val afterPartial = adapter.currentSettings()
-            assertTrue(afterPartial.dictionaryContent.contains("- SyncedOnly"))
-            assertFalse(afterPartial.dictionaryContent.contains("- LocalWord"))
-            assertTrue(afterPartial.dictionaryContent.contains("- old -> new"))
+            assertEquals(0, saveConfigCalls)
+            assertEquals(1, portableSyncTriggers)
+            assertTrue(lastPatch.contains("AddedViaPatch"))
+            assertEquals(1, reloadCalls)
+            assertTrue(adapter.currentSettings().dictionaryContent.contains("- AddedViaPatch"))
 
-            // Atomic cross-scope move
             adapter.moveDictionaryTerm(
-                oldTarget = com.sona.android.application.vocabulary.DictionaryTermTarget(text = "SyncedOnly"),
+                oldTarget = com.sona.android.application.vocabulary.DictionaryTermTarget(text = "AddedViaPatch"),
                 oldScope = DictionaryScopeTarget.Global,
                 newInput = DictionaryTermInput(text = "MovedTerm"),
                 newScope = DictionaryScopeTarget.Project("p1", "Mobile"),
                 knownProjects = listOf(KnownProjectRef("p1", "Mobile")),
             )
             val afterMove = adapter.currentSettings()
-            assertFalse(afterMove.dictionaryContent.lines().any { it.trim() == "- SyncedOnly" })
+            assertEquals(0, saveConfigCalls)
+            assertFalse(afterMove.dictionaryContent.lines().any { it.trim() == "- AddedViaPatch" })
             assertTrue(afterMove.dictionaryContent.contains("Mobile (id:p1):"))
             assertTrue(afterMove.dictionaryContent.contains("- MovedTerm"))
+        }
+
+    @Test
+    fun `cleared portable dictionaryContent overrides base dictionaryContent and ignores stale unified sets`() =
+        runTest {
+            var portableJson = Json.parseToJsonElement("""{"dictionaryContent": "- StaleBase"}""").jsonObject
+            val baseStoredJson = """
+                {
+                  "dictionaryContent": "- StaleBase",
+                  "hotwordSets": [
+                    {"id": "unified-hotwords", "name": "Unified Hotwords", "enabled": true, "rules": [{"id": "u1", "text": "StaleBase"}]},
+                    {"id": "custom-hw", "name": "Custom", "enabled": true, "rules": [{"id": "c1", "text": "CustomKeep"}]}
+                  ],
+                  "textReplacementSets": [
+                    {"id": "unified-replacements", "name": "Unified Replacements", "enabled": true, "ignoreCase": false, "rules": [{"id": "ur1", "from": "old", "to": "New"}]},
+                    {"id": "custom-rep", "name": "Custom Rep", "enabled": true, "ignoreCase": false, "rules": [{"id": "cr1", "from": "cf", "to": "ct"}]}
+                  ]
+                }
+            """.trimIndent()
+            val unified = UniffiUnifiedConfigRepository(
+                appDataDir = "/data/test",
+                onPortableLocalChange = {},
+                legacySettingsSource = null,
+                defaultLogLevel = AppLogLevel.INFO,
+                bindings = object : UniffiLayeredConfigBindings {
+                    override fun loadPortableJson(appDataDir: String): String = portableJson.toString()
+                    override fun savePortableJson(appDataDir: String, configJson: String): String {
+                        portableJson = Json.parseToJsonElement(configJson).jsonObject
+                        return portableJson.toString()
+                    }
+                    override fun patchPortableJson(appDataDir: String, patchJson: String): String {
+                        val patchObj = Json.parseToJsonElement(patchJson).jsonObject
+                        val dict = patchObj["dictionaryContent"]?.jsonPrimitive?.content.orEmpty()
+                        portableJson = kotlinx.serialization.json.buildJsonObject {
+                            put("dictionaryContent", kotlinx.serialization.json.JsonPrimitive(dict))
+                        }
+                        return portableJson.toString()
+                    }
+                    override fun loadDeviceJson(appDataDir: String): String = "{}"
+                    override fun saveDeviceJson(appDataDir: String, configJson: String): String = configJson
+                    override fun patchDeviceJson(appDataDir: String, patchJson: String): String = patchJson
+                },
+            )
+            val store = UniffiAppConfigStore(
+                appDataDir = "/data/test",
+                onLocalChange = {},
+                bindings = object : UniffiAppConfigBindings {
+                    override fun loadConfigJson(appDataDir: String): String = baseStoredJson
+                    override fun saveConfigJson(appDataDir: String, configJson: String) = Unit
+                },
+            )
+            val adapter = UniffiVocabularyConfigAdapter(store, unified)
+
+            unified.patchPortable(
+                kotlinx.serialization.json.buildJsonObject {
+                    put("dictionaryContent", kotlinx.serialization.json.JsonPrimitive(""))
+                },
+            )
+            store.reload()
+            val clearedSettings = adapter.currentSettings()
+            assertEquals("", clearedSettings.dictionaryContent)
+            val resolvedAfterClear = adapter.resolveTermsForProject(null)
+            assertEquals(listOf("CustomKeep"), resolvedAfterClear.hotwords)
+            assertEquals(listOf("custom-rep"), resolvedAfterClear.replacementRuleSets.map { it.id })
         }
 }

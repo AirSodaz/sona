@@ -38,7 +38,7 @@ fn status_contract_uses_stable_camel_case_json() {
                 "vocabularies": true,
                 "templatesAndPrompts": true,
                 "speakerProfiles": true,
-                "generalSettings": true,
+                "generalSettings": false,
                 "aiAndAsrConfigs": true,
                 "syncActiveEngineSelections": false,
                 "automationRules": false,
@@ -162,5 +162,39 @@ fn provider_and_conflict_contracts_are_provider_neutral() {
     assert_eq!(
         serde_json::to_value(SyncConflictResolution::UseConflicting).unwrap(),
         "use_conflicting"
+    );
+}
+
+#[test]
+fn sync_scope_matched_preset_ignores_retired_flags_and_blocks_retired_keys() {
+    use sona_core::config::RETIRED_SETTING_KEYS;
+
+    for preset in [
+        SyncPresetV1::Content,
+        SyncPresetV1::Standard,
+        SyncPresetV1::Full,
+    ] {
+        let mut legacy_flagged = SyncScopeConfig::from_preset(preset);
+        legacy_flagged.general_settings = true;
+        legacy_flagged.sync_active_engine_selections = true;
+        assert_eq!(legacy_flagged.matched_preset(), Some(preset));
+    }
+
+    let full = SyncScopeConfig::from_preset(SyncPresetV1::Full);
+    for retired in RETIRED_SETTING_KEYS {
+        assert!(
+            !full.allows_setting_key(retired),
+            "retired setting key {retired} must not be allowed"
+        );
+    }
+
+    let vocab_only = SyncScopeConfig {
+        vocabularies: true,
+        ..SyncScopeConfig::from_preset(SyncPresetV1::Content)
+    };
+    assert!(vocab_only.allows_setting_key("dictionaryContent"));
+    assert!(
+        !SyncScopeConfig::from_preset(SyncPresetV1::Content)
+            .allows_setting_key("dictionaryContent")
     );
 }

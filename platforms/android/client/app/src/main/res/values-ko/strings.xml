@@ -483,8 +483,6 @@
     <string name="sync_scope_module_templates_desc">사용자 지정 AI 요약 템플릿 및 다듬기 프롬프트.</string>
     <string name="sync_scope_module_speakers">화자 프로필</string>
     <string name="sync_scope_module_speakers_desc">화자 이름, 메모 및 메타데이터 (음성 샘플 제외).</string>
-    <string name="sync_scope_module_general">앱 환경설정</string>
-    <string name="sync_scope_module_general_desc">테마, 언어, 글꼴 등 기기 간 환경설정.</string>
     <string name="sync_scope_module_ai_asr">AI 및 음성 인식 모델 설정</string>
     <string name="sync_scope_module_ai_asr_desc">LLM 제공업체, 엔드포인트 및 ASR 선택 (API 키는 아래에서 제어).</string>
     <string name="sync_scope_module_automation">자동화 규칙</string>
@@ -565,7 +563,7 @@
     <string name="sync_diff_field_label">필드: %1$s</string>
     <string name="sync_refresh_action">새로고침</string>
     <string name="sync_preset_privacy_desc">API 키 제외 표준 작업 공간</string>
-    <string name="sync_customize_scope_summary">모듈 및 키 사용자 지정 (%1$d/8 · %2$d/4)</string>
+    <string name="sync_customize_scope_summary">모듈 및 키 사용자 지정 (%1$d/7 · %2$d/4)</string>
     <string name="sync_activity_outcome_success">성공</string>
     <string name="sync_activity_outcome_partial">충돌 있음</string>
     <string name="sync_activity_outcome_error">실패</string>
@@ -734,8 +732,6 @@
     <string name="create_menu_close_description">만들기 메뉴 닫기</string>
     <string name="create_option_live_recording">실시간 녹음</string>
     <string name="create_option_batch_transcription">일괄 받아쓰기</string>
-    <string name="sync_scope_sync_active_engine_selections">활성 엔진 및 하드웨어 선택 동기화</string>
-    <string name="sync_scope_sync_active_engine_selections_desc">데스크톱 로컬 모델 설정과 모바일이 서로 덮어쓰지 않도록 기본값은 꺼져 있습니다. 공급자 목록과 키는 계속 동기화됩니다.</string>
     <string name="sync_rate_limit_hint">클라우드 제공업체 요청 빈도 제한에 도달했습니다. 다음 예약된 재시도 시간에 자동으로 다시 동기화합니다.</string>
     <string name="sync_v4_upgrade_title">보관함 업그레이드 가능 (v4)</string>
     <string name="sync_v4_upgrade_action">지금 업그레이드</string>

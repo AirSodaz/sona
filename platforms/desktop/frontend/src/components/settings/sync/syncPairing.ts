@@ -7,9 +7,13 @@ export function isEncryptedPairingToken(token: string): boolean {
 
 export async function generatePairingQrDataUrl(token: string): Promise<string> {
   return QRCode.toDataURL(token, {
-    width: 200,
-    margin: 2,
-    errorCorrectionLevel: 'M',
+    scale: 6,
+    margin: 4,
+    errorCorrectionLevel: 'L',
+    color: {
+      dark: '#000000',
+      light: '#ffffff',
+    },
   });
 }
 
