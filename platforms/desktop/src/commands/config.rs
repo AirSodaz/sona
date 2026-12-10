@@ -17,13 +17,17 @@ pub fn load_app_config(services: State<'_, DesktopServices>) -> Result<Option<Va
     let Some(mut config) = services.config.load()? else {
         return Ok(None);
     };
-    let (records, failures) = services
-        .credentials
-        .list_records_with_failures_sync()
-        .unwrap_or_else(|err| {
+    let (records, failures) = match services.credentials.list_records_with_failures_sync() {
+        Ok(result) => {
+            services.credentials.note_load_unavailable(false);
+            result
+        }
+        Err(err) => {
+            services.credentials.note_load_unavailable(true);
             log::error!("[Config] Credential store unavailable during load_app_config: {err}");
             (Vec::new(), Vec::new())
-        });
+        }
+    };
     for entity_id in &failures {
         log::error!(
             "[Config] Skipping undecryptable credential row '{entity_id}' during load_app_config"
@@ -54,8 +58,7 @@ pub async fn save_app_config(
 ) -> Result<(), String> {
     sona_core::config::validate_app_config(&config)
         .map_err(|error| format!("Invalid app config: {error}"))?;
-    sync_credentials_from_legacy_app_config(&services, &config)?;
-    services.config.save_stripped_legacy(&config)?;
+    save_app_config_atomic(&services, &config)?;
     crate::platform::network::sync_global_network_proxy_from_config(Some(&config));
     if let Some(mode_str) = config.get("localModelReleaseMode").and_then(|v| v.as_str()) {
         services.local_model_pool.set_release_mode(mode_str.into());
@@ -285,30 +288,106 @@ async fn apply_device_config_runtime_effects(
 }
 
 #[tauri::command]
-pub fn reset_local_credentials(services: State<'_, DesktopServices>) -> Result<usize, String> {
-    services
+pub async fn reset_local_credentials(
+    app: tauri::AppHandle,
+    services: State<'_, DesktopServices>,
+) -> Result<usize, String> {
+    let deleted = services
         .credentials
         .reset_all_sync()
-        .map_err(|err| err.to_string())
+        .map_err(|err| err.to_string())?;
+    crate::app::setup::refresh_runtime_config_services(&app).await;
+    Ok(deleted)
 }
 
-fn sync_credentials_from_legacy_app_config(
+pub(crate) fn save_app_config_atomic(
     services: &DesktopServices,
     config: &Value,
 ) -> Result<(), String> {
     let now_ms = SystemClock.now_ms().unwrap_or(0);
     let extracted = extract_config_credentials(config, now_ms);
     let root = sona_core::config::unwrap_app_config_payload(config).as_object();
-    services
+    let skip_prune = services.credentials.was_load_unavailable();
+    let prepared_subkey = services
         .credentials
-        .apply_extracted_snapshot_sync(&extracted, &|status| {
-            root.is_some_and(|root| {
-                sona_core::config::should_prune_config_credential(
-                    status.category,
-                    &status.target_id,
-                    root,
-                )
-            })
-        })
-        .map_err(|err| err.to_string())
+        .prepare_snapshot_subkey(&extracted)
+        .map_err(|err| err.to_string())?;
+    services.config.save_stripped_legacy_with_tx_hook(config, |tx| {
+        crate::platform::sync_credential_store::DesktopCredentialStore::apply_extracted_snapshot_in_tx_with_subkey(
+            tx,
+            prepared_subkey.as_deref(),
+            &extracted,
+            &|status| {
+                !skip_prune
+                    && root.is_some_and(|root| {
+                        sona_core::config::should_prune_config_credential(
+                            status.category,
+                            &status.target_id,
+                            root,
+                        )
+                    })
+            },
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sona_sqlite::StaticMasterKeyProvider;
+    use std::sync::Arc;
+
+    #[test]
+    fn load_unavailable_flag_prevents_save_app_config_atomic_from_pruning_credentials() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let ctx = Arc::new(sona_sqlite::SqliteApplicationContext::open(temp_dir.path()).unwrap());
+        let sqlite = crate::platform::database::DesktopSqliteState::new(ctx);
+        let emitter = Arc::new(crate::platform::event::MockEventEmitter::new());
+        let services = DesktopServices::builder()
+            .sqlite(sqlite)
+            .event_emitter(emitter)
+            .credential_master_key_provider(Arc::new(StaticMasterKeyProvider([0x21_u8; 32])))
+            .build()
+            .unwrap();
+
+        services
+            .credentials
+            .set_fields_sync(
+                CredentialCategory::LlmProvider,
+                "openai",
+                BTreeMap::from([("apiKey".to_string(), "sk-keep-me".to_string())]),
+                1_000,
+            )
+            .unwrap();
+        services.credentials.note_load_unavailable(true);
+
+        let payload = serde_json::json!({
+            "configVersion": 10,
+            "llmSettings": {
+                "providers": {}
+            }
+        });
+        save_app_config_atomic(&services, &payload).unwrap();
+
+        assert_eq!(
+            services
+                .credentials
+                .get_fields_sync(CredentialCategory::LlmProvider, "openai")
+                .unwrap()
+                .unwrap()
+                .get("apiKey")
+                .map(String::as_str),
+            Some("sk-keep-me")
+        );
+
+        services.credentials.note_load_unavailable(false);
+        save_app_config_atomic(&services, &payload).unwrap();
+        assert!(
+            services
+                .credentials
+                .get_fields_sync(CredentialCategory::LlmProvider, "openai")
+                .unwrap()
+                .is_none()
+        );
+    }
 }

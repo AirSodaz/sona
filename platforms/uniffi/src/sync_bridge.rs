@@ -755,6 +755,22 @@ pub(crate) async fn set_paused_v1(
         .map_err(sync_error)
 }
 
+pub(crate) async fn disconnect_if_configured(
+    context: impl Into<ContextSource>,
+) -> SonaCoreBindingResult<()> {
+    let context = context.into();
+    let app_data_dir = context.app_data_dir().map_err(sync_error)?;
+    if !app_data_dir.join(CONFIG_FILE).exists() {
+        return Ok(());
+    }
+    let app = application(context)?;
+    let status = app.status().await.map_err(sync_error)?;
+    if status.state != sona_core::sync::SyncLifecycleState::Disabled {
+        app.disconnect().await.map_err(sync_error)?;
+    }
+    Ok(())
+}
+
 pub(crate) async fn disconnect_v1(
     context: impl Into<ContextSource>,
 ) -> SonaCoreBindingResult<FfiSyncStatusSnapshotV1> {

@@ -27,7 +27,51 @@ export type AndroidDeviceConfig_Serialize = {
 	datastoreMigrationVersion: number,
 };
 
+export type AndroidDevicePatch = AndroidDevicePatch_Serialize | AndroidDevicePatch_Deserialize;
+
+export type AndroidDevicePatch_Deserialize = {
+	pureBlackDarkEnabled?: boolean | null,
+	colorSource?: string | null,
+	palettePreset?: string | null,
+	customSeedColorArgb?: number | null,
+	paletteStyle?: string | null,
+	contrastLevel?: string | null,
+	readingPreferences?: AndroidReadingPreferencesPatch_Deserialize | null,
+	ignoredUpdateVersionCode?: number | null,
+	localModelRevision?: number | null,
+	datastoreMigrationVersion?: number | null,
+};
+
+export type AndroidDevicePatch_Serialize = {
+	pureBlackDarkEnabled?: boolean | null,
+	colorSource?: string | null,
+	palettePreset?: string | null,
+	customSeedColorArgb?: number | null,
+	paletteStyle?: string | null,
+	contrastLevel?: string | null,
+	readingPreferences?: AndroidReadingPreferencesPatch_Serialize,
+	ignoredUpdateVersionCode?: number | null,
+	localModelRevision?: number | null,
+	datastoreMigrationVersion?: number | null,
+};
+
 export type AndroidReadingPreferences = AndroidReadingPreferences_Serialize | AndroidReadingPreferences_Deserialize;
+
+export type AndroidReadingPreferencesPatch = AndroidReadingPreferencesPatch_Serialize | AndroidReadingPreferencesPatch_Deserialize;
+
+export type AndroidReadingPreferencesPatch_Deserialize = {
+	textSize?: string | null,
+	lineSpacing?: string | null,
+	showTimestamps?: boolean | null,
+	displayMode?: string | null,
+};
+
+export type AndroidReadingPreferencesPatch_Serialize = {
+	textSize?: string | null,
+	lineSpacing?: string | null,
+	showTimestamps?: boolean | null,
+	displayMode?: string | null,
+};
 
 export type AndroidReadingPreferences_Deserialize = {
 	textSize?: string,
@@ -1632,7 +1676,7 @@ export type DeviceConfigPatch_Deserialize = {
 	engineSelections?: EngineSelectionsDevicePatch_Deserialize | null,
 	localModels?: LocalModelsDevicePatch_Deserialize | null,
 	desktop?: DesktopDevicePatch_Deserialize | null,
-	android?: AndroidDeviceConfig_Deserialize | null,
+	android?: AndroidDevicePatch_Deserialize | null,
 };
 
 export type DeviceConfigPatch_Serialize = {
@@ -1642,7 +1686,7 @@ export type DeviceConfigPatch_Serialize = {
 	engineSelections?: EngineSelectionsDevicePatch_Serialize,
 	localModels?: LocalModelsDevicePatch_Serialize,
 	desktop?: DesktopDevicePatch_Serialize,
-	android?: AndroidDeviceConfig_Serialize | null,
+	android?: AndroidDevicePatch_Serialize,
 };
 
 /**  Layer 2: Device-local configuration (never synced, zero plaintext secrets). */

@@ -26,6 +26,7 @@ use crate::crypto::{
     derive_credential_subkey, derive_device_registry_subkey, encode_encrypted_pairing_token,
     generate_pairing_pin, open_credential_envelope, open_device_head, open_device_profile,
     seal_credential_envelope, seal_device_head, seal_device_profile, unlock_with_master_password,
+    verify_vault_header_mac,
 };
 use crate::protocol::{device_head_object_key, device_profile_object_key};
 use crate::runtime::{
@@ -600,7 +601,16 @@ impl SyncApplication {
         let _lifecycle = self.lifecycle.lock().await;
         self.ensure_unconfigured()?;
         let provider = self.providers.prepare(provider_input).await?;
-        provider.store.probe().await?;
+        let capabilities = provider.store.probe().await?;
+        if !capabilities.conditional_create
+            || !capabilities.compare_and_swap
+            || !capabilities.delete
+        {
+            return Err(SyncApplicationError::InvalidState(
+                "Sync provider does not support required conditional object operations."
+                    .to_string(),
+            ));
+        }
         let vault_id = match vault_id {
             Some(id) if !id.trim().is_empty() => id.trim().to_string(),
             _ => self.environment.next_id(),
@@ -1343,10 +1353,12 @@ impl SyncApplication {
                 Ok((false, head_obj)) => Some(head_obj),
             }
         };
+        let mut pre_applied_credentials = 0u64;
         if config.join_diff_pending {
             if let Some(cred_store) = self.credential_store.as_ref()
                 && effective_scope.credentials.any_enabled()
-                && let Err(error) = reconcile_unapplied_remote_credentials(
+            {
+                match reconcile_unapplied_remote_credentials(
                     repository.runtime_repository(),
                     cred_store.as_ref(),
                     &vault_key,
@@ -1354,10 +1366,14 @@ impl SyncApplication {
                     &effective_scope.credentials,
                 )
                 .await
-            {
-                return self
-                    .record_sync_failure_and_save(&mut config, started_ms, trigger, error)
-                    .await;
+                {
+                    Ok(count) => pre_applied_credentials += count,
+                    Err(error) => {
+                        return self
+                            .record_sync_failure_and_save(&mut config, started_ms, trigger, error)
+                            .await;
+                    }
+                }
             }
             if let Err(error) = repository
                 .runtime_repository()
@@ -1383,7 +1399,10 @@ impl SyncApplication {
             )
             .await
             {
-                Ok(snapshot) => Some(snapshot),
+                Ok((snapshot, count)) => {
+                    pre_applied_credentials += count;
+                    Some(snapshot)
+                }
                 Err(error) => {
                     return self
                         .record_sync_failure_and_save(&mut config, started_ms, trigger, error)
@@ -1393,7 +1412,7 @@ impl SyncApplication {
         } else {
             None
         };
-        let (result, next_manifest) = match run_sync_cycle_with_manifest(
+        let (mut result, next_manifest) = match run_sync_cycle_with_manifest(
             repository.runtime_repository(),
             store.as_ref(),
             &vault_key,
@@ -1408,9 +1427,7 @@ impl SyncApplication {
         {
             Ok((run_result, updated_manifest)) => (Ok(run_result), updated_manifest),
             Err(error) => {
-                if let SyncError::Protocol(ref message) = error
-                    && message.contains("removed from the vault")
-                {
+                if is_device_revoked_protocol_error(&error) {
                     *self.session.lock().await = None;
                     self.manually_locked.store(true, Ordering::SeqCst);
                     let _ = self
@@ -1428,11 +1445,13 @@ impl SyncApplication {
         }
         let finished_ms = self.environment.now_ms();
         let duration_ms = finished_ms.saturating_sub(started_ms);
-        match &result {
+        match &mut result {
             Ok(run_result) => {
+                let mut post_applied_credentials = 0u64;
                 if let Some(cred_store) = self.credential_store.as_ref()
                     && effective_scope.credentials.any_enabled()
-                    && let Err(error) = reconcile_remote_credentials_after_sync(
+                {
+                    match reconcile_remote_credentials_after_sync(
                         repository.runtime_repository(),
                         cred_store.as_ref(),
                         &vault_key,
@@ -1441,11 +1460,22 @@ impl SyncApplication {
                         pre_sync_local_credentials.as_ref(),
                     )
                     .await
-                {
-                    return self
-                        .record_sync_failure_and_save(&mut config, started_ms, trigger, error)
-                        .await;
+                    {
+                        Ok(count) => post_applied_credentials = count,
+                        Err(error) => {
+                            return self
+                                .record_sync_failure_and_save(
+                                    &mut config,
+                                    started_ms,
+                                    trigger,
+                                    error,
+                                )
+                                .await;
+                        }
+                    }
                 }
+                run_result.applied_operation_count +=
+                    pre_applied_credentials + post_applied_credentials;
                 let should_publish_profile = config
                     .last_profile_sync_at_ms
                     .is_none_or(|prev| finished_ms.saturating_sub(prev) >= 300_000);
@@ -1802,6 +1832,7 @@ impl SyncApplication {
         scope: SyncScopeConfig,
     ) -> Result<SyncStatusSnapshot, SyncApplicationError> {
         let _lifecycle = self.lifecycle.lock().await;
+        self.ensure_session_restored_if_unlocked().await;
         let repository = self.repository()?.ok_or_else(not_configured)?;
         repository.runtime_repository().update_scope(&scope)?;
         let mut config = self.config_store.load()?.ok_or_else(not_configured)?;
@@ -2132,6 +2163,7 @@ impl SyncApplication {
             let _ = self.config_store.save(config);
         }
         unlock_header_version(&header)?;
+        verify_vault_header_mac(&vault_key, &header)?;
         let opened = OpenedRemoteVault {
             header,
             vault_key: zeroize::Zeroizing::new(vault_key),
@@ -2204,7 +2236,7 @@ impl SyncApplication {
         .await
         .is_ok()
         {
-            let _ = update_remote_device_head_revocation(
+            update_remote_device_head_revocation(
                 provider.store.as_ref(),
                 opened.vault_key.as_slice(),
                 &config.vault_id,
@@ -2212,8 +2244,8 @@ impl SyncApplication {
                 None,
                 now_ms,
             )
-            .await;
-            let _ = update_manifest_device_revocation(
+            .await?;
+            update_manifest_device_revocation(
                 provider.store.as_ref(),
                 opened.vault_key.as_slice(),
                 &config.vault_id,
@@ -2221,7 +2253,7 @@ impl SyncApplication {
                 None,
                 now_ms,
             )
-            .await;
+            .await?;
             config.last_profile_sync_at_ms = Some(now_ms);
             self.config_store.save(config)?;
         }
@@ -2647,6 +2679,7 @@ async fn upsert_remote_device_profile(
 
     for _ in 0..3 {
         let existing_obj = store.get(&key).await?;
+        let had_existing = existing_obj.is_some();
         let current_etag = if let Some(existing) = existing_obj {
             if !allow_unrevoke
                 && payload.revoked_at_ms.is_none()
@@ -2662,6 +2695,12 @@ async fn upsert_remote_device_profile(
         } else {
             None
         };
+        if had_existing && current_etag.is_none() {
+            return Err(SyncApplicationError::Sync(SyncError::Protocol(
+                "Remote object store did not provide an ETag for conditional device profile update."
+                    .to_string(),
+            )));
+        }
         let outcome = match current_etag.as_deref() {
             None => store.put_if_absent(&key, bytes.clone()).await?,
             Some(etag) => {
@@ -2753,29 +2792,65 @@ pub fn build_sync_status_with_scope(
     }
 }
 
+fn is_device_revoked_protocol_error(error: &SyncError) -> bool {
+    matches!(
+        error,
+        SyncError::Protocol(message)
+            if message.contains("removed from the vault")
+                || message.contains("revoked from the sync vault")
+    )
+}
+
 async fn reconcile_unapplied_remote_credentials(
     local: &dyn SyncLocalRepository,
     cred_store: &dyn SyncCredentialStorePort,
     vault_key: &[u8],
     vault_id: &str,
     scopes: &SyncCredentialScopes,
-) -> Result<(), SyncApplicationError> {
+) -> Result<u64, SyncApplicationError> {
     let stored = local.load_credential_envelopes()?;
     if !stored
         .iter()
         .any(|entry| !entry.applied_to_domain && scopes.allows_entity_id(&entry.entity_id))
     {
-        return Ok(());
+        return Ok(0);
     }
     let subkey = derive_credential_subkey(vault_key, vault_id)?;
-    let mut applied_ids = Vec::new();
+    let (readable_records, failed_entity_ids) = cred_store.list_local_credentials_lenient().await?;
+    if !failed_entity_ids.is_empty() {
+        log::warn!(
+            "[Sync] Skipping {} unreadable local credential row(s) during remote reconciliation: {:?}",
+            failed_entity_ids.len(),
+            failed_entity_ids
+        );
+    }
+    let failed_ids: BTreeSet<String> = failed_entity_ids.into_iter().collect();
+    let local_by_id: BTreeMap<String, LocalCredentialRecord> = readable_records
+        .into_iter()
+        .map(|record| (record.entity_id.clone(), record))
+        .collect();
+    let mut mark_applied_ids = Vec::new();
+    let mut applied_to_store_count = 0u64;
     for entry in stored {
         if entry.applied_to_domain || !scopes.allows_entity_id(&entry.entity_id) {
             continue;
         }
+        if failed_ids.contains(&entry.entity_id) {
+            continue;
+        }
         if entry.deleted {
+            if let Some(local_record) = local_by_id.get(&entry.entity_id)
+                && local_record.payload.updated_at_ms > entry.updated_at_ms
+            {
+                mark_applied_ids.push(entry.entity_id);
+                continue;
+            }
+            let had_local = local_by_id.contains_key(&entry.entity_id);
             cred_store.delete_local_credential(&entry.entity_id).await?;
-            applied_ids.push(entry.entity_id);
+            if had_local {
+                applied_to_store_count += 1;
+            }
+            mark_applied_ids.push(entry.entity_id);
             continue;
         }
         let Some(envelope) = entry.envelope.as_deref() else {
@@ -2791,6 +2866,17 @@ async fn reconcile_unapplied_remote_credentials(
                 continue;
             }
         };
+        let remote_ts = payload.updated_at_ms.max(entry.updated_at_ms);
+        if let Some(local_record) = local_by_id.get(&entry.entity_id) {
+            if local_record.payload.fields == payload.fields {
+                mark_applied_ids.push(entry.entity_id);
+                continue;
+            }
+            if local_record.payload.updated_at_ms > remote_ts {
+                mark_applied_ids.push(entry.entity_id);
+                continue;
+            }
+        }
         let applied = cred_store
             .upsert_local_credential(&LocalCredentialRecord {
                 entity_id: entry.entity_id.clone(),
@@ -2798,13 +2884,14 @@ async fn reconcile_unapplied_remote_credentials(
             })
             .await?;
         if applied {
-            applied_ids.push(entry.entity_id);
+            applied_to_store_count += 1;
+            mark_applied_ids.push(entry.entity_id);
         }
     }
-    if !applied_ids.is_empty() {
-        local.mark_credential_envelopes_applied(&applied_ids)?;
+    if !mark_applied_ids.is_empty() {
+        local.mark_credential_envelopes_applied(&mark_applied_ids)?;
     }
-    Ok(())
+    Ok(applied_to_store_count)
 }
 
 async fn reconcile_local_credentials_before_sync(
@@ -2814,10 +2901,12 @@ async fn reconcile_local_credentials_before_sync(
     vault_id: &str,
     scopes: &SyncCredentialScopes,
     now_ms: u64,
-) -> Result<BTreeMap<String, LocalCredentialRecord>, SyncApplicationError> {
+) -> Result<(BTreeMap<String, LocalCredentialRecord>, u64), SyncApplicationError> {
     // Materialize any remote credential envelopes received while a scope was disabled
     // before computing local deletions or overwrites.
-    reconcile_unapplied_remote_credentials(local, cred_store, vault_key, vault_id, scopes).await?;
+    let pre_applied_count =
+        reconcile_unapplied_remote_credentials(local, cred_store, vault_key, vault_id, scopes)
+            .await?;
     let subkey = derive_credential_subkey(vault_key, vault_id)?;
     let (readable_records, failed_entity_ids) = cred_store.list_local_credentials_lenient().await?;
     if !failed_entity_ids.is_empty() {
@@ -2863,6 +2952,7 @@ async fn reconcile_local_credentials_before_sync(
             upserts.push((entity_id.clone(), sealed, op_ts));
         }
     }
+    upserts.sort_by(|a, b| a.2.cmp(&b.2).then_with(|| a.0.cmp(&b.0)));
 
     let mut deletes = Vec::new();
     let mut displaced_single_slot = Vec::new();
@@ -2894,7 +2984,7 @@ async fn reconcile_local_credentials_before_sync(
     if !upserts.is_empty() || !deletes.is_empty() {
         local.record_credential_envelope_changes_with_timestamps(&upserts, &deletes, now_ms)?;
     }
-    Ok(local_records)
+    Ok((local_records, pre_applied_count))
 }
 
 async fn reconcile_remote_credentials_after_sync(
@@ -2904,17 +2994,19 @@ async fn reconcile_remote_credentials_after_sync(
     vault_id: &str,
     scopes: &SyncCredentialScopes,
     pre_sync_local: Option<&BTreeMap<String, LocalCredentialRecord>>,
-) -> Result<(), SyncApplicationError> {
+) -> Result<u64, SyncApplicationError> {
     let subkey = derive_credential_subkey(vault_key, vault_id)?;
     let stored = local.load_credential_envelopes()?;
     let mut current_snapshot: Option<(BTreeMap<String, LocalCredentialRecord>, BTreeSet<String>)> =
         None;
     let mut applied_ids = Vec::new();
+    let mut applied_to_store_count = 0u64;
     for entry in stored {
         if !scopes.allows_entity_id(&entry.entity_id) {
             continue;
         }
         if entry.deleted {
+            let mut deleted_local = false;
             if pre_sync_local.is_none_or(|map| map.contains_key(&entry.entity_id)) {
                 let (current_map, failed_ids) =
                     load_current_credentials_once(&mut current_snapshot, cred_store).await?;
@@ -2928,7 +3020,12 @@ async fn reconcile_remote_credentials_after_sync(
                     // Local credential changed while remote sync I/O was in flight; preserve it.
                     continue;
                 }
+                let had_local = current_map.contains_key(&entry.entity_id);
                 cred_store.delete_local_credential(&entry.entity_id).await?;
+                deleted_local = had_local;
+            }
+            if deleted_local {
+                applied_to_store_count += 1;
             }
             if !entry.applied_to_domain {
                 applied_ids.push(entry.entity_id);
@@ -2967,12 +3064,19 @@ async fn reconcile_remote_credentials_after_sync(
                     continue;
                 }
             }
-            cred_store
+            let local_already_matches = current_map
+                .get(&entry.entity_id)
+                .is_some_and(|existing| existing.payload.fields == payload.fields);
+            let upserted = cred_store
                 .upsert_local_credential(&LocalCredentialRecord {
                     entity_id: entry.entity_id.clone(),
                     payload,
                 })
-                .await?
+                .await?;
+            if upserted && !local_already_matches {
+                applied_to_store_count += 1;
+            }
+            upserted
         };
         if applied && !entry.applied_to_domain {
             applied_ids.push(entry.entity_id);
@@ -2981,7 +3085,7 @@ async fn reconcile_remote_credentials_after_sync(
     if !applied_ids.is_empty() {
         local.mark_credential_envelopes_applied(&applied_ids)?;
     }
-    Ok(())
+    Ok(applied_to_store_count)
 }
 
 async fn load_current_credentials_once<'a>(
@@ -3059,6 +3163,7 @@ async fn update_remote_device_head_revocation(
     let key = device_head_object_key(vault_id, device_id)?;
     for _ in 0..3 {
         let existing = store.get(&key).await?;
+        let had_existing = existing.is_some();
         let (mut head, current_etag) = if let Some(obj) = existing {
             let decoded = open_device_head(&subkey, vault_id, device_id, &obj.bytes)
                 .unwrap_or_else(|_| DeviceHeadV1 {
@@ -3089,6 +3194,12 @@ async fn update_remote_device_head_revocation(
                 None,
             )
         };
+        if had_existing && current_etag.is_none() {
+            return Err(SyncApplicationError::Sync(SyncError::Protocol(
+                "Remote object store did not provide an ETag for conditional device head revocation update."
+                    .to_string(),
+            )));
+        }
         head.revoked_at_ms = revoked_at_ms;
         head.updated_at_ms = updated_at_ms;
         let bytes = Bytes::from(seal_device_head(&subkey, vault_id, &head)?);

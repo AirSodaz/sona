@@ -481,6 +481,29 @@ impl SqliteSyncRepository {
                             }
                             ops.sort_by_key(|op| entity_dependency_rank(op.entity.kind));
                             for op in ops {
+                                let field_name = operation_field(&op.kind).to_string();
+                                let op_key = (op.entity.kind, op.entity.id.clone(), field_name.clone());
+                                if op_key != loser_key {
+                                    let kind_json = entity_kind_json(op.entity.kind)?;
+                                    let has_tombstone = load_entity_version(
+                                        transaction,
+                                        &kind_json,
+                                        &op.entity.id,
+                                        DELETE_FIELD,
+                                    )?
+                                    .is_some();
+                                    if !has_tombstone
+                                        && let Some(existing) = load_entity_version(
+                                            transaction,
+                                            &kind_json,
+                                            &op.entity.id,
+                                            &field_name,
+                                        )?
+                                        && matches!(existing.kind, SyncOperationKind::SetField { .. })
+                                    {
+                                        continue;
+                                    }
+                                }
                                 record_local_change_in_transaction(
                                     transaction,
                                     op.entity.kind,
@@ -495,7 +518,6 @@ impl SqliteSyncRepository {
                                 }
                                 if !applied || op.entity.kind == SyncEntityKind::CredentialProfile {
                                     let kind_json = entity_kind_json(op.entity.kind)?;
-                                    let field_name = operation_field(&op.kind);
                                     transaction.execute(
                                         "UPDATE sync_entity_versions
                                          SET applied_to_domain = 0
@@ -562,26 +584,31 @@ impl SqliteSyncRepository {
         next: SyncPresetV1,
         confirm_shrink: bool,
     ) -> Result<u64, SyncError> {
-        let current = self
+        let (current_raw, current_scope_json): (String, Option<String>) = self
             .db
             .with_connection(|connection| {
                 Ok(connection.query_row(
-                    "SELECT preset FROM sync_state WHERE id = 1",
+                    "SELECT preset, scope_json FROM sync_state WHERE id = 1",
                     [],
-                    |row| parse_preset(row.get::<_, String>(0)?),
+                    |row| Ok((row.get(0)?, row.get(1)?)),
                 )?)
             })
             .map_err(sync_database_error)?;
-        if current == next {
+        let current = parse_preset(current_raw.clone())
+            .map_err(|err| sync_database_error(DatabaseError::QueryError(err)))?;
+        let prev_scope_initial =
+            parse_scope_or_preset(current_raw, current_scope_json).map_err(sync_database_error)?;
+        let next_scope = SyncScopeConfig::from_preset(next);
+        if current == next && prev_scope_initial == next_scope {
             return Ok(0);
         }
-        validate_preset_transition(current, next, confirm_shrink).map_err(sync_database_error)?;
-        let shrinking = preset_rank(next) < preset_rank(current);
+        validate_scope_transition(&prev_scope_initial, &next_scope, confirm_shrink)
+            .map_err(sync_database_error)?;
         let now_ms = self.clock.now_ms()?;
 
         self.db
             .with_rw_transaction(|transaction| {
-                let (device_id, persisted_current_raw, current_scope_json): (
+                let (device_id, persisted_current_raw, persisted_scope_json): (
                     String,
                     String,
                     Option<String>,
@@ -591,12 +618,15 @@ impl SqliteSyncRepository {
                     |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )?;
                 let persisted_current = parse_preset(persisted_current_raw.clone())?;
-                if persisted_current != current {
+                let prev_scope =
+                    parse_scope_or_preset(persisted_current_raw, persisted_scope_json)?;
+                if persisted_current != current || prev_scope != prev_scope_initial {
                     return Err(DatabaseError::Internal(
                         "SQLite sync preset changed concurrently; retry the operation.".to_string(),
                     ));
                 }
 
+                let shrinking = scope_is_shrinking(&prev_scope, &next_scope);
                 let mut tombstone_count = 0_u64;
                 if shrinking {
                     let entities = sync_entities_excluded_by_preset(transaction, next)?;
@@ -611,8 +641,6 @@ impl SqliteSyncRepository {
                     }
                 }
 
-                let prev_scope = parse_scope_or_preset(persisted_current_raw, current_scope_json)?;
-                let next_scope = SyncScopeConfig::from_preset(next);
                 transaction.execute(
                     "UPDATE sync_state
                      SET preset = ?1, scope_json = ?2, checkpoint_required = 1
@@ -623,20 +651,19 @@ impl SqliteSyncRepository {
                     ],
                 )?;
 
-                if !shrinking {
-                    materialize_newly_enabled_remote_versions(
-                        transaction,
-                        &device_id,
-                        &prev_scope,
-                        &next_scope,
-                    )?;
-                    seed_missing_baseline_for_newly_enabled_scope(
-                        transaction,
-                        &prev_scope,
-                        &next_scope,
-                        now_ms,
-                    )?;
-                }
+                materialize_newly_enabled_remote_versions(
+                    transaction,
+                    &device_id,
+                    &prev_scope,
+                    &next_scope,
+                )?;
+                prune_outbox_outside_scope_in_transaction(transaction, &next_scope)?;
+                seed_missing_baseline_for_newly_enabled_scope(
+                    transaction,
+                    &prev_scope,
+                    &next_scope,
+                    now_ms,
+                )?;
                 Ok(tombstone_count)
             })
             .map_err(sync_database_error)
@@ -742,6 +769,7 @@ impl SqliteSyncRepository {
                             envelope: None,
                             deleted: false,
                             applied_to_domain,
+                            updated_at_ms: op.version.clock.physical_ms,
                         }
                     });
                     match &op.kind {
@@ -749,6 +777,7 @@ impl SqliteSyncRepository {
                             entry.deleted = true;
                             entry.envelope = None;
                             entry.applied_to_domain = applied_to_domain;
+                            entry.updated_at_ms = op.version.clock.physical_ms;
                         }
                         SyncOperationKind::SetField { field, value }
                             if field == "envelope" && field_name == "envelope" =>
@@ -756,6 +785,7 @@ impl SqliteSyncRepository {
                             entry.envelope = value.as_str().map(str::to_string);
                             entry.deleted = false;
                             entry.applied_to_domain = applied_to_domain;
+                            entry.updated_at_ms = op.version.clock.physical_ms;
                         }
                         _ => {}
                     }
@@ -867,12 +897,15 @@ impl SqliteSyncRepository {
     ) -> Result<(), SyncError> {
         self.db
             .with_connection(|connection| {
-                let current = connection.query_row(
-                    "SELECT preset FROM sync_state WHERE id = 1",
-                    [],
-                    |row| parse_preset(row.get::<_, String>(0)?),
-                )?;
-                validate_preset_transition(current, next, confirm_shrink)
+                let (current_raw, current_scope_json): (String, Option<String>) = connection
+                    .query_row(
+                        "SELECT preset, scope_json FROM sync_state WHERE id = 1",
+                        [],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )?;
+                let prev_scope = parse_scope_or_preset(current_raw, current_scope_json)?;
+                let next_scope = SyncScopeConfig::from_preset(next);
+                validate_scope_transition(&prev_scope, &next_scope, confirm_shrink)
             })
             .map_err(sync_database_error)
     }
@@ -968,20 +1001,28 @@ impl SqliteSyncRepository {
     }
 }
 
-fn preset_rank(preset: SyncPresetV1) -> u8 {
-    match preset {
-        SyncPresetV1::Content => 0,
-        SyncPresetV1::Standard => 1,
-        SyncPresetV1::Full => 2,
-    }
+fn scope_is_shrinking(prev: &SyncScopeConfig, next: &SyncScopeConfig) -> bool {
+    (prev.projects_and_history && !next.projects_and_history)
+        || (prev.vocabularies && !next.vocabularies)
+        || (prev.templates_and_prompts && !next.templates_and_prompts)
+        || (prev.speaker_profiles && !next.speaker_profiles)
+        || (prev.general_settings && !next.general_settings)
+        || (prev.ai_and_asr_configs && !next.ai_and_asr_configs)
+        || (prev.sync_active_engine_selections && !next.sync_active_engine_selections)
+        || (prev.automation_rules && !next.automation_rules)
+        || (prev.media_servers && !next.media_servers)
+        || (prev.credentials.llm_providers && !next.credentials.llm_providers)
+        || (prev.credentials.asr_providers && !next.credentials.asr_providers)
+        || (prev.credentials.media_servers && !next.credentials.media_servers)
+        || (prev.credentials.http_api_server && !next.credentials.http_api_server)
 }
 
-fn validate_preset_transition(
-    current: SyncPresetV1,
-    next: SyncPresetV1,
+fn validate_scope_transition(
+    prev: &SyncScopeConfig,
+    next: &SyncScopeConfig,
     confirm_shrink: bool,
 ) -> Result<(), DatabaseError> {
-    if preset_rank(next) < preset_rank(current) && !confirm_shrink {
+    if scope_is_shrinking(prev, next) && !confirm_shrink {
         Err(DatabaseError::Internal(
             "Shrinking the sync preset requires explicit confirmation.".to_string(),
         ))
@@ -1213,6 +1254,7 @@ fn materialize_newly_enabled_remote_versions(
     let mut statement = transaction.prepare_cached(
         "SELECT operation_json
          FROM sync_entity_versions
+         WHERE applied_to_domain = 0
          ORDER BY entity_kind, entity_id, field_name",
     )?;
     let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
@@ -1686,6 +1728,11 @@ fn insert_and_record_conflict_snapshot(
     segments_value: &Value,
     created_at_ms: u64,
 ) -> Result<(), DatabaseError> {
+    if !parent_history_item_exists(transaction, history_id)? {
+        return Err(DatabaseError::NotFoundError(format!(
+            "Parent history item not found: {history_id}"
+        )));
+    }
     let snapshot_id = format!("sync-conflict-{}", uuid::Uuid::new_v4());
     let segments = serde_json::to_string(segments_value)?;
     let segment_count = segments_value.as_array().map_or(0, Vec::len);
@@ -1987,8 +2034,25 @@ pub(crate) fn record_local_field_change_if_absent_for_scope_expand(
     now_ms: u64,
     prev_scope: &SyncScopeConfig,
 ) -> Result<bool, DatabaseError> {
-    if has_entity_field_or_delete_version(transaction, entity_kind, entity_id, field)? {
+    let kind_json = entity_kind_json(entity_kind)?;
+    if load_entity_version(transaction, &kind_json, entity_id, DELETE_FIELD)?.is_some() {
         return Ok(false);
+    }
+    if let Some((existing_op, applied_to_domain, _)) =
+        load_entity_version_with_state(transaction, &kind_json, entity_id, field)?
+    {
+        if !applied_to_domain {
+            return Ok(false);
+        }
+        if let SyncOperationKind::SetField {
+            field: existing_field,
+            value: existing_value,
+        } = &existing_op.kind
+            && existing_field == field
+            && *existing_value == value
+        {
+            return Ok(false);
+        }
     }
     record_local_change_with_options_in_transaction(
         transaction,
@@ -3101,6 +3165,7 @@ fn apply_merged_remote_operation(
             let mut delete_wins = true;
             let mut representative_conflict: Option<SyncConflict> = None;
             let mut snapshot_ops: Vec<SyncOperation> = Vec::new();
+            let mut beaten_fields: Vec<(String, String)> = Vec::new();
             for current_json in current_versions {
                 let current: SyncOperation = serde_json::from_str(&current_json)?;
                 if matches!(current.kind, SyncOperationKind::SetField { .. }) {
@@ -3117,14 +3182,39 @@ fn apply_merged_remote_operation(
                         representative_conflict = Some(conflict);
                     }
                 }
-                if outcome.winner != *operation
-                    && !matches!(outcome.winner.kind, SyncOperationKind::DeleteEntity)
-                {
+                if outcome.winner == *operation {
+                    if matches!(current.kind, SyncOperationKind::SetField { .. }) {
+                        beaten_fields.push((
+                            operation_field(&current.kind).to_string(),
+                            current.operation_id.clone(),
+                        ));
+                    }
+                } else if !matches!(outcome.winner.kind, SyncOperationKind::DeleteEntity) {
                     delete_wins = false;
                 }
             }
             if !delete_wins {
-                return Ok(false);
+                let had_beaten = !beaten_fields.is_empty();
+                for (field_name, beaten_op_id) in beaten_fields {
+                    transaction.execute(
+                        "DELETE FROM sync_entity_versions
+                         WHERE entity_kind = ?1 AND entity_id = ?2 AND field_name = ?3",
+                        params![entity_kind, operation.entity.id, field_name],
+                    )?;
+                    transaction.execute(
+                        "DELETE FROM sync_outbox WHERE operation_id = ?1",
+                        [beaten_op_id],
+                    )?;
+                    if apply_to_domain {
+                        clear_beaten_domain_field(
+                            transaction,
+                            operation.entity.kind,
+                            &operation.entity.id,
+                            &field_name,
+                        )?;
+                    }
+                }
+                return Ok(apply_to_domain && had_beaten);
             }
             if !snapshot_ops.is_empty() {
                 save_delete_snapshot_ops(
@@ -3753,6 +3843,84 @@ fn entity_field_allowed_for_scope(
             SyncEntityKind::Setting | SyncEntityKind::CredentialProfile => unreachable!(),
         },
     }
+}
+
+fn clear_beaten_domain_field(
+    transaction: &Transaction<'_>,
+    kind: SyncEntityKind,
+    entity_id: &str,
+    field: &str,
+) -> Result<(), DatabaseError> {
+    match (kind, field) {
+        (SyncEntityKind::Project, "description") => {
+            transaction.execute(
+                "UPDATE projects SET description = '' WHERE id = ?1",
+                [entity_id],
+            )?;
+        }
+        (SyncEntityKind::Project, "icon") => {
+            transaction.execute("UPDATE projects SET icon = NULL WHERE id = ?1", [entity_id])?;
+        }
+        (SyncEntityKind::Project, "color") => {
+            transaction.execute(
+                "UPDATE projects SET color = NULL WHERE id = ?1",
+                [entity_id],
+            )?;
+        }
+        (SyncEntityKind::Project, "pipeline") => {
+            transaction.execute(
+                "DELETE FROM project_pipelines WHERE project_id = ?1",
+                [entity_id],
+            )?;
+        }
+        (SyncEntityKind::HistoryItem, "previewText") => {
+            transaction.execute(
+                "UPDATE history_items SET preview_text = '' WHERE id = ?1",
+                [entity_id],
+            )?;
+        }
+        (SyncEntityKind::HistoryItem, "icon") => {
+            transaction.execute(
+                "UPDATE history_items SET icon = NULL WHERE id = ?1",
+                [entity_id],
+            )?;
+        }
+        (SyncEntityKind::HistoryItem, "projectId") => {
+            transaction.execute(
+                "UPDATE history_items SET project_id = NULL WHERE id = ?1",
+                [entity_id],
+            )?;
+        }
+        (SyncEntityKind::HistoryItem, "deletedAt") => {
+            transaction.execute(
+                "UPDATE history_items SET deleted_at = NULL WHERE id = ?1",
+                [entity_id],
+            )?;
+        }
+        (SyncEntityKind::TranscriptSegment, "translation" | "speaker" | "speakerAttribution") => {
+            let _ = apply_domain_field(transaction, kind, entity_id, field, &Value::Null)?;
+        }
+        (SyncEntityKind::AutomationRule, "stagePolishPresetId") => {
+            transaction.execute(
+                "UPDATE automation_rules SET stage_polish_preset_id = 'general' WHERE id = ?1",
+                [entity_id],
+            )?;
+        }
+        (SyncEntityKind::AutomationRule, "stageTranslationLanguage") => {
+            transaction.execute(
+                "UPDATE automation_rules SET stage_translation_language = 'en' WHERE id = ?1",
+                [entity_id],
+            )?;
+        }
+        (SyncEntityKind::AutomationRule, "exportPrefix") => {
+            transaction.execute(
+                "UPDATE automation_rules SET export_prefix = '' WHERE id = ?1",
+                [entity_id],
+            )?;
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 fn apply_domain_operation(

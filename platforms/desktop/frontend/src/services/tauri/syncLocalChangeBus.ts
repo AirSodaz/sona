@@ -41,7 +41,6 @@ const SYNC_RELEVANT_MUTATIONS: Record<string, true> = {
   media_server_set_active_profile: true,
   sync_change_preset: true,
   sync_update_scope: true,
-  sync_resolve_conflict: true,
 };
 
 const remoteAppliedListeners = new Set<SyncLocalChangeListener>();

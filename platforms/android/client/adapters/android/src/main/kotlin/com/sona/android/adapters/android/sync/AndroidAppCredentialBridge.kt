@@ -5,6 +5,7 @@ import com.sona.android.application.llm.LlmConfigurationPort
 import com.sona.android.application.recording.BatchCredentialResolverPort
 import com.sona.android.application.recording.BatchCredentialSettingsPort
 import com.sona.android.application.sync.AppCredentialBridgePort
+import com.sona.android.application.sync.AppCredentialListingResult
 import com.sona.android.application.sync.AppCredentialRecord
 import kotlinx.coroutines.flow.first
 
@@ -37,6 +38,9 @@ class AndroidAppCredentialBridge private constructor(
 
     override suspend fun listLocalCredentials(): List<AppCredentialRecord> =
         delegate.listLocalCredentials()
+
+    override suspend fun listLocalCredentialsLenient(): AppCredentialListingResult =
+        delegate.listLocalCredentialsLenient()
 
     override suspend fun upsertLocalCredential(record: AppCredentialRecord): Boolean =
         delegate.upsertLocalCredential(record)

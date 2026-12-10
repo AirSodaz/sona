@@ -18,6 +18,10 @@ const configState = {
     configState.config = { ...configState.config, ...patch };
     mockSetConfig(patch);
   },
+  replaceConfig: (next: AppConfig) => {
+    configState.config = next;
+    mockSetConfig(next);
+  },
 };
 
 vi.mock('../../../i18n', () => ({

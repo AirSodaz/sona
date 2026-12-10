@@ -1,9 +1,12 @@
 package com.sona.android.adapters.uniffi.sync
 
 import com.sona.android.application.sync.AppCredentialBridgePort
+import com.sona.android.application.sync.AppCredentialListingResult
 import com.sona.android.application.sync.AppCredentialRecord
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -67,6 +70,43 @@ class UniffiAppCredentialBridgeAdapterTest {
             assertEquals(
                 "volc-access",
                 payload.getValue("fields").jsonObject.getValue("accessKey").jsonPrimitive.content,
+            )
+        }
+
+    @Test
+    fun `emits array when no lenient failures and envelope object when failures exist`() =
+        runBlocking {
+            var currentFailures = emptyList<String>()
+            val record = AppCredentialRecord(
+                entityId = "llm_provider::openai",
+                category = "llm_provider",
+                targetId = "openai",
+                fields = mapOf("apiKey" to "sk-test"),
+                updatedAtMs = 123L,
+            )
+            val port = object : AppCredentialBridgePort {
+                override suspend fun listLocalCredentials() = listOf(record)
+                override suspend fun listLocalCredentialsLenient() = AppCredentialListingResult(
+                    records = listOf(record),
+                    failedEntityIds = currentFailures,
+                )
+                override suspend fun upsertLocalCredential(record: AppCredentialRecord) = true
+                override suspend fun deleteLocalCredential(entityId: String) = Unit
+            }
+            val adapter = UniffiAppCredentialBridgeAdapter(port)
+
+            val arrayElement = Json.parseToJsonElement(adapter.listLocalCredentialsJson())
+            assertTrue(arrayElement is JsonArray)
+            assertEquals(1, arrayElement.jsonArray.size)
+
+            currentFailures = listOf("asr_online::broken")
+            val envelopeElement = Json.parseToJsonElement(adapter.listLocalCredentialsJson())
+            assertTrue(envelopeElement is JsonObject)
+            val obj = envelopeElement.jsonObject
+            assertEquals(1, obj.getValue("records").jsonArray.size)
+            assertEquals(
+                listOf("asr_online::broken"),
+                obj.getValue("failedEntityIds").jsonArray.map { it.jsonPrimitive.content },
             )
         }
 }

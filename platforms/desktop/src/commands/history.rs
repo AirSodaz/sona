@@ -597,6 +597,7 @@ pub async fn prepare_backup_import(
 
 #[tauri::command]
 pub async fn apply_prepared_history_import(
+    app: tauri::AppHandle,
     services: State<'_, DesktopServices>,
     import_id: String,
     restore_credentials: Option<bool>,
@@ -609,7 +610,9 @@ pub async fn apply_prepared_history_import(
     services
         .history
         .apply_prepared_history_import(import_id, restore_credentials.unwrap_or(true))
-        .await
+        .await?;
+    crate::app::setup::refresh_runtime_config_services(&app).await;
+    Ok(())
 }
 
 #[tauri::command]

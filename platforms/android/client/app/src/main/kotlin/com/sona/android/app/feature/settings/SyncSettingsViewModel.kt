@@ -533,10 +533,14 @@ class SyncSettingsViewModel(
 
     fun changePreset(preset: SyncPreset) = launchAction("change_preset") {
         mutableState.update { it.copy(status = sync.changePreset(preset, confirmShrink = true)) }
+        scheduler.scheduleImmediate(mutableState.value.syncPolicy)
+        refreshState()
     }
 
     fun updateScope(scope: SyncScopeConfig) = launchAction("update_scope") {
         mutableState.update { it.copy(status = sync.updateScope(scope)) }
+        scheduler.scheduleImmediate(mutableState.value.syncPolicy)
+        refreshState()
     }
 
     fun changePassword(current: String, next: String) = launchAction("change_password") {
@@ -570,14 +574,19 @@ class SyncSettingsViewModel(
 
     fun resolveAllConflicts(resolution: SyncConflictResolution) = launchAction("resolve_all_conflicts") {
         val ids = mutableState.value.conflicts.map { it.id }
-        for (conflictId in ids) {
-            sync.resolveConflict(conflictId, resolution)
+        var resolvedAny = false
+        try {
+            for (conflictId in ids) {
+                sync.resolveConflict(conflictId, resolution)
+                resolvedAny = true
+            }
+        } finally {
+            mutableState.update { it.copy(conflictDetail = null) }
+            if (resolvedAny) {
+                scheduler.scheduleImmediate(mutableState.value.syncPolicy)
+            }
+            refreshState()
         }
-        mutableState.update { it.copy(conflictDetail = null) }
-        if (ids.isNotEmpty()) {
-            scheduler.scheduleImmediate(mutableState.value.syncPolicy)
-        }
-        refreshState()
     }
 
     fun loadConflict(id: String) = launchAction("load_conflict") {

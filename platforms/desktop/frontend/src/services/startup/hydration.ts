@@ -31,7 +31,7 @@ interface StartupPersistencePlan {
 }
 
 function applyHydratedConfig(config: AppConfig): void {
-  useConfigStore.getState().setConfig(config);
+  useConfigStore.getState().replaceConfig(config);
 
   if (config.startOnLaunch) {
     useTranscriptRuntimeStore.getState().setIsCaptionMode(true);

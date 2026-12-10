@@ -387,8 +387,9 @@ pub fn redact_sensitive_config(value: &Value, strip_paths: bool, root_is_id_map:
                 .iter()
                 .filter(|(key, _)| root_is_id_map || !is_sensitive_key(key, strip_paths))
                 .map(|(key, value)| {
-                    let child_is_id_map =
-                        !root_is_id_map && CREDENTIAL_ID_MAP_KEYS.contains(&key.as_str());
+                    let child_is_id_map = (!root_is_id_map
+                        && CREDENTIAL_ID_MAP_KEYS.contains(&key.as_str()))
+                        || (root_is_id_map && key == "online");
                     (
                         key.clone(),
                         redact_sensitive_config(value, strip_paths, child_is_id_map),
@@ -911,6 +912,44 @@ fn preserve_unknown_entry_fields(
                 }
             }
             Value::Object(out)
+        }
+        (Value::Array(previous_arr), Value::Array(merged_arr)) => {
+            let mut prev_by_id = std::collections::BTreeMap::new();
+            for item in previous_arr {
+                if let Some(id) = item
+                    .as_object()
+                    .and_then(|obj| obj.get("id"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                {
+                    prev_by_id.insert(id, item);
+                }
+            }
+            Value::Array(
+                merged_arr
+                    .iter()
+                    .map(|next_entry| {
+                        let Some(id) = next_entry
+                            .as_object()
+                            .and_then(|obj| obj.get("id"))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|id| !id.is_empty())
+                        else {
+                            return next_entry.clone();
+                        };
+                        if let Some(previous_entry) = prev_by_id.get(id)
+                            && previous_entry.is_object()
+                            && next_entry.is_object()
+                        {
+                            merge_unknown_object_fields(previous_entry, next_entry, kind)
+                        } else {
+                            next_entry.clone()
+                        }
+                    })
+                    .collect(),
+            )
         }
         _ => merged.clone(),
     }
@@ -1565,5 +1604,54 @@ mod tests {
         assert!(model["metadata"].get("contextWindow").is_none());
         assert_eq!(model["metadata"]["customMetaExt"], json!("keep-meta"));
         assert_eq!(model["metadataOverrides"], json!({}));
+    }
+
+    #[test]
+    fn redact_keeps_asr_online_id_map_keys_and_media_server_array_merges_unknown_fields() {
+        let redaction_input = json!({
+            "asr": {
+                "providers": {
+                    "online": {
+                        "api-token-provider": {
+                            "apiKey": "secret-val",
+                            "speakerDiarization": true
+                        }
+                    }
+                }
+            }
+        });
+        let redacted = redact_sensitive_config(&redaction_input, false, false);
+        assert!(
+            redacted["asr"]["providers"]["online"]
+                .get("api-token-provider")
+                .is_some()
+        );
+        assert!(
+            redacted["asr"]["providers"]["online"]["api-token-provider"]
+                .get("apiKey")
+                .is_none()
+        );
+        assert_eq!(
+            redacted["asr"]["providers"]["online"]["api-token-provider"]["speakerDiarization"],
+            json!(true)
+        );
+
+        let existing = json!([
+            {
+                "id": "srv-1",
+                "name": "Local Name",
+                "localOnlyArrayTag": "keep-array-ext"
+            }
+        ]);
+        let incoming = json!([
+            {
+                "id": "srv-1",
+                "name": "Remote Name"
+            }
+        ]);
+        let merged =
+            preserve_unknown_entry_fields(&existing, &incoming, KnownEntryFields::GenericNested);
+        assert_eq!(merged[0]["name"], json!("Remote Name"));
+        assert_eq!(merged[0]["localOnlyArrayTag"], json!("keep-array-ext"));
     }
 }

@@ -233,6 +233,7 @@ export const DEFAULT_CONFIG: AppConfig = {
 interface ConfigState {
   config: AppConfig;
   setConfig: (patch: Partial<AppConfig>) => void;
+  replaceConfig: (config: AppConfig) => void;
 }
 
 export const useConfigStore = create<ConfigState>((set) => ({
@@ -241,6 +242,7 @@ export const useConfigStore = create<ConfigState>((set) => ({
     set((state) => ({
       config: { ...state.config, ...patch },
     })),
+  replaceConfig: (config) => set({ config }),
 }));
 
 // ---------------------------------------------------------------------------

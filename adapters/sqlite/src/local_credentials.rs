@@ -15,7 +15,8 @@ use rusqlite::{Connection, OptionalExtension};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sona_core::config::{
-    CredentialStatus, LocalCredentialStorePort, extract_config_credentials, split_flat_app_config,
+    CredentialStatus, LocalCredentialStorePort, extract_config_credentials, migrate_app_config,
+    split_flat_app_config, unwrap_app_config_payload,
 };
 use sona_core::sync::{
     CredentialCategory, LocalCredentialRecord, SyncCredentialStorePort, SyncError,
@@ -38,6 +39,9 @@ type SealedRow = (String, Vec<u8>, Vec<u8>);
 pub trait MasterKeyProvider: Send + Sync {
     fn load_or_create_master_key(&self) -> Result<[u8; 32], SyncError>;
     fn invalidate_cache(&self) {}
+    fn delete_stored_master_key(&self) -> Result<(), SyncError> {
+        Ok(())
+    }
 }
 
 #[derive(Clone)]
@@ -45,7 +49,8 @@ pub struct StaticMasterKeyProvider(pub [u8; 32]);
 
 impl Drop for StaticMasterKeyProvider {
     fn drop(&mut self) {
-        self.0.fill(0);
+        use zeroize::Zeroize;
+        self.0.zeroize();
     }
 }
 
@@ -179,9 +184,9 @@ pub fn load_or_create_file_master_key(path: &Path) -> Result<[u8; 32], SyncError
     let tmp_path = path.with_extension(format!("key.tmp.{}", uuid::Uuid::new_v4()));
     write_restricted_key_file(&tmp_path, encoded.as_bytes())?;
     let publish_res = fs::hard_link(&tmp_path, path);
-    let _ = fs::remove_file(&tmp_path);
     match publish_res {
         Ok(()) => {
+            let _ = fs::remove_file(&tmp_path);
             #[cfg(unix)]
             if let Some(parent) = path.parent()
                 && let Ok(dir) = fs::File::open(parent)
@@ -191,6 +196,7 @@ pub fn load_or_create_file_master_key(path: &Path) -> Result<[u8; 32], SyncError
             Ok(*key)
         }
         Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists || path.exists() => {
+            let _ = fs::remove_file(&tmp_path);
             let existing = Zeroizing::new(fs::read_to_string(path).map_err(|read_err| {
                 SyncError::SecretStore(format!(
                     "Failed to read concurrent fallback credential master key '{}': {read_err}",
@@ -200,9 +206,10 @@ pub fn load_or_create_file_master_key(path: &Path) -> Result<[u8; 32], SyncError
             parse_master_key_str(&existing)
         }
         Err(err) if err.kind() == std::io::ErrorKind::Unsupported => {
-            match write_restricted_key_file(path, encoded.as_bytes()) {
+            match fs::rename(&tmp_path, path) {
                 Ok(()) => Ok(*key),
                 Err(_) if path.exists() => {
+                    let _ = fs::remove_file(&tmp_path);
                     let existing = Zeroizing::new(fs::read_to_string(path).map_err(|read_err| {
                         SyncError::SecretStore(format!(
                             "Failed to read concurrent fallback credential master key '{}': {read_err}",
@@ -211,13 +218,22 @@ pub fn load_or_create_file_master_key(path: &Path) -> Result<[u8; 32], SyncError
                     })?);
                     parse_master_key_str(&existing)
                 }
-                Err(write_err) => Err(write_err),
+                Err(rename_err) => {
+                    let _ = fs::remove_file(&tmp_path);
+                    Err(SyncError::SecretStore(format!(
+                        "Failed to finalize fallback credential master key '{}': {rename_err}",
+                        path.display()
+                    )))
+                }
             }
         }
-        Err(err) => Err(SyncError::SecretStore(format!(
-            "Failed to finalize fallback credential master key '{}': {err}",
-            path.display()
-        ))),
+        Err(err) => {
+            let _ = fs::remove_file(&tmp_path);
+            Err(SyncError::SecretStore(format!(
+                "Failed to finalize fallback credential master key '{}': {err}",
+                path.display()
+            )))
+        }
     }
 }
 
@@ -318,13 +334,12 @@ where
         Ok(subkey)
     }
 
-    fn seal_payload(
-        &self,
+    fn seal_payload_with_subkey(
+        subkey: &[u8; MASTER_KEY_BYTES],
         entity_id: &str,
         payload: &SyncedCredentialPayload,
     ) -> Result<([u8; NONCE_BYTES], Vec<u8>), SyncError> {
-        let subkey = self.derive_subkey()?;
-        let cipher = XChaCha20Poly1305::new_from_slice(&*subkey)
+        let cipher = XChaCha20Poly1305::new_from_slice(subkey)
             .map_err(|_| SyncError::Crypto("Invalid local credential cipher key length.".into()))?;
         let mut nonce = [0_u8; NONCE_BYTES];
         SysRng.try_fill_bytes(&mut nonce).map_err(|err| {
@@ -347,7 +362,17 @@ where
         Ok((nonce, ciphertext))
     }
 
-    fn open_payload_with_subkey(
+    pub fn prepare_subkey_for_snapshot(
+        &self,
+        extracted: &[LocalCredentialRecord],
+    ) -> Result<Option<Zeroizing<[u8; MASTER_KEY_BYTES]>>, SyncError> {
+        if extracted.is_empty() && !self.has_any_sealed_credentials_sync()? {
+            return Ok(None);
+        }
+        Ok(Some(self.derive_subkey()?))
+    }
+
+    pub fn open_payload_with_subkey(
         subkey: &[u8; MASTER_KEY_BYTES],
         entity_id: &str,
         nonce: &[u8],
@@ -419,6 +444,59 @@ where
         Ok(records)
     }
 
+    /// Lenient listing inside an existing SQLite transaction using a pre-derived subkey.
+    pub fn list_records_with_failures_in_tx(
+        tx: &rusqlite::Transaction<'_>,
+        subkey: Option<&[u8; MASTER_KEY_BYTES]>,
+    ) -> Result<(Vec<LocalCredentialRecord>, Vec<String>), SyncError> {
+        let mut stmt = tx
+            .prepare(
+                "SELECT entity_id, nonce, ciphertext
+                 FROM local_credentials
+                 ORDER BY entity_id",
+            )
+            .map_err(|err| SyncError::LocalRepository(err.to_string()))?;
+        let mut rows = Vec::new();
+        let mut iter = stmt
+            .query([])
+            .map_err(|err| SyncError::LocalRepository(err.to_string()))?;
+        while let Some(row) = iter
+            .next()
+            .map_err(|err| SyncError::LocalRepository(err.to_string()))?
+        {
+            rows.push((
+                row.get::<_, String>(0)
+                    .map_err(|err| SyncError::LocalRepository(err.to_string()))?,
+                row.get::<_, Vec<u8>>(1)
+                    .map_err(|err| SyncError::LocalRepository(err.to_string()))?,
+                row.get::<_, Vec<u8>>(2)
+                    .map_err(|err| SyncError::LocalRepository(err.to_string()))?,
+            ));
+        }
+        if rows.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let Some(subkey) = subkey else {
+            return Err(SyncError::SecretStore(
+                "Credential subkey is required to decrypt local credentials.".to_string(),
+            ));
+        };
+        let mut records = Vec::with_capacity(rows.len());
+        let mut failures = Vec::new();
+        for (entity_id, nonce, ciphertext) in rows {
+            match Self::open_payload_with_subkey(subkey, &entity_id, &nonce, &ciphertext) {
+                Ok(payload) => records.push(LocalCredentialRecord { entity_id, payload }),
+                Err(err) => {
+                    log::error!(
+                        "[Credentials] Skipping undecryptable credential row '{entity_id}': {err}"
+                    );
+                    failures.push(entity_id);
+                }
+            }
+        }
+        Ok((records, failures))
+    }
+
     /// Lenient listing for UI-facing callers: rows that cannot be decrypted are reported as
     /// failures instead of aborting the whole listing. Master-key failures still return `Err`.
     pub fn list_records_with_failures_sync(
@@ -470,10 +548,58 @@ where
         extracted: &[LocalCredentialRecord],
         should_delete: &dyn Fn(&CredentialStatus) -> bool,
     ) -> Result<(), SyncError> {
+        let has_rows: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM local_credentials LIMIT 1)",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|err| SyncError::LocalRepository(err.to_string()))?;
+        if extracted.is_empty() && !has_rows {
+            return Ok(());
+        }
         let subkey = self.derive_subkey()?;
+        Self::apply_extracted_snapshot_in_tx_with_subkey(
+            tx,
+            Some(&*subkey),
+            extracted,
+            should_delete,
+        )
+    }
+
+    pub fn apply_extracted_snapshot_in_tx_with_subkey(
+        tx: &rusqlite::Transaction<'_>,
+        subkey: Option<&[u8; MASTER_KEY_BYTES]>,
+        extracted: &[LocalCredentialRecord],
+        should_delete: &dyn Fn(&CredentialStatus) -> bool,
+    ) -> Result<(), SyncError> {
+        let has_rows: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM local_credentials LIMIT 1)",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|err| SyncError::LocalRepository(err.to_string()))?;
+        if extracted.is_empty() && !has_rows {
+            return Ok(());
+        }
+        let Some(subkey) = subkey else {
+            return Err(SyncError::SecretStore(
+                "Credential subkey is required to apply credential snapshot.".to_string(),
+            ));
+        };
+        Self::apply_extracted_snapshot_in_tx_with_subkey_inner(tx, subkey, extracted, should_delete)
+    }
+
+    fn apply_extracted_snapshot_in_tx_with_subkey_inner(
+        tx: &rusqlite::Transaction<'_>,
+        subkey: &[u8; MASTER_KEY_BYTES],
+        extracted: &[LocalCredentialRecord],
+        should_delete: &dyn Fn(&CredentialStatus) -> bool,
+    ) -> Result<(), SyncError> {
         let mut handled: BTreeSet<String> = BTreeSet::new();
         for record in extracted {
-            match self.seal_record(record)? {
+            match Self::seal_record_with_subkey(subkey, record)? {
                 Some(row) => {
                     upsert_sealed_row_in_tx(tx, &row)
                         .map_err(|err| SyncError::LocalRepository(err.to_string()))?;
@@ -527,12 +653,8 @@ where
             if handled.contains(&entity_id) {
                 continue;
             }
-            let payload = match Self::open_payload_with_subkey(
-                &subkey,
-                &entity_id,
-                &nonce,
-                &ciphertext,
-            ) {
+            let payload = Self::open_payload_with_subkey(subkey, &entity_id, &nonce, &ciphertext);
+            let payload = match payload {
                 Ok(payload) => payload,
                 Err(err) => {
                     log::error!(
@@ -634,8 +756,8 @@ where
         })
     }
 
-    pub fn seal_record(
-        &self,
+    pub fn seal_record_with_subkey(
+        subkey: &[u8; MASTER_KEY_BYTES],
         record: &LocalCredentialRecord,
     ) -> Result<Option<SealedCredentialRow>, SyncError> {
         let target_id = record.payload.target_id.trim();
@@ -662,7 +784,8 @@ where
             updated_at_ms: record.payload.updated_at_ms,
         };
         let category_str = serialize_category(normalized_payload.category).to_string();
-        let (nonce, ciphertext) = self.seal_payload(&entity_id, &normalized_payload)?;
+        let (nonce, ciphertext) =
+            Self::seal_payload_with_subkey(subkey, &entity_id, &normalized_payload)?;
         let updated_at_i64 = i64::try_from(normalized_payload.updated_at_ms).unwrap_or(i64::MAX);
 
         Ok(Some(SealedCredentialRow {
@@ -673,6 +796,14 @@ where
             ciphertext,
             updated_at: updated_at_i64,
         }))
+    }
+
+    pub fn seal_record(
+        &self,
+        record: &LocalCredentialRecord,
+    ) -> Result<Option<SealedCredentialRow>, SyncError> {
+        let subkey = self.derive_subkey()?;
+        Self::seal_record_with_subkey(&subkey, record)
     }
 
     pub fn seal_records(
@@ -786,6 +917,63 @@ where
         updated_at_ms: u64,
     ) -> Result<usize, SyncError> {
         let updated_at_i64 = i64::try_from(updated_at_ms).unwrap_or(i64::MAX);
+        let preflight = self
+            .db
+            .with_connection(|conn| {
+                if is_migration_done_conn(conn)? {
+                    return Ok(None);
+                }
+                let legacy_row = conn
+                    .query_row(
+                        "SELECT config, http_server_api_key FROM app_config WHERE id = 1",
+                        [],
+                        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                    )
+                    .optional()?;
+                Ok(Some(legacy_row))
+            })
+            .map_err(|err| SyncError::LocalRepository(err.to_string()))?;
+
+        let Some(legacy_row) = preflight else {
+            return Ok(0);
+        };
+
+        let extracted_records = if let Some((ref raw_json, ref col_http_api_key)) = legacy_row {
+            let val = serde_json::from_str::<Value>(raw_json)
+                .map_err(|err| SyncError::LocalRepository(err.to_string()))?;
+            let mut records = extract_config_credentials(&val, updated_at_ms);
+            let trimmed_col_key = col_http_api_key.trim();
+            if !trimmed_col_key.is_empty()
+                && !records
+                    .iter()
+                    .any(|r| r.entity_id == "http_api_server::default")
+            {
+                records.push(LocalCredentialRecord {
+                    entity_id: "http_api_server::default".to_string(),
+                    payload: SyncedCredentialPayload {
+                        category: CredentialCategory::HttpApiServer,
+                        target_id: "default".to_string(),
+                        fields: BTreeMap::from([(
+                            "apiKey".to_string(),
+                            trimmed_col_key.to_string(),
+                        )]),
+                        updated_at_ms,
+                    },
+                });
+            }
+            records
+        } else {
+            Vec::new()
+        };
+
+        // Pre-derive the master/subkey OUTSIDE the write transaction so keyring IPC and
+        // `existing_credentials_check` never run while holding `BEGIN IMMEDIATE`.
+        let subkey = if !extracted_records.is_empty() {
+            Some(self.derive_subkey()?)
+        } else {
+            None
+        };
+
         self.db
             .with_rw_transaction(|tx| {
                 if is_migration_done_conn(tx)? {
@@ -803,12 +991,6 @@ where
                 let mut migrated_count = 0usize;
                 if let Some((raw_json, col_http_api_key)) = legacy_row {
                     let val = serde_json::from_str::<Value>(&raw_json)?;
-                    let (split_portable, split_device) =
-                        split_flat_app_config(&val).map_err(|err| {
-                            crate::DatabaseError::Internal(format!(
-                                "Failed to split legacy app_config during credential migration: {err}"
-                            ))
-                        })?;
                     let mut records = extract_config_credentials(&val, updated_at_ms);
                     let trimmed_col_key = col_http_api_key.trim();
                     if !trimmed_col_key.is_empty()
@@ -831,9 +1013,12 @@ where
                     }
 
                     if !records.is_empty() {
-                        let subkey = self
-                            .derive_subkey()
-                            .map_err(|err| crate::DatabaseError::Internal(err.to_string()))?;
+                        let subkey = subkey.as_ref().ok_or_else(|| {
+                            crate::DatabaseError::Internal(
+                                "Credential subkey missing during legacy credential migration."
+                                    .to_string(),
+                            )
+                        })?;
                         for mut record in records {
                             let existing_row: Option<(Vec<u8>, Vec<u8>)> = tx
                                 .query_row(
@@ -844,7 +1029,7 @@ where
                                 .optional()?;
                             if let Some((nonce, ciphertext)) = existing_row {
                                 let existing_payload = Self::open_payload_with_subkey(
-                                    &subkey,
+                                    subkey,
                                     &record.entity_id,
                                     &nonce,
                                     &ciphertext,
@@ -860,8 +1045,7 @@ where
                                 record.payload.fields = merged_fields;
                             }
 
-                            let Some(sealed) = self
-                                .seal_record(&record)
+                            let Some(sealed) = Self::seal_record_with_subkey(subkey, &record)
                                 .map_err(|err| crate::DatabaseError::Internal(err.to_string()))?
                             else {
                                 continue;
@@ -873,7 +1057,7 @@ where
                                 |row| Ok((row.get(0)?, row.get(1)?)),
                             )?;
                             let verified = Self::open_payload_with_subkey(
-                                &subkey,
+                                subkey,
                                 &sealed.entity_id,
                                 &stored_nonce,
                                 &stored_cipher,
@@ -889,10 +1073,29 @@ where
                         }
                     }
 
-                    let portable = crate::config_store::layered::load_portable_in_tx(tx)?
-                        .unwrap_or(split_portable);
-                    let device = crate::config_store::layered::load_device_in_tx(tx)?
-                        .unwrap_or(split_device);
+                    let existing_portable = crate::config_store::layered::load_portable_in_tx(tx)?;
+                    let existing_device = crate::config_store::layered::load_device_in_tx(tx)?;
+                    let (portable, device) = match (existing_portable, existing_device) {
+                        (Some(p), Some(d)) => (p, d),
+                        (maybe_p, maybe_d) => {
+                            let unwrapped = unwrap_app_config_payload(&val);
+                            let (split_p, split_d) = match split_flat_app_config(unwrapped) {
+                                Ok(pair) => pair,
+                                Err(_) => {
+                                    let migrated = migrate_app_config(
+                                        Some(unwrapped.clone()),
+                                        "Migrated Rules".to_string(),
+                                    );
+                                    split_flat_app_config(&migrated.config).map_err(|err| {
+                                        crate::DatabaseError::Internal(format!(
+                                            "Failed to split legacy app_config during credential migration: {err}"
+                                        ))
+                                    })?
+                                }
+                            };
+                            (maybe_p.unwrap_or(split_p), maybe_d.unwrap_or(split_d))
+                        }
+                    };
                     crate::config_store::layered::save_portable_in_tx(
                         tx,
                         &portable,
@@ -963,6 +1166,12 @@ where
 {
     async fn list_local_credentials(&self) -> Result<Vec<LocalCredentialRecord>, SyncError> {
         self.list_records_sync()
+    }
+
+    async fn list_local_credentials_lenient(
+        &self,
+    ) -> Result<(Vec<LocalCredentialRecord>, Vec<String>), SyncError> {
+        self.list_records_with_failures_sync()
     }
 
     async fn upsert_local_credential(
@@ -1752,5 +1961,42 @@ mod tests {
             })
             .unwrap();
         assert_eq!(applied, 0);
+    }
+
+    #[test]
+    fn list_records_with_failures_preserves_corrupted_rows() {
+        let (db, store) = test_store([7_u8; 32]);
+        let mut fields = BTreeMap::new();
+        fields.insert("apiKey".to_string(), "sk-valid".to_string());
+        store
+            .set_fields_sync(CredentialCategory::LlmProvider, "openai", fields, 1_000)
+            .unwrap();
+
+        db.with_rw_transaction(|tx| {
+            tx.execute(
+                "INSERT INTO local_credentials (
+                    entity_id, category, target_id, nonce, ciphertext, updated_at
+                 ) VALUES (
+                    'llm_provider::corrupt', 'llm_provider', 'corrupt', X'000000000000000000000000000000000000000000000000', X'DEADBEEF', 2000
+                 )",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        assert!(store.list_records_sync().is_err());
+        let (records, failed) = store.list_records_with_failures_sync().unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].entity_id, "llm_provider::openai");
+        assert_eq!(failed, vec!["llm_provider::corrupt".to_string()]);
+
+        let total_rows: i64 = db
+            .with_connection(|conn| {
+                conn.query_row("SELECT COUNT(*) FROM local_credentials", [], |r| r.get(0))
+                    .map_err(crate::DatabaseError::QueryError)
+            })
+            .unwrap();
+        assert_eq!(total_rows, 2);
     }
 }

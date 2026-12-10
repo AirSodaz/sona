@@ -12,6 +12,7 @@ import {
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  cancelPendingConfigPersistence,
   flushConfigPersistence,
   hasPendingConfigPersistence,
   setPersistedConfigBaseline,
@@ -24,7 +25,7 @@ import { storageLocationService } from '../../services/storageLocationService';
 import { STORE_KEY_CONFIG, settingsStore } from '../../services/storageService';
 import { storageUsageService } from '../../services/storageUsageService';
 import { TauriEvent } from '../../services/tauri/events';
-import { listen, type UnlistenFn } from '../../services/tauri/platform/events';
+import { emit, listen, type UnlistenFn } from '../../services/tauri/platform/events';
 import { useConfigStore, useHistoryStorageConfig, useSetConfig } from '../../stores/configStore';
 import { useDialogStore } from '../../stores/dialogStore';
 import { useHistoryStore } from '../../stores/historyStore';
@@ -826,12 +827,17 @@ export function SettingsStorageTab(): React.JSX.Element {
       if (!ok) {
         return;
       }
-      const removed = await resetLocalCredentials();
       try {
         await flushConfigPersistence();
+      } catch (flushError) {
+        logger.warn('Failed to flush pending config before credential reset:', flushError);
+      }
+      const removed = await resetLocalCredentials();
+      cancelPendingConfigPersistence();
+      try {
         const freshConfig = await settingsStore.get<AppConfig>(STORE_KEY_CONFIG);
         if (freshConfig && !hasPendingConfigPersistence()) {
-          useConfigStore.getState().setConfig(freshConfig);
+          useConfigStore.getState().replaceConfig(freshConfig);
           setPersistedConfigBaseline(freshConfig);
           await settingsStore.notifyExternalUpdate(STORE_KEY_CONFIG, freshConfig, {
             credentialsUpdated: true,
@@ -840,6 +846,7 @@ export function SettingsStorageTab(): React.JSX.Element {
       } catch (reloadError) {
         logger.warn('Failed to reload config after credential reset:', reloadError);
       }
+      await emit('asr-config-updated').catch(() => undefined);
       await useDialogStore.getState().alert(
         t('settings.storage.reset_credentials_done', {
           defaultValue: 'Removed {{count}} stored credential(s).',

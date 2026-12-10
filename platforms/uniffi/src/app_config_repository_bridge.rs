@@ -32,6 +32,7 @@ pub(crate) async fn save_app_config_json(
     let adapter = context
         .sqlite()
         .app_config_adapter(std::sync::Arc::new(SystemClock));
+    let previous_config = adapter.load_config().map_err(config_repository_error)?;
 
     let now_ms = SystemClock.now_ms().unwrap_or(0);
     // Only the incoming payload is authoritative: unioning the stored row resurrects
@@ -48,26 +49,42 @@ pub(crate) async fn save_app_config_json(
 
     let mut before: std::collections::BTreeMap<String, sona_core::sync::LocalCredentialRecord> =
         std::collections::BTreeMap::new();
+    let mut failed_ids: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let mut upserted: Vec<String> = Vec::new();
     if !skip_host_store {
-        before = store
-            .list_local_credentials()
+        let (readable_records, failed_entity_ids) = store
+            .list_local_credentials_lenient()
             .await
             .map_err(|err| SonaCoreBindingError::ConfigRepository {
                 reason: err.to_string(),
-            })?
+            })?;
+        before = readable_records
             .into_iter()
             .map(|record| (record.entity_id.clone(), record))
             .collect();
+        failed_ids = failed_entity_ids.into_iter().collect();
 
         for record in &extracted {
-            if let Err(err) = store.upsert_local_credential(record).await {
-                rollback_credentials(&store, &before, &upserted).await;
-                return Err(SonaCoreBindingError::ConfigRepository {
-                    reason: err.to_string(),
-                });
+            match store.upsert_local_credential(record).await {
+                Ok(true) => {
+                    upserted.push(record.entity_id.clone());
+                }
+                Ok(false) => {
+                    rollback_credentials(&store, &before, &upserted).await;
+                    return Err(SonaCoreBindingError::ConfigRepository {
+                        reason: format!(
+                            "Host credential store rejected saving credential '{}'.",
+                            record.entity_id
+                        ),
+                    });
+                }
+                Err(err) => {
+                    rollback_credentials(&store, &before, &upserted).await;
+                    return Err(SonaCoreBindingError::ConfigRepository {
+                        reason: err.to_string(),
+                    });
+                }
             }
-            upserted.push(record.entity_id.clone());
         }
     }
 
@@ -78,17 +95,32 @@ pub(crate) async fn save_app_config_json(
         return Err(config_repository_error(err));
     }
 
+    let prev_root = previous_config
+        .as_ref()
+        .and_then(|value| sona_core::config::unwrap_app_config_payload(value).as_object());
     if !skip_host_store
         && let Some(root) = sona_core::config::unwrap_app_config_payload(&config).as_object()
     {
         for record in before.values() {
-            if upserted.contains(&record.entity_id)
-                || !sona_core::config::should_prune_config_credential(
+            if upserted.contains(&record.entity_id) || failed_ids.contains(&record.entity_id) {
+                continue;
+            }
+            let should_prune = sona_core::config::should_prune_config_credential(
+                record.payload.category,
+                &record.payload.target_id,
+                root,
+            ) && (sona_core::config::flat_config_explicitly_clears_credential(
+                record.payload.category,
+                &record.payload.target_id,
+                root,
+            ) || prev_root.is_some_and(|prev| {
+                sona_core::config::flat_config_mentions_credential_target(
                     record.payload.category,
                     &record.payload.target_id,
-                    root,
+                    prev,
                 )
-            {
+            }));
+            if !should_prune {
                 continue;
             }
             // A stale secret in the host store is not data loss; the config save already landed.
@@ -927,5 +959,108 @@ mod tests {
         .unwrap_err();
 
         assert!(matches!(error, SonaCoreBindingError::InvalidInput { .. }));
+    }
+
+    #[tokio::test]
+    async fn diff_based_pruning_preserves_untouched_sections_and_upsert_false_fails() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct ControlledBridge {
+            inner: FakeBridge,
+            fail_upsert: AtomicBool,
+        }
+
+        #[async_trait::async_trait]
+        impl crate::app_credential_bridge::FfiAppCredentialBridge for ControlledBridge {
+            async fn list_local_credentials_json(&self) -> crate::SonaCoreBindingResult<String> {
+                self.inner.list_local_credentials_json().await
+            }
+
+            async fn upsert_local_credential_json(
+                &self,
+                record_json: String,
+            ) -> crate::SonaCoreBindingResult<bool> {
+                if self.fail_upsert.load(Ordering::SeqCst) {
+                    return Ok(false);
+                }
+                self.inner.upsert_local_credential_json(record_json).await
+            }
+
+            async fn delete_local_credential(
+                &self,
+                entity_id: String,
+            ) -> crate::SonaCoreBindingResult<()> {
+                self.inner.delete_local_credential(entity_id).await
+            }
+        }
+
+        let dir = TestDir::new();
+        let bridge = std::sync::Arc::new(ControlledBridge {
+            inner: FakeBridge::default(),
+            fail_upsert: AtomicBool::new(false),
+        });
+        crate::register_app_credential_bridge_for_app_data_dir(dir.context(), bridge.clone())
+            .unwrap();
+
+        save_app_config_json(
+            dir.context(),
+            json!({
+                "llmSettings": {
+                    "providers": {
+                        "openai": { "apiKey": "sk-openai" },
+                        "anthropic": { "apiKey": "sk-anth" }
+                    }
+                },
+                "asr": {
+                    "providers": {
+                        "online": { "deepgram": { "apiKey": "dg-key" } }
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .await
+        .unwrap();
+
+        // Save omitting `asr` section and explicitly clearing `anthropic`, removing `openai`
+        // from `providers`: untouched `asr_online::deepgram` survives while removed/cleared LLM keys prune.
+        save_app_config_json(
+            dir.context(),
+            json!({
+                "llmSettings": {
+                    "providers": {
+                        "anthropic": { "apiKey": "" },
+                        "google": {}
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            bridge.inner.entity_ids(),
+            vec!["asr_online::deepgram".to_string()]
+        );
+
+        // When upsert returns Ok(false), save_app_config_json fails closed.
+        bridge.fail_upsert.store(true, Ordering::SeqCst);
+        let err = save_app_config_json(
+            dir.context(),
+            json!({
+                "llmSettings": { "providers": { "openai": { "apiKey": "sk-reject" } } }
+            })
+            .to_string(),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                SonaCoreBindingError::InvalidInput { .. }
+                    | SonaCoreBindingError::ConfigRepository { .. }
+            ),
+            "unexpected error: {err:?}"
+        );
     }
 }

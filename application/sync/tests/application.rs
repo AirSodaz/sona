@@ -2904,6 +2904,9 @@ async fn manifest_etag_short_circuits_idle_poll_and_v3_vault_can_upgrade_to_v4()
         let (bytes, _) = objects.get(header_key).unwrap();
         let mut val: serde_json::Value = serde_json::from_slice(bytes).unwrap();
         val["protocolVersion"] = serde_json::json!(SYNC_LEGACY_PROTOCOL_VERSION_V3);
+        if let Some(obj) = val.as_object_mut() {
+            obj.remove("headerMac");
+        }
         let next_bytes = serde_json::to_vec(&val).unwrap();
         objects.insert(
             header_key.to_string(),
@@ -3013,6 +3016,9 @@ async fn locked_v3_vault_can_be_upgraded_and_unlocked_in_place() {
         let (bytes, _) = objects.get(header_key).unwrap();
         let mut val: serde_json::Value = serde_json::from_slice(bytes).unwrap();
         val["protocolVersion"] = serde_json::json!(SYNC_LEGACY_PROTOCOL_VERSION_V3);
+        if let Some(obj) = val.as_object_mut() {
+            obj.remove("headerMac");
+        }
         let next_bytes = serde_json::to_vec(&val).unwrap();
         objects.insert(header_key.to_string(), (next_bytes, "etag-v3".to_string()));
     }
@@ -3782,5 +3788,434 @@ async fn concurrent_local_credential_edit_during_sync_is_not_overwritten() {
     assert_eq!(
         openai.payload.fields.get("apiKey").map(String::as_str),
         Some("sk-concurrent-local-edit")
+    );
+}
+
+#[tokio::test]
+async fn reconcile_unapplied_remote_credentials_preserves_newer_local_and_counts_applied() {
+    let store = Arc::new(MemoryStore::default());
+    let cred_a = Arc::new(MemoryCredentialPort::default());
+    let cred_b = Arc::new(MemoryCredentialPort::default());
+
+    let provider_input = SyncProviderInput {
+        provider_id: "test".to_string(),
+        configuration: serde_json::json!({
+            "serverUrl": "https://dav.example.com/",
+            "remoteRoot": "Sona",
+            "username": "alice",
+            "password": "provider-secret-password",
+        }),
+    };
+
+    let app_a = SyncApplication::new(
+        Arc::new(MemoryConfigStore::default()),
+        Arc::new(sqlite_sync_repository_factory(Arc::new(
+            Database::open_in_memory().unwrap(),
+        ))),
+        SyncProviderRegistry::new([Arc::new(TestProviderFactory {
+            store: store.clone(),
+        }) as Arc<dyn SyncProviderFactory>]),
+        Arc::new(MemorySecretStore::default()),
+        Arc::new(FixedEnvironment::new(["dev-a"])),
+    )
+    .with_credential_store(cred_a.clone());
+
+    let created = app_a
+        .create_with_scope(
+            provider_input.clone(),
+            Some("vault-reconcile".to_string()),
+            SyncScopeConfig::from_preset(SyncPresetV1::Standard),
+            TEST_MASTER_PASSWORD,
+            false,
+        )
+        .await
+        .unwrap();
+
+    cred_a.records.lock().unwrap().insert(
+        "llm_provider::openai".to_string(),
+        LocalCredentialRecord {
+            entity_id: "llm_provider::openai".to_string(),
+            payload: SyncedCredentialPayload {
+                category: CredentialCategory::LlmProvider,
+                target_id: "openai".to_string(),
+                fields: BTreeMap::from([("apiKey".to_string(), "sk-remote-old".to_string())]),
+                updated_at_ms: 1_000,
+            },
+        },
+    );
+    cred_a.records.lock().unwrap().insert(
+        "llm_provider::anthropic".to_string(),
+        LocalCredentialRecord {
+            entity_id: "llm_provider::anthropic".to_string(),
+            payload: SyncedCredentialPayload {
+                category: CredentialCategory::LlmProvider,
+                target_id: "anthropic".to_string(),
+                fields: BTreeMap::from([("apiKey".to_string(), "sk-remote-anth".to_string())]),
+                updated_at_ms: 1_000,
+            },
+        },
+    );
+    app_a.run().await.unwrap();
+
+    // Device B already has a newer local credential for openai (5_000 > 1_000) and lacks anthropic.
+    cred_b.records.lock().unwrap().insert(
+        "llm_provider::openai".to_string(),
+        LocalCredentialRecord {
+            entity_id: "llm_provider::openai".to_string(),
+            payload: SyncedCredentialPayload {
+                category: CredentialCategory::LlmProvider,
+                target_id: "openai".to_string(),
+                fields: BTreeMap::from([("apiKey".to_string(), "sk-newer-local".to_string())]),
+                updated_at_ms: 5_000,
+            },
+        },
+    );
+
+    let app_b = SyncApplication::new(
+        Arc::new(MemoryConfigStore::default()),
+        Arc::new(sqlite_sync_repository_factory(Arc::new(
+            Database::open_in_memory().unwrap(),
+        ))),
+        SyncProviderRegistry::new([Arc::new(TestProviderFactory {
+            store: store.clone(),
+        }) as Arc<dyn SyncProviderFactory>]),
+        Arc::new(MemorySecretStore::default()),
+        Arc::new(FixedEnvironment::new(["dev-b"])),
+    )
+    .with_credential_store(cred_b.clone());
+
+    let joined = app_b
+        .join_with_scope(
+            provider_input,
+            &created.vault_id,
+            TEST_MASTER_PASSWORD,
+            Some(SyncScopeConfig::from_preset(SyncPresetV1::Standard)),
+        )
+        .await
+        .unwrap();
+    assert!(joined.applied_operation_count >= 1);
+
+    let b_map = cred_b.records.lock().unwrap().clone();
+    assert_eq!(
+        b_map["llm_provider::openai"]
+            .payload
+            .fields
+            .get("apiKey")
+            .map(String::as_str),
+        Some("sk-newer-local")
+    );
+    assert_eq!(
+        b_map["llm_provider::anthropic"]
+            .payload
+            .fields
+            .get("apiKey")
+            .map(String::as_str),
+        Some("sk-remote-anth")
+    );
+}
+
+#[tokio::test]
+async fn manifest_fast_path_bypasses_when_known_peer_is_missing_from_manifest() {
+    let store = Arc::new(MemoryStore::default());
+    let providers = SyncProviderRegistry::new([Arc::new(TestProviderFactory {
+        store: store.clone(),
+    }) as Arc<dyn SyncProviderFactory>]);
+    let provider_input = SyncProviderInput {
+        provider_id: "test".to_string(),
+        configuration: serde_json::json!({
+            "serverUrl": "https://dav.example.com/",
+            "remoteRoot": "Sona",
+            "username": "alice",
+            "password": "provider-secret-password",
+        }),
+    };
+
+    let config_a: Arc<dyn SyncConfigStore> = Arc::new(MemoryConfigStore::default());
+    let db_a = Arc::new(Database::open_in_memory().unwrap());
+    let db_b = Arc::new(Database::open_in_memory().unwrap());
+    let app_a = SyncApplication::new(
+        Arc::clone(&config_a),
+        Arc::new(sqlite_sync_repository_factory(Arc::clone(&db_a))),
+        providers.clone(),
+        Arc::new(MemorySecretStore::default()),
+        Arc::new(FixedEnvironment::new(["dev-a"])),
+    );
+    app_a
+        .create_with_scope(
+            provider_input.clone(),
+            Some("vault-miss-peer".to_string()),
+            SyncScopeConfig::from_preset(SyncPresetV1::Standard),
+            TEST_MASTER_PASSWORD,
+            false,
+        )
+        .await
+        .unwrap();
+
+    let app_b = SyncApplication::new(
+        Arc::new(MemoryConfigStore::default()),
+        Arc::new(sqlite_sync_repository_factory(Arc::clone(&db_b))),
+        providers.clone(),
+        Arc::new(MemorySecretStore::default()),
+        Arc::new(FixedEnvironment::new(["dev-b"])),
+    );
+    app_b
+        .join_with_scope(
+            provider_input.clone(),
+            "vault-miss-peer",
+            TEST_MASTER_PASSWORD,
+            Some(SyncScopeConfig::from_preset(SyncPresetV1::Standard)),
+        )
+        .await
+        .unwrap();
+
+    // B writes a setting and pushes to remote + manifest; A pulls it so A knows B as a peer.
+    {
+        let unified_b = sona_sqlite::SqliteUnifiedConfigAdapter::new(
+            Arc::clone(&db_b),
+            Arc::new(RepositoryClock),
+        );
+        let mut portable_b = unified_b.load_portable().unwrap();
+        portable_b.text_processing.polish_keywords = "from-b-1".to_string();
+        unified_b.save_portable(portable_b).unwrap();
+    }
+    app_b.run().await.unwrap();
+    app_a.run().await.unwrap();
+    let status_b = app_b.status().await.unwrap();
+    assert_ne!(status_b.state, SyncLifecycleState::Disabled);
+
+    // Save the current manifest snapshot, then have B push a new setting change and overwrite the
+    // remote manifest with an older copy that omits dev-b altogether.
+    let manifest_key = sona_sync::vault_manifest_object_key("vault-miss-peer").unwrap();
+    let saved_manifest = {
+        let objects = store.objects.lock().unwrap();
+        objects.get(manifest_key.as_str()).cloned().unwrap()
+    };
+    {
+        let unified_b = sona_sqlite::SqliteUnifiedConfigAdapter::new(
+            Arc::clone(&db_b),
+            Arc::new(RepositoryClock),
+        );
+        let mut portable_b = unified_b.load_portable().unwrap();
+        portable_b.text_processing.polish_keywords = "from-b-2".to_string();
+        unified_b.save_portable(portable_b).unwrap();
+    }
+    app_b.run().await.unwrap();
+    {
+        let header_key = sona_sync::vault_header_object_key("vault-miss-peer").unwrap();
+        let mut objects = store.objects.lock().unwrap();
+        let header_bytes = objects.get(header_key.as_str()).unwrap().0.clone();
+        let header: sona_sync::VaultHeaderV1 = serde_json::from_slice(&header_bytes).unwrap();
+        let vk = sona_sync::unlock_with_master_password(&header, TEST_MASTER_PASSWORD).unwrap();
+        let subkey = sona_sync::derive_device_registry_subkey(&vk, "vault-miss-peer").unwrap();
+        let mut decoded =
+            sona_sync::open_vault_manifest(&subkey, "vault-miss-peer", &saved_manifest.0).unwrap();
+        decoded.devices.remove("dev-b");
+        let re_sealed =
+            sona_sync::seal_vault_manifest(&subkey, "vault-miss-peer", &decoded).unwrap();
+        objects.insert(
+            manifest_key.to_string(),
+            (re_sealed, "etag-manifest-no-b".to_string()),
+        );
+    }
+
+    // Now B is missing from manifest while A already knows dev-b in sync_remote_cursors.
+    // A must bypass the manifest fast-path, pull dev-b's head/segment, and apply "from-b-2".
+    let before_gets = store.get_call_count();
+    app_a.run().await.unwrap();
+    let after_gets = store.get_call_count();
+    assert!(
+        after_gets - before_gets > 1,
+        "expected manifest missing known peer to trigger fallback scan instead of single manifest GET"
+    );
+    {
+        let unified_a = sona_sqlite::SqliteUnifiedConfigAdapter::new(
+            Arc::clone(&db_a),
+            Arc::new(RepositoryClock),
+        );
+        assert_eq!(
+            unified_a
+                .load_portable()
+                .unwrap()
+                .text_processing
+                .polish_keywords,
+            "from-b-2"
+        );
+    }
+}
+
+#[tokio::test]
+async fn etag_less_existing_object_triggers_option_b_protocol_or_skip() {
+    struct NoEtagStore(Arc<MemoryStore>);
+
+    #[async_trait]
+    impl SyncObjectStore for NoEtagStore {
+        async fn probe(&self) -> Result<SyncObjectStoreCapabilities, SyncError> {
+            self.0.probe().await
+        }
+        async fn list(
+            &self,
+            prefix: &SyncObjectPrefix,
+            continuation: Option<&str>,
+        ) -> Result<SyncListPage, SyncError> {
+            let mut page = self.0.list(prefix, continuation).await?;
+            for item in &mut page.objects {
+                item.etag = None;
+            }
+            Ok(page)
+        }
+        async fn get(&self, key: &SyncObjectKey) -> Result<Option<SyncObject>, SyncError> {
+            let mut obj = self.0.get(key).await?;
+            if let Some(ref mut inner) = obj {
+                inner.metadata.etag = None;
+            }
+            Ok(obj)
+        }
+        async fn get_if_modified(
+            &self,
+            key: &SyncObjectKey,
+            if_none_match_etag: Option<&str>,
+        ) -> Result<SyncConditionalGetResult, SyncError> {
+            match self.0.get_if_modified(key, if_none_match_etag).await? {
+                SyncConditionalGetResult::Found(mut obj) => {
+                    obj.metadata.etag = None;
+                    Ok(SyncConditionalGetResult::Found(obj))
+                }
+                other => Ok(other),
+            }
+        }
+        async fn put_if_absent(
+            &self,
+            key: &SyncObjectKey,
+            bytes: sona_core::sync::Bytes,
+        ) -> Result<SyncPutResult, SyncError> {
+            self.0.put_if_absent(key, bytes).await
+        }
+        async fn compare_and_swap(
+            &self,
+            key: &SyncObjectKey,
+            expected_etag: Option<&str>,
+            bytes: sona_core::sync::Bytes,
+        ) -> Result<SyncPutResult, SyncError> {
+            self.0.compare_and_swap(key, expected_etag, bytes).await
+        }
+        async fn delete(
+            &self,
+            key: &SyncObjectKey,
+            expected_etag: Option<&str>,
+        ) -> Result<SyncDeleteResult, SyncError> {
+            self.0.delete(key, expected_etag).await
+        }
+    }
+
+    struct WrapperProviderFactory(Arc<NoEtagStore>);
+    #[async_trait]
+    impl SyncProviderFactory for WrapperProviderFactory {
+        fn provider_id(&self) -> &str {
+            "test"
+        }
+
+        fn credential_secret_key(&self, vault_id: &str) -> String {
+            format!("test-password:{vault_id}")
+        }
+
+        async fn prepare(
+            &self,
+            configuration: serde_json::Value,
+        ) -> Result<SyncProvider, SyncError> {
+            Ok(SyncProvider {
+                descriptor: sona_core::sync::SyncProviderDescriptor {
+                    id: "test".to_string(),
+                    display_name: "Test".to_string(),
+                },
+                store: self.0.clone(),
+                persisted_configuration: serde_json::json!({}),
+                credential: configuration["password"]
+                    .as_str()
+                    .unwrap()
+                    .as_bytes()
+                    .to_vec(),
+            })
+        }
+
+        async fn restore(
+            &self,
+            persisted_configuration: serde_json::Value,
+            credential: Vec<u8>,
+        ) -> Result<SyncProvider, SyncError> {
+            Ok(SyncProvider {
+                descriptor: sona_core::sync::SyncProviderDescriptor {
+                    id: "test".to_string(),
+                    display_name: "Test".to_string(),
+                },
+                store: self.0.clone(),
+                persisted_configuration,
+                credential,
+            })
+        }
+    }
+
+    let raw_store = Arc::new(MemoryStore::default());
+    let no_etag_store = Arc::new(NoEtagStore(Arc::clone(&raw_store)));
+    let providers = SyncProviderRegistry::new([
+        Arc::new(WrapperProviderFactory(no_etag_store)) as Arc<dyn SyncProviderFactory>
+    ]);
+    let provider_input = SyncProviderInput {
+        provider_id: "test".to_string(),
+        configuration: serde_json::json!({
+            "serverUrl": "https://dav.example.com/",
+            "remoteRoot": "Sona",
+            "username": "alice",
+            "password": "provider-secret-password",
+        }),
+    };
+
+    let app = SyncApplication::new(
+        Arc::new(MemoryConfigStore::default()),
+        Arc::new(sqlite_sync_repository_factory(Arc::new(
+            Database::open_in_memory().unwrap(),
+        ))),
+        providers.clone(),
+        Arc::new(MemorySecretStore::default()),
+        Arc::new(FixedEnvironment::new(["dev-a"])),
+    );
+    app.create_with_scope(
+        provider_input.clone(),
+        Some("vault-no-etag".to_string()),
+        SyncScopeConfig::from_preset(SyncPresetV1::Standard),
+        TEST_MASTER_PASSWORD,
+        false,
+    )
+    .await
+    .unwrap();
+
+    let app_b = SyncApplication::new(
+        Arc::new(MemoryConfigStore::default()),
+        Arc::new(sqlite_sync_repository_factory(Arc::new(
+            Database::open_in_memory().unwrap(),
+        ))),
+        providers,
+        Arc::new(MemorySecretStore::default()),
+        Arc::new(FixedEnvironment::new(["dev-b"])),
+    );
+    app_b
+        .join_with_scope(
+            provider_input,
+            "vault-no-etag",
+            TEST_MASTER_PASSWORD,
+            Some(SyncScopeConfig::from_preset(SyncPresetV1::Standard)),
+        )
+        .await
+        .unwrap();
+
+    // Syncing twice when manifest/head exist without ETags skips blind overwrites cleanly.
+    app.run().await.unwrap();
+    app_b.run().await.unwrap();
+    app.run().await.unwrap();
+
+    // Removing an existing device whose head/profile lacks an ETag fails fast with Protocol error.
+    let err = app.remove_device("dev-b").await.unwrap_err();
+    assert!(
+        err.to_string().contains("did not provide an ETag"),
+        "unexpected error: {err}"
     );
 }

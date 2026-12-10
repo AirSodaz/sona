@@ -1195,4 +1195,73 @@ fn backup_v6_snapshot_excludes_device_config_and_restore_preserves_target_device
     );
 }
 
+#[test]
+fn replace_all_rejects_restore_credentials_true_with_non_empty_list_and_prunes_orphans() {
+    use sona_core::sync::{CredentialCategory, LocalCredentialRecord, SyncedCredentialPayload};
+    use sona_sqlite::{SqliteLocalCredentialStore, StaticMasterKeyProvider};
+    use std::collections::BTreeMap;
+
+    let fixture = Fixture::new();
+    fixture.seed("backup-creds");
+    let cred_store = SqliteLocalCredentialStore::new(
+        Arc::clone(&fixture.db),
+        Arc::new(StaticMasterKeyProvider([5_u8; 32])),
+    );
+    cred_store
+        .set_fields_sync(
+            CredentialCategory::LlmProvider,
+            "orphan-provider",
+            BTreeMap::from([("apiKey".to_string(), "sk-orphan".to_string())]),
+            1_000,
+        )
+        .unwrap();
+    cred_store
+        .set_fields_sync(
+            CredentialCategory::LlmProvider,
+            "openai",
+            BTreeMap::from([("apiKey".to_string(), "sk-keep".to_string())]),
+            1_000,
+        )
+        .unwrap();
+
+    let snapshot = fixture.repository.snapshot().unwrap();
+    let mut reject_dataset = restore_dataset(snapshot.clone(), "reject-creds");
+    reject_dataset.restore_credentials = true;
+    reject_dataset.credentials = vec![LocalCredentialRecord {
+        entity_id: "llm_provider::openai".to_string(),
+        payload: SyncedCredentialPayload {
+            category: CredentialCategory::LlmProvider,
+            target_id: "openai".to_string(),
+            fields: BTreeMap::from([("apiKey".to_string(), "sk-backup".to_string())]),
+            updated_at_ms: 2_000,
+        },
+    }];
+    assert!(fixture.repository.replace_all(reject_dataset).is_err());
+
+    let mut clean_snapshot = snapshot;
+    clean_snapshot.config = json!({
+        "configVersion": 10,
+        "llmSettings": {
+            "providers": {
+                "openai": { "apiHost": "https://api.openai.com/v1" }
+            }
+        }
+    });
+    let mut clean_dataset = restore_dataset(clean_snapshot, "prune-orphans");
+    clean_dataset.restore_credentials = false;
+    fixture.repository.replace_all(clean_dataset).unwrap();
+
+    let remaining = cred_store.list_records_sync().unwrap();
+    assert!(
+        remaining
+            .iter()
+            .any(|r| r.entity_id == "llm_provider::openai")
+    );
+    assert!(
+        !remaining
+            .iter()
+            .any(|r| r.entity_id == "llm_provider::orphan-provider")
+    );
+}
+
 fn _assert_history_shape_is_owned(_: HistoryBackupSnapshot) {}

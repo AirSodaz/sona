@@ -155,6 +155,12 @@ pub fn load_api_server_startup_settings_for_app<R: tauri::Runtime>(
             .map_err(|err| err.to_string());
         return apply_http_api_server_credential_lookup(settings, lookup);
     }
+    if settings.enabled {
+        return Err(
+            "Refusing to start HTTP API server without authentication: DesktopServices is unavailable."
+                .to_string(),
+        );
+    }
     Ok(settings)
 }
 
@@ -171,10 +177,13 @@ pub(crate) fn apply_http_api_server_credential_lookup(
                 && !api_key.trim().is_empty()
             {
                 settings.config.api_key = Some(api_key.clone());
+                Ok(settings)
             } else {
-                settings.config.api_key = None;
+                Err(
+                    "Refusing to start HTTP API server without authentication: http_api_server::default credential is empty."
+                        .to_string(),
+                )
             }
-            Ok(settings)
         }
         Ok(None) => Err(
             "Refusing to start HTTP API server without authentication: no http_api_server::default credential."
@@ -916,5 +925,21 @@ mod tests {
             assert!(error.contains("no API key configured"), "{error}");
         }
         assert!(ensure_start_api_key("k").is_ok());
+
+        let whitespace_err = apply_http_api_server_credential_lookup(
+            ServeStartupSettings {
+                enabled: true,
+                ..Default::default()
+            },
+            Ok(Some(std::collections::BTreeMap::from([(
+                "apiKey".to_string(),
+                "   ".to_string(),
+            )]))),
+        )
+        .unwrap_err();
+        assert!(
+            whitespace_err.contains("http_api_server::default credential is empty"),
+            "{whitespace_err}"
+        );
     }
 }

@@ -86,7 +86,7 @@ export function SyncScopeMatrix({
   collapsibleDetails = false,
   defaultDetailsOpen = false,
   committedScope,
-  committedPreset = null,
+  committedPreset: _committedPreset = null,
   actionTitle,
   isShrink = false,
 }: SyncScopeMatrixProps): React.JSX.Element {
@@ -219,13 +219,7 @@ export function SyncScopeMatrix({
         <div className="sync-preset-cards" role="group" aria-label="Sync templates">
           {PRESET_CARDS.map((card) => {
             const isActive = activeTemplate === card.id;
-            const isCurrent = Boolean(
-              committedScope &&
-                (committedTemplate === card.id ||
-                  (committedTemplate === 'custom' &&
-                    committedPreset === card.id &&
-                    !hasPendingChanges))
-            );
+            const isCurrent = Boolean(committedScope && committedTemplate === card.id);
             const isPending = isActive && hasPendingChanges;
             return (
               <button

@@ -467,6 +467,12 @@ pub fn start_from_app_handle(app_handle: &tauri::AppHandle) {
                     return;
                 }
             };
+            if let Err(e) =
+                crate::platform::api_server_config::ensure_start_api_key(&resolved.api_key)
+            {
+                log::error!("{e}");
+                return;
+            }
 
             let controller = app_handle.state::<ApiServerController>();
             let online_asr_config = controller.online_asr_config();

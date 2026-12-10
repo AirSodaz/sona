@@ -28,6 +28,7 @@ import com.sona.android.application.sync.SyncStatus
 import com.sona.android.application.sync.SyncUrlValidationError
 import com.sona.android.application.sync.WebDavSyncProvider
 import com.sona.android.application.sync.validateSyncServerUrl
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -187,13 +188,15 @@ class UniffiSyncAdapter(
         masterPassword: String,
         scope: SyncScopeConfig?,
     ): SyncRunResult {
-        val result = withContext(ioDispatcher) {
-            joinRequest(provider, vaultId, masterPassword, scope) {
-                syncJoinVaultV1(appDataDir, it).toApplication()
+        return try {
+            withContext(ioDispatcher) {
+                joinRequest(provider, vaultId, masterPassword, scope) {
+                    syncJoinVaultV1(appDataDir, it).toApplication()
+                }
             }
+        } finally {
+            onSyncDataChanged()
         }
-        onSyncDataChanged()
-        return result
     }
 
     override suspend fun hasSavedProviderCredential(): Boolean = withContext(ioDispatcher) {
@@ -227,11 +230,21 @@ class UniffiSyncAdapter(
     override suspend fun runNow(): SyncRunResult = runWithTrigger(SyncActivityTrigger.MANUAL)
 
     override suspend fun runWithTrigger(trigger: SyncActivityTrigger): SyncRunResult {
-        val result = withContext(ioDispatcher) {
-            syncRunWithTriggerV1(appDataDir, trigger.toFfi()).toApplication()
-        }
-        if (result.appliedOperationCount > 0 || result.conflictCount > 0) {
-            onSyncDataChanged()
+        var notified = false
+        val result = try {
+            val runResult = withContext(ioDispatcher) {
+                syncRunWithTriggerV1(appDataDir, trigger.toFfi()).toApplication()
+            }
+            if (runResult.appliedOperationCount > 0 || runResult.conflictCount > 0) {
+                notified = true
+                onSyncDataChanged()
+            }
+            runResult
+        } catch (error: Throwable) {
+            if (error !is CancellationException && !notified) {
+                onSyncDataChanged()
+            }
+            throw error
         }
         return result
     }
@@ -241,10 +254,13 @@ class UniffiSyncAdapter(
             syncUpdateProviderConfigV1(appDataDir, provider.toFfi()).toApplication()
         }
 
-    override suspend fun changePreset(preset: SyncPreset, confirmShrink: Boolean): SyncStatus =
-        withContext(ioDispatcher) {
+    override suspend fun changePreset(preset: SyncPreset, confirmShrink: Boolean): SyncStatus {
+        val status = withContext(ioDispatcher) {
             syncChangePresetV1(appDataDir, preset.toFfi(), confirmShrink).toApplication()
         }
+        onSyncDataChanged()
+        return status
+    }
 
     override suspend fun changeMasterPassword(currentPassword: String, nextPassword: String) {
         withContext(ioDispatcher) {
@@ -366,21 +382,23 @@ class UniffiSyncAdapter(
         providerPassword: String?,
         scope: SyncScopeConfig?,
     ): SyncRunResult {
-        val result = withContext(ioDispatcher) {
-            val request = FfiSyncJoinWithPairingTokenRequestV1(
-                token = FfiSecret(token),
-                secret = FfiSecret(secret),
-                providerPassword = providerPassword?.takeIf { it.isNotBlank() }?.let(::FfiSecret),
-                scope = scope?.toFfi(),
-            )
-            try {
-                syncJoinWithPairingTokenV1(appDataDir, request).toApplication()
-            } finally {
-                request.destroy()
+        return try {
+            withContext(ioDispatcher) {
+                val request = FfiSyncJoinWithPairingTokenRequestV1(
+                    token = FfiSecret(token),
+                    secret = FfiSecret(secret),
+                    providerPassword = providerPassword?.takeIf { it.isNotBlank() }?.let(::FfiSecret),
+                    scope = scope?.toFfi(),
+                )
+                try {
+                    syncJoinWithPairingTokenV1(appDataDir, request).toApplication()
+                } finally {
+                    request.destroy()
+                }
             }
+        } finally {
+            onSyncDataChanged()
         }
-        onSyncDataChanged()
-        return result
     }
 
     override suspend fun resolveConflict(conflictId: String, resolution: SyncConflictResolution) {

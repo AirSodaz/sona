@@ -54,6 +54,21 @@ where
         }
     }
 
+    pub fn snapshot_with_tx_hook<F>(&self, tx_hook: F) -> Result<BackupDataset, BackupError>
+    where
+        F: FnOnce(&rusqlite::Transaction<'_>, &mut BackupDataset) -> Result<(), DatabaseError>,
+    {
+        let _history_lock =
+            acquire_history_file_lock(&self.app_local_data_dir).map_err(backup_state_error)?;
+        self.db
+            .with_rw_transaction(|tx| {
+                let mut dataset = snapshot_in_tx(tx)?;
+                tx_hook(tx, &mut dataset)?;
+                Ok(dataset)
+            })
+            .map_err(backup_state_error)
+    }
+
     pub fn replace_all_with_tx_hook<F>(
         &self,
         dataset: BackupRestoreDataset,
@@ -80,76 +95,85 @@ where
     }
 }
 
+fn snapshot_in_tx(tx: &rusqlite::Transaction<'_>) -> Result<BackupDataset, DatabaseError> {
+    let config_state = load_state_in_transaction(tx)?.ok_or_else(|| {
+        DatabaseError::NotFoundError("Application config is missing.".to_string())
+    })?;
+    let portable = crate::config_store::layered::load_portable_or_default_in_tx(tx)?;
+    let mut config = compose_portable_backup_config(&portable);
+    if let Some(config_map) = config.as_object_mut() {
+        if !config_state.library.summary_templates.is_empty() {
+            config_map.insert(
+                "summaryCustomTemplates".to_string(),
+                serde_json::to_value(&config_state.library.summary_templates)?,
+            );
+        }
+        if !config_state.library.polish_presets.is_empty() {
+            config_map.insert(
+                "polishCustomPresets".to_string(),
+                serde_json::to_value(&config_state.library.polish_presets)?,
+            );
+        }
+        if !config_state.library.text_replacement_sets.is_empty() {
+            config_map.insert(
+                "textReplacementSets".to_string(),
+                serde_json::to_value(&config_state.library.text_replacement_sets)?,
+            );
+        }
+        if !config_state.library.hotword_sets.is_empty() {
+            config_map.insert(
+                "hotwordSets".to_string(),
+                serde_json::to_value(&config_state.library.hotword_sets)?,
+            );
+        }
+        if !config_state.library.polish_keyword_sets.is_empty() {
+            config_map.insert(
+                "polishKeywordSets".to_string(),
+                serde_json::to_value(&config_state.library.polish_keyword_sets)?,
+            );
+        }
+        if !config_state.library.speaker_profiles.is_empty() {
+            config_map.insert(
+                "speakerProfiles".to_string(),
+                serde_json::to_value(&config_state.library.speaker_profiles)?,
+            );
+        }
+    }
+    let tags = load_projects_in_transaction(tx)?;
+    let history = load_history_backup_in_transaction(tx)?;
+    let automation = load_automation_in_transaction(tx)?;
+    let analytics_content = read_raw_in_transaction(tx)?;
+    Ok(BackupDataset {
+        config,
+        tags,
+        history,
+        automation,
+        analytics_content,
+        credentials: Vec::new(),
+    })
+}
+
 impl<D> BackupStateRepository for SqliteBackupStateRepository<D>
 where
     D: DatabasePort,
 {
     fn snapshot(&self) -> Result<BackupDataset, BackupError> {
-        let _history_lock =
-            acquire_history_file_lock(&self.app_local_data_dir).map_err(backup_state_error)?;
-        self.db
-            .with_rw_transaction(|tx| {
-                let config_state = load_state_in_transaction(tx)?.ok_or_else(|| {
-                    DatabaseError::NotFoundError("Application config is missing.".to_string())
-                })?;
-                let portable = crate::config_store::layered::load_portable_or_default_in_tx(tx)?;
-                let mut config = compose_portable_backup_config(&portable);
-                if let Some(config_map) = config.as_object_mut() {
-                    if !config_state.library.summary_templates.is_empty() {
-                        config_map.insert(
-                            "summaryCustomTemplates".to_string(),
-                            serde_json::to_value(&config_state.library.summary_templates)?,
-                        );
-                    }
-                    if !config_state.library.polish_presets.is_empty() {
-                        config_map.insert(
-                            "polishCustomPresets".to_string(),
-                            serde_json::to_value(&config_state.library.polish_presets)?,
-                        );
-                    }
-                    if !config_state.library.text_replacement_sets.is_empty() {
-                        config_map.insert(
-                            "textReplacementSets".to_string(),
-                            serde_json::to_value(&config_state.library.text_replacement_sets)?,
-                        );
-                    }
-                    if !config_state.library.hotword_sets.is_empty() {
-                        config_map.insert(
-                            "hotwordSets".to_string(),
-                            serde_json::to_value(&config_state.library.hotword_sets)?,
-                        );
-                    }
-                    if !config_state.library.polish_keyword_sets.is_empty() {
-                        config_map.insert(
-                            "polishKeywordSets".to_string(),
-                            serde_json::to_value(&config_state.library.polish_keyword_sets)?,
-                        );
-                    }
-                    if !config_state.library.speaker_profiles.is_empty() {
-                        config_map.insert(
-                            "speakerProfiles".to_string(),
-                            serde_json::to_value(&config_state.library.speaker_profiles)?,
-                        );
-                    }
-                }
-                let tags = load_projects_in_transaction(tx)?;
-                let history = load_history_backup_in_transaction(tx)?;
-                let automation = load_automation_in_transaction(tx)?;
-                let analytics_content = read_raw_in_transaction(tx)?;
-                Ok(BackupDataset {
-                    config,
-                    tags,
-                    history,
-                    automation,
-                    analytics_content,
-                    credentials: Vec::new(),
-                })
-            })
-            .map_err(backup_state_error)
+        self.snapshot_with_tx_hook(|_, _| Ok(()))
     }
 
     fn replace_all(&self, dataset: BackupRestoreDataset) -> Result<BackupApplyResult, BackupError> {
-        self.replace_all_with_tx_hook(dataset, |_| Ok(()))
+        if dataset.restore_credentials && !dataset.credentials.is_empty() {
+            return Err(BackupError::State(
+                "Refusing to restore backup credentials without a credential store.".to_string(),
+            ));
+        }
+        self.replace_all_with_tx_hook(dataset, |tx| {
+            crate::local_credentials::SqliteLocalCredentialStore::<crate::Database>::apply_restore_credentials_in_tx(
+                tx,
+                &[],
+                false,
+            )
+        })
     }
 }
 

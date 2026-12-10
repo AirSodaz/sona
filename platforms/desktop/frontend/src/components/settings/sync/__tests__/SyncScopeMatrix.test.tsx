@@ -62,4 +62,21 @@ describe('SyncScopeMatrix', () => {
     fireEvent.click(screen.getByRole('button', { name: /Full/i }));
     expect(onChange).toHaveBeenCalledWith(defaultSyncScopeConfig('full'));
   });
+
+  it('does not highlight any preset card as Current when committedScope is a custom scope', () => {
+    const customCommitted = {
+      ...defaultSyncScopeConfig('standard'),
+      mediaServers: true,
+    };
+    render(
+      <SyncScopeMatrix
+        value={defaultSyncScopeConfig('full')}
+        committedScope={customCommitted}
+        committedPreset="standard"
+        onChange={vi.fn()}
+      />
+    );
+
+    expect(screen.queryByText('Current')).toBeNull();
+  });
 });

@@ -310,10 +310,10 @@ export function useSyncController(options: UseSyncControllerOptions = {}) {
     });
 
   const handleUpdateScope = (scope: SyncScopeConfig): Promise<void> =>
-    runAction('update_scope', async () => {
+    runReturningAction('update_scope', async () => {
       setStatus(await updateSyncScope(scope));
       await syncRuntimeService.notifySyncResultApplied();
-      syncRuntimeService.requestSync(0);
+      syncRuntimeService.requestSync(0, 'manual');
     });
 
   const handleChangePreset = async (preset: SyncPresetV1): Promise<void> => {
@@ -335,9 +335,10 @@ export function useSyncController(options: UseSyncControllerOptions = {}) {
         return;
       }
     }
-    await runAction('change_preset', async () => {
+    await runReturningAction('change_preset', async () => {
       setStatus(await changeSyncPreset(preset, confirmShrink));
-      syncRuntimeService.requestSync(0);
+      await syncRuntimeService.notifySyncResultApplied();
+      syncRuntimeService.requestSync(0, 'manual');
     });
   };
 

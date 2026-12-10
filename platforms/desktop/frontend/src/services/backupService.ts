@@ -27,7 +27,10 @@ import type { HistoryItem } from '../types/history';
 import type { SyncCredentialScopes } from '../types/sync';
 import { extractErrorMessage } from '../utils/errorUtils';
 import { logger } from '../utils/logger';
-import { setPersistedConfigBaseline } from './configPersistenceService';
+import {
+  cancelPendingConfigPersistence,
+  setPersistedConfigBaseline,
+} from './configPersistenceService';
 import { historyService } from './historyService';
 import { STORE_KEY_CONFIG, settingsStore } from './storageService';
 import {
@@ -37,6 +40,7 @@ import {
   prepareBackupImport,
 } from './tauri/backup';
 import { openDialog, saveDialog } from './tauri/platform/dialog';
+import { emit } from './tauri/platform/events';
 import { transcriptAutoSaveRuntime } from './transcriptAutoSaveRuntime';
 
 class BackupOperationBlockedError extends Error {
@@ -322,6 +326,7 @@ export class BackupService {
       automationStopAttempted = true;
       await this.ports.stopAllAutomation();
       this.ports.cancelPendingAutoSave?.();
+      cancelPendingConfigPersistence();
       const defaultRestoreCredentials = Boolean(
         prepared.manifest?.hasCredentials || prepared.manifest?.scopes?.credentials
       );
@@ -402,11 +407,15 @@ export const backupService = createBackupService({
   stopAllAutomation: () => useAutomationStore.getState().stopAll(),
   loadAndStartAutomation: () => useAutomationStore.getState().loadAndStart(),
   reloadConfig: async () => {
+    cancelPendingConfigPersistence();
     const config = await settingsStore.get<AppConfig>(STORE_KEY_CONFIG);
     if (!config) throw new Error('Restored backup config is missing.');
-    useConfigStore.getState().setConfig(config);
+    useConfigStore.getState().replaceConfig(config);
     setPersistedConfigBaseline(config);
-    await settingsStore.notifyExternalUpdate(STORE_KEY_CONFIG, config);
+    await settingsStore.notifyExternalUpdate(STORE_KEY_CONFIG, config, {
+      credentialsUpdated: true,
+    });
+    await emit('asr-config-updated').catch(() => undefined);
   },
   loadProjects: () => useProjectStore.getState().loadProjects(),
   getProjectLoadError: () => useProjectStore.getState().error,

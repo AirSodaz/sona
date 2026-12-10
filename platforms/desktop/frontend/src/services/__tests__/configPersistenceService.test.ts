@@ -3,6 +3,7 @@ import { DEFAULT_CONFIG, useConfigStore } from '../../stores/configStore';
 import type { AppConfig } from '../../types/config';
 import {
   applyExternalConfigUpdateToBaseline,
+  cancelPendingConfigPersistence,
   flushConfigPersistence,
   mergeExternalConfigPreservingCredentials,
   persistConfigImmediately,
@@ -609,5 +610,69 @@ describe('configPersistenceService', () => {
     };
     expect(llm.customProviders['custom-1'].name).toBe('Custom One Renamed');
     expect(llm.customProviders['custom-1'].apiKey).toBe('sk-custom-one');
+  });
+
+  it('cancels pending scheduled persistence and drains tail edits even after a prior failure', async () => {
+    vi.useFakeTimers();
+    try {
+      scheduleConfigPersistence({ ...DEFAULT_CONFIG, language: 'fr' });
+      cancelPendingConfigPersistence();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(settingsStore.set).not.toHaveBeenCalled();
+
+      let releaseFirst!: () => void;
+      vi.mocked(settingsStore.set)
+        .mockImplementationOnce(
+          () =>
+            new Promise<void>((resolve) => {
+              releaseFirst = resolve;
+            })
+        )
+        .mockResolvedValueOnce(undefined);
+
+      scheduleConfigPersistence({ ...DEFAULT_CONFIG, language: 'es' });
+      const firstFlush = flushConfigPersistence();
+      scheduleConfigPersistence({ ...DEFAULT_CONFIG, language: 'de' });
+      releaseFirst();
+      await firstFlush;
+
+      expect(settingsStore.set).toHaveBeenCalledTimes(1);
+      expect(settingsStore.set).toHaveBeenCalledWith(
+        'config',
+        expect.objectContaining({ language: 'es' })
+      );
+      expect(patchDeviceConfig).toHaveBeenCalledWith({
+        transcription: { language: 'de' },
+      });
+
+      // Recovery after prior rejection: next flush still runs cleanly.
+      vi.mocked(patchDeviceConfig).mockRejectedValueOnce(new Error('disk full'));
+      scheduleConfigPersistence({ ...DEFAULT_CONFIG, language: 'ko' });
+      await expect(flushConfigPersistence()).rejects.toThrow('disk full');
+
+      vi.mocked(patchDeviceConfig).mockResolvedValueOnce({} as never);
+      scheduleConfigPersistence({ ...DEFAULT_CONFIG, language: 'it' });
+      await flushConfigPersistence();
+      expect(patchDeviceConfig).toHaveBeenLastCalledWith({
+        transcription: { language: 'it' },
+      });
+    } finally {
+      cancelPendingConfigPersistence();
+      vi.useRealTimers();
+    }
+  });
+
+  it('replaceConfig clears removed secrets instead of merging stale secret keys', () => {
+    useConfigStore.getState().setConfig({
+      ...DEFAULT_CONFIG,
+      httpServerApiKey: 'http-secret',
+    });
+    expect(useConfigStore.getState().config.httpServerApiKey).toBe('http-secret');
+
+    useConfigStore.getState().replaceConfig({
+      ...DEFAULT_CONFIG,
+      language: 'en',
+    });
+    expect(useConfigStore.getState().config.httpServerApiKey).toBe('');
   });
 });

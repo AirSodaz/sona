@@ -192,13 +192,23 @@ fn migrate_v18(tx: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
                     return finish_v18_sync_cleanup(tx);
                 }
             };
-            let (portable, device) = match sona_core::config::split_flat_app_config(&raw_value) {
-                Ok(pair) => pair,
-                Err(_) => {
-                    let migrated = sona_core::config::migrate_app_config(
-                        Some(raw_value),
-                        "Migrated Rules".to_string(),
-                    );
+            let unwrapped = sona_core::config::unwrap_app_config_payload(&raw_value);
+            let needs_legacy_migration = unwrapped
+                .get("configVersion")
+                .and_then(serde_json::Value::as_i64)
+                .is_some_and(|v| v < sona_core::config::CURRENT_CONFIG_VERSION)
+                || unwrapped.get("hotwords").is_some()
+                || unwrapped.get("textReplacements").is_some()
+                || unwrapped.get("recognitionModelPath").is_some()
+                || unwrapped.get("offlineModelPath").is_some()
+                || unwrapped.get("vadModelPath").is_some()
+                || unwrapped.get("punctuationModelPath").is_some();
+            let (mut portable, device, migrated_for_library) = if needs_legacy_migration {
+                let migrated = sona_core::config::migrate_app_config(
+                    Some(unwrapped.clone()),
+                    "Migrated Rules".to_string(),
+                );
+                let pair =
                     sona_core::config::split_flat_app_config(&migrated.config).map_err(|err| {
                         rusqlite::Error::FromSqlConversionFailure(
                             0,
@@ -210,9 +220,72 @@ fn migrate_v18(tx: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
                                 ),
                             )),
                         )
-                    })?
+                    })?;
+                (pair.0, pair.1, Some(migrated.config))
+            } else {
+                match sona_core::config::split_flat_app_config(unwrapped) {
+                    Ok((p, d)) => (p, d, None),
+                    Err(_) => {
+                        let migrated = sona_core::config::migrate_app_config(
+                            Some(unwrapped.clone()),
+                            "Migrated Rules".to_string(),
+                        );
+                        let pair = sona_core::config::split_flat_app_config(&migrated.config)
+                            .map_err(|err| {
+                                rusqlite::Error::FromSqlConversionFailure(
+                                    0,
+                                    rusqlite::types::Type::Text,
+                                    Box::new(std::io::Error::new(
+                                        std::io::ErrorKind::InvalidData,
+                                        format!(
+                                            "Failed to split legacy app_config during v18 migration: {err}"
+                                        ),
+                                    )),
+                                )
+                            })?;
+                        (pair.0, pair.1, Some(migrated.config))
+                    }
                 }
             };
+            if let Some(migrated_config) = migrated_for_library
+                && has_table(tx, "vocabulary_sets")?
+                && has_table(tx, "vocabulary_rules")?
+                && let Ok(state) = sona_application::config::app_config_stored_state_from_value(
+                    &migrated_config,
+                    updated_at,
+                )
+            {
+                let existing_vocab_count: i64 = tx.query_row(
+                    "SELECT COUNT(*) FROM vocabulary_sets WHERE kind IN ('hotword', 'text_replacement')",
+                    [],
+                    |row| row.get(0),
+                )?;
+                if existing_vocab_count == 0
+                    && (!state.library.hotword_sets.is_empty()
+                        || !state.library.text_replacement_sets.is_empty())
+                {
+                    if let Some(reconciled_dict) =
+                        sona_core::vocabulary::reconcile_dictionary_from_library(
+                            &portable.dictionary_content,
+                            &state.library,
+                        )
+                    {
+                        portable.dictionary_content = reconciled_dict;
+                        let _ = portable.normalize_and_validate();
+                    }
+                    crate::config_store::library::replace_hotword_and_replacement_sets(
+                        tx,
+                        &state.library.hotword_sets,
+                        &state.library.text_replacement_sets,
+                        updated_at,
+                    )
+                    .map_err(|err| {
+                        rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(
+                            err.to_string(),
+                        )))
+                    })?;
+                }
+            }
             let portable_json = serde_json::to_string(&portable)
                 .map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?;
             let device_json = serde_json::to_string(&device)
@@ -3212,6 +3285,85 @@ mod tests {
             assert_eq!(retired_outbox, 0);
             assert_eq!(retired_versions, 0);
             assert_eq!(retired_snapshots, 0);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn schema_v18_unwraps_wrapped_legacy_config_and_backfills_vocabulary_sets() {
+        let mut connection = rusqlite::Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch("ATTACH DATABASE ':memory:' AS analytics; PRAGMA foreign_keys = ON;")
+            .unwrap();
+        let tx = connection.transaction().unwrap();
+        migrate_v1(&tx).unwrap();
+        migrate_v2(&tx).unwrap();
+        migrate_v3(&tx).unwrap();
+        migrate_v4(&tx).unwrap();
+        migrate_v5(&tx).unwrap();
+        migrate_v6(&tx).unwrap();
+        migrate_v7(&tx).unwrap();
+        migrate_v8(&tx).unwrap();
+        migrate_v9(&tx).unwrap();
+        migrate_v10(&tx).unwrap();
+        migrate_v11(&tx).unwrap();
+        migrate_v12(&tx).unwrap();
+        migrate_v13(&tx).unwrap();
+        migrate_v14(&tx).unwrap();
+        migrate_v15(&tx).unwrap();
+        migrate_v16(&tx).unwrap();
+        migrate_v17(&tx).unwrap();
+        bootstrap_schema_version(&tx).unwrap();
+        tx.execute("INSERT INTO schema_version (version) VALUES (17)", [])
+            .unwrap();
+
+        let wrapped_legacy = json!({
+            "configVersion": 1,
+            "config": {
+                "configVersion": 1,
+                "hotwords": ["TermAlpha"],
+                "summaryEnabled": false,
+                "textReplacements": [{ "from": "teh", "to": "the", "enabled": true }]
+            }
+        });
+        tx.execute(
+            "INSERT INTO app_config (id, config, config_version, updated_at, http_server_enabled, http_server_api_key)
+             VALUES (1, ?1, 1, 5000, 0, '')",
+            [wrapped_legacy.to_string()],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("sona.db");
+        let mut disk_conn = rusqlite::Connection::open(&db_path).unwrap();
+        let backup = rusqlite::backup::Backup::new(&connection, &mut disk_conn).unwrap();
+        backup
+            .run_to_completion(5, std::time::Duration::from_millis(10), None)
+            .unwrap();
+        drop(backup);
+        drop(disk_conn);
+
+        let db = Database::open(temp.path()).unwrap();
+        db.with_connection(|conn| {
+            let portable_json: String = conn
+                .query_row(
+                    "SELECT payload_json FROM config_portable WHERE id = 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(DatabaseError::QueryError)?;
+            let portable: serde_json::Value = serde_json::from_str(&portable_json).unwrap();
+            assert_eq!(portable["textProcessing"]["summaryEnabled"], false);
+            let set_count: i64 = conn
+                .query_row("SELECT COUNT(*) FROM vocabulary_sets", [], |r| r.get(0))
+                .map_err(DatabaseError::QueryError)?;
+            assert!(set_count >= 1);
+            let rule_count: i64 = conn
+                .query_row("SELECT COUNT(*) FROM vocabulary_rules", [], |r| r.get(0))
+                .map_err(DatabaseError::QueryError)?;
+            assert!(rule_count >= 2);
             Ok(())
         })
         .unwrap();

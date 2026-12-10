@@ -150,3 +150,23 @@ fn pairing_v3_token_round_trips_and_rejects_wrong_pin() {
     assert_eq!(decoded, payload);
     assert!(decode_encrypted_pairing_token(&token, "000000").is_err());
 }
+
+#[test]
+fn credential_envelope_rejects_inner_entity_mismatch_even_with_valid_aad() {
+    let created = create_vault("vault-a", SyncPresetV1::Standard, MASTER_PASSWORD, false).unwrap();
+    let subkey = derive_credential_subkey(&created.vault_key, "vault-a").unwrap();
+    let mismatched_payload = SyncedCredentialPayload {
+        category: CredentialCategory::AsrOnline,
+        target_id: "deepgram".to_string(),
+        fields: BTreeMap::from([("apiKey".to_string(), "sk-secret".to_string())]),
+        updated_at_ms: 42_000,
+    };
+
+    let forged =
+        seal_credential_envelope(&subkey, "llm_provider::openai", &mismatched_payload).unwrap();
+    let err = open_credential_envelope(&subkey, "llm_provider::openai", &forged).unwrap_err();
+    assert!(
+        err.to_string().contains("mismatch") || err.to_string().contains("entity"),
+        "unexpected error: {err}"
+    );
+}

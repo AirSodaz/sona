@@ -2,6 +2,8 @@ use std::sync::Arc;
 use tauri::{Listener, Manager};
 use tauri_plugin_deep_link::DeepLinkExt;
 
+use crate::services::DesktopServices;
+
 pub fn init(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let settings = app.state::<crate::app::settings::AppSettings>();
     log::set_max_level(settings.current_log_level().to_level_filter());
@@ -145,21 +147,72 @@ pub fn init(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         mcp_controller.start(Some(app.handle().clone()), agent_facade);
     }
     let media_server_registry = crate::integrations::media_server::MediaServerRegistry::new();
-    if let Some(config_val) = desktop_services
+    let effective_media_config = desktop_services
         .config
         .load()
         .ok()
         .flatten()
-        .as_ref()
-        .or(initial_config.as_ref())
-    {
+        .or(initial_config);
+    if let Some(config_val) = effective_media_config.as_ref() {
         crate::commands::media_server::hydrate_media_server_registry(
             &media_server_registry,
             config_val,
             Some(&desktop_services.credentials),
         );
     }
-    let registry_emby_client = media_server_registry
+    let emby_client = build_emby_client_from_config(
+        &media_server_registry,
+        effective_media_config.as_ref(),
+        &desktop_services.credentials,
+    );
+    app.manage(media_server_registry);
+
+    let emby_state = match emby_client {
+        Some(client) => crate::integrations::emby::EmbyState::with_client(client),
+        None => crate::integrations::emby::EmbyState::default(),
+    };
+    app.manage(emby_state);
+    app.manage(desktop_services);
+    crate::app::window::create_main_window(app.handle(), start_silently)?;
+    let listener_app_handle = app_handle_for_listener.clone();
+    app.listen_any("asr-config-updated", move |_event| {
+        let app_handle = listener_app_handle.clone();
+        tauri::async_runtime::spawn(async move {
+            refresh_runtime_config_services(&app_handle).await;
+        });
+    });
+
+    crate::app::tray::setup_tray(app)?;
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    {
+        if let Err(e) = app.deep_link().register_all() {
+            log::warn!("[DeepLink] Failed to register deep link scheme: {e}");
+        }
+    }
+
+    let deep_link_app_handle = app.handle().clone();
+    app.deep_link().on_open_url(move |event| {
+        let urls: Vec<String> = event.urls().into_iter().map(|u| u.to_string()).collect();
+        let should_stay_silent = matches!(
+            crate::app::window::parse_launch_visibility_from_args(&urls),
+            Some(crate::app::window::LaunchVisibility::Silent)
+        );
+        if !should_stay_silent {
+            crate::app::window::show_main_window(&deep_link_app_handle);
+        }
+    });
+
+    crate::app::server::start_from_app_handle(&app.handle().clone());
+
+    Ok(())
+}
+
+fn build_emby_client_from_config(
+    media_server_registry: &crate::integrations::media_server::MediaServerRegistry,
+    config_val: Option<&serde_json::Value>,
+    credentials: &crate::platform::sync_credential_store::DesktopCredentialStore,
+) -> Option<crate::integrations::emby::EmbyClient> {
+    media_server_registry
         .get(None)
         .ok()
         .map(|client| client.profile().clone())
@@ -191,15 +244,14 @@ pub fn init(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 Ok(client) => Some(client),
                 Err(err) => {
                     log::warn!(
-                        "[Emby] Failed to initialize client from media_server_registry on startup: {err}"
+                        "[Emby] Failed to initialize client from media_server_registry: {err}"
                     );
                     None
                 }
             }
-        });
-    app.manage(media_server_registry);
-    let emby_client = registry_emby_client.or_else(|| {
-        if let Some(config_val) = initial_config.as_ref() {
+        })
+        .or_else(|| {
+            let config_val = config_val?;
             let server_url = config_val
                 .get("embyServerUrl")
                 .or_else(|| config_val.get("emby_server_url"))
@@ -220,8 +272,7 @@ pub fn init(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 .filter(|s| !s.trim().is_empty())
                 .map(str::to_string)
                 .or_else(|| {
-                    desktop_services
-                        .credentials
+                    credentials
                         .get_fields_sync(
                             sona_core::sync::CredentialCategory::MediaServer,
                             active_server_id,
@@ -265,57 +316,45 @@ pub fn init(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 ) {
                     Ok(client) => Some(client),
                     Err(err) => {
-                        log::warn!("[Emby] Failed to initialize client on startup: {err}");
+                        log::warn!("[Emby] Failed to initialize client from config: {err}");
                         None
                     }
                 }
             } else {
                 None
             }
-        } else {
-            None
-        }
-    });
+        })
+}
 
-    let emby_state = match emby_client {
-        Some(client) => crate::integrations::emby::EmbyState::with_client(client),
-        None => crate::integrations::emby::EmbyState::default(),
-    };
-    app.manage(emby_state);
-    app.manage(desktop_services);
-    crate::app::window::create_main_window(app.handle(), start_silently)?;
-    let listener_app_handle = app_handle_for_listener.clone();
-    app.listen_any("asr-config-updated", move |_event| {
-        let app_handle = listener_app_handle.clone();
-        tauri::async_runtime::spawn(async move {
-            let new_config_map =
-                crate::platform::api_server_config::load_online_asr_config_for_app(&app_handle);
-            let controller = app_handle.state::<crate::app::server::ApiServerController>();
-            crate::app::server::refresh_online_asr_config(&controller, new_config_map).await;
-        });
-    });
-
-    crate::app::tray::setup_tray(app)?;
-    #[cfg(any(target_os = "windows", target_os = "linux"))]
-    {
-        if let Err(e) = app.deep_link().register_all() {
-            log::warn!("[DeepLink] Failed to register deep link scheme: {e}");
-        }
+pub(crate) async fn refresh_runtime_config_services(app_handle: &tauri::AppHandle) {
+    if let Some(controller) = app_handle.try_state::<crate::app::server::ApiServerController>() {
+        let new_config_map =
+            crate::platform::api_server_config::load_online_asr_config_for_app(app_handle);
+        crate::app::server::refresh_online_asr_config(&controller, new_config_map).await;
     }
 
-    let deep_link_app_handle = app.handle().clone();
-    app.deep_link().on_open_url(move |event| {
-        let urls: Vec<String> = event.urls().into_iter().map(|u| u.to_string()).collect();
-        let should_stay_silent = matches!(
-            crate::app::window::parse_launch_visibility_from_args(&urls),
-            Some(crate::app::window::LaunchVisibility::Silent)
-        );
-        if !should_stay_silent {
-            crate::app::window::show_main_window(&deep_link_app_handle);
+    let Some(services) = app_handle.try_state::<DesktopServices>() else {
+        return;
+    };
+    let loaded_config = services.config.load().ok().flatten();
+    if let Some(registry) =
+        app_handle.try_state::<crate::integrations::media_server::MediaServerRegistry>()
+    {
+        registry.clear();
+        if let Some(ref config_val) = loaded_config {
+            crate::commands::media_server::hydrate_media_server_registry(
+                &registry,
+                config_val,
+                Some(&services.credentials),
+            );
         }
-    });
-
-    crate::app::server::start_from_app_handle(&app.handle().clone());
-
-    Ok(())
+        if let Some(emby_state) = app_handle.try_state::<crate::integrations::emby::EmbyState>() {
+            let emby_client = build_emby_client_from_config(
+                &registry,
+                loaded_config.as_ref(),
+                &services.credentials,
+            );
+            emby_state.set_client(emby_client).await;
+        }
+    }
 }

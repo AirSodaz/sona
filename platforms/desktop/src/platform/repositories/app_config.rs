@@ -73,6 +73,20 @@ impl AppConfigService {
         self.run_context(|adapter| adapter.save_config(&sanitized))
     }
 
+    pub fn save_stripped_legacy_with_tx_hook<F>(
+        &self,
+        config: &Value,
+        tx_hook: F,
+    ) -> Result<(), String>
+    where
+        F: FnOnce(&sona_sqlite::SqliteTransaction<'_>) -> Result<(), sona_sqlite::DatabaseError>,
+    {
+        let mut sanitized = config.clone();
+        strip_config_credentials(&mut sanitized);
+        sona_core::config::strip_secret_keys_from_flat_app_config(&mut sanitized);
+        self.run_context(|adapter| adapter.save_config_with_tx_hook(&sanitized, tx_hook))
+    }
+
     pub fn load_portable(&self) -> Result<PortableConfig, String> {
         self.run_unified_context(|adapter| adapter.load_portable())
     }

@@ -19,7 +19,7 @@ import { STORE_KEY_CONFIG, settingsStore } from './storageService';
 import { notifyRemoteSyncApplied, subscribeToSyncLocalChanges } from './syncLocalChangeBus';
 import { getSyncStatus, runSyncNow } from './syncOperations';
 import { TauriEvent } from './tauri/events';
-import { listen } from './tauri/platform/events';
+import { emit, listen } from './tauri/platform/events';
 
 export interface SyncRuntimeServicePorts {
   getSyncStatus?: () => Promise<SyncStatusSnapshot>;
@@ -244,6 +244,7 @@ export class SyncRuntimeService {
     }
     const runPromise = (async () => {
       try {
+        await flushConfigPersistence();
         const result = this.ports?.runSyncNow
           ? await this.ports.runSyncNow('manual')
           : this.ports?.transport
@@ -287,6 +288,10 @@ export class SyncRuntimeService {
       return;
     }
     const snapshot = await this.refreshStatus();
+    if (this.running || this.isBusinessBusy() || !this.isOnline()) {
+      this.queued = true;
+      return;
+    }
     const trigger = this.pendingTrigger;
     if (!snapshot || !this.canRun(snapshot, trigger)) {
       return;
@@ -301,6 +306,7 @@ export class SyncRuntimeService {
     useSyncStatusStore.getState().setSnapshot({ ...snapshot, state: 'syncing' });
     const runPromise = (async () => {
       try {
+        await flushConfigPersistence();
         const result = this.ports?.runSyncNow
           ? await this.ports.runSyncNow(trigger)
           : this.ports?.transport
@@ -439,11 +445,12 @@ export class SyncRuntimeService {
       });
       const config = await settingsStore.get<AppConfig>(STORE_KEY_CONFIG);
       if (config && !hasPendingConfigPersistence()) {
-        useConfigStore.getState().setConfig(config);
+        useConfigStore.getState().replaceConfig(config);
         setPersistedConfigBaseline(config);
         await settingsStore.notifyExternalUpdate(STORE_KEY_CONFIG, config, {
           credentialsUpdated: true,
         });
+        await emit('asr-config-updated').catch(() => undefined);
       }
     } catch (error) {
       logger.warn('[Sync] Failed to reload config after sync:', error);

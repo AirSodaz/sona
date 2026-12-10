@@ -19,6 +19,7 @@ import com.sona.android.application.recording.BatchCredentialSettingsPort
 import com.sona.android.application.recording.OnlineAsrProviderIds
 import com.sona.android.application.recording.OnlineBatchCredential
 import com.sona.android.application.sync.AppCredentialBridgePort
+import com.sona.android.application.sync.AppCredentialListingResult
 import com.sona.android.application.sync.AppCredentialRecord
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -162,7 +163,13 @@ class AndroidKeyStoreCredentialStore internal constructor(
             dataStore.edit { mutablePrefs ->
                 removeEntitySlot(mutablePrefs, parsed.entityId, slotId)
             }
-            cipherForSlot(slotId).deleteKey()
+            try {
+                cipherForSlot(slotId).deleteKey()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                // Best-effort Keystore alias cleanup; the encrypted slot is already removed.
+            }
             existed
         }
         if (deleted) {
@@ -181,6 +188,27 @@ class AndroidKeyStoreCredentialStore internal constructor(
             entities.mapNotNull { entityId ->
                 loadRecordLocked(entityId)
             }
+        }
+    }
+
+    override suspend fun listLocalCredentialsLenient(): AppCredentialListingResult {
+        ensureMigrated()
+        return operations.withLock {
+            val prefs = dataStore.data.first()
+            val entities = readConfiguredEntities(prefs).sorted()
+            val records = mutableListOf<AppCredentialRecord>()
+            val failedEntityIds = mutableListOf<String>()
+            for (entityId in entities) {
+                when (val outcome = loadRecordLenientLocked(entityId)) {
+                    is LenientRecordOutcome.Found -> records += outcome.record
+                    LenientRecordOutcome.Empty -> Unit
+                    is LenientRecordOutcome.Failed -> failedEntityIds += outcome.entityId
+                }
+            }
+            AppCredentialListingResult(
+                records = records,
+                failedEntityIds = failedEntityIds,
+            )
         }
     }
 
@@ -278,7 +306,13 @@ class AndroidKeyStoreCredentialStore internal constructor(
                     }
                 }
                 targets.forEach { (_, slotId) ->
-                    cipherForSlot(slotId).deleteKey()
+                    try {
+                        cipherForSlot(slotId).deleteKey()
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        // Best-effort Keystore alias cleanup; slots are already removed.
+                    }
                 }
                 true
             }
@@ -491,6 +525,7 @@ class AndroidKeyStoreCredentialStore internal constructor(
                 }
 
                 var migratedSelectedBatchProvider: String? = null
+                val migratedBatchProviderIds = mutableListOf<String>()
                 LegacyBatchDataStoreLock.mutex.withLock {
                     val batchLegacy = legacyBatchFactory()
                     try {
@@ -499,6 +534,7 @@ class AndroidKeyStoreCredentialStore internal constructor(
                             val batchConfig = batchLegacy.settings.configuration.first()
                             migratedSelectedBatchProvider = normalizeBatchProviderStorageId(batchConfig.selectedProviderId)
                             for (providerId in batchConfig.configuredProviderIds) {
+                                migratedBatchProviderIds += providerId
                                 val canonicalId = OnlineAsrProviderIds.normalizeLegacyId(providerId) ?: continue
                                 val entityId = buildEntityId(CATEGORY_ASR_ONLINE, canonicalId)
                                 if (entityId in existingEntities) continue
@@ -548,10 +584,92 @@ class AndroidKeyStoreCredentialStore internal constructor(
                     changeCounter.value += 1
                 }
                 legacyMigrationCompleted = true
+
+                // Clean up migrated legacy secret files only after the unified store and version flag commit.
+                if (llmLegacy != null) {
+                    try {
+                        llmLegacy.clearAll()
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        // Best-effort legacy cleanup; unified entries remain authoritative.
+                    }
+                }
+                if (migratedBatchProviderIds.isNotEmpty()) {
+                    LegacyBatchDataStoreLock.mutex.withLock {
+                        val cleanupBatch = try {
+                            legacyBatchFactory()
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (_: Exception) {
+                            null
+                        }
+                        try {
+                            if (cleanupBatch != null) {
+                                for (providerId in migratedBatchProviderIds) {
+                                    try {
+                                        cleanupBatch.settings.clear(providerId)
+                                    } catch (error: CancellationException) {
+                                        throw error
+                                    } catch (_: Exception) {
+                                        // Best-effort legacy cleanup per provider.
+                                    }
+                                }
+                            }
+                        } finally {
+                            cleanupBatch?.close?.invoke()
+                        }
+                    }
+                }
             } finally {
                 (llmLegacy as? AndroidLlmCredentialStore)?.closeAndAwait()
             }
         }
+    }
+
+    private sealed interface LenientRecordOutcome {
+        data class Found(val record: AppCredentialRecord) : LenientRecordOutcome
+        data object Empty : LenientRecordOutcome
+        data class Failed(val entityId: String) : LenientRecordOutcome
+    }
+
+    private suspend fun loadRecordLenientLocked(entityId: String): LenientRecordOutcome {
+        val parsedId = parseEntityId(entityId) ?: return LenientRecordOutcome.Empty
+        val prefs = dataStore.data.first()
+        val slotId = slotStorageId(parsedId.entityId)
+        val slotRecord = readEntitySlot(prefs, slotId)
+        val state = CredentialEnvelope.inspect(slotRecord)
+        val envelope = when (state) {
+            is CredentialEnvelopeState.Supported -> state.envelope
+            CredentialEnvelopeState.Empty -> return LenientRecordOutcome.Empty
+            CredentialEnvelopeState.Malformed,
+            is CredentialEnvelopeState.Unsupported,
+            -> return LenientRecordOutcome.Failed(parsedId.entityId)
+        }
+
+        val plaintext = try {
+            cipherForSlot(slotId).decrypt(envelope)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: CredentialCipherException) {
+            return LenientRecordOutcome.Failed(parsedId.entityId)
+        }
+
+        val jsonText = try {
+            Charsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(plaintext))
+                .toString()
+        } catch (_: CharacterCodingException) {
+            return LenientRecordOutcome.Failed(parsedId.entityId)
+        } finally {
+            plaintext.fill(0)
+        }
+
+        val decoded = decodePayloadJson(parsedId, jsonText)
+            ?: return LenientRecordOutcome.Failed(parsedId.entityId)
+        return LenientRecordOutcome.Found(decoded)
     }
 
     private suspend fun loadRecordLocked(
