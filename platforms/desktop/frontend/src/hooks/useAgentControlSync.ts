@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import {
   applyExternalConfigUpdateToBaseline,
+  flushConfigPersistence,
   hasPendingConfigPersistence,
   mergeExternalConfigPreservingCredentials,
 } from '../services/configPersistenceService';
@@ -207,19 +208,19 @@ export function useAgentControlSync(): void {
           if (!key || sourceId === LOCAL_SETTINGS_EMITTER_ID) return;
           const currentConfig = useConfigStore.getState().config;
           if (key === STORE_KEY_CONFIG && typeof value === 'object' && value !== null) {
-            if (credentialsUpdated === true && !hasPendingConfigPersistence()) {
-              void settingsStore
-                .get<AppConfig>(STORE_KEY_CONFIG)
+            if (credentialsUpdated === true) {
+              void flushConfigPersistence()
+                .then(() => settingsStore.get<AppConfig>(STORE_KEY_CONFIG))
                 .then((authoritative) => {
                   if (!isMounted || !authoritative || hasPendingConfigPersistence()) return;
-                  const latest = useConfigStore.getState().config;
-                  if (JSON.stringify(latest) !== JSON.stringify(authoritative)) {
-                    applyExternalConfigUpdateToBaseline(authoritative);
-                    useConfigStore.getState().setConfig(authoritative);
-                  }
+                  applyExternalConfigUpdateToBaseline(authoritative);
+                  useConfigStore.getState().setConfig(authoritative);
                 })
                 .catch((err) => {
-                  logger.warn('[AgentControlSync] Failed to reload authoritative config:', err);
+                  logger.warn(
+                    '[AgentControlSync] Failed to flush or reload authoritative config:',
+                    err
+                  );
                 });
               return;
             }

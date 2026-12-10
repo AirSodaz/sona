@@ -1895,9 +1895,30 @@ impl SyncApplication {
             .await?;
         }
         let mut config = self.config_store.load()?.ok_or_else(not_configured)?;
+        let next_scope = SyncScopeConfig::from_preset(preset);
         config.preset = preset;
-        config.scope = Some(SyncScopeConfig::from_preset(preset));
+        config.scope = Some(next_scope);
         self.config_store.save(&config)?;
+        if let Some(cred_store) = self.credential_store.as_ref()
+            && next_scope.credentials.any_enabled()
+        {
+            let vault_key = {
+                let session = self.session.lock().await;
+                session
+                    .as_ref()
+                    .map(|session| session.vault_key.as_slice().to_vec())
+            };
+            if let Some(vault_key) = vault_key {
+                reconcile_unapplied_remote_credentials(
+                    repository.runtime_repository(),
+                    cred_store.as_ref(),
+                    &vault_key,
+                    &config.vault_id,
+                    &next_scope.credentials,
+                )
+                .await?;
+            }
+        }
         self.status().await
     }
 
@@ -2760,7 +2781,16 @@ async fn reconcile_unapplied_remote_credentials(
         let Some(envelope) = entry.envelope.as_deref() else {
             continue;
         };
-        let payload = open_credential_envelope(&subkey, &entry.entity_id, envelope)?;
+        let payload = match open_credential_envelope(&subkey, &entry.entity_id, envelope) {
+            Ok(payload) => payload,
+            Err(err) => {
+                log::error!(
+                    "[Sync] Skipping unreadable remote credential envelope {}: {err}",
+                    entry.entity_id
+                );
+                continue;
+            }
+        };
         let applied = cred_store
             .upsert_local_credential(&LocalCredentialRecord {
                 entity_id: entry.entity_id.clone(),
@@ -2789,9 +2819,16 @@ async fn reconcile_local_credentials_before_sync(
     // before computing local deletions or overwrites.
     reconcile_unapplied_remote_credentials(local, cred_store, vault_key, vault_id, scopes).await?;
     let subkey = derive_credential_subkey(vault_key, vault_id)?;
-    let local_records: BTreeMap<String, LocalCredentialRecord> = cred_store
-        .list_local_credentials()
-        .await?
+    let (readable_records, failed_entity_ids) = cred_store.list_local_credentials_lenient().await?;
+    if !failed_entity_ids.is_empty() {
+        log::warn!(
+            "[Sync] Skipping {} unreadable local credential row(s) during sync preparation: {:?}",
+            failed_entity_ids.len(),
+            failed_entity_ids
+        );
+    }
+    let failed_ids: BTreeSet<String> = failed_entity_ids.into_iter().collect();
+    let local_records: BTreeMap<String, LocalCredentialRecord> = readable_records
         .into_iter()
         .filter(|record| scopes.allows_category(record.payload.category))
         .map(|record| (record.entity_id.clone(), record))
@@ -2818,13 +2855,21 @@ async fn reconcile_local_credentials_before_sync(
         };
         if !matches_existing {
             let sealed = seal_credential_envelope(&subkey, entity_id, &record.payload)?;
-            upserts.push((entity_id.clone(), sealed));
+            let op_ts = if record.payload.updated_at_ms > 0 {
+                record.payload.updated_at_ms.min(now_ms)
+            } else {
+                now_ms
+            };
+            upserts.push((entity_id.clone(), sealed, op_ts));
         }
     }
 
     let mut deletes = Vec::new();
     let mut displaced_single_slot = Vec::new();
     for (entity_id, (_, deleted, applied_to_domain)) in &existing_envelopes {
+        if failed_ids.contains(entity_id) {
+            continue;
+        }
         if *applied_to_domain
             && !*deleted
             && scopes.allows_entity_id(entity_id)
@@ -2847,7 +2892,7 @@ async fn reconcile_local_credentials_before_sync(
         local.mark_credential_envelopes_unapplied(&displaced_single_slot)?;
     }
     if !upserts.is_empty() || !deletes.is_empty() {
-        local.record_credential_envelope_changes(&upserts, &deletes, now_ms)?;
+        local.record_credential_envelope_changes_with_timestamps(&upserts, &deletes, now_ms)?;
     }
     Ok(local_records)
 }
@@ -2862,6 +2907,8 @@ async fn reconcile_remote_credentials_after_sync(
 ) -> Result<(), SyncApplicationError> {
     let subkey = derive_credential_subkey(vault_key, vault_id)?;
     let stored = local.load_credential_envelopes()?;
+    let mut current_snapshot: Option<(BTreeMap<String, LocalCredentialRecord>, BTreeSet<String>)> =
+        None;
     let mut applied_ids = Vec::new();
     for entry in stored {
         if !scopes.allows_entity_id(&entry.entity_id) {
@@ -2869,6 +2916,18 @@ async fn reconcile_remote_credentials_after_sync(
         }
         if entry.deleted {
             if pre_sync_local.is_none_or(|map| map.contains_key(&entry.entity_id)) {
+                let (current_map, failed_ids) =
+                    load_current_credentials_once(&mut current_snapshot, cred_store).await?;
+                if failed_ids.contains(&entry.entity_id) {
+                    continue;
+                }
+                if let Some(pre) = pre_sync_local
+                    && current_map.get(&entry.entity_id).map(|r| &r.payload.fields)
+                        != pre.get(&entry.entity_id).map(|r| &r.payload.fields)
+                {
+                    // Local credential changed while remote sync I/O was in flight; preserve it.
+                    continue;
+                }
                 cred_store.delete_local_credential(&entry.entity_id).await?;
             }
             if !entry.applied_to_domain {
@@ -2879,13 +2938,35 @@ async fn reconcile_remote_credentials_after_sync(
         let Some(envelope) = entry.envelope.as_deref() else {
             continue;
         };
-        let payload = open_credential_envelope(&subkey, &entry.entity_id, envelope)?;
+        let payload = match open_credential_envelope(&subkey, &entry.entity_id, envelope) {
+            Ok(payload) => payload,
+            Err(err) => {
+                log::error!(
+                    "[Sync] Skipping unreadable remote credential envelope {}: {err}",
+                    entry.entity_id
+                );
+                continue;
+            }
+        };
         let already_same = pre_sync_local
             .and_then(|map| map.get(&entry.entity_id))
             .is_some_and(|existing| existing.payload.fields == payload.fields);
         let applied = if already_same {
             true
         } else {
+            let (current_map, failed_ids) =
+                load_current_credentials_once(&mut current_snapshot, cred_store).await?;
+            if failed_ids.contains(&entry.entity_id) {
+                continue;
+            }
+            if let Some(pre) = pre_sync_local {
+                let pre_fields = pre.get(&entry.entity_id).map(|r| &r.payload.fields);
+                let current_fields = current_map.get(&entry.entity_id).map(|r| &r.payload.fields);
+                if current_fields != pre_fields && current_fields != Some(&payload.fields) {
+                    // Concurrent local edit happened during network sync; keep local edit until next sync.
+                    continue;
+                }
+            }
             cred_store
                 .upsert_local_credential(&LocalCredentialRecord {
                     entity_id: entry.entity_id.clone(),
@@ -2901,6 +2982,22 @@ async fn reconcile_remote_credentials_after_sync(
         local.mark_credential_envelopes_applied(&applied_ids)?;
     }
     Ok(())
+}
+
+async fn load_current_credentials_once<'a>(
+    cache: &'a mut Option<(BTreeMap<String, LocalCredentialRecord>, BTreeSet<String>)>,
+    cred_store: &dyn SyncCredentialStorePort,
+) -> Result<&'a (BTreeMap<String, LocalCredentialRecord>, BTreeSet<String>), SyncApplicationError> {
+    if cache.is_none() {
+        let (records, failed) = cred_store.list_local_credentials_lenient().await?;
+        let map = records
+            .into_iter()
+            .map(|r| (r.entity_id.clone(), r))
+            .collect();
+        let failed_set = failed.into_iter().collect();
+        *cache = Some((map, failed_set));
+    }
+    Ok(cache.as_ref().expect("credential snapshot populated"))
 }
 
 fn build_error_activity_entry(

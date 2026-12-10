@@ -263,6 +263,9 @@ export function SyncConflictCenter({
     setResolving(true);
     try {
       await resolveSyncConflict(detail.summary.conflictId, resolution);
+      if (resolution !== 'keep_current') {
+        await syncRuntimeService.notifySyncResultApplied();
+      }
       setDetail(null);
       setDiffRows([]);
       const [next] = await Promise.all([loadSummaries(), syncRuntimeService.refreshStatus()]);
@@ -303,6 +306,9 @@ export function SyncConflictCenter({
     try {
       for (const summary of summaries) {
         await resolveSyncConflict(summary.conflictId, resolution);
+      }
+      if (resolution !== 'keep_current') {
+        await syncRuntimeService.notifySyncResultApplied();
       }
       setDetail(null);
       setDiffRows([]);

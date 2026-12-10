@@ -247,6 +247,13 @@ pub trait SyncCredentialStorePort: Send + Sync {
         true
     }
     async fn list_local_credentials(&self) -> Result<Vec<LocalCredentialRecord>, SyncError>;
+    /// Lists readable local credentials along with any entity IDs whose rows failed
+    /// decryption so sync can isolate broken rows without aborting or emitting deletes.
+    async fn list_local_credentials_lenient(
+        &self,
+    ) -> Result<(Vec<LocalCredentialRecord>, Vec<String>), SyncError> {
+        Ok((self.list_local_credentials().await?, Vec::new()))
+    }
     /// Applies a decrypted remote credential record to the local domain store.
     ///
     /// Returns `Ok(true)` if the credential is now reflected in the local domain
@@ -345,6 +352,20 @@ pub trait SyncLocalRepository: Send + Sync {
         deletes: &[String],
         now_ms: u64,
     ) -> Result<(), SyncError>;
+
+    /// Records credential envelope changes using per-record timestamps (falling back to `now_ms`).
+    fn record_credential_envelope_changes_with_timestamps(
+        &self,
+        upserts: &[(String, String, u64)],
+        deletes: &[String],
+        now_ms: u64,
+    ) -> Result<(), SyncError> {
+        let plain_upserts: Vec<(String, String)> = upserts
+            .iter()
+            .map(|(id, env, _)| (id.clone(), env.clone()))
+            .collect();
+        self.record_credential_envelope_changes(&plain_upserts, deletes, now_ms)
+    }
 
     fn mark_credential_envelopes_applied(&self, _entity_ids: &[String]) -> Result<(), SyncError> {
         Ok(())

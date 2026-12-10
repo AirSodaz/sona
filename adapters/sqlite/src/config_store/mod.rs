@@ -224,12 +224,18 @@ pub(crate) fn replace_portable_and_library_for_backup_in_transaction(
     if !has_device_row {
         layered::save_device_in_tx(tx, preserved_device, updated_at)?;
     }
+    let override_credentials: Option<&[sona_core::sync::LocalCredentialRecord]> =
+        if crate::local_credentials::is_migration_done_conn(tx)? {
+            Some(&[])
+        } else {
+            None
+        };
     layered::sync_shadow_from_layered_in_tx(
         tx,
         &effective_portable,
         preserved_device,
         updated_at,
-        Some(&[]),
+        override_credentials,
     )
 }
 

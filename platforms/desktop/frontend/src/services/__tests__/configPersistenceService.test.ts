@@ -9,7 +9,11 @@ import {
   scheduleConfigPersistence,
   setPersistedConfigBaseline,
 } from '../configPersistenceService';
-import { deleteCredential, setCredentialFields } from '../credentialService';
+import {
+  deleteCredential,
+  setCredentialFields,
+  stripSecretsFromConfigValue,
+} from '../credentialService';
 import { settingsStore } from '../storageService';
 import { patchDeviceConfig, patchPortableConfig } from '../tauri/app';
 import { emit } from '../tauri/platform/events';
@@ -398,6 +402,89 @@ describe('configPersistenceService', () => {
     expect(patchDeviceConfig).toHaveBeenCalledWith({ general: { appLanguage: 'en' } });
   });
 
+  it('keeps credential-bearing current-only providers and drops secret-less ones', () => {
+    const current = {
+      ...DEFAULT_CONFIG,
+      llmSettings: {
+        ...DEFAULT_CONFIG.llmSettings,
+        providers: {
+          open_ai: { apiKey: 'sk-openai', apiHost: 'https://api.openai.com/v1' },
+          secret_ai: { apiKey: 'sk-secret', apiHost: 'https://secret.example.com' },
+          plain_ai: { apiHost: 'https://plain.example.com' },
+        },
+        models: {
+          m1: { id: 'm1', provider: 'open_ai', model: 'gpt-4o', apiKey: 'sk-model' },
+        },
+      },
+    } as unknown as AppConfig;
+
+    const merged = mergeExternalConfigPreservingCredentials(current, {
+      llmSettings: {
+        ...DEFAULT_CONFIG.llmSettings,
+        providers: {
+          open_ai: { apiHost: 'https://api.openai.com/v1' },
+        },
+        models: {},
+      },
+    } as unknown as Partial<AppConfig>);
+
+    const llm = merged.llmSettings as unknown as {
+      providers: Record<string, Record<string, unknown>>;
+      models: Record<string, Record<string, unknown>>;
+    };
+    const providers = llm.providers;
+    // Blank credential field per entry is still filled from the current config.
+    expect(providers.open_ai.apiKey).toBe('sk-openai');
+    // A credential-bearing provider the incoming snapshot dropped keeps its secret.
+    expect(providers.secret_ai).toEqual({
+      apiKey: 'sk-secret',
+      apiHost: 'https://secret.example.com',
+    });
+    // A secret-less provider the incoming snapshot dropped stays dropped.
+    expect(providers.plain_ai).toBeUndefined();
+    // Same rule for models.
+    expect(llm.models.m1.apiKey).toBe('sk-model');
+  });
+
+  it('does not resurrect a dropped provider whose only secret is whitespace', () => {
+    const current = {
+      ...DEFAULT_CONFIG,
+      llmSettings: {
+        ...DEFAULT_CONFIG.llmSettings,
+        providers: {
+          blank_ai: { apiKey: '   ', apiHost: 'https://blank.example.com' },
+        },
+      },
+    } as unknown as AppConfig;
+
+    const merged = mergeExternalConfigPreservingCredentials(current, {
+      llmSettings: {
+        ...DEFAULT_CONFIG.llmSettings,
+        providers: {},
+      },
+    } as unknown as Partial<AppConfig>);
+
+    const llm = merged.llmSettings as unknown as {
+      providers: Record<string, Record<string, unknown>>;
+    };
+    expect(llm.providers.blank_ai).toBeUndefined();
+  });
+
+  it('emits asr-config-updated even when the diff is empty', async () => {
+    const base: AppConfig = { ...DEFAULT_CONFIG };
+    useConfigStore.getState().setConfig(base);
+    setPersistedConfigBaseline(base);
+
+    scheduleConfigPersistence({ ...base });
+    await flushConfigPersistence();
+
+    expect(settingsStore.set).not.toHaveBeenCalled();
+    expect(patchDeviceConfig).not.toHaveBeenCalled();
+    expect(patchPortableConfig).not.toHaveBeenCalled();
+    expect(setCredentialFields).not.toHaveBeenCalled();
+    expect(emit).toHaveBeenCalledWith('asr-config-updated');
+  });
+
   it('serializes concurrent flushConfigPersistence calls and records baseline after null-baseline save', async () => {
     let releaseFirstSave: (() => void) | undefined;
     vi.mocked(settingsStore.set).mockImplementationOnce(
@@ -420,5 +507,107 @@ describe('configPersistenceService', () => {
 
     expect(settingsStore.set).toHaveBeenCalledTimes(1);
     expect(patchDeviceConfig).toHaveBeenCalledWith({ general: { theme: 'dark' } });
+  });
+
+  it('preserves provider/model/asr entries whose ids contain credential keywords while stripping inner secrets', () => {
+    const stripped = stripSecretsFromConfigValue({
+      httpServerApiKey: 'top-secret',
+      networkProxy: { mode: 'custom', password: 'proxy-password' },
+      llmSettings: {
+        providers: {
+          'token-provider': { apiHost: 'https://example.com', apiKey: 'sk-provider' },
+        },
+        customProviders: {
+          'my-secret-llm': {
+            id: 'my-secret-llm',
+            name: 'My Secret LLM',
+            apiKey: 'sk-custom',
+          },
+        },
+        models: {
+          'openai-tiktoken': { provider: 'openai', model: 'gpt-4o', apiKey: 'sk-model' },
+        },
+      },
+      asr: {
+        providers: {
+          online: {
+            'token-asr': { model: 'fast-asr', apiKey: 'sk-asr' },
+          },
+        },
+      },
+    }) as Record<string, any>;
+
+    expect(stripped.httpServerApiKey).toBeUndefined();
+    expect(stripped.networkProxy.password).toBe('proxy-password');
+    expect(stripped.llmSettings.providers['token-provider']).toEqual({
+      apiHost: 'https://example.com',
+    });
+    expect(stripped.llmSettings.customProviders['my-secret-llm']).toEqual({
+      id: 'my-secret-llm',
+      name: 'My Secret LLM',
+    });
+    expect(stripped.llmSettings.models['openai-tiktoken']).toEqual({
+      provider: 'openai',
+      model: 'gpt-4o',
+    });
+    expect(stripped.asr.providers.online['token-asr']).toEqual({ model: 'fast-asr' });
+  });
+
+  it('extracts and preserves customProviders credentials on diff save and external merge', async () => {
+    const base: AppConfig = { ...DEFAULT_CONFIG };
+    useConfigStore.getState().setConfig(base);
+    setPersistedConfigBaseline(base);
+
+    await persistConfigImmediately({
+      llmSettings: {
+        ...base.llmSettings,
+        customProviders: {
+          'custom-1': {
+            id: 'custom-1',
+            name: 'Custom One',
+            strategy: 'openai_compatible',
+            createdAt: '2026-01-01T00:00:00Z',
+            apiHost: 'https://custom.example.com',
+            apiKey: 'sk-custom-one',
+          },
+        },
+      } as any,
+    });
+
+    expect(setCredentialFields).toHaveBeenCalledWith('llm_provider', 'custom-1', {
+      apiKey: 'sk-custom-one',
+    });
+
+    const current = {
+      ...DEFAULT_CONFIG,
+      llmSettings: {
+        ...DEFAULT_CONFIG.llmSettings,
+        customProviders: {
+          'custom-1': {
+            id: 'custom-1',
+            name: 'Custom One',
+            apiKey: 'sk-custom-one',
+          },
+        },
+      },
+    } as unknown as AppConfig;
+
+    const merged = mergeExternalConfigPreservingCredentials(current, {
+      llmSettings: {
+        ...DEFAULT_CONFIG.llmSettings,
+        customProviders: {
+          'custom-1': {
+            id: 'custom-1',
+            name: 'Custom One Renamed',
+          },
+        },
+      },
+    } as unknown as Partial<AppConfig>);
+
+    const llm = merged.llmSettings as unknown as {
+      customProviders: Record<string, Record<string, unknown>>;
+    };
+    expect(llm.customProviders['custom-1'].name).toBe('Custom One Renamed');
+    expect(llm.customProviders['custom-1'].apiKey).toBe('sk-custom-one');
   });
 });

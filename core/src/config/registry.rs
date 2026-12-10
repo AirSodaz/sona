@@ -6,8 +6,8 @@ use super::ConfigError;
 use super::credentials::is_credential_field_key;
 use super::defaults::{DEFAULT_POLISH_PRESET_ID, DEFAULT_SUMMARY_TEMPLATE_ID};
 use super::layered::{
-    AsrProvidersPortableConfig, LlmCatalogPortableConfig, MediaServerMetadata,
-    OnlineAsrProviderPortableConfig, PortableConfig, normalize_id_string,
+    AsrProvidersPortableConfig, CREDENTIAL_ID_MAP_KEYS, LlmCatalogPortableConfig,
+    MediaServerMetadata, OnlineAsrProviderPortableConfig, PortableConfig, normalize_id_string,
     strip_secret_keys_from_value,
 };
 use crate::sync::SyncScopeConfig;
@@ -380,19 +380,26 @@ pub fn sanitize_portable_providers(value: &Value) -> Value {
     }
 }
 
-pub fn redact_sensitive_config(value: &Value, strip_paths: bool) -> Value {
+pub fn redact_sensitive_config(value: &Value, strip_paths: bool, root_is_id_map: bool) -> Value {
     match value {
         Value::Object(object) => Value::Object(
             object
                 .iter()
-                .filter(|(key, _)| !is_sensitive_key(key, strip_paths))
-                .map(|(key, value)| (key.clone(), redact_sensitive_config(value, strip_paths)))
+                .filter(|(key, _)| root_is_id_map || !is_sensitive_key(key, strip_paths))
+                .map(|(key, value)| {
+                    let child_is_id_map =
+                        !root_is_id_map && CREDENTIAL_ID_MAP_KEYS.contains(&key.as_str());
+                    (
+                        key.clone(),
+                        redact_sensitive_config(value, strip_paths, child_is_id_map),
+                    )
+                })
                 .collect(),
         ),
         Value::Array(values) => Value::Array(
             values
                 .iter()
-                .map(|value| redact_sensitive_config(value, strip_paths))
+                .map(|value| redact_sensitive_config(value, strip_paths, false))
                 .collect(),
         ),
         _ => value.clone(),
@@ -517,17 +524,24 @@ pub fn preserve_local_localhost_custom_provider_entries(
 fn extract_asr_providers(portable: &PortableConfig) -> Option<Value> {
     let val = serde_json::to_value(&portable.asr_providers).ok()?;
     Some(sanitize_portable_providers(&redact_sensitive_config(
-        &val, false,
+        &val, false, false,
     )))
 }
 
 fn apply_asr_providers(portable: &mut PortableConfig, value: &Value) -> Result<(), ConfigError> {
-    let mut incoming = redact_sensitive_config(value, false);
-    strip_secret_keys_from_value(&mut incoming);
+    let previous = portable.asr_providers.clone();
+    let mut incoming = redact_sensitive_config(value, false, false);
+    strip_secret_keys_from_value(&mut incoming, false);
     let existing = serde_json::to_value(&portable.asr_providers).map_err(ConfigError::Json)?;
     let merged = preserve_local_localhost_providers(&existing, &incoming);
     let mut parsed =
         serde_json::from_value::<AsrProvidersPortableConfig>(merged).map_err(ConfigError::Json)?;
+    for (id, provider) in parsed.online.iter_mut() {
+        if let Some(prev) = previous.online.get(id) {
+            super::layered::merge_missing_extra(&mut provider.extra, &prev.extra);
+        }
+    }
+    super::layered::merge_missing_extra(&mut parsed.extra, &previous.extra);
     for (legacy_key, canonical_id) in [
         ("volcengineDoubao", "volcengine-doubao"),
         ("volcengine_doubao", "volcengine-doubao"),
@@ -683,7 +697,8 @@ fn extract_llm_providers(portable: &PortableConfig) -> Option<Value> {
 
     for key in ["providers", "customProviders", "models", "modelOrder"] {
         if let Some(entry) = obj.get(key) {
-            let mut sanitized = sanitize_portable_providers(&redact_sensitive_config(entry, false));
+            let mut sanitized =
+                sanitize_portable_providers(&redact_sensitive_config(entry, false, true));
             if key == "customProviders" && !local_provider_ids.is_empty() {
                 sanitized = filter_localhost_custom_providers(&sanitized, &local_provider_ids);
             } else if key == "models"
@@ -718,6 +733,7 @@ fn extract_llm_providers(portable: &PortableConfig) -> Option<Value> {
 }
 
 fn apply_llm_providers(portable: &mut PortableConfig, value: &Value) -> Result<(), ConfigError> {
+    let previous = portable.llm_catalog.clone();
     let Some(incoming_map) = value.as_object() else {
         return Err(ConfigError::Validation {
             field: "llm.providers".to_string(),
@@ -735,22 +751,36 @@ fn apply_llm_providers(portable: &mut PortableConfig, value: &Value) -> Result<(
         let Some(incoming_entry) = incoming_map.get(key) else {
             continue;
         };
-        let mut clean_incoming = redact_sensitive_config(incoming_entry, false);
-        strip_secret_keys_from_value(&mut clean_incoming);
+        let mut clean_incoming = redact_sensitive_config(incoming_entry, false, true);
+        strip_secret_keys_from_value(&mut clean_incoming, true);
         let merged = if let Some(existing_entry) = current_map.get(key) {
             match key {
                 "providers" => preserve_local_localhost_providers(existing_entry, &clean_incoming),
                 "customProviders" => {
                     let with_inline =
                         preserve_local_localhost_providers(existing_entry, &clean_incoming);
-                    preserve_local_localhost_custom_provider_entries(
+                    let preserved = preserve_local_localhost_custom_provider_entries(
                         existing_entry,
                         &with_inline,
                         existing_providers_snapshot.as_ref(),
+                    );
+                    preserve_unknown_entry_fields(
+                        existing_entry,
+                        &preserved,
+                        KnownEntryFields::CustomProvider,
                     )
                 }
                 "models" => {
-                    preserve_local_llm_models(existing_entry, &clean_incoming, &local_provider_ids)
+                    let preserved = preserve_local_llm_models(
+                        existing_entry,
+                        &clean_incoming,
+                        &local_provider_ids,
+                    );
+                    preserve_unknown_entry_fields(
+                        existing_entry,
+                        &preserved,
+                        KnownEntryFields::LlmModel,
+                    )
                 }
                 "modelOrder" => preserve_local_llm_model_order(
                     existing_entry,
@@ -765,10 +795,156 @@ fn apply_llm_providers(portable: &mut PortableConfig, value: &Value) -> Result<(
         current_map.insert(key.to_string(), merged);
     }
 
-    portable.llm_catalog =
-        serde_json::from_value::<LlmCatalogPortableConfig>(Value::Object(current_map))
-            .map_err(ConfigError::Json)?;
+    let mut next = serde_json::from_value::<LlmCatalogPortableConfig>(Value::Object(current_map))
+        .map_err(ConfigError::Json)?;
+    for (id, provider) in next.providers.iter_mut() {
+        if let Some(prev) = previous.providers.get(id) {
+            super::layered::merge_missing_extra(&mut provider.extra, &prev.extra);
+        }
+    }
+    super::layered::merge_missing_extra(&mut next.extra, &previous.extra);
+    portable.llm_catalog = next;
     Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum KnownEntryFields {
+    LlmModel,
+    LlmModelMetadata,
+    CustomProvider,
+    GenericNested,
+}
+
+impl KnownEntryFields {
+    fn contains(self, key: &str) -> bool {
+        match self {
+            Self::LlmModel => matches!(
+                key,
+                "id" | "provider"
+                    | "model"
+                    | "source"
+                    | "metadata"
+                    | "metadataOverrides"
+                    | "temperature"
+                    | "reasoningEnabled"
+                    | "reasoningLevel"
+                    | "reasoningBudget"
+                    | "maxOutputTokens"
+                    | "displayName"
+                    | "description"
+                    | "enabled"
+                    | "apiPath"
+                    | "apiVersion"
+                    | "baseUrl"
+                    | "apiHost"
+                    | "strategy"
+            ),
+            Self::LlmModelMetadata => matches!(
+                key,
+                "displayName"
+                    | "inputPrice"
+                    | "outputPrice"
+                    | "cacheReadPrice"
+                    | "cacheWritePrice"
+                    | "contextWindow"
+                    | "maxOutputTokens"
+                    | "knowledgeCutoff"
+                    | "releaseDate"
+                    | "lastUpdated"
+                    | "inputModalities"
+                    | "outputModalities"
+                    | "supportsMultimodal"
+                    | "supportsTools"
+                    | "supportsReasoning"
+                    | "supportsTemperature"
+                    | "supportsStructuredOutput"
+                    | "supportsPromptCaching"
+                    | "metadataSources"
+                    | "reasoningMode"
+                    | "tokenLimitKey"
+                    | "supportedThinkingLevels"
+            ),
+            Self::CustomProvider => matches!(
+                key,
+                "id" | "name"
+                    | "strategy"
+                    | "createdAt"
+                    | "apiHost"
+                    | "apiPath"
+                    | "apiVersion"
+                    | "appId"
+                    | "apiRegion"
+                    | "baseUrl"
+                    | "description"
+            ),
+            Self::GenericNested => false,
+        }
+    }
+
+    fn child_kind(self, key: &str) -> Option<Self> {
+        match (self, key) {
+            (Self::LlmModel, "metadata") => Some(Self::LlmModelMetadata),
+            // User-cleared override flags must stay removed rather than merging from previous state.
+            (Self::LlmModel, "metadataOverrides") => None,
+            _ => Some(Self::GenericNested),
+        }
+    }
+}
+
+/// Keeps unknown (non-credential) fields that only the local entry carries when a remote payload
+/// replaces the same id. Known optional schema fields omitted by the remote payload and entries
+/// absent from `merged` stay cleared/deleted.
+fn preserve_unknown_entry_fields(
+    previous: &Value,
+    merged: &Value,
+    kind: KnownEntryFields,
+) -> Value {
+    match (previous, merged) {
+        (Value::Object(previous_map), Value::Object(merged_map)) => {
+            let mut out = merged_map.clone();
+            for (id, previous_entry) in previous_map {
+                let Some(next_entry) = out.get_mut(id) else {
+                    continue;
+                };
+                if previous_entry.is_object() && next_entry.is_object() {
+                    *next_entry = merge_unknown_object_fields(previous_entry, next_entry, kind);
+                }
+            }
+            Value::Object(out)
+        }
+        _ => merged.clone(),
+    }
+}
+
+fn merge_unknown_object_fields(previous: &Value, next: &Value, kind: KnownEntryFields) -> Value {
+    match (previous, next) {
+        (Value::Object(previous_map), Value::Object(next_map)) => {
+            let mut out = next_map.clone();
+            for (key, previous_value) in previous_map {
+                if is_credential_field_key(key) {
+                    continue;
+                }
+                match out.get_mut(key) {
+                    Some(next_value) => {
+                        if let Some(child_kind) = kind.child_kind(key)
+                            && previous_value.is_object()
+                            && next_value.is_object()
+                        {
+                            *next_value =
+                                merge_unknown_object_fields(previous_value, next_value, child_kind);
+                        }
+                    }
+                    None if !kind.contains(key) => {
+                        out.insert(key.clone(), previous_value.clone());
+                    }
+                    None => {}
+                }
+            }
+            out.retain(|_, value| !value.is_null());
+            Value::Object(out)
+        }
+        _ => next.clone(),
+    }
 }
 
 fn remove_llm_providers(portable: &mut PortableConfig) {
@@ -893,8 +1069,8 @@ fn extract_media_servers(portable: &PortableConfig) -> Option<Value> {
 }
 
 fn apply_media_servers(portable: &mut PortableConfig, value: &Value) -> Result<(), ConfigError> {
-    let mut clean = redact_sensitive_config(value, false);
-    strip_secret_keys_from_value(&mut clean);
+    let mut clean = redact_sensitive_config(value, false, false);
+    strip_secret_keys_from_value(&mut clean, false);
     let Some(items) = clean.as_array() else {
         return Err(ConfigError::Validation {
             field: "mediaServers".to_string(),
@@ -1160,5 +1336,234 @@ mod tests {
         .unwrap();
         assert_eq!(cfg.media_servers.servers.len(), 1);
         assert_eq!(cfg.media_servers.servers[0].id, "srv-1");
+    }
+
+    #[test]
+    fn credential_like_identifiers_survive_normalize_extract_and_apply() {
+        let mut cfg = PortableConfig::default();
+        cfg.llm_catalog.models.insert(
+            "openai-tiktoken".to_string(),
+            json!({ "provider": "openai", "model": "tiktoken", "apiKey": "sk-x" }),
+        );
+        cfg.llm_catalog.custom_providers = json!({
+            "my-secret-llm": { "strategy": "openai_compatible", "apiKey": "sk-y" }
+        });
+        cfg.asr_providers.online.insert(
+            "token-asr".to_string(),
+            serde_json::from_value::<OnlineAsrProviderPortableConfig>(json!({
+                "apiKey": "sk-z",
+                "speakerDiarization": true
+            }))
+            .unwrap(),
+        );
+
+        cfg.normalize_and_validate().unwrap();
+
+        assert!(cfg.llm_catalog.models.contains_key("openai-tiktoken"));
+        assert!(
+            cfg.llm_catalog.models["openai-tiktoken"]
+                .get("apiKey")
+                .is_none()
+        );
+        assert!(
+            cfg.llm_catalog
+                .custom_providers
+                .get("my-secret-llm")
+                .is_some()
+        );
+        assert!(
+            cfg.llm_catalog.custom_providers["my-secret-llm"]
+                .get("apiKey")
+                .is_none()
+        );
+        assert!(cfg.asr_providers.online.contains_key("token-asr"));
+        assert!(
+            !cfg.asr_providers.online["token-asr"]
+                .extra
+                .contains_key("apiKey")
+        );
+
+        let llm_entry = find_portable_entry_by_key("llm.providers").unwrap();
+        let asr_entry = find_portable_entry_by_key("asr.providers").unwrap();
+
+        let exported_llm = (llm_entry.extract)(&cfg).unwrap();
+        let exported_asr = (asr_entry.extract)(&cfg).unwrap();
+        assert!(exported_llm["models"].get("openai-tiktoken").is_some());
+        assert!(
+            exported_llm["customProviders"]
+                .get("my-secret-llm")
+                .is_some()
+        );
+        assert!(exported_asr["online"].get("token-asr").is_some());
+        let exported_text =
+            serde_json::to_string(&(exported_llm, exported_asr)).expect("serialize payloads");
+        assert!(!exported_text.contains("apiKey"), "{exported_text}");
+
+        // Remote payloads carrying the same ids keep them.
+        (llm_entry.apply)(
+            &mut cfg,
+            &json!({
+                "models": { "openai-tiktoken": { "provider": "openai", "model": "tiktoken" } },
+                "customProviders": { "my-secret-llm": { "strategy": "openai_compatible" } }
+            }),
+        )
+        .unwrap();
+        (asr_entry.apply)(
+            &mut cfg,
+            &json!({ "online": { "token-asr": { "speakerDiarization": true } } }),
+        )
+        .unwrap();
+        assert!(cfg.llm_catalog.models.contains_key("openai-tiktoken"));
+        assert!(
+            cfg.llm_catalog
+                .custom_providers
+                .get("my-secret-llm")
+                .is_some()
+        );
+        assert!(cfg.asr_providers.online.contains_key("token-asr"));
+
+        // Remote payloads omitting an id still delete it.
+        (llm_entry.apply)(&mut cfg, &json!({ "models": {}, "customProviders": {} })).unwrap();
+        (asr_entry.apply)(&mut cfg, &json!({ "online": {} })).unwrap();
+        assert!(!cfg.llm_catalog.models.contains_key("openai-tiktoken"));
+        assert!(
+            cfg.llm_catalog
+                .custom_providers
+                .get("my-secret-llm")
+                .is_none()
+        );
+        assert!(!cfg.asr_providers.online.contains_key("token-asr"));
+    }
+
+    #[test]
+    fn unknown_entry_fields_survive_sync_apply_but_credentials_do_not() {
+        let mut cfg = PortableConfig::default();
+        cfg.asr_providers.online.insert(
+            "deepgram".to_string(),
+            serde_json::from_value::<OnlineAsrProviderPortableConfig>(json!({
+                "speakerDiarization": true
+            }))
+            .unwrap(),
+        );
+        cfg.llm_catalog.models.insert(
+            "gpt-4o".to_string(),
+            json!({
+                "provider": "openai",
+                "model": "gpt-4o",
+                "localOnlyHint": "keep-me",
+                "secretNote": "do-not-resurrect"
+            }),
+        );
+
+        let asr_entry = find_portable_entry_by_key("asr.providers").unwrap();
+        let llm_entry = find_portable_entry_by_key("llm.providers").unwrap();
+
+        // Remote payload without the local-only key keeps it; remote secrets stay stripped.
+        (asr_entry.apply)(
+            &mut cfg,
+            &json!({ "online": { "deepgram": { "model": "nova-2", "apiKey": "sk-remote" } } }),
+        )
+        .unwrap();
+        assert_eq!(
+            cfg.asr_providers.online["deepgram"]
+                .extra
+                .get("speakerDiarization"),
+            Some(&json!(true))
+        );
+        assert!(
+            !cfg.asr_providers.online["deepgram"]
+                .extra
+                .contains_key("apiKey")
+        );
+
+        (llm_entry.apply)(
+            &mut cfg,
+            &json!({
+                "models": { "gpt-4o": { "provider": "openai", "model": "gpt-4o" } }
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            cfg.llm_catalog.models["gpt-4o"]["localOnlyHint"],
+            json!("keep-me")
+        );
+        assert!(cfg.llm_catalog.models["gpt-4o"].get("secretNote").is_none());
+
+        // An id missing from the remote payload is still deleted.
+        (asr_entry.apply)(&mut cfg, &json!({ "online": {} })).unwrap();
+        assert!(!cfg.asr_providers.online.contains_key("deepgram"));
+    }
+
+    #[test]
+    fn cleared_known_optional_llm_fields_do_not_resurrect_on_sync_apply() {
+        let mut cfg = PortableConfig::default();
+        cfg.llm_catalog.custom_providers = json!({
+            "custom-a": {
+                "id": "custom-a",
+                "name": "Custom A",
+                "strategy": "openai_compatible",
+                "createdAt": "2026-01-01T00:00:00Z",
+                "apiPath": "/v1/custom",
+                "extensionFlag": "keep-extension"
+            }
+        });
+        cfg.llm_catalog.models.insert(
+            "gpt-4o".to_string(),
+            json!({
+                "id": "gpt-4o",
+                "provider": "openai",
+                "model": "gpt-4o",
+                "temperature": 0.7,
+                "reasoningLevel": "high",
+                "localOnlyHint": "keep-me",
+                "metadata": {
+                    "displayName": "GPT-4o Old",
+                    "contextWindow": 128000,
+                    "customMetaExt": "keep-meta"
+                },
+                "metadataOverrides": {
+                    "contextWindow": true
+                }
+            }),
+        );
+
+        let llm_entry = find_portable_entry_by_key("llm.providers").unwrap();
+        (llm_entry.apply)(
+            &mut cfg,
+            &json!({
+                "customProviders": {
+                    "custom-a": {
+                        "id": "custom-a",
+                        "name": "Custom A",
+                        "strategy": "openai_compatible",
+                        "createdAt": "2026-01-01T00:00:00Z"
+                    }
+                },
+                "models": {
+                    "gpt-4o": {
+                        "id": "gpt-4o",
+                        "provider": "openai",
+                        "model": "gpt-4o",
+                        "localOnlyHint": null,
+                        "metadata": {},
+                        "metadataOverrides": {}
+                    }
+                }
+            }),
+        )
+        .unwrap();
+
+        let custom = &cfg.llm_catalog.custom_providers["custom-a"];
+        assert!(custom.get("apiPath").is_none());
+        assert_eq!(custom["extensionFlag"], json!("keep-extension"));
+
+        let model = &cfg.llm_catalog.models["gpt-4o"];
+        assert!(model.get("temperature").is_none());
+        assert!(model.get("reasoningLevel").is_none());
+        assert!(model.get("localOnlyHint").is_none());
+        assert!(model["metadata"].get("displayName").is_none());
+        assert!(model["metadata"].get("contextWindow").is_none());
+        assert_eq!(model["metadata"]["customMetaExt"], json!("keep-meta"));
+        assert_eq!(model["metadataOverrides"], json!({}));
     }
 }

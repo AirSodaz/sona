@@ -293,6 +293,7 @@ const RUST_OWNED_TAURI_COMMAND_CONTRACTS: &[TauriCommandContract] = &[
         "CredentialStatus",
     ),
     TauriCommandContract::new("delete_credential", "{ entityId: string }", "void"),
+    TauriCommandContract::new("reset_local_credentials", "undefined", "number"),
 ];
 
 pub fn rust_owned_tauri_command_contracts() -> &'static [TauriCommandContract] {
@@ -320,7 +321,7 @@ mod tests {
     #[test]
     fn tauri_command_contract_registry_is_unique_and_complete_for_the_slice() {
         let contracts = rust_owned_tauri_command_contracts();
-        assert_eq!(contracts.len(), 63);
+        assert_eq!(contracts.len(), 64);
         let names = contracts
             .iter()
             .map(|contract| contract.command)

@@ -11,17 +11,25 @@ import {
 } from 'lucide-react';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
+import {
+  flushConfigPersistence,
+  hasPendingConfigPersistence,
+  setPersistedConfigBaseline,
+} from '../../services/configPersistenceService';
+import { resetLocalCredentials } from '../../services/credentialService';
 import { collectOpenHistoryExclusionIds } from '../../services/historyAudioCleanupService';
 import { historyService } from '../../services/historyService';
 import { modelService } from '../../services/modelService';
 import { storageLocationService } from '../../services/storageLocationService';
+import { STORE_KEY_CONFIG, settingsStore } from '../../services/storageService';
 import { storageUsageService } from '../../services/storageUsageService';
 import { TauriEvent } from '../../services/tauri/events';
 import { listen, type UnlistenFn } from '../../services/tauri/platform/events';
-import { useHistoryStorageConfig, useSetConfig } from '../../stores/configStore';
+import { useConfigStore, useHistoryStorageConfig, useSetConfig } from '../../stores/configStore';
 import { useDialogStore } from '../../stores/dialogStore';
 import { useHistoryStore } from '../../stores/historyStore';
 import { useTranscriptSessionStore } from '../../stores/transcriptSessionStore';
+import type { AppConfig } from '../../types/config';
 import type { HistoryAudioCleanupReport } from '../../types/history';
 import type {
   StorageDirectoriesInfo,
@@ -801,6 +809,49 @@ export function SettingsStorageTab(): React.JSX.Element {
     }
   };
 
+  const handleResetCredentials = async () => {
+    try {
+      const ok = await useDialogStore.getState().confirm(
+        t('settings.storage.reset_credentials_confirm', {
+          defaultValue:
+            'Delete all stored credentials? API keys and server tokens are removed and must be entered again.',
+        }),
+        {
+          title: t('settings.storage.reset_credentials', {
+            defaultValue: 'Reset stored credentials',
+          }),
+          variant: 'warning',
+        }
+      );
+      if (!ok) {
+        return;
+      }
+      const removed = await resetLocalCredentials();
+      try {
+        await flushConfigPersistence();
+        const freshConfig = await settingsStore.get<AppConfig>(STORE_KEY_CONFIG);
+        if (freshConfig && !hasPendingConfigPersistence()) {
+          useConfigStore.getState().setConfig(freshConfig);
+          setPersistedConfigBaseline(freshConfig);
+          await settingsStore.notifyExternalUpdate(STORE_KEY_CONFIG, freshConfig, {
+            credentialsUpdated: true,
+          });
+        }
+      } catch (reloadError) {
+        logger.warn('Failed to reload config after credential reset:', reloadError);
+      }
+      await useDialogStore.getState().alert(
+        t('settings.storage.reset_credentials_done', {
+          defaultValue: 'Removed {{count}} stored credential(s).',
+          count: removed,
+        })
+      );
+    } catch (error) {
+      logger.error('Failed to reset stored credentials:', error);
+      await useDialogStore.getState().alert(error instanceof Error ? error.message : String(error));
+    }
+  };
+
   const manualCleanupDisabled =
     isCleaning || historyAudioRetentionDays === null || historyAudioRetentionDays === undefined;
   const webviewClearDisabled =
@@ -1165,6 +1216,31 @@ export function SettingsStorageTab(): React.JSX.Element {
           </div>
         )}
       </SettingsSection>
+
+      <SettingsSection
+        title={t('settings.storage.reset_credentials', {
+          defaultValue: 'Reset stored credentials',
+        })}
+        description={t('settings.storage.reset_credentials_description', {
+          defaultValue:
+            'Deletes every stored credential row. Use this when the OS keyring entry is gone and stored secrets can no longer be read.',
+        })}
+        icon={<Trash2 size={20} />}
+      >
+        <Button
+          tier="secondary"
+          leftIcon={<Trash2 size={16} />}
+          className="settings-storage-clean-button"
+          onClick={() => {
+            void handleResetCredentials();
+          }}
+        >
+          {t('settings.storage.reset_credentials', {
+            defaultValue: 'Reset stored credentials',
+          })}
+        </Button>
+      </SettingsSection>
+
       <StorageMigrationProgressModal {...migrationModal} />
     </SettingsTabContainer>
   );

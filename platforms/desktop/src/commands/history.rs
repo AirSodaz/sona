@@ -601,6 +601,11 @@ pub async fn apply_prepared_history_import(
     import_id: String,
     restore_credentials: Option<bool>,
 ) -> Result<(), String> {
+    if let Ok(status) = services.sync.get_status().await
+        && status.state != sona_core::sync::SyncLifecycleState::Disabled
+    {
+        services.sync.disconnect().await?;
+    }
     services
         .history
         .apply_prepared_history_import(import_id, restore_credentials.unwrap_or(true))

@@ -37,7 +37,6 @@ impl DesktopMasterKeyProvider {
         }
     }
 
-    #[cfg_attr(test, allow(dead_code))]
     pub fn with_sqlite(app_local_data_dir: PathBuf, sqlite: DesktopSqliteState) -> Self {
         Self {
             app_local_data_dir,
@@ -107,6 +106,7 @@ impl DesktopMasterKeyProvider {
             CREDENTIAL_KEYRING_SERVICE,
             &account_id,
             &fallback_path,
+            self.existing_credentials_check.as_ref(),
         ) {
             Ok(key) => Ok(key),
             Err(keyring_err) => self.resolve_on_keyring_error(&fallback_path, &keyring_err),
@@ -134,6 +134,12 @@ impl MasterKeyProvider for DesktopMasterKeyProvider {
         *guard = Some(Zeroizing::new(resolved));
         Ok(resolved)
     }
+
+    fn invalidate_cache(&self) {
+        if let Ok(mut guard) = self.cached.lock() {
+            *guard = None;
+        }
+    }
 }
 
 fn load_or_create_fallback_master_key(
@@ -153,12 +159,31 @@ fn load_or_import_keyring_master_key(
     service: &str,
     account: &str,
     fallback_path: &std::path::Path,
+    existing_credentials_check: Option<&ExistingCredentialsCheck>,
 ) -> Result<[u8; 32], SyncError> {
     let entry =
         Entry::new(service, account).map_err(|err| SyncError::SecretStore(err.to_string()))?;
     match entry.get_secret() {
         Ok(secret) => decode_keyring_secret(&secret),
         Err(KeyringError::NoEntry) => {
+            // Generating a fresh key here would orphan every already-sealed credential row.
+            if !fallback_path.is_file()
+                && let Some(check) = existing_credentials_check
+            {
+                match check() {
+                    Ok(true) => {
+                        return Err(SyncError::SecretStore(
+                            "OS Keyring entry is missing while sealed credentials already exist without a fallback key file; refusing to generate a new master key.".to_string(),
+                        ));
+                    }
+                    Err(check_err) => {
+                        return Err(SyncError::SecretStore(format!(
+                            "Failed to verify whether sealed credentials exist ({check_err}); refusing to generate a new master key."
+                        )));
+                    }
+                    Ok(false) => {}
+                }
+            }
             let key = if fallback_path.is_file() {
                 // Prevent keyring/fallback split-brain if a fallback key was already created.
                 load_or_create_fallback_master_key(fallback_path)?
@@ -210,10 +235,11 @@ pub type DesktopSyncCredentialStore = DesktopCredentialStore;
 
 impl DesktopCredentialStore {
     pub fn new(sqlite: DesktopSqliteState, app_local_data_dir: PathBuf) -> Self {
-        Self::with_key_provider(
-            sqlite,
-            Arc::new(DesktopMasterKeyProvider::new(app_local_data_dir)),
-        )
+        let key_provider = Arc::new(DesktopMasterKeyProvider::with_sqlite(
+            app_local_data_dir,
+            sqlite.clone(),
+        ));
+        Self::with_key_provider(sqlite, key_provider)
     }
 
     pub fn with_key_provider(
@@ -234,12 +260,57 @@ impl DesktopCredentialStore {
         Ok(context.local_credential_store(Arc::clone(&self.key_provider)))
     }
 
+    /// Recovery path when the keyring entry is gone: drops every sealed row so a fresh
+    /// master key can be generated on the next read, and invalidates any cached key.
+    pub fn reset_all_sync(&self) -> Result<usize, SyncError> {
+        let db = self
+            .sqlite
+            .current_database()
+            .map_err(SyncError::LocalRepository)?;
+        let deleted = sona_sqlite::delete_all_local_credentials_in_db(db.as_ref())
+            .map_err(|err| SyncError::LocalRepository(err.to_string()))?;
+        self.key_provider.invalidate_cache();
+        Ok(deleted)
+    }
+
     pub fn list_statuses_sync(&self) -> Result<Vec<CredentialStatus>, SyncError> {
         self.store()?.list_statuses_sync()
     }
 
     pub fn list_records_sync(&self) -> Result<Vec<LocalCredentialRecord>, SyncError> {
         self.store()?.list_records_sync()
+    }
+
+    pub fn list_records_with_failures_sync(
+        &self,
+    ) -> Result<(Vec<LocalCredentialRecord>, Vec<String>), SyncError> {
+        self.store()?.list_records_with_failures_sync()
+    }
+
+    pub fn list_statuses_with_failures_sync(
+        &self,
+    ) -> Result<(Vec<CredentialStatus>, Vec<String>), SyncError> {
+        self.store()?.list_statuses_with_failures_sync()
+    }
+
+    /// Applies an extracted credential snapshot atomically in one write transaction.
+    pub fn apply_extracted_snapshot_sync(
+        &self,
+        extracted: &[LocalCredentialRecord],
+        should_delete: &dyn Fn(&CredentialStatus) -> bool,
+    ) -> Result<(), SyncError> {
+        let db = self
+            .sqlite
+            .current_database()
+            .map_err(SyncError::LocalRepository)?;
+        db.with_rw_transaction(|tx| {
+            let store =
+                SqliteLocalCredentialStore::new(Arc::clone(&db), Arc::clone(&self.key_provider));
+            store
+                .apply_extracted_snapshot_in_tx(tx, extracted, should_delete)
+                .map_err(|err| sona_sqlite::DatabaseError::Internal(err.to_string()))
+        })
+        .map_err(|err| SyncError::LocalRepository(err.to_string()))
     }
 
     pub fn get_fields_sync(
@@ -284,11 +355,14 @@ impl DesktopCredentialStore {
         self.store()?.seal_records(records)
     }
 
-    pub fn replace_records_in_tx(
+    pub fn apply_restore_credentials_in_tx(
         tx: &SqliteTransaction<'_>,
         sealed: &[SealedCredentialRow],
+        restore: bool,
     ) -> Result<(), sona_sqlite::DatabaseError> {
-        SqliteLocalCredentialStore::<sona_sqlite::Database>::replace_all_sealed_in_tx(tx, sealed)
+        SqliteLocalCredentialStore::<sona_sqlite::Database>::apply_restore_credentials_in_tx(
+            tx, sealed, restore,
+        )
     }
 }
 
@@ -543,6 +617,12 @@ impl SyncCredentialStorePort for DesktopCredentialStore {
         self.list_records_sync()
     }
 
+    async fn list_local_credentials_lenient(
+        &self,
+    ) -> Result<(Vec<LocalCredentialRecord>, Vec<String>), SyncError> {
+        self.list_records_with_failures_sync()
+    }
+
     async fn upsert_local_credential(
         &self,
         record: &LocalCredentialRecord,
@@ -716,5 +796,81 @@ mod tests {
             load_or_create_fallback_master_key(&fallback).unwrap(),
             generated
         );
+    }
+
+    #[test]
+    fn missing_keyring_entry_fails_closed_when_credentials_exist_without_fallback_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let fallback = temp.path().join(FALLBACK_KEY_FILE_NAME);
+        let provider = DesktopMasterKeyProvider::with_credentials_check(
+            temp.path().to_path_buf(),
+            Arc::new(|| Ok(true)),
+        );
+
+        // The local keyring may return a hard error instead of `NoEntry`; either way no new key
+        // file may be created while sealed credentials already exist.
+        assert!(provider.load_or_create_master_key().is_err());
+        assert!(!fallback.exists());
+    }
+
+    #[tokio::test]
+    async fn list_local_credentials_lenient_isolates_corrupt_rows_and_reset_invalidates_cache() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct TrackingMasterKeyProvider {
+            key: [u8; 32],
+            invalidated: Arc<AtomicBool>,
+        }
+
+        impl MasterKeyProvider for TrackingMasterKeyProvider {
+            fn load_or_create_master_key(&self) -> Result<[u8; 32], SyncError> {
+                Ok(self.key)
+            }
+
+            fn invalidate_cache(&self) {
+                self.invalidated.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let ctx = Arc::new(sona_sqlite::SqliteApplicationContext::open(temp.path()).unwrap());
+        let sqlite = DesktopSqliteState::new(Arc::clone(&ctx));
+        let invalidated = Arc::new(AtomicBool::new(false));
+        let key_provider = Arc::new(TrackingMasterKeyProvider {
+            key: [7_u8; 32],
+            invalidated: Arc::clone(&invalidated),
+        });
+        let store = DesktopCredentialStore::with_key_provider(sqlite.clone(), key_provider);
+
+        store
+            .set_fields_sync(
+                CredentialCategory::LlmProvider,
+                "openai",
+                BTreeMap::from([("apiKey".to_string(), "sk-good".to_string())]),
+                1_000,
+            )
+            .unwrap();
+
+        // Corrupt one sibling row's ciphertext in SQLite.
+        ctx.database()
+            .with_rw_transaction(|tx| {
+                tx.execute(
+                    "INSERT INTO local_credentials (entity_id, category, target_id, nonce, ciphertext, updated_at)
+                     VALUES ('llm_provider::broken', 'llm_provider', 'broken', X'000000000000000000000000000000000000000000000000', X'DEADBEEF', 1000)",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        assert!(store.list_local_credentials().await.is_err());
+        let (records, failed) = store.list_local_credentials_lenient().await.unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].entity_id, "llm_provider::openai");
+        assert_eq!(failed, vec!["llm_provider::broken".to_string()]);
+
+        assert_eq!(store.reset_all_sync().unwrap(), 2);
+        assert!(invalidated.load(Ordering::SeqCst));
+        assert!(store.list_records_sync().unwrap().is_empty());
     }
 }

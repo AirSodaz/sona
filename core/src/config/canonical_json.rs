@@ -41,14 +41,16 @@ pub fn strip_config_credentials(config: &mut Value) {
                 if key == "networkProxy" || key == "network_proxy" {
                     continue;
                 }
-                if super::credentials::is_credential_field_key(key) {
-                    if let Value::String(s) = value
-                        && !s.is_empty()
-                    {
-                        *s = String::new();
+                match value {
+                    Value::String(s) if super::credentials::is_credential_field_key(key) => {
+                        if !s.is_empty() {
+                            *s = String::new();
+                        }
                     }
-                } else {
-                    strip_config_credentials(value);
+                    Value::Object(_) | Value::Array(_) => {
+                        strip_config_credentials(value);
+                    }
+                    _ => {}
                 }
             }
         }
@@ -221,6 +223,72 @@ mod tests {
         assert_eq!(
             config["llmSettings"]["models"]["m1"]["metadata"]["tokenLimitKey"],
             "max_completion_tokens"
+        );
+    }
+
+    #[test]
+    fn strips_secrets_inside_entries_with_credential_like_ids() {
+        let mut config = json!({
+            "httpServerApiKey": "top-level-secret",
+            "llmSettings": {
+                "providers": {
+                    "token-provider": {
+                        "apiHost": "https://api.example.com",
+                        "apiKey": "sk-provider-secret"
+                    }
+                },
+                "customProviders": {
+                    "my-secret-llm": {
+                        "name": "Custom",
+                        "apiKey": "sk-custom-secret"
+                    }
+                },
+                "models": {
+                    "openai-tiktoken": {
+                        "provider": "openai",
+                        "model": "gpt-4o",
+                        "apiKey": "sk-model-secret"
+                    }
+                }
+            },
+            "asr": {
+                "providers": {
+                    "online": {
+                        "token-asr": {
+                            "model": "fast-asr",
+                            "apiKey": "asr-secret"
+                        }
+                    }
+                }
+            }
+        });
+
+        strip_config_credentials(&mut config);
+
+        assert_eq!(config["httpServerApiKey"], "");
+        assert_eq!(
+            config["llmSettings"]["providers"]["token-provider"]["apiKey"],
+            ""
+        );
+        assert_eq!(
+            config["llmSettings"]["providers"]["token-provider"]["apiHost"],
+            "https://api.example.com"
+        );
+        assert_eq!(
+            config["llmSettings"]["customProviders"]["my-secret-llm"]["apiKey"],
+            ""
+        );
+        assert_eq!(
+            config["llmSettings"]["models"]["openai-tiktoken"]["apiKey"],
+            ""
+        );
+        assert_eq!(
+            config["asr"]["providers"]["online"]["token-asr"]["apiKey"],
+            ""
+        );
+        assert_eq!(
+            config["asr"]["providers"]["online"]["token-asr"]["model"],
+            "fast-asr"
         );
     }
 }

@@ -1407,6 +1407,7 @@ struct MemoryCredentialPort {
     records: Mutex<BTreeMap<String, LocalCredentialRecord>>,
     ignore_categories: Mutex<BTreeSet<CredentialCategory>>,
     single_slot_categories: Mutex<BTreeSet<CredentialCategory>>,
+    failed_ids: Mutex<Vec<String>>,
     fail_list: Mutex<bool>,
     fail_upsert: Mutex<bool>,
 }
@@ -1428,6 +1429,14 @@ impl SyncCredentialStorePort for MemoryCredentialPort {
             ));
         }
         Ok(self.records.lock().unwrap().values().cloned().collect())
+    }
+
+    async fn list_local_credentials_lenient(
+        &self,
+    ) -> Result<(Vec<LocalCredentialRecord>, Vec<String>), SyncError> {
+        let records = self.list_local_credentials().await?;
+        let failed = self.failed_ids.lock().unwrap().clone();
+        Ok((records, failed))
     }
 
     async fn upsert_local_credential(
@@ -3354,4 +3363,424 @@ async fn cross_platform_pairing_multifield_credentials_dictionary_and_offline_co
         .unwrap();
     assert_eq!(unified_rep["rules"][0]["from"], "typo");
     assert_eq!(unified_rep["rules"][0]["to"], "FixedTypo");
+}
+
+#[tokio::test]
+async fn corrupt_remote_and_local_credential_rows_are_isolated_without_aborting_sync() {
+    use sona_core::sync::CredentialCategory;
+    use sona_core::sync::{
+        HybridLogicalClock, SyncEntityKey, SyncEntityKind, SyncOperation, SyncOperationKind,
+        SyncRemoteSegment, SyncVersion,
+    };
+
+    let store = Arc::new(MemoryStore::default());
+    let cred_a = Arc::new(MemoryCredentialPort::default());
+    let cred_b = Arc::new(MemoryCredentialPort::default());
+    let db_b = Arc::new(Database::open_in_memory().unwrap());
+
+    let provider_input = SyncProviderInput {
+        provider_id: "test".to_string(),
+        configuration: serde_json::json!({
+            "serverUrl": "https://dav.example.com/",
+            "remoteRoot": "Sona",
+            "username": "alice",
+            "password": "provider-secret-password",
+        }),
+    };
+
+    let app_a = SyncApplication::new(
+        Arc::new(MemoryConfigStore::default()),
+        Arc::new(sqlite_sync_repository_factory(Arc::new(
+            Database::open_in_memory().unwrap(),
+        ))),
+        SyncProviderRegistry::new([Arc::new(TestProviderFactory {
+            store: store.clone(),
+        }) as Arc<dyn SyncProviderFactory>]),
+        Arc::new(MemorySecretStore::default()),
+        Arc::new(FixedEnvironment::new(["dev-a"])),
+    )
+    .with_credential_store(cred_a.clone());
+
+    let created = app_a
+        .create_with_scope(
+            provider_input.clone(),
+            Some("vault-isolate".to_string()),
+            SyncScopeConfig::from_preset(SyncPresetV1::Standard),
+            TEST_MASTER_PASSWORD,
+            false,
+        )
+        .await
+        .unwrap();
+
+    cred_a.records.lock().unwrap().insert(
+        "llm_provider::openai".to_string(),
+        LocalCredentialRecord {
+            entity_id: "llm_provider::openai".to_string(),
+            payload: SyncedCredentialPayload {
+                category: CredentialCategory::LlmProvider,
+                target_id: "openai".to_string(),
+                fields: BTreeMap::from([("apiKey".to_string(), "sk-valid".to_string())]),
+                updated_at_ms: 1_234,
+            },
+        },
+    );
+    cred_a.records.lock().unwrap().insert(
+        "llm_provider::anthropic".to_string(),
+        LocalCredentialRecord {
+            entity_id: "llm_provider::anthropic".to_string(),
+            payload: SyncedCredentialPayload {
+                category: CredentialCategory::LlmProvider,
+                target_id: "anthropic".to_string(),
+                fields: BTreeMap::from([("apiKey".to_string(), "sk-anth".to_string())]),
+                updated_at_ms: 1_500,
+            },
+        },
+    );
+    app_a.run().await.unwrap();
+
+    // Mark anthropic unreadable on device A, then run sync again: it must NOT delete anthropic
+    // from remote or fail device A's sync cycle.
+    cred_a
+        .records
+        .lock()
+        .unwrap()
+        .remove("llm_provider::anthropic");
+    cred_a
+        .failed_ids
+        .lock()
+        .unwrap()
+        .push("llm_provider::anthropic".to_string());
+    app_a.run().await.unwrap();
+
+    let app_b = SyncApplication::new(
+        Arc::new(MemoryConfigStore::default()),
+        Arc::new(sqlite_sync_repository_factory(Arc::clone(&db_b))),
+        SyncProviderRegistry::new([Arc::new(TestProviderFactory {
+            store: store.clone(),
+        }) as Arc<dyn SyncProviderFactory>]),
+        Arc::new(MemorySecretStore::default()),
+        Arc::new(FixedEnvironment::new(["dev-b"])),
+    )
+    .with_credential_store(cred_b.clone());
+
+    app_b
+        .join_with_scope(
+            provider_input.clone(),
+            &created.vault_id,
+            TEST_MASTER_PASSWORD,
+            Some(SyncScopeConfig::from_preset(SyncPresetV1::Standard)),
+        )
+        .await
+        .unwrap();
+    app_b.run().await.unwrap();
+
+    // Device B received both credentials because failed local row on A was not tombstoned.
+    assert!(
+        cred_b
+            .records
+            .lock()
+            .unwrap()
+            .contains_key("llm_provider::openai")
+    );
+    assert!(
+        cred_b
+            .records
+            .lock()
+            .unwrap()
+            .contains_key("llm_provider::anthropic")
+    );
+
+    // Inject one corrupt remote credential envelope alongside a valid update on device B.
+    let scope = SyncScopeConfig::from_preset(SyncPresetV1::Standard);
+    let b_repo = sona_sqlite::SqliteSyncRepository::open_existing(
+        Arc::clone(&db_b),
+        Arc::new(RepositoryClock),
+    )
+    .unwrap()
+    .unwrap();
+    b_repo
+        .apply_remote_segment_with_scope(
+            &scope,
+            &SyncRemoteSegment {
+                device_id: "dev-a".to_string(),
+                sequence: 99,
+                cipher_hash: "h-corrupt".to_string(),
+                operations: vec![SyncOperation {
+                    operation_id: "op-corrupt-cred".to_string(),
+                    source_device_id: "dev-a".to_string(),
+                    source_sequence: 99,
+                    causal_context: Default::default(),
+                    version: SyncVersion {
+                        clock: HybridLogicalClock {
+                            physical_ms: 9_999,
+                            logical: 0,
+                        },
+                        device_id: "dev-a".to_string(),
+                        operation_id: "op-corrupt-cred".to_string(),
+                    },
+                    entity: SyncEntityKey {
+                        kind: SyncEntityKind::CredentialProfile,
+                        id: "llm_provider::broken".to_string(),
+                    },
+                    kind: SyncOperationKind::SetField {
+                        field: "envelope".to_string(),
+                        value: serde_json::json!("not-a-valid-envelope"),
+                    },
+                }],
+            },
+        )
+        .unwrap();
+
+    // Syncing B again must succeed despite the broken remote envelope.
+    app_b.run().await.unwrap();
+    assert!(
+        cred_b
+            .records
+            .lock()
+            .unwrap()
+            .contains_key("llm_provider::openai")
+    );
+}
+
+#[tokio::test]
+async fn concurrent_local_credential_edit_during_sync_is_not_overwritten() {
+    struct MutatingRemoteStore {
+        inner: Arc<MemoryStore>,
+        cred_store: Arc<MemoryCredentialPort>,
+        armed: AtomicBool,
+        mutated: AtomicBool,
+    }
+
+    impl MutatingRemoteStore {
+        fn maybe_simulate_concurrent_edit(&self, key: &SyncObjectKey) {
+            if (key.as_str().contains("/segments/") || key.as_str().contains("/checkpoints/"))
+                && self.armed.load(Ordering::SeqCst)
+                && !self.mutated.swap(true, Ordering::SeqCst)
+            {
+                self.cred_store.records.lock().unwrap().insert(
+                    "llm_provider::openai".to_string(),
+                    LocalCredentialRecord {
+                        entity_id: "llm_provider::openai".to_string(),
+                        payload: SyncedCredentialPayload {
+                            category: CredentialCategory::LlmProvider,
+                            target_id: "openai".to_string(),
+                            fields: BTreeMap::from([(
+                                "apiKey".to_string(),
+                                "sk-concurrent-local-edit".to_string(),
+                            )]),
+                            updated_at_ms: 5_000,
+                        },
+                    },
+                );
+            }
+        }
+    }
+
+    #[async_trait]
+    impl SyncObjectStore for MutatingRemoteStore {
+        async fn probe(&self) -> Result<SyncObjectStoreCapabilities, SyncError> {
+            self.inner.probe().await
+        }
+
+        async fn list(
+            &self,
+            prefix: &SyncObjectPrefix,
+            continuation: Option<&str>,
+        ) -> Result<SyncListPage, SyncError> {
+            self.inner.list(prefix, continuation).await
+        }
+
+        async fn get(&self, key: &SyncObjectKey) -> Result<Option<SyncObject>, SyncError> {
+            let res = self.inner.get(key).await?;
+            self.maybe_simulate_concurrent_edit(key);
+            Ok(res)
+        }
+
+        async fn get_if_modified(
+            &self,
+            key: &SyncObjectKey,
+            if_none_match_etag: Option<&str>,
+        ) -> Result<SyncConditionalGetResult, SyncError> {
+            let res = self.inner.get_if_modified(key, if_none_match_etag).await?;
+            self.maybe_simulate_concurrent_edit(key);
+            Ok(res)
+        }
+
+        async fn put_if_absent(
+            &self,
+            key: &SyncObjectKey,
+            bytes: sona_core::sync::Bytes,
+        ) -> Result<SyncPutResult, SyncError> {
+            self.inner.put_if_absent(key, bytes).await
+        }
+
+        async fn compare_and_swap(
+            &self,
+            key: &SyncObjectKey,
+            expected_etag: Option<&str>,
+            bytes: sona_core::sync::Bytes,
+        ) -> Result<SyncPutResult, SyncError> {
+            self.inner.compare_and_swap(key, expected_etag, bytes).await
+        }
+
+        async fn delete(
+            &self,
+            key: &SyncObjectKey,
+            expected_etag: Option<&str>,
+        ) -> Result<SyncDeleteResult, SyncError> {
+            self.inner.delete(key, expected_etag).await
+        }
+    }
+
+    struct WrapperFactory(Arc<MutatingRemoteStore>);
+
+    #[async_trait]
+    impl SyncProviderFactory for WrapperFactory {
+        fn provider_id(&self) -> &str {
+            "test"
+        }
+
+        fn credential_secret_key(&self, vault_id: &str) -> String {
+            format!("test-password:{vault_id}")
+        }
+
+        async fn prepare(
+            &self,
+            configuration: serde_json::Value,
+        ) -> Result<SyncProvider, SyncError> {
+            let mut persisted = serde_json::Map::new();
+            if let Some(obj) = configuration.as_object() {
+                for (k, v) in obj {
+                    if k != "password" {
+                        persisted.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+            Ok(SyncProvider {
+                descriptor: sona_core::sync::SyncProviderDescriptor {
+                    id: "test".to_string(),
+                    display_name: "Test".to_string(),
+                },
+                store: self.0.clone(),
+                persisted_configuration: serde_json::Value::Object(persisted),
+                credential: configuration["password"]
+                    .as_str()
+                    .unwrap()
+                    .as_bytes()
+                    .to_vec(),
+            })
+        }
+
+        async fn restore(
+            &self,
+            persisted_configuration: serde_json::Value,
+            credential: Vec<u8>,
+        ) -> Result<SyncProvider, SyncError> {
+            Ok(SyncProvider {
+                descriptor: sona_core::sync::SyncProviderDescriptor {
+                    id: "test".to_string(),
+                    display_name: "Test".to_string(),
+                },
+                store: self.0.clone(),
+                persisted_configuration,
+                credential,
+            })
+        }
+    }
+
+    let store = Arc::new(MemoryStore::default());
+    let cred_a = Arc::new(MemoryCredentialPort::default());
+    let cred_b = Arc::new(MemoryCredentialPort::default());
+    let provider_input = SyncProviderInput {
+        provider_id: "test".to_string(),
+        configuration: serde_json::json!({
+            "serverUrl": "https://dav.example.com/",
+            "remoteRoot": "Sona",
+            "username": "alice",
+            "password": "provider-secret-password",
+        }),
+    };
+
+    let app_a = SyncApplication::new(
+        Arc::new(MemoryConfigStore::default()),
+        Arc::new(sqlite_sync_repository_factory(Arc::new(
+            Database::open_in_memory().unwrap(),
+        ))),
+        SyncProviderRegistry::new([Arc::new(TestProviderFactory {
+            store: store.clone(),
+        }) as Arc<dyn SyncProviderFactory>]),
+        Arc::new(MemorySecretStore::default()),
+        Arc::new(FixedEnvironment::new(["dev-a"])),
+    )
+    .with_credential_store(cred_a.clone());
+
+    let created = app_a
+        .create_with_scope(
+            provider_input.clone(),
+            Some("vault-concurrent-cred".to_string()),
+            SyncScopeConfig::from_preset(SyncPresetV1::Standard),
+            TEST_MASTER_PASSWORD,
+            false,
+        )
+        .await
+        .unwrap();
+
+    let mutating_store = Arc::new(MutatingRemoteStore {
+        inner: store.clone(),
+        cred_store: cred_b.clone(),
+        armed: AtomicBool::new(false),
+        mutated: AtomicBool::new(false),
+    });
+    let app_b = SyncApplication::new(
+        Arc::new(MemoryConfigStore::default()),
+        Arc::new(sqlite_sync_repository_factory(Arc::new(
+            Database::open_in_memory().unwrap(),
+        ))),
+        SyncProviderRegistry::new([
+            Arc::new(WrapperFactory(Arc::clone(&mutating_store))) as Arc<dyn SyncProviderFactory>
+        ]),
+        Arc::new(MemorySecretStore::default()),
+        Arc::new(FixedEnvironment::new(["dev-b"])),
+    )
+    .with_credential_store(cred_b.clone());
+
+    app_b
+        .join_with_scope(
+            provider_input,
+            &created.vault_id,
+            TEST_MASTER_PASSWORD,
+            Some(SyncScopeConfig::from_preset(SyncPresetV1::Standard)),
+        )
+        .await
+        .unwrap();
+
+    // Push remote credential after B joins, then arm the simulated concurrent edit for B's sync run.
+    cred_a.records.lock().unwrap().insert(
+        "llm_provider::openai".to_string(),
+        LocalCredentialRecord {
+            entity_id: "llm_provider::openai".to_string(),
+            payload: SyncedCredentialPayload {
+                category: CredentialCategory::LlmProvider,
+                target_id: "openai".to_string(),
+                fields: BTreeMap::from([("apiKey".to_string(), "sk-remote".to_string())]),
+                updated_at_ms: 1_000,
+            },
+        },
+    );
+    app_a.run().await.unwrap();
+
+    mutating_store.armed.store(true, Ordering::SeqCst);
+    app_b.run().await.unwrap();
+    assert!(mutating_store.mutated.load(Ordering::SeqCst));
+
+    // Concurrent local edit must not be overwritten by sk-remote during that sync cycle.
+    let current = cred_b.list_local_credentials().await.unwrap();
+    let openai = current
+        .iter()
+        .find(|r| r.entity_id == "llm_provider::openai")
+        .unwrap();
+    assert_eq!(
+        openai.payload.fields.get("apiKey").map(String::as_str),
+        Some("sk-concurrent-local-edit")
+    );
 }

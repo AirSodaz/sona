@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
@@ -32,8 +32,12 @@ const NONCE_BYTES: usize = 24;
 const CREDENTIAL_SUBKEY_INFO: &[u8] = b"sona-local-credentials-v1";
 const CREDENTIAL_MIGRATION_DONE_KEY: &str = "sona-credentials-migrated-v1";
 
+/// `(entity_id, nonce, ciphertext)` row as stored in `local_credentials`.
+type SealedRow = (String, Vec<u8>, Vec<u8>);
+
 pub trait MasterKeyProvider: Send + Sync {
     fn load_or_create_master_key(&self) -> Result<[u8; 32], SyncError>;
+    fn invalidate_cache(&self) {}
 }
 
 #[derive(Clone)]
@@ -382,9 +386,8 @@ where
         Ok(payload)
     }
 
-    pub fn list_records_sync(&self) -> Result<Vec<LocalCredentialRecord>, SyncError> {
-        let rows: Vec<(String, Vec<u8>, Vec<u8>)> = self
-            .db
+    fn load_sealed_rows(&self) -> Result<Vec<SealedRow>, SyncError> {
+        self.db
             .with_connection(|conn| {
                 let mut stmt = conn.prepare(
                     "SELECT entity_id, nonce, ciphertext
@@ -398,8 +401,11 @@ where
                 }
                 Ok(rows)
             })
-            .map_err(|err| SyncError::LocalRepository(err.to_string()))?;
+            .map_err(|err| SyncError::LocalRepository(err.to_string()))
+    }
 
+    pub fn list_records_sync(&self) -> Result<Vec<LocalCredentialRecord>, SyncError> {
+        let rows = self.load_sealed_rows()?;
         if rows.is_empty() {
             return Ok(Vec::new());
         }
@@ -413,22 +419,141 @@ where
         Ok(records)
     }
 
+    /// Lenient listing for UI-facing callers: rows that cannot be decrypted are reported as
+    /// failures instead of aborting the whole listing. Master-key failures still return `Err`.
+    pub fn list_records_with_failures_sync(
+        &self,
+    ) -> Result<(Vec<LocalCredentialRecord>, Vec<String>), SyncError> {
+        let rows = self.load_sealed_rows()?;
+        if rows.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+
+        let subkey = self.derive_subkey()?;
+        let mut records = Vec::with_capacity(rows.len());
+        let mut failures = Vec::new();
+        for (entity_id, nonce, ciphertext) in rows {
+            match Self::open_payload_with_subkey(&subkey, &entity_id, &nonce, &ciphertext) {
+                Ok(payload) => records.push(LocalCredentialRecord { entity_id, payload }),
+                Err(err) => {
+                    log::error!(
+                        "[Credentials] Skipping undecryptable credential row '{entity_id}': {err}"
+                    );
+                    failures.push(entity_id);
+                }
+            }
+        }
+        Ok((records, failures))
+    }
+
     pub fn list_statuses_sync(&self) -> Result<Vec<CredentialStatus>, SyncError> {
         let records = self.list_records_sync()?;
-        Ok(records
-            .into_iter()
-            .map(|record| {
-                let field_keys = record.payload.fields.keys().cloned().collect::<Vec<_>>();
-                CredentialStatus {
-                    entity_id: record.entity_id,
-                    category: record.payload.category,
-                    target_id: record.payload.target_id,
-                    configured: !field_keys.is_empty(),
-                    field_keys,
-                    updated_at_ms: record.payload.updated_at_ms,
+        Ok(records.into_iter().map(status_from_record).collect())
+    }
+
+    pub fn list_statuses_with_failures_sync(
+        &self,
+    ) -> Result<(Vec<CredentialStatus>, Vec<String>), SyncError> {
+        let (records, failures) = self.list_records_with_failures_sync()?;
+        Ok((
+            records.into_iter().map(status_from_record).collect(),
+            failures,
+        ))
+    }
+
+    /// Atomically applies an extracted credential snapshot inside the caller's transaction:
+    /// upserts/deletes every extracted record, then deletes rows the predicate selects.
+    /// Rows that cannot be decrypted are never deleted.
+    pub fn apply_extracted_snapshot_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        extracted: &[LocalCredentialRecord],
+        should_delete: &dyn Fn(&CredentialStatus) -> bool,
+    ) -> Result<(), SyncError> {
+        let subkey = self.derive_subkey()?;
+        let mut handled: BTreeSet<String> = BTreeSet::new();
+        for record in extracted {
+            match self.seal_record(record)? {
+                Some(row) => {
+                    upsert_sealed_row_in_tx(tx, &row)
+                        .map_err(|err| SyncError::LocalRepository(err.to_string()))?;
+                    handled.insert(row.entity_id);
                 }
-            })
-            .collect())
+                None => {
+                    let target_id = record.payload.target_id.trim();
+                    if !target_id.is_empty() {
+                        let entity_id = record.payload.category.entity_id(target_id);
+                        tx.execute(
+                            "DELETE FROM local_credentials WHERE entity_id = ?1",
+                            [&entity_id],
+                        )
+                        .map_err(|err| SyncError::LocalRepository(err.to_string()))?;
+                        handled.insert(entity_id);
+                    }
+                    if !record.entity_id.trim().is_empty() {
+                        handled.insert(record.entity_id.clone());
+                    }
+                }
+            }
+        }
+
+        let rows: Vec<(String, Vec<u8>, Vec<u8>)> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT entity_id, nonce, ciphertext
+                     FROM local_credentials
+                     ORDER BY entity_id ASC",
+                )
+                .map_err(|err| SyncError::LocalRepository(err.to_string()))?;
+            let mut rows = Vec::new();
+            let mut iter = stmt
+                .query([])
+                .map_err(|err| SyncError::LocalRepository(err.to_string()))?;
+            while let Some(row) = iter
+                .next()
+                .map_err(|err| SyncError::LocalRepository(err.to_string()))?
+            {
+                rows.push(
+                    row.get(0)
+                        .and_then(|a| row.get(1).map(|b| (a, b)))
+                        .and_then(|(a, b)| row.get(2).map(|c| (a, b, c)))
+                        .map_err(|err| SyncError::LocalRepository(err.to_string()))?,
+                );
+            }
+            rows
+        };
+
+        for (entity_id, nonce, ciphertext) in rows {
+            if handled.contains(&entity_id) {
+                continue;
+            }
+            let payload = match Self::open_payload_with_subkey(
+                &subkey,
+                &entity_id,
+                &nonce,
+                &ciphertext,
+            ) {
+                Ok(payload) => payload,
+                Err(err) => {
+                    log::error!(
+                        "[Credentials] Skipping undecryptable credential row '{entity_id}' during prune: {err}"
+                    );
+                    continue;
+                }
+            };
+            let status = status_from_record(LocalCredentialRecord {
+                entity_id: entity_id.clone(),
+                payload,
+            });
+            if should_delete(&status) {
+                tx.execute(
+                    "DELETE FROM local_credentials WHERE entity_id = ?1",
+                    [&entity_id],
+                )
+                .map_err(|err| SyncError::LocalRepository(err.to_string()))?;
+            }
+        }
+        Ok(())
     }
 
     pub fn get_fields_sync(
@@ -563,12 +688,53 @@ where
         Ok(by_entity.into_values().collect())
     }
 
-    pub fn replace_all_sealed_in_tx(
+    /// Applies backup-restore credential semantics inside the caller's transaction.
+    ///
+    /// Portable categories (`llm_provider`, `llm_model`, `asr_online`, `media_server`) whose
+    /// entity id is no longer referenced by the restored portable config are purged as orphans,
+    /// whether or not `restore` is set. When `restore` is true, sealed rows are upserted, but a
+    /// portable row is skipped unless the restored portable config still carries its entity id.
+    /// Non-portable categories (`asr_batch`, `asr_streaming`, `http_api_server`) are always kept
+    /// and always restored.
+    pub fn apply_restore_credentials_in_tx(
         tx: &rusqlite::Transaction<'_>,
         sealed: &[SealedCredentialRow],
+        restore: bool,
     ) -> Result<(), crate::DatabaseError> {
-        tx.execute("DELETE FROM local_credentials", [])?;
+        let portable = crate::config_store::layered::load_portable_or_default_in_tx(tx)?;
+        let keep = sona_core::config::portable_credential_entity_ids(&portable);
+
+        let existing: Vec<(String, String)> = {
+            let mut stmt =
+                tx.prepare("SELECT entity_id, category FROM local_credentials ORDER BY entity_id")?;
+            let mut rows = Vec::new();
+            let mut iter = stmt.query([])?;
+            while let Some(row) = iter.next()? {
+                rows.push((row.get(0)?, row.get(1)?));
+            }
+            rows
+        };
+        for (entity_id, category) in existing {
+            if is_portable_credential_category(&category) && !keep.contains(&entity_id) {
+                tx.execute(
+                    "DELETE FROM local_credentials WHERE entity_id = ?1",
+                    [&entity_id],
+                )?;
+            }
+        }
+
+        if !restore {
+            return Ok(());
+        }
+
         for row in sealed {
+            if is_portable_credential_category(&row.category) && !keep.contains(&row.entity_id) {
+                log::warn!(
+                    "[Credentials] Skipping restored credential '{}': the restored portable config has no matching entity.",
+                    row.entity_id
+                );
+                continue;
+            }
             upsert_sealed_row_in_tx(tx, row)?;
         }
         Ok(())
@@ -742,11 +908,7 @@ where
                     )?;
                 }
 
-                tx.execute(
-                    "INSERT INTO app_settings (key, value) VALUES (?1, 'true')
-                     ON CONFLICT(key) DO UPDATE SET value = 'true'",
-                    [CREDENTIAL_MIGRATION_DONE_KEY],
-                )?;
+                mark_migration_done_conn(tx)?;
                 Ok(migrated_count)
             })
             .map_err(|err| SyncError::LocalRepository(err.to_string()))
@@ -828,6 +990,46 @@ pub fn has_any_local_credentials_in_db<D: DatabasePort>(
     })
 }
 
+/// Deletes every sealed credential row without needing the master key,
+/// and marks synced credential envelopes as unapplied so the next sync cycle
+/// does not interpret the local wipe as user deletions across all devices.
+pub fn delete_all_local_credentials_in_db<D: DatabasePort>(
+    db: &D,
+) -> Result<usize, crate::DatabaseError> {
+    db.with_rw_transaction(|tx| {
+        let deleted = tx.execute("DELETE FROM local_credentials", [])?;
+        tx.execute(
+            "UPDATE sync_entity_versions
+             SET applied_to_domain = 0
+             WHERE entity_kind = '\"credential_profile\"'",
+            [],
+        )?;
+        Ok(deleted)
+    })
+}
+
+pub(crate) fn mark_migration_done_conn(conn: &Connection) -> Result<(), crate::DatabaseError> {
+    conn.execute(
+        "INSERT INTO app_settings (key, value) VALUES (?1, 'true')
+         ON CONFLICT(key) DO UPDATE SET value = 'true'",
+        [CREDENTIAL_MIGRATION_DONE_KEY],
+    )?;
+    Ok(())
+}
+
+/// Records that the legacy plaintext credential migration already ran, so later
+/// `app_config` shadow rewrites stop re-importing plaintext secrets.
+pub fn mark_credential_migration_done<D: DatabasePort>(db: &D) -> Result<(), crate::DatabaseError> {
+    db.with_rw_transaction(|tx| mark_migration_done_conn(tx))
+}
+
+fn is_portable_credential_category(category: &str) -> bool {
+    matches!(
+        category,
+        "llm_provider" | "llm_model" | "asr_online" | "media_server"
+    )
+}
+
 pub(crate) fn is_migration_done_conn(conn: &Connection) -> Result<bool, crate::DatabaseError> {
     let val: Option<String> = conn
         .query_row(
@@ -837,6 +1039,18 @@ pub(crate) fn is_migration_done_conn(conn: &Connection) -> Result<bool, crate::D
         )
         .optional()?;
     Ok(matches!(val.as_deref(), Some("true" | "\"true\"")))
+}
+
+fn status_from_record(record: LocalCredentialRecord) -> CredentialStatus {
+    let field_keys = record.payload.fields.keys().cloned().collect::<Vec<_>>();
+    CredentialStatus {
+        entity_id: record.entity_id,
+        category: record.payload.category,
+        target_id: record.payload.target_id,
+        configured: !field_keys.is_empty(),
+        field_keys,
+        updated_at_ms: record.payload.updated_at_ms,
+    }
 }
 
 fn clean_fields(fields: BTreeMap<String, String>) -> BTreeMap<String, String> {
@@ -1117,46 +1331,238 @@ mod tests {
     }
 
     #[test]
-    fn replace_all_sealed_in_tx_clears_stale_rows_atomically() {
+    fn apply_restore_credentials_in_tx_purges_orphans_and_skips_unknown_portable_entities() {
+        fn record(
+            category: CredentialCategory,
+            target_id: &str,
+            secret: &str,
+        ) -> LocalCredentialRecord {
+            LocalCredentialRecord {
+                entity_id: category.entity_id(target_id),
+                payload: SyncedCredentialPayload {
+                    category,
+                    target_id: target_id.to_string(),
+                    fields: BTreeMap::from([("apiKey".to_string(), secret.to_string())]),
+                    updated_at_ms: 200,
+                },
+            }
+        }
+
         let (db, store) = test_store([9_u8; 32]);
-        store
-            .set_fields_sync(
+
+        let mut portable = sona_core::config::PortableConfig::default();
+        portable
+            .llm_catalog
+            .providers
+            .insert("openai".to_string(), Default::default());
+        portable
+            .asr_providers
+            .online
+            .insert("deepgram".to_string(), Default::default());
+        db.with_rw_transaction(|tx| {
+            crate::config_store::layered::save_portable_in_tx(tx, &portable, 1)
+        })
+        .unwrap();
+
+        for (category, target_id, secret) in [
+            (CredentialCategory::LlmProvider, "openai", "sk-openai-old"),
+            (
                 CredentialCategory::LlmProvider,
                 "stale-provider",
-                BTreeMap::from([("apiKey".to_string(), "sk-stale".to_string())]),
+                "sk-stale",
+            ),
+            (CredentialCategory::AsrBatch, "aliyun", "ali-secret"),
+            (CredentialCategory::HttpApiServer, "default", "http-old"),
+        ] {
+            store
+                .set_fields_sync(
+                    category,
+                    target_id,
+                    BTreeMap::from([("apiKey".to_string(), secret.to_string())]),
+                    100,
+                )
+                .unwrap();
+        }
+
+        let sealed = store
+            .seal_records(&[
+                record(CredentialCategory::LlmProvider, "openai", "sk-openai-new"),
+                record(
+                    CredentialCategory::LlmProvider,
+                    "absent-provider",
+                    "sk-absent",
+                ),
+                record(CredentialCategory::HttpApiServer, "default", "http-new"),
+            ])
+            .unwrap();
+        db.with_rw_transaction(|tx| {
+            SqliteLocalCredentialStore::<crate::Database>::apply_restore_credentials_in_tx(
+                tx, &sealed, true,
+            )
+        })
+        .unwrap();
+
+        let secret_of = |category: CredentialCategory, target_id: &str| {
+            store
+                .get_fields_sync(category, target_id)
+                .unwrap()
+                .and_then(|fields| fields.get("apiKey").cloned())
+        };
+        assert_eq!(
+            secret_of(CredentialCategory::LlmProvider, "openai").as_deref(),
+            Some("sk-openai-new")
+        );
+        assert_eq!(
+            secret_of(CredentialCategory::LlmProvider, "stale-provider"),
+            None
+        );
+        assert_eq!(
+            secret_of(CredentialCategory::LlmProvider, "absent-provider"),
+            None
+        );
+        assert_eq!(
+            secret_of(CredentialCategory::AsrBatch, "aliyun").as_deref(),
+            Some("ali-secret")
+        );
+        assert_eq!(
+            secret_of(CredentialCategory::HttpApiServer, "default").as_deref(),
+            Some("http-new")
+        );
+
+        // `restore = false` still purges orphans and inserts nothing.
+        store
+            .set_fields_sync(
+                CredentialCategory::AsrOnline,
+                "gone-asr",
+                BTreeMap::from([("apiKey".to_string(), "dg-gone".to_string())]),
+                300,
+            )
+            .unwrap();
+        db.with_rw_transaction(|tx| {
+            SqliteLocalCredentialStore::<crate::Database>::apply_restore_credentials_in_tx(
+                tx,
+                &[],
+                false,
+            )
+        })
+        .unwrap();
+        assert_eq!(secret_of(CredentialCategory::AsrOnline, "gone-asr"), None);
+        assert_eq!(
+            secret_of(CredentialCategory::LlmProvider, "openai").as_deref(),
+            Some("sk-openai-new")
+        );
+    }
+
+    #[test]
+    fn lenient_listing_reports_undecryptable_rows_and_snapshot_apply_never_deletes_them() {
+        fn fields(secret: &str) -> BTreeMap<String, String> {
+            BTreeMap::from([("apiKey".to_string(), secret.to_string())])
+        }
+
+        let (db, store_a) = test_store([21_u8; 32]);
+        let store_b = SqliteLocalCredentialStore::new(
+            Arc::clone(&db),
+            Arc::new(StaticMasterKeyProvider([22_u8; 32])),
+        );
+
+        store_a
+            .set_fields_sync(
+                CredentialCategory::LlmProvider,
+                "openai",
+                fields("sk-openai"),
+                100,
+            )
+            .unwrap();
+        store_a
+            .set_fields_sync(CredentialCategory::AsrOnline, "deepgram", fields("dg"), 100)
+            .unwrap();
+        // Sealed under a different master key: undecryptable for `store_a`.
+        store_b
+            .set_fields_sync(
+                CredentialCategory::MediaServer,
+                "srv-1",
+                fields("emby"),
                 100,
             )
             .unwrap();
 
-        let replacement = vec![LocalCredentialRecord {
-            entity_id: "asr_online::deepgram".to_string(),
-            payload: SyncedCredentialPayload {
-                category: CredentialCategory::AsrOnline,
-                target_id: "deepgram".to_string(),
-                fields: BTreeMap::from([("apiKey".to_string(), "dg-new".to_string())]),
-                updated_at_ms: 200,
+        let (records, failures) = store_a.list_records_with_failures_sync().unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(failures, vec!["media_server::srv-1".to_string()]);
+
+        let (statuses, failures) = store_a.list_statuses_with_failures_sync().unwrap();
+        assert_eq!(statuses.len(), 2);
+        assert_eq!(failures, vec!["media_server::srv-1".to_string()]);
+
+        // Strict listing stays strict.
+        assert!(store_a.list_records_sync().is_err());
+        assert!(store_a.list_statuses_sync().is_err());
+
+        // Extracted records are upserted; an extracted record without fields deletes its row.
+        let extracted = vec![
+            LocalCredentialRecord {
+                entity_id: "llm_provider::openai".to_string(),
+                payload: SyncedCredentialPayload {
+                    category: CredentialCategory::LlmProvider,
+                    target_id: "openai".to_string(),
+                    fields: fields("sk-openai-new"),
+                    updated_at_ms: 200,
+                },
             },
-        }];
-        let sealed = store.seal_records(&replacement).unwrap();
+            LocalCredentialRecord {
+                entity_id: "asr_online::deepgram".to_string(),
+                payload: SyncedCredentialPayload {
+                    category: CredentialCategory::AsrOnline,
+                    target_id: "deepgram".to_string(),
+                    fields: BTreeMap::new(),
+                    updated_at_ms: 200,
+                },
+            },
+        ];
         db.with_rw_transaction(|tx| {
-            SqliteLocalCredentialStore::<crate::Database>::replace_all_sealed_in_tx(tx, &sealed)
+            store_a
+                .apply_extracted_snapshot_in_tx(tx, &extracted, &|_| false)
+                .map_err(|err| crate::DatabaseError::Internal(err.to_string()))
         })
         .unwrap();
-
         assert_eq!(
-            store
-                .get_fields_sync(CredentialCategory::LlmProvider, "stale-provider")
-                .unwrap(),
-            None
-        );
-        assert_eq!(
-            store
-                .get_fields_sync(CredentialCategory::AsrOnline, "deepgram")
+            store_a
+                .get_fields_sync(CredentialCategory::LlmProvider, "openai")
                 .unwrap()
                 .and_then(|f| f.get("apiKey").cloned())
                 .as_deref(),
-            Some("dg-new")
+            Some("sk-openai-new")
         );
+        assert_eq!(
+            store_a
+                .get_fields_sync(CredentialCategory::AsrOnline, "deepgram")
+                .unwrap(),
+            None
+        );
+
+        // A predicate selecting everything deletes decryptable rows but never undecryptable ones.
+        db.with_rw_transaction(|tx| {
+            store_a
+                .apply_extracted_snapshot_in_tx(tx, &[], &|_| true)
+                .map_err(|err| crate::DatabaseError::Internal(err.to_string()))
+        })
+        .unwrap();
+        assert_eq!(
+            store_a
+                .get_fields_sync(CredentialCategory::LlmProvider, "openai")
+                .unwrap(),
+            None
+        );
+        let remaining: Vec<String> = db
+            .with_connection(|conn| {
+                let mut stmt = conn.prepare("SELECT entity_id FROM local_credentials")?;
+                let rows = stmt
+                    .query_map([], |row| row.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(rows)
+            })
+            .unwrap();
+        assert_eq!(remaining, vec!["media_server::srv-1".to_string()]);
     }
 
     #[test]
@@ -1278,5 +1684,73 @@ mod tests {
             merged.get("accessKey").map(String::as_str),
             Some("volc-access")
         );
+    }
+
+    #[test]
+    fn delete_all_local_credentials_needs_no_master_key() {
+        let (db, store) = test_store([7_u8; 32]);
+        for (idx, (category, target_id)) in [
+            (CredentialCategory::LlmProvider, "openai"),
+            (CredentialCategory::AsrOnline, "deepgram"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut fields = BTreeMap::new();
+            fields.insert("apiKey".to_string(), format!("secret-{idx}"));
+            store
+                .set_fields_sync(category, target_id, fields, 1_000 + idx as u64)
+                .unwrap();
+        }
+        assert_eq!(store.list_records_sync().unwrap().len(), 2);
+
+        // A different master key cannot decrypt the rows, yet the reset still works.
+        let wrong_key_store = SqliteLocalCredentialStore::new(
+            Arc::clone(&db),
+            Arc::new(StaticMasterKeyProvider([9_u8; 32])),
+        );
+        assert!(wrong_key_store.list_records_sync().is_err());
+
+        assert_eq!(delete_all_local_credentials_in_db(db.as_ref()).unwrap(), 2);
+        assert!(store.list_records_sync().unwrap().is_empty());
+    }
+
+    #[test]
+    fn delete_all_local_credentials_marks_synced_envelopes_unapplied() {
+        let (db, store) = test_store([7_u8; 32]);
+        let mut fields = BTreeMap::new();
+        fields.insert("apiKey".to_string(), "sk-secret".to_string());
+        store
+            .set_fields_sync(CredentialCategory::LlmProvider, "openai", fields, 1_000)
+            .unwrap();
+
+        db.with_rw_transaction(|tx| {
+            tx.execute(
+                "INSERT INTO sync_entity_versions (
+                    entity_kind, entity_id, field_name, operation_json, applied_to_domain
+                 ) VALUES (
+                    '\"credential_profile\"', 'llm_provider::openai', 'envelope', '{}', 1
+                 )",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        assert_eq!(delete_all_local_credentials_in_db(db.as_ref()).unwrap(), 1);
+        assert!(store.list_records_sync().unwrap().is_empty());
+
+        let applied: i64 = db
+            .with_connection(|conn| {
+                Ok(conn.query_row(
+                    "SELECT applied_to_domain
+                     FROM sync_entity_versions
+                     WHERE entity_kind = '\"credential_profile\"' AND entity_id = 'llm_provider::openai'",
+                    [],
+                    |row| row.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(applied, 0);
     }
 }

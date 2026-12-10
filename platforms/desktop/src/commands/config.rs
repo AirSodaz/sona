@@ -17,18 +17,26 @@ pub fn load_app_config(services: State<'_, DesktopServices>) -> Result<Option<Va
     let Some(mut config) = services.config.load()? else {
         return Ok(None);
     };
-    let records = services.credentials.list_records_sync().map_err(|err| {
-        log::error!("[Config] Failed to load local credentials during load_app_config: {err}");
-        err.to_string()
-    })?;
+    let (records, failures) = services
+        .credentials
+        .list_records_with_failures_sync()
+        .unwrap_or_else(|err| {
+            log::error!("[Config] Credential store unavailable during load_app_config: {err}");
+            (Vec::new(), Vec::new())
+        });
+    for entity_id in &failures {
+        log::error!(
+            "[Config] Skipping undecryptable credential row '{entity_id}' during load_app_config"
+        );
+    }
     for record in &records {
+        // ASR batch/streaming secrets stay runtime-only (injected by the runtime injectors);
+        // overlaying them here would let a re-save duplicate them as `asr_online` rows.
         if matches!(
             record.payload.category,
             CredentialCategory::LlmProvider
                 | CredentialCategory::LlmModel
                 | CredentialCategory::AsrOnline
-                | CredentialCategory::AsrBatch
-                | CredentialCategory::AsrStreaming
                 | CredentialCategory::MediaServer
                 | CredentialCategory::HttpApiServer
         ) {
@@ -129,10 +137,21 @@ pub async fn patch_device_config(
 pub fn list_credential_statuses(
     services: State<'_, DesktopServices>,
 ) -> Result<Vec<CredentialStatus>, String> {
-    services
+    let (statuses, failures) = services
         .credentials
-        .list_statuses_sync()
-        .map_err(|err| err.to_string())
+        .list_statuses_with_failures_sync()
+        .unwrap_or_else(|err| {
+            log::error!(
+                "[Config] Credential store unavailable while listing credential statuses: {err}"
+            );
+            (Vec::new(), Vec::new())
+        });
+    for entity_id in &failures {
+        log::error!(
+            "[Config] Skipping undecryptable credential row '{entity_id}' while listing credential statuses"
+        );
+    }
+    Ok(statuses)
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -265,75 +284,31 @@ async fn apply_device_config_runtime_effects(
     }
 }
 
+#[tauri::command]
+pub fn reset_local_credentials(services: State<'_, DesktopServices>) -> Result<usize, String> {
+    services
+        .credentials
+        .reset_all_sync()
+        .map_err(|err| err.to_string())
+}
+
 fn sync_credentials_from_legacy_app_config(
     services: &DesktopServices,
     config: &Value,
 ) -> Result<(), String> {
     let now_ms = SystemClock.now_ms().unwrap_or(0);
     let extracted = extract_config_credentials(config, now_ms);
-    let extracted_ids: std::collections::BTreeSet<&str> =
-        extracted.iter().map(|r| r.entity_id.as_str()).collect();
-
-    for record in &extracted {
-        services
-            .credentials
-            .upsert_record_sync(record)
-            .map_err(|err| err.to_string())?;
-    }
-
-    // Delete any existing credentials belonging to a section present in the saved config
-    // when the item or secret was cleared or removed from the snapshot.
-    if let Some(root) = config.as_object() {
-        let existing_statuses = services
-            .credentials
-            .list_statuses_sync()
-            .map_err(|err| err.to_string())?;
-        let has_llm = root.contains_key("llmSettings");
-        let has_asr = root.contains_key("asr");
-        let has_media_servers = root.contains_key("mediaServers")
-            || root.contains_key("media_servers")
-            || root.contains_key("embyApiKey")
-            || root.contains_key("emby_api_key")
-            || root.contains_key("embyToken")
-            || root.contains_key("emby_token");
-        let has_http_api =
-            root.contains_key("httpServerApiKey") || root.contains_key("http_server_api_key");
-
-        let present_media_server_ids: std::collections::HashSet<&str> = root
-            .get("mediaServers")
-            .or_else(|| root.get("media_servers"))
-            .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(|item| item.get("id").and_then(Value::as_str))
-                    .map(str::trim)
-                    .filter(|id| !id.is_empty())
-                    .collect()
+    let root = sona_core::config::unwrap_app_config_payload(config).as_object();
+    services
+        .credentials
+        .apply_extracted_snapshot_sync(&extracted, &|status| {
+            root.is_some_and(|root| {
+                sona_core::config::should_prune_config_credential(
+                    status.category,
+                    &status.target_id,
+                    root,
+                )
             })
-            .unwrap_or_default();
-
-        for status in existing_statuses {
-            if extracted_ids.contains(status.entity_id.as_str()) {
-                continue;
-            }
-            let belongs_to_present_section = match status.category {
-                CredentialCategory::LlmProvider | CredentialCategory::LlmModel => has_llm,
-                CredentialCategory::AsrOnline => has_asr,
-                CredentialCategory::MediaServer => {
-                    has_media_servers
-                        && !present_media_server_ids.contains(status.target_id.as_str())
-                }
-                CredentialCategory::HttpApiServer => has_http_api,
-                CredentialCategory::AsrBatch | CredentialCategory::AsrStreaming => false,
-            };
-            if belongs_to_present_section {
-                services
-                    .credentials
-                    .delete_sync(&status.entity_id)
-                    .map_err(|err| err.to_string())?;
-            }
-        }
-    }
-    Ok(())
+        })
+        .map_err(|err| err.to_string())
 }

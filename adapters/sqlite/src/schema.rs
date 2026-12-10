@@ -164,18 +164,34 @@ fn migrate_v18(tx: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
                 .query_row(
                     "SELECT config, updated_at FROM app_config WHERE id = 1",
                     [],
-                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+                    |row| {
+                        Ok((
+                            row.get::<_, rusqlite::types::Value>(0)?,
+                            row.get::<_, i64>(1)?,
+                        ))
+                    },
                 )
                 .optional()?
         {
-            let raw_value =
-                serde_json::from_str::<serde_json::Value>(&raw_json).map_err(|err| {
-                    rusqlite::Error::FromSqlConversionFailure(
-                        0,
-                        rusqlite::types::Type::Text,
-                        Box::new(err),
-                    )
-                })?;
+            let raw_value = match raw_json {
+                rusqlite::types::Value::Text(text) => {
+                    match serde_json::from_str::<serde_json::Value>(&text) {
+                        Ok(value) => value,
+                        Err(_) => {
+                            log::warn!(
+                                "[Schema] Skipping v18 layered backfill: app_config.config is not usable JSON"
+                            );
+                            return finish_v18_sync_cleanup(tx);
+                        }
+                    }
+                }
+                _ => {
+                    log::warn!(
+                        "[Schema] Skipping v18 layered backfill: app_config.config is not usable JSON"
+                    );
+                    return finish_v18_sync_cleanup(tx);
+                }
+            };
             let (portable, device) = match sona_core::config::split_flat_app_config(&raw_value) {
                 Ok(pair) => pair,
                 Err(_) => {
@@ -241,6 +257,10 @@ fn migrate_v18(tx: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
         }
     }
 
+    finish_v18_sync_cleanup(tx)
+}
+
+fn finish_v18_sync_cleanup(tx: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
     if has_table(tx, "sync_outbox")? {
         let mut stmt = tx.prepare_cached(
             "DELETE FROM sync_outbox
@@ -3091,5 +3111,109 @@ mod tests {
         assert_eq!(active_versions_left, 1);
 
         tx.commit().unwrap();
+    }
+
+    #[test]
+    fn schema_v18_tolerates_unparsable_legacy_app_config() {
+        let mut connection = rusqlite::Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch("ATTACH DATABASE ':memory:' AS analytics; PRAGMA foreign_keys = ON;")
+            .unwrap();
+        let tx = connection.transaction().unwrap();
+        migrate_v1(&tx).unwrap();
+        migrate_v2(&tx).unwrap();
+        migrate_v3(&tx).unwrap();
+        migrate_v4(&tx).unwrap();
+        migrate_v5(&tx).unwrap();
+        migrate_v6(&tx).unwrap();
+        migrate_v7(&tx).unwrap();
+        migrate_v8(&tx).unwrap();
+        migrate_v9(&tx).unwrap();
+        migrate_v10(&tx).unwrap();
+        migrate_v11(&tx).unwrap();
+        migrate_v12(&tx).unwrap();
+        migrate_v13(&tx).unwrap();
+        migrate_v14(&tx).unwrap();
+        migrate_v15(&tx).unwrap();
+        migrate_v16(&tx).unwrap();
+        migrate_v17(&tx).unwrap();
+        bootstrap_schema_version(&tx).unwrap();
+        tx.execute("INSERT INTO schema_version (version) VALUES (17)", [])
+            .unwrap();
+
+        tx.execute(
+            "INSERT INTO app_config (id, config, config_version, updated_at, http_server_enabled, http_server_api_key)
+             VALUES (1, '{', 10, 4242, 0, '')",
+            [],
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO sync_outbox (operation_id, entity_kind, entity_id, field_name, operation_json, created_at)
+             VALUES ('op-retired', '\"setting\"', 'app-config::language', 'value', '{}', 100)",
+            [],
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO sync_entity_versions (entity_kind, entity_id, field_name, operation_json, applied_to_domain, published)
+             VALUES ('\"setting\"', 'app-config::language', 'value', '{}', 1, 0)",
+            [],
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO sync_delete_snapshots (entity_kind, entity_id, snapshot_json, created_at)
+             VALUES ('\"setting\"', 'app-config::language', '{}', 100)",
+            [],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("sona.db");
+        let mut disk_conn = rusqlite::Connection::open(&db_path).unwrap();
+        let backup = rusqlite::backup::Backup::new(&connection, &mut disk_conn).unwrap();
+        backup
+            .run_to_completion(5, std::time::Duration::from_millis(10), None)
+            .unwrap();
+        drop(backup);
+        drop(disk_conn);
+
+        let db = Database::open(temp.path())
+            .expect("v18 migration must tolerate an unparsable legacy app_config row");
+        db.with_connection(|conn| {
+            let portable_rows: i64 = conn
+                .query_row("SELECT COUNT(*) FROM config_portable", [], |row| row.get(0))
+                .map_err(DatabaseError::QueryError)?;
+            let device_rows: i64 = conn
+                .query_row("SELECT COUNT(*) FROM config_device", [], |row| row.get(0))
+                .map_err(DatabaseError::QueryError)?;
+            let retired_outbox: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sync_outbox WHERE entity_id = 'app-config::language'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(DatabaseError::QueryError)?;
+            let retired_versions: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sync_entity_versions WHERE entity_id = 'app-config::language'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(DatabaseError::QueryError)?;
+            let retired_snapshots: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sync_delete_snapshots WHERE entity_id = 'app-config::language'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(DatabaseError::QueryError)?;
+            assert_eq!(portable_rows, 0);
+            assert_eq!(device_rows, 0);
+            assert_eq!(retired_outbox, 0);
+            assert_eq!(retired_versions, 0);
+            assert_eq!(retired_snapshots, 0);
+            Ok(())
+        })
+        .unwrap();
     }
 }

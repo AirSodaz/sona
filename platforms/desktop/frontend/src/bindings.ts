@@ -5721,4 +5721,8 @@ export type RustTauriCommandContractMap = {
 		args: { entityId: string };
 		result: void;
 	};
+	"reset_local_credentials": {
+		args: undefined;
+		result: number;
+	};
 };

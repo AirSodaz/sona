@@ -103,8 +103,13 @@ pub fn load_online_asr_config_for_app<R: tauri::Runtime>(
         crate::platform::database::try_sqlite_database(app).ok(),
     );
     if let (Some(cfg), Some(services)) = (config.as_mut(), app.try_state::<DesktopServices>())
-        && let Ok(records) = services.credentials.list_records_sync()
+        && let Ok((records, failures)) = services.credentials.list_records_with_failures_sync()
     {
+        for entity_id in &failures {
+            log::error!(
+                "[ApiServerConfig] Skipping undecryptable credential row '{entity_id}' while loading online ASR config"
+            );
+        }
         for record in &records {
             if matches!(
                 record.payload.category,
@@ -153,7 +158,7 @@ pub fn load_api_server_startup_settings_for_app<R: tauri::Runtime>(
     Ok(settings)
 }
 
-fn apply_http_api_server_credential_lookup(
+pub(crate) fn apply_http_api_server_credential_lookup(
     mut settings: ServeStartupSettings,
     lookup: Result<Option<std::collections::BTreeMap<String, String>>, String>,
 ) -> Result<ServeStartupSettings, String> {
@@ -171,10 +176,10 @@ fn apply_http_api_server_credential_lookup(
             }
             Ok(settings)
         }
-        Ok(None) => {
-            settings.config.api_key = None;
-            Ok(settings)
-        }
+        Ok(None) => Err(
+            "Refusing to start HTTP API server without authentication: no http_api_server::default credential."
+                .to_string(),
+        ),
         Err(err) => {
             if settings
                 .config
@@ -189,6 +194,17 @@ fn apply_http_api_server_credential_lookup(
                 Ok(settings)
             }
         }
+    }
+}
+
+pub(crate) fn ensure_start_api_key(api_key: &str) -> Result<(), String> {
+    if api_key.trim().is_empty() {
+        Err(
+            "Refusing to start HTTP API server without authentication: no API key configured."
+                .to_string(),
+        )
+    } else {
+        Ok(())
     }
 }
 
@@ -246,8 +262,13 @@ pub fn load_feature_llm_config_for_app<R: tauri::Runtime>(
     let database = crate::platform::database::try_sqlite_database(app).ok();
     let mut config = load_app_config_for_server_with_database(&provider, database)?;
     if let Some(services) = app.try_state::<DesktopServices>()
-        && let Ok(records) = services.credentials.list_records_sync()
+        && let Ok((records, failures)) = services.credentials.list_records_with_failures_sync()
     {
+        for entity_id in &failures {
+            log::error!(
+                "[ApiServerConfig] Skipping undecryptable credential row '{entity_id}' while loading feature LLM config"
+            );
+        }
         for record in &records {
             if matches!(
                 record.payload.category,
@@ -820,6 +841,46 @@ mod tests {
         assert!(
             apply_http_api_server_credential_lookup(disabled, Err("keyring locked".into())).is_ok()
         );
+
+        // A missing credential row must fail closed instead of starting unauthenticated.
+        let err = apply_http_api_server_credential_lookup(
+            ServeStartupSettings {
+                enabled: true,
+                ..Default::default()
+            },
+            Ok(None),
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("no http_api_server::default credential"),
+            "{err}"
+        );
+        assert!(
+            apply_http_api_server_credential_lookup(
+                ServeStartupSettings {
+                    enabled: false,
+                    ..Default::default()
+                },
+                Ok(None),
+            )
+            .is_ok(),
+            "disabled server must not require a credential"
+        );
+
+        // An existing credential still starts the server authenticated.
+        let enabled = ServeStartupSettings {
+            enabled: true,
+            ..Default::default()
+        };
+        let started = apply_http_api_server_credential_lookup(
+            enabled,
+            Ok(Some(std::collections::BTreeMap::from([(
+                "apiKey".to_string(),
+                "http-key".to_string(),
+            )]))),
+        )
+        .unwrap();
+        assert_eq!(started.config.api_key.as_deref(), Some("http-key"));
     }
 
     #[test]
@@ -846,5 +907,14 @@ mod tests {
         });
         let resolved = resolve_feature_llm_config_from_app_config(&cfg, "polish").unwrap();
         assert_eq!(resolved.api_key, "sk-model-specific");
+    }
+
+    #[test]
+    fn start_api_key_guard_rejects_empty_and_whitespace_keys() {
+        for api_key in ["", "   "] {
+            let error = ensure_start_api_key(api_key).unwrap_err();
+            assert!(error.contains("no API key configured"), "{error}");
+        }
+        assert!(ensure_start_api_key("k").is_ok());
     }
 }

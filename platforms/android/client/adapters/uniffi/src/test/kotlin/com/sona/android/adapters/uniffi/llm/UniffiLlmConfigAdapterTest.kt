@@ -70,7 +70,7 @@ class UniffiLlmConfigAdapterTest {
                 onLocalChange = { syncNotifications += 1 },
                 bindings = object : UniffiAppConfigBindings {
                     override fun loadConfigJson(appDataDir: String): String? = storedJson
-                    override fun saveConfigJson(appDataDir: String, configJson: String) {
+                    override suspend fun saveConfigJson(appDataDir: String, configJson: String) {
                         storedJson = configJson
                     }
                 },
@@ -199,7 +199,7 @@ class UniffiLlmConfigAdapterTest {
                 onLocalChange = {},
                 bindings = object : UniffiAppConfigBindings {
                     override fun loadConfigJson(appDataDir: String): String? = storedJson
-                    override fun saveConfigJson(appDataDir: String, configJson: String) {
+                    override suspend fun saveConfigJson(appDataDir: String, configJson: String) {
                         storedJson = configJson
                     }
                 },
@@ -269,7 +269,7 @@ class UniffiLlmConfigAdapterTest {
                 onLocalChange = {},
                 bindings = object : UniffiAppConfigBindings {
                     override fun loadConfigJson(appDataDir: String): String? = storedJson
-                    override fun saveConfigJson(appDataDir: String, configJson: String) {
+                    override suspend fun saveConfigJson(appDataDir: String, configJson: String) {
                         storedJson = configJson
                     }
                 },
@@ -294,7 +294,7 @@ class UniffiLlmConfigAdapterTest {
                 onLocalChange = {},
                 bindings = object : UniffiAppConfigBindings {
                     override fun loadConfigJson(appDataDir: String): String? = storedJson
-                    override fun saveConfigJson(appDataDir: String, configJson: String) {
+                    override suspend fun saveConfigJson(appDataDir: String, configJson: String) {
                         storedJson = configJson
                     }
                 },

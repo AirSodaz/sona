@@ -19,10 +19,18 @@ pub(super) fn load_config_with_asr_credentials(
         .load()
         .map_err(|e| format!("Failed to load config: {e}"))?
         .unwrap_or_else(|| serde_json::json!({}));
-    let records = services
+    let (records, failures) = services
         .credentials
-        .list_records_sync()
-        .map_err(|e| format!("Failed to load ASR credentials: {e}"))?;
+        .list_records_with_failures_sync()
+        .unwrap_or_else(|err| {
+            log::error!("[AsrConfig] Credential store unavailable while loading ASR config: {err}");
+            (Vec::new(), Vec::new())
+        });
+    for entity_id in &failures {
+        log::error!(
+            "[AsrConfig] Skipping undecryptable credential row '{entity_id}' while loading ASR config"
+        );
+    }
     for record in &records {
         if matches!(
             record.payload.category,

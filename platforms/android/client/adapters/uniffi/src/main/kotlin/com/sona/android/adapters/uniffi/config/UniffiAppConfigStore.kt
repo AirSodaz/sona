@@ -16,13 +16,14 @@ import uniffi.sona_uniffi_bind.saveAppConfigJson
 
 internal interface UniffiAppConfigBindings {
     fun loadConfigJson(appDataDir: String): String?
-    fun saveConfigJson(appDataDir: String, configJson: String)
+
+    suspend fun saveConfigJson(appDataDir: String, configJson: String)
 }
 
 internal object GeneratedUniffiAppConfigBindings : UniffiAppConfigBindings {
     override fun loadConfigJson(appDataDir: String): String? = loadAppConfigJson(appDataDir)
 
-    override fun saveConfigJson(appDataDir: String, configJson: String) =
+    override suspend fun saveConfigJson(appDataDir: String, configJson: String) =
         saveAppConfigJson(appDataDir, configJson)
 }
 

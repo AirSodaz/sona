@@ -10,7 +10,11 @@ import { useTranscriptSessionStore } from '../stores/transcriptSessionStore';
 import type { AppConfig } from '../types/config';
 import type { SyncActivityTrigger, SyncRunResult, SyncStatusSnapshot } from '../types/sync';
 import { logger } from '../utils/logger';
-import { setPersistedConfigBaseline } from './configPersistenceService';
+import {
+  flushConfigPersistence,
+  hasPendingConfigPersistence,
+  setPersistedConfigBaseline,
+} from './configPersistenceService';
 import { STORE_KEY_CONFIG, settingsStore } from './storageService';
 import { notifyRemoteSyncApplied, subscribeToSyncLocalChanges } from './syncLocalChangeBus';
 import { getSyncStatus, runSyncNow } from './syncOperations';
@@ -430,11 +434,16 @@ export class SyncRuntimeService {
       return;
     }
     try {
+      await flushConfigPersistence().catch((error) => {
+        logger.warn('[Sync] Failed to flush pending config before remote sync reload:', error);
+      });
       const config = await settingsStore.get<AppConfig>(STORE_KEY_CONFIG);
-      if (config) {
+      if (config && !hasPendingConfigPersistence()) {
         useConfigStore.getState().setConfig(config);
         setPersistedConfigBaseline(config);
-        await settingsStore.notifyExternalUpdate(STORE_KEY_CONFIG, config);
+        await settingsStore.notifyExternalUpdate(STORE_KEY_CONFIG, config, {
+          credentialsUpdated: true,
+        });
       }
     } catch (error) {
       logger.warn('[Sync] Failed to reload config after sync:', error);
