@@ -298,7 +298,7 @@ fn sync_credentials_from_legacy_app_config(
 ) -> Result<(), String> {
     let now_ms = SystemClock.now_ms().unwrap_or(0);
     let extracted = extract_config_credentials(config, now_ms);
-    let root = config.as_object();
+    let root = sona_core::config::unwrap_app_config_payload(config).as_object();
     services
         .credentials
         .apply_extracted_snapshot_sync(&extracted, &|status| {

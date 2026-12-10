@@ -54,37 +54,69 @@ export function isCredentialFieldKey(key: string): boolean {
   );
 }
 
-function stripSecretsRecursively(value: unknown): unknown {
-  if (Array.isArray(value)) {
-    return value.map(stripSecretsRecursively);
-  }
-  if (
+const CREDENTIAL_ID_MAP_KEYS = new Set(['providers', 'customProviders', 'models', 'online']);
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return (
     value !== null &&
     typeof value === 'object' &&
+    !Array.isArray(value) &&
     Object.getPrototypeOf(value) === Object.prototype
-  ) {
+  );
+}
+
+function stripSecretsRecursively(value: unknown, rootIsIdMap = false): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripSecretsRecursively(item, false));
+  }
+  if (isPlainRecord(value)) {
     const clean: Record<string, unknown> = {};
-    for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
-      if (isCredentialFieldKey(key) || val === undefined) {
+    for (const [key, val] of Object.entries(value)) {
+      if (val === undefined) {
         continue;
       }
-      clean[key] = stripSecretsRecursively(val);
+      if (!rootIsIdMap && (key === 'networkProxy' || key === 'network_proxy')) {
+        clean[key] = val;
+        continue;
+      }
+      if (!rootIsIdMap && key === 'asr' && isPlainRecord(val)) {
+        const cleanAsr: Record<string, unknown> = {};
+        for (const [asrKey, asrVal] of Object.entries(val)) {
+          if (asrVal === undefined) {
+            continue;
+          }
+          if (asrKey === 'providers' && isPlainRecord(asrVal)) {
+            const cleanProviders: Record<string, unknown> = {};
+            for (const [provKey, provVal] of Object.entries(asrVal)) {
+              if (provVal === undefined) {
+                continue;
+              }
+              cleanProviders[provKey] = stripSecretsRecursively(provVal, provKey === 'online');
+            }
+            cleanAsr.providers = cleanProviders;
+          } else {
+            cleanAsr[asrKey] = stripSecretsRecursively(asrVal, false);
+          }
+        }
+        clean[key] = cleanAsr;
+        continue;
+      }
+      if (!rootIsIdMap && CREDENTIAL_ID_MAP_KEYS.has(key) && isPlainRecord(val)) {
+        clean[key] = stripSecretsRecursively(val, true);
+        continue;
+      }
+      if (!rootIsIdMap && isCredentialFieldKey(key)) {
+        continue;
+      }
+      clean[key] = stripSecretsRecursively(val, false);
     }
     return clean;
   }
   return value;
 }
 
-export function stripSecretsFromConfigValue(value: unknown): unknown {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    return stripSecretsRecursively(value);
-  }
-  const obj = value as Record<string, unknown>;
-  const clean = stripSecretsRecursively(obj) as Record<string, unknown>;
-  if ('networkProxy' in obj && obj.networkProxy !== undefined) {
-    clean.networkProxy = obj.networkProxy;
-  }
-  return clean;
+export function stripSecretsFromConfigValue<T>(value: T, rootIsIdMap = false): T {
+  return stripSecretsRecursively(value, rootIsIdMap) as T;
 }
 
 /**

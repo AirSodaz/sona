@@ -4765,3 +4765,106 @@ fn same_device_same_ms_dictionary_and_unified_vocab_prefers_dictionary_content()
         "AuthoritativeTerm"
     );
 }
+
+#[test]
+fn record_credential_envelope_changes_with_timestamps_uses_record_time_clamped_to_now() {
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let repo = RealSqliteSyncRepository::initialize(
+        Arc::clone(&db),
+        Arc::new(FixedClock),
+        "device-a",
+        "vault-a",
+        SyncPresetV1::Full,
+    )
+    .unwrap();
+
+    repo.record_credential_envelope_changes_with_timestamps(
+        &[
+            (
+                "llm_provider::openai".to_string(),
+                "env-older".to_string(),
+                1_234,
+            ),
+            (
+                "llm_provider::anthropic".to_string(),
+                "env-future".to_string(),
+                9_999,
+            ),
+        ],
+        &[],
+        5_000,
+    )
+    .unwrap();
+
+    let pending = repo
+        .load_pending_operations(SyncPresetV1::Full, 32, usize::MAX)
+        .unwrap();
+    let openai_op = pending
+        .iter()
+        .find(|op| op.entity.id == "llm_provider::openai")
+        .unwrap();
+    let anthropic_op = pending
+        .iter()
+        .find(|op| op.entity.id == "llm_provider::anthropic")
+        .unwrap();
+    assert_eq!(openai_op.version.clock.physical_ms, 1_234);
+    assert_eq!(anthropic_op.version.clock.physical_ms, 5_000);
+}
+
+#[test]
+fn change_preset_content_to_full_materializes_cached_remote_config_versions() {
+    use sona_sqlite::SqliteUnifiedConfigAdapter;
+
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let content_scope = SyncScopeConfig::from_preset(SyncPresetV1::Content);
+    let repo = RealSqliteSyncRepository::initialize_with_scope(
+        Arc::clone(&db),
+        Arc::new(FixedClock),
+        "device-a",
+        "vault-a",
+        SyncPresetV1::Content,
+        &content_scope,
+    )
+    .unwrap();
+
+    let remote_op = SyncOperation {
+        operation_id: "op-remote-preset".to_string(),
+        source_device_id: "device-b".to_string(),
+        source_sequence: 1,
+        causal_context: SyncCausalContext::default(),
+        version: SyncVersion {
+            clock: HybridLogicalClock {
+                physical_ms: 800,
+                logical: 0,
+            },
+            device_id: "device-b".to_string(),
+            operation_id: "op-remote-preset".to_string(),
+        },
+        entity: SyncEntityKey {
+            kind: SyncEntityKind::Setting,
+            id: "app-config::polishPresetId".to_string(),
+        },
+        kind: SyncOperationKind::SetField {
+            field: "value".to_string(),
+            value: json!("meeting"),
+        },
+    };
+    repo.apply_remote_segment_with_scope(
+        &content_scope,
+        &SyncRemoteSegment {
+            device_id: "device-b".to_string(),
+            sequence: 1,
+            cipher_hash: "h-preset".to_string(),
+            operations: vec![remote_op],
+        },
+    )
+    .unwrap();
+
+    // Expanding Content -> Full must materialize previously cached remote setting instead
+    // of overwriting it with the local default.
+    repo.change_preset(SyncPresetV1::Full, false).unwrap();
+
+    let unified = SqliteUnifiedConfigAdapter::new(Arc::clone(&db), Arc::new(FixedClock));
+    let portable = unified.load_portable().unwrap();
+    assert_eq!(portable.text_processing.polish_preset_id, "meeting");
+}

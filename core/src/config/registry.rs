@@ -764,7 +764,11 @@ fn apply_llm_providers(portable: &mut PortableConfig, value: &Value) -> Result<(
                         &with_inline,
                         existing_providers_snapshot.as_ref(),
                     );
-                    preserve_unknown_entry_fields(existing_entry, &preserved)
+                    preserve_unknown_entry_fields(
+                        existing_entry,
+                        &preserved,
+                        KnownEntryFields::CustomProvider,
+                    )
                 }
                 "models" => {
                     let preserved = preserve_local_llm_models(
@@ -772,7 +776,11 @@ fn apply_llm_providers(portable: &mut PortableConfig, value: &Value) -> Result<(
                         &clean_incoming,
                         &local_provider_ids,
                     );
-                    preserve_unknown_entry_fields(existing_entry, &preserved)
+                    preserve_unknown_entry_fields(
+                        existing_entry,
+                        &preserved,
+                        KnownEntryFields::LlmModel,
+                    )
                 }
                 "modelOrder" => preserve_local_llm_model_order(
                     existing_entry,
@@ -799,9 +807,98 @@ fn apply_llm_providers(portable: &mut PortableConfig, value: &Value) -> Result<(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+enum KnownEntryFields {
+    LlmModel,
+    LlmModelMetadata,
+    CustomProvider,
+    GenericNested,
+}
+
+impl KnownEntryFields {
+    fn contains(self, key: &str) -> bool {
+        match self {
+            Self::LlmModel => matches!(
+                key,
+                "id" | "provider"
+                    | "model"
+                    | "source"
+                    | "metadata"
+                    | "metadataOverrides"
+                    | "temperature"
+                    | "reasoningEnabled"
+                    | "reasoningLevel"
+                    | "reasoningBudget"
+                    | "maxOutputTokens"
+                    | "displayName"
+                    | "description"
+                    | "enabled"
+                    | "apiPath"
+                    | "apiVersion"
+                    | "baseUrl"
+                    | "apiHost"
+                    | "strategy"
+            ),
+            Self::LlmModelMetadata => matches!(
+                key,
+                "displayName"
+                    | "inputPrice"
+                    | "outputPrice"
+                    | "cacheReadPrice"
+                    | "cacheWritePrice"
+                    | "contextWindow"
+                    | "maxOutputTokens"
+                    | "knowledgeCutoff"
+                    | "releaseDate"
+                    | "lastUpdated"
+                    | "inputModalities"
+                    | "outputModalities"
+                    | "supportsMultimodal"
+                    | "supportsTools"
+                    | "supportsReasoning"
+                    | "supportsTemperature"
+                    | "supportsStructuredOutput"
+                    | "supportsPromptCaching"
+                    | "metadataSources"
+                    | "reasoningMode"
+                    | "tokenLimitKey"
+                    | "supportedThinkingLevels"
+            ),
+            Self::CustomProvider => matches!(
+                key,
+                "id" | "name"
+                    | "strategy"
+                    | "createdAt"
+                    | "apiHost"
+                    | "apiPath"
+                    | "apiVersion"
+                    | "appId"
+                    | "apiRegion"
+                    | "baseUrl"
+                    | "description"
+            ),
+            Self::GenericNested => false,
+        }
+    }
+
+    fn child_kind(self, key: &str) -> Option<Self> {
+        match (self, key) {
+            (Self::LlmModel, "metadata") => Some(Self::LlmModelMetadata),
+            // User-cleared override flags must stay removed rather than merging from previous state.
+            (Self::LlmModel, "metadataOverrides") => None,
+            _ => Some(Self::GenericNested),
+        }
+    }
+}
+
 /// Keeps unknown (non-credential) fields that only the local entry carries when a remote payload
-/// replaces the same id. Ids absent from `merged` stay deleted.
-fn preserve_unknown_entry_fields(previous: &Value, merged: &Value) -> Value {
+/// replaces the same id. Known optional schema fields omitted by the remote payload and entries
+/// absent from `merged` stay cleared/deleted.
+fn preserve_unknown_entry_fields(
+    previous: &Value,
+    merged: &Value,
+    kind: KnownEntryFields,
+) -> Value {
     match (previous, merged) {
         (Value::Object(previous_map), Value::Object(merged_map)) => {
             let mut out = merged_map.clone();
@@ -810,7 +907,7 @@ fn preserve_unknown_entry_fields(previous: &Value, merged: &Value) -> Value {
                     continue;
                 };
                 if previous_entry.is_object() && next_entry.is_object() {
-                    *next_entry = merge_unknown_object_fields(previous_entry, next_entry);
+                    *next_entry = merge_unknown_object_fields(previous_entry, next_entry, kind);
                 }
             }
             Value::Object(out)
@@ -819,7 +916,7 @@ fn preserve_unknown_entry_fields(previous: &Value, merged: &Value) -> Value {
     }
 }
 
-fn merge_unknown_object_fields(previous: &Value, next: &Value) -> Value {
+fn merge_unknown_object_fields(previous: &Value, next: &Value, kind: KnownEntryFields) -> Value {
     match (previous, next) {
         (Value::Object(previous_map), Value::Object(next_map)) => {
             let mut out = next_map.clone();
@@ -829,15 +926,21 @@ fn merge_unknown_object_fields(previous: &Value, next: &Value) -> Value {
                 }
                 match out.get_mut(key) {
                     Some(next_value) => {
-                        if previous_value.is_object() && next_value.is_object() {
-                            *next_value = merge_unknown_object_fields(previous_value, next_value);
+                        if let Some(child_kind) = kind.child_kind(key)
+                            && previous_value.is_object()
+                            && next_value.is_object()
+                        {
+                            *next_value =
+                                merge_unknown_object_fields(previous_value, next_value, child_kind);
                         }
                     }
-                    None => {
+                    None if !kind.contains(key) => {
                         out.insert(key.clone(), previous_value.clone());
                     }
+                    None => {}
                 }
             }
+            out.retain(|_, value| !value.is_null());
             Value::Object(out)
         }
         _ => next.clone(),
@@ -1389,5 +1492,78 @@ mod tests {
         // An id missing from the remote payload is still deleted.
         (asr_entry.apply)(&mut cfg, &json!({ "online": {} })).unwrap();
         assert!(!cfg.asr_providers.online.contains_key("deepgram"));
+    }
+
+    #[test]
+    fn cleared_known_optional_llm_fields_do_not_resurrect_on_sync_apply() {
+        let mut cfg = PortableConfig::default();
+        cfg.llm_catalog.custom_providers = json!({
+            "custom-a": {
+                "id": "custom-a",
+                "name": "Custom A",
+                "strategy": "openai_compatible",
+                "createdAt": "2026-01-01T00:00:00Z",
+                "apiPath": "/v1/custom",
+                "extensionFlag": "keep-extension"
+            }
+        });
+        cfg.llm_catalog.models.insert(
+            "gpt-4o".to_string(),
+            json!({
+                "id": "gpt-4o",
+                "provider": "openai",
+                "model": "gpt-4o",
+                "temperature": 0.7,
+                "reasoningLevel": "high",
+                "localOnlyHint": "keep-me",
+                "metadata": {
+                    "displayName": "GPT-4o Old",
+                    "contextWindow": 128000,
+                    "customMetaExt": "keep-meta"
+                },
+                "metadataOverrides": {
+                    "contextWindow": true
+                }
+            }),
+        );
+
+        let llm_entry = find_portable_entry_by_key("llm.providers").unwrap();
+        (llm_entry.apply)(
+            &mut cfg,
+            &json!({
+                "customProviders": {
+                    "custom-a": {
+                        "id": "custom-a",
+                        "name": "Custom A",
+                        "strategy": "openai_compatible",
+                        "createdAt": "2026-01-01T00:00:00Z"
+                    }
+                },
+                "models": {
+                    "gpt-4o": {
+                        "id": "gpt-4o",
+                        "provider": "openai",
+                        "model": "gpt-4o",
+                        "localOnlyHint": null,
+                        "metadata": {},
+                        "metadataOverrides": {}
+                    }
+                }
+            }),
+        )
+        .unwrap();
+
+        let custom = &cfg.llm_catalog.custom_providers["custom-a"];
+        assert!(custom.get("apiPath").is_none());
+        assert_eq!(custom["extensionFlag"], json!("keep-extension"));
+
+        let model = &cfg.llm_catalog.models["gpt-4o"];
+        assert!(model.get("temperature").is_none());
+        assert!(model.get("reasoningLevel").is_none());
+        assert!(model.get("localOnlyHint").is_none());
+        assert!(model["metadata"].get("displayName").is_none());
+        assert!(model["metadata"].get("contextWindow").is_none());
+        assert_eq!(model["metadata"]["customMetaExt"], json!("keep-meta"));
+        assert_eq!(model["metadataOverrides"], json!({}));
     }
 }

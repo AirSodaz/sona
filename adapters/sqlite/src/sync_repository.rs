@@ -577,15 +577,20 @@ impl SqliteSyncRepository {
         }
         validate_preset_transition(current, next, confirm_shrink).map_err(sync_database_error)?;
         let shrinking = preset_rank(next) < preset_rank(current);
-        let now_ms = shrinking.then(|| self.clock.now_ms()).transpose()?;
+        let now_ms = self.clock.now_ms()?;
 
         self.db
             .with_rw_transaction(|transaction| {
-                let persisted_current = transaction.query_row(
-                    "SELECT preset FROM sync_state WHERE id = 1",
+                let (device_id, persisted_current_raw, current_scope_json): (
+                    String,
+                    String,
+                    Option<String>,
+                ) = transaction.query_row(
+                    "SELECT device_id, preset, scope_json FROM sync_state WHERE id = 1",
                     [],
-                    |row| parse_preset(row.get::<_, String>(0)?),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )?;
+                let persisted_current = parse_preset(persisted_current_raw.clone())?;
                 if persisted_current != current {
                     return Err(DatabaseError::Internal(
                         "SQLite sync preset changed concurrently; retry the operation.".to_string(),
@@ -600,13 +605,13 @@ impl SqliteSyncRepository {
                             transaction,
                             kind,
                             &entity_id,
-                            now_ms.expect("shrinking preset must have a timestamp"),
+                            now_ms,
                         )?;
                         tombstone_count += 1;
                     }
                 }
 
-                let prev_scope = SyncScopeConfig::from_preset(current);
+                let prev_scope = parse_scope_or_preset(persisted_current_raw, current_scope_json)?;
                 let next_scope = SyncScopeConfig::from_preset(next);
                 transaction.execute(
                     "UPDATE sync_state
@@ -619,19 +624,18 @@ impl SqliteSyncRepository {
                 )?;
 
                 if !shrinking {
-                    if current == SyncPresetV1::Content && next != SyncPresetV1::Content {
-                        crate::config_store::seed_sync_config_baseline_in_transaction(transaction)?;
-                    } else if current != SyncPresetV1::Content && next != SyncPresetV1::Content {
-                        crate::config_store::seed_missing_sync_config_baseline_in_transaction(
-                            transaction,
-                            &prev_scope,
-                        )?;
-                    }
-                    if current != SyncPresetV1::Full && next == SyncPresetV1::Full {
-                        crate::automation::seed_sync_automation_baseline_in_transaction(
-                            transaction,
-                        )?;
-                    }
+                    materialize_newly_enabled_remote_versions(
+                        transaction,
+                        &device_id,
+                        &prev_scope,
+                        &next_scope,
+                    )?;
+                    seed_missing_baseline_for_newly_enabled_scope(
+                        transaction,
+                        &prev_scope,
+                        &next_scope,
+                        now_ms,
+                    )?;
                 }
                 Ok(tombstone_count)
             })
@@ -806,19 +810,41 @@ impl SqliteSyncRepository {
         deletes: &[String],
         now_ms: u64,
     ) -> Result<(), SyncError> {
+        let timestamped_upserts: Vec<(String, String, u64)> = upserts
+            .iter()
+            .map(|(entity_id, envelope)| (entity_id.clone(), envelope.clone(), now_ms))
+            .collect();
+        self.record_credential_envelope_changes_with_timestamps(
+            &timestamped_upserts,
+            deletes,
+            now_ms,
+        )
+    }
+
+    pub fn record_credential_envelope_changes_with_timestamps(
+        &self,
+        upserts: &[(String, String, u64)],
+        deletes: &[String],
+        now_ms: u64,
+    ) -> Result<(), SyncError> {
         if upserts.is_empty() && deletes.is_empty() {
             return Ok(());
         }
         self.db
             .with_rw_transaction(|transaction| {
-                for (entity_id, envelope) in upserts {
+                for (entity_id, envelope, updated_at_ms) in upserts {
+                    let op_ts = if *updated_at_ms > 0 {
+                        (*updated_at_ms).min(now_ms)
+                    } else {
+                        now_ms
+                    };
                     record_local_field_change_in_transaction(
                         transaction,
                         SyncEntityKind::CredentialProfile,
                         entity_id,
                         "envelope",
                         Value::String(envelope.clone()),
-                        now_ms,
+                        op_ts,
                     )?;
                 }
                 for entity_id in deletes {
@@ -2463,6 +2489,17 @@ impl SyncLocalRepository for SqliteSyncRepository {
         now_ms: u64,
     ) -> Result<(), SyncError> {
         SqliteSyncRepository::record_credential_envelope_changes(self, upserts, deletes, now_ms)
+    }
+
+    fn record_credential_envelope_changes_with_timestamps(
+        &self,
+        upserts: &[(String, String, u64)],
+        deletes: &[String],
+        now_ms: u64,
+    ) -> Result<(), SyncError> {
+        SqliteSyncRepository::record_credential_envelope_changes_with_timestamps(
+            self, upserts, deletes, now_ms,
+        )
     }
 
     fn mark_credential_envelopes_applied(&self, entity_ids: &[String]) -> Result<(), SyncError> {

@@ -18,13 +18,25 @@ interface SettingUpdatePayload<T = unknown> {
   credentialsUpdated?: boolean;
 }
 
-async function emitSettingUpdated(key: string, value: unknown): Promise<void> {
+interface NotifyExternalUpdateOptions {
+  credentialsUpdated?: boolean;
+}
+
+async function emitSettingUpdated(
+  key: string,
+  value: unknown,
+  options?: NotifyExternalUpdateOptions
+): Promise<void> {
   const sanitizedValue = key === STORE_KEY_CONFIG ? stripSecretsFromConfigValue(value) : value;
-  await emit(APP_SETTING_UPDATED_EVENT, {
+  const payload: SettingUpdatePayload = {
     key,
     value: sanitizedValue,
     sourceId: LOCAL_SETTINGS_EMITTER_ID,
-  });
+  };
+  if (options?.credentialsUpdated) {
+    payload.credentialsUpdated = true;
+  }
+  await emit(APP_SETTING_UPDATED_EVENT, payload);
 }
 
 export const settingsStore = {
@@ -47,8 +59,12 @@ export const settingsStore = {
     await emitSettingUpdated(key, value);
   },
 
-  async notifyExternalUpdate(key: string, value: unknown): Promise<void> {
-    await emitSettingUpdated(key, value);
+  async notifyExternalUpdate(
+    key: string,
+    value: unknown,
+    options?: NotifyExternalUpdateOptions
+  ): Promise<void> {
+    await emitSettingUpdated(key, value, options);
   },
 
   async onKeyChange<T>(

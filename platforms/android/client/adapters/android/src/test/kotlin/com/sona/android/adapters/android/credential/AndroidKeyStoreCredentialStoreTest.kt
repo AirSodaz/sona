@@ -412,4 +412,38 @@ class AndroidKeyStoreCredentialStoreTest {
         )
         assertEquals("volc-snake-ak", store.asBatchCredentialRepository().load("volcengine-doubao")?.apiKey)
     }
+
+    @Test
+    fun `idempotent upsertLocalCredential returns true without bumping change counter and blank fields delete returning false`() =
+        runBlocking {
+            var localChanges = 0
+            val store = createStore("idempotent_upsert.preferences_pb") { localChanges += 1 }
+            val record = AppCredentialRecord(
+                entityId = "llm_provider::openai",
+                category = "llm_provider",
+                targetId = "openai",
+                fields = mapOf("apiKey" to "sk-same"),
+                updatedAtMs = 100L,
+            )
+
+            assertTrue(store.upsertLocalCredential(record))
+            val initialCounter = store.credentialChanges.first()
+            assertEquals(1L, initialCounter)
+            assertEquals(0, localChanges)
+
+            // Re-upserting identical fields must still return true so sync marks applied_to_domain = 1,
+            // while avoiding redundant writes or changeCounter bumps.
+            assertTrue(store.upsertLocalCredential(record.copy(updatedAtMs = 200L)))
+            assertEquals(initialCounter, store.credentialChanges.first())
+            assertEquals(0, localChanges)
+
+            // Blank-only fields delete the entry and return false.
+            assertFalse(
+                store.upsertLocalCredential(
+                    record.copy(fields = mapOf("apiKey" to "   "), updatedAtMs = 300L),
+                ),
+            )
+            assertNull(store.getFields("llm_provider", "openai"))
+            assertEquals(0, localChanges)
+        }
 }

@@ -34,6 +34,7 @@ const CREDENTIAL_MIGRATION_DONE_KEY: &str = "sona-credentials-migrated-v1";
 
 pub trait MasterKeyProvider: Send + Sync {
     fn load_or_create_master_key(&self) -> Result<[u8; 32], SyncError>;
+    fn invalidate_cache(&self) {}
 }
 
 #[derive(Clone)]
@@ -986,11 +987,22 @@ pub fn has_any_local_credentials_in_db<D: DatabasePort>(
     })
 }
 
-/// Deletes every sealed credential row without needing the master key.
+/// Deletes every sealed credential row without needing the master key,
+/// and marks synced credential envelopes as unapplied so the next sync cycle
+/// does not interpret the local wipe as user deletions across all devices.
 pub fn delete_all_local_credentials_in_db<D: DatabasePort>(
     db: &D,
 ) -> Result<usize, crate::DatabaseError> {
-    db.with_rw_transaction(|tx| Ok(tx.execute("DELETE FROM local_credentials", [])?))
+    db.with_rw_transaction(|tx| {
+        let deleted = tx.execute("DELETE FROM local_credentials", [])?;
+        tx.execute(
+            "UPDATE sync_entity_versions
+             SET applied_to_domain = 0
+             WHERE entity_kind = '\"credential_profile\"'",
+            [],
+        )?;
+        Ok(deleted)
+    })
 }
 
 pub(crate) fn mark_migration_done_conn(conn: &Connection) -> Result<(), crate::DatabaseError> {
@@ -1698,5 +1710,44 @@ mod tests {
 
         assert_eq!(delete_all_local_credentials_in_db(db.as_ref()).unwrap(), 2);
         assert!(store.list_records_sync().unwrap().is_empty());
+    }
+
+    #[test]
+    fn delete_all_local_credentials_marks_synced_envelopes_unapplied() {
+        let (db, store) = test_store([7_u8; 32]);
+        let mut fields = BTreeMap::new();
+        fields.insert("apiKey".to_string(), "sk-secret".to_string());
+        store
+            .set_fields_sync(CredentialCategory::LlmProvider, "openai", fields, 1_000)
+            .unwrap();
+
+        db.with_rw_transaction(|tx| {
+            tx.execute(
+                "INSERT INTO sync_entity_versions (
+                    entity_kind, entity_id, field_name, operation_json, applied_to_domain
+                 ) VALUES (
+                    '\"credential_profile\"', 'llm_provider::openai', 'envelope', '{}', 1
+                 )",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        assert_eq!(delete_all_local_credentials_in_db(db.as_ref()).unwrap(), 1);
+        assert!(store.list_records_sync().unwrap().is_empty());
+
+        let applied: i64 = db
+            .with_connection(|conn| {
+                Ok(conn.query_row(
+                    "SELECT applied_to_domain
+                     FROM sync_entity_versions
+                     WHERE entity_kind = '\"credential_profile\"' AND entity_id = 'llm_provider::openai'",
+                    [],
+                    |row| row.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(applied, 0);
     }
 }

@@ -192,13 +192,22 @@ class AndroidKeyStoreCredentialStore internal constructor(
         val rawTarget = record.targetId.trim().takeIf { it.isNotEmpty() }
             ?: parsed?.targetId
             ?: return false
-        return setFields(
+        val canonical = canonicalEntity(rawCategory, rawTarget) ?: return false
+        val cleaned = cleanFields(record.fields)
+        if (cleaned.isEmpty()) {
+            deleteEntity(canonical.entityId, notifyLocalChange = false)
+            return false
+        }
+        setFields(
             category = rawCategory,
             targetId = rawTarget,
-            fields = record.fields,
+            fields = cleaned,
             updatedAtMs = record.updatedAtMs,
             notifyLocalChange = false,
         )
+        // SyncCredentialStorePort contract requires true whenever the record is reflected
+        // locally (even when matching fields mean no rewrite was needed).
+        return true
     }
 
     override suspend fun deleteLocalCredential(entityId: String) {

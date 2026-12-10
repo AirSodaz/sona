@@ -194,6 +194,7 @@ fn apply_backup_restore(
     dataset: &BackupRestoreDataset,
     prepared: &PreparedBackupRestore,
 ) -> Result<(), DatabaseError> {
+    tx.execute("DELETE FROM sync_state", [])?;
     tx.execute("DELETE FROM sync_outbox", [])?;
     tx.execute("DELETE FROM sync_entity_versions", [])?;
     tx.execute("DELETE FROM sync_delete_snapshots", [])?;

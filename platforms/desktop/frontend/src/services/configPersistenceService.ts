@@ -252,8 +252,8 @@ function deepEqual(a: unknown, b: unknown): boolean {
   return false;
 }
 
-function stripSecretsFromValue(value: unknown): unknown {
-  return stripSecretsFromConfigValue(value);
+function stripSecretsFromValue(value: unknown, rootIsIdMap = false): unknown {
+  return stripSecretsFromConfigValue(value, rootIsIdMap);
 }
 
 function extractSecretFields(obj: Record<string, unknown>): Record<string, string> {
@@ -289,6 +289,23 @@ function extractCredentials(config: AppConfig): Map<string, CredentialEntry> {
       for (const [providerId, providerVal] of Object.entries(raw.llmSettings.providers)) {
         if (isPlainObject(providerVal)) {
           addCredentialEntry(map, 'llm_provider', providerId, extractSecretFields(providerVal));
+        }
+      }
+    }
+    if (isPlainObject(raw.llmSettings.customProviders)) {
+      for (const [providerId, providerVal] of Object.entries(raw.llmSettings.customProviders)) {
+        if (isPlainObject(providerVal)) {
+          const targetId =
+            typeof providerVal.id === 'string' && providerVal.id.trim().length > 0
+              ? providerVal.id
+              : providerId;
+          addCredentialEntry(map, 'llm_provider', targetId, extractSecretFields(providerVal));
+        }
+      }
+    } else if (Array.isArray(raw.llmSettings.customProviders)) {
+      for (const providerVal of raw.llmSettings.customProviders) {
+        if (isPlainObject(providerVal) && typeof providerVal.id === 'string') {
+          addCredentialEntry(map, 'llm_provider', providerVal.id, extractSecretFields(providerVal));
         }
       }
     }
@@ -372,9 +389,13 @@ function extractSanitizedLlmCatalog(
     return undefined;
   }
   const catalog: Record<string, unknown> = {};
+  const idMapKeys = new Set(['providers', 'customProviders', 'models']);
   for (const key of ['providers', 'customProviders', 'models', 'modelOrder']) {
     if (llmSettings[key] !== undefined) {
-      catalog[key] = stripSecretsFromValue(llmSettings[key]);
+      catalog[key] = stripSecretsFromValue(
+        llmSettings[key],
+        idMapKeys.has(key) && isPlainObject(llmSettings[key])
+      );
     }
   }
   return catalog as LlmCatalogPortableConfig_Deserialize;
@@ -555,8 +576,8 @@ function diffConfigsForPersistence(baseline: AppConfig, next: AppConfig): Persis
       };
     }
   }
-  const prevOnlineAsr = stripSecretsFromValue(prevAsrProviders.online);
-  const nextOnlineAsr = stripSecretsFromValue(nextAsrProviders.online);
+  const prevOnlineAsr = stripSecretsFromValue(prevAsrProviders.online, true);
+  const nextOnlineAsr = stripSecretsFromValue(nextAsrProviders.online, true);
   if (!deepEqual(prevOnlineAsr, nextOnlineAsr)) {
     portablePatch.asrProviders = {
       online: (isPlainObject(nextOnlineAsr) ? nextOnlineAsr : {}) as Record<
@@ -755,6 +776,11 @@ export function mergeExternalConfigPreservingCredentials(
     const nextLlm: Record<string, unknown> = { ...curLlm, ...incLlm };
     if (incLlm.providers !== undefined) {
       nextLlm.providers = mergeCredentialFieldsByKey(curLlm.providers, incLlm.providers);
+    }
+    if (incLlm.customProviders !== undefined) {
+      nextLlm.customProviders = Array.isArray(incLlm.customProviders)
+        ? mergeCredentialFieldsById(curLlm.customProviders, incLlm.customProviders)
+        : mergeCredentialFieldsByKey(curLlm.customProviders, incLlm.customProviders);
     }
     if (incLlm.models !== undefined) {
       nextLlm.models = mergeCredentialFieldsByKey(curLlm.models, incLlm.models);

@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { useConfigStore } from '../../stores/configStore';
+import { DEFAULT_CONFIG, useConfigStore } from '../../stores/configStore';
 import { useSyncStatusStore } from '../../stores/syncStatusStore';
 import type { SyncStatusSnapshot } from '../../types/sync';
+import { scheduleConfigPersistence, setPersistedConfigBaseline } from '../configPersistenceService';
+import { STORE_KEY_CONFIG, settingsStore } from '../storageService';
 import { syncRuntimeService } from '../syncRuntimeService';
 import {
   notifySyncLocalChangeForCommand,
@@ -70,6 +72,11 @@ vi.mock('../syncOperations', () => ({
 
 vi.mock('../../utils/logger', () => ({
   logger: { warn: vi.fn(), error: vi.fn() },
+}));
+
+vi.mock('../tauri/platform/events', () => ({
+  emit: vi.fn().mockResolvedValue(undefined),
+  listen: vi.fn().mockResolvedValue(() => {}),
 }));
 
 const IDLE_STATUS: SyncStatusSnapshot = {
@@ -396,5 +403,54 @@ describe('syncRuntimeService', () => {
     testContext.runNow.mockClear();
     await vi.advanceTimersByTimeAsync(120_000);
     expect(testContext.runNow).not.toHaveBeenCalled();
+  });
+
+  it('flushes pending config persistence before reloading remote sync config and notifies credentialsUpdated', async () => {
+    const callOrder: string[] = [];
+    const loadedConfig = { ...DEFAULT_CONFIG, language: 'fr' };
+    const setSpy = vi.spyOn(settingsStore, 'set').mockImplementation(async () => {
+      callOrder.push('flush-set');
+    });
+    const getSpy = vi.spyOn(settingsStore, 'get').mockImplementation(async () => {
+      callOrder.push('reload-get');
+      return loadedConfig as any;
+    });
+    const notifySpy = vi.spyOn(settingsStore, 'notifyExternalUpdate').mockResolvedValue(undefined);
+
+    setPersistedConfigBaseline(null);
+    scheduleConfigPersistence({ ...DEFAULT_CONFIG, theme: 'dark' });
+
+    await syncRuntimeService.notifySyncResultApplied({ appliedOperationCount: 1 });
+
+    expect(callOrder).toEqual(['flush-set', 'reload-get']);
+    expect(useConfigStore.getState().config.language).toBe('fr');
+    expect(notifySpy).toHaveBeenCalledWith(STORE_KEY_CONFIG, loadedConfig, {
+      credentialsUpdated: true,
+    });
+
+    setSpy.mockRestore();
+    getSpy.mockRestore();
+    notifySpy.mockRestore();
+  });
+
+  it('does not overwrite newly scheduled local edits when sync config reload finishes later', async () => {
+    const setSpy = vi.spyOn(settingsStore, 'set').mockResolvedValue(undefined);
+    const getSpy = vi.spyOn(settingsStore, 'get').mockImplementation(async () => {
+      scheduleConfigPersistence({ ...DEFAULT_CONFIG, theme: 'dark' });
+      return { ...DEFAULT_CONFIG, language: 'fr' } as any;
+    });
+    const notifySpy = vi.spyOn(settingsStore, 'notifyExternalUpdate').mockResolvedValue(undefined);
+
+    useConfigStore.getState().setConfig({ ...DEFAULT_CONFIG, theme: 'dark' });
+    await syncRuntimeService.notifySyncResultApplied({ appliedOperationCount: 1 });
+
+    expect(useConfigStore.getState().config.theme).toBe('dark');
+    expect(notifySpy).not.toHaveBeenCalled();
+
+    // Flush leftover timer cleanly before finishing test.
+    await vi.advanceTimersByTimeAsync(600);
+    setSpy.mockRestore();
+    getSpy.mockRestore();
+    notifySpy.mockRestore();
   });
 });
