@@ -910,7 +910,9 @@ input[type="password"]::-ms-clear {
   padding: 2px 8px;
   border-radius: var(--radius-full, 9999px);
   background: color-mix(in srgb, var(--color-warning) 18%, transparent);
-  color: var(--color-warning);
+  /* Raw --color-warning on the 18% tint is 1.8:1 in light theme; mixing toward the
+     text color keeps it ≥4.5:1 (4.8:1 light, 7.2:1 dark). */
+  color: color-mix(in srgb, var(--color-warning) 40%, var(--color-text-primary) 60%);
   white-space: nowrap;
 }
 

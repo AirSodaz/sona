@@ -957,7 +957,7 @@ export function SyncSetupPanel({
             )}
 
             {storageStep === 'configure' && (
-              <div className="sync-setup-footer" style={{ paddingTop: '14px' }}>
+              <div className="sync-setup-footer">
                 {validationError && (
                   <div
                     className="sync-banner-box is-warning"

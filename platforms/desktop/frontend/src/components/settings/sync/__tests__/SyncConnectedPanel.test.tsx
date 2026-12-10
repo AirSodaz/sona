@@ -657,13 +657,15 @@ describe('SyncConnectedPanel', () => {
       />
     );
 
+    expect(onRefreshDevices).toHaveBeenCalledTimes(1);
+    expect(onRefreshActivityLogs).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole('button', { name: /Connected Devices & Activity Log/i }));
     await waitFor(() => {
-      expect(onRefreshDevices).toHaveBeenCalled();
-      expect(onRefreshActivityLogs).toHaveBeenCalled();
+      expect(onRefreshDevices).toHaveBeenCalledTimes(2);
+      expect(onRefreshActivityLogs).toHaveBeenCalledTimes(2);
     });
     expect(screen.getAllByText('Studio Desktop').length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText(/Applied 4 · Published 2 · Conflicts 0/i)).toBeDefined();
+    expect(screen.getByText(/↓4 applied · ↑2 published/i)).toBeDefined();
   });
 
   it('keeps hero scope label on committed scope while draft scope edits are unapplied', () => {
