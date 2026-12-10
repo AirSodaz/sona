@@ -24,7 +24,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 serde_with = { workspace = true }
 regex = { workspace = true }
-specta = { workspace = true, optional = true, features = ["derive", "serde_json"] }
+specta = { workspace = true, optional = true, features = ["derive", "serde_json1"] }
 specta-typescript = { workspace = true, optional = true }
 rubato = { workspace = true }
 symphonia = { workspace = true }

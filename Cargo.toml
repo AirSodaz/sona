@@ -119,9 +119,9 @@ sha2 = "0.11"
 shlex = "2.0"
 sherpa-onnx = { version = "=2.0.4", default-features = false, features = ["shared"] }
 sherpa-onnx-sys = { version = "=2.0.4", default-features = false, features = ["shared"] }
-specta = { version = "=2.0.0-rc.28" }
-specta-serde = "0.0.15"
-specta-typescript = "0.0.15"
+specta = { version = "=2.0.0-rc.29" }
+specta-serde = "0.0.16"
+specta-typescript = "0.0.16"
 strum = { version = "0.28", features = ["derive"] }
 symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "aac", "isomp4", "flac", "wav", "vorbis", "ogg", "pcm", "mkv", "adpcm", "alac"] }
 tar = "0.4"
