@@ -986,6 +986,13 @@ pub fn has_any_local_credentials_in_db<D: DatabasePort>(
     })
 }
 
+/// Deletes every sealed credential row without needing the master key.
+pub fn delete_all_local_credentials_in_db<D: DatabasePort>(
+    db: &D,
+) -> Result<usize, crate::DatabaseError> {
+    db.with_rw_transaction(|tx| Ok(tx.execute("DELETE FROM local_credentials", [])?))
+}
+
 pub(crate) fn mark_migration_done_conn(conn: &Connection) -> Result<(), crate::DatabaseError> {
     conn.execute(
         "INSERT INTO app_settings (key, value) VALUES (?1, 'true')
@@ -1662,5 +1669,34 @@ mod tests {
             merged.get("accessKey").map(String::as_str),
             Some("volc-access")
         );
+    }
+
+    #[test]
+    fn delete_all_local_credentials_needs_no_master_key() {
+        let (db, store) = test_store([7_u8; 32]);
+        for (idx, (category, target_id)) in [
+            (CredentialCategory::LlmProvider, "openai"),
+            (CredentialCategory::AsrOnline, "deepgram"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut fields = BTreeMap::new();
+            fields.insert("apiKey".to_string(), format!("secret-{idx}"));
+            store
+                .set_fields_sync(category, target_id, fields, 1_000 + idx as u64)
+                .unwrap();
+        }
+        assert_eq!(store.list_records_sync().unwrap().len(), 2);
+
+        // A different master key cannot decrypt the rows, yet the reset still works.
+        let wrong_key_store = SqliteLocalCredentialStore::new(
+            Arc::clone(&db),
+            Arc::new(StaticMasterKeyProvider([9_u8; 32])),
+        );
+        assert!(wrong_key_store.list_records_sync().is_err());
+
+        assert_eq!(delete_all_local_credentials_in_db(db.as_ref()).unwrap(), 2);
+        assert!(store.list_records_sync().unwrap().is_empty());
     }
 }

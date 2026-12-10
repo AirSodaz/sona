@@ -1,5 +1,6 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
+import * as configPersistenceService from '../../services/configPersistenceService';
 import { historyService } from '../../services/historyService';
 import {
   APP_SETTING_UPDATED_EVENT,
@@ -640,5 +641,68 @@ describe('useAgentControlSync', () => {
       expect(useConfigStore.getState().config.httpServerApiKey).toBe('authoritative-secret');
     });
     getSpy.mockRestore();
+  });
+
+  it('does not reload when the flush rejects', async () => {
+    flushConfigPersistenceMock.mockRejectedValueOnce(new Error('boom'));
+    const getSpy = vi.spyOn(settingsStore, 'get').mockResolvedValue({
+      ...DEFAULT_CONFIG,
+      httpServerApiKey: 'authoritative-secret',
+    } as never);
+    const configBefore = useConfigStore.getState().config;
+
+    renderHook(() => useAgentControlSync());
+    await waitFor(() => {
+      expect(listeners.has(APP_SETTING_UPDATED_EVENT)).toBe(true);
+    });
+
+    await act(async () => {
+      await listeners.get(APP_SETTING_UPDATED_EVENT)?.({
+        payload: {
+          key: STORE_KEY_CONFIG,
+          value: { httpServerApiKey: '' },
+          credentialsUpdated: true,
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(flushConfigPersistenceMock).toHaveBeenCalledTimes(1);
+    });
+    expect(getSpy).not.toHaveBeenCalled();
+    expect(useConfigStore.getState().config).toBe(configBefore);
+    getSpy.mockRestore();
+  });
+
+  it('does not overwrite an edit made while the reload is in flight', async () => {
+    const pendingSpy = vi
+      .spyOn(configPersistenceService, 'hasPendingConfigPersistence')
+      .mockReturnValue(true);
+    const getSpy = vi.spyOn(settingsStore, 'get').mockResolvedValueOnce({
+      ...DEFAULT_CONFIG,
+      httpServerApiKey: 'authoritative-secret',
+    } as never);
+
+    renderHook(() => useAgentControlSync());
+    await waitFor(() => {
+      expect(listeners.has(APP_SETTING_UPDATED_EVENT)).toBe(true);
+    });
+
+    await act(async () => {
+      await listeners.get(APP_SETTING_UPDATED_EVENT)?.({
+        payload: {
+          key: STORE_KEY_CONFIG,
+          value: { httpServerApiKey: '' },
+          credentialsUpdated: true,
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(getSpy).toHaveBeenCalledWith(STORE_KEY_CONFIG);
+    });
+    expect(useConfigStore.getState().config.httpServerApiKey).not.toBe('authoritative-secret');
+    getSpy.mockRestore();
+    pendingSpy.mockRestore();
   });
 });

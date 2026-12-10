@@ -254,6 +254,17 @@ impl DesktopCredentialStore {
         Ok(context.local_credential_store(Arc::clone(&self.key_provider)))
     }
 
+    /// Recovery path when the keyring entry is gone: drops every sealed row so a fresh
+    /// master key can be generated on the next read.
+    pub fn reset_all_sync(&self) -> Result<usize, SyncError> {
+        let db = self
+            .sqlite
+            .current_database()
+            .map_err(SyncError::LocalRepository)?;
+        sona_sqlite::delete_all_local_credentials_in_db(db.as_ref())
+            .map_err(|err| SyncError::LocalRepository(err.to_string()))
+    }
+
     pub fn list_statuses_sync(&self) -> Result<Vec<CredentialStatus>, SyncError> {
         self.store()?.list_statuses_sync()
     }

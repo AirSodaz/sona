@@ -316,6 +316,7 @@ pub async fn start_api_server(
     ip_whitelist: String,
     gpu_acceleration: String,
 ) -> Result<String, String> {
+    crate::platform::api_server_config::ensure_start_api_key(&api_key)?;
     let runtime_dirs =
         crate::platform::api_server_runtime::resolve_api_server_runtime_dirs_for_app(&app)?;
     let temp_dir = runtime_dirs.temp_dir;

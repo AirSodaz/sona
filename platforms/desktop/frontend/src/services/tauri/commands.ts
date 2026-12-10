@@ -306,6 +306,7 @@ export const TauriCommand = {
     getFields: 'get_credential_fields',
     setFields: 'set_credential_fields',
     delete: 'delete_credential',
+    reset: 'reset_local_credentials',
   },
 } as const;
 

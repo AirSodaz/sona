@@ -25,6 +25,10 @@ export async function deleteCredential(entityId: string): Promise<void> {
   await invokeTauri(TauriCommand.credentials.delete, { entityId });
 }
 
+export async function resetLocalCredentials(): Promise<number> {
+  return invokeTauri(TauriCommand.credentials.reset);
+}
+
 /**
  * Mirrors `core::config::credentials::is_credential_field_key` so frontend secret extraction
  * classifies the exact same keys as Rust Core.

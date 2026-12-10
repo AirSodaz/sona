@@ -197,6 +197,17 @@ pub(crate) fn apply_http_api_server_credential_lookup(
     }
 }
 
+pub(crate) fn ensure_start_api_key(api_key: &str) -> Result<(), String> {
+    if api_key.trim().is_empty() {
+        Err(
+            "Refusing to start HTTP API server without authentication: no API key configured."
+                .to_string(),
+        )
+    } else {
+        Ok(())
+    }
+}
+
 pub fn load_ffmpeg_path(provider: &dyn PathPort) -> Option<String> {
     load_app_config_for_server(provider).and_then(|config| {
         let custom_path = config
@@ -896,5 +907,14 @@ mod tests {
         });
         let resolved = resolve_feature_llm_config_from_app_config(&cfg, "polish").unwrap();
         assert_eq!(resolved.api_key, "sk-model-specific");
+    }
+
+    #[test]
+    fn start_api_key_guard_rejects_empty_and_whitespace_keys() {
+        for api_key in ["", "   "] {
+            let error = ensure_start_api_key(api_key).unwrap_err();
+            assert!(error.contains("no API key configured"), "{error}");
+        }
+        assert!(ensure_start_api_key("k").is_ok());
     }
 }

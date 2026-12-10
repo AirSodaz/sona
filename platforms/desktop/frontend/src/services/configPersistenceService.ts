@@ -687,7 +687,8 @@ function mergeCredentialFieldsById(currentList: unknown, incomingList: unknown):
 
 function hasNonEmptyCredentialField(entry: Record<string, unknown>): boolean {
   return Object.entries(entry).some(
-    ([key, value]) => isCredentialFieldKey(key) && typeof value === 'string' && value.length > 0
+    ([key, value]) =>
+      isCredentialFieldKey(key) && typeof value === 'string' && value.trim().length > 0
   );
 }
 

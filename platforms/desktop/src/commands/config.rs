@@ -20,10 +20,10 @@ pub fn load_app_config(services: State<'_, DesktopServices>) -> Result<Option<Va
     let (records, failures) = services
         .credentials
         .list_records_with_failures_sync()
-        .map_err(|err| {
-            log::error!("[Config] Failed to load local credentials during load_app_config: {err}");
-            err.to_string()
-        })?;
+        .unwrap_or_else(|err| {
+            log::error!("[Config] Credential store unavailable during load_app_config: {err}");
+            (Vec::new(), Vec::new())
+        });
     for entity_id in &failures {
         log::error!(
             "[Config] Skipping undecryptable credential row '{entity_id}' during load_app_config"
@@ -140,7 +140,12 @@ pub fn list_credential_statuses(
     let (statuses, failures) = services
         .credentials
         .list_statuses_with_failures_sync()
-        .map_err(|err| err.to_string())?;
+        .unwrap_or_else(|err| {
+            log::error!(
+                "[Config] Credential store unavailable while listing credential statuses: {err}"
+            );
+            (Vec::new(), Vec::new())
+        });
     for entity_id in &failures {
         log::error!(
             "[Config] Skipping undecryptable credential row '{entity_id}' while listing credential statuses"
@@ -279,66 +284,12 @@ async fn apply_device_config_runtime_effects(
     }
 }
 
-fn should_prune_credential(
-    status: &CredentialStatus,
-    root: &serde_json::Map<String, Value>,
-) -> bool {
-    let has_llm = root.contains_key("llmSettings");
-    let has_asr = root.contains_key("asr");
-    let has_media_servers = root.contains_key("mediaServers")
-        || root.contains_key("media_servers")
-        || root.contains_key("embyApiKey")
-        || root.contains_key("emby_api_key")
-        || root.contains_key("embyToken")
-        || root.contains_key("emby_token");
-    let has_http_api =
-        root.contains_key("httpServerApiKey") || root.contains_key("http_server_api_key");
-
-    fn id_set(value: Option<&Value>) -> std::collections::BTreeSet<&str> {
-        value
-            .and_then(Value::as_object)
-            .map(|map| {
-                map.keys()
-                    .map(|key| key.trim())
-                    .filter(|key| !key.is_empty())
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    let present_llm_provider_ids =
-        id_set(root.get("llmSettings").and_then(|llm| llm.get("providers")));
-    let present_llm_model_ids = id_set(root.get("llmSettings").and_then(|llm| llm.get("models")));
-    let present_asr_online_ids = id_set(
-        root.get("asr")
-            .and_then(|asr| asr.get("providers"))
-            .and_then(|providers| providers.get("online")),
-    );
-    let present_media_server_ids: std::collections::BTreeSet<&str> = root
-        .get("mediaServers")
-        .or_else(|| root.get("media_servers"))
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| item.get("id").and_then(Value::as_str))
-                .map(str::trim)
-                .filter(|id| !id.is_empty())
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let target_id = status.target_id.trim();
-    match status.category {
-        CredentialCategory::LlmProvider => has_llm && !present_llm_provider_ids.contains(target_id),
-        CredentialCategory::LlmModel => has_llm && !present_llm_model_ids.contains(target_id),
-        CredentialCategory::AsrOnline => has_asr && !present_asr_online_ids.contains(target_id),
-        CredentialCategory::MediaServer => {
-            has_media_servers && !present_media_server_ids.contains(target_id)
-        }
-        CredentialCategory::HttpApiServer => has_http_api,
-        CredentialCategory::AsrBatch | CredentialCategory::AsrStreaming => false,
-    }
+#[tauri::command]
+pub fn reset_local_credentials(services: State<'_, DesktopServices>) -> Result<usize, String> {
+    services
+        .credentials
+        .reset_all_sync()
+        .map_err(|err| err.to_string())
 }
 
 fn sync_credentials_from_legacy_app_config(
@@ -351,95 +302,13 @@ fn sync_credentials_from_legacy_app_config(
     services
         .credentials
         .apply_extracted_snapshot_sync(&extracted, &|status| {
-            root.is_some_and(|root| should_prune_credential(status, root))
+            root.is_some_and(|root| {
+                sona_core::config::should_prune_config_credential(
+                    status.category,
+                    &status.target_id,
+                    root,
+                )
+            })
         })
         .map_err(|err| err.to_string())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn status(category: CredentialCategory, target_id: &str) -> CredentialStatus {
-        CredentialStatus {
-            entity_id: category.entity_id(target_id),
-            category,
-            target_id: target_id.to_string(),
-            configured: true,
-            field_keys: vec!["apiKey".to_string()],
-            updated_at_ms: 0,
-        }
-    }
-
-    #[test]
-    fn prune_predicate_keeps_present_ids_without_secrets() {
-        let root = serde_json::json!({
-            "llmSettings": {
-                "providers": { "openai": { "apiHost": "https://api.openai.com/v1" } },
-                "models": { "gpt-4o": { "provider": "openai", "model": "gpt-4o" } }
-            },
-            "asr": { "providers": { "online": { "deepgram": { "model": "nova-2" } } } },
-            "mediaServers": [{ "id": "srv-1", "name": "Home", "serverType": "emby", "serverUrl": "https://emby.local" }]
-        });
-        let root = root.as_object().unwrap();
-
-        // Present without an apiKey: the stored secret must survive.
-        assert!(!should_prune_credential(
-            &status(CredentialCategory::LlmProvider, "openai"),
-            root
-        ));
-        assert!(!should_prune_credential(
-            &status(CredentialCategory::LlmModel, "gpt-4o"),
-            root
-        ));
-        assert!(!should_prune_credential(
-            &status(CredentialCategory::AsrOnline, "deepgram"),
-            root
-        ));
-        assert!(!should_prune_credential(
-            &status(CredentialCategory::MediaServer, "srv-1"),
-            root
-        ));
-
-        // Absent from the payload: pruned.
-        assert!(should_prune_credential(
-            &status(CredentialCategory::LlmProvider, "gone"),
-            root
-        ));
-        assert!(should_prune_credential(
-            &status(CredentialCategory::LlmModel, "gone-model"),
-            root
-        ));
-        assert!(should_prune_credential(
-            &status(CredentialCategory::AsrOnline, "gone-asr"),
-            root
-        ));
-        assert!(should_prune_credential(
-            &status(CredentialCategory::MediaServer, "srv-gone"),
-            root
-        ));
-
-        // Runtime-only categories and absent sections are never pruned.
-        assert!(!should_prune_credential(
-            &status(CredentialCategory::AsrBatch, "aliyun"),
-            root
-        ));
-        assert!(!should_prune_credential(
-            &status(CredentialCategory::AsrStreaming, "volc"),
-            root
-        ));
-        assert!(!should_prune_credential(
-            &status(CredentialCategory::HttpApiServer, "default"),
-            root
-        ));
-    }
-
-    #[test]
-    fn prune_predicate_prunes_http_api_key_when_payload_omits_it() {
-        let root = serde_json::json!({ "httpServerApiKey": "" });
-        assert!(should_prune_credential(
-            &status(CredentialCategory::HttpApiServer, "default"),
-            root.as_object().unwrap()
-        ));
-    }
 }

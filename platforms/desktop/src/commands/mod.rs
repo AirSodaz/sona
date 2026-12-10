@@ -173,6 +173,7 @@ pub fn get_handlers() -> impl Fn(tauri::ipc::Invoke) -> bool {
         crate::commands::config::get_credential_fields,
         crate::commands::config::set_credential_fields,
         crate::commands::config::delete_credential,
+        crate::commands::config::reset_local_credentials,
         crate::commands::config::get_app_setting,
         crate::commands::config::set_app_setting,
         crate::commands::config::migrate_app_config,

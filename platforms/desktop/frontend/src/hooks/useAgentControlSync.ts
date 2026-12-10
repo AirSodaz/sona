@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import {
   applyExternalConfigUpdateToBaseline,
   flushConfigPersistence,
+  hasPendingConfigPersistence,
   mergeExternalConfigPreservingCredentials,
 } from '../services/configPersistenceService';
 import { historyService } from '../services/historyService';
@@ -209,15 +210,17 @@ export function useAgentControlSync(): void {
           if (key === STORE_KEY_CONFIG && typeof value === 'object' && value !== null) {
             if (credentialsUpdated === true) {
               void flushConfigPersistence()
-                .catch(() => undefined)
                 .then(() => settingsStore.get<AppConfig>(STORE_KEY_CONFIG))
                 .then((authoritative) => {
-                  if (!isMounted || !authoritative) return;
+                  if (!isMounted || !authoritative || hasPendingConfigPersistence()) return;
                   applyExternalConfigUpdateToBaseline(authoritative);
                   useConfigStore.getState().setConfig(authoritative);
                 })
                 .catch((err) => {
-                  logger.warn('[AgentControlSync] Failed to reload authoritative config:', err);
+                  logger.warn(
+                    '[AgentControlSync] Failed to flush or reload authoritative config:',
+                    err
+                  );
                 });
               return;
             }

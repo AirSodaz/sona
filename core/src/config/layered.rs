@@ -1845,7 +1845,7 @@ pub(crate) fn normalize_id_string(raw: &str) -> Option<String> {
     Some(trimmed.to_string())
 }
 
-pub(crate) fn unwrap_app_config_payload(raw: &Value) -> &Value {
+pub fn unwrap_app_config_payload(raw: &Value) -> &Value {
     raw.get("sona-config")
         .filter(|v| v.is_object())
         .or_else(|| raw.get("sona_config").filter(|v| v.is_object()))
@@ -1904,15 +1904,10 @@ pub fn split_flat_app_config(raw: &Value) -> Result<(PortableConfig, DeviceConfi
 
     // Parse via the existing tolerant `AppConfig` schema after stripping secret fields
     // and handling a couple of historical aliases.
-    // Preserve `networkProxy` (including its `password` field) since proxy auth is not stored in `LocalCredentialStorePort`.
-    let saved_network_proxy = obj.get("networkProxy").cloned();
+    // `strip_secret_keys_from_flat_app_config` preserves `networkProxy` (proxy auth is not
+    // stored in `LocalCredentialStorePort`) and id-map entries such as `asr.providers.online`.
     let mut sanitized = Value::Object(obj.clone());
-    strip_secret_keys_from_value(&mut sanitized, false);
-    if let Some(proxy) = saved_network_proxy
-        && let Some(map) = sanitized.as_object_mut()
-    {
-        map.insert("networkProxy".to_string(), proxy);
-    }
+    strip_secret_keys_from_flat_app_config(&mut sanitized);
     if let Some(map) = sanitized.as_object_mut() {
         // Flatten any legacy {"Builtin": id} / {"Custom": id} template/preset values.
         for key in ["summaryTemplateId", "polishPresetId"] {
@@ -2668,6 +2663,42 @@ pub fn strip_secret_keys_from_value(value: &mut Value, root_is_id_map: bool) {
     }
 }
 
+/// Strips secret fields from a flat `app_config` payload (root may be wrapped in
+/// `sona-config` / `sona_config` / `config`) without deleting id-map entries the
+/// key-name heuristic cannot see (`asr.providers.online`) and without touching
+/// `networkProxy`, whose password is not a `LocalCredentialStorePort` secret.
+pub fn strip_secret_keys_from_flat_app_config(raw: &mut Value) {
+    let root = unwrap_app_config_payload_mut(raw);
+    let saved_proxies: Vec<(&'static str, Value)> = ["networkProxy", "network_proxy"]
+        .into_iter()
+        .filter_map(|key| root.get(key).cloned().map(|value| (key, value)))
+        .collect();
+    let saved_online = root
+        .get("asr")
+        .and_then(|asr| asr.get("providers"))
+        .and_then(|providers| providers.get("online"))
+        .cloned();
+
+    strip_secret_keys_from_value(root, false);
+
+    if let Some(map) = root.as_object_mut() {
+        for (key, value) in saved_proxies {
+            map.insert(key.to_string(), value);
+        }
+    }
+    if let Some(mut online) = saved_online {
+        strip_secret_keys_from_value(&mut online, true);
+        if let Some(providers) = root
+            .get_mut("asr")
+            .and_then(Value::as_object_mut)
+            .and_then(|asr| asr.get_mut("providers"))
+            .and_then(Value::as_object_mut)
+        {
+            providers.insert("online".to_string(), online);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3143,5 +3174,29 @@ mod tests {
         });
         let (_, null_device) = split_flat_app_config(&null_catalog_flat).unwrap();
         assert_eq!(null_device.engine_selections.llm_active_provider, None);
+    }
+
+    #[test]
+    fn flat_strip_keeps_online_id_map_entries_and_network_proxy() {
+        let mut value = json!({
+            "asr": { "providers": { "online": { "token-asr": { "apiKey": "sk" } } } },
+            "networkProxy": { "password": "p" },
+            "llmSettings": { "providers": { "openai": { "apiKey": "sk" } } }
+        });
+
+        strip_secret_keys_from_flat_app_config(&mut value);
+
+        assert!(value["asr"]["providers"]["online"]["token-asr"].is_object());
+        assert!(
+            value["asr"]["providers"]["online"]["token-asr"]
+                .get("apiKey")
+                .is_none()
+        );
+        assert_eq!(value["networkProxy"]["password"], json!("p"));
+        assert!(
+            value["llmSettings"]["providers"]["openai"]
+                .get("apiKey")
+                .is_none()
+        );
     }
 }

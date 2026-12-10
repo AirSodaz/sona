@@ -1500,7 +1500,7 @@ pub fn load_app_config_json(app_data_dir: String) -> SonaCoreBindingResult<Optio
     app_config_repository_bridge::load_app_config_json(app_data_dir)
 }
 
-#[uniffi::export]
+#[uniffi::export(async_runtime = "tokio")]
 pub async fn save_app_config_json(
     app_data_dir: String,
     config_json: String,

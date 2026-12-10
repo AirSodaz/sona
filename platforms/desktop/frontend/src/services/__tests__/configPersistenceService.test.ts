@@ -442,6 +442,30 @@ describe('configPersistenceService', () => {
     expect(llm.models.m1.apiKey).toBe('sk-model');
   });
 
+  it('does not resurrect a dropped provider whose only secret is whitespace', () => {
+    const current = {
+      ...DEFAULT_CONFIG,
+      llmSettings: {
+        ...DEFAULT_CONFIG.llmSettings,
+        providers: {
+          blank_ai: { apiKey: '   ', apiHost: 'https://blank.example.com' },
+        },
+      },
+    } as unknown as AppConfig;
+
+    const merged = mergeExternalConfigPreservingCredentials(current, {
+      llmSettings: {
+        ...DEFAULT_CONFIG.llmSettings,
+        providers: {},
+      },
+    } as unknown as Partial<AppConfig>);
+
+    const llm = merged.llmSettings as unknown as {
+      providers: Record<string, Record<string, unknown>>;
+    };
+    expect(llm.providers.blank_ai).toBeUndefined();
+  });
+
   it('emits asr-config-updated even when the diff is empty', async () => {
     const base: AppConfig = { ...DEFAULT_CONFIG };
     useConfigStore.getState().setConfig(base);

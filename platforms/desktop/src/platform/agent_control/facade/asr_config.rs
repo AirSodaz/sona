@@ -22,7 +22,10 @@ pub(super) fn load_config_with_asr_credentials(
     let (records, failures) = services
         .credentials
         .list_records_with_failures_sync()
-        .map_err(|e| format!("Failed to load ASR credentials: {e}"))?;
+        .unwrap_or_else(|err| {
+            log::error!("[AsrConfig] Credential store unavailable while loading ASR config: {err}");
+            (Vec::new(), Vec::new())
+        });
     for entity_id in &failures {
         log::error!(
             "[AsrConfig] Skipping undecryptable credential row '{entity_id}' while loading ASR config"

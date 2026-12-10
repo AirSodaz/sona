@@ -74,10 +74,12 @@ impl BackupStateRepository for DesktopBackupStateRepository {
             let (local_creds, failures) = credentials
                 .list_records_with_failures_sync()
                 .map_err(|err| BackupError::State(err.to_string()))?;
-            for entity_id in &failures {
-                log::error!(
-                    "[Backup] Skipping undecryptable credential row '{entity_id}' during export"
-                );
+            if !failures.is_empty() {
+                return Err(BackupError::State(format!(
+                    "Refusing to export credentials: {} row(s) could not be decrypted: {}",
+                    failures.len(),
+                    failures.join(", ")
+                )));
             }
             dataset.credentials = local_creds;
         }
