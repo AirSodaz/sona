@@ -32,6 +32,9 @@ const NONCE_BYTES: usize = 24;
 const CREDENTIAL_SUBKEY_INFO: &[u8] = b"sona-local-credentials-v1";
 const CREDENTIAL_MIGRATION_DONE_KEY: &str = "sona-credentials-migrated-v1";
 
+/// `(entity_id, nonce, ciphertext)` row as stored in `local_credentials`.
+type SealedRow = (String, Vec<u8>, Vec<u8>);
+
 pub trait MasterKeyProvider: Send + Sync {
     fn load_or_create_master_key(&self) -> Result<[u8; 32], SyncError>;
     fn invalidate_cache(&self) {}
@@ -383,7 +386,7 @@ where
         Ok(payload)
     }
 
-    fn load_sealed_rows(&self) -> Result<Vec<(String, Vec<u8>, Vec<u8>)>, SyncError> {
+    fn load_sealed_rows(&self) -> Result<Vec<SealedRow>, SyncError> {
         self.db
             .with_connection(|conn| {
                 let mut stmt = conn.prepare(
