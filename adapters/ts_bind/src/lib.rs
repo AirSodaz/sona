@@ -1309,7 +1309,7 @@ mod tests {
     fn desktop_type_registry_contains_the_frontend_contracts() {
         let types = desktop_types();
         let names = types
-            .into_sorted_iter()
+            .iter_sorted()
             .map(|datatype| datatype.name.as_ref())
             .collect::<Vec<_>>();
 
@@ -1469,7 +1469,7 @@ mod tests {
     fn desktop_type_registry_contains_backup_and_sync_contracts() {
         let types = desktop_types();
         let names = types
-            .into_sorted_iter()
+            .iter_sorted()
             .map(|datatype| datatype.name.as_ref())
             .collect::<Vec<_>>();
 
@@ -1516,7 +1516,7 @@ mod tests {
     fn desktop_type_registry_contains_the_app_config_contract() {
         let types = desktop_types();
         let names = types
-            .into_sorted_iter()
+            .iter_sorted()
             .map(|datatype| datatype.name.as_ref())
             .collect::<std::collections::HashSet<_>>();
 

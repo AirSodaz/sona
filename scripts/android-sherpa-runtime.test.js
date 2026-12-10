@@ -307,8 +307,8 @@ test('Android sherpa runtime loads and validates its checked-in source lock', as
     'sherpa-onnx-sources.json',
   ));
 
-  assert.equal(source.version, '2.0.3');
-  assert.equal(source.sha256, '2a30b222abae6d5cf544df4a1c27944279449c25dbb9c755097189cb45db1df0');
+  assert.equal(source.version, '2.0.4');
+  assert.equal(source.sha256, 'f173fd0253aba5a2258816a72dc2789e34f9a7ac27d29994e347adb9bdfe7305');
   assert.deepEqual(source.runtimeLibraries, [
     'libsherpa-onnx-c-api.so',
     'libonnxruntime.so',
