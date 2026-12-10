@@ -1,4 +1,6 @@
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::Serialize;
 use sona_archive::FsBackupAdapter;
@@ -7,6 +9,7 @@ use sona_core::backup::{
     BackupInspectRequest, BackupManifest, BackupRestoreDataset, BackupStateRepository,
     PreparedBackupImport,
 };
+use sona_core::sync::{CredentialCategory, SyncCredentialStorePort};
 use sona_runtime_fs::SystemClock;
 use sona_sqlite::{SqliteBackupStateRepository, validate_backup_restore_dataset};
 
@@ -118,12 +121,17 @@ async fn run_import_archive(
     let app_data_dir = context.app_data_dir().map_err(backup_error)?;
     require_non_empty(&app_data_dir.to_string_lossy(), "import app_data_dir")?;
 
-    tokio::task::spawn_blocking(move || {
+    let repo_context = context.clone();
+    let runtime_handle = tokio::runtime::Handle::current();
+    let applied = tokio::task::spawn_blocking(move || {
         let archive_path =
             std::path::absolute(PathBuf::from(archive_path)).map_err(backup_error)?;
         let archive_path = utf8_path(&archive_path, "Backup import archive")?;
         let adapter = FsBackupAdapter::new(
-            SharedContextBackupStateRepository::new(context),
+            SharedContextBackupStateRepository::with_disconnect_runtime(
+                repo_context,
+                runtime_handle,
+            ),
             SystemClock,
         );
         adapter
@@ -137,7 +145,43 @@ async fn run_import_archive(
             .map_err(backup_error)
     })
     .await
-    .map_err(backup_error)?
+    .map_err(backup_error)??;
+
+    if let Ok(resolved) = context.resolve() {
+        let store = resolved.app_credential_store();
+        if store.is_registered()
+            && let Ok(portable) = resolved
+                .sqlite()
+                .unified_config_adapter(Arc::new(SystemClock))
+                .load_portable()
+        {
+            let referenced = sona_core::config::portable_credential_entity_ids(&portable);
+            if let Ok((records, failed_ids)) = store.list_local_credentials_lenient().await {
+                let failed_set: BTreeSet<String> = failed_ids.into_iter().collect();
+                for record in records {
+                    let is_portable_category = matches!(
+                        record.payload.category,
+                        CredentialCategory::LlmProvider
+                            | CredentialCategory::LlmModel
+                            | CredentialCategory::AsrOnline
+                            | CredentialCategory::MediaServer
+                    );
+                    if is_portable_category
+                        && !referenced.contains(&record.entity_id)
+                        && !failed_set.contains(&record.entity_id)
+                        && let Err(err) = store.delete_local_credential(&record.entity_id).await
+                    {
+                        log::warn!(
+                            "[Backup] Failed to prune orphan credential '{}' after import: {err}",
+                            record.entity_id
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(applied)
 }
 
 pub(crate) async fn export_backup_archive_v1(
@@ -184,16 +228,28 @@ fn require_non_empty(value: &str, field: &str) -> SonaCoreBindingResult<()> {
 #[derive(Clone)]
 struct SharedContextBackupStateRepository {
     context: ContextSource,
+    disconnect_runtime: Option<tokio::runtime::Handle>,
 }
 
 impl SharedContextBackupStateRepository {
     fn new(context: impl Into<ContextSource>) -> Self {
         Self {
             context: context.into(),
+            disconnect_runtime: None,
         }
     }
 
-    fn repository(&self) -> Result<SqliteBackupStateRepository, BackupError> {
+    fn with_disconnect_runtime(
+        context: impl Into<ContextSource>,
+        disconnect_runtime: tokio::runtime::Handle,
+    ) -> Self {
+        Self {
+            context: context.into(),
+            disconnect_runtime: Some(disconnect_runtime),
+        }
+    }
+
+    fn require_app_data_dir(&self) -> Result<PathBuf, BackupError> {
         let app_data_dir = self
             .context
             .app_data_dir()
@@ -204,6 +260,11 @@ impl SharedContextBackupStateRepository {
                 app_data_dir.display()
             )));
         }
+        Ok(app_data_dir)
+    }
+
+    fn repository(&self) -> Result<SqliteBackupStateRepository, BackupError> {
+        self.require_app_data_dir()?;
         self.context
             .clone()
             .resolve()
@@ -219,6 +280,14 @@ impl BackupStateRepository for SharedContextBackupStateRepository {
 
     fn replace_all(&self, dataset: BackupRestoreDataset) -> Result<BackupApplyResult, BackupError> {
         validate_backup_restore_dataset(&dataset)?;
+        self.require_app_data_dir()?;
+        if let Some(handle) = &self.disconnect_runtime {
+            handle
+                .block_on(crate::sync_bridge::disconnect_if_configured(
+                    self.context.clone(),
+                ))
+                .map_err(|error| BackupError::State(error.to_string()))?;
+        }
         self.repository()?.replace_all(dataset)
     }
 }
@@ -935,7 +1004,7 @@ mod tests {
         .unwrap();
 
         let source = snapshot(&source_dir);
-        let dataset = sona_core::backup::BackupRestoreDataset {
+        let mut dataset = sona_core::backup::BackupRestoreDataset {
             import_id: "uniffi-cred-isolation".to_string(),
             manifest,
             config_state: app_config_stored_state_from_value(&source.config, 2).unwrap(),
@@ -958,6 +1027,17 @@ mod tests {
             restore_credentials: true,
         };
 
+        let reject_err = SharedContextBackupStateRepository::new(path_arg(&destination_dir))
+            .replace_all(dataset.clone())
+            .unwrap_err();
+        assert!(
+            reject_err
+                .to_string()
+                .contains("Refusing to restore backup credentials without a credential store."),
+            "unexpected error: {reject_err}"
+        );
+
+        dataset.restore_credentials = false;
         SharedContextBackupStateRepository::new(path_arg(&destination_dir))
             .replace_all(dataset)
             .unwrap();

@@ -143,6 +143,9 @@ vi.mock('../../stores/configStore', () => ({
       setConfig: (patch: typeof testContext.config) => {
         testContext.config = { ...testContext.config, ...patch };
       },
+      replaceConfig: (next: typeof testContext.config) => {
+        testContext.config = next;
+      },
     }),
     setState: (nextState: { config?: typeof testContext.config }) => {
       if (nextState.config) {
@@ -471,7 +474,8 @@ describe('backupService', () => {
     expect(testContext.settingsStoreSetMock).not.toHaveBeenCalled();
     expect(testContext.settingsStoreNotifyExternalUpdateMock).toHaveBeenCalledWith(
       'sona-config',
-      migratedConfig
+      migratedConfig,
+      { credentialsUpdated: true }
     );
     expect(testContext.projectServiceSaveAllMock).not.toHaveBeenCalled();
     expect(testContext.saveAutomationRulesMock).not.toHaveBeenCalled();

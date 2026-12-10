@@ -69,21 +69,33 @@ impl BackupStateRepository for DesktopBackupStateRepository {
     }
 
     fn snapshot_for_export(&self, include_credentials: bool) -> Result<BackupDataset, BackupError> {
-        let mut dataset = self.inner.snapshot()?;
-        if include_credentials && let Some(credentials) = &self.credentials {
-            let (local_creds, failures) = credentials
-                .list_records_with_failures_sync()
-                .map_err(|err| BackupError::State(err.to_string()))?;
-            if !failures.is_empty() {
-                return Err(BackupError::State(format!(
-                    "Refusing to export credentials: {} row(s) could not be decrypted: {}",
-                    failures.len(),
-                    failures.join(", ")
-                )));
+        let prepared_subkey = if include_credentials && let Some(credentials) = &self.credentials {
+            credentials
+                .prepare_snapshot_subkey(&[])
+                .map_err(|err| BackupError::State(err.to_string()))?
+        } else {
+            None
+        };
+        let has_credentials = self.credentials.is_some();
+        self.inner.snapshot_with_tx_hook(|tx, dataset| {
+            if include_credentials && has_credentials {
+                let (local_creds, failures) =
+                    DesktopCredentialStore::list_records_with_failures_in_tx(
+                        tx,
+                        prepared_subkey.as_deref(),
+                    )
+                    .map_err(|err| sona_sqlite::DatabaseError::Internal(err.to_string()))?;
+                if !failures.is_empty() {
+                    return Err(sona_sqlite::DatabaseError::Internal(format!(
+                        "Refusing to export credentials: {} row(s) could not be decrypted: {}",
+                        failures.len(),
+                        failures.join(", ")
+                    )));
+                }
+                dataset.credentials = local_creds;
             }
-            dataset.credentials = local_creds;
-        }
-        Ok(dataset)
+            Ok(())
+        })
     }
 
     fn replace_all(&self, dataset: BackupRestoreDataset) -> Result<BackupApplyResult, BackupError> {
@@ -99,15 +111,17 @@ impl BackupStateRepository for DesktopBackupStateRepository {
             }
         }
         let prepared_sealed = if restore_credentials {
-            if let Some(credentials) = &self.credentials {
-                Some(
-                    credentials
-                        .seal_records_sync(&restored_credentials)
-                        .map_err(|err| BackupError::State(err.to_string()))?,
+            let credentials = self.credentials.as_ref().ok_or_else(|| {
+                BackupError::State(
+                    "Credential store is unavailable; cannot restore backup credentials."
+                        .to_string(),
                 )
-            } else {
-                None
-            }
+            })?;
+            Some(
+                credentials
+                    .seal_records_sync(&restored_credentials)
+                    .map_err(|err| BackupError::State(err.to_string()))?,
+            )
         } else {
             None
         };

@@ -214,7 +214,7 @@ export function useAgentControlSync(): void {
                 .then((authoritative) => {
                   if (!isMounted || !authoritative || hasPendingConfigPersistence()) return;
                   applyExternalConfigUpdateToBaseline(authoritative);
-                  useConfigStore.getState().setConfig(authoritative);
+                  useConfigStore.getState().replaceConfig(authoritative);
                 })
                 .catch((err) => {
                   logger.warn(
@@ -225,10 +225,29 @@ export function useAgentControlSync(): void {
               return;
             }
             const incoming = value as Partial<AppConfig>;
+            if (hasPendingConfigPersistence()) {
+              void flushConfigPersistence()
+                .then(() => {
+                  if (!isMounted || hasPendingConfigPersistence()) return;
+                  const latestConfig = useConfigStore.getState().config;
+                  const merged = mergeExternalConfigPreservingCredentials(latestConfig, incoming);
+                  if (JSON.stringify(latestConfig) !== JSON.stringify(merged)) {
+                    applyExternalConfigUpdateToBaseline(merged);
+                    useConfigStore.getState().replaceConfig(merged);
+                  }
+                })
+                .catch((err) => {
+                  logger.warn(
+                    '[AgentControlSync] Failed to flush pending config before external update:',
+                    err
+                  );
+                });
+              return;
+            }
             const merged = mergeExternalConfigPreservingCredentials(currentConfig, incoming);
             if (JSON.stringify(currentConfig) !== JSON.stringify(merged)) {
               applyExternalConfigUpdateToBaseline(merged);
-              useConfigStore.getState().setConfig(merged);
+              useConfigStore.getState().replaceConfig(merged);
             }
           } else if (!key.startsWith('sona-') && key in currentConfig) {
             const currentVal = currentConfig[key as keyof AppConfig];

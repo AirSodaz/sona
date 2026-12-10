@@ -26,9 +26,9 @@ internal class UniffiAppCredentialBridgeAdapter(
     }
 
     override suspend fun listLocalCredentialsJson(): String = mapFailure {
-        val records = delegate.listLocalCredentials()
-        buildJsonArray {
-            records.forEach { record ->
+        val result = delegate.listLocalCredentialsLenient()
+        val recordsArray = buildJsonArray {
+            result.records.forEach { record ->
                 add(
                     buildJsonObject {
                         put("entityId", record.entityId)
@@ -49,7 +49,20 @@ internal class UniffiAppCredentialBridgeAdapter(
                     },
                 )
             }
-        }.toString()
+        }
+        if (result.failedEntityIds.isEmpty()) {
+            recordsArray.toString()
+        } else {
+            buildJsonObject {
+                put("records", recordsArray)
+                put(
+                    "failedEntityIds",
+                    buildJsonArray {
+                        result.failedEntityIds.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) }
+                    },
+                )
+            }.toString()
+        }
     }
 
     override suspend fun upsertLocalCredentialJson(recordJson: String): Boolean = mapFailure {

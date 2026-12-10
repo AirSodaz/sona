@@ -183,3 +183,59 @@ async fn remote_vault_supports_password_rotation_recovery_rotation_and_secure_ke
     assert_eq!(restored.header.vault_id, "vault-a");
     assert_eq!(restored.vault_key.as_slice(), vault_key.as_slice());
 }
+
+#[tokio::test]
+async fn vault_header_mac_rejects_field_tamper_and_accepts_legacy_missing_mac() {
+    use sona_sync::vault_header_object_key;
+
+    let store = MemoryStore::default();
+    let created = create_remote_vault(&store, "vault-mac", SyncPresetV1::Standard, "pw-mac", false)
+        .await
+        .unwrap();
+    let key = vault_header_object_key("vault-mac").unwrap();
+    let orig_bytes = store
+        .objects
+        .lock()
+        .unwrap()
+        .get(key.as_str())
+        .unwrap()
+        .0
+        .clone();
+
+    // Tampering with unauthenticated field (preset) breaks headerMac verification.
+    let mut tampered: serde_json::Value = serde_json::from_slice(&orig_bytes).unwrap();
+    tampered["preset"] = serde_json::json!("full");
+    store.objects.lock().unwrap().insert(
+        key.to_string(),
+        (
+            serde_json::to_vec(&tampered).unwrap(),
+            "etag-tampered".to_string(),
+        ),
+    );
+    let err = open_remote_vault_with_password(&store, "vault-mac", "pw-mac")
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().to_lowercase().contains("mac")
+            || err.to_string().to_lowercase().contains("header"),
+        "unexpected tamper error: {err}"
+    );
+
+    // Stripping headerMac keeps backwards compatibility for legacy v4 headers.
+    let mut legacy_v4: serde_json::Value = serde_json::from_slice(&orig_bytes).unwrap();
+    legacy_v4.as_object_mut().unwrap().remove("headerMac");
+    store.objects.lock().unwrap().insert(
+        key.to_string(),
+        (
+            serde_json::to_vec(&legacy_v4).unwrap(),
+            "etag-nomac".to_string(),
+        ),
+    );
+    let opened = open_remote_vault_with_password(&store, "vault-mac", "pw-mac")
+        .await
+        .unwrap();
+    assert_eq!(
+        opened.vault_key.as_slice(),
+        created.opened.vault_key.as_slice()
+    );
+}

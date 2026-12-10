@@ -285,13 +285,6 @@ function extractCredentials(config: AppConfig): Map<string, CredentialEntry> {
   const raw = config as unknown as Record<string, unknown>;
 
   if (isPlainObject(raw.llmSettings)) {
-    if (isPlainObject(raw.llmSettings.providers)) {
-      for (const [providerId, providerVal] of Object.entries(raw.llmSettings.providers)) {
-        if (isPlainObject(providerVal)) {
-          addCredentialEntry(map, 'llm_provider', providerId, extractSecretFields(providerVal));
-        }
-      }
-    }
     if (isPlainObject(raw.llmSettings.customProviders)) {
       for (const [providerId, providerVal] of Object.entries(raw.llmSettings.customProviders)) {
         if (isPlainObject(providerVal)) {
@@ -306,6 +299,13 @@ function extractCredentials(config: AppConfig): Map<string, CredentialEntry> {
       for (const providerVal of raw.llmSettings.customProviders) {
         if (isPlainObject(providerVal) && typeof providerVal.id === 'string') {
           addCredentialEntry(map, 'llm_provider', providerVal.id, extractSecretFields(providerVal));
+        }
+      }
+    }
+    if (isPlainObject(raw.llmSettings.providers)) {
+      for (const [providerId, providerVal] of Object.entries(raw.llmSettings.providers)) {
+        if (isPlainObject(providerVal)) {
+          addCredentialEntry(map, 'llm_provider', providerId, extractSecretFields(providerVal));
         }
       }
     }
@@ -348,8 +348,10 @@ function extractCredentials(config: AppConfig): Map<string, CredentialEntry> {
       }
     }
   } else {
-    const legacyKey = raw.embyApiKey ?? raw.embyToken;
-    if (typeof legacyKey === 'string' && legacyKey.trim().length > 0) {
+    const legacyKey = [raw.embyApiKey, raw.embyToken].find(
+      (v): v is string => typeof v === 'string' && v.trim().length > 0
+    );
+    if (legacyKey) {
       addCredentialEntry(map, 'media_server', 'default-emby', { apiKey: legacyKey });
     }
   }
@@ -696,8 +698,8 @@ function mergeCredentialFieldsById(currentList: unknown, incomingList: unknown):
       if (
         isCredentialFieldKey(key) &&
         typeof curVal === 'string' &&
-        curVal.length > 0 &&
-        (typeof merged[key] !== 'string' || merged[key].length === 0)
+        curVal.trim().length > 0 &&
+        (typeof merged[key] !== 'string' || merged[key].trim().length === 0)
       ) {
         merged[key] = curVal;
       }
@@ -736,8 +738,8 @@ function mergeCredentialFieldsByKey(currentMap: unknown, incomingMap: unknown): 
       if (
         isCredentialFieldKey(fieldKey) &&
         typeof curVal === 'string' &&
-        curVal.length > 0 &&
-        (typeof mergedEntry[fieldKey] !== 'string' || mergedEntry[fieldKey].length === 0)
+        curVal.trim().length > 0 &&
+        (typeof mergedEntry[fieldKey] !== 'string' || mergedEntry[fieldKey].trim().length === 0)
       ) {
         mergedEntry[fieldKey] = curVal;
       }
@@ -763,8 +765,8 @@ export function mergeExternalConfigPreservingCredentials(
     const incVal = incRaw[scalarSecretKey];
     if (
       typeof curVal === 'string' &&
-      curVal.length > 0 &&
-      (typeof incVal !== 'string' || incVal.length === 0)
+      curVal.trim().length > 0 &&
+      (typeof incVal !== 'string' || incVal.trim().length === 0)
     ) {
       merged[scalarSecretKey] = curVal;
     }
@@ -850,90 +852,108 @@ export function applyExternalConfigUpdateToBaseline(updated: AppConfig): void {
   baselineVersion += 1;
 }
 
+export function cancelPendingConfigPersistence(): void {
+  clearTimeout(pendingTimer);
+  pendingTimer = undefined;
+  pendingConfig = null;
+  pendingGeneration += 1;
+  committedGeneration = pendingGeneration;
+  baselineVersion += 1;
+}
+
 export async function flushConfigPersistence(): Promise<void> {
   while (activeFlushPromise) {
-    await activeFlushPromise;
+    try {
+      await activeFlushPromise;
+    } catch (error) {
+      if (pendingConfig === null || committedGeneration >= pendingGeneration) {
+        throw error;
+      }
+    }
   }
   if (pendingConfig === null || committedGeneration >= pendingGeneration) {
     return;
   }
-  clearTimeout(pendingTimer);
-  pendingTimer = undefined;
-
-  let configToSave = pendingConfig;
-  const targetGeneration = pendingGeneration;
-  const startBaselineVersion = baselineVersion;
 
   activeFlushPromise = (async () => {
     try {
-      if (persistedBaseline === null) {
-        await settingsStore.set(STORE_KEY_CONFIG, configToSave);
-      } else {
-        const plan = diffConfigsForPersistence(persistedBaseline, configToSave);
-        if (plan.fallbackToFullSave) {
+      while (pendingConfig !== null && committedGeneration < pendingGeneration) {
+        clearTimeout(pendingTimer);
+        pendingTimer = undefined;
+
+        let configToSave = pendingConfig;
+        const targetGeneration = pendingGeneration;
+        const startBaselineVersion = baselineVersion;
+
+        if (persistedBaseline === null) {
           await settingsStore.set(STORE_KEY_CONFIG, configToSave);
         } else {
-          const hasAnyMutation =
-            plan.credentialSets.length > 0 ||
-            plan.credentialDeletes.length > 0 ||
-            plan.devicePatch !== null ||
-            plan.portablePatch !== null;
+          const plan = diffConfigsForPersistence(persistedBaseline, configToSave);
+          if (plan.fallbackToFullSave) {
+            await settingsStore.set(STORE_KEY_CONFIG, configToSave);
+          } else {
+            const hasAnyMutation =
+              plan.credentialSets.length > 0 ||
+              plan.credentialDeletes.length > 0 ||
+              plan.devicePatch !== null ||
+              plan.portablePatch !== null;
 
-          if (hasAnyMutation) {
-            for (const entry of plan.credentialSets) {
-              await setCredentialFields(entry.category, entry.targetId, entry.fields);
-            }
-            for (const entityId of plan.credentialDeletes) {
-              await deleteCredential(entityId);
-            }
-            if (plan.devicePatch !== null) {
-              await patchDeviceConfig(plan.devicePatch);
-            }
-            if (plan.portablePatch !== null) {
-              await patchPortableConfig(plan.portablePatch);
-              if (typeof plan.portablePatch.dictionaryContent === 'string') {
-                const syncedSets = syncUnifiedSetsFromDictionary(
-                  plan.portablePatch.dictionaryContent,
-                  configToSave.hotwordSets,
-                  configToSave.textReplacementSets
-                );
-                configToSave = {
-                  ...configToSave,
-                  hotwordSets: syncedSets.hotwordSets,
-                  textReplacementSets: syncedSets.textReplacementSets,
-                };
-                useConfigStore.setState((state) => {
-                  if (
-                    state.config.dictionaryContent !== configToSave.dictionaryContent ||
-                    (deepEqual(state.config.hotwordSets, syncedSets.hotwordSets) &&
-                      deepEqual(state.config.textReplacementSets, syncedSets.textReplacementSets))
-                  ) {
-                    return state;
-                  }
-                  return {
-                    config: {
-                      ...state.config,
-                      hotwordSets: syncedSets.hotwordSets,
-                      textReplacementSets: syncedSets.textReplacementSets,
-                    },
-                  };
-                });
+            if (hasAnyMutation) {
+              for (const entry of plan.credentialSets) {
+                await setCredentialFields(entry.category, entry.targetId, entry.fields);
               }
+              for (const entityId of plan.credentialDeletes) {
+                await deleteCredential(entityId);
+              }
+              if (plan.devicePatch !== null) {
+                await patchDeviceConfig(plan.devicePatch);
+              }
+              if (plan.portablePatch !== null) {
+                await patchPortableConfig(plan.portablePatch);
+                if (typeof plan.portablePatch.dictionaryContent === 'string') {
+                  const syncedSets = syncUnifiedSetsFromDictionary(
+                    plan.portablePatch.dictionaryContent,
+                    configToSave.hotwordSets,
+                    configToSave.textReplacementSets
+                  );
+                  configToSave = {
+                    ...configToSave,
+                    hotwordSets: syncedSets.hotwordSets,
+                    textReplacementSets: syncedSets.textReplacementSets,
+                  };
+                  useConfigStore.setState((state) => {
+                    if (
+                      state.config.dictionaryContent !== configToSave.dictionaryContent ||
+                      (deepEqual(state.config.hotwordSets, syncedSets.hotwordSets) &&
+                        deepEqual(state.config.textReplacementSets, syncedSets.textReplacementSets))
+                    ) {
+                      return state;
+                    }
+                    return {
+                      config: {
+                        ...state.config,
+                        hotwordSets: syncedSets.hotwordSets,
+                        textReplacementSets: syncedSets.textReplacementSets,
+                      },
+                    };
+                  });
+                }
+              }
+              await settingsStore.notifyExternalUpdate?.(STORE_KEY_CONFIG, configToSave);
             }
-            await settingsStore.notifyExternalUpdate?.(STORE_KEY_CONFIG, configToSave);
           }
         }
-      }
-      await emit('asr-config-updated');
-      if (baselineVersion === startBaselineVersion) {
-        persistedBaseline = cloneConfig(configToSave);
-      }
+        await emit('asr-config-updated');
+        if (baselineVersion === startBaselineVersion) {
+          persistedBaseline = cloneConfig(configToSave);
+        }
 
-      if (committedGeneration < targetGeneration) {
-        committedGeneration = targetGeneration;
-      }
-      if (pendingGeneration === targetGeneration) {
-        pendingConfig = null;
+        if (committedGeneration < targetGeneration) {
+          committedGeneration = targetGeneration;
+        }
+        if (pendingGeneration === targetGeneration) {
+          pendingConfig = null;
+        }
       }
     } catch (e) {
       logger.error('Failed to save config to store during flush:', e);

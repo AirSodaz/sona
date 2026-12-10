@@ -7,8 +7,9 @@ use sona_core::sync::{
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::crypto::{
-    CreatedVault, VaultHeaderV1, change_master_password, create_vault, unlock_with_master_password,
-    unlock_with_recovery_key, wrap_with_recovery_secret,
+    CreatedVault, VaultHeaderV1, change_master_password, compute_vault_header_mac, create_vault,
+    unlock_with_master_password, unlock_with_recovery_key, verify_vault_header_mac,
+    wrap_with_recovery_secret,
 };
 
 const RECOVERY_KEY_BYTES: usize = 32;
@@ -133,6 +134,7 @@ pub async fn open_remote_vault_with_vault_key(
         ));
     }
     let (header, etag) = load_remote_header(store, vault_id).await?;
+    verify_vault_header_mac(vault_key, &header)?;
     Ok(OpenedRemoteVault {
         header,
         vault_key: Zeroizing::new(vault_key.to_vec()),
@@ -184,6 +186,7 @@ pub async fn update_remote_vault_preset(
 ) -> Result<(), SyncError> {
     let mut changed = opened.header.clone();
     changed.preset = preset;
+    changed.header_mac = Some(compute_vault_header_mac(&opened.vault_key, &changed)?);
     replace_remote_header(store, opened, changed).await
 }
 
@@ -247,6 +250,7 @@ pub async fn upgrade_remote_vault_to_v4(
     };
     let mut upgraded = header.clone();
     upgraded.protocol_version = SYNC_PROTOCOL_VERSION;
+    upgraded.header_mac = Some(compute_vault_header_mac(&vault_key, &upgraded)?);
     let mut opened = OpenedRemoteVault {
         header,
         vault_key,

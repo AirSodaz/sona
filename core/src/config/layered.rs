@@ -1202,6 +1202,46 @@ pub struct DesktopDevicePatch {
     pub enable_cloud_sync: PatchField<bool>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(default, rename_all = "camelCase")]
+pub struct AndroidReadingPreferencesPatch {
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub text_size: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub line_spacing: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub show_timestamps: PatchField<bool>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub display_mode: PatchField<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(default, rename_all = "camelCase")]
+pub struct AndroidDevicePatch {
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub pure_black_dark_enabled: PatchField<bool>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub color_source: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub palette_preset: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub custom_seed_color_argb: PatchField<i32>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub palette_style: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub contrast_level: PatchField<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading_preferences: Option<AndroidReadingPreferencesPatch>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub ignored_update_version_code: PatchField<i32>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub local_model_revision: PatchField<i32>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub datastore_migration_version: PatchField<i32>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(default, rename_all = "camelCase")]
@@ -1218,8 +1258,8 @@ pub struct DeviceConfigPatch {
     pub local_models: Option<LocalModelsDevicePatch>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub desktop: Option<DesktopDevicePatch>,
-    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
-    pub android: PatchField<AndroidDeviceConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub android: Option<AndroidDevicePatch>,
 }
 
 impl DeviceConfig {
@@ -1313,9 +1353,9 @@ impl DeviceConfig {
         if let Some(desktop) = &patch.desktop {
             apply_desktop_patch(&mut candidate.desktop, desktop);
         }
-        patch
-            .android
-            .apply_with_default(&mut candidate.android, AndroidDeviceConfig::default);
+        if let Some(android) = &patch.android {
+            apply_android_patch(&mut candidate.android, android);
+        }
         candidate.normalize_and_validate()?;
         *self = candidate;
         Ok(())
@@ -1812,6 +1852,72 @@ fn apply_desktop_patch(target: &mut DesktopDeviceConfig, patch: &DesktopDevicePa
     patch
         .enable_cloud_sync
         .apply_option(&mut target.enable_cloud_sync);
+}
+
+fn apply_android_patch(target: &mut AndroidDeviceConfig, patch: &AndroidDevicePatch) {
+    let defaults = AndroidDeviceConfig::default();
+    patch
+        .pure_black_dark_enabled
+        .apply_with_default(&mut target.pure_black_dark_enabled, || {
+            defaults.pure_black_dark_enabled
+        });
+    patch
+        .color_source
+        .apply_with_default(&mut target.color_source, || defaults.color_source.clone());
+    patch
+        .palette_preset
+        .apply_with_default(&mut target.palette_preset, || {
+            defaults.palette_preset.clone()
+        });
+    patch
+        .custom_seed_color_argb
+        .apply_with_default(&mut target.custom_seed_color_argb, || {
+            defaults.custom_seed_color_argb
+        });
+    patch
+        .palette_style
+        .apply_with_default(&mut target.palette_style, || defaults.palette_style.clone());
+    patch
+        .contrast_level
+        .apply_with_default(&mut target.contrast_level, || {
+            defaults.contrast_level.clone()
+        });
+    if let Some(reading) = &patch.reading_preferences {
+        let reading_defaults = AndroidReadingPreferences::default();
+        reading
+            .text_size
+            .apply_with_default(&mut target.reading_preferences.text_size, || {
+                reading_defaults.text_size.clone()
+            });
+        reading
+            .line_spacing
+            .apply_with_default(&mut target.reading_preferences.line_spacing, || {
+                reading_defaults.line_spacing.clone()
+            });
+        reading
+            .show_timestamps
+            .apply_with_default(&mut target.reading_preferences.show_timestamps, || {
+                reading_defaults.show_timestamps
+            });
+        reading
+            .display_mode
+            .apply_with_default(&mut target.reading_preferences.display_mode, || {
+                reading_defaults.display_mode.clone()
+            });
+    }
+    patch
+        .ignored_update_version_code
+        .apply_option(&mut target.ignored_update_version_code);
+    patch
+        .local_model_revision
+        .apply_with_default(&mut target.local_model_revision, || {
+            defaults.local_model_revision
+        });
+    patch
+        .datastore_migration_version
+        .apply_with_default(&mut target.datastore_migration_version, || {
+            defaults.datastore_migration_version
+        });
 }
 
 fn gpu_acceleration_wire(mode: GpuAcceleration) -> &'static str {
@@ -3198,5 +3304,29 @@ mod tests {
                 .get("apiKey")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn android_device_patch_updates_granularly_without_clobbering_siblings() {
+        let mut device = DeviceConfig::default();
+        device.android.pure_black_dark_enabled = true;
+        device.android.color_source = "custom".to_string();
+        device.android.reading_preferences.text_size = "large".to_string();
+        device.android.reading_preferences.display_mode = "focus".to_string();
+
+        let patch: DeviceConfigPatch = serde_json::from_value(json!({
+            "android": {
+                "readingPreferences": {
+                    "displayMode": "compact"
+                }
+            }
+        }))
+        .unwrap();
+        device.apply_patch(&patch).unwrap();
+
+        assert!(device.android.pure_black_dark_enabled);
+        assert_eq!(device.android.color_source, "custom");
+        assert_eq!(device.android.reading_preferences.text_size, "large");
+        assert_eq!(device.android.reading_preferences.display_mode, "compact");
     }
 }

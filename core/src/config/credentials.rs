@@ -75,8 +75,11 @@ pub fn portable_credential_entity_ids(
     // stored either as an object keyed by id or as an array of `{ id }` entries.
     match &portable.llm_catalog.custom_providers {
         Value::Object(map) => {
-            for id in map.keys() {
-                insert_trimmed(&mut ids, CredentialCategory::LlmProvider, id);
+            for (k, val) in map {
+                insert_trimmed(&mut ids, CredentialCategory::LlmProvider, k);
+                if let Some(id) = val.get("id").and_then(Value::as_str) {
+                    insert_trimmed(&mut ids, CredentialCategory::LlmProvider, id);
+                }
             }
         }
         Value::Array(items) => {
@@ -94,10 +97,22 @@ pub fn portable_credential_entity_ids(
     ids
 }
 
+fn canonical_asr_online_id(raw: &str) -> &str {
+    match raw.trim() {
+        "volcengineDoubao" | "volcengine_doubao" => "volcengine-doubao",
+        "groqWhisper" | "groq_whisper" => "groq-whisper",
+        trimmed => trimmed,
+    }
+}
+
 fn has_explicit_empty_secret_only(object: &Map<String, Value>) -> bool {
     let mut saw_empty_secret = false;
     for (key, value) in object {
         if !is_credential_field_key(key) {
+            continue;
+        }
+        if value.is_null() {
+            saw_empty_secret = true;
             continue;
         }
         if let Some(secret) = value.as_str() {
@@ -139,8 +154,10 @@ pub fn should_prune_config_credential(
     }
 
     let llm = root.get("llmSettings").and_then(Value::as_object);
-    let has_llm = llm.is_some();
-    let has_asr = root.contains_key("asr");
+    let asr_providers = root
+        .get("asr")
+        .and_then(|asr| asr.get("providers"))
+        .and_then(Value::as_object);
     let has_media_servers_array = root
         .get("mediaServers")
         .or_else(|| root.get("media_servers"))
@@ -155,8 +172,8 @@ pub fn should_prune_config_credential(
         .iter()
         .any(|key| root.contains_key(*key));
     let has_media_servers = has_media_servers_array || has_legacy_emby_secret_key;
-    let has_http_api =
-        root.contains_key("httpServerApiKey") || root.contains_key("http_server_api_key");
+    let http_api_keys = ["httpServerApiKey", "http_server_api_key"];
+    let has_http_api = http_api_keys.iter().any(|key| root.contains_key(*key));
 
     fn trimmed_object_entry<'a>(
         map: Option<&'a Map<String, Value>>,
@@ -172,9 +189,14 @@ pub fn should_prune_config_credential(
             let Some(llm_obj) = llm else {
                 return false;
             };
+            let providers = llm_obj.get("providers").and_then(Value::as_object);
+            let custom_providers = llm_obj.get("customProviders");
+            if providers.is_none() && custom_providers.is_none() {
+                return false;
+            }
             let mut present = false;
             let mut matching_objs = Vec::new();
-            if let Some(providers) = llm_obj.get("providers").and_then(Value::as_object)
+            if let Some(providers) = providers
                 && let Some((_, val)) = providers.iter().find(|(k, _)| k.trim() == target_id)
             {
                 present = true;
@@ -182,7 +204,7 @@ pub fn should_prune_config_credential(
                     matching_objs.push(obj);
                 }
             }
-            match llm_obj.get("customProviders") {
+            match custom_providers {
                 Some(Value::Object(map)) => {
                     for (k, val) in map {
                         let entry_id = val
@@ -190,6 +212,7 @@ pub fn should_prune_config_credential(
                             .and_then(|o| o.get("id"))
                             .and_then(Value::as_str)
                             .map(str::trim)
+                            .filter(|id| !id.is_empty())
                             .unwrap_or_else(|| k.trim());
                         if k.trim() == target_id || entry_id == target_id {
                             present = true;
@@ -213,35 +236,55 @@ pub fn should_prune_config_credential(
                 }
                 _ => {}
             }
-            let _ = has_llm;
             !present || any_explicit_clear_with_no_live_secret(matching_objs)
         }
         CredentialCategory::LlmModel => {
-            if !has_llm {
+            let Some(models) = llm.and_then(|l| l.get("models")).and_then(Value::as_object) else {
                 return false;
-            }
-            let models = llm.and_then(|l| l.get("models")).and_then(Value::as_object);
-            let Some(model_obj) = trimmed_object_entry(models, target_id) else {
+            };
+            let Some(model_obj) = trimmed_object_entry(Some(models), target_id) else {
                 // Key might exist with non-object value or be absent.
-                let present = models.is_some_and(|map| map.keys().any(|k| k.trim() == target_id));
+                let present = models.keys().any(|k| k.trim() == target_id);
                 return !present;
             };
             has_explicit_empty_secret_only(model_obj)
         }
         CredentialCategory::AsrOnline => {
-            if !has_asr {
+            let Some(providers) = asr_providers else {
+                return false;
+            };
+            let canonical_target = canonical_asr_online_id(target_id);
+            let online = providers.get("online").and_then(Value::as_object);
+            let legacy_keys: &[&str] = match canonical_target {
+                "volcengine-doubao" => &["volcengineDoubao", "volcengine_doubao"],
+                "groq-whisper" => &["groqWhisper", "groq_whisper"],
+                _ => &[],
+            };
+            let has_matching_legacy_key = legacy_keys.iter().any(|k| providers.contains_key(*k));
+            if online.is_none() && !has_matching_legacy_key {
                 return false;
             }
-            let online = root
-                .get("asr")
-                .and_then(|asr| asr.get("providers"))
-                .and_then(|providers| providers.get("online"))
-                .and_then(Value::as_object);
-            let Some(entry_obj) = trimmed_object_entry(online, target_id) else {
-                let present = online.is_some_and(|map| map.keys().any(|k| k.trim() == target_id));
-                return !present;
-            };
-            has_explicit_empty_secret_only(entry_obj)
+            let mut present = false;
+            let mut matching_objs = Vec::new();
+            if let Some(online_map) = online {
+                for (k, val) in online_map {
+                    if k.trim() == target_id || canonical_asr_online_id(k) == canonical_target {
+                        present = true;
+                        if let Some(obj) = val.as_object() {
+                            matching_objs.push(obj);
+                        }
+                    }
+                }
+            }
+            for legacy_key in legacy_keys {
+                if let Some(val) = providers.get(*legacy_key) {
+                    present = true;
+                    if let Some(obj) = val.as_object() {
+                        matching_objs.push(obj);
+                    }
+                }
+            }
+            !present || any_explicit_clear_with_no_live_secret(matching_objs)
         }
         CredentialCategory::MediaServer => {
             let matching_server_objs: Vec<&Map<String, Value>> = root
@@ -267,11 +310,15 @@ pub fn should_prune_config_credential(
                 let mut saw_live_legacy = false;
                 let mut saw_empty_legacy = false;
                 for key in legacy_emby_secret_keys {
-                    if let Some(val) = root.get(key).and_then(Value::as_str) {
-                        if val.trim().is_empty() {
+                    if let Some(val) = root.get(key) {
+                        if val.is_null() {
                             saw_empty_legacy = true;
-                        } else {
-                            saw_live_legacy = true;
+                        } else if let Some(s) = val.as_str() {
+                            if s.trim().is_empty() {
+                                saw_empty_legacy = true;
+                            } else {
+                                saw_live_legacy = true;
+                            }
                         }
                     }
                 }
@@ -287,9 +334,147 @@ pub fn should_prune_config_credential(
             }
             has_media_servers
         }
-        CredentialCategory::HttpApiServer => has_http_api,
+        CredentialCategory::HttpApiServer => {
+            if !has_http_api {
+                return false;
+            }
+            let has_live = http_api_keys.iter().any(|key| {
+                root.get(*key)
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty())
+            });
+            !has_live
+        }
         CredentialCategory::AsrBatch | CredentialCategory::AsrStreaming => false,
     }
+}
+
+/// True when the flat `app_config` root explicitly mentions `target_id` in the section for `category`.
+pub fn flat_config_mentions_credential_target(
+    category: CredentialCategory,
+    target_id: &str,
+    root: &Map<String, Value>,
+) -> bool {
+    let target_id = target_id.trim();
+    if target_id.is_empty() {
+        return false;
+    }
+    match category {
+        CredentialCategory::LlmProvider => {
+            let Some(llm) = root.get("llmSettings").and_then(Value::as_object) else {
+                return false;
+            };
+            if llm
+                .get("providers")
+                .and_then(Value::as_object)
+                .is_some_and(|m| m.keys().any(|k| k.trim() == target_id))
+            {
+                return true;
+            }
+            match llm.get("customProviders") {
+                Some(Value::Object(map)) => map.iter().any(|(k, val)| {
+                    let entry_id = val
+                        .as_object()
+                        .and_then(|o| o.get("id"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|id| !id.is_empty())
+                        .unwrap_or_else(|| k.trim());
+                    k.trim() == target_id || entry_id == target_id
+                }),
+                Some(Value::Array(items)) => items.iter().any(|item| {
+                    item.get("id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| id.trim() == target_id)
+                }),
+                _ => false,
+            }
+        }
+        CredentialCategory::LlmModel => root
+            .get("llmSettings")
+            .and_then(Value::as_object)
+            .and_then(|llm| llm.get("models"))
+            .and_then(Value::as_object)
+            .is_some_and(|m| m.keys().any(|k| k.trim() == target_id)),
+        CredentialCategory::AsrOnline => {
+            let Some(providers) = root
+                .get("asr")
+                .and_then(|asr| asr.get("providers"))
+                .and_then(Value::as_object)
+            else {
+                return false;
+            };
+            let canonical_target = canonical_asr_online_id(target_id);
+            let in_online = providers
+                .get("online")
+                .and_then(Value::as_object)
+                .is_some_and(|m| {
+                    m.keys().any(|k| {
+                        k.trim() == target_id || canonical_asr_online_id(k) == canonical_target
+                    })
+                });
+            if in_online {
+                return true;
+            }
+            match canonical_target {
+                "volcengine-doubao" => {
+                    providers.contains_key("volcengineDoubao")
+                        || providers.contains_key("volcengine_doubao")
+                }
+                "groq-whisper" => {
+                    providers.contains_key("groqWhisper") || providers.contains_key("groq_whisper")
+                }
+                _ => false,
+            }
+        }
+        CredentialCategory::MediaServer => {
+            let in_array = root
+                .get("mediaServers")
+                .or_else(|| root.get("media_servers"))
+                .and_then(Value::as_array)
+                .is_some_and(|items| {
+                    items.iter().any(|item| {
+                        item.get("id")
+                            .and_then(Value::as_str)
+                            .is_some_and(|id| id.trim() == target_id)
+                    })
+                });
+            if in_array {
+                return true;
+            }
+            if target_id == "default-emby" {
+                let has_legacy_url = root
+                    .get("embyServerUrl")
+                    .or_else(|| root.get("emby_server_url"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty());
+                let has_legacy_secret = ["embyApiKey", "emby_api_key", "embyToken", "emby_token"]
+                    .iter()
+                    .any(|k| root.contains_key(*k));
+                return has_legacy_url || has_legacy_secret;
+            }
+            false
+        }
+        CredentialCategory::HttpApiServer => {
+            root.contains_key("httpServerApiKey") || root.contains_key("http_server_api_key")
+        }
+        CredentialCategory::AsrBatch | CredentialCategory::AsrStreaming => false,
+    }
+}
+
+/// True when the flat `app_config` root contains the target entity (or legacy scalar key)
+/// AND explicitly sets its secret field(s) to empty/whitespace/`null` with no live secret.
+pub fn flat_config_explicitly_clears_credential(
+    category: CredentialCategory,
+    target_id: &str,
+    root: &Map<String, Value>,
+) -> bool {
+    let target_id = target_id.trim();
+    if target_id.is_empty() {
+        return false;
+    }
+    flat_config_mentions_credential_target(category, target_id, root)
+        && should_prune_config_credential(category, target_id, root)
 }
 
 /// Returns true if a JSON field name represents a secret/credential key.
@@ -392,10 +577,23 @@ pub fn extract_config_credentials(
                 }
             }
         }
-        // Custom providers mint `llm_provider::<id>` rows; ids come from the map keys
-        // (object form) or from each entry's `id` string (array form).
+        // Custom providers mint `llm_provider::<id>` rows; ids come from each entry's `id`
+        // field when present (or the map key in object form).
         let custom_entries: Vec<(String, &Value)> = match llm.get("customProviders") {
-            Some(Value::Object(map)) => map.iter().map(|(id, value)| (id.clone(), value)).collect(),
+            Some(Value::Object(map)) => map
+                .iter()
+                .map(|(map_key, value)| {
+                    let effective_id = value
+                        .as_object()
+                        .and_then(|o| o.get("id"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|id| !id.is_empty())
+                        .unwrap_or_else(|| map_key.trim())
+                        .to_string();
+                    (effective_id, value)
+                })
+                .collect(),
             Some(Value::Array(items)) => items
                 .iter()
                 .filter_map(|item| {
@@ -434,10 +632,18 @@ pub fn extract_config_credentials(
     {
         if let Some(online) = providers.get("online").and_then(Value::as_object) {
             for (provider_id, provider_value) in online {
+                let canonical_id = canonical_asr_online_id(provider_id);
+                if canonical_id.is_empty()
+                    || records.iter().any(|r| {
+                        r.entity_id == CredentialCategory::AsrOnline.entity_id(canonical_id)
+                    })
+                {
+                    continue;
+                }
                 if let Some(obj) = provider_value.as_object()
                     && let Some(record) = make_record(
                         CredentialCategory::AsrOnline,
-                        provider_id,
+                        canonical_id,
                         extract_secret_fields(obj),
                         updated_at_ms,
                     )
@@ -486,13 +692,13 @@ pub fn extract_config_credentials(
                 records.push(record);
             }
         }
-    } else if let Some(emby_key) = root
-        .get("embyApiKey")
-        .or_else(|| root.get("emby_api_key"))
-        .or_else(|| root.get("embyToken"))
-        .or_else(|| root.get("emby_token"))
-        .and_then(Value::as_str)
-        .filter(|value| !value.trim().is_empty())
+    } else if let Some(emby_key) = ["embyApiKey", "emby_api_key", "embyToken", "emby_token"]
+        .iter()
+        .find_map(|key| {
+            root.get(*key)
+                .and_then(Value::as_str)
+                .filter(|value| !value.trim().is_empty())
+        })
     {
         let mut fields = BTreeMap::new();
         fields.insert("apiKey".to_string(), emby_key.to_string());
@@ -506,11 +712,13 @@ pub fn extract_config_credentials(
         }
     }
 
-    if let Some(api_key) = root
-        .get("httpServerApiKey")
-        .or_else(|| root.get("http_server_api_key"))
-        .and_then(Value::as_str)
-        .filter(|value| !value.trim().is_empty())
+    if let Some(api_key) = ["httpServerApiKey", "http_server_api_key"]
+        .iter()
+        .find_map(|key| {
+            root.get(*key)
+                .and_then(Value::as_str)
+                .filter(|value| !value.trim().is_empty())
+        })
     {
         let mut fields = BTreeMap::new();
         fields.insert("apiKey".to_string(), api_key.to_string());
@@ -1191,5 +1399,98 @@ mod tests {
             with_custom_secret["llmSettings"]["customProviders"][0]["apiKey"],
             ""
         );
+    }
+
+    #[test]
+    fn extracts_empty_primary_fallbacks_canonicalizes_asr_and_handles_null_clear() {
+        let config = json!({
+            "embyApiKey": "",
+            "embyToken": "fallback-emby-tok",
+            "httpServerApiKey": "   ",
+            "http_server_api_key": "fallback-http-tok",
+            "llmSettings": {
+                "customProviders": {
+                    "ignored-key": { "id": "canonical-custom", "apiKey": "sk-custom" }
+                }
+            },
+            "asr": {
+                "providers": {
+                    "online": {
+                        "volcengineDoubao": { "apiKey": "volc-key" },
+                        "groqWhisper": { "apiKey": "groq-key" }
+                    }
+                }
+            }
+        });
+
+        let extracted = extract_config_credentials(&config, 1_500);
+        let by_id: BTreeMap<String, &LocalCredentialRecord> =
+            extracted.iter().map(|r| (r.entity_id.clone(), r)).collect();
+        assert_eq!(
+            by_id["media_server::default-emby"]
+                .payload
+                .fields
+                .get("apiKey")
+                .map(String::as_str),
+            Some("fallback-emby-tok")
+        );
+        assert_eq!(
+            by_id["http_api_server::default"]
+                .payload
+                .fields
+                .get("apiKey")
+                .map(String::as_str),
+            Some("fallback-http-tok")
+        );
+        assert_eq!(
+            by_id["llm_provider::canonical-custom"]
+                .payload
+                .fields
+                .get("apiKey")
+                .map(String::as_str),
+            Some("sk-custom")
+        );
+        assert_eq!(
+            by_id["asr_online::volcengine-doubao"]
+                .payload
+                .fields
+                .get("apiKey")
+                .map(String::as_str),
+            Some("volc-key")
+        );
+        assert_eq!(
+            by_id["asr_online::groq-whisper"]
+                .payload
+                .fields
+                .get("apiKey")
+                .map(String::as_str),
+            Some("groq-key")
+        );
+
+        let null_cleared = json!({
+            "llmSettings": { "providers": { "openai": { "apiKey": null } } }
+        });
+        assert!(should_prune_config_credential(
+            CredentialCategory::LlmProvider,
+            "openai",
+            null_cleared.as_object().unwrap()
+        ));
+        assert!(flat_config_explicitly_clears_credential(
+            CredentialCategory::LlmProvider,
+            "openai",
+            null_cleared.as_object().unwrap()
+        ));
+
+        let partial = json!({ "theme": "dark" });
+        assert!(!flat_config_mentions_credential_target(
+            CredentialCategory::LlmProvider,
+            "openai",
+            partial.as_object().unwrap()
+        ));
+        assert!(!should_prune_config_credential(
+            CredentialCategory::LlmProvider,
+            "openai",
+            partial.as_object().unwrap()
+        ));
     }
 }

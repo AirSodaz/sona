@@ -236,6 +236,7 @@ pub struct StoredCredentialEnvelope {
     pub envelope: Option<String>,
     pub deleted: bool,
     pub applied_to_domain: bool,
+    pub updated_at_ms: u64,
 }
 
 #[async_trait]

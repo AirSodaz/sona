@@ -819,8 +819,15 @@ data class AppCredentialRecord(
     val updatedAtMs: Long,
 )
 
+data class AppCredentialListingResult(
+    val records: List<AppCredentialRecord>,
+    val failedEntityIds: List<String> = emptyList(),
+)
+
 interface AppCredentialBridgePort {
     suspend fun listLocalCredentials(): List<AppCredentialRecord>
+    suspend fun listLocalCredentialsLenient(): AppCredentialListingResult =
+        AppCredentialListingResult(records = listLocalCredentials())
     suspend fun upsertLocalCredential(record: AppCredentialRecord): Boolean
     suspend fun deleteLocalCredential(entityId: String)
 }

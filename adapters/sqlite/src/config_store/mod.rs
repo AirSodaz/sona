@@ -224,18 +224,12 @@ pub(crate) fn replace_portable_and_library_for_backup_in_transaction(
     if !has_device_row {
         layered::save_device_in_tx(tx, preserved_device, updated_at)?;
     }
-    let override_credentials: Option<&[sona_core::sync::LocalCredentialRecord]> =
-        if crate::local_credentials::is_migration_done_conn(tx)? {
-            Some(&[])
-        } else {
-            None
-        };
     layered::sync_shadow_from_layered_in_tx(
         tx,
         &effective_portable,
         preserved_device,
         updated_at,
-        override_credentials,
+        Some(&[]),
     )
 }
 
@@ -687,6 +681,23 @@ where
     /// Persists `app_config` without enqueueing portable config fields into `sync_outbox`.
     /// Used when materializing synced credentials locally so redacted secrets do not
     /// re-emit unchanged `Setting` operations on every sync cycle.
+    pub fn save_config_with_tx_hook<F>(&self, config: &Value, tx_hook: F) -> Result<(), ConfigError>
+    where
+        F: FnOnce(&Transaction<'_>) -> Result<(), DatabaseError>,
+    {
+        let updated_at = self.clock.now_ms()? as i64;
+        let state =
+            sona_application::config::app_config_stored_state_from_value(config, updated_at)?;
+        self.store
+            .get_db()
+            .map_err(|error| ConfigError::Repository(error.to_string()))?
+            .with_rw_transaction(|tx| {
+                tx_hook(tx)?;
+                replace_state_in_transaction(tx, &state)
+            })
+            .map_err(|error| ConfigError::Repository(error.to_string()))
+    }
+
     pub fn save_config_without_sync(&self, config: &Value) -> Result<(), ConfigError> {
         let updated_at = self.clock.now_ms()? as i64;
         let state =
@@ -796,19 +807,26 @@ where
         patch: &sona_core::config::PortableConfigPatch,
         updated_at: i64,
     ) -> Result<PortableConfig, ConfigError> {
-        self.get_db()
+        let mut validation_error: Option<ConfigError> = None;
+        let result = self
+            .get_db()
             .map_err(|error| ConfigError::Repository(error.to_string()))?
             .with_rw_transaction(|tx| {
                 let previous = layered::load_portable_in_tx(tx)?;
                 let mut next = previous
                     .clone()
                     .unwrap_or_else(PortableConfig::default_seeded);
-                next.apply_patch(patch)
-                    .map_err(|err| DatabaseError::Internal(err.to_string()))?;
+                if let Err(err) = next.apply_patch(patch) {
+                    validation_error = Some(err);
+                    return Err(DatabaseError::Internal("validation failed".to_string()));
+                }
                 save_portable_tx_with_sync(tx, previous.as_ref(), &next, updated_at)?;
                 Ok(next)
-            })
-            .map_err(|error| ConfigError::Repository(error.to_string()))
+            });
+        if let Some(err) = validation_error {
+            return Err(err);
+        }
+        result.map_err(|error| ConfigError::Repository(error.to_string()))
     }
 
     fn load_device(&self) -> Result<Option<DeviceConfig>, ConfigError> {
@@ -836,18 +854,25 @@ where
         patch: &sona_core::config::DeviceConfigPatch,
         updated_at: i64,
     ) -> Result<DeviceConfig, ConfigError> {
-        self.get_db()
+        let mut validation_error: Option<ConfigError> = None;
+        let result = self
+            .get_db()
             .map_err(|error| ConfigError::Repository(error.to_string()))?
             .with_rw_transaction(|tx| {
                 let mut next = layered::load_device_or_default_in_tx(tx)?;
-                next.apply_patch(patch)
-                    .map_err(|err| DatabaseError::Internal(err.to_string()))?;
+                if let Err(err) = next.apply_patch(patch) {
+                    validation_error = Some(err);
+                    return Err(DatabaseError::Internal("validation failed".to_string()));
+                }
                 layered::save_device_in_tx(tx, &next, updated_at)?;
                 let portable = layered::load_portable_or_default_in_tx(tx)?;
                 layered::sync_shadow_from_layered_in_tx(tx, &portable, &next, updated_at, None)?;
                 Ok(next)
-            })
-            .map_err(|error| ConfigError::Repository(error.to_string()))
+            });
+        if let Some(err) = validation_error {
+            return Err(err);
+        }
+        result.map_err(|error| ConfigError::Repository(error.to_string()))
     }
 
     fn load_startup_projection(&self) -> Result<Option<AppConfigStartupProjection>, ConfigError> {

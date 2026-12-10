@@ -168,6 +168,7 @@ export function SyncConflictCenter({
   const [detail, setDetail] = React.useState<SyncConflictDetail | null>(null);
   const detailRef = React.useRef<SyncConflictDetail | null>(null);
   detailRef.current = detail;
+  const detailRequestIdRef = React.useRef(0);
   const [diffRows, setDiffRows] = React.useState<TranscriptDiffRow[]>([]);
   const [loading, setLoading] = React.useState(false);
   const [resolving, setResolving] = React.useState(false);
@@ -185,14 +186,22 @@ export function SyncConflictCenter({
 
   const openDetail = React.useCallback(
     async (summary: SyncConflictSummary) => {
+      const requestId = ++detailRequestIdRef.current;
       setLoading(true);
       setDiffRows([]);
       try {
-        setDetail(await getSyncConflict(summary.conflictId));
+        const loaded = await getSyncConflict(summary.conflictId);
+        if (requestId === detailRequestIdRef.current) {
+          setDetail(loaded);
+        }
       } catch (error) {
-        await reportError(error);
+        if (requestId === detailRequestIdRef.current) {
+          await reportError(error);
+        }
       } finally {
-        setLoading(false);
+        if (requestId === detailRequestIdRef.current) {
+          setLoading(false);
+        }
       }
     },
     [reportError]
@@ -215,6 +224,8 @@ export function SyncConflictCenter({
   React.useEffect(() => {
     if (!isOpen) return;
     if (conflictCount === 0) {
+      detailRequestIdRef.current += 1;
+      setLoading(false);
       setSummaries([]);
       setDetail(null);
       return;
@@ -266,6 +277,7 @@ export function SyncConflictCenter({
       if (resolution !== 'keep_current') {
         await syncRuntimeService.notifySyncResultApplied();
       }
+      detailRequestIdRef.current += 1;
       setDetail(null);
       setDiffRows([]);
       const [next] = await Promise.all([loadSummaries(), syncRuntimeService.refreshStatus()]);
@@ -310,13 +322,16 @@ export function SyncConflictCenter({
       if (resolution !== 'keep_current') {
         await syncRuntimeService.notifySyncResultApplied();
       }
-      setDetail(null);
-      setDiffRows([]);
-      await Promise.all([loadSummaries(), syncRuntimeService.refreshStatus()]);
       syncRuntimeService.requestSync(0, 'manual');
     } catch (error) {
       await reportError(error);
     } finally {
+      detailRequestIdRef.current += 1;
+      setDetail(null);
+      setDiffRows([]);
+      await Promise.all([loadSummaries(), syncRuntimeService.refreshStatus()]).catch(
+        () => undefined
+      );
       setResolving(false);
     }
   };

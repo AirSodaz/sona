@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -13,7 +14,7 @@ use sona_sqlite::{
     SqliteLocalCredentialStore, SqliteTransaction, derive_keyring_account_id,
     encode_master_key_hex, generate_random_master_key, parse_master_key_str,
 };
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::platform::database::DesktopSqliteState;
 
@@ -90,6 +91,27 @@ impl DesktopMasterKeyProvider {
         load_or_create_fallback_master_key(fallback_path)
     }
 
+    fn delete_fallback_master_key(&self) -> Result<(), SyncError> {
+        let fallback_path = self.app_local_data_dir.join(FALLBACK_KEY_FILE_NAME);
+        if fallback_path.exists() {
+            if !fallback_path.is_file() {
+                return Err(SyncError::SecretStore(format!(
+                    "Fallback credential master key path '{}' is not a regular file.",
+                    fallback_path.display()
+                )));
+            }
+            if let Err(err) = std::fs::remove_file(&fallback_path)
+                && err.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(SyncError::SecretStore(format!(
+                    "Failed to remove fallback credential master key '{}': {err}",
+                    fallback_path.display()
+                )));
+            }
+        }
+        Ok(())
+    }
+
     fn resolve_with_env_override(
         &self,
         env_override: Option<String>,
@@ -138,6 +160,18 @@ impl MasterKeyProvider for DesktopMasterKeyProvider {
     fn invalidate_cache(&self) {
         if let Ok(mut guard) = self.cached.lock() {
             *guard = None;
+        }
+    }
+
+    fn delete_stored_master_key(&self) -> Result<(), SyncError> {
+        self.invalidate_cache();
+        self.delete_fallback_master_key()?;
+        let account_id = derive_keyring_account_id(&self.app_local_data_dir);
+        let entry = Entry::new(CREDENTIAL_KEYRING_SERVICE, &account_id)
+            .map_err(|err| SyncError::SecretStore(err.to_string()))?;
+        match entry.delete_credential() {
+            Ok(()) | Err(KeyringError::NoEntry) => Ok(()),
+            Err(err) => Err(SyncError::SecretStore(err.to_string())),
         }
     }
 }
@@ -190,16 +224,20 @@ fn load_or_import_keyring_master_key(
             } else {
                 generate_random_master_key()?
             };
-            let encoded = encode_master_key_hex(&key);
+            let encoded = Zeroizing::new(encode_master_key_hex(&key));
             entry
                 .set_secret(encoded.as_bytes())
                 .map_err(|err| SyncError::SecretStore(err.to_string()))?;
             // Verify readback to avoid silent truncation/persistence issues.
-            let stored = entry
-                .get_secret()
-                .map_err(|err| SyncError::SecretStore(err.to_string()))?;
-            let readback = decode_keyring_secret(&stored)?;
-            if readback != key {
+            let stored = Zeroizing::new(
+                entry
+                    .get_secret()
+                    .map_err(|err| SyncError::SecretStore(err.to_string()))?,
+            );
+            let mut readback = decode_keyring_secret(&stored)?;
+            let matches = readback == key;
+            readback.zeroize();
+            if !matches {
                 return Err(SyncError::SecretStore(
                     "Keyring master key readback verification failed.".to_string(),
                 ));
@@ -229,6 +267,7 @@ fn decode_keyring_secret(bytes: &[u8]) -> Result<[u8; 32], SyncError> {
 pub struct DesktopCredentialStore {
     sqlite: DesktopSqliteState,
     key_provider: Arc<dyn MasterKeyProvider>,
+    load_unavailable: Arc<AtomicBool>,
 }
 
 pub type DesktopSyncCredentialStore = DesktopCredentialStore;
@@ -249,7 +288,16 @@ impl DesktopCredentialStore {
         Self {
             sqlite,
             key_provider,
+            load_unavailable: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    pub fn note_load_unavailable(&self, unavailable: bool) {
+        self.load_unavailable.store(unavailable, Ordering::SeqCst);
+    }
+
+    pub fn was_load_unavailable(&self) -> bool {
+        self.load_unavailable.load(Ordering::SeqCst)
     }
 
     fn store(&self) -> Result<SqliteLocalCredentialStore, SyncError> {
@@ -261,7 +309,8 @@ impl DesktopCredentialStore {
     }
 
     /// Recovery path when the keyring entry is gone: drops every sealed row so a fresh
-    /// master key can be generated on the next read, and invalidates any cached key.
+    /// master key can be generated on the next read, deletes stored key material, and
+    /// invalidates any cached key.
     pub fn reset_all_sync(&self) -> Result<usize, SyncError> {
         let db = self
             .sqlite
@@ -269,7 +318,9 @@ impl DesktopCredentialStore {
             .map_err(SyncError::LocalRepository)?;
         let deleted = sona_sqlite::delete_all_local_credentials_in_db(db.as_ref())
             .map_err(|err| SyncError::LocalRepository(err.to_string()))?;
+        self.key_provider.delete_stored_master_key()?;
         self.key_provider.invalidate_cache();
+        self.note_load_unavailable(false);
         Ok(deleted)
     }
 
@@ -293,6 +344,37 @@ impl DesktopCredentialStore {
         self.store()?.list_statuses_with_failures_sync()
     }
 
+    pub fn prepare_snapshot_subkey(
+        &self,
+        extracted: &[LocalCredentialRecord],
+    ) -> Result<Option<Zeroizing<[u8; 32]>>, SyncError> {
+        self.store()?.prepare_subkey_for_snapshot(extracted)
+    }
+
+    pub fn apply_extracted_snapshot_in_tx_with_subkey(
+        tx: &SqliteTransaction<'_>,
+        subkey: Option<&[u8; 32]>,
+        extracted: &[LocalCredentialRecord],
+        should_delete: &dyn Fn(&CredentialStatus) -> bool,
+    ) -> Result<(), sona_sqlite::DatabaseError> {
+        SqliteLocalCredentialStore::<sona_sqlite::Database>::apply_extracted_snapshot_in_tx_with_subkey(
+            tx,
+            subkey,
+            extracted,
+            should_delete,
+        )
+        .map_err(|err| sona_sqlite::DatabaseError::Internal(err.to_string()))
+    }
+
+    pub fn list_records_with_failures_in_tx(
+        tx: &SqliteTransaction<'_>,
+        subkey: Option<&[u8; 32]>,
+    ) -> Result<(Vec<LocalCredentialRecord>, Vec<String>), SyncError> {
+        SqliteLocalCredentialStore::<sona_sqlite::Database>::list_records_with_failures_in_tx(
+            tx, subkey,
+        )
+    }
+
     /// Applies an extracted credential snapshot atomically in one write transaction.
     pub fn apply_extracted_snapshot_sync(
         &self,
@@ -303,12 +385,14 @@ impl DesktopCredentialStore {
             .sqlite
             .current_database()
             .map_err(SyncError::LocalRepository)?;
+        let subkey = self.prepare_snapshot_subkey(extracted)?;
         db.with_rw_transaction(|tx| {
-            let store =
-                SqliteLocalCredentialStore::new(Arc::clone(&db), Arc::clone(&self.key_provider));
-            store
-                .apply_extracted_snapshot_in_tx(tx, extracted, should_delete)
-                .map_err(|err| sona_sqlite::DatabaseError::Internal(err.to_string()))
+            Self::apply_extracted_snapshot_in_tx_with_subkey(
+                tx,
+                subkey.as_deref(),
+                extracted,
+                should_delete,
+            )
         })
         .map_err(|err| SyncError::LocalRepository(err.to_string()))
     }
@@ -375,22 +459,30 @@ fn load_or_create_windows_dpapi_master_key(path: &std::path::Path) -> Result<[u8
 
     const DPAPI_PREFIX: &str = "dpapi:";
 
+    if path.exists() && !path.is_file() {
+        return Err(SyncError::SecretStore(format!(
+            "Fallback credential master key path '{}' exists and is not a regular file.",
+            path.display()
+        )));
+    }
+
     if path.is_file() {
-        let raw = fs::read_to_string(path).map_err(|err| {
+        let raw = Zeroizing::new(fs::read_to_string(path).map_err(|err| {
             SyncError::SecretStore(format!(
                 "Failed to read DPAPI credential master key '{}': {err}",
                 path.display()
             ))
-        })?;
+        })?);
         let trimmed = raw.trim();
         if let Some(encoded) = trimmed.strip_prefix(DPAPI_PREFIX) {
-            let encrypted = BASE64_STANDARD.decode(encoded.trim()).map_err(|err| {
-                SyncError::SecretStore(format!(
-                    "Invalid base64 DPAPI credential master key '{}': {err}",
-                    path.display()
-                ))
-            })?;
-            let mut decrypted = dpapi_unprotect(&encrypted)?;
+            let encrypted =
+                Zeroizing::new(BASE64_STANDARD.decode(encoded.trim()).map_err(|err| {
+                    SyncError::SecretStore(format!(
+                        "Invalid base64 DPAPI credential master key '{}': {err}",
+                        path.display()
+                    ))
+                })?);
+            let decrypted = Zeroizing::new(dpapi_unprotect(&encrypted)?);
             let parsed = if decrypted.len() == 32 {
                 let mut key = [0_u8; 32];
                 key.copy_from_slice(&decrypted);
@@ -402,14 +494,16 @@ fn load_or_create_windows_dpapi_master_key(path: &std::path::Path) -> Result<[u8
                     })
                     .and_then(parse_master_key_str)
             };
-            decrypted.fill(0);
             return parsed;
         }
 
         // Migrate legacy plaintext hex/base64 fallback key into Windows DPAPI wrapping.
         let migrated_key = parse_master_key_str(trimmed)?;
-        let protected = dpapi_protect(&migrated_key)?;
-        let payload = format!("{DPAPI_PREFIX}{}", BASE64_STANDARD.encode(protected));
+        let protected = Zeroizing::new(dpapi_protect(&migrated_key)?);
+        let payload = Zeroizing::new(format!(
+            "{DPAPI_PREFIX}{}",
+            BASE64_STANDARD.encode(&*protected)
+        ));
         let tmp_path = path.with_extension(format!("key.tmp.{}", uuid::Uuid::new_v4()));
         let write_res = fs::OpenOptions::new()
             .create_new(true)
@@ -437,8 +531,11 @@ fn load_or_create_windows_dpapi_master_key(path: &std::path::Path) -> Result<[u8
     }
 
     let key = generate_random_master_key()?;
-    let protected = dpapi_protect(&key)?;
-    let payload = format!("{DPAPI_PREFIX}{}", BASE64_STANDARD.encode(protected));
+    let protected = Zeroizing::new(dpapi_protect(&key)?);
+    let payload = Zeroizing::new(format!(
+        "{DPAPI_PREFIX}{}",
+        BASE64_STANDARD.encode(&*protected)
+    ));
     let tmp_path = path.with_extension(format!("key.tmp.{}", uuid::Uuid::new_v4()));
     let write_res = fs::OpenOptions::new()
         .create_new(true)
@@ -872,5 +969,20 @@ mod tests {
         assert_eq!(store.reset_all_sync().unwrap(), 2);
         assert!(invalidated.load(Ordering::SeqCst));
         assert!(store.list_records_sync().unwrap().is_empty());
+    }
+
+    #[test]
+    fn delete_fallback_master_key_removes_regular_file_and_rejects_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let fallback_file = temp.path().join(FALLBACK_KEY_FILE_NAME);
+        std::fs::write(&fallback_file, b"fallback-key-bytes").unwrap();
+
+        let provider = DesktopMasterKeyProvider::new(temp.path().to_path_buf());
+        provider.delete_fallback_master_key().unwrap();
+        assert!(!fallback_file.exists());
+
+        std::fs::create_dir(&fallback_file).unwrap();
+        let err = provider.delete_fallback_master_key().unwrap_err();
+        assert!(err.to_string().contains("not a regular file"), "{err}");
     }
 }

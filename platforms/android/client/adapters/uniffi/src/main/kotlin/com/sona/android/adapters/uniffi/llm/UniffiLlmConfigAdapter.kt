@@ -763,9 +763,10 @@ class UniffiLlmConfigAdapter internal constructor(
             ?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_LLM_PROVIDER_ID
 
         val customProviders = mutableMapOf<String, LlmCustomProvider>()
-        (llmObj["customProviders"] as? JsonObject)?.forEach { (key, value) ->
-            val obj = value as? JsonObject ?: return@forEach
-            val id = obj["id"]?.jsonPrimitive?.contentOrNull?.trim()?.ifEmpty { null } ?: key
+        fun parseCustomProviderObj(obj: JsonObject, fallbackId: String? = null) {
+            val id = obj["id"]?.jsonPrimitive?.contentOrNull?.trim()?.ifEmpty { null }
+                ?: fallbackId?.trim()?.ifEmpty { null }
+                ?: return
             val name = obj["name"]?.jsonPrimitive?.contentOrNull?.trim()?.ifEmpty { null } ?: id
             val strategy = LlmCustomProviderStrategy.fromWire(obj["strategy"]?.jsonPrimitive?.contentOrNull)
             val createdAt = obj["createdAt"]?.jsonPrimitive?.contentOrNull.orEmpty()
@@ -775,6 +776,15 @@ class UniffiLlmConfigAdapter internal constructor(
                 strategy = strategy,
                 createdAt = createdAt,
             )
+        }
+        when (val customElem = llmObj["customProviders"]) {
+            is JsonObject -> customElem.forEach { (key, value) ->
+                (value as? JsonObject)?.let { parseCustomProviderObj(it, fallbackId = key) }
+            }
+            is JsonArray -> customElem.forEach { value ->
+                (value as? JsonObject)?.let { parseCustomProviderObj(it) }
+            }
+            else -> Unit
         }
 
         val providers = mutableMapOf<String, LlmProviderSetting>()

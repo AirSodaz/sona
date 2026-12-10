@@ -4868,3 +4868,269 @@ fn change_preset_content_to_full_materializes_cached_remote_config_versions() {
     let portable = unified.load_portable().unwrap();
     assert_eq!(portable.text_processing.polish_preset_id, "meeting");
 }
+
+#[test]
+fn change_preset_from_custom_scope_checks_shrink() {
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let mut custom_scope = SyncScopeConfig::from_preset(SyncPresetV1::Standard);
+    custom_scope.media_servers = true;
+    let repo = RealSqliteSyncRepository::initialize_with_scope(
+        Arc::clone(&db),
+        Arc::new(FixedClock),
+        "vault-a",
+        "device-a",
+        SyncPresetV1::Standard,
+        &custom_scope,
+    )
+    .unwrap();
+
+    repo.validate_preset_change(SyncPresetV1::Standard, false)
+        .unwrap_err();
+    repo.validate_preset_change(SyncPresetV1::Standard, true)
+        .unwrap();
+    assert!(repo.change_preset(SyncPresetV1::Standard, false).is_err());
+    repo.change_preset(SyncPresetV1::Standard, true).unwrap();
+}
+
+#[test]
+fn scope_disable_edit_then_re_enable_pushes_local_edit_and_skips_applied_remote() {
+    use sona_core::sync::SyncApplicationRepository;
+    use sona_sqlite::SqliteUnifiedConfigAdapter;
+
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let full_scope = SyncScopeConfig::from_preset(SyncPresetV1::Full);
+    let repo = RealSqliteSyncRepository::initialize_with_scope(
+        Arc::clone(&db),
+        Arc::new(FixedClock),
+        "vault-a",
+        "device-a",
+        SyncPresetV1::Full,
+        &full_scope,
+    )
+    .unwrap();
+
+    let remote_op = SyncOperation {
+        operation_id: "op-remote-kw".to_string(),
+        source_device_id: "device-b".to_string(),
+        source_sequence: 1,
+        causal_context: SyncCausalContext::default(),
+        version: SyncVersion {
+            clock: HybridLogicalClock {
+                physical_ms: 1_000,
+                logical: 0,
+            },
+            device_id: "device-b".to_string(),
+            operation_id: "op-remote-kw".to_string(),
+        },
+        entity: SyncEntityKey {
+            kind: SyncEntityKind::Setting,
+            id: "app-config::polishKeywords".to_string(),
+        },
+        kind: SyncOperationKind::SetField {
+            field: "value".to_string(),
+            value: json!("remote-v1"),
+        },
+    };
+    repo.apply_remote_segment_with_scope(
+        &full_scope,
+        &SyncRemoteSegment {
+            device_id: "device-b".to_string(),
+            sequence: 1,
+            cipher_hash: "h-kw".to_string(),
+            operations: vec![remote_op],
+        },
+    )
+    .unwrap();
+
+    let mut shrunk = full_scope;
+    shrunk.templates_and_prompts = false;
+    repo.update_scope(&shrunk).unwrap();
+
+    let unified = SqliteUnifiedConfigAdapter::new(Arc::clone(&db), Arc::new(FixedClock));
+    let mut portable = unified.load_portable().unwrap();
+    portable.text_processing.polish_keywords = "local-edited".to_string();
+    unified.save_portable(portable).unwrap();
+
+    repo.update_scope(&full_scope).unwrap();
+
+    let portable_after = unified.load_portable().unwrap();
+    assert_eq!(
+        portable_after.text_processing.polish_keywords,
+        "local-edited"
+    );
+
+    let pending = repo
+        .runtime_repository()
+        .load_pending_operations(SyncPresetV1::Full, 256, usize::MAX)
+        .unwrap();
+    assert!(pending.iter().any(|op| {
+        op.entity.id == "app-config::polishKeywords"
+            && matches!(
+                &op.kind,
+                SyncOperationKind::SetField { value, .. } if value == &json!("local-edited")
+            )
+    }));
+}
+
+#[test]
+fn partial_delete_entity_converges_and_use_conflicting_preserves_live_sibling_field() {
+    use sona_core::project::ProjectUpdateInput;
+
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let sync = SqliteSyncRepository::initialize(
+        Arc::clone(&db),
+        "vault-a",
+        "device-a",
+        SyncPresetV1::Standard,
+    )
+    .unwrap();
+    let adapter = SqliteProjectAdapter::new(
+        Arc::clone(&db),
+        Arc::new(FixedProjectId("proj-partial".to_string())),
+        Arc::new(FixedClock),
+    );
+    adapter
+        .create_project(ProjectCreateInput {
+            name: "Initial Name".to_string(),
+            description: Some("Beaten Desc".to_string()),
+            icon: None,
+            color: Some("#112233".to_string()),
+            pipeline: None,
+        })
+        .unwrap();
+
+    // Advance only `name` beyond the incoming remote DeleteEntity timestamp (8_000).
+    let clock = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(9_500));
+    struct AtomicClock(std::sync::Arc<std::sync::atomic::AtomicU64>);
+    impl ClockPort for AtomicClock {
+        fn now_ms(&self) -> Result<u64, sona_core::ports::time::ClockError> {
+            Ok(self.0.load(std::sync::atomic::Ordering::SeqCst))
+        }
+    }
+    let later_adapter = SqliteProjectAdapter::new(
+        Arc::clone(&db),
+        Arc::new(FixedProjectId("proj-partial".to_string())),
+        Arc::new(AtomicClock(clock)),
+    );
+    later_adapter
+        .update_project(
+            "proj-partial",
+            ProjectUpdateInput {
+                name: Some("Live New Name".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    // Mark only `name` as having causally observed device-b seq 1 so `name` beats remote
+    // DeleteEntity while beaten sibling fields (`description`, `color`) get cleared.
+    db.with_rw_transaction(|tx| {
+        let op_json: String = tx.query_row(
+            "SELECT operation_json FROM sync_entity_versions
+             WHERE entity_kind = '\"project\"' AND entity_id = 'proj-partial' AND field_name = 'name'",
+            [],
+            |row| row.get(0),
+        )?;
+        let mut op: SyncOperation = serde_json::from_str(&op_json).unwrap();
+        op.causal_context.observed_sequences.insert("device-b".to_string(), 1);
+        let updated_json = serde_json::to_string(&op).unwrap();
+        tx.execute(
+            "UPDATE sync_entity_versions SET operation_json = ?1
+             WHERE entity_kind = '\"project\"' AND entity_id = 'proj-partial' AND field_name = 'name'",
+            [updated_json],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    let mut remote_delete = delete_operation(
+        "op-del-partial",
+        "device-b",
+        1,
+        SyncEntityKind::Project,
+        "proj-partial",
+    );
+    remote_delete.version.clock.physical_ms = 8_000;
+    let applied = sync
+        .apply_remote_segment(&SyncRemoteSegment {
+            device_id: "device-b".to_string(),
+            sequence: 1,
+            cipher_hash: "h-del-partial".to_string(),
+            operations: vec![remote_delete],
+        })
+        .unwrap();
+    assert_eq!(applied.conflict_count, 0);
+    assert_eq!(applied.applied_operation_count, 1);
+
+    // Partial convergence keeps the winning live field while clearing beaten description/color.
+    let surviving = adapter.list_projects().unwrap();
+    assert_eq!(surviving.len(), 1);
+    assert_eq!(surviving[0].name, "Live New Name");
+    assert_eq!(surviving[0].description, "");
+    assert_eq!(surviving[0].color, None);
+
+    // A second DeleteVsWrite entity where sibling description is edited live after conflict capture:
+    // resolving `name` to UseConflicting must not clobber the live sibling `description`.
+    let db2 = Arc::new(Database::open_in_memory().unwrap());
+    let sync2 = SqliteSyncRepository::initialize(
+        Arc::clone(&db2),
+        "vault-a",
+        "device-a",
+        SyncPresetV1::Standard,
+    )
+    .unwrap();
+    let adapter2 = SqliteProjectAdapter::new(
+        Arc::clone(&db2),
+        Arc::new(FixedProjectId("proj-restore-guard".to_string())),
+        Arc::new(FixedClock),
+    );
+    adapter2
+        .create_project(ProjectCreateInput {
+            name: "Snap Name".to_string(),
+            description: Some("Old Snap Desc".to_string()),
+            icon: None,
+            color: None,
+            pipeline: None,
+        })
+        .unwrap();
+
+    let mut del_full = delete_operation(
+        "op-del-full",
+        "device-b",
+        1,
+        SyncEntityKind::Project,
+        "proj-restore-guard",
+    );
+    del_full.version.clock.physical_ms = 9_000;
+    sync2
+        .apply_remote_segment(&SyncRemoteSegment {
+            device_id: "device-b".to_string(),
+            sequence: 1,
+            cipher_hash: "h-del-full".to_string(),
+            operations: vec![del_full],
+        })
+        .unwrap();
+
+    adapter2
+        .create_project(ProjectCreateInput {
+            name: "Recreated".to_string(),
+            description: Some("Fresh Live Desc".to_string()),
+            icon: None,
+            color: None,
+            pipeline: None,
+        })
+        .unwrap();
+
+    let conflicts2 = sync2.list_conflict_summaries().unwrap();
+    sync2
+        .resolve_conflict(
+            &conflicts2[0].conflict_id,
+            SyncConflictResolution::UseConflicting,
+            12_000,
+        )
+        .unwrap();
+    let projects2 = adapter2.list_projects().unwrap();
+    assert_eq!(projects2.len(), 1);
+    assert_eq!(projects2[0].name, "Snap Name");
+    assert_eq!(projects2[0].description, "Fresh Live Desc");
+}

@@ -71,6 +71,8 @@ pub struct VaultHeaderV1 {
     pub preset: SyncPresetV1,
     pub password_slot: PasswordKeySlotV1,
     pub recovery_slot: Option<RecoveryKeySlotV1>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header_mac: Option<String>,
 }
 
 #[derive(Debug)]
@@ -100,14 +102,18 @@ pub fn create_vault(
         (None, None)
     };
 
+    let mut header = VaultHeaderV1 {
+        protocol_version: SYNC_PROTOCOL_VERSION,
+        vault_id: vault_id.to_string(),
+        preset,
+        password_slot,
+        recovery_slot,
+        header_mac: None,
+    };
+    header.header_mac = Some(compute_vault_header_mac(&vault_key, &header)?);
+
     Ok(CreatedVault {
-        header: VaultHeaderV1 {
-            protocol_version: SYNC_PROTOCOL_VERSION,
-            vault_id: vault_id.to_string(),
-            preset,
-            password_slot,
-            recovery_slot,
-        },
+        header,
         vault_key,
         recovery_key,
     })
@@ -126,7 +132,9 @@ pub fn unlock_with_master_password(
     let mut key = derive_master_key(master_password, &salt, slot)?;
     let plaintext = decrypt_key(&key, &nonce, &ciphertext, vault_key_aad(&header.vault_id))?;
     key.zeroize();
-    validate_vault_key(plaintext)
+    let vault_key = validate_vault_key(plaintext)?;
+    verify_vault_header_mac(&vault_key, header)?;
+    Ok(vault_key)
 }
 
 pub fn unlock_with_recovery_key(
@@ -150,7 +158,9 @@ pub fn unlock_with_recovery_key(
     let nonce = decode_exact(&slot.nonce, NONCE_BYTES, "recovery nonce")?;
     let ciphertext = decode(&slot.wrapped_vault_key, "wrapped recovery vault key")?;
     let plaintext = decrypt_key(&key, &nonce, &ciphertext, vault_key_aad(&header.vault_id))?;
-    validate_vault_key(plaintext)
+    let vault_key = validate_vault_key(plaintext)?;
+    verify_vault_header_mac(&vault_key, header)?;
+    Ok(vault_key)
 }
 
 pub fn change_master_password(
@@ -462,8 +472,15 @@ pub fn open_credential_envelope(
             )
             .map_err(|_| crypto_error("Credential envelope authentication failed."))?,
     );
-    serde_json::from_slice(&plaintext)
-        .map_err(|error| crypto_error(format!("Credential JSON decoding failed: {error}")))
+    let payload: SyncedCredentialPayload = serde_json::from_slice(&plaintext)
+        .map_err(|error| crypto_error(format!("Credential JSON decoding failed: {error}")))?;
+    let expected_entity_id = payload.category.entity_id(payload.target_id.trim());
+    if expected_entity_id != entity_id {
+        return Err(crypto_error(format!(
+            "Credential envelope identity mismatch for '{entity_id}'."
+        )));
+    }
+    Ok(payload)
 }
 
 const DEVICE_PROFILE_MAGIC: &[u8] = b"SONADEV1";
@@ -869,6 +886,41 @@ fn decode_exact(value: &str, length: usize, label: &str) -> Result<Vec<u8>, Sync
         return Err(crypto_error(format!("Vault {label} has an invalid size.")));
     }
     Ok(decoded)
+}
+
+pub fn compute_vault_header_mac(
+    vault_key: &[u8],
+    header: &VaultHeaderV1,
+) -> Result<String, SyncError> {
+    require_vault_key(vault_key)?;
+    let preset_json = serde_json::to_string(&header.preset)
+        .map_err(|error| crypto_error(format!("Vault header preset encoding failed: {error}")))?;
+    let info = format!(
+        "{}:{}:{}",
+        header.vault_id, header.protocol_version, preset_json
+    );
+    let hkdf = Hkdf::<Sha256>::new(Some(b"sona-sync-header-auth-v1"), vault_key);
+    let mut mac = [0_u8; VAULT_KEY_BYTES];
+    hkdf.expand(info.as_bytes(), &mut mac)
+        .map_err(|_| crypto_error("Vault header MAC derivation failed."))?;
+    Ok(URL_SAFE_NO_PAD.encode(mac))
+}
+
+pub fn verify_vault_header_mac(vault_key: &[u8], header: &VaultHeaderV1) -> Result<(), SyncError> {
+    let Some(expected_b64) = header.header_mac.as_deref() else {
+        return Ok(());
+    };
+    let expected = decode_exact(expected_b64, VAULT_KEY_BYTES, "header MAC")?;
+    let computed_b64 = compute_vault_header_mac(vault_key, header)?;
+    let computed = decode_exact(&computed_b64, VAULT_KEY_BYTES, "header MAC")?;
+    let mut diff = 0_u8;
+    for (a, b) in expected.iter().zip(computed.iter()) {
+        diff |= a ^ b;
+    }
+    if diff != 0 {
+        return Err(crypto_error("Vault header authentication failed."));
+    }
+    Ok(())
 }
 
 fn vault_key_aad(vault_id: &str) -> Vec<u8> {

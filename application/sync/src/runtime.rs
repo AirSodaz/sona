@@ -292,6 +292,7 @@ impl<'a> SyncRuntime<'a> {
                             ));
                         }
                         if !manifest_has_unpulled_remote_changes(&cached.manifest, &state)
+                            && !manifest_misses_known_peer(&cached.manifest, &state)
                             && !self.has_pending_local_publish(&state)?
                             && manifest_local_entry_matches(&cached.manifest, &state, &result)
                         {
@@ -319,11 +320,13 @@ impl<'a> SyncRuntime<'a> {
                     };
                     let remote_changes =
                         manifest_has_unpulled_remote_changes(&next_cached.manifest, &state);
+                    let misses_known_peer =
+                        manifest_misses_known_peer(&next_cached.manifest, &state);
                     let local_publish = self.has_pending_local_publish(&state)?;
                     let entry_in_sync =
                         manifest_local_entry_matches(&next_cached.manifest, &state, &result);
                     active_manifest = Some(next_cached);
-                    if !remote_changes && !local_publish && entry_in_sync {
+                    if !remote_changes && !misses_known_peer && !local_publish && entry_in_sync {
                         return Ok((result, active_manifest));
                     }
                 }
@@ -339,6 +342,7 @@ impl<'a> SyncRuntime<'a> {
             && !pull_only
             && cached.manifest.devices.contains_key(&state.device_id)
             && !manifest_has_unpulled_remote_changes(&cached.manifest, &state)
+            && !manifest_misses_known_peer(&cached.manifest, &state)
             && !can_publish_checkpoint_now(&state)
         {
             RemoteDiscovery {
@@ -417,7 +421,7 @@ impl<'a> SyncRuntime<'a> {
                     &result,
                 )
                 .await?;
-            active_manifest = Some(updated);
+            active_manifest = updated;
         }
 
         Ok((result, active_manifest))
@@ -442,7 +446,7 @@ impl<'a> SyncRuntime<'a> {
         current: Option<&CachedVaultManifest>,
         now_ms: u64,
         result: &SyncRunResult,
-    ) -> Result<CachedVaultManifest, SyncError> {
+    ) -> Result<Option<CachedVaultManifest>, SyncError> {
         let manifest_key = vault_manifest_object_key(&state.vault_id)?;
         let registry_subkey = derive_device_registry_subkey(self.vault_key, &state.vault_id)?;
         let latest_segment_sequence = state.next_sequence.checked_sub(1).filter(|seq| *seq > 0);
@@ -452,6 +456,7 @@ impl<'a> SyncRuntime<'a> {
             state.last_checkpoint_sequence
         };
 
+        let mut had_existing = current.is_some();
         let mut base_etag = current.and_then(|c| c.etag.clone());
         let mut manifest = current
             .map(|c| c.manifest.clone())
@@ -465,11 +470,13 @@ impl<'a> SyncRuntime<'a> {
             if attempt > 0 || (current.is_some() && base_etag.is_none()) {
                 match self.remote.get(&manifest_key).await? {
                     Some(obj) => {
+                        had_existing = true;
                         manifest =
                             open_vault_manifest(&registry_subkey, &state.vault_id, &obj.bytes)?;
                         base_etag = obj.metadata.etag;
                     }
                     None => {
+                        had_existing = false;
                         manifest = VaultManifestV1 {
                             vault_id: state.vault_id.clone(),
                             updated_at_ms: now_ms,
@@ -480,16 +487,47 @@ impl<'a> SyncRuntime<'a> {
                 }
             }
 
+            if had_existing && base_etag.is_none() {
+                // Remote object store did not provide an ETag for conditional update; skip
+                // manifest write rather than looping on `put_if_absent` / overwriting blindly.
+                return Ok(None);
+            }
+
             for (peer_id, head) in &discovery.peer_heads {
                 manifest
                     .devices
                     .entry(peer_id.clone())
+                    .and_modify(|existing| {
+                        if head.updated_at_ms >= existing.updated_at_ms {
+                            existing.latest_segment_sequence = existing
+                                .latest_segment_sequence
+                                .max(head.latest_segment_sequence);
+                            existing.latest_checkpoint_sequence = existing
+                                .latest_checkpoint_sequence
+                                .max(head.latest_checkpoint_sequence);
+                            existing.updated_at_ms = head.updated_at_ms;
+                            if head.revoked_at_ms.is_some() {
+                                existing.revoked_at_ms = head.revoked_at_ms;
+                            }
+                        }
+                    })
                     .or_insert_with(|| VaultManifestEntryV1 {
                         latest_segment_sequence: head.latest_segment_sequence,
                         latest_checkpoint_sequence: head.latest_checkpoint_sequence,
                         updated_at_ms: head.updated_at_ms,
                         revoked_at_ms: head.revoked_at_ms,
                     });
+            }
+
+            for (peer_id, cursor) in &state.remote_cursors {
+                if peer_id == &state.device_id || cursor.sequence == 0 {
+                    continue;
+                }
+                if let Some(existing) = manifest.devices.get_mut(peer_id)
+                    && existing.latest_segment_sequence.unwrap_or(0) < cursor.sequence
+                {
+                    existing.latest_segment_sequence = Some(cursor.sequence);
+                }
             }
 
             if let Some(existing) = manifest.devices.get(&state.device_id)
@@ -526,9 +564,12 @@ impl<'a> SyncRuntime<'a> {
             };
             match put_result {
                 SyncPutResult::Created { etag } => {
-                    return Ok(CachedVaultManifest { etag, manifest });
+                    return Ok(Some(CachedVaultManifest { etag, manifest }));
                 }
-                SyncPutResult::AlreadyExists { .. } | SyncPutResult::Conflict { .. } => continue,
+                SyncPutResult::AlreadyExists { .. } | SyncPutResult::Conflict { .. } => {
+                    had_existing = true;
+                    continue;
+                }
             }
         }
         Err(transient_conflict(
@@ -1302,7 +1343,7 @@ impl<'a> SyncRuntime<'a> {
             )?;
             if decoded.revoked_at_ms.is_some() {
                 return Err(protocol_error(
-                    "This device has been revoked from the sync vault.",
+                    "This sync device has been removed from the vault.",
                 ));
             }
             let head_in_sync = decoded.latest_segment_sequence == latest_segment_sequence
@@ -1837,6 +1878,13 @@ fn manifest_has_unpulled_remote_changes(
     })
 }
 
+fn manifest_misses_known_peer(manifest: &VaultManifestV1, state: &SyncLocalRuntimeState) -> bool {
+    state
+        .remote_cursors
+        .keys()
+        .any(|peer_id| peer_id != &state.device_id && !manifest.devices.contains_key(peer_id))
+}
+
 fn manifest_local_entry_matches(
     manifest: &VaultManifestV1,
     state: &SyncLocalRuntimeState,
@@ -1892,7 +1940,11 @@ pub async fn update_manifest_device_revocation(
                     .compare_and_swap(&manifest_key, Some(etag), bytes)
                     .await?
             }
-            None => return Ok(()),
+            None => {
+                return Err(protocol_error(
+                    "Remote object store did not provide an ETag for conditional manifest revocation update.",
+                ));
+            }
         };
         match outcome {
             SyncPutResult::Created { .. } => return Ok(()),

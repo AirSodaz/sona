@@ -358,4 +358,43 @@ class UniffiLlmConfigAdapterTest {
             assertEquals(true, summaryCfg?.reasoningEnabled)
             assertNull(summaryCfg?.reasoningLevel)
         }
+
+    @Test
+    fun `parses customProviders in JsonArray wire form`() = runTest {
+        val storedJson = """
+            {
+              "llmSettings": {
+                "activeProvider": "custom-arr-1",
+                "customProviders": [
+                  {
+                    "id": "custom-arr-1",
+                    "name": "Array Custom",
+                    "strategy": "openai_compatible",
+                    "createdAt": "2026-01-01T00:00:00Z"
+                  }
+                ],
+                "providers": {
+                  "custom-arr-1": { "apiHost": "https://arr.example.com/v1" }
+                }
+              }
+            }
+        """.trimIndent()
+        val store = UniffiAppConfigStore(
+            appDataDir = "/data/test",
+            onLocalChange = {},
+            bindings = object : UniffiAppConfigBindings {
+                override fun loadConfigJson(appDataDir: String): String = storedJson
+                override suspend fun saveConfigJson(appDataDir: String, configJson: String) = Unit
+            },
+        )
+        val adapter = UniffiLlmConfigAdapter(
+            appConfigStore = store,
+            credentialStore = FakeCredentialStore(),
+            catalogLoader = UniffiLlmProviderCatalogLoader { emptyList() },
+        )
+        val settings = adapter.currentServiceSettings()
+        val parsed = settings.customProviders["custom-arr-1"]
+        assertEquals("Array Custom", parsed?.name)
+        assertEquals("openai_compatible", parsed?.strategy?.wireValue)
+    }
 }

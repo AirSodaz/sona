@@ -29,14 +29,15 @@ pub use sona_core::backup::{
     BackupPrepareImportRequest, PreparedBackupImport,
 };
 pub use sona_core::config::{
-    AndroidDeviceConfig, AndroidReadingPreferences, AppAsrConfig, AppAsrModelSelection,
-    AppAsrProviderConfig, AppAsrSelections, AppConfig, AppFont, AppLanguagePreference, AppLogLevel,
-    AppTheme, AsrProvidersPortableConfig, CredentialStatus, DesktopDeviceConfig,
-    DesktopDevicePatch, DeviceConfig, DeviceConfigPatch, EngineSelectionsDeviceConfig,
-    EngineSelectionsDevicePatch, GeneralDeviceConfig, GeneralDevicePatch, GpuAcceleration,
-    HotwordRuleRecord, HotwordSetRecord, LlmCatalogPortableConfig, LlmProviderPortableConfig,
-    LocalModelsDeviceConfig, LocalModelsDevicePatch, MediaServerMetadata, MediaServerType,
-    MediaServersPortableConfig, MediaServersPortablePatch, NetworkDeviceConfig, NetworkDevicePatch,
+    AndroidDeviceConfig, AndroidDevicePatch, AndroidReadingPreferences,
+    AndroidReadingPreferencesPatch, AppAsrConfig, AppAsrModelSelection, AppAsrProviderConfig,
+    AppAsrSelections, AppConfig, AppFont, AppLanguagePreference, AppLogLevel, AppTheme,
+    AsrProvidersPortableConfig, CredentialStatus, DesktopDeviceConfig, DesktopDevicePatch,
+    DeviceConfig, DeviceConfigPatch, EngineSelectionsDeviceConfig, EngineSelectionsDevicePatch,
+    GeneralDeviceConfig, GeneralDevicePatch, GpuAcceleration, HotwordRuleRecord, HotwordSetRecord,
+    LlmCatalogPortableConfig, LlmProviderPortableConfig, LocalModelsDeviceConfig,
+    LocalModelsDevicePatch, MediaServerMetadata, MediaServerType, MediaServersPortableConfig,
+    MediaServersPortablePatch, NetworkDeviceConfig, NetworkDevicePatch,
     OnlineAsrProviderPortableConfig, PolishKeywordSetRecord, PolishPresetRecord, PortableConfig,
     PortableConfigPatch, ProjectsViewMode, SummaryTemplateRecord, TextProcessingPortableConfig,
     TextProcessingPortablePatch, TextReplacementRuleRecord, TextReplacementSetRecord,
@@ -707,6 +708,8 @@ pub fn desktop_types() -> specta::Types {
         .register::<EngineSelectionsDevicePatch>()
         .register::<LocalModelsDevicePatch>()
         .register::<DesktopDevicePatch>()
+        .register::<AndroidReadingPreferencesPatch>()
+        .register::<AndroidDevicePatch>()
         .register::<DeviceConfigPatch>()
         .register::<LlmProviderStrategy>()
         .register::<LlmConfig>()
@@ -1014,6 +1017,8 @@ const EXPORTED_CORE_TYPE_NAMES: &[&str] = &[
     "EngineSelectionsDevicePatch",
     "LocalModelsDevicePatch",
     "DesktopDevicePatch",
+    "AndroidReadingPreferencesPatch",
+    "AndroidDevicePatch",
     "DeviceConfigPatch",
     "MessageRole",
     "StandardMessage",

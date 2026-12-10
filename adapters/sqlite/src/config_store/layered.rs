@@ -221,7 +221,35 @@ pub(crate) fn sync_shadow_from_layered_in_tx(
         && let Some(ref base) = existing_row
         && let Ok(existing_val) = serde_json::from_str::<Value>(&base.base_config_json)
     {
-        extract_config_credentials(&existing_val, updated_at.max(0) as u64)
+        let keep_ids = sona_core::config::portable_credential_entity_ids(portable);
+        let mut extracted: Vec<LocalCredentialRecord> =
+            extract_config_credentials(&existing_val, updated_at.max(0) as u64)
+                .into_iter()
+                .filter(|record| {
+                    record.payload.category == sona_core::sync::CredentialCategory::HttpApiServer
+                        || keep_ids.contains(&record.entity_id)
+                })
+                .collect();
+        let col_http_key = base.startup_projection.api_key.trim();
+        if !col_http_key.is_empty()
+            && !extracted
+                .iter()
+                .any(|r| r.entity_id == "http_api_server::default")
+        {
+            extracted.push(LocalCredentialRecord {
+                entity_id: "http_api_server::default".to_string(),
+                payload: sona_core::sync::SyncedCredentialPayload {
+                    category: sona_core::sync::CredentialCategory::HttpApiServer,
+                    target_id: "default".to_string(),
+                    fields: std::collections::BTreeMap::from([(
+                        "apiKey".to_string(),
+                        col_http_key.to_string(),
+                    )]),
+                    updated_at_ms: updated_at.max(0) as u64,
+                },
+            });
+        }
+        extracted
     } else {
         Vec::new()
     };

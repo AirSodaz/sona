@@ -446,4 +446,57 @@ class AndroidKeyStoreCredentialStoreTest {
             assertNull(store.getFields("llm_provider", "openai"))
             assertEquals(0, localChanges)
         }
+
+    @Test
+    fun `listLocalCredentialsLenient isolates corrupted slots without deleting them`() =
+        runBlocking {
+            val dataStore = PreferenceDataStoreFactory.create(
+                scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+                produceFile = { tempFolder.newFile("lenient_preserve.preferences_pb") },
+            )
+            var deletedKeys = 0
+            val ciphers = mutableMapOf<String, CredentialCipher>()
+            val store = AndroidKeyStoreCredentialStore(
+                dataStore = dataStore,
+                cipherForSlot = { id ->
+                    ciphers.getOrPut(id) {
+                        object : CredentialCipher {
+                            override fun encrypt(plaintext: ByteArray): CredentialEnvelope {
+                                val copy = plaintext.copyOf()
+                                plaintext.fill(0)
+                                return CredentialEnvelope(ByteArray(12) { 1 }, ByteArray(16) + copy)
+                            }
+
+                            override fun decrypt(envelope: CredentialEnvelope): ByteArray =
+                                envelope.ciphertext.copyOfRange(16, envelope.ciphertext.size)
+
+                            override fun deleteKey() {
+                                deletedKeys += 1
+                            }
+                        }
+                    }
+                },
+            )
+
+            store.setFields("llm_provider", "openai", mapOf("apiKey" to "sk-valid"), 100L)
+            val brokenEntityId = AndroidKeyStoreCredentialStore.buildEntityId("llm_provider", "broken")
+            val brokenSlotId = AndroidKeyStoreCredentialStore.slotStorageId(brokenEntityId)
+            val badEnvelope = InMemoryCredentialCipher().encrypt("not-json".encodeToByteArray()).toRecord()
+            dataStore.edit { prefs ->
+                prefs[stringPreferencesKey("configured_entities")] =
+                    """["llm_provider::openai","$brokenEntityId"]"""
+                prefs[stringPreferencesKey("cred_${brokenSlotId}_format")] = badEnvelope.formatVersion.toString()
+                prefs[stringPreferencesKey("cred_${brokenSlotId}_iv")] = badEnvelope.ivBase64!!
+                prefs[stringPreferencesKey("cred_${brokenSlotId}_ciphertext")] = badEnvelope.ciphertextBase64!!
+            }
+
+            val lenient = store.listLocalCredentialsLenient()
+            assertEquals(listOf("llm_provider::openai"), lenient.records.map { it.entityId })
+            assertEquals(listOf(brokenEntityId), lenient.failedEntityIds)
+            assertEquals(0, deletedKeys)
+
+            // Corrupted slot must still be present on a second lenient listing.
+            val lenientAgain = store.listLocalCredentialsLenient()
+            assertEquals(listOf(brokenEntityId), lenientAgain.failedEntityIds)
+        }
 }
