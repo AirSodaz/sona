@@ -1,6 +1,6 @@
 # Nightly 预发布构建工作流 (Nightly Release Workflow)
 
-Nightly Release 工作流用于每天自动构建、签名、打包并发布 Sona 的每日预发布版本（pre-release）。同时，它还会生成并更新适用于 Tauri 自动更新器的升级元数据（`updater.json`）。
+Nightly Release 工作流用于手动构建、签名、打包并发布 Sona 的预发布版本（pre-release）。同时，它还会生成并更新适用于 Tauri 自动更新器的升级元数据（`updater.json`）。
 
 工作流配置文件: [.github/workflows/nightly.yml](../.github/workflows/nightly.yml)
 
@@ -8,8 +8,7 @@ Nightly Release 工作流用于每天自动构建、签名、打包并发布 Son
 
 ## 触发条件
 
-1. **定时触发 (Cron)**: 每天在 `18:00 UTC`（北京时间 凌晨 2:00 / 太平洋时间 上午 10:00）自动运行。
-2. **手动触发 (`workflow_dispatch`)**: 可以从 GitHub Actions 标签页手动运行。
+1. **手动触发 (`workflow_dispatch`)**: 从 GitHub Actions 标签页手动运行，没有定时任务。
    - **输入参数**:
      - `force` (布尔值, 默认: `false`): 强制进行构建和发布，即使自上次 nightly 发布以来没有新的提交。
 
@@ -46,7 +45,7 @@ Nightly Release 工作流用于每天自动构建、签名、打包并发布 Son
   1. 配置 Java 17、Android SDK（`platforms;android-37.2`、`ndk;29.0.14206865`）、Rust Android 目标（`aarch64-linux-android`、`x86_64-linux-android`）、`sccache` 与 `sherpa-onnx` 库。
   2. 从仓库 Secrets 配置并校验相互独立的 Android Release 与 Debug 签名密钥库（若同一组 Secrets 仅配置了部分字段则会立即失败）。
   3. 传入 `SONA_ANDROID_CHANNEL=nightly`、`SONA_ANDROID_VERSION_NAME=${{ needs.prepare.outputs.version }}` 与 `SONA_ANDROID_VERSION_CODE=${{ github.run_number }}` 执行 `pnpm run verify:android-client`。
-  4. 上传 `app-arm64-v8a-debug.apk`、`app-x86_64-debug.apk` 以及签名后的 `app-arm64-v8a-release.apk` / `app-x86_64-release.apk`（未配置 Release 密钥时回退为 `*-release-unsigned.apk`）。
+  4. 将构建出的 APK 按桌面端命名规则暂存为 `Sona-Nightly_<version>_<abi>-<variant>.apk`（位于 `platforms/android/client/app/build/outputs/release-assets/`），再上传 `arm64-v8a` 与 `x86_64` 构件（`-debug.apk` 以及签名后的 `-release.apk`；未配置 Release 密钥时回退为 `-release-unsigned.apk`）。
 
 ### 4. `build-tauri`
 * **调用可复用工作流**: [.github/workflows/desktop-client.yml](../.github/workflows/desktop-client.yml)（`macos-latest`, `ubuntu-22.04`, `windows-latest`）
@@ -81,5 +80,5 @@ Nightly Release 工作流用于每天自动构建、签名、打包并发布 Son
 1. **`TAURI_SIGNING_PRIVATE_KEY`**: 由 Tauri CLI 生成的私钥，用于对应用程序安装包进行签名。
 2. **`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`**: 用于保护 Tauri 签名私钥的密码短语。
 3. **`github.token` / `GH_TOKEN`**: GitHub Actions 自动提供的内置 Token，用于执行 API 请求（如移动标签、读取文件）和上传发布资源。
-4. **Android Release 签名密钥**（`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`）：用于签名正式版 `app-<abi>-release.apk` 的固定 PKCS12 密钥库与凭据（对应 `android-update.json` 中的 `signing: "release"`）。若 4 项均未配置，Release 产物将回退为 `*-release-unsigned.apk`。
-5. **Android Debug 签名密钥**（`ANDROID_DEBUG_KEYSTORE_BASE64`、`ANDROID_DEBUG_KEYSTORE_PASSWORD`、`ANDROID_DEBUG_KEY_ALIAS`、`ANDROID_DEBUG_KEY_PASSWORD`）：与 Release 密钥隔离的固定调试密钥库与凭据，用于在多次 CI 构建间保持 `app-<abi>-debug.apk` 签名一致。若 4 项均未配置，则回退为 Gradle 默认生成的调试密钥。
+4. **Android Release 签名密钥**（`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`）：用于签名正式版 `Sona-Nightly_<version>_<abi>-release.apk` 的固定 PKCS12 密钥库与凭据（对应 `android-update.json` 中的 `signing: "release"`）。若 4 项均未配置，Release 产物将回退为 `*-release-unsigned.apk`。
+5. **Android Debug 签名密钥**（`ANDROID_DEBUG_KEYSTORE_BASE64`、`ANDROID_DEBUG_KEYSTORE_PASSWORD`、`ANDROID_DEBUG_KEY_ALIAS`、`ANDROID_DEBUG_KEY_PASSWORD`）：与 Release 密钥隔离的固定调试密钥库与凭据，用于在多次 CI 构建间保持 `Sona-Nightly_<version>_<abi>-debug.apk` 签名一致。若 4 项均未配置，则回退为 Gradle 默认生成的调试密钥。

@@ -297,7 +297,10 @@ use at least `0x4000` ELF load-segment alignment.
 GitHub Actions uses `.github/workflows/android-client.yml` as the reusable
 Android build entry point. Stable and nightly workflows call it with both ABIs
 and build both `debug` and `release` APKs, producing four APK files for a
-tagged or nightly GitHub release. Local builds default to the `dev` channel
+tagged or nightly GitHub release. CI stages those APKs as release assets named
+`Sona_<version>_<abi>-<variant>.apk` (nightly: `Sona-Nightly_<version>_<abi>-<variant>.apk`),
+matching the desktop `Sona_<version>_<arch>` assets; local Gradle outputs keep
+the `app-<abi>-<variant>.apk` names. Local builds default to the `dev` channel
 (`<semver>+dev.<sha>[.dirty]`) and CI/PR builds without an explicit channel
 resolve to `ci` (`<semver>+ci.<run>.<sha>`), matching the desktop client; both
 `dev` and `ci` builds disable update checks.
@@ -327,9 +330,13 @@ key):
 All 4 variables in a signing group must be provided together; partial
 configuration fails fast in both `.github/workflows/android-client.yml` and
 Gradle/verification scripts. When a group is completely unset (such as on a
-fork), release builds fall back to `app-<abi>-release-unsigned.apk` and debug
-builds fall back to the default generated debug keystore. When release secrets
-are configured, stable and nightly releases distribute signed
-`app-<abi>-release.apk` artifacts (`signing: "release"` in `android-update.json`),
-and persistent debug secrets ensure `app-<abi>-debug.apk` keeps a consistent
-signature across CI runs for in-place upgrades.
+fork), release builds fall back to the unsigned `app-<abi>-release-unsigned.apk`
+output, published as `Sona[-Nightly]_<version>_<abi>-release-unsigned.apk`, and
+debug builds fall back to the default generated debug keystore. Unsigned APKs
+cannot be installed, so `android-update.json` and the release notes point at the
+`-debug.apk` asset in that case. When release secrets are configured, stable and
+nightly releases distribute signed
+`Sona[-Nightly]_<version>_<abi>-release.apk` assets (`signing: "release"` in
+`android-update.json`), and persistent debug secrets ensure
+`Sona[-Nightly]_<version>_<abi>-debug.apk` keeps a consistent signature across
+CI runs for in-place upgrades.

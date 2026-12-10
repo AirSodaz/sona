@@ -79,29 +79,17 @@ jobs:
 
       - name: Verify Android release artifacts
         id: android-artifacts
+        env:
+          ANDROID_VERSION_NAME: ${{ needs.prepare-android-version.outputs.version_name }}
         run: |
-          SIGNING_KIND="debug"
-          for apk in app-arm64-v8a-debug.apk app-x86_64-debug.apk; do
-            count=$(find all-artifacts -type f -name "$apk" | wc -l)
-            if [ "$count" -ne 1 ]; then
-              echo "::error::Expected exactly one $apk, found $count"
-              exit 1
-            fi
-          done
-          signed_arm=$(find all-artifacts -type f -name "app-arm64-v8a-release.apk" | wc -l)
-          signed_x64=$(find all-artifacts -type f -name "app-x86_64-release.apk" | wc -l)
-          if [ "$signed_arm" -eq 1 ] && [ "$signed_x64" -eq 1 ]; then
-            SIGNING_KIND="release"
-          else
-            for apk in app-arm64-v8a-release-unsigned.apk app-x86_64-release-unsigned.apk; do
-              count=$(find all-artifacts -type f -name "$apk" | wc -l)
-              if [ "$count" -ne 1 ]; then
-                echo "::error::Expected exactly one $apk, found $count"
-                exit 1
-              fi
-            done
+          if ! signing_kind=$(node scripts/android-release-assets.js verify \
+            --artifacts-dir all-artifacts \
+            --channel stable \
+            --version-name "$ANDROID_VERSION_NAME"); then
+            echo "::error::Android release asset verification failed"
+            exit 1
           fi
-          echo "signing_kind=$SIGNING_KIND" >> "$GITHUB_OUTPUT"
+          echo "signing_kind=$signing_kind" >> "$GITHUB_OUTPUT"
 
       - name: Extract Release Notes
         run: |
@@ -128,7 +116,7 @@ jobs:
           [DEB](https://github.com/AirSodaz/sona/releases/download/$VERSION/Sona_${RAW_VERSION}_amd64.deb) | [RPM](https://github.com/AirSodaz/sona/releases/download/$VERSION/Sona-${RAW_VERSION}-1.x86_64.rpm) | [AppImage](https://github.com/AirSodaz/sona/releases/download/$VERSION/Sona_${RAW_VERSION}_amd64.AppImage)
 
           **Android**
-          [ARM64](https://github.com/AirSodaz/sona/releases/download/$VERSION/app-arm64-v8a-${ANDROID_APK_SUFFIX}.apk) | [x86_64](https://github.com/AirSodaz/sona/releases/download/$VERSION/app-x86_64-${ANDROID_APK_SUFFIX}.apk)
+          [ARM64](https://github.com/AirSodaz/sona/releases/download/$VERSION/Sona_${RAW_VERSION}_arm64-v8a-${ANDROID_APK_SUFFIX}.apk) | [x86_64](https://github.com/AirSodaz/sona/releases/download/$VERSION/Sona_${RAW_VERSION}_x86_64-${ANDROID_APK_SUFFIX}.apk)
           EOF
 
       - name: Build updater.json from signatures

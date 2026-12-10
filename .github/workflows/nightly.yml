@@ -1,8 +1,6 @@
 name: Nightly
 
 on:
-  schedule:
-    - cron: "0 18 * * *"
   workflow_dispatch:
     inputs:
       force:
@@ -113,29 +111,17 @@ jobs:
 
       - name: Verify Android release artifacts
         id: android-artifacts
+        env:
+          ANDROID_VERSION_NAME: ${{ needs.prepare.outputs.version }}
         run: |
-          SIGNING_KIND="debug"
-          for apk in app-arm64-v8a-debug.apk app-x86_64-debug.apk; do
-            count=$(find all-artifacts -type f -name "$apk" | wc -l)
-            if [ "$count" -ne 1 ]; then
-              echo "::error::Expected exactly one $apk, found $count"
-              exit 1
-            fi
-          done
-          signed_arm=$(find all-artifacts -type f -name "app-arm64-v8a-release.apk" | wc -l)
-          signed_x64=$(find all-artifacts -type f -name "app-x86_64-release.apk" | wc -l)
-          if [ "$signed_arm" -eq 1 ] && [ "$signed_x64" -eq 1 ]; then
-            SIGNING_KIND="release"
-          else
-            for apk in app-arm64-v8a-release-unsigned.apk app-x86_64-release-unsigned.apk; do
-              count=$(find all-artifacts -type f -name "$apk" | wc -l)
-              if [ "$count" -ne 1 ]; then
-                echo "::error::Expected exactly one $apk, found $count"
-                exit 1
-              fi
-            done
+          if ! signing_kind=$(node scripts/android-release-assets.js verify \
+            --artifacts-dir all-artifacts \
+            --channel nightly \
+            --version-name "$ANDROID_VERSION_NAME"); then
+            echo "::error::Android release asset verification failed"
+            exit 1
           fi
-          echo "signing_kind=$SIGNING_KIND" >> "$GITHUB_OUTPUT"
+          echo "signing_kind=$signing_kind" >> "$GITHUB_OUTPUT"
 
       - name: Generate changelog since last nightly
         id: changelog

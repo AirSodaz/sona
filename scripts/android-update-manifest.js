@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { androidReleaseAssetName } from './android-release-assets.js';
 
 const maximumAndroidVersionCode = 2100000000;
 const supportedChannels = new Set(['stable', 'nightly']);
@@ -31,10 +32,15 @@ function sha256File(filePath) {
   return hash.digest('hex');
 }
 
-function findApkForAbi(artifactsDir, abi, signingKind) {
-  const preferredNames = signingKind === 'release'
-    ? [`app-${abi}-release.apk`, `app-${abi}-debug.apk`]
-    : [`app-${abi}-debug.apk`];
+function preferredApkNames(abi, signingKind, { channel, versionName }) {
+  const assetName = (variant) => androidReleaseAssetName({ channel, versionName, abi, variant });
+  return signingKind === 'release'
+    ? [assetName('release'), assetName('debug')]
+    : [assetName('debug')];
+}
+
+function findApkForAbi(artifactsDir, abi, signingKind, { channel, versionName }) {
+  const preferredNames = preferredApkNames(abi, signingKind, { channel, versionName });
 
   const queue = [artifactsDir];
   const matches = [];
@@ -59,7 +65,7 @@ function findApkForAbi(artifactsDir, abi, signingKind) {
   return null;
 }
 
-function buildAssetsFromArtifactsDir({ artifactsDir, downloadBase, signing }) {
+function buildAssetsFromArtifactsDir({ artifactsDir, downloadBase, signing, channel, versionName }) {
   const normalizedBase = String(downloadBase ?? '').trim().replace(/\/+$/u, '');
   if (!normalizedBase.startsWith('https://')) {
     throw new Error('Android update downloadBase must start with https://');
@@ -71,9 +77,12 @@ function buildAssetsFromArtifactsDir({ artifactsDir, downloadBase, signing }) {
 
   const assets = {};
   for (const abi of supportedAbis) {
-    const apkPath = findApkForAbi(resolvedDir, abi, signing);
+    const apkPath = findApkForAbi(resolvedDir, abi, signing, { channel, versionName });
     if (!apkPath) {
-      throw new Error(`Missing installable ${abi} APK under ${resolvedDir}`);
+      const expectedNames = preferredApkNames(abi, signing, { channel, versionName });
+      throw new Error(
+        `Missing installable ${abi} APK (${expectedNames.join(' or ')}) under ${resolvedDir}`,
+      );
     }
     const stat = fs.statSync(apkPath);
     if (!stat.isFile() || stat.size <= 0) {
@@ -210,6 +219,9 @@ function runCli(args = process.argv.slice(2)) {
     throw new Error('Expected generate or validate-release command');
   }
   const outputPath = path.resolve(optionValue(commandArgs, '--output'));
+  const channel = optionValue(commandArgs, '--channel');
+  const versionName = optionValue(commandArgs, '--version-name');
+  const versionCode = optionValue(commandArgs, '--version-code');
   const artifactsDir = optionalOptionValue(commandArgs, '--artifacts-dir');
   const downloadBase = optionalOptionValue(commandArgs, '--download-base');
   const signing = optionalOptionValue(commandArgs, '--signing');
@@ -222,13 +234,15 @@ function runCli(args = process.argv.slice(2)) {
         artifactsDir,
         downloadBase,
         signing: signing ?? 'debug',
+        channel,
+        versionName,
       })
     : undefined;
 
   const manifest = createAndroidUpdateManifest({
-    channel: optionValue(commandArgs, '--channel'),
-    versionName: optionValue(commandArgs, '--version-name'),
-    versionCode: optionValue(commandArgs, '--version-code'),
+    channel,
+    versionName,
+    versionCode,
     pubDate,
     notes,
     signing: artifactsDir ? (signing ?? 'debug') : signing,
