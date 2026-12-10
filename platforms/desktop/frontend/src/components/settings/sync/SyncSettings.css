@@ -109,6 +109,13 @@
   padding-top: 8px;
 }
 
+/* Inside a section card the footer is a row of that card: without its own
+   surface it exposes the card's divider-colored background as a gray band. */
+.settings-section-content > .sync-setup-footer {
+  padding: 16px var(--spacing-lg, 24px);
+  background: var(--color-bg-primary);
+}
+
 .sync-auth-link {
   display: inline-flex;
   align-items: center;
@@ -139,7 +146,7 @@
   font-size: 0.82rem;
   cursor: pointer;
   padding: 6px 0;
-  transition: color var(--transition-fast, 0.15s) ease;
+  transition: color var(--transition-fast);
 }
 
 .sync-advanced-toggle-btn:hover {
@@ -205,7 +212,7 @@
   padding: 12px 14px;
   border-radius: var(--radius-md, 10px);
   cursor: pointer;
-  transition: all var(--transition-fast, 0.15s) ease;
+  transition: all var(--transition-fast);
 }
 
 .sync-multivault-tabs .settings-scenario-card:hover:not(.active):not(:disabled) {
@@ -247,7 +254,7 @@
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  transition: all var(--transition-fast, 0.15s) ease;
+  transition: all var(--transition-fast);
 }
 
 .sync-multivault-tabs .settings-scenario-card:hover .sync-multivault-radio-dot:not(.is-active) {
@@ -515,6 +522,18 @@
   }
 }
 
+/* Two classes so this wins over `.settings-input { font-family }` regardless of
+   which stylesheet is evaluated last. */
+.settings-input.sync-monospace-input {
+  font-family: var(--font-mono, monospace);
+}
+
+.sync-field-label {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+
 .sync-token-textarea {
   min-height: 68px;
   resize: vertical;
@@ -525,6 +544,19 @@
 /* --------------------------------------------------------------------------
    Input Helpers & Password Visibility Toggle
    -------------------------------------------------------------------------- */
+/* Secret rows carry the "Test connection" button next to the input, so their
+   controls are wider than a plain input. Where the row is too narrow to hold title
+   and controls side by side (edit-storage modal), stack them instead of letting
+   the title column collapse to zero width. */
+.sync-provider-secret-row.layout-horizontal {
+  flex-wrap: wrap;
+  row-gap: var(--spacing-sm, 8px);
+}
+
+.sync-provider-secret-row .settings-item-action {
+  margin-left: auto;
+}
+
 .sync-input-field {
   width: 100%;
   max-width: 320px;
@@ -568,8 +600,8 @@
   cursor: pointer;
   border-radius: var(--radius-sm, 6px);
   transition:
-    color var(--transition-fast, 0.15s) ease,
-    background var(--transition-fast, 0.15s) ease;
+    color var(--transition-fast),
+    background var(--transition-fast);
 }
 
 .sync-password-toggle:hover {
@@ -604,7 +636,7 @@ input[type="password"]::-ms-clear {
   padding: 12px 18px;
   border-bottom: 1px solid var(--color-border);
   background: var(--color-bg-elevated);
-  transition: background var(--transition-fast, 0.15s) ease;
+  transition: background var(--transition-fast);
 }
 
 .sync-password-form-row:last-child {
@@ -716,8 +748,8 @@ input[type="password"]::-ms-clear {
   cursor: pointer;
   border-radius: 4px;
   transition:
-    color var(--transition-fast, 0.15s) ease,
-    background var(--transition-fast, 0.15s) ease;
+    color var(--transition-fast),
+    background var(--transition-fast);
 }
 
 .sync-copy-icon-btn:hover {
@@ -744,35 +776,9 @@ input[type="password"]::-ms-clear {
 }
 
 .sync-preview-header {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--color-accent-primary, var(--color-primary));
   font-size: 0.84rem;
   font-weight: 600;
-}
-
-.sync-preview-grid {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 12px;
-}
-
-.sync-preview-grid div {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  font-size: 0.8rem;
-}
-
-.sync-preview-grid span {
-  color: var(--color-text-muted);
-}
-
-.sync-preview-grid strong {
-  color: var(--color-text-primary);
-  font-size: 0.95rem;
-  font-variant-numeric: tabular-nums;
+  color: var(--color-accent-primary, var(--color-primary));
 }
 
 /* --------------------------------------------------------------------------
@@ -895,6 +901,19 @@ input[type="password"]::-ms-clear {
   font-weight: 600;
 }
 
+.sync-conflict-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: var(--radius-full, 9999px);
+  background: color-mix(in srgb, var(--color-warning) 18%, transparent);
+  color: var(--color-warning);
+  white-space: nowrap;
+}
+
 .sync-hero-meta {
   font-size: 0.78rem;
   color: var(--color-text-muted);
@@ -993,9 +1012,17 @@ input[type="password"]::-ms-clear {
   gap: 12px;
 }
 
+.sync-metric-grid .sync-status-wide {
+  grid-column: span 2;
+}
+
 @media (max-width: 768px) {
   .sync-metric-grid {
     grid-template-columns: repeat(2, 1fr);
+  }
+
+  .sync-metric-grid .sync-status-wide {
+    grid-column: auto;
   }
 }
 
@@ -1007,7 +1034,7 @@ input[type="password"]::-ms-clear {
   border-radius: var(--radius-md, 10px);
   background: var(--color-bg-secondary);
   border: 1px solid var(--color-border);
-  transition: border-color var(--transition-fast, 0.15s) ease;
+  transition: border-color var(--transition-fast);
 }
 
 .sync-metric-card:hover {
@@ -1135,7 +1162,7 @@ input[type="password"]::-ms-clear {
   font-size: 0.82rem;
   font-weight: 500;
   cursor: pointer;
-  transition: all var(--transition-fast, 0.15s) ease;
+  transition: all var(--transition-fast);
 }
 
 .sync-segmented-btn:hover:not(.is-active) {
@@ -1465,8 +1492,8 @@ input[type="password"]::-ms-clear {
   cursor: pointer;
   text-align: left;
   transition:
-    background var(--transition-fast, 0.15s) ease,
-    color var(--transition-fast, 0.15s) ease;
+    background var(--transition-fast),
+    color var(--transition-fast);
 }
 
 .sync-conflict-item-btn:hover {
@@ -1884,9 +1911,9 @@ input[type="password"]::-ms-clear {
   background: var(--color-bg-secondary);
   cursor: pointer;
   transition:
-    border-color var(--transition-fast, 0.15s) ease,
-    background-color var(--transition-fast, 0.15s) ease,
-    box-shadow var(--transition-fast, 0.15s) ease;
+    border-color var(--transition-fast),
+    background-color var(--transition-fast),
+    box-shadow var(--transition-fast);
 }
 
 .sync-preset-card:hover:not(.active):not(:disabled) {
@@ -2039,6 +2066,12 @@ input[type="password"]::-ms-clear {
   border-radius: var(--radius-md, 10px);
   border: 1px solid var(--color-primary);
   background: color-mix(in srgb, var(--color-primary) 10%, transparent);
+}
+
+.sync-pairing-pin-label {
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: var(--color-text-secondary);
 }
 
 .sync-pairing-pin-value {

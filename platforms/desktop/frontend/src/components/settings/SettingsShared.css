@@ -7,7 +7,7 @@
   flex-direction: column;
   gap: var(--spacing-xl, 32px);
   padding: 0 0 var(--spacing-xl, 32px) 0;
-  animation: fadeIn var(--transition-normal, 0.2s) ease-in-out;
+  animation: fadeIn var(--transition-normal);
   max-width: 800px;
 }
 
@@ -116,7 +116,7 @@
   display: flex;
   background: var(--color-bg-primary); /* Blend with main background or use secondary */
   padding: var(--spacing-lg, 24px);
-  transition: background-color var(--transition-fast, 0.15s) ease;
+  transition: background-color var(--transition-fast);
 }
 
 /* For nested layout options */
@@ -332,7 +332,7 @@
   color: var(--color-text-secondary);
   line-height: 1.25;
   min-width: 0;
-  transition: color var(--transition-fast, 0.15s) ease;
+  transition: color var(--transition-fast);
 }
 
 .settings-scenario-card.active .settings-scenario-card-label {
@@ -432,9 +432,9 @@
   cursor: pointer;
   white-space: nowrap;
   transition:
-    background var(--transition-fast, 0.15s) ease,
-    color var(--transition-fast, 0.15s) ease,
-    box-shadow var(--transition-fast, 0.15s) ease;
+    background var(--transition-fast),
+    color var(--transition-fast),
+    box-shadow var(--transition-fast);
 }
 
 .settings-subtab-btn:hover:not(.active) {
@@ -493,7 +493,7 @@
   align-items: center;
   justify-content: center;
   color: var(--color-text-secondary);
-  transition: color var(--transition-fast, 0.15s) ease;
+  transition: color var(--transition-fast);
 }
 
 .settings-subtab-btn.active .settings-subtab-icon {
@@ -539,10 +539,10 @@
   white-space: nowrap;
   flex-shrink: 0;
   transition:
-    background var(--transition-fast, 0.15s) ease,
-    color var(--transition-fast, 0.15s) ease,
-    border-color var(--transition-fast, 0.15s) ease,
-    box-shadow var(--transition-fast, 0.15s) ease;
+    background var(--transition-fast),
+    color var(--transition-fast),
+    border-color var(--transition-fast),
+    box-shadow var(--transition-fast);
 }
 
 .settings-vocab-llm-btn:hover {
@@ -565,7 +565,7 @@
   display: inline-flex;
   align-items: center;
   color: var(--color-text-tertiary, var(--color-text-secondary));
-  transition: color var(--transition-fast, 0.15s) ease;
+  transition: color var(--transition-fast);
 }
 
 .settings-vocab-llm-btn:hover .settings-vocab-llm-icon {
@@ -577,7 +577,7 @@
   height: 7px;
   border-radius: 50%;
   flex-shrink: 0;
-  transition: background-color var(--transition-fast, 0.15s) ease;
+  transition: background-color var(--transition-fast);
 }
 
 .settings-vocab-llm-dot.configured {
@@ -613,8 +613,8 @@
 .settings-vocab-llm-arrow {
   color: var(--color-text-tertiary, var(--color-text-secondary));
   transition:
-    transform var(--transition-fast, 0.15s) ease,
-    color var(--transition-fast, 0.15s) ease;
+    transform var(--transition-fast),
+    color var(--transition-fast);
 }
 
 .settings-vocab-llm-btn:hover .settings-vocab-llm-arrow {
@@ -689,7 +689,7 @@
   font-size: 0.8rem;
   font-weight: 500;
   cursor: pointer;
-  transition: all var(--transition-fast, 0.15s) ease;
+  transition: all var(--transition-fast);
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -733,7 +733,7 @@
   font-size: 0.82rem;
   font-weight: 500;
   cursor: pointer;
-  transition: all var(--transition-fast, 0.15s) ease;
+  transition: all var(--transition-fast);
   white-space: nowrap;
 }
 
@@ -792,7 +792,7 @@
   display: flex;
   align-items: center;
   width: 100%;
-  transition: background var(--transition-fast, 0.15s) ease;
+  transition: background var(--transition-fast);
 }
 
 .accordion-header-row .accordion-header-btn {
@@ -814,9 +814,9 @@
   font-size: 0.95rem;
   font-weight: 500;
   transition:
-    background var(--transition-fast, 0.15s) ease,
-    box-shadow var(--transition-fast, 0.15s) ease,
-    color var(--transition-fast, 0.15s) ease;
+    background var(--transition-fast),
+    box-shadow var(--transition-fast),
+    color var(--transition-fast);
 }
 
 .accordion-header-btn:hover {
@@ -904,7 +904,7 @@
   box-shadow: none;
   background: var(--color-bg-primary);
   padding: var(--spacing-lg, 24px);
-  transition: background-color var(--transition-fast, 0.15s) ease;
+  transition: background-color var(--transition-fast);
 }
 
 .settings-section-content > .model-card:first-child {
@@ -926,8 +926,8 @@
   padding: var(--spacing-lg, 24px);
   margin-bottom: var(--spacing-sm, 8px);
   transition:
-    border-color var(--transition-fast, 150ms) ease,
-    box-shadow var(--transition-fast, 150ms) ease;
+    border-color var(--transition-fast),
+    box-shadow var(--transition-fast);
 }
 
 .settings-section-content .accordion-content-panel .model-card:hover {
@@ -1110,7 +1110,7 @@
   padding: 10px 6px;
   margin: 0 -6px;
   border-radius: var(--radius-sm);
-  transition: background var(--transition-fast, 0.15s) ease;
+  transition: background var(--transition-fast);
 }
 
 .model-version-row + .model-version-row {
@@ -1172,7 +1172,7 @@
   box-shadow: var(--shadow-sm);
   padding: var(--spacing-lg, 24px);
   margin-bottom: var(--spacing-sm, 8px);
-  transition: border-color var(--transition-fast, 150ms) ease;
+  transition: border-color var(--transition-fast);
 }
 
 .settings-section-content .accordion-content-panel .settings-item-container:hover {
@@ -1811,8 +1811,8 @@
   background: var(--color-bg-primary);
   padding: var(--spacing-md, 16px) var(--spacing-lg, 24px);
   transition:
-    background-color var(--transition-fast, 0.15s) ease,
-    box-shadow var(--transition-fast, 0.15s) ease;
+    background-color var(--transition-fast),
+    box-shadow var(--transition-fast);
 }
 
 .cloud-provider-card .cloud-provider-card-header {
@@ -1842,7 +1842,7 @@
 .cloud-provider-chevron {
   color: var(--color-text-muted);
   flex-shrink: 0;
-  transition: transform var(--transition-fast, 0.15s) ease;
+  transition: transform var(--transition-fast);
 }
 
 .cloud-provider-chevron.open {
@@ -1888,7 +1888,7 @@
   font-size: 0.76rem;
   color: var(--color-accent-primary);
   text-decoration: none;
-  transition: opacity var(--transition-fast) ease;
+  transition: opacity var(--transition-fast);
 }
 
 .cloud-console-link:hover {
@@ -1925,8 +1925,8 @@
   justify-content: center;
   border-radius: var(--radius-sm, 4px);
   transition:
-    color var(--transition-fast) ease,
-    background var(--transition-fast) ease;
+    color var(--transition-fast),
+    background var(--transition-fast);
 }
 
 .cloud-api-key-eye-btn:hover {
@@ -2004,8 +2004,8 @@
   box-shadow: var(--shadow-sm, 0 1px 2px rgba(0, 0, 0, 0.04));
   overflow: visible;
   transition:
-    border-color var(--transition-fast, 0.15s) ease,
-    box-shadow var(--transition-fast, 0.15s) ease;
+    border-color var(--transition-fast),
+    box-shadow var(--transition-fast);
 }
 
 .cloud-provider-models-card:hover {
@@ -2022,7 +2022,7 @@
   padding: 12px 16px;
   border-radius: 0;
   background: transparent;
-  transition: background-color var(--transition-fast, 0.15s) ease;
+  transition: background-color var(--transition-fast);
 }
 
 .cloud-provider-models-card .model-version-row:first-child {

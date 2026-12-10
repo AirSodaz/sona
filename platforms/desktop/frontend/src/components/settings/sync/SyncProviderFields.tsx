@@ -317,6 +317,7 @@ export function SyncProviderFields({
           </SettingsItem>
 
           <SettingsItem
+            className="sync-provider-secret-row"
             title={t('settings.sync.s3_secret_access_key', {
               defaultValue: 'Secret Access Key',
             })}
@@ -457,6 +458,7 @@ export function SyncProviderFields({
           </SettingsItem>
 
           <SettingsItem
+            className="sync-provider-secret-row"
             title={t('settings.sync.password', { defaultValue: 'Password' })}
             hint={
               currentPresetMeta

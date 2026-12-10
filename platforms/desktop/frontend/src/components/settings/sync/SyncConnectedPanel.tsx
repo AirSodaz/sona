@@ -1338,6 +1338,8 @@ export function SyncConnectedPanel({
                 {t('settings.sync.devices_and_activity_hint', {
                   defaultValue:
                     'View paired devices in this vault and inspect recent sync transfers.',
+                  devices: devices.length,
+                  logs: Math.min(activityLogs.length, 15),
                 })}
               </div>
             </div>
@@ -1470,6 +1472,8 @@ export function SyncConnectedPanel({
                             applied: entry.appliedCount,
                             published: entry.publishedCount,
                             conflicts: entry.conflictCount,
+                            pulled: entry.pulledCount,
+                            pushed: entry.pushedCount,
                           })}
                         </div>
                       )}
