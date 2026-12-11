@@ -109,6 +109,9 @@ function verifyRuntimePlacement(config, target) {
       || !Object.entries(resources).some(([source, destination]) => {
         return normalizeConfigPath(source).endsWith('/runtime-libs/*') && destination === '';
       })
+      || !Object.entries(resources).some(([source, destination]) => {
+        return path.basename(normalizeConfigPath(source)) === 'THIRD_PARTY_NOTICES.md' && destination === '';
+      })
     ) {
       throw new Error('Generated Tauri configuration must map staged DLLs to the Windows resource root.');
     }
@@ -116,11 +119,17 @@ function verifyRuntimePlacement(config, target) {
   }
   if (target.includes('apple')) {
     verifyRuntimeFileMap(config.bundle.macOS?.files, 'Frameworks', 'macOS');
+    verifyNoticeFileMap(config.bundle.macOS?.files, 'Resources/THIRD_PARTY_NOTICES.md', 'macOS');
     return;
   }
   if (target.includes('linux')) {
     for (const format of ['deb', 'rpm', 'appimage']) {
       verifyRuntimeFileMap(config.bundle.linux?.[format]?.files, 'usr/lib/sona', `linux.${format}`);
+      verifyNoticeFileMap(
+        config.bundle.linux?.[format]?.files,
+        './usr/lib/sona/THIRD_PARTY_NOTICES.md',
+        `linux.${format}`,
+      );
     }
     return;
   }
@@ -133,6 +142,15 @@ function verifyRuntimeFileMap(files, destinationDir, label) {
       && normalizeConfigPath(source).includes('/runtime-libs/');
   })) {
     throw new Error(`Generated Tauri configuration must map runtime libraries through bundle.${label}.files.`);
+  }
+}
+
+function verifyNoticeFileMap(files, destinationPath, label) {
+  if (!files || !Object.entries(files).some(([destination, source]) => {
+    return normalizeConfigPath(destination) === normalizeConfigPath(destinationPath)
+      && path.basename(normalizeConfigPath(source)) === 'THIRD_PARTY_NOTICES.md';
+  })) {
+    throw new Error(`Generated Tauri configuration must map THIRD_PARTY_NOTICES.md through bundle.${label}.files.`);
   }
 }
 
@@ -176,6 +194,9 @@ function verifyCanonicalAppBundle(bundleRoots, target, hasFfmpeg = false) {
     throw new Error(`No canonical application bundle was found for ${target}.`);
   }
   const layout = nativeAppLayout(appRoot, target, hasFfmpeg);
+  if (!fs.existsSync(layout.noticesPath)) {
+    throw new Error(`Canonical application bundle is missing THIRD_PARTY_NOTICES.md: ${layout.noticesPath}`);
+  }
   const missingSidecars = layout.sidecars.filter((filePath) => !fs.existsSync(filePath));
   if (missingSidecars.length > 0) {
     throw new Error(`Canonical application bundle is missing sidecars for ${target}: ${missingSidecars.join(', ')}`);
@@ -214,6 +235,7 @@ function nativeAppLayout(appRoot, target, hasFfmpeg = false) {
     return {
       sidecars,
       runtimeDir: appRoot,
+      noticesPath: path.join(appRoot, 'THIRD_PARTY_NOTICES.md'),
     };
   }
   if (target.includes('apple')) {
@@ -225,6 +247,7 @@ function nativeAppLayout(appRoot, target, hasFfmpeg = false) {
     return {
       sidecars,
       runtimeDir: path.join(contents, 'Frameworks'),
+      noticesPath: path.join(contents, 'Resources', 'THIRD_PARTY_NOTICES.md'),
     };
   }
   const root = path.join(appRoot, 'usr');
@@ -235,6 +258,7 @@ function nativeAppLayout(appRoot, target, hasFfmpeg = false) {
   return {
     sidecars,
     runtimeDir: path.join(root, 'lib', 'sona'),
+    noticesPath: path.join(root, 'lib', 'sona', 'THIRD_PARTY_NOTICES.md'),
   };
 }
 

@@ -210,6 +210,7 @@ test('Rust-owned Tauri command contracts stay generated and complete', () => {
   const appBody = /\n  app: \{([\s\S]*?)\n  \},/u.exec(commands)?.[1];
   assert.ok(appBody, 'missing TauriCommand.app');
   const rustOwnedAppConfigCommands = [
+    'open_third_party_notices',
     'load_portable_config',
     'save_portable_config',
     'patch_portable_config',

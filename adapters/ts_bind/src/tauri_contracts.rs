@@ -251,6 +251,7 @@ const RUST_OWNED_TAURI_COMMAND_CONTRACTS: &[TauriCommandContract] = &[
         "HistoryAudioCleanupReport",
     ),
     TauriCommandContract::new("history_open_folder", "undefined", "void"),
+    TauriCommandContract::new("open_third_party_notices", "undefined", "void"),
     TauriCommandContract::new(
         "load_portable_config",
         "undefined",
@@ -321,7 +322,7 @@ mod tests {
     #[test]
     fn tauri_command_contract_registry_is_unique_and_complete_for_the_slice() {
         let contracts = rust_owned_tauri_command_contracts();
-        assert_eq!(contracts.len(), 64);
+        assert_eq!(contracts.len(), 65);
         let names = contracts
             .iter()
             .map(|contract| contract.command)
@@ -343,6 +344,7 @@ mod tests {
             "history_list_items",
             "history_commit_transcript_edit",
             "history_open_folder",
+            "open_third_party_notices",
         ] {
             assert!(names.contains(expected), "missing {expected}");
         }

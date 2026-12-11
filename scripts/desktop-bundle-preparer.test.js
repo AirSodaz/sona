@@ -142,6 +142,7 @@ test('desktop bundle preparer stages target inputs and generates a replacement T
   ]);
   assert.deepEqual(generatedConfig.bundle.resources, {
     [path.join(prepared.runtimeLibDir, '*')]: '',
+    [prepared.noticesPath]: '',
   });
 });
 
@@ -194,7 +195,10 @@ test('desktop bundle preparer maps macOS and Linux runtime libraries through nat
   assert.equal(macosConfig.bundle.resources, undefined);
   assert.deepEqual(
     macosConfig.bundle.macOS.files,
-    runtimeFileMap(macos.runtimeLibDir, macos.target, 'Frameworks'),
+    {
+      ...runtimeFileMap(macos.runtimeLibDir, macos.target, 'Frameworks'),
+      'Resources/THIRD_PARTY_NOTICES.md': macos.noticesPath,
+    },
   );
 
   const linux = await prepareBundleFixture('x86_64-unknown-linux-gnu');
@@ -203,7 +207,10 @@ test('desktop bundle preparer maps macOS and Linux runtime libraries through nat
   for (const format of ['deb', 'rpm', 'appimage']) {
     assert.deepEqual(
       linuxConfig.bundle.linux[format].files,
-      runtimeFileMap(linux.runtimeLibDir, linux.target, './usr/lib/sona'),
+      {
+        ...runtimeFileMap(linux.runtimeLibDir, linux.target, './usr/lib/sona'),
+        './usr/lib/sona/THIRD_PARTY_NOTICES.md': linux.noticesPath,
+      },
     );
     assert.equal(linuxConfig.bundle[format], undefined);
   }

@@ -148,6 +148,7 @@ pub fn get_handlers() -> impl Fn(tauri::ipc::Invoke) -> bool {
         crate::commands::system::clear_aux_window_state,
         crate::commands::audio::set_system_audio_mute,
         crate::commands::system::open_log_folder,
+        crate::commands::system::open_third_party_notices,
         crate::commands::system::get_runtime_environment_status,
         crate::commands::system::get_path_statuses,
         crate::commands::task_ledger::task_ledger_load_snapshot,

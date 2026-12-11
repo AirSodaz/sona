@@ -5725,6 +5725,10 @@ export type RustTauriCommandContractMap = {
 		args: undefined;
 		result: void;
 	};
+	"open_third_party_notices": {
+		args: undefined;
+		result: void;
+	};
 	"load_portable_config": {
 		args: undefined;
 		result: PortableConfig_Serialize;

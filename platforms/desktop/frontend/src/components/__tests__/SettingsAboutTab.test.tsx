@@ -171,6 +171,18 @@ describe('SettingsAboutTab', () => {
     expect(versionBadge?.querySelector('.about-channel-text')?.textContent).toBe('Stable');
   });
 
+  it('opens the bundled third-party notices from the about card', async () => {
+    const { invoke } = await import('@tauri-apps/api/core');
+
+    render(<SettingsAboutTab />);
+
+    screen.getByRole('button', { name: 'settings.about_built_with' }).click();
+
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith('open_third_party_notices');
+    });
+  });
+
   it('shows the available update after a manual trigger even if the toast was dismissed', async () => {
     useAppUpdaterStore.setState({
       dismissedVersion: '1.2.3',

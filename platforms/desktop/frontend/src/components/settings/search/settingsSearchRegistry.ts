@@ -324,6 +324,23 @@ export const SETTINGS_SEARCH_REGISTRY: readonly SettingsSearchItem[] = [
       '仓库',
     ],
   },
+  {
+    id: 'about-third-party-notices',
+    tab: 'about',
+    targetId: 'settings-about-third-party-notices',
+    tabKey: 'settings.about',
+    titleKey: 'settings.about_built_with',
+    hintKey: 'settings.about_built_with_desc',
+    keywords: [
+      'third-party',
+      'third party',
+      'notices',
+      'licenses',
+      'open source',
+      '第三方声明',
+      '许可证',
+    ],
+  },
 
   // ---------------------------------------------------------------------------
   // Microphone / Audio Tab

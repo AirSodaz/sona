@@ -18,6 +18,9 @@
         },
         {
           "path": "$APPLOCALDATA/history/**"
+        },
+        {
+          "path": "$RESOURCE/THIRD_PARTY_NOTICES.md"
         }
       ]
     },

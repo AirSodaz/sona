@@ -20,6 +20,26 @@ pub async fn open_log_folder<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Res
     Ok(())
 }
 
+pub fn open_third_party_notices<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+
+    let resource_dir = app
+        .path()
+        .resource_dir()
+        .map_err(|error| format!("Failed to resolve application resources: {error}"))?;
+    let notices_path = resource_dir.join("THIRD_PARTY_NOTICES.md");
+    if !notices_path.is_file() {
+        return Err(format!(
+            "Third-party notices file is missing: {}",
+            notices_path.display()
+        ));
+    }
+
+    app.opener()
+        .open_path(notices_path.to_string_lossy(), None::<&str>)
+        .map_err(|error| format!("Failed to open third-party notices: {error}"))
+}
+
 pub fn resolve_runtime_environment_status(
     provider: &dyn crate::platform::paths::PathPort,
 ) -> Result<RuntimeEnvironmentStatus, String> {

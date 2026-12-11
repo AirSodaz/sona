@@ -22,7 +22,4 @@ SOFTWARE.
 
 ---
 
-### Third-Party Software Notices
-
-- **Sherpa-onnx**: Licensed under the Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0).
-- **FFmpeg**: Pre-built desktop application distributions bundle FFmpeg binaries licensed under the GNU General Public License version 3 or later (GPL-3.0-or-later). The source code of FFmpeg can be obtained from https://ffmpeg.org or https://github.com/BtbN/FFmpeg-Builds.
+Third-party software notices are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

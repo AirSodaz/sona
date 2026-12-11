@@ -14,6 +14,7 @@ export const TauriCommand = {
     cleanInterruptedDownload: 'clean_interrupted_download',
     cancelDownload: 'cancel_download',
     openLogFolder: 'open_log_folder',
+    openThirdPartyNotices: 'open_third_party_notices',
     getModelCatalogSnapshot: 'get_model_catalog_snapshot',
     resolveModelCatalogSelectedIds: 'resolve_model_catalog_selected_ids',
     getDiagnosticsCoreSnapshot: 'get_diagnostics_core_snapshot',
