@@ -369,11 +369,17 @@ export function SyncConnectedPanel({
     void loadPairingInfo();
   }, [loadPairingInfo]);
 
+  // The accordion header shows device/log counts, so load them on mount as well as
+  // on every expand; otherwise the header reads "0 · 0" until the user opens it.
+  const diagnosticsFetchedRef = React.useRef(false);
   React.useEffect(() => {
-    if (diagnosticsOpen) {
-      void onRefreshDevices?.();
-      void onRefreshActivityLogs?.();
+    if (!diagnosticsFetchedRef.current) {
+      diagnosticsFetchedRef.current = true;
+    } else if (!diagnosticsOpen) {
+      return;
     }
+    void onRefreshDevices?.();
+    void onRefreshActivityLogs?.();
   }, [diagnosticsOpen, onRefreshActivityLogs, onRefreshDevices]);
 
   React.useEffect(() => {
@@ -1338,6 +1344,8 @@ export function SyncConnectedPanel({
                 {t('settings.sync.devices_and_activity_hint', {
                   defaultValue:
                     'View paired devices in this vault and inspect recent sync transfers.',
+                  devices: devices.length,
+                  logs: Math.min(activityLogs.length, 15),
                 })}
               </div>
             </div>
@@ -1465,11 +1473,11 @@ export function SyncConnectedPanel({
                       ) : (
                         <div className="sync-activity-counts">
                           {t('settings.sync.activity_counts_detail', {
-                            defaultValue:
-                              'Applied {{applied}} · Published {{published}} · Conflicts {{conflicts}}',
-                            applied: entry.appliedCount,
-                            published: entry.publishedCount,
-                            conflicts: entry.conflictCount,
+                            defaultValue: '↓{{pulled}} applied · ↑{{pushed}} published',
+                            // Prefer operation counts; segment counts are the fallback the
+                            // locale wording ("applied"/"published") does not describe.
+                            pulled: entry.appliedCount || entry.pulledCount,
+                            pushed: entry.publishedCount || entry.pushedCount,
                           })}
                         </div>
                       )}
