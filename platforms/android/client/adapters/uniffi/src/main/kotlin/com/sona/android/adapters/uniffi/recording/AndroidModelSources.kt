@@ -185,6 +185,34 @@ class AndroidModelSourceRepository(
                 modes = listOf("streaming"),
                 isRecommended = false,
             ),
+            AndroidModelSource(
+                id = "sherpa-onnx-x-asr-160ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05",
+                name = "X-ASR 160ms",
+                modelType = "zipformer",
+                quantization = "int8",
+                size = "~134 MB",
+                languages = listOf("zh", "en"),
+                languageMode = "auto",
+                modes = listOf("streaming"),
+                isRecommended = false,
+                description = "Low-latency Chinese and English streaming recognition model",
+            ),
+            AndroidModelSource(
+                id = "sherpa-onnx-omnilingual-asr-1600-languages-300M-ctc-v2-int8-2026-02-05",
+                name = "Omnilingual ASR 300M",
+                modelType = "omnilingual",
+                quantization = "int8",
+                size = "~247 MB",
+                languages = listOf(
+                    "ar", "bn", "de", "el", "en", "es", "fa", "fil", "fr", "hi",
+                    "id", "it", "ja", "ko", "ms", "my", "nl", "pl", "pt", "ro",
+                    "ru", "th", "tr", "uk", "ur", "vi", "yue", "zh",
+                ),
+                languageMode = "auto",
+                modes = listOf("streaming", "batch"),
+                isRecommended = false,
+                description = "Compact multilingual streaming and batch recognition model covering more than 1,600 languages",
+            ),
         )
     }
 }

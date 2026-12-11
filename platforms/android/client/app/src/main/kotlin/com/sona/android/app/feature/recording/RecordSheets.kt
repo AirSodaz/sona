@@ -45,7 +45,6 @@ import com.sona.android.app.ui.liquid.SonaSnapSheet
 import com.sona.android.app.ui.liquid.liquidPressFeedback
 import com.sona.android.application.recording.AsrMode
 import com.sona.android.application.recording.AsrModelSelection
-import com.sona.android.application.recording.OnlineAsrProviderIds
 
 internal data class LiveOnlineEngineOption(
     val providerId: String,
@@ -59,20 +58,8 @@ internal fun buildLiveOnlineEngineOptions(
     onlineModelsState: OnlineModelsUiState,
     currentSelection: AsrModelSelection?,
 ): List<LiveOnlineEngineOption> {
-    val streamingProviders = onlineModelsState.providers.filter { it.supportsStreaming }
-    if (streamingProviders.isEmpty()) {
-        val configured =
-            OnlineAsrProviderIds.VOLCENGINE_DOUBAO in onlineModelsState.configuredProviderIds
-        return listOf(
-            LiveOnlineEngineOption(
-                providerId = OnlineAsrProviderIds.VOLCENGINE_DOUBAO,
-                modelId = null,
-                modelDisplayName = null,
-                configured = configured,
-                selected = currentSelection is AsrModelSelection.Online &&
-                    currentSelection.providerId == OnlineAsrProviderIds.VOLCENGINE_DOUBAO,
-            ),
-        )
+    val streamingProviders = onlineModelsState.providers.filter {
+        it.supportsStreaming && it.id in onlineModelsState.configuredProviderIds
     }
     return streamingProviders.flatMap { provider ->
         val configured = provider.id in onlineModelsState.configuredProviderIds
