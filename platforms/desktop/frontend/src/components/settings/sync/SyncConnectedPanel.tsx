@@ -2069,6 +2069,7 @@ export function SyncConnectedPanel({
               onTestConnection={() => void handleTestEditProvider()}
               showProtocolSwitcher={false}
               includeAdvancedRemoteFields={true}
+              stackSecretRow={true}
               onClearTestFeedback={() => {
                 setEditTestSuccess(null);
                 setEditTestError(null);

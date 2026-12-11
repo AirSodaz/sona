@@ -849,7 +849,8 @@ export function SettingsStorageTab(): React.JSX.Element {
       await emit('asr-config-updated').catch(() => undefined);
       await useDialogStore.getState().alert(
         t('settings.storage.reset_credentials_done', {
-          defaultValue: 'Removed {{count}} stored credential(s).',
+          defaultValue: 'Removed {{count}} stored credential.',
+          defaultValue_other: 'Removed {{count}} stored credentials.',
           count: removed,
         })
       );
@@ -1225,27 +1226,33 @@ export function SettingsStorageTab(): React.JSX.Element {
       </SettingsSection>
 
       <SettingsSection
-        title={t('settings.storage.reset_credentials', {
-          defaultValue: 'Reset stored credentials',
-        })}
-        description={t('settings.storage.reset_credentials_description', {
-          defaultValue:
-            'Deletes every stored credential row. Use this when the OS keyring entry is gone and stored secrets can no longer be read.',
-        })}
+        title={t('settings.storage.credentials_title', { defaultValue: 'Stored credentials' })}
         icon={<Trash2 size={20} />}
       >
-        <Button
-          tier="secondary"
-          leftIcon={<Trash2 size={16} />}
-          className="settings-storage-clean-button"
-          onClick={() => {
-            void handleResetCredentials();
-          }}
-        >
-          {t('settings.storage.reset_credentials', {
+        <SettingsItem
+          title={t('settings.storage.reset_credentials', {
             defaultValue: 'Reset stored credentials',
           })}
-        </Button>
+          hint={t('settings.storage.reset_credentials_description', {
+            defaultValue:
+              'Deletes every stored credential row. Use this when the OS keyring entry is gone and stored secrets can no longer be read.',
+          })}
+        >
+          <Button
+            tier="secondary"
+            tone="danger"
+            aria-label={t('settings.storage.reset_credentials', {
+              defaultValue: 'Reset stored credentials',
+            })}
+            leftIcon={<Trash2 size={16} />}
+            className="settings-storage-clean-button"
+            onClick={() => {
+              void handleResetCredentials();
+            }}
+          >
+            {t('common.reset', { defaultValue: 'Reset' })}
+          </Button>
+        </SettingsItem>
       </SettingsSection>
 
       <StorageMigrationProgressModal {...migrationModal} />

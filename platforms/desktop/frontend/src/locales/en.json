@@ -2815,7 +2815,13 @@
       "result_bytes": "{{bytes}} freed",
       "result_missing": "{{count}} missing",
       "result_failed": "{{count}} failed",
-      "result_skipped_active": "{{count}} active skipped"
+      "result_skipped_active": "{{count}} active skipped",
+      "credentials_title": "Stored credentials",
+      "reset_credentials": "Reset stored credentials",
+      "reset_credentials_description": "Deletes every stored credential row. Use this when the OS keyring entry is gone and stored secrets can no longer be read.",
+      "reset_credentials_confirm": "Delete all stored credentials? API keys and server tokens are removed and must be entered again.",
+      "reset_credentials_done": "Removed {{count}} stored credential.",
+      "reset_credentials_done_other": "Removed {{count}} stored credentials."
     },
     "api_server": {
       "title": "API Server",

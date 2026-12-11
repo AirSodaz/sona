@@ -2815,7 +2815,13 @@
       "result_bytes": "释放 {{bytes}}",
       "result_missing": "标记 {{count}} 个缺失",
       "result_failed": "{{count}} 个失败",
-      "result_skipped_active": "跳过 {{count}} 个正在使用的音频"
+      "result_skipped_active": "跳过 {{count}} 个正在使用的音频",
+      "credentials_title": "已存储的凭据",
+      "reset_credentials": "重置已存储的凭据",
+      "reset_credentials_description": "删除所有已存储的凭据记录。当系统钥匙串中的条目丢失、已无法读取存储的密钥时使用。",
+      "reset_credentials_confirm": "删除所有已存储的凭据？API 密钥和服务器令牌将被移除，需要重新输入。",
+      "reset_credentials_done": "已移除 {{count}} 条已存储的凭据。",
+      "reset_credentials_done_other": "已移除 {{count}} 条已存储的凭据。"
     },
     "api_server": {
       "title": "API 服务",

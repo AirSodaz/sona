@@ -79,6 +79,8 @@ interface SyncProviderFieldsProps {
   onClearTestFeedback?: () => void;
   showProtocolSwitcher?: boolean;
   includeAdvancedRemoteFields?: boolean;
+  /** Stack the secret row's title/hint above its controls (narrow containers such as the edit-storage modal). */
+  stackSecretRow?: boolean;
   idPrefix?: string;
 }
 
@@ -101,6 +103,7 @@ export function SyncProviderFields({
   onClearTestFeedback,
   showProtocolSwitcher = true,
   includeAdvancedRemoteFields = false,
+  stackSecretRow = false,
   idPrefix = 'sync',
 }: SyncProviderFieldsProps): React.JSX.Element {
   const { t } = useTranslation();
@@ -318,6 +321,7 @@ export function SyncProviderFields({
 
           <SettingsItem
             className="sync-provider-secret-row"
+            layout={stackSecretRow ? 'vertical' : 'horizontal'}
             title={t('settings.sync.s3_secret_access_key', {
               defaultValue: 'Secret Access Key',
             })}
@@ -459,6 +463,7 @@ export function SyncProviderFields({
 
           <SettingsItem
             className="sync-provider-secret-row"
+            layout={stackSecretRow ? 'vertical' : 'horizontal'}
             title={t('settings.sync.password', { defaultValue: 'Password' })}
             hint={
               currentPresetMeta

@@ -2906,7 +2906,13 @@
       "result_bytes": "{{bytes}} を解放しました",
       "result_missing": "{{count}} 件を missing にしました",
       "result_failed": "{{count}} 件失敗",
-      "result_skipped_active": "使用中の音声 {{count}} 件をスキップしました"
+      "result_skipped_active": "使用中の音声 {{count}} 件をスキップしました",
+      "credentials_title": "保存済みの認証情報",
+      "reset_credentials": "保存済みの認証情報をリセット",
+      "reset_credentials_description": "保存済みの認証情報をすべて削除します。OS キーチェーンのエントリが失われ、保存済みのシークレットを読み取れなくなった場合に使用します。",
+      "reset_credentials_confirm": "保存済みの認証情報をすべて削除しますか？API キーとサーバートークンが削除され、再入力が必要になります。",
+      "reset_credentials_done": "保存済みの認証情報を {{count}} 件削除しました。",
+      "reset_credentials_done_other": "保存済みの認証情報を {{count}} 件削除しました。"
     },
     "api_server": {
       "title": "APIサーバー",
