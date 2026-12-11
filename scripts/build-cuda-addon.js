@@ -448,7 +448,7 @@ function stageCudaAddonFiles({
   llamaLibDir,
   cudaLibPaths = [],
   platform = process.platform,
-  version = '0.3.0',
+  version = '0.3.1',
   cudaVersion = '12.4',
   llamaCppRef = 'b11429',
   sherpaOnnxVersion = '2.0.4',
@@ -597,7 +597,7 @@ function runCli() {
     process.exit(1);
   }
 
-  const addonVersion = options['addon-version'] || '0.3.0';
+  const addonVersion = options['addon-version'] || '0.3.1';
   const cudaVersion = options['cuda-version'] || env.cudaVersion || '12.4';
   const sherpaVersion = options['sherpa-version'] || '2.0.4';
   const ortVersion = options['ort-version'] || '1.28.2';

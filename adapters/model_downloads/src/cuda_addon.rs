@@ -15,7 +15,7 @@ use sona_core::runtime::cuda_addon::{
     EXPECTED_CUDA_ADDON_SHERPA_ONNX_VERSION, activate_cuda_addon_directory, deactivate_cuda_addon,
 };
 
-const DEFAULT_CUDA_ADDON_VERSION: &str = "0.3.0";
+const DEFAULT_CUDA_ADDON_VERSION: &str = "0.3.1";
 const DEFAULT_CUDA_REPO: &str = "AirSodaz/sona";
 const CUDA_ADDON_RELEASES_API: &str =
     "https://api.github.com/repos/AirSodaz/sona/releases?per_page=100";
