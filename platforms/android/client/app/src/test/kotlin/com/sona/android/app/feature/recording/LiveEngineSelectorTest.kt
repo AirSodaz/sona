@@ -59,7 +59,7 @@ class LiveEngineSelectorTest {
     }
 
     @Test
-    fun `collapses unconfigured provider to a single setup row and preserves explicit active fallback`() {
+    fun `hides unconfigured provider from the selector`() {
         val state = OnlineModelsUiState(
             providers = listOf(deepgram),
             catalogLoading = false,
@@ -71,9 +71,6 @@ class LiveEngineSelectorTest {
             currentSelection = AsrModelSelection.Online("deepgram", "nova-2"),
         )
 
-        assertEquals(1, options.size)
-        assertEquals("nova-2", options.single().modelId)
-        assertFalse(options.single().configured)
-        assertTrue(options.single().selected)
+        assertTrue(options.isEmpty())
     }
 }

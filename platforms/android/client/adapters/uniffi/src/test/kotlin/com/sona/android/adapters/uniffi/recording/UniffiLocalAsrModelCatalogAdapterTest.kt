@@ -28,6 +28,21 @@ class UniffiLocalAsrModelCatalogAdapterTest {
     }
 
     @Test
+    fun `includes desktop streaming models selected for android`() {
+        val models = AndroidModelSourceRepository().loadSources().associateBy { it.id }
+
+        val xAsr = models["sherpa-onnx-x-asr-160ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05"]
+        assertEquals("zipformer", xAsr?.modelType)
+        assertEquals(setOf("streaming"), xAsr?.modes?.toSet())
+        assertEquals("~134 MB", xAsr?.size)
+
+        val omnilingual = models["sherpa-onnx-omnilingual-asr-1600-languages-300M-ctc-v2-int8-2026-02-05"]
+        assertEquals("omnilingual", omnilingual?.modelType)
+        assertEquals(setOf("streaming", "batch"), omnilingual?.modes?.toSet())
+        assertEquals("~247 MB", omnilingual?.size)
+    }
+
+    @Test
     fun `android model source display names and descriptions omit int8 labels`() {
         val sources = AndroidModelSourceRepository().loadSources() + AndroidModelSourceRepository.FALLBACK_SOURCES
         for (source in sources) {
