@@ -546,8 +546,8 @@
    -------------------------------------------------------------------------- */
 /* Secret rows carry the "Test connection" button next to the input, so their
    controls are wider than a plain input. Where the row is too narrow to hold title
-   and controls side by side (edit-storage modal), stack them instead of letting
-   the title column collapse to zero width. */
+   and controls side by side, wrap instead of letting the title column collapse to
+   zero width. The edit-storage modal opts into the explicit stacked variant. */
 .sync-provider-secret-row.layout-horizontal {
   flex-wrap: wrap;
   row-gap: var(--spacing-sm, 8px);
@@ -555,6 +555,12 @@
 
 .sync-provider-secret-row .settings-item-action {
   margin-left: auto;
+}
+
+/* Stacked variant (edit-storage modal): the controls start on the title's left
+   edge and the input takes the width the "Test connection" button leaves. */
+.sync-provider-secret-row.is-stacked .settings-item-action {
+  margin-left: 0;
 }
 
 .sync-input-field {

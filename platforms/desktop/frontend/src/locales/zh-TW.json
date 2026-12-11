@@ -2906,7 +2906,13 @@
       "result_bytes": "釋放 {{bytes}}",
       "result_missing": "標記 {{count}} 個遺失",
       "result_failed": "{{count}} 個失敗",
-      "result_skipped_active": "跳過 {{count}} 個正在使用的音訊"
+      "result_skipped_active": "跳過 {{count}} 個正在使用的音訊",
+      "credentials_title": "已儲存的憑證",
+      "reset_credentials": "重設已儲存的憑證",
+      "reset_credentials_description": "刪除所有已儲存的憑證記錄。當系統鑰匙圈中的項目遺失、無法再讀取已儲存的密鑰時使用。",
+      "reset_credentials_confirm": "刪除所有已儲存的憑證？API 金鑰與伺服器權杖將被移除，需要重新輸入。",
+      "reset_credentials_done": "已移除 {{count}} 個已儲存的憑證。",
+      "reset_credentials_done_other": "已移除 {{count}} 個已儲存的憑證。"
     },
     "api_server": {
       "title": "API 服務",
