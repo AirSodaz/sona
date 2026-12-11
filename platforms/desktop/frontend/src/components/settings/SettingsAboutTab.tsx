@@ -1,7 +1,7 @@
 import { type JSX, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useAppUpdater } from '../../hooks/useAppUpdater';
-import { openLogFolder } from '../../services/tauri/app';
+import { openLogFolder, openThirdPartyNotices } from '../../services/tauri/app';
 import { openUrl } from '../../services/tauri/platform/opener';
 import { formatChannelBadgeLabel, getAppBuildInfo } from '../../utils/channel';
 import { logger } from '../../utils/logger';
@@ -54,6 +54,14 @@ export function SettingsAboutTab(): JSX.Element {
       await openLogFolder();
     } catch (error) {
       logger.error('Failed to open log folder:', error);
+    }
+  };
+
+  const handleOpenThirdPartyNotices = async () => {
+    try {
+      await openThirdPartyNotices();
+    } catch (error) {
+      logger.error('Failed to open third-party notices:', error);
     }
   };
 
@@ -211,7 +219,12 @@ export function SettingsAboutTab(): JSX.Element {
           </div>
         </button>
 
-        <div className="about-card about-card-static">
+        <button
+          id="settings-about-third-party-notices"
+          className="about-card about-card-clickable"
+          onClick={handleOpenThirdPartyNotices}
+          aria-label={t('settings.about_built_with')}
+        >
           <div className="about-card-icon">
             <HeartIcon />
           </div>
@@ -219,7 +232,10 @@ export function SettingsAboutTab(): JSX.Element {
             <div className="about-card-title">{t('settings.about_built_with')}</div>
             <div className="about-card-subtitle">{t('settings.about_built_with_desc')}</div>
           </div>
-        </div>
+          <div className="about-card-arrow">
+            <ExternalLinkIcon />
+          </div>
+        </button>
       </div>
 
       {/* Actions */}

@@ -11,6 +11,7 @@ const testVersion = '1.2.3';
 
 function makeTempRepo() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sona-packaging-'));
+  fs.writeFileSync(path.join(root, 'THIRD_PARTY_NOTICES.md'), '# Third-Party Notices\n');
   fs.mkdirSync(path.join(root, 'platforms', 'desktop', 'binaries'), { recursive: true });
   fs.mkdirSync(path.join(root, 'platforms', 'desktop', 'resources', 'cli'), { recursive: true });
   fs.mkdirSync(path.join(root, 'platforms', 'desktop', 'resources', 'shared_libs'), { recursive: true });
@@ -115,17 +116,31 @@ async function prepareBundleFixture(target) {
 }
 
 function writeGeneratedBundleConfig(configPath, target, sidecarsDir, runtimeLibDir) {
+  const noticesPath = path.join(
+    path.dirname(path.dirname(path.dirname(configPath))),
+    '..',
+    'THIRD_PARTY_NOTICES.md',
+  );
   const config = {
     bundle: {
       externalBin: [path.join(sidecarsDir, 'sona-cli'), path.join(sidecarsDir, 'sona-mcp'), path.join(sidecarsDir, 'ffmpeg')],
     },
   };
   if (target.includes('windows')) {
-    config.bundle.resources = { [path.join(runtimeLibDir, '*')]: '' };
+    config.bundle.resources = {
+      [path.join(runtimeLibDir, '*')]: '',
+      [noticesPath]: '',
+    };
   } else if (target.includes('apple')) {
-    config.bundle.macOS = { files: runtimeFileMap(runtimeLibDir, target, 'Frameworks') };
+    config.bundle.macOS = {
+      files: {
+        ...runtimeFileMap(runtimeLibDir, target, 'Frameworks'),
+        'Resources/THIRD_PARTY_NOTICES.md': noticesPath,
+      },
+    };
   } else {
     const files = runtimeFileMap(runtimeLibDir, target, './usr/lib/sona');
+    files['./usr/lib/sona/THIRD_PARTY_NOTICES.md'] = noticesPath;
     config.bundle.linux = {
       deb: { files },
       rpm: { files },
@@ -143,6 +158,7 @@ function writeCanonicalAppBundle(root, target, releaseDir = path.join(root, 'tar
     fs.writeFileSync(path.join(releaseDir, 'sona-cli.exe'), 'cli');
     fs.writeFileSync(path.join(releaseDir, 'sona-mcp.exe'), 'mcp');
     fs.writeFileSync(path.join(releaseDir, 'ffmpeg.exe'), 'ffmpeg');
+    fs.writeFileSync(path.join(releaseDir, 'THIRD_PARTY_NOTICES.md'), 'notices');
     for (const libraryName of runtimeLibraryNames(target)) fs.writeFileSync(path.join(releaseDir, libraryName), libraryName);
     const installerPath = path.join(bundleRoot, 'nsis', `Sona_${testVersion}_x64-setup.exe`);
     fs.mkdirSync(path.dirname(installerPath), { recursive: true });
@@ -159,6 +175,8 @@ function writeCanonicalAppBundle(root, target, releaseDir = path.join(root, 'tar
     fs.writeFileSync(path.join(macosDir, 'sona-cli'), 'cli');
     fs.writeFileSync(path.join(macosDir, 'sona-mcp'), 'mcp');
     fs.writeFileSync(path.join(macosDir, 'ffmpeg'), 'ffmpeg');
+    fs.mkdirSync(path.join(contents, 'Resources'), { recursive: true });
+    fs.writeFileSync(path.join(contents, 'Resources', 'THIRD_PARTY_NOTICES.md'), 'notices');
     for (const libraryName of runtimeLibraryNames(target)) fs.writeFileSync(path.join(frameworksDir, libraryName), libraryName);
     const dmgPath = path.join(bundleRoot, 'dmg', `Sona_${testVersion}_aarch64.dmg`);
     fs.mkdirSync(path.dirname(dmgPath), { recursive: true });
@@ -174,6 +192,7 @@ function writeCanonicalAppBundle(root, target, releaseDir = path.join(root, 'tar
     fs.writeFileSync(path.join(binDir, 'sona-cli'), 'cli');
     fs.writeFileSync(path.join(binDir, 'sona-mcp'), 'mcp');
   fs.writeFileSync(path.join(binDir, 'ffmpeg'), 'ffmpeg');
+  fs.writeFileSync(path.join(libDir, 'THIRD_PARTY_NOTICES.md'), 'notices');
   for (const libraryName of runtimeLibraryNames(target)) fs.writeFileSync(path.join(libDir, libraryName), libraryName);
   fs.writeFileSync(path.join(bundleRoot, 'appimage', `Sona_${testVersion}_amd64.AppImage`), 'installer');
 }

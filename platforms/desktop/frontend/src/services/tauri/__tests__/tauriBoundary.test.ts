@@ -28,6 +28,7 @@ import {
   loadPortableConfig,
   migrateAppConfig,
   openLogFolder,
+  openThirdPartyNotices,
   patchDeviceConfig,
   patchPortableConfig,
   resolveEffectiveConfig,
@@ -402,6 +403,7 @@ describe('tauri boundary wrappers', () => {
         name: 'app wrappers',
         act: async () => {
           await openLogFolder();
+          await openThirdPartyNotices();
           await setMinimizeToTray(false);
           await setLogLevel('debug');
           await updateTrayMenu({
@@ -421,6 +423,7 @@ describe('tauri boundary wrappers', () => {
         },
         expected: [
           [TauriCommand.app.openLogFolder],
+          [TauriCommand.app.openThirdPartyNotices],
           [TauriCommand.app.setMinimizeToTray, { enabled: false }],
           [TauriCommand.app.setLogLevel, { level: 'debug' }],
           [

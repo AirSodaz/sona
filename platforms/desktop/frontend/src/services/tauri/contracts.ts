@@ -249,6 +249,10 @@ type ManualTauriCommandContractMap = {
     args: undefined;
     result: undefined;
   };
+  [TauriCommand.app.openThirdPartyNotices]: {
+    args: undefined;
+    result: undefined;
+  };
   [TauriCommand.app.getModelCatalogSnapshot]: {
     args: undefined;
     result: CoreModelCatalogSnapshot;

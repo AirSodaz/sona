@@ -176,6 +176,11 @@ pub async fn open_log_folder(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub fn open_third_party_notices(app: AppHandle) -> Result<(), String> {
+    crate::platform::runtime_status::open_third_party_notices(app)
+}
+
+#[tauri::command]
 pub async fn get_runtime_environment_status(
     services: State<'_, crate::services::DesktopServices>,
 ) -> Result<crate::platform::runtime_status::RuntimeEnvironmentStatus, String> {

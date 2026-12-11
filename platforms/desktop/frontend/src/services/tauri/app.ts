@@ -90,6 +90,10 @@ export async function openLogFolder(): Promise<void> {
   await invokeTauri(TauriCommand.app.openLogFolder);
 }
 
+export async function openThirdPartyNotices(): Promise<void> {
+  await invokeTauri(TauriCommand.app.openThirdPartyNotices);
+}
+
 export async function getModelCatalogSnapshot(): Promise<UiModelCatalogSnapshot> {
   const snapshot = await invokeTauri(TauriCommand.app.getModelCatalogSnapshot);
   return normalizeModelCatalogSnapshot(snapshot);

@@ -48,6 +48,10 @@ export async function prepareDesktopBundle({
   const stagingRoot = path.join(repoRoot, 'target', 'desktop-bundle', target);
   const sidecarsDir = path.join(stagingRoot, 'sidecars');
   const runtimeLibDir = path.join(stagingRoot, 'runtime-libs');
+  const noticesPath = path.join(repoRoot, 'THIRD_PARTY_NOTICES.md');
+  if (!fs.existsSync(noticesPath)) {
+    throw new Error(`Missing third-party notices file: ${noticesPath}`);
+  }
   fs.rmSync(stagingRoot, { recursive: true, force: true });
   fs.mkdirSync(sidecarsDir, { recursive: true });
   fs.mkdirSync(runtimeLibDir, { recursive: true });
@@ -72,12 +76,21 @@ export async function prepareDesktopBundle({
   }
 
   const generatedConfigPath = path.join(stagingRoot, 'tauri.bundle.conf.json');
-  writeBundleConfig(configPath, generatedConfigPath, sidecarsDir, runtimeLibDir, target, includeFfmpeg);
+  writeBundleConfig(
+    configPath,
+    generatedConfigPath,
+    sidecarsDir,
+    runtimeLibDir,
+    target,
+    includeFfmpeg,
+    noticesPath,
+  );
   return {
     target,
     stagingRoot,
     sidecarsDir,
     runtimeLibDir,
+    noticesPath,
     configPath: generatedConfigPath,
   };
 }
@@ -612,17 +625,33 @@ function listMacDylibDependencies(libraryPath) {
     .filter(Boolean);
 }
 
-function writeBundleConfig(baseConfigPath, generatedConfigPath, sidecarsDir, runtimeLibDir, target, includeFfmpeg = true) {
+function writeBundleConfig(
+  baseConfigPath,
+  generatedConfigPath,
+  sidecarsDir,
+  runtimeLibDir,
+  target,
+  includeFfmpeg = true,
+  noticesPath,
+) {
+  if (!noticesPath || !fs.existsSync(noticesPath)) {
+    throw new Error('A bundled THIRD_PARTY_NOTICES.md file is required.');
+  }
   const config = JSON.parse(fs.readFileSync(baseConfigPath, 'utf8'));
   config.bundle ??= {};
   clearGeneratedRuntimeMappings(config.bundle);
   if (target.includes('windows')) {
-    config.bundle.resources = { [path.join(runtimeLibDir, '*')]: '' };
+    config.bundle.resources = {
+      [path.join(runtimeLibDir, '*')]: '',
+      [noticesPath]: '',
+    };
   } else if (target.includes('apple')) {
     config.bundle.macOS ??= {};
     config.bundle.macOS.files = runtimeLibraryFileMap(runtimeLibDir, 'Frameworks');
+    config.bundle.macOS.files['Resources/THIRD_PARTY_NOTICES.md'] = noticesPath;
   } else if (target.includes('linux')) {
     const files = runtimeLibraryFileMap(runtimeLibDir, './usr/lib/sona');
+    files['./usr/lib/sona/THIRD_PARTY_NOTICES.md'] = noticesPath;
     config.bundle.linux ??= {};
     for (const format of ['deb', 'rpm', 'appimage']) {
       config.bundle.linux[format] ??= {};
