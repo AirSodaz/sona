@@ -557,9 +557,10 @@
   margin-left: auto;
 }
 
-/* Stacked variant (edit-storage modal): the controls start on the title's left
-   edge and the input takes the width the "Test connection" button leaves. */
-.sync-provider-secret-row.is-stacked .settings-item-action {
+/* Stacked variant (edit-storage modal, layout="vertical"): the controls start on
+   the title's left edge and the input takes the width the "Test connection"
+   button leaves. */
+.sync-provider-secret-row.layout-vertical .settings-item-action {
   margin-left: 0;
 }
 

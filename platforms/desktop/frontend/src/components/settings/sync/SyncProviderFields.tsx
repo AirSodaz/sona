@@ -320,7 +320,7 @@ export function SyncProviderFields({
           </SettingsItem>
 
           <SettingsItem
-            className={`sync-provider-secret-row${stackSecretRow ? ' is-stacked' : ''}`}
+            className="sync-provider-secret-row"
             layout={stackSecretRow ? 'vertical' : 'horizontal'}
             title={t('settings.sync.s3_secret_access_key', {
               defaultValue: 'Secret Access Key',
@@ -462,7 +462,7 @@ export function SyncProviderFields({
           </SettingsItem>
 
           <SettingsItem
-            className={`sync-provider-secret-row${stackSecretRow ? ' is-stacked' : ''}`}
+            className="sync-provider-secret-row"
             layout={stackSecretRow ? 'vertical' : 'horizontal'}
             title={t('settings.sync.password', { defaultValue: 'Password' })}
             hint={

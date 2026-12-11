@@ -850,6 +850,7 @@ export function SettingsStorageTab(): React.JSX.Element {
       await useDialogStore.getState().alert(
         t('settings.storage.reset_credentials_done', {
           defaultValue: 'Removed {{count}} stored credential.',
+          defaultValue_other: 'Removed {{count}} stored credentials.',
           count: removed,
         })
       );
@@ -1240,6 +1241,9 @@ export function SettingsStorageTab(): React.JSX.Element {
           <Button
             tier="secondary"
             tone="danger"
+            aria-label={t('settings.storage.reset_credentials', {
+              defaultValue: 'Reset stored credentials',
+            })}
             leftIcon={<Trash2 size={16} />}
             className="settings-storage-clean-button"
             onClick={() => {
