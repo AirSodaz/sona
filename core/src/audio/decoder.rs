@@ -1,4 +1,5 @@
 use std::fs::File;
+use std::ops::ControlFlow;
 use std::path::Path;
 use symphonia::core::codecs::audio::{AudioDecoderOptions, CODEC_ID_NULL_AUDIO};
 use symphonia::core::errors::Error as SymphoniaError;
@@ -80,6 +81,14 @@ impl BuiltinAudioDecoder {
     }
 
     pub fn decode_file(path: &Path, target_sample_rate: u32) -> Result<Vec<f32>, AudioDecodeError> {
+        let (mss, hint) = Self::open_file(path, target_sample_rate)?;
+        Self::decode_media_source_stream(mss, hint, target_sample_rate)
+    }
+
+    fn open_file(
+        path: &Path,
+        target_sample_rate: u32,
+    ) -> Result<(MediaSourceStream<'static>, Hint), AudioDecodeError> {
         if target_sample_rate == 0 {
             return Err(AudioDecodeError::Resample(
                 AudioResampleError::ZeroSampleRate,
@@ -93,7 +102,7 @@ impl BuiltinAudioDecoder {
         if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
             hint.with_extension(ext);
         }
-        Self::decode_media_source_stream(mss, hint, target_sample_rate)
+        Ok((mss, hint))
     }
 
     fn decode_media_source_stream(
@@ -112,7 +121,7 @@ impl BuiltinAudioDecoder {
     fn decode_chunks(
         mss: MediaSourceStream,
         hint: Hint,
-        mut emit: impl FnMut(&[f32], u32) -> Result<(), AudioDecodeError>,
+        mut emit: impl FnMut(&[f32], u32) -> Result<ControlFlow<()>, AudioDecodeError>,
     ) -> Result<(), AudioDecodeError> {
         let format_opts = FormatOptions::default();
         let metadata_opts = MetadataOptions::default();
@@ -225,16 +234,17 @@ impl BuiltinAudioDecoder {
                     } else {
                         actual_channels = Some(channels);
                     }
-                    mono_samples.clear();
                     decoded.copy_to_vec_interleaved(&mut interleaved);
                     let interleaved = interleaved.as_slice();
-                    if channels == 1 {
-                        mono_samples.extend_from_slice(interleaved);
+                    mono_samples.clear();
+                    let mono = if channels == 1 {
+                        interleaved
                     } else if channels == 2 {
                         mono_samples.reserve(interleaved.len() / 2);
                         for frame in interleaved.as_chunks::<2>().0 {
                             mono_samples.push((frame[0] + frame[1]) * 0.5);
                         }
+                        mono_samples.as_slice()
                     } else if channels == 6 {
                         // Standard 5.1 surround layout (ITU-R BS.775):
                         // 0: FL, 1: FR, 2: FC (Center dialogue), 3: LFE (Subwoofer), 4: BL, 5: BR
@@ -249,15 +259,19 @@ impl BuiltinAudioDecoder {
                                     + frame[5] * 0.1464,
                             );
                         }
+                        mono_samples.as_slice()
                     } else {
                         mono_samples.reserve(interleaved.len() / channels);
                         for frame in interleaved.chunks_exact(channels) {
                             let sum: f32 = frame.iter().sum();
                             mono_samples.push(sum / (channels as f32));
                         }
+                        mono_samples.as_slice()
+                    };
+                    sample_count += mono.len();
+                    if emit(mono, spec.rate())?.is_break() {
+                        break;
                     }
-                    sample_count += mono_samples.len();
-                    emit(&mono_samples, spec.rate())?;
                 }
                 Err(SymphoniaError::DecodeError(err)) => {
                     log::warn!("Recoverable audio decode error: {err}");
@@ -280,25 +294,35 @@ impl BuiltinAudioDecoder {
         }
         Ok(())
     }
+
+    /// Keep decoder and resampler history up to the requested range, but never
+    /// accumulate the prefix or decode packets after the range is complete.
     pub fn decode_slice(
         path: &Path,
         start_seconds: f64,
         duration_seconds: f64,
         target_sample_rate: u32,
     ) -> Result<Vec<f32>, AudioDecodeError> {
-        let all_samples = Self::decode_file(path, target_sample_rate)?;
+        let (mss, hint) = Self::open_file(path, target_sample_rate)?;
         let start_sample = (start_seconds.max(0.0) * target_sample_rate as f64).round() as usize;
         let slice_samples =
             (duration_seconds.max(0.0) * target_sample_rate as f64).round() as usize;
 
-        if start_sample >= all_samples.len() {
-            return Ok(Vec::new());
-        }
-
-        let end_sample = start_sample
-            .saturating_add(slice_samples)
-            .min(all_samples.len());
-        Ok(all_samples[start_sample..end_sample].to_vec())
+        let mut skip = start_sample;
+        let mut result = Vec::new();
+        decode_until(mss, hint, target_sample_rate, |chunk| {
+            let skipped = skip.min(chunk.len());
+            skip -= skipped;
+            let available = &chunk[skipped..];
+            let take = available.len().min(slice_samples - result.len());
+            result.extend_from_slice(&available[..take]);
+            Ok(if result.len() == slice_samples {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            })
+        })?;
+        Ok(result)
     }
 }
 
@@ -309,33 +333,46 @@ pub fn decode_audio_stream(
     target_rate: u32,
     mut sink: impl FnMut(&[f32]) -> std::io::Result<()>,
 ) -> Result<(), AudioDecodeError> {
+    decode_until(mss, hint, target_rate, |chunk| {
+        sink(chunk)?;
+        Ok(ControlFlow::Continue(()))
+    })
+}
+
+fn decode_until(
+    mss: MediaSourceStream,
+    hint: Hint,
+    target_rate: u32,
+    mut sink: impl FnMut(&[f32]) -> std::io::Result<ControlFlow<()>>,
+) -> Result<(), AudioDecodeError> {
     let mut resampler = None;
-    let mut write_error = None;
+    // One decoder packet can produce several FFT blocks. Stop forwarding them
+    // on the first error or completed slice, and do not flush a completed slice.
+    let mut flow = Ok(ControlFlow::Continue(()));
+    let mut forward = |chunk: &[f32], flow: &mut std::io::Result<ControlFlow<()>>| {
+        if matches!(flow, Ok(ControlFlow::Continue(()))) {
+            *flow = sink(chunk);
+        }
+    };
     BuiltinAudioDecoder::decode_chunks(mss, hint, |samples, rate| {
         if resampler.is_none() {
             resampler = Some(StreamingMonoResampler::new(rate, target_rate)?);
         }
-        resampler.as_mut().unwrap().push(samples, &mut |chunk| {
-            if write_error.is_none() {
-                write_error = sink(chunk).err();
-            }
-        })?;
-        if let Some(error) = write_error.take() {
-            return Err(error.into());
-        }
-        Ok(())
+        resampler
+            .as_mut()
+            .unwrap()
+            .push(samples, &mut |chunk| forward(chunk, &mut flow))?;
+        Ok(match flow {
+            Ok(ControlFlow::Continue(())) => ControlFlow::Continue(()),
+            _ => ControlFlow::Break(()),
+        })
     })?;
-    if let Some(resampler) = resampler {
-        resampler.finish(&mut |chunk| {
-            if write_error.is_none() {
-                write_error = sink(chunk).err();
-            }
-        })?;
+    if matches!(flow, Ok(ControlFlow::Continue(())))
+        && let Some(resampler) = resampler
+    {
+        resampler.finish(&mut |chunk| forward(chunk, &mut flow))?;
     }
-    if let Some(error) = write_error {
-        return Err(error.into());
-    }
-    Ok(())
+    flow.map(|_| ()).map_err(AudioDecodeError::Io)
 }
 
 /// A seekable shared byte source avoids duplicating downloaded media in background decoders.
@@ -444,6 +481,101 @@ mod tests {
     }
 
     #[test]
+    fn slices_match_full_decode_across_packet_and_resampler_boundaries() {
+        for (rate, channels) in [(16000, 1), (44100, 2), (48000, 6), (8000, 1)] {
+            let data: Vec<_> = (0..(rate + 137) * channels as u32)
+                .map(|i| i.wrapping_mul(173) as i16)
+                .collect();
+            let file = create_test_wav_file(rate, channels, &data);
+            let full = decode_audio_file(file.path(), 16000).unwrap();
+            for (offset, len) in [
+                (0, 1),
+                (1, 0),
+                (159, 823),
+                (1023, 2049),
+                (full.len() - 13, 100),
+                (full.len(), 10),
+                (full.len() + 1, 10),
+            ] {
+                let slice = decode_audio_slice(
+                    file.path(),
+                    offset as f64 / 16000.,
+                    len as f64 / 16000.,
+                    16000,
+                )
+                .unwrap();
+                let expected = &full[offset.min(full.len())..(offset + len).min(full.len())];
+                assert!(
+                    slice
+                        .iter()
+                        .map(|f| f.to_bits())
+                        .eq(expected.iter().map(|f| f.to_bits())),
+                    "rate={rate} offset={offset} len={len}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn completed_range_stops_packet_decode_without_flushing() {
+        let file = create_test_wav_file(48000, 1, &[1; 48000]);
+        let (mss, hint) = BuiltinAudioDecoder::open_file(file.path(), 16000).unwrap();
+        let mut packets = 0;
+        BuiltinAudioDecoder::decode_chunks(mss, hint, |samples, _| {
+            assert!(samples.len() < 48000);
+            packets += 1;
+            Ok(ControlFlow::Break(()))
+        })
+        .unwrap();
+        assert_eq!(packets, 1);
+        let (mss, hint) = BuiltinAudioDecoder::open_file(file.path(), 16000).unwrap();
+        let mut outputs = 0;
+        decode_until(mss, hint, 16000, |_| {
+            outputs += 1;
+            Ok(ControlFlow::Break(()))
+        })
+        .unwrap();
+        assert_eq!(outputs, 1);
+    }
+
+    #[test]
+    fn stream_stops_after_first_sink_error() {
+        let file = create_test_wav_file(44100, 1, &[1; 44100]);
+        let (mss, hint) = BuiltinAudioDecoder::open_file(file.path(), 16000).unwrap();
+        let mut calls = 0;
+        let result = decode_audio_stream(mss, hint, 16000, |_| {
+            calls += 1;
+            Err(std::io::Error::other("sink closed"))
+        });
+        assert!(matches!(result,Err(AudioDecodeError::Io(e)) if e.to_string()=="sink closed"));
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    #[ignore = "manual full vs bounded decode of a two-second speaker sample"]
+    fn measure_audio_slice() {
+        use std::time::Instant;
+        let data: Vec<_> = (0..48000 * 120u32)
+            .map(|i| i.wrapping_mul(173) as i16)
+            .collect();
+        let file = create_test_wav_file(48000, 1, &data);
+        let start = Instant::now();
+        let full = decode_audio_file(file.path(), 16000).unwrap();
+        let original = start.elapsed();
+        for offset in [1, 60, 117] {
+            let start = Instant::now();
+            let slice = decode_audio_slice(file.path(), offset as f64, 2.0, 16000).unwrap();
+            let bounded = start.elapsed();
+            assert_eq!(slice, full[offset * 16000..(offset + 2) * 16000]);
+            println!(
+                "audio slice offset_s={offset} full={original:?} bounded={bounded:?} full_samples={} slice_samples={}",
+                full.len(),
+                slice.len()
+            );
+        }
+    }
+
+    #[test]
     fn test_decode_multichannel_5_1_surround() {
         // 6-channel 48kHz audio (5.1 surround), 0.5s = 24000 frames = 144000 samples
         let pcm_samples: Vec<i16> = (0..144000).map(|i| ((i % 1000) - 500) as i16).collect();
@@ -542,6 +674,6 @@ mod tests {
 
         let slice =
             decode_audio_slice(&path, 1.0, 2.0, 16000).expect("decode_audio_slice should succeed");
-        assert_eq!(slice.len(), 32000);
+        assert_eq!(slice, samples[16000..48000]);
     }
 }
