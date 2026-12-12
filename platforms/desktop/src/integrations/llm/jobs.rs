@@ -1,4 +1,5 @@
-use std::sync::{Arc, Mutex};
+use std::collections::HashMap;
+use std::sync::Arc;
 
 use sona_core::llm::jobs::{
     compute_summary_source_fingerprint, merge_polished_items_into_segments,
@@ -15,23 +16,9 @@ use crate::services::DesktopServices;
 
 fn emit_transcript_job_update(
     emitter: &dyn EventEmitterPort,
-    task_id: &str,
-    task_type: LlmTaskType,
-    job_history_id: Option<String>,
-    segments: Option<Vec<TranscriptSegment>>,
-    summary: Option<HistorySummaryPayload>,
-    history_item: Option<crate::platform::history_repository::HistoryItemRecord>,
+    result: &TranscriptLlmJobResult,
 ) -> Result<(), String> {
-    let payload = serde_json::to_value(TranscriptLlmJobResult {
-        task_id: task_id.to_string(),
-        task_type,
-        job_history_id,
-        segments,
-        summary,
-        history_item,
-    })
-    .map_err(|error| error.to_string())?;
-
+    let payload = serde_json::to_value(result).map_err(|error| error.to_string())?;
     emitter
         .emit(LLM_TRANSCRIPT_JOB_UPDATE_EVENT, payload)
         .map_err(|error| error.to_string())
@@ -63,183 +50,135 @@ async fn create_transcript_job_snapshot(
     Ok(())
 }
 
-async fn run_segment_rewrite_job<F, Fut, TItem>(
-    services: Arc<DesktopServices>,
+// Translation consumers patch by ID. Direct providers (including local NMT)
+// complete one segment at a time, so serializing the full transcript per event
+// would send N squared segments. Final writeback and result remain complete.
+fn translation_chunk(
+    by_id: &HashMap<&str, &TranscriptSegment>,
+    items: &[TranslatedSegment],
+) -> Vec<TranscriptSegment> {
+    items
+        .iter()
+        .filter_map(|item| {
+            let mut segment = (*by_id.get(item.id.as_str())?).clone();
+            segment.translation = Some(item.translation.clone());
+            Some(segment)
+        })
+        .collect()
+}
+
+async fn run_segment_rewrite_job(
+    services: &DesktopServices,
     request: TranscriptLlmJobRequest,
-    task_type: LlmTaskType,
-    snapshot_reason: TranscriptSnapshotReason,
-    run_with_observer: F,
-    merge_items_into_segments: fn(Vec<TranscriptSegment>, &[TItem]) -> Vec<TranscriptSegment>,
-) -> Result<TranscriptLlmJobResult, String>
-where
-    F: FnOnce(
-        Arc<DesktopServices>,
-        TranscriptLlmJobRequest,
-        Box<dyn FnMut(&[TItem]) -> Result<(), String> + Send + 'static>,
-    ) -> Fut,
-    Fut: std::future::Future<Output = Result<Vec<TItem>, String>>,
-    TItem: Clone + Send + Sync + 'static,
-{
+) -> Result<TranscriptLlmJobResult, String> {
     let history_id = normalized_job_history_id(request.job_history_id.as_deref());
+    let reason = match request.task_type {
+        LlmTaskType::Translate => TranscriptSnapshotReason::Translate,
+        LlmTaskType::Polish => TranscriptSnapshotReason::Polish,
+        LlmTaskType::Summary => unreachable!("summary jobs do not rewrite segments"),
+    };
     create_transcript_job_snapshot(
         &services.sqlite,
         history_id.as_deref(),
-        snapshot_reason,
+        reason,
         &request.segments,
     )
     .await?;
-
-    let merged_segments = Arc::new(Mutex::new(request.segments.clone()));
-    let observer_segments = merged_segments.clone();
-    let emitter = services.emitter.clone();
-    let update_task_id = request.task_id.clone();
-    let update_history_id = history_id.clone();
-
-    let callback = move |items: &[TItem]| -> Result<(), String> {
-        let next_segments = {
-            let mut guard = observer_segments
-                .lock()
-                .map_err(|error| error.to_string())?;
-            *guard = merge_items_into_segments(guard.clone(), items);
-            guard.clone()
-        };
-        emit_transcript_job_update(
-            emitter.as_ref(),
-            &update_task_id,
-            task_type,
-            update_history_id.clone(),
-            Some(next_segments),
-            None,
-            None,
-        )
+    let mut result = TranscriptLlmJobResult {
+        task_id: request.task_id.clone(),
+        task_type: request.task_type,
+        job_history_id: history_id,
+        segments: None,
+        summary: None,
+        history_item: None,
     };
-
-    let task_id = request.task_id.clone();
-    run_with_observer(services.clone(), request, Box::new(callback)).await?;
-
-    let final_segments = merged_segments
-        .lock()
-        .map_err(|error| error.to_string())?
-        .clone();
-    let fs_for_update = final_segments.clone();
-    let history_item = if let Some(history_id) = history_id.clone() {
-        llm_helpers::run_llm_db_task(&services.sqlite, move |store| {
-            let repository = Arc::new(store);
+    let inputs = segment_inputs_from_transcript(&request.segments);
+    if request.task_type == LlmTaskType::Translate {
+        let by_id = request
+            .segments
+            .iter()
+            .map(|segment| (segment.id.as_str(), segment))
+            .collect();
+        let llm_request = TranslateSegmentsRequest {
+            task_id: request.task_id,
+            config: request.config,
+            segments: inputs,
+            chunk_size: request.chunk_size,
+            target_language: request.target_language.unwrap_or_else(|| "zh".to_string()),
+            target_language_name: request.target_language_name,
+            source_language: request.source_language,
+            context: request.context,
+            keywords: request.keywords,
+            post_process_replacements: request.post_process_replacements,
+        };
+        let items =
+            commands::translate_transcript_segments_with_observer(services, llm_request, |items| {
+                result.segments = Some(translation_chunk(&by_id, items));
+                emit_transcript_job_update(services.emitter.as_ref(), &result)
+            })
+            .await?;
+        result.segments = Some(merge_translated_items_into_segments(
+            request.segments,
+            &items,
+        ));
+    } else {
+        // Polish consumers replace the whole transcript, including earlier chunks.
+        let llm_request = PolishSegmentsRequest {
+            task_id: request.task_id,
+            config: request.config,
+            segments: inputs,
+            chunk_size: request.chunk_size,
+            context: request.context,
+            keywords: request.keywords,
+            mode: request.mode,
+        };
+        result.segments = Some(request.segments);
+        commands::polish_transcript_segments_with_observer(services, llm_request, |items| {
+            let segments = result
+                .segments
+                .take()
+                .expect("polish starts with the original transcript");
+            result.segments = Some(merge_polished_items_into_segments(segments, items));
+            emit_transcript_job_update(services.emitter.as_ref(), &result)
+        })
+        .await?;
+    }
+    if let Some(history_id) = result.job_history_id.clone() {
+        let segments = result
+            .segments
+            .clone()
+            .expect("rewrite jobs return segments");
+        result.history_item = llm_helpers::run_llm_db_task(&services.sqlite, move |store| {
             let mutation_service =
-                sona_application::history::HistoryMutationService::new(repository);
+                sona_application::history::HistoryMutationService::new(Arc::new(store));
             llm_helpers::update_llm_transcript_segments_record(
                 &mutation_service,
                 &history_id,
-                fs_for_update,
+                segments,
             )
         })
-        .await?
-    } else {
-        None
-    };
-
-    emit_transcript_job_update(
-        services.emitter.as_ref(),
-        &task_id,
-        task_type,
-        history_id.clone(),
-        Some(final_segments.clone()),
-        None,
-        history_item.clone(),
-    )?;
-
-    Ok(TranscriptLlmJobResult {
-        task_id,
-        task_type,
-        job_history_id: history_id,
-        segments: Some(final_segments),
-        summary: None,
-        history_item,
-    })
-}
-
-async fn run_translate_job(
-    services: Arc<DesktopServices>,
-    request: TranscriptLlmJobRequest,
-) -> Result<TranscriptLlmJobResult, String> {
-    run_segment_rewrite_job(
-        services,
-        request,
-        LlmTaskType::Translate,
-        TranscriptSnapshotReason::Translate,
-        |services, req, mut callback| async move {
-            let llm_request = TranslateSegmentsRequest {
-                task_id: req.task_id,
-                config: req.config,
-                segments: segment_inputs_from_transcript(&req.segments),
-                chunk_size: req.chunk_size,
-                target_language: req.target_language.unwrap_or_else(|| "zh".to_string()),
-                target_language_name: req.target_language_name,
-                source_language: req.source_language,
-                context: req.context,
-                keywords: req.keywords,
-                post_process_replacements: req.post_process_replacements,
-            };
-            commands::translate_transcript_segments_with_observer(
-                &services,
-                llm_request,
-                move |items| callback(items),
-            )
-            .await
-        },
-        merge_translated_items_into_segments,
-    )
-    .await
-}
-
-async fn run_polish_job(
-    services: Arc<DesktopServices>,
-    request: TranscriptLlmJobRequest,
-) -> Result<TranscriptLlmJobResult, String> {
-    run_segment_rewrite_job(
-        services,
-        request,
-        LlmTaskType::Polish,
-        TranscriptSnapshotReason::Polish,
-        |services, req, mut callback| async move {
-            let llm_request = PolishSegmentsRequest {
-                task_id: req.task_id,
-                config: req.config,
-                segments: segment_inputs_from_transcript(&req.segments),
-                chunk_size: req.chunk_size,
-                context: req.context,
-                keywords: req.keywords,
-                mode: req.mode,
-            };
-            commands::polish_transcript_segments_with_observer(
-                &services,
-                llm_request,
-                move |items| callback(items),
-            )
-            .await
-        },
-        merge_polished_items_into_segments,
-    )
-    .await
+        .await?;
+    }
+    emit_transcript_job_update(services.emitter.as_ref(), &result)?;
+    Ok(result)
 }
 
 async fn run_summary_job(
-    services: Arc<DesktopServices>,
+    services: &DesktopServices,
     request: TranscriptLlmJobRequest,
 ) -> Result<TranscriptLlmJobResult, String> {
     let history_id = normalized_job_history_id(request.job_history_id.as_deref());
     let template = request
         .template
-        .clone()
         .ok_or_else(|| "Summary template is required.".to_string())?;
     let summary_request = SummarizeTranscriptRequest {
         task_id: request.task_id.clone(),
-        config: request.config.clone(),
+        config: request.config,
         template,
         segments: summary_inputs_from_transcript(&request.segments),
         chunk_char_budget: request.chunk_char_budget,
     };
-    let result = commands::summarize_transcript_command(&services, summary_request).await?;
+    let result = commands::summarize_transcript_command(services, summary_request).await?;
     let summary = HistorySummaryPayload {
         active_template_id: result.template_id.clone(),
         record: Some(TranscriptSummaryRecordPayload {
@@ -259,24 +198,16 @@ async fn run_summary_job(
         .await?;
     }
 
-    emit_transcript_job_update(
-        services.emitter.as_ref(),
-        &request.task_id,
-        LlmTaskType::Summary,
-        history_id.clone(),
-        None,
-        Some(summary.clone()),
-        None,
-    )?;
-
-    Ok(TranscriptLlmJobResult {
+    let result = TranscriptLlmJobResult {
         task_id: request.task_id,
         task_type: LlmTaskType::Summary,
         job_history_id: history_id,
         segments: None,
         summary: Some(summary),
         history_item: None,
-    })
+    };
+    emit_transcript_job_update(services.emitter.as_ref(), &result)?;
+    Ok(result)
 }
 
 pub(crate) async fn run_transcript_llm_job_command(
@@ -284,10 +215,94 @@ pub(crate) async fn run_transcript_llm_job_command(
     mut request: TranscriptLlmJobRequest,
 ) -> Result<TranscriptLlmJobResult, String> {
     request.sanitize_for_task();
-    let services = Arc::new(services.clone());
     match request.task_type {
-        LlmTaskType::Translate => run_translate_job(services, request).await,
-        LlmTaskType::Polish => run_polish_job(services, request).await,
+        LlmTaskType::Translate | LlmTaskType::Polish => {
+            run_segment_rewrite_job(services, request).await
+        }
         LlmTaskType::Summary => run_summary_job(services, request).await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn translation_fixture(count: usize) -> (Vec<TranscriptSegment>, Vec<TranslatedSegment>) {
+        let segments = (0..count)
+            .map(|i| {
+                serde_json::from_value(serde_json::json!({
+                    "id": format!("s{i}"), "text": "Meeting notes", "start": i, "end": i+1,
+                    "isFinal": true, "translation": "old", "tokens": ["Meeting", "notes"],
+                    "timestamps": [i, i+1],
+                    "speaker": {"id":"p1", "label":"Alice", "kind":"identified"}
+                }))
+                .unwrap()
+            })
+            .collect();
+        let items = (0..count)
+            .rev()
+            .map(|i| TranslatedSegment {
+                id: format!("s{i}"),
+                translation: format!("translated {i}"),
+            })
+            .collect();
+        (segments, items)
+    }
+
+    #[test]
+    fn translation_chunks_patch_only_completed_ids_and_reconstruct_the_final_result() {
+        let (segments, items) = translation_fixture(5);
+        let by_id = segments.iter().map(|s| (s.id.as_str(), s)).collect();
+        let mut patched = segments.clone();
+        for chunk in items.chunks(2) {
+            let delta = translation_chunk(&by_id, chunk);
+            assert_eq!(delta.len(), chunk.len());
+            for (segment, item) in delta.into_iter().zip(chunk) {
+                assert_eq!(segment.id, item.id);
+                let target = patched.iter_mut().find(|s| s.id == segment.id).unwrap();
+                *target = segment;
+            }
+        }
+        assert_eq!(
+            patched,
+            merge_translated_items_into_segments(segments, &items)
+        );
+    }
+
+    #[test]
+    #[ignore = "manual direct translation update serialization, without inference or IPC"]
+    fn measure_translation_job_updates() {
+        let (segments, items) = translation_fixture(300);
+        for full in [true, false] {
+            let start = std::time::Instant::now();
+            let by_id = segments.iter().map(|s| (s.id.as_str(), s)).collect();
+            let mut merged = segments.clone();
+            let mut bytes = 0;
+            let mut rows = 0;
+            for chunk in items.chunks(1) {
+                let update = if full {
+                    merged = merge_translated_items_into_segments(merged.clone(), chunk);
+                    merged.clone()
+                } else {
+                    translation_chunk(&by_id, chunk)
+                };
+                rows += update.len();
+                let payload = serde_json::to_value(TranscriptLlmJobResult {
+                    task_id: "job".into(),
+                    task_type: LlmTaskType::Translate,
+                    job_history_id: None,
+                    segments: Some(update),
+                    summary: None,
+                    history_item: None,
+                })
+                .unwrap();
+                bytes += serde_json::to_vec(&payload).unwrap().len();
+            }
+            println!(
+                "full={full} rows={rows} bytes={bytes} elapsed={:?}",
+                start.elapsed()
+            );
+            assert_eq!(rows, if full { 90000 } else { 300 });
+        }
     }
 }
