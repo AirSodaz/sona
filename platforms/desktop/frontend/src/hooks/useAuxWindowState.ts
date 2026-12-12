@@ -19,6 +19,7 @@ export function useAuxWindowState<T extends { revision: number }>(
   const { defaultState, eventName, label, onStateApplied } = options;
   const [state, setState] = useState<T>(defaultState);
   const latestRevisionRef = useRef(defaultState.revision);
+  const hasAppliedStateRef = useRef(false);
   const onStateAppliedRef = useRef(onStateApplied);
 
   useEffect(() => {
@@ -32,11 +33,16 @@ export function useAuxWindowState<T extends { revision: number }>(
     let snapshotRefreshInFlight = false;
 
     const applyState = (nextState: T, source: 'snapshot' | 'event') => {
-      if (disposed || nextState.revision < latestRevisionRef.current) {
+      if (
+        disposed ||
+        nextState.revision < latestRevisionRef.current ||
+        (hasAppliedStateRef.current && nextState.revision === latestRevisionRef.current)
+      ) {
         return;
       }
 
       latestRevisionRef.current = nextState.revision;
+      hasAppliedStateRef.current = true;
       setState(nextState);
       onStateAppliedRef.current?.(nextState, source);
     };
@@ -99,9 +105,11 @@ export function useAuxWindowState<T extends { revision: number }>(
         applyState(snapshot, 'snapshot');
       }
 
-      snapshotPollTimer = setInterval(() => {
-        void refreshSnapshot();
-      }, SNAPSHOT_POLL_INTERVAL_MS);
+      if (!disposed) {
+        snapshotPollTimer = setInterval(() => {
+          void refreshSnapshot();
+        }, SNAPSHOT_POLL_INTERVAL_MS);
+      }
     };
 
     void setup();

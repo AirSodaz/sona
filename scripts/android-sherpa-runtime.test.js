@@ -242,6 +242,9 @@ test('Android sherpa runtime atomically publishes concurrent preparations', asyn
   assert.notEqual(address, null);
   assert.equal(typeof address, 'object');
   const cacheRoot = path.join(fixture.fixtureRoot, 'concurrent-cache');
+  const versionRoot = path.join(cacheRoot, fixture.source.version);
+  fs.mkdirSync(versionRoot, { recursive: true });
+  fs.writeFileSync(path.join(versionRoot, 'sherpa-android.tar.bz2'), 'corrupt cache');
   const source = {
     ...fixture.source,
     url: `http://127.0.0.1:${address.port}/sherpa-android.tar.bz2`,
@@ -255,7 +258,7 @@ test('Android sherpa runtime atomically publishes concurrent preparations', asyn
   for (const result of results) {
     assert.equal(result.status, 0, result.stderr || result.stdout);
   }
-  const versionRoot = path.join(cacheRoot, fixture.source.version);
+  assert.deepEqual(fs.readFileSync(path.join(versionRoot, 'sherpa-android.tar.bz2')), archive);
   assert.ok(requests >= 1 && requests <= results.length, `unexpected request count: ${requests}`);
   const runtimeRoots = fs.readdirSync(versionRoot, { withFileTypes: true })
     .filter((entry) => entry.isDirectory() && entry.name.startsWith('runtime-'))

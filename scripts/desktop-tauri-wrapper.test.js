@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { repoRoot } from './test-support/repo-root.js';
+import { repoRoot as sourceRepoRoot } from './test-support/repo-root.js';
 import {
   node,
   writeTauriWrapperStubs,
@@ -12,6 +12,14 @@ import {
 
 test('tauri wrapper passes generated config to build and bundle while dev preserves its base config', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sona-tauri-wrapper-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const repoRoot = root;
+  const scriptsDir = path.join(repoRoot, 'platforms', 'desktop', 'scripts');
+  fs.mkdirSync(scriptsDir, { recursive: true });
+  fs.writeFileSync(path.join(repoRoot, 'package.json'), JSON.stringify({ type: 'module' }));
+  for (const script of ['tauri.js', 'prepare-desktop-bundle.js']) {
+    fs.copyFileSync(path.join(sourceRepoRoot, 'platforms', 'desktop', 'scripts', script), path.join(scriptsDir, script));
+  }
   const target = 'test-wrapper-target';
   const customDevConfig = path.join(root, 'dev-tauri.conf.json');
   const { logPath, preparerPath, tauriBinary } = writeTauriWrapperStubs(root);
@@ -48,10 +56,7 @@ test('tauri wrapper passes generated config to build and bundle while dev preser
     'tauri.bundle.conf.json',
   );
   const macTarget = 'aarch64-apple-darwin';
-  t.after(() => fs.rmSync(path.join(repoRoot, 'target', 'desktop-bundle', target), { recursive: true, force: true }));
-  t.after(() => fs.rmSync(path.join(repoRoot, 'target', 'desktop-bundle', macTarget), { recursive: true, force: true }));
   const linuxTarget = 'x86_64-unknown-linux-gnu';
-  t.after(() => fs.rmSync(path.join(repoRoot, 'target', 'desktop-bundle', linuxTarget), { recursive: true, force: true }));
   for (const command of ['build', 'bundle']) {
     const invocation = run(command, ['--target', target]);
     assert.deepEqual(invocation.args.slice(0, 3), [command, '--config', generatedConfig]);
@@ -99,7 +104,7 @@ test('tauri wrapper passes generated config to build and bundle while dev preser
     ].join(':'),
   );
   const tauriConfig = JSON.parse(
-    fs.readFileSync(path.join(repoRoot, 'platforms', 'desktop', 'tauri.conf.json'), 'utf8'),
+    fs.readFileSync(path.join(sourceRepoRoot, 'platforms', 'desktop', 'tauri.conf.json'), 'utf8'),
   );
   assert.equal(tauriConfig.bundle.macOS.minimumSystemVersion, '10.15');
 });

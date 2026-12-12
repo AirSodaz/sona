@@ -195,28 +195,43 @@ async function prepareAndroidSherpaRuntime({
     return { rootDir: cachedRuntimeRoot, source };
   }
 
-  if (!archivePath) {
-    archivePath = path.join(versionRoot, path.basename(new URL(source.url).pathname));
-    let cachedArchiveValid = false;
-    if (fs.existsSync(archivePath)) {
-      try {
-        assertArchiveChecksum(archivePath, source.sha256);
-        cachedArchiveValid = true;
-      } catch {
-        fs.rmSync(archivePath, { force: true });
-      }
-    }
-    if (!cachedArchiveValid) {
-      await downloadVerifiedArchive(source.url, archivePath, source.sha256);
-    }
-  }
-
   const generationId = `${process.pid}-${Date.now()}-${randomUUID()}`;
   const extractionRoot = path.join(versionRoot, `runtime.tmp-${generationId}`);
   const runtimeRoot = path.join(versionRoot, `runtime-${generationId}`);
+  const archiveWorkDir = path.join(versionRoot, `archive.tmp-${generationId}`);
   fs.mkdirSync(extractionRoot, { recursive: true });
 
   try {
+    if (!archivePath) {
+      const cachedArchive = path.join(versionRoot, path.basename(new URL(source.url).pathname));
+      fs.mkdirSync(archiveWorkDir, { recursive: true });
+      archivePath = path.join(archiveWorkDir, path.basename(cachedArchive));
+      let copiedArchiveValid = false;
+      try {
+        fs.copyFileSync(cachedArchive, archivePath);
+        assertArchiveChecksum(archivePath, source.sha256);
+        copiedArchiveValid = true;
+      } catch {
+        fs.rmSync(archivePath, { force: true });
+      }
+      if (!copiedArchiveValid) {
+        await downloadVerifiedArchive(source.url, archivePath, source.sha256);
+        const publishPath = path.join(versionRoot, `archive.publish-${generationId}`);
+        try {
+          fs.copyFileSync(archivePath, publishPath);
+          try {
+            fs.renameSync(publishPath, cachedArchive);
+          } catch (error) {
+            // Another process can hold or replace the cache on Windows. The
+            // verified private copy remains available for this extraction.
+            if (!['EACCES', 'EEXIST', 'EPERM'].includes(error.code)) throw error;
+          }
+        } finally {
+          fs.rmSync(publishPath, { force: true });
+        }
+      }
+    }
+
     extractArchive(archivePath, extractionRoot);
     validateRuntimeLayout(extractionRoot, source, selectedAbis);
     fs.writeFileSync(
@@ -230,6 +245,8 @@ async function prepareAndroidSherpaRuntime({
   } catch (error) {
     removeCachePath(versionRoot, extractionRoot);
     throw error;
+  } finally {
+    removeCachePath(versionRoot, archiveWorkDir);
   }
 
   return { rootDir: runtimeRoot, source };
