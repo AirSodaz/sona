@@ -1,9 +1,11 @@
+use super::row_map::map_row_to_item;
+use super::sql::history_select_columns;
 use chrono::{Datelike, Duration, Local, LocalResult, TimeZone};
 use rusqlite::types::ToSql;
 use sona_core::history::workspace_query::HistoryWorkspaceDateFilterThresholds;
 use sona_core::history::{
-    HistoryWorkspaceDateFilter, HistoryWorkspaceFilterType, HistoryWorkspaceQueryRequest,
-    HistoryWorkspaceScope, HistoryWorkspaceSortOrder,
+    HistoryItemRecord, HistoryWorkspaceDateFilter, HistoryWorkspaceFilterType,
+    HistoryWorkspaceQueryRequest, HistoryWorkspaceScope, HistoryWorkspaceSortOrder,
 };
 use sona_core::ports::time::ClockError;
 
@@ -89,17 +91,7 @@ pub(super) fn add_workspace_query_conditions(
     clauses: &mut Vec<String>,
     params: &mut Vec<Box<dyn ToSql>>,
 ) {
-    match &request.scope {
-        HistoryWorkspaceScope::All => clauses.push("h.deleted_at IS NULL".to_string()),
-        HistoryWorkspaceScope::Inbox => {
-            clauses.push("h.deleted_at IS NULL AND h.project_id IS NULL".to_string())
-        }
-        HistoryWorkspaceScope::Project { project_id } => {
-            clauses.push("h.deleted_at IS NULL AND h.project_id = ?".to_string());
-            params.push(Box::new(project_id.clone()));
-        }
-        HistoryWorkspaceScope::Trash => clauses.push("h.deleted_at IS NOT NULL".to_string()),
-    }
+    add_workspace_scope_condition(&request.scope, clauses, params);
     match request.filter_type {
         HistoryWorkspaceFilterType::All => {}
         HistoryWorkspaceFilterType::Recording => {
@@ -173,4 +165,39 @@ pub(super) fn workspace_match_query_parts(
         format!("WHERE {}", conditions.join(" AND "))
     };
     (where_clause, params)
+}
+
+// The search predicate can normalize an entire transcript. Run it once for both
+// the total and the page, sorting only keys and loading at most one page of bodies.
+// Rowids are confined to the same read snapshot, never persisted or returned.
+pub(super) fn search_workspace_page(
+    tx: &rusqlite::Transaction<'_>,
+    request: &HistoryWorkspaceQueryRequest,
+    where_clause: &str,
+    params: &[Box<dyn ToSql>],
+) -> rusqlite::Result<(usize, Vec<HistoryItemRecord>)> {
+    let mut matches = tx.prepare_cached(&format!(
+        "SELECT h.rowid FROM history_items h {where_clause} ORDER BY {}",
+        workspace_order_by(request.sort_order),
+    ))?;
+    let mut rows = matches.query(rusqlite::params_from_iter(
+        params.iter().map(|v| v.as_ref()),
+    ))?;
+    let mut count = 0;
+    let mut page = Vec::with_capacity(request.limit);
+    while let Some(row) = rows.next()? {
+        if count >= request.offset && page.len() < request.limit {
+            page.push(row.get::<_, i64>(0)?);
+        }
+        count += 1;
+    }
+    let mut fetch = tx.prepare_cached(&format!(
+        "SELECT {} FROM history_items h WHERE h.rowid = ?1",
+        history_select_columns(Some("h"), &[]),
+    ))?;
+    let items = page
+        .into_iter()
+        .map(|id| fetch.query_row([id], map_row_to_item))
+        .collect::<rusqlite::Result<_>>()?;
+    Ok((count, items))
 }

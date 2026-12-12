@@ -30,9 +30,10 @@ use sona_core::history::{
     HistoryAudioCleanupReport, HistoryAudioCleanupRequest, HistoryAudioStatus,
     HistoryCreateLiveDraftRequest, HistoryIdGenerator, HistoryItemRecord, HistoryItemStatus,
     HistoryListOptions, HistorySaveImportedFileRequest, HistorySaveRecordingRequest,
-    HistorySummaryPayload, HistoryWorkspaceItemCounts, HistoryWorkspaceQueryRequest,
-    HistoryWorkspaceQueryResult, HistoryWorkspaceSummary, LiveRecordingDraftResult,
-    TranscriptSnapshotMetadata, TranscriptSnapshotReason, TranscriptSnapshotRecord,
+    HistorySummaryPayload, HistoryWorkspaceDateFilter, HistoryWorkspaceFilterType,
+    HistoryWorkspaceItemCounts, HistoryWorkspaceQueryRequest, HistoryWorkspaceQueryResult,
+    HistoryWorkspaceSummary, LiveRecordingDraftResult, TranscriptSnapshotMetadata,
+    TranscriptSnapshotReason, TranscriptSnapshotRecord,
 };
 use sona_core::history_store::{HistoryStore, HistoryStoreError};
 use sona_core::ports::fs::{FileSystemError, FileSystemOperation};
@@ -63,7 +64,7 @@ use super::util::{
     db_file_system_error,
 };
 use super::workspace::{
-    add_workspace_scope_condition, current_workspace_date_filter_thresholds,
+    add_workspace_scope_condition, current_workspace_date_filter_thresholds, search_workspace_page,
     workspace_match_query_parts, workspace_order_by,
 };
 
@@ -908,27 +909,22 @@ where
 
             let normalized_query = normalize_workspace_search_text(&request.query).text;
 
-            let filtered_item_count = {
-                let (where_clause, params) = workspace_match_query_parts(
-                    &request,
-                    date_filter_thresholds,
-                    &normalized_query,
-                );
-                let sql = format!("SELECT COUNT(*) FROM history_items h {where_clause}");
-                let mut stmt = tx.prepare_cached(&sql)?;
-                let param_refs = params
-                    .iter()
-                    .map(|value| value.as_ref())
-                    .collect::<Vec<_>>();
-                stmt.query_row(param_refs.as_slice(), |row| row.get::<_, i64>(0))? as usize
-            };
-
-            let items = {
-                let (where_clause, mut params) = workspace_match_query_parts(
-                    &request,
-                    date_filter_thresholds,
-                    &normalized_query,
-                );
+            let (where_clause, mut params) = workspace_match_query_parts(
+                &request, date_filter_thresholds, &normalized_query,
+            );
+            let (filtered_item_count, items) = if !normalized_query.is_empty() {
+                search_workspace_page(&tx, &request, &where_clause, &params)?
+            } else {
+                let count = if request.filter_type == HistoryWorkspaceFilterType::All
+                    && request.date_filter == HistoryWorkspaceDateFilter::All {
+                    summary.total_items
+                } else {
+                    let sql = format!("SELECT COUNT(*) FROM history_items h {where_clause}");
+                    tx.prepare_cached(&sql)?.query_row(
+                        rusqlite::params_from_iter(params.iter().map(|v| v.as_ref())),
+                        |row| row.get::<_, i64>(0),
+                    )? as usize
+                };
                 params.push(Box::new(limit));
                 params.push(Box::new(offset));
                 let sql = format!(
@@ -938,16 +934,11 @@ where
                     workspace_order_by(request.sort_order),
                 );
                 let mut stmt = tx.prepare_cached(&sql)?;
-                let param_refs = params
-                    .iter()
-                    .map(|value| value.as_ref())
-                    .collect::<Vec<_>>();
-                let rows = stmt.query_map(param_refs.as_slice(), map_row_to_item)?;
-                let mut items = Vec::new();
-                for row in rows {
-                    items.push(row?);
-                }
-                items
+                let rows = stmt.query_map(
+                    rusqlite::params_from_iter(params.iter().map(|v| v.as_ref())),
+                    map_row_to_item,
+                )?;
+                (count, rows.collect::<rusqlite::Result<Vec<_>>>()?)
             };
 
             let search_match_by_item_id = items

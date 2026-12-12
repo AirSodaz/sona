@@ -1364,7 +1364,7 @@ fn workspace_query_applies_each_sort_before_pagination() {
     let store = SqliteHistoryStore::with_db(root.path().to_path_buf(), db);
     store.ensure_ready().unwrap();
 
-    insert_workspace_item(&store, "a", 100, 5.0, "Zulu", "recording");
+    insert_workspace_item(&store, "a", 100, 5.0, "Zula", "recording");
     insert_workspace_item(&store, "b", 300, 2.0, "alpha", "recording");
     insert_workspace_item(&store, "c", 200, 2.0, "Beta", "recording");
     insert_workspace_item(&store, "d", 300, 7.0, "alpha", "recording");
@@ -1378,30 +1378,32 @@ fn workspace_query_applies_each_sort_before_pagination() {
         (HistoryWorkspaceSortOrder::TitleAsc, ["d", "c"]),
     ];
 
-    for (sort_order, expected_ids) in cases {
-        let result = store
-            .query_workspace(HistoryWorkspaceQueryRequest {
-                scope: HistoryWorkspaceScope::All,
-                query: String::new(),
-                filter_type: HistoryWorkspaceFilterType::Recording,
-                date_filter: HistoryWorkspaceDateFilter::All,
-                sort_order,
-                limit: 2,
-                offset: 1,
-            })
-            .unwrap();
+    for query in ["", "a"] {
+        for (sort_order, expected_ids) in cases {
+            let result = store
+                .query_workspace(HistoryWorkspaceQueryRequest {
+                    scope: HistoryWorkspaceScope::All,
+                    query: query.to_string(),
+                    filter_type: HistoryWorkspaceFilterType::Recording,
+                    date_filter: HistoryWorkspaceDateFilter::All,
+                    sort_order,
+                    limit: 2,
+                    offset: 1,
+                })
+                .unwrap();
 
-        assert_eq!(
-            result
-                .filtered_items
-                .iter()
-                .map(|item| item.id.as_str())
-                .collect::<Vec<_>>(),
-            expected_ids
-        );
-        assert_eq!(result.filtered_item_count, 4);
-        assert!(result.has_more);
-        assert_eq!(result.summary.total_items, 5);
+            assert_eq!(
+                result
+                    .filtered_items
+                    .iter()
+                    .map(|item| item.id.as_str())
+                    .collect::<Vec<_>>(),
+                expected_ids
+            );
+            assert_eq!(result.filtered_item_count, 4);
+            assert!(result.has_more);
+            assert_eq!(result.summary.total_items, 5);
+        }
     }
 }
 
@@ -1465,17 +1467,16 @@ fn workspace_query_paginates_exact_search_matches() {
         "recording",
     );
 
-    let result = store
-        .query_workspace(HistoryWorkspaceQueryRequest {
-            scope: HistoryWorkspaceScope::All,
-            query: "roadmap".to_string(),
-            filter_type: HistoryWorkspaceFilterType::All,
-            date_filter: HistoryWorkspaceDateFilter::All,
-            sort_order: HistoryWorkspaceSortOrder::Newest,
-            limit: 1,
-            offset: 1,
-        })
-        .unwrap();
+    let mut request = HistoryWorkspaceQueryRequest {
+        scope: HistoryWorkspaceScope::All,
+        query: "roadmap".to_string(),
+        filter_type: HistoryWorkspaceFilterType::All,
+        date_filter: HistoryWorkspaceDateFilter::All,
+        sort_order: HistoryWorkspaceSortOrder::Newest,
+        limit: 1,
+        offset: 1,
+    };
+    let result = store.query_workspace(request.clone()).unwrap();
 
     assert_eq!(result.filtered_item_count, 2);
     assert!(!result.has_more);
@@ -1488,6 +1489,12 @@ fn workspace_query_paginates_exact_search_matches() {
             .collect::<Vec<_>>(),
         vec!["second-match".to_string()]
     );
+    request.offset = 20;
+    let beyond = store.query_workspace(request).unwrap();
+    assert_eq!(beyond.filtered_item_count, 2);
+    assert!(!beyond.has_more);
+    assert!(beyond.filtered_items.is_empty());
+    assert!(beyond.search_match_by_item_id.is_empty());
 }
 
 #[test]
