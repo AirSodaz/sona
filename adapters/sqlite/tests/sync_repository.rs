@@ -5660,3 +5660,74 @@ fn measure_remote_late_histories() {
     })
     .unwrap();
 }
+
+#[test]
+#[ignore = "manual replay cost for project links among already-applied history fields"]
+fn measure_remote_late_projects() {
+    for pending in [0, 128] {
+        let (db, sync) = remote_edit_fixture(1);
+        db.with_rw_transaction(|tx| {
+            tx.execute(
+                "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<20000)
+                 INSERT INTO sync_entity_versions(entity_kind,entity_id,field_name,operation_json,applied_to_domain)
+                 SELECT ?1, 'applied-'||i, 'title', '{}', 1 FROM seq",
+                [serde_json::to_string(&SyncEntityKind::HistoryItem)?],
+            )?;
+            Ok(())
+        }).unwrap();
+        let mut seq = 2;
+        if pending != 0 {
+            let links = (0..pending)
+                .map(|i| {
+                    let id = format!("history-{i}");
+                    field_operation(
+                        &id,
+                        "remote",
+                        seq,
+                        SyncEntityKind::HistoryItem,
+                        &id,
+                        "projectId",
+                        json!(format!("project-{}", i % 64)),
+                    )
+                })
+                .collect();
+            sync.apply_remote_segment(&remote_edits(seq, links))
+                .unwrap();
+            seq += 1;
+        }
+        let projects = remote_edits(
+            seq,
+            (0..64)
+                .map(|i| {
+                    let id = format!("project-{i}");
+                    field_operation(
+                        &id,
+                        "remote",
+                        seq,
+                        SyncEntityKind::Project,
+                        &id,
+                        "name",
+                        json!(&id),
+                    )
+                })
+                .collect(),
+        );
+        let start = std::time::Instant::now();
+        let result = sync.apply_remote_segment(&projects).unwrap();
+        println!(
+            "64 projects with {pending} pending links elapsed={:?}",
+            start.elapsed()
+        );
+        assert_eq!(result.applied_operation_count, 64);
+        db.with_connection(|conn| {
+            let count: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM history_items WHERE project_id IS NOT NULL",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(count, pending);
+            Ok(())
+        })
+        .unwrap();
+    }
+}
