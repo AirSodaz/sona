@@ -292,24 +292,19 @@ impl SqliteSyncRepository {
                     params![vault_id, preview_device_id, preset_json, scope_json],
                 )?;
                 seed_user_content_baseline_for_scope_in_transaction(&transaction, scope, now_ms)?;
-                let mut remote_operation_count = 0_u64;
-                let mut projected_conflict_count = 0_u64;
-                let mut tracker = DictionaryReconcileTracker::default();
-                for segment in remote_segments {
-                    remote_operation_count = remote_operation_count.saturating_add(
-                        u64::try_from(segment.operations.len()).unwrap_or(u64::MAX),
-                    );
-                    let applied = apply_remote_segment_in_transaction(
-                        &transaction,
-                        Some(scope),
-                        segment,
-                        now_ms,
-                        &mut tracker,
-                    )?;
-                    projected_conflict_count =
-                        projected_conflict_count.saturating_add(applied.conflict_count);
-                }
-                reconcile_dictionary_after_remote_apply(&transaction, &tracker, now_ms, false)?;
+                let remote_operation_count =
+                    remote_segments.iter().fold(0_u64, |count, segment| {
+                        count.saturating_add(
+                            u64::try_from(segment.operations.len()).unwrap_or(u64::MAX),
+                        )
+                    });
+                let projected_conflict_count = apply_remote_segments_in_transaction(
+                    &transaction,
+                    Some(scope),
+                    remote_segments,
+                    now_ms,
+                )?
+                .conflict_count;
                 seed_local_diff_after_join_in_transaction(&transaction, scope)?;
                 let local_operation_count =
                     transaction.query_row("SELECT COUNT(*) FROM sync_outbox", [], |row| {
@@ -1248,7 +1243,7 @@ fn materialize_newly_enabled_remote_versions(
     let mut tracker = DictionaryReconcileTracker::default();
     let mut transcripts = TranscriptBatch::default();
     for op in ops_to_apply {
-        if transcripts.apply(transaction, &op)? {
+        if transcripts.apply_owned(transaction, &op)? {
             tracker.record(&op);
             let kind_json = entity_kind_json(op.entity.kind)?;
             let field_name = operation_field(&op.kind);
@@ -2360,16 +2355,12 @@ impl SyncLocalRepository for SqliteSyncRepository {
         let now_ms = self.clock.now_ms()?;
         self.db
             .with_rw_transaction(|transaction| {
-                let mut tracker = DictionaryReconcileTracker::default();
-                let applied = apply_remote_segment_in_transaction(
+                apply_remote_segments_in_transaction(
                     transaction,
                     None,
-                    segment,
+                    std::slice::from_ref(segment),
                     now_ms,
-                    &mut tracker,
-                )?;
-                reconcile_dictionary_after_remote_apply(transaction, &tracker, now_ms, false)?;
-                Ok(applied)
+                )
             })
             .map_err(sync_database_error)
     }
@@ -2379,21 +2370,7 @@ impl SyncLocalRepository for SqliteSyncRepository {
         scope: &SyncScopeConfig,
         segment: &SyncRemoteSegment,
     ) -> Result<SyncRemoteApplyResult, SyncError> {
-        let now_ms = self.clock.now_ms()?;
-        self.db
-            .with_rw_transaction(|transaction| {
-                let mut tracker = DictionaryReconcileTracker::default();
-                let applied = apply_remote_segment_in_transaction(
-                    transaction,
-                    Some(scope),
-                    segment,
-                    now_ms,
-                    &mut tracker,
-                )?;
-                reconcile_dictionary_after_remote_apply(transaction, &tracker, now_ms, false)?;
-                Ok(applied)
-            })
-            .map_err(sync_database_error)
+        self.apply_remote_segments_batch(scope, std::slice::from_ref(segment))
     }
 
     fn apply_remote_segments_batch(
@@ -2407,21 +2384,7 @@ impl SyncLocalRepository for SqliteSyncRepository {
         let now_ms = self.clock.now_ms()?;
         self.db
             .with_rw_transaction(|transaction| {
-                let mut total = SyncRemoteApplyResult::default();
-                let mut tracker = DictionaryReconcileTracker::default();
-                for segment in segments {
-                    let applied = apply_remote_segment_in_transaction(
-                        transaction,
-                        Some(scope),
-                        segment,
-                        now_ms,
-                        &mut tracker,
-                    )?;
-                    total.applied_operation_count += applied.applied_operation_count;
-                    total.conflict_count += applied.conflict_count;
-                }
-                reconcile_dictionary_after_remote_apply(transaction, &tracker, now_ms, false)?;
-                Ok(total)
+                apply_remote_segments_in_transaction(transaction, Some(scope), segments, now_ms)
             })
             .map_err(sync_database_error)
     }
@@ -2773,12 +2736,41 @@ fn reconcile_dictionary_after_remote_apply(
     Ok(())
 }
 
-fn apply_remote_segment_in_transaction(
+fn apply_remote_segments_in_transaction(
     transaction: &Transaction<'_>,
     explicit_scope: Option<&SyncScopeConfig>,
-    segment: &SyncRemoteSegment,
+    segments: &[SyncRemoteSegment],
+    now_ms: u64,
+) -> Result<SyncRemoteApplyResult, DatabaseError> {
+    // Cursors and clocks advance per segment, but document writes only need to
+    // precede dependent operations or the end of this atomic transaction.
+    let mut tracker = DictionaryReconcileTracker::default();
+    let mut transcripts = TranscriptBatch::default();
+    let mut total = SyncRemoteApplyResult::default();
+    for segment in segments {
+        let applied = apply_remote_segment_in_transaction(
+            transaction,
+            explicit_scope,
+            segment,
+            now_ms,
+            &mut tracker,
+            &mut transcripts,
+        )?;
+        total.applied_operation_count += applied.applied_operation_count;
+        total.conflict_count += applied.conflict_count;
+    }
+    transcripts.flush(transaction)?;
+    reconcile_dictionary_after_remote_apply(transaction, &tracker, now_ms, false)?;
+    Ok(total)
+}
+
+fn apply_remote_segment_in_transaction<'a>(
+    transaction: &Transaction<'_>,
+    explicit_scope: Option<&SyncScopeConfig>,
+    segment: &'a SyncRemoteSegment,
     local_now_ms: u64,
     tracker: &mut DictionaryReconcileTracker,
+    transcripts: &mut TranscriptBatch<'a>,
 ) -> Result<SyncRemoteApplyResult, DatabaseError> {
     let (preset_str, scope_json): (String, Option<String>) = transaction.query_row(
         "SELECT preset, scope_json FROM sync_state WHERE id = 1",
@@ -2814,8 +2806,11 @@ fn apply_remote_segment_in_transaction(
     });
 
     let mut result = SyncRemoteApplyResult::default();
-    let mut transcripts = TranscriptBatch::default();
     for operation in ordered_operations {
+        if operation.entity.kind != SyncEntityKind::TranscriptSegment {
+            // Even an excluded order change can mutate the stored order version.
+            transcripts.flush(transaction)?;
+        }
         if operation.source_sequence == 0 {
             return Err(DatabaseError::Internal(
                 "Invalid sync operation: remote source sequence must be positive.".to_string(),
@@ -2878,14 +2873,13 @@ fn apply_remote_segment_in_transaction(
             &entity_kind,
             apply_to_domain,
             &mut result,
-            &mut transcripts,
+            transcripts,
         )?;
         if domain_changed {
             result.applied_operation_count += 1;
             tracker.record(operation);
         }
     }
-    transcripts.flush(transaction)?;
     observe_remote_clocks(transaction, &segment.operations, local_now_ms)?;
     transaction.execute(
         "INSERT INTO sync_device_cursors (device_id, sequence, cipher_hash)
@@ -2953,13 +2947,13 @@ fn observe_remote_clocks(
     Ok(())
 }
 
-fn apply_merged_remote_operation(
+fn apply_merged_remote_operation<'a>(
     transaction: &Transaction<'_>,
-    operation: &SyncOperation,
+    operation: &'a SyncOperation,
     entity_kind: &str,
     apply_to_domain: bool,
     result: &mut SyncRemoteApplyResult,
-    transcripts: &mut TranscriptBatch,
+    transcripts: &mut TranscriptBatch<'a>,
 ) -> Result<bool, DatabaseError> {
     match &operation.kind {
         SyncOperationKind::SetField { field, .. } => {
@@ -3009,41 +3003,31 @@ fn apply_merged_remote_operation(
                 &operation.entity.id,
                 field,
             )?;
-            let mut defeated_local_operation_id = None;
-            let (winner, current_applied_to_domain, winner_published) =
-                if let Some((current_op, current_applied, current_published)) = current {
-                    let outcome = merge_operations(&current_op, operation)
-                        .map_err(|error| DatabaseError::Internal(error.to_string()))?;
-                    if apply_to_domain {
-                        persist_merge_conflict(transaction, outcome.conflict.as_ref(), result)?;
-                    }
-                    if outcome.winner == *operation
-                        && current_op.operation_id != operation.operation_id
-                    {
-                        defeated_local_operation_id = Some(current_op.operation_id);
-                    }
-                    let is_remote_winner = outcome.winner == *operation;
-                    (
-                        outcome.winner,
-                        Some(current_applied),
-                        if is_remote_winner {
-                            true
-                        } else {
-                            current_published
-                        },
-                    )
-                } else {
-                    (operation.clone(), None, true)
-                };
-            if let Some(defeated_id) = defeated_local_operation_id {
-                transaction.execute(
-                    "DELETE FROM sync_outbox WHERE operation_id = ?1",
-                    [defeated_id],
-                )?;
+            let mut retained = None;
+            let mut current_applied_to_domain = None;
+            let mut winner_published = true;
+            if let Some((current_op, current_applied, current_published)) = current {
+                let outcome = merge_operations(&current_op, operation)
+                    .map_err(|error| DatabaseError::Internal(error.to_string()))?;
+                if apply_to_domain {
+                    persist_merge_conflict(transaction, outcome.conflict.as_ref(), result)?;
+                }
+                current_applied_to_domain = Some(current_applied);
+                if outcome.winner != *operation {
+                    retained = Some(outcome.winner);
+                    winner_published = current_published;
+                } else if current_op.operation_id != operation.operation_id {
+                    transaction
+                        .prepare_cached("DELETE FROM sync_outbox WHERE operation_id = ?1")?
+                        .execute([current_op.operation_id])?;
+                }
             }
-            let winner_is_incoming = resurrecting || winner == *operation;
-            let applied_domain = if apply_to_domain && winner_is_incoming {
-                transcripts.apply(transaction, &winner)?
+            let winner = retained.as_ref().unwrap_or(operation);
+            let winner_is_incoming = resurrecting || retained.is_none();
+            let applied_domain = if apply_to_domain && retained.is_none() {
+                transcripts.apply(transaction, operation)?
+            } else if apply_to_domain && resurrecting {
+                transcripts.apply_owned(transaction, winner)?
             } else if !winner_is_incoming {
                 current_applied_to_domain.unwrap_or(apply_to_domain)
             } else {
@@ -3055,7 +3039,7 @@ fn apply_merged_remote_operation(
                 transaction,
                 entity_kind,
                 field,
-                &winner,
+                winner,
                 row_applied_to_domain,
                 winner_published,
             )?;
@@ -4205,7 +4189,7 @@ fn materialize_pending_child_operations(
         let mut transcripts = TranscriptBatch::default();
         for (entity_id, field_name, op_json) in rows {
             let op: SyncOperation = serde_json::from_str(&op_json)?;
-            if transcripts.apply(transaction, &op)? {
+            if transcripts.apply_owned(transaction, &op)? {
                 transaction.execute(
                     "UPDATE sync_entity_versions
                      SET applied_to_domain = 1

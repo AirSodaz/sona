@@ -9,18 +9,39 @@ use super::{
 };
 use rusqlite::{OptionalExtension, Transaction};
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 
+type Edit<'a> = (String, Cow<'a, SyncOperationKind>);
+
 #[derive(Default)]
-pub(super) struct TranscriptBatch {
-    edits: BTreeMap<String, Vec<(String, SyncOperationKind)>>,
+pub(super) struct TranscriptBatch<'a> {
+    edits: BTreeMap<String, Vec<Edit<'a>>>,
 }
 
-impl TranscriptBatch {
+impl<'a> TranscriptBatch<'a> {
     pub(super) fn apply(
         &mut self,
         tx: &Transaction<'_>,
+        op: &'a SyncOperation,
+    ) -> Result<bool, DatabaseError> {
+        self.queue(tx, op, || Cow::Borrowed(&op.kind))
+    }
+
+    // Rows materialized from SQLite don't live for the entire batch.
+    pub(super) fn apply_owned(
+        &mut self,
+        tx: &Transaction<'_>,
         op: &SyncOperation,
+    ) -> Result<bool, DatabaseError> {
+        self.queue(tx, op, || Cow::Owned(op.kind.clone()))
+    }
+
+    fn queue(
+        &mut self,
+        tx: &Transaction<'_>,
+        op: &SyncOperation,
+        kind: impl FnOnce() -> Cow<'a, SyncOperationKind>,
     ) -> Result<bool, DatabaseError> {
         if op.entity.kind != SyncEntityKind::TranscriptSegment {
             // Parent changes, whole documents and order changes are barriers.
@@ -36,7 +57,7 @@ impl TranscriptBatch {
         self.edits
             .entry(history.to_owned())
             .or_default()
-            .push((segment.to_owned(), op.kind.clone()));
+            .push((segment.to_owned(), kind()));
         Ok(true)
     }
 
@@ -49,12 +70,12 @@ impl TranscriptBatch {
             // per-edit behavior (including the last valid search text).
             for (segment, kind) in edits {
                 let id = format!("{history}::{segment}");
-                match kind {
+                match kind.as_ref() {
                     SyncOperationKind::DeleteEntity => {
                         apply_domain_delete(tx, SyncEntityKind::TranscriptSegment, &id)?
                     }
                     SyncOperationKind::SetField { field, value } => {
-                        apply_transcript_segment_field(tx, &id, &field, &value)?;
+                        apply_transcript_segment_field(tx, &id, field, value)?;
                     }
                 }
             }
@@ -66,7 +87,7 @@ impl TranscriptBatch {
 fn try_apply_document(
     tx: &Transaction<'_>,
     history: &str,
-    edits: &[(String, SyncOperationKind)],
+    edits: &[Edit<'_>],
 ) -> Result<bool, DatabaseError> {
     let raw = tx
         .query_row(
@@ -89,7 +110,7 @@ fn try_apply_document(
     let mut updated = false;
     let mut removed = false;
     for (id, kind) in edits {
-        match kind {
+        match kind.as_ref() {
             SyncOperationKind::DeleteEntity => {
                 if let Some(index) = indices.remove(id) {
                     // Keep indices stable. A subsequent resurrection appends a fresh row.

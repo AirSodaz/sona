@@ -5254,27 +5254,54 @@ fn remote_edits(sequence: u64, operations: Vec<SyncOperation>) -> SyncRemoteSegm
     }
 }
 
+fn remote_edit_pages(pages: u64, per_page: usize) -> Vec<SyncRemoteSegment> {
+    (2..2 + pages)
+        .map(|sequence| {
+            let offset = (sequence as usize - 2) * per_page;
+            remote_edits(
+                sequence,
+                (offset..offset + per_page)
+                    .map(|i| {
+                        field_operation(
+                            &format!("edit-{i}"),
+                            "remote",
+                            sequence,
+                            SyncEntityKind::TranscriptSegment,
+                            &format!("h::s{i}"),
+                            "text",
+                            json!(format!("changed {i}")),
+                        )
+                    })
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "manual multi-page remote transcript edit measurement"]
+fn measure_remote_transcript_edits_across_pages() {
+    let scope = SyncScopeConfig::from_preset(SyncPresetV1::Content);
+    for (pages, per_page) in [(64, 1), (16, 256)] {
+        let (db, sync) = remote_edit_fixture(4096);
+        let edits = remote_edit_pages(pages, per_page);
+        let start = std::time::Instant::now();
+        let result = sync.apply_remote_segments_batch(&scope, &edits).unwrap();
+        println!(
+            "segments=4096 pages={pages} per_page={per_page} elapsed={:?}",
+            start.elapsed()
+        );
+        assert_eq!(result.applied_operation_count, pages * per_page as u64);
+        assert!(remote_document(&db).1.ends_with("changed 1 changed 0"));
+    }
+}
+
 #[test]
 #[ignore = "manual remote transcript edit measurement"]
 fn measure_remote_transcript_edits() {
     for count in [256, 2000] {
         let (db, sync) = remote_edit_fixture(count);
-        let edits = remote_edits(
-            2,
-            (0..256)
-                .map(|i| {
-                    field_operation(
-                        &format!("edit-{i}"),
-                        "remote",
-                        2,
-                        SyncEntityKind::TranscriptSegment,
-                        &format!("h::s{i}"),
-                        "text",
-                        json!(format!("changed {i}")),
-                    )
-                })
-                .collect(),
-        );
+        let edits = remote_edit_pages(1, 256).pop().unwrap();
         let start = std::time::Instant::now();
         let result = sync.apply_remote_segment(&edits).unwrap();
         println!("segments={count} edits=256 elapsed={:?}", start.elapsed());
@@ -5374,29 +5401,18 @@ fn remote_edits_write_once_and_rollback_versions_and_cursor_on_flush_error() {
     let (db, sync) = remote_edit_fixture(4);
     let before = remote_document(&db);
     let versions = sync.load_checkpoint_operations().unwrap();
-    let batch = remote_edits(
-        2,
-        (0..4)
-            .map(|i| {
-                field_operation(
-                    &format!("edit-{i}"),
-                    "remote",
-                    2,
-                    SyncEntityKind::TranscriptSegment,
-                    &format!("h::s{i}"),
-                    "text",
-                    json!("updated"),
-                )
-            })
-            .collect(),
-    );
+    let batch = remote_edit_pages(4, 1);
+    let scope = SyncScopeConfig::from_preset(SyncPresetV1::Content);
+    let apply = || sync.apply_remote_segments_batch(&scope, &batch);
+    let cursor = || sync.load_runtime_state().unwrap().remote_cursors["remote"].sequence;
     db.with_rw_transaction(|tx| {
         tx.execute_batch("CREATE TABLE writes(n INTEGER); INSERT INTO writes VALUES(0);
           CREATE TRIGGER count_writes AFTER UPDATE ON history_transcripts BEGIN UPDATE writes SET n=n+1; END;
           CREATE TRIGGER reject_search BEFORE UPDATE OF search_content ON history_items BEGIN SELECT RAISE(ABORT, 'fail'); END;")?;
         Ok(())
     }).unwrap();
-    assert!(sync.apply_remote_segment(&batch).is_err());
+    assert!(apply().is_err());
+    assert_eq!(cursor(), 1);
     assert_eq!(remote_document(&db), before);
     assert_eq!(sync.load_checkpoint_operations().unwrap(), versions);
     db.with_rw_transaction(|tx| {
@@ -5404,12 +5420,9 @@ fn remote_edits_write_once_and_rollback_versions_and_cursor_on_flush_error() {
         Ok(())
     })
     .unwrap();
-    assert_eq!(
-        sync.apply_remote_segment(&batch)
-            .unwrap()
-            .applied_operation_count,
-        4
-    );
+    assert_eq!(apply().unwrap().applied_operation_count, 4);
+    assert_eq!(cursor(), 5);
+    assert_eq!(apply().unwrap().applied_operation_count, 0);
     db.with_connection(|conn| {
         assert_eq!(
             conn.query_row("SELECT n FROM writes", [], |row| row.get::<_, i64>(0))?,
@@ -5418,6 +5431,50 @@ fn remote_edits_write_once_and_rollback_versions_and_cursor_on_flush_error() {
         Ok(())
     })
     .unwrap();
+}
+
+#[test]
+fn multi_page_edits_respect_document_replacement_and_order_barriers() {
+    let (db, sync) = remote_edit_fixture(4);
+    let (reference, single) = remote_edit_fixture(4);
+    let scope = SyncScopeConfig::from_preset(SyncPresetV1::Content);
+    let mut pages = remote_edit_pages(6, 1);
+    pages[2].operations = vec![field_operation(
+        "replace",
+        "remote",
+        4,
+        SyncEntityKind::HistoryTranscript,
+        "h",
+        "document",
+        json!([{"id":"s2","text":"replacement"}]),
+    )];
+    pages[4].operations = vec![field_operation(
+        "reorder",
+        "remote",
+        6,
+        SyncEntityKind::HistoryTranscript,
+        "h",
+        "segmentOrder",
+        json!(["s5", "s3", "s2"]),
+    )];
+    pages.insert(1, pages[0].clone());
+    for page in &pages {
+        single
+            .apply_remote_segment_with_scope(&scope, page)
+            .unwrap();
+    }
+    let applied = sync.apply_remote_segments_batch(&scope, &pages).unwrap();
+    assert_eq!(applied.applied_operation_count, 6);
+    assert_eq!(remote_document(&db), remote_document(&reference));
+    assert_eq!(remote_document(&db).1, "changed 5 changed 3 replacement");
+    assert_eq!(
+        sync.load_checkpoint_operations().unwrap(),
+        single.load_checkpoint_operations().unwrap()
+    );
+    assert_eq!(
+        sync.load_runtime_state().unwrap(),
+        single.load_runtime_state().unwrap()
+    );
 }
 
 #[test]
