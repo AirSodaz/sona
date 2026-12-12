@@ -655,7 +655,11 @@ class LiveRecordingCoordinator(
                 session.checkpointSignals.close()
                 session.checkpointJob.cancelAndJoin()
                 val segments = session.transcriptMutex.withLock { session.segments }
-                val summary = if (persistenceFailure == null && capturedAudio != null) {
+                val shouldDiscardEmpty =
+                    persistenceFailure == null &&
+                        capturedAudio != null &&
+                        segments.none { it.text.isNotBlank() }
+                val summary = if (persistenceFailure == null && capturedAudio != null && !shouldDiscardEmpty) {
                     try {
                         history.completeLiveDraft(
                             CompleteLiveDraftRequest(
@@ -698,12 +702,21 @@ class LiveRecordingCoordinator(
                         ),
                     )
                 }
+                if (shouldDiscardEmpty) {
+                    try {
+                        history.deleteDraft(session.historyId)
+                    } catch (_: Exception) {
+                        // Empty draft deletion is best-effort after audio and streaming resources close.
+                    }
+                }
                 val completionWarning = session.warningMutex.withLock {
                     session.completionWarning
                 }
                 activeSession = null
                 mutableState.value = if (persistenceFailure != null) {
                     LiveRecordingState.Failed(checkNotNull(persistenceFailure))
+                } else if (shouldDiscardEmpty) {
+                    LiveRecordingState.Idle
                 } else if (summary != null) {
                     LiveRecordingState.Completed(
                         historyId = summary.historyId,

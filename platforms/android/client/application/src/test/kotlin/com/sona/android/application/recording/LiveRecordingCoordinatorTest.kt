@@ -194,6 +194,8 @@ class LiveRecordingCoordinatorTest {
             scope = ownerScope,
         )
         coordinator.start()
+        fakes.transcription.emit(transcriptEvent(id = "seg-1", text = "saved before cancel"))
+        runCurrent()
 
         ownerJob.cancel()
         runCurrent()
@@ -218,6 +220,8 @@ class LiveRecordingCoordinatorTest {
             scope = backgroundScope,
         )
         coordinator.start()
+        fakes.transcription.emit(transcriptEvent(id = "seg-1", text = "captured before failure"))
+        runCurrent()
 
         fakes.microphone.failFrames(IllegalStateException("audio read detail"))
         runCurrent()
@@ -251,6 +255,8 @@ class LiveRecordingCoordinatorTest {
             scope = backgroundScope,
         )
         coordinator.start()
+        fakes.transcription.emit(transcriptEvent(id = "seg-1", text = "captured before shutdown"))
+        runCurrent()
 
         coordinator.stop()
 
@@ -281,6 +287,8 @@ class LiveRecordingCoordinatorTest {
             scope = backgroundScope,
         )
         coordinator.start()
+        fakes.transcription.emit(transcriptEvent(id = "seg-1", text = "captured before read detail"))
+        runCurrent()
 
         fakes.microphone.failFrames(IllegalStateException("read detail"))
         runCurrent()
@@ -312,6 +320,8 @@ class LiveRecordingCoordinatorTest {
             scope = backgroundScope,
         )
         coordinator.start()
+        fakes.transcription.emit(transcriptEvent(id = "seg-1", text = "captured while stopping"))
+        runCurrent()
 
         val stopJob = launch { coordinator.stop() }
         stopStarted.await()
@@ -345,6 +355,8 @@ class LiveRecordingCoordinatorTest {
             scope = backgroundScope,
         )
         coordinator.start()
+        fakes.transcription.emit(transcriptEvent(id = "seg-1", text = "captured before flush error"))
+        runCurrent()
 
         coordinator.stop()
 
@@ -372,6 +384,8 @@ class LiveRecordingCoordinatorTest {
             scope = backgroundScope,
         )
         coordinator.start()
+        fakes.transcription.emit(transcriptEvent(id = "seg-1", text = "captured before close error"))
+        runCurrent()
 
         coordinator.stop()
         coordinator.stop()
@@ -405,6 +419,8 @@ class LiveRecordingCoordinatorTest {
             scope = backgroundScope,
         )
         coordinator.start()
+        fakes.transcription.emit(transcriptEvent(id = "seg-1", text = "captured before stop error"))
+        runCurrent()
 
         coordinator.stop()
 
@@ -651,6 +667,8 @@ class LiveRecordingCoordinatorTest {
             scope = backgroundScope,
         )
         coordinator.start()
+        fakes.transcription.emit(transcriptEvent(id = "seg-1", text = "captured before asr stop error"))
+        runCurrent()
 
         coordinator.stop()
 
@@ -684,6 +702,8 @@ class LiveRecordingCoordinatorTest {
             scope = backgroundScope,
         )
         coordinator.start()
+        fakes.transcription.emit(transcriptEvent(id = "seg-1", text = "captured before flush failure"))
+        runCurrent()
 
         coordinator.stop()
 
@@ -751,6 +771,8 @@ class LiveRecordingCoordinatorTest {
             scope = backgroundScope,
         )
         coordinator.start()
+        fakes.transcription.emit(transcriptEvent(id = "seg-1", text = "measured audio"))
+        runCurrent()
         fakes.monotonicClock.nowMillis = 1_900
 
         coordinator.stop()
@@ -940,6 +962,8 @@ class LiveRecordingCoordinatorTest {
                 scope = backgroundScope,
             )
             coordinator.start()
+            fakes.transcription.emit(transcriptEvent(id = "seg-1", text = "captured during monitoring issue"))
+            runCurrent()
 
             fakes.microphone.failEvents(IllegalStateException("device callback detail"))
             runCurrent()
@@ -971,6 +995,8 @@ class LiveRecordingCoordinatorTest {
 
         coordinator.start()
         coordinator.start()
+        fakes.transcription.emit(transcriptEvent(id = "seg-1", text = "single session"))
+        runCurrent()
         coordinator.stop()
         coordinator.stop()
 
@@ -996,6 +1022,8 @@ class LiveRecordingCoordinatorTest {
             scope = backgroundScope,
         )
         coordinator.start()
+        fakes.transcription.emit(transcriptEvent(id = "seg-1", text = "persisted draft"))
+        runCurrent()
 
         coordinator.stop()
 
@@ -1149,6 +1177,8 @@ class LiveRecordingCoordinatorTest {
             scope = backgroundScope,
         )
         coordinator.start()
+        fakes.transcription.emit(transcriptEvent(id = "seg-1", text = "captured before feed failure"))
+        runCurrent()
 
         fakes.microphone.emitFrame(Pcm16Frame(byteArrayOf(1, 2)))
         runCurrent()
@@ -1451,6 +1481,8 @@ class LiveRecordingCoordinatorTest {
             scope = backgroundScope,
         )
         coordinator.start()
+        fakes.transcription.emit(transcriptEvent(id = "seg-1", text = "captured before overflow"))
+        runCurrent()
 
         fakes.microphone.emitCaptureEvent(MicrophoneCaptureEvent.StreamingQueueOverflow)
         runCurrent()
@@ -1521,6 +1553,8 @@ class LiveRecordingCoordinatorTest {
             scope = backgroundScope,
         )
         coordinator.start()
+        fakes.transcription.emit(transcriptEvent(id = "seg-1", text = "captured before audio read fatal"))
+        runCurrent()
 
         fakes.microphone.emitCaptureEvent(
             MicrophoneCaptureEvent.Fatal(MicrophoneCaptureFailureKind.AUDIO_READ),
@@ -1767,6 +1801,73 @@ class LiveRecordingCoordinatorTest {
         assertEquals(RecordingFailureCategory.PERSISTENCE, failed.failure.category)
         assertEquals(null, fakes.history.completedRequest)
     }
+
+    @Test
+    fun `stopping with no transcript discards the draft after closing resources and resets to idle`() =
+        runTest {
+            val fakes = RecordingFakes()
+            val coordinator = createCoordinator(fakes, backgroundScope)
+            coordinator.start()
+
+            coordinator.stop()
+            advanceUntilIdle()
+
+            assertEquals(LiveRecordingState.Idle, coordinator.state.value)
+            assertEquals(null, fakes.history.completedRequest)
+            assertEquals(0, fakes.calls.count { it == "history.complete" })
+            assertEquals(1, fakes.calls.count { it == "history.delete" })
+            val asrCloseIndex = fakes.calls.indexOf("asr.close")
+            val micCloseIndex = fakes.calls.indexOf("microphone.close")
+            val deleteIndex = fakes.calls.indexOf("history.delete")
+            assertTrue(asrCloseIndex in 0 until deleteIndex)
+            assertTrue(micCloseIndex in 0 until deleteIndex)
+        }
+
+    @Test
+    fun `stopping when segments are removed or blank discards the draft and resets to idle`() =
+        runTest {
+            val fakes = RecordingFakes()
+            val coordinator = createCoordinator(fakes, backgroundScope)
+            coordinator.start()
+            fakes.transcription.emit(transcriptEvent(id = "seg-1", text = "temporary"))
+            runCurrent()
+            fakes.transcription.emit(
+                StreamingTranscriptionEvent.Transcript(
+                    TranscriptUpdate(
+                        removeIds = listOf("seg-1"),
+                        upsertSegments = listOf(segment(id = "seg-blank", text = "   \n\t ")),
+                    ),
+                ),
+            )
+            runCurrent()
+
+            coordinator.stop()
+            advanceUntilIdle()
+
+            assertEquals(LiveRecordingState.Idle, coordinator.state.value)
+            assertEquals(0, fakes.calls.count { it == "history.complete" })
+            assertEquals(1, fakes.calls.count { it == "history.delete" })
+        }
+
+    @Test
+    fun `empty recording draft deletion failure still closes resources and resets to idle`() =
+        runTest {
+            val fakes = RecordingFakes()
+            fakes.history.deleteFailure = IllegalStateException("cleanup failure")
+            val coordinator = createCoordinator(fakes, backgroundScope)
+            coordinator.start()
+
+            coordinator.stop()
+            advanceUntilIdle()
+
+            assertEquals(LiveRecordingState.Idle, coordinator.state.value)
+            assertEquals(1, fakes.calls.count { it == "history.delete" })
+
+            fakes.history.deleteFailure = null
+            coordinator.start()
+            assertTrue(coordinator.state.value is LiveRecordingState.Recording)
+            coordinator.stop()
+        }
 
     private fun segment(id: String, text: String): TranscriptSegment = TranscriptSegment(
         id = id,

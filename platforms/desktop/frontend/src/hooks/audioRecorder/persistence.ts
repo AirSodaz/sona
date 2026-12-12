@@ -26,6 +26,10 @@ export function syncSavedRecordingMeta(
   transcriptState.setIcon(icon || null);
 }
 
+export function hasNonEmptyTranscriptSegments(segments: TranscriptSegment[]): boolean {
+  return segments.some((segment) => segment.text.trim().length > 0);
+}
+
 export function getRecordedAudioExtension(mimeType: string): string {
   if (mimeType.includes('mp4')) return 'm4a';
   if (mimeType.includes('aac')) return 'aac';
@@ -230,7 +234,7 @@ export function createRecordingPersistence({
     const transcriptState = getTranscriptState();
     const segments = transcriptState.segments;
 
-    if (segments.length === 0 || shouldDiscard()) {
+    if (!hasNonEmptyTranscriptSegments(segments) || shouldDiscard()) {
       await discardPersistedDraft(draft);
       return false;
     }
@@ -264,7 +268,7 @@ export function createRecordingPersistence({
     const transcriptState = getTranscriptState();
     const segments = transcriptState.segments;
 
-    if (segments.length > 0) {
+    if (hasNonEmptyTranscriptSegments(segments)) {
       // Re-check at the commit point: a discard requested after the stop decision must win.
       if (shouldDiscard()) {
         await discardPersistedDraft(draft, savedWavPath);
