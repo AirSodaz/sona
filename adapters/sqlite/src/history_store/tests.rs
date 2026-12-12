@@ -2357,3 +2357,68 @@ fn stored_segment_fast_path_matches_value_normalization_and_legacy_errors() {
         );
     }
 }
+
+#[test]
+#[ignore = "manual local transcript sync cost with unrelated entity versions"]
+fn measure_history_sync_isolation() {
+    use crate::sync_repository::SqliteSyncRepository;
+    use sona_core::sync::SyncPresetV1;
+    let root = tempdir().unwrap();
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let store = SqliteHistoryStore::with_environment(
+        root.path().into(),
+        Arc::clone(&db),
+        Arc::new(TestHistoryClock),
+        Arc::new(TestHistoryIds),
+    );
+    store.ensure_ready().unwrap();
+    let _sync = SqliteSyncRepository::initialize(
+        Arc::clone(&db),
+        Arc::new(TestHistoryClock),
+        "vault",
+        "device",
+        SyncPresetV1::Content,
+    )
+    .unwrap();
+    insert_workspace_item(&store, "target", 1000, 10., "Meeting", "recording");
+    insert_workspace_item(&store, "long", 1000, 10., "Long", "recording");
+    let short = vec![segment_value("a", "test", 0., 1.)];
+    store.update_transcript("target", short.clone()).unwrap();
+    for count in [0, 100_000] {
+        if count > 0 {
+            db.with_rw_transaction(|tx| {
+                tx.execute(
+                    "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<?1)
+                    INSERT INTO sync_entity_versions(entity_kind,entity_id,field_name,operation_json)
+                    SELECT ?2, 'unrelated::s'||i,'text','{}' FROM seq",
+                    rusqlite::params![count, serde_json::to_string(&SyncEntityKind::TranscriptSegment)?],
+                )?;
+                Ok(())
+            }).unwrap();
+        }
+        let start = std::time::Instant::now();
+        for _ in 0..25 {
+            store.update_transcript("target", short.clone()).unwrap();
+        }
+        println!("unrelated={count} updates=25 elapsed={:?}", start.elapsed());
+    }
+    let mut long: Vec<_> = (0..2000)
+        .map(|i| {
+            segment_value(
+                &format!("s{i}"),
+                "example sentence",
+                i as f64,
+                i as f64 + 1.,
+            )
+        })
+        .collect();
+    let start = std::time::Instant::now();
+    store.update_transcript("long", long.clone()).unwrap();
+    println!("insert 2000 elapsed={:?}", start.elapsed());
+    let start = std::time::Instant::now();
+    for i in 0..5 {
+        long[i].text.push('!');
+        store.update_transcript("long", long.clone()).unwrap();
+    }
+    println!("single edit among 2000 x5 elapsed={:?}", start.elapsed());
+}

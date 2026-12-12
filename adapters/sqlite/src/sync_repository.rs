@@ -5158,25 +5158,10 @@ pub(crate) fn record_transcript_segments_sync_in_transaction(
     }
 
     if prev_scope.is_none() {
-        let active_ids: BTreeSet<String> = segments
-            .iter()
-            .map(|seg| format!("{history_id}::{}", seg.id))
-            .collect();
-        let segment_kind = entity_kind_json(SyncEntityKind::TranscriptSegment)?;
-        let prefix = format!("{history_id}::%");
-        let existing_ids: Vec<String> = {
-            let mut stmt = transaction.prepare_cached(
-                "SELECT DISTINCT entity_id
-                 FROM sync_entity_versions
-                 WHERE entity_kind = ?1 AND entity_id LIKE ?2 AND field_name != ?3",
-            )?;
-            let rows = stmt.query_map(params![segment_kind, prefix, DELETE_FIELD], |row| {
-                row.get::<_, String>(0)
-            })?;
-            rows.collect::<Result<Vec<_>, _>>()?
-        };
-        for existing_id in existing_ids {
-            if !active_ids.contains(&existing_id) {
+        let active_ids: BTreeSet<&str> = segments.iter().map(|seg| seg.id.as_str()).collect();
+        for existing_id in live_segment_entity_ids(transaction, history_id)? {
+            let segment_id = &existing_id[history_id.len() + "::".len()..];
+            if !active_ids.contains(segment_id) {
                 record_local_delete_in_transaction(
                     transaction,
                     SyncEntityKind::TranscriptSegment,
@@ -5246,20 +5231,7 @@ pub(crate) fn record_transcript_segments_delete_in_transaction(
     if !history_sync_enabled(transaction)? {
         return Ok(());
     }
-    let segment_kind = entity_kind_json(SyncEntityKind::TranscriptSegment)?;
-    let prefix = format!("{history_id}::%");
-    let existing_ids: Vec<String> = {
-        let mut stmt = transaction.prepare_cached(
-            "SELECT DISTINCT entity_id
-             FROM sync_entity_versions
-             WHERE entity_kind = ?1 AND entity_id LIKE ?2 AND field_name != ?3",
-        )?;
-        let rows = stmt.query_map(params![segment_kind, prefix, DELETE_FIELD], |row| {
-            row.get::<_, String>(0)
-        })?;
-        rows.collect::<Result<Vec<_>, _>>()?
-    };
-    for entity_id in existing_ids {
+    for entity_id in live_segment_entity_ids(transaction, history_id)? {
         record_local_delete_in_transaction(
             transaction,
             SyncEntityKind::TranscriptSegment,
@@ -5268,4 +5240,70 @@ pub(crate) fn record_transcript_segments_delete_in_transaction(
         )?;
     }
     Ok(())
+}
+
+// The composite primary key is BINARY. The byte after ':' is ';', so this
+// half-open range matches the exact "history_id::" prefix, including literal
+// '%' and '_' and case. LIKE both scans other histories and folds ASCII case.
+const LIVE_SEGMENT_IDS: &str = "SELECT DISTINCT entity_id FROM sync_entity_versions
+    WHERE entity_kind = ?1 AND entity_id >= ?2 AND entity_id < ?3 AND field_name != ?4";
+
+fn live_segment_entity_ids(
+    transaction: &Transaction<'_>,
+    history_id: &str,
+) -> Result<Vec<String>, DatabaseError> {
+    let mut stmt = transaction.prepare_cached(LIVE_SEGMENT_IDS)?;
+    let rows = stmt.query_map(
+        params![
+            entity_kind_json(SyncEntityKind::TranscriptSegment)?,
+            format!("{history_id}::"),
+            format!("{history_id}:;"),
+            DELETE_FIELD
+        ],
+        |row| row.get(0),
+    )?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn segment_version_lookup_is_literal_and_uses_both_index_bounds() {
+        let db = Database::open_in_memory().unwrap();
+        db.with_rw_transaction(|tx| {
+            let kind = entity_kind_json(SyncEntityKind::TranscriptSegment)?;
+            let insert = "INSERT INTO sync_entity_versions
+                (entity_kind,entity_id,field_name,operation_json) VALUES (?1,?2,?3,'{}')";
+            for id in [
+                "Doc_%::a",
+                "Doc_%::b::c",
+                "doc_%::a",
+                "DocXY::a",
+                "Doc_%x::a",
+                "Doc_%:;a",
+                "Doc_%::語",
+            ] {
+                for field in ["text", "timing"] {
+                    tx.execute(insert, params![kind, id, field])?;
+                }
+            }
+            tx.execute(insert, params![kind, "Doc_%::deleted", DELETE_FIELD])?;
+            let mut ids = live_segment_entity_ids(tx, "Doc_%")?;
+            ids.sort();
+            assert_eq!(ids, ["Doc_%::a", "Doc_%::b::c", "Doc_%::語"]);
+            let plan = tx.query_row(
+                &format!("EXPLAIN QUERY PLAN {LIVE_SEGMENT_IDS}"),
+                params![kind, "Doc_%::", "Doc_%:;", DELETE_FIELD],
+                |row| row.get::<_, String>(3),
+            )?;
+            assert!(
+                plan.contains("entity_id>?") && plan.contains("entity_id<?"),
+                "{plan}"
+            );
+            Ok(())
+        })
+        .unwrap();
+    }
 }
