@@ -6,7 +6,22 @@ use sona_core::history::{
 use sona_core::history_store::HistoryStoreError;
 use std::str::FromStr;
 
+use crate::DatabaseError;
 use crate::history_fs_utils::ensure_safe_file_name;
+use sona_core::history::transcript_payload::normalize_history_transcript_segments;
+use sona_core::transcription::transcript::{TranscriptSegment, normalize_transcript_segments};
+
+/// Most persisted rows already have the current schema. Avoid materializing an
+/// intermediate JSON tree or rebuilding search fields when only reading segments.
+pub(super) fn decode_stored_segments(json: &str) -> Result<Vec<TranscriptSegment>, DatabaseError> {
+    if let Ok(segments) = serde_json::from_str::<Vec<TranscriptSegment>>(json) {
+        return Ok(normalize_transcript_segments(segments));
+    }
+    // Preserve field repair and error classification for older or corrupt rows.
+    normalize_history_transcript_segments(serde_json::from_str(json)?)
+        .map(|transcript| transcript.segments)
+        .map_err(|error| DatabaseError::Internal(error.to_string()))
+}
 
 pub(super) fn validate_id(id: &str, label: &str) -> Result<(), String> {
     ensure_safe_file_name(id, label).map_err(|error| error.to_string())?;

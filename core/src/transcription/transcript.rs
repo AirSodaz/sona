@@ -192,7 +192,10 @@ pub fn synthesize_durations(timestamps: &[f32], end_time: f32) -> Option<Vec<f32
     Some(durations)
 }
 
-fn normalize_transcript_segments(mut segments: Vec<TranscriptSegment>) -> Vec<TranscriptSegment> {
+/// Canonicalize timing without building history search or preview text.
+pub fn normalize_transcript_segments(
+    mut segments: Vec<TranscriptSegment>,
+) -> Vec<TranscriptSegment> {
     for segment in &mut segments {
         ensure_transcript_segment_timing(segment);
     }

@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use crate::DatabaseError;
 use crate::history_fs_utils::ensure_json_array_value;
 
-use super::row_map::map_row_to_item;
+use super::row_map::{decode_stored_segments, map_row_to_item};
 use super::sql::history_select_columns;
 
 pub(crate) fn load_history_backup_in_transaction(
@@ -134,8 +134,7 @@ pub(crate) fn load_history_backup_in_transaction(
                 )));
             }
         };
-        let normalized = normalize_history_transcript_segments(serde_json::from_str(&segments)?)
-            .map_err(|error| DatabaseError::Internal(error.to_string()))?;
+        let segments = decode_stored_segments(&segments)?;
         let metadata = TranscriptSnapshotMetadata {
             id: snapshot_id,
             history_id: history_id.clone(),
@@ -152,10 +151,7 @@ pub(crate) fn load_history_backup_in_transaction(
         snapshots_by_item
             .entry(history_id)
             .or_default()
-            .push(TranscriptSnapshotRecord {
-                metadata,
-                segments: normalized.segments,
-            });
+            .push(TranscriptSnapshotRecord { metadata, segments });
     }
     drop(snapshot_rows);
     drop(snapshot_stmt);

@@ -53,8 +53,9 @@ Desktop history requests flow from [historyService.ts](../platforms/desktop/fron
 | --- | --- |
 | Queries and pagination | `HistoryQueryService` in [query_service.rs](../application/src/history/query_service.rs), [Core query repository](../core/src/history/query_repository.rs), then [SQLite workspace queries](../adapters/sqlite/src/history_store/workspace.rs). |
 | Validated mutations and transcript edits | `HistoryMutationService` in [mutation_service.rs](../application/src/history/mutation_service.rs), [Core mutation repository](../core/src/history/mutation_repository.rs), then [SQLite store](../adapters/sqlite/src/history_store/store.rs). |
-| Transcript payload normalization | [transcript_payload.rs](../core/src/history/transcript_payload.rs) and [transcript_edit.rs](../core/src/history/transcript_edit.rs). |
+| Transcript payload normalization | [row_map.rs](../adapters/sqlite/src/history_store/row_map.rs) `decode_stored_segments` reads typed rows directly, falling back to legacy field repair in [transcript_payload.rs](../core/src/history/transcript_payload.rs). Edit operations live in [transcript_edit.rs](../core/src/history/transcript_edit.rs). |
 | Snapshot diff building and restoration | `build_transcript_diff` and `restore_transcript_diff_rows` in [transcript_diff.rs](../core/src/history/transcript_diff.rs). Inline tests cover matching and reconstruction. |
+| Snapshot retention and sync | `finish_snapshot` in [store.rs](../adapters/sqlite/src/history_store/store.rs) always applies retention. `history_sync_enabled` in [sync_repository.rs](../adapters/sqlite/src/sync_repository.rs) checks the transaction's scope before building segment and snapshot operations. Paused sync still captures changes. |
 | Background audio retention | [audio_jobs.rs](../adapters/sqlite/src/history_store/audio_jobs.rs). |
 | Restore and persistence regression tests | [restore.rs](../adapters/sqlite/src/history_store/restore.rs) and [tests.rs](../adapters/sqlite/src/history_store/tests.rs). |
 | Desktop blocking database work | [db_runner.rs](../platforms/desktop/src/services/db_runner.rs) and [platform/repositories/](../platforms/desktop/src/platform/repositories/). |
@@ -84,6 +85,7 @@ The logits-copy and token-selection bit-preservation, ordering, scratch reuse, a
 | --- | --- |
 | Sync coordination | [application/sync/](../application/sync/), package `sona-sync`, with domain contracts in [core/sync/](../core/src/sync/). |
 | Sync persistence and remote I/O | [SQLite sync_repository.rs](../adapters/sqlite/src/sync_repository.rs), [sync_webdav/](../adapters/sync_webdav/), and [sync_s3/](../adapters/sync_s3/). Scope searches by operation before reading the repository implementation. |
+| Local outbox compaction | `record_sync_operation_with_force_publish_in_transaction` in [sync_repository.rs](../adapters/sqlite/src/sync_repository.rs) replaces pending fields. [schema.rs](../adapters/sqlite/src/schema.rs) installs `idx_sync_outbox_entity_field` on writable open. `outbox_compaction_uses_entity_index_on_fresh_and_existing_databases` checks the query plan. |
 | CLI execution | [cli/src/lib.rs](../platforms/cli/src/lib.rs), then the matching command under [cli/src/](../platforms/cli/src/), such as `transcribe`, `transcribe_live`, `live_audio`, `models`, or `serve`. |
 | MCP tools and protocol | [mcp/src/main.rs](../platforms/mcp/src/main.rs), [tools.rs](../platforms/mcp/src/tools.rs), and [protocol.rs](../platforms/mcp/src/protocol.rs). |
 | UniFFI composition and exports | [application_context.rs](../platforms/uniffi/src/application_context.rs), [lib.rs](../platforms/uniffi/src/lib.rs), and domain `*_bridge.rs` modules under [uniffi/src/](../platforms/uniffi/src/). Context handles and generated operations live in [sona_context.rs](../platforms/uniffi/src/sona_context.rs). |
@@ -133,6 +135,7 @@ Existing ignored tests cover transcript diff matching/building, SentencePiece en
 
 ```powershell
 $env:CARGO_PROFILE_TEST_OPT_LEVEL='2'
+cargo test -p sona-sqlite --lib measure_history_writes -- --ignored --nocapture --test-threads=1
 cargo test -p sona-sherpa-onnx --lib measure_offline_snapshot -- --ignored --nocapture --test-threads=1
 cargo test -p sona-core -p sona-translation-onnx -p sona-vad --lib measure_ -- --ignored --nocapture --test-threads=1
 Remove-Item Env:CARGO_PROFILE_TEST_OPT_LEVEL

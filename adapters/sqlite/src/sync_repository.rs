@@ -1380,14 +1380,17 @@ fn has_entity_field_or_delete_version(
     field_name: &str,
 ) -> Result<bool, DatabaseError> {
     let kind_json = entity_kind_json(kind)?;
-    let exists: bool = transaction.query_row(
-        "SELECT EXISTS(
-            SELECT 1 FROM sync_entity_versions
-            WHERE entity_kind = ?1 AND entity_id = ?2 AND field_name IN (?3, ?4)
-        )",
-        params![kind_json, entity_id, field_name, DELETE_FIELD],
-        |row| row.get(0),
-    )?;
+    let exists: bool = transaction
+        .prepare_cached(
+            "SELECT EXISTS(
+                SELECT 1 FROM sync_entity_versions
+                WHERE entity_kind = ?1 AND entity_id = ?2 AND field_name IN (?3, ?4)
+            )",
+        )?
+        .query_row(
+            params![kind_json, entity_id, field_name, DELETE_FIELD],
+            |row| row.get(0),
+        )?;
     Ok(exists)
 }
 
@@ -1875,11 +1878,9 @@ fn record_sync_operation_with_force_publish_in_transaction(
     operation: &SyncOperation,
     force_publish: bool,
 ) -> Result<(), DatabaseError> {
-    let operation = operation.clone();
     let configured_device = transaction
-        .query_row("SELECT device_id FROM sync_state WHERE id = 1", [], |row| {
-            row.get::<_, String>(0)
-        })
+        .prepare_cached("SELECT device_id FROM sync_state WHERE id = 1")?
+        .query_row([], |row| row.get::<_, String>(0))
         .optional()?;
     let Some(configured_device) = configured_device else {
         return Ok(());
@@ -1891,10 +1892,10 @@ fn record_sync_operation_with_force_publish_in_transaction(
             "Local sync operation device does not match sync_state.".to_string(),
         ));
     }
-    validate_operation(&operation).map_err(|error| DatabaseError::Internal(error.to_string()))?;
+    validate_operation(operation).map_err(|error| DatabaseError::Internal(error.to_string()))?;
     let entity_kind = entity_kind_json(operation.entity.kind)?;
     let field_name = operation_field(&operation.kind);
-    let operation_json = serde_json::to_string(&operation)?;
+    let operation_json = serde_json::to_string(operation)?;
     match &operation.kind {
         SyncOperationKind::DeleteEntity => {
             save_delete_snapshot_from_entity_versions(
@@ -1903,43 +1904,55 @@ fn record_sync_operation_with_force_publish_in_transaction(
                 &operation.entity.id,
                 operation.version.clock.physical_ms,
             )?;
-            transaction.execute(
-                "DELETE FROM sync_outbox
-                 WHERE entity_kind = ?1 AND entity_id = ?2",
-                params![entity_kind, operation.entity.id],
-            )?;
-            transaction.execute(
-                "DELETE FROM sync_entity_versions
-                 WHERE entity_kind = ?1 AND entity_id = ?2",
-                params![entity_kind, operation.entity.id],
-            )?;
+            transaction
+                .prepare_cached(
+                    "DELETE FROM sync_outbox
+                     WHERE entity_kind = ?1 AND entity_id = ?2",
+                )?
+                .execute(params![entity_kind, operation.entity.id])?;
+            transaction
+                .prepare_cached(
+                    "DELETE FROM sync_entity_versions
+                     WHERE entity_kind = ?1 AND entity_id = ?2",
+                )?
+                .execute(params![entity_kind, operation.entity.id])?;
         }
         SyncOperationKind::SetField { .. } => {
-            transaction.execute(
-                "DELETE FROM sync_outbox
-                 WHERE entity_kind = ?1 AND entity_id = ?2 AND field_name IN (?3, ?4)",
-                params![entity_kind, operation.entity.id, field_name, DELETE_FIELD],
-            )?;
-            transaction.execute(
-                "DELETE FROM sync_entity_versions
-                 WHERE entity_kind = ?1 AND entity_id = ?2 AND field_name = ?3",
-                params![entity_kind, operation.entity.id, DELETE_FIELD],
-            )?;
-            transaction.execute(
-                "DELETE FROM sync_delete_snapshots
-                 WHERE entity_kind = ?1 AND entity_id = ?2",
-                params![entity_kind, operation.entity.id],
-            )?;
+            transaction
+                .prepare_cached(
+                    "DELETE FROM sync_outbox
+                     WHERE entity_kind = ?1 AND entity_id = ?2 AND field_name IN (?3, ?4)",
+                )?
+                .execute(params![
+                    entity_kind,
+                    operation.entity.id,
+                    field_name,
+                    DELETE_FIELD
+                ])?;
+            transaction
+                .prepare_cached(
+                    "DELETE FROM sync_entity_versions
+                     WHERE entity_kind = ?1 AND entity_id = ?2 AND field_name = ?3",
+                )?
+                .execute(params![entity_kind, operation.entity.id, DELETE_FIELD])?;
+            transaction
+                .prepare_cached(
+                    "DELETE FROM sync_delete_snapshots
+                     WHERE entity_kind = ?1 AND entity_id = ?2",
+                )?
+                .execute(params![entity_kind, operation.entity.id])?;
         }
     }
-    transaction.execute(
-        "INSERT INTO sync_outbox (
-            operation_id, entity_kind, entity_id, field_name, operation_json, created_at, force_publish
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-         ON CONFLICT(operation_id) DO UPDATE SET
-            operation_json = excluded.operation_json,
-            force_publish = MAX(sync_outbox.force_publish, excluded.force_publish)",
-        params![
+    transaction
+        .prepare_cached(
+            "INSERT INTO sync_outbox (
+                operation_id, entity_kind, entity_id, field_name, operation_json, created_at, force_publish
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(operation_id) DO UPDATE SET
+                operation_json = excluded.operation_json,
+                force_publish = MAX(sync_outbox.force_publish, excluded.force_publish)",
+        )?
+        .execute(params![
             operation.operation_id,
             entity_kind,
             operation.entity.id,
@@ -1947,27 +1960,33 @@ fn record_sync_operation_with_force_publish_in_transaction(
             operation_json,
             u64_to_i64(operation.version.clock.physical_ms, "operation clock")?,
             i64::from(force_publish),
-        ],
-    )?;
-    transaction.execute(
-        "INSERT INTO sync_entity_versions (
-            entity_kind, entity_id, field_name, operation_json, applied_to_domain, published
-         ) VALUES (?1, ?2, ?3, ?4, 1, 0)
-         ON CONFLICT(entity_kind, entity_id, field_name) DO UPDATE SET
-            operation_json = excluded.operation_json,
-            applied_to_domain = 1,
-            published = 0",
-        params![entity_kind, operation.entity.id, field_name, operation_json,],
-    )?;
-    transaction.execute(
-        "UPDATE sync_state
-         SET hlc_physical = ?1, hlc_logical = ?2
-         WHERE id = 1",
-        params![
+        ])?;
+    transaction
+        .prepare_cached(
+            "INSERT INTO sync_entity_versions (
+                entity_kind, entity_id, field_name, operation_json, applied_to_domain, published
+             ) VALUES (?1, ?2, ?3, ?4, 1, 0)
+             ON CONFLICT(entity_kind, entity_id, field_name) DO UPDATE SET
+                operation_json = excluded.operation_json,
+                applied_to_domain = 1,
+                published = 0",
+        )?
+        .execute(params![
+            entity_kind,
+            operation.entity.id,
+            field_name,
+            operation_json,
+        ])?;
+    transaction
+        .prepare_cached(
+            "UPDATE sync_state
+             SET hlc_physical = ?1, hlc_logical = ?2
+             WHERE id = 1",
+        )?
+        .execute(params![
             u64_to_i64(operation.version.clock.physical_ms, "operation clock")?,
             i64::from(operation.version.clock.logical),
-        ],
-    )?;
+        ])?;
     Ok(())
 }
 
@@ -2132,29 +2151,28 @@ fn record_local_change_with_options_in_transaction(
     force_publish: bool,
 ) -> Result<bool, DatabaseError> {
     let state = transaction
-        .query_row(
+        .prepare_cached(
             "SELECT device_id, preset, scope_json, next_sequence, hlc_physical, hlc_logical
              FROM sync_state WHERE id = 1",
-            [],
-            |row| {
-                let preset_str = row.get::<_, String>(1)?;
-                let scope_json = row.get::<_, Option<String>>(2)?;
-                Ok((
-                    row.get::<_, String>(0)?,
-                    preset_str,
-                    scope_json,
-                    i64_to_u64(row.get(3)?, "next sequence")?,
-                    i64_to_u64(row.get(4)?, "HLC physical time")?,
-                    u32::try_from(row.get::<_, i64>(5)?).map_err(|error| {
-                        rusqlite::Error::FromSqlConversionFailure(
-                            5,
-                            rusqlite::types::Type::Integer,
-                            Box::new(error),
-                        )
-                    })?,
-                ))
-            },
-        )
+        )?
+        .query_row([], |row| {
+            let preset_str = row.get::<_, String>(1)?;
+            let scope_json = row.get::<_, Option<String>>(2)?;
+            Ok((
+                row.get::<_, String>(0)?,
+                preset_str,
+                scope_json,
+                i64_to_u64(row.get(3)?, "next sequence")?,
+                i64_to_u64(row.get(4)?, "HLC physical time")?,
+                u32::try_from(row.get::<_, i64>(5)?).map_err(|error| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        5,
+                        rusqlite::types::Type::Integer,
+                        Box::new(error),
+                    )
+                })?,
+            ))
+        })
         .optional()?;
     let Some((device_id, preset_str, scope_json, source_sequence, physical_ms, logical)) = state
     else {
@@ -3290,19 +3308,18 @@ fn load_entity_version_with_state(
     field_name: &str,
 ) -> Result<Option<(SyncOperation, bool, bool)>, DatabaseError> {
     let row = transaction
-        .query_row(
+        .prepare_cached(
             "SELECT operation_json, applied_to_domain, published
              FROM sync_entity_versions
              WHERE entity_kind = ?1 AND entity_id = ?2 AND field_name = ?3",
-            params![entity_kind, entity_id, field_name],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, i64>(1)? != 0,
-                    row.get::<_, i64>(2)? != 0,
-                ))
-            },
-        )
+        )?
+        .query_row(params![entity_kind, entity_id, field_name], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)? != 0,
+                row.get::<_, i64>(2)? != 0,
+            ))
+        })
         .optional()?;
     match row {
         Some((json, applied_to_domain, published)) => {
@@ -5056,6 +5073,19 @@ fn segment_timing_sync_value(segment: &TranscriptSegment) -> Value {
     Value::Object(map)
 }
 
+/// Check inside the write transaction, before constructing any per-segment
+/// values. Pausing transport does not disable local change capture.
+pub(crate) fn history_sync_enabled(tx: &Transaction<'_>) -> Result<bool, DatabaseError> {
+    let state = tx
+        .prepare_cached("SELECT preset, scope_json FROM sync_state WHERE id = 1")?
+        .query_row([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .optional()?;
+    let Some((preset, scope)) = state else {
+        return Ok(false);
+    };
+    Ok(parse_scope_or_preset(preset, scope)?.projects_and_history)
+}
+
 pub(crate) fn record_transcript_segments_sync_in_transaction(
     transaction: &Transaction<'_>,
     history_id: &str,
@@ -5063,7 +5093,10 @@ pub(crate) fn record_transcript_segments_sync_in_transaction(
     now_ms: u64,
     prev_scope: Option<&SyncScopeConfig>,
 ) -> Result<(), DatabaseError> {
-    let order_ids: Vec<String> = segments.iter().map(|seg| seg.id.clone()).collect();
+    if !history_sync_enabled(transaction)? {
+        return Ok(());
+    }
+    let order_ids: Vec<_> = segments.iter().map(|seg| seg.id.as_str()).collect();
     if let Some(prev) = prev_scope {
         record_local_field_change_if_absent_for_scope_expand(
             transaction,
@@ -5171,6 +5204,9 @@ pub(crate) fn record_transcript_segments_delete_in_transaction(
     history_id: &str,
     now_ms: u64,
 ) -> Result<(), DatabaseError> {
+    if !history_sync_enabled(transaction)? {
+        return Ok(());
+    }
     let segment_kind = entity_kind_json(SyncEntityKind::TranscriptSegment)?;
     let prefix = format!("{history_id}::%");
     let existing_ids: Vec<String> = {
