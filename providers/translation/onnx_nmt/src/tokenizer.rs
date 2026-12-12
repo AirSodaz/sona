@@ -168,8 +168,12 @@ impl SentencePieceTokenizer {
             }
         }
 
-        let chars: Vec<char> = normalized.chars().collect();
-        let n = chars.len();
+        let offsets = normalized
+            .char_indices()
+            .map(|(offset, _)| offset)
+            .chain(std::iter::once(normalized.len()))
+            .collect::<Vec<_>>();
+        let n = offsets.len() - 1;
         if n == 0 {
             return vec![self.eos_id as i64];
         }
@@ -195,8 +199,8 @@ impl SentencePieceTokenizer {
 
             let max_l = effective_max_l.min(n - i);
             for len in 1..=max_l {
-                let sub: String = chars[i..i + len].iter().collect();
-                if let Some(&token_id) = self.piece_to_id.get(&sub) {
+                let sub = &normalized[offsets[i]..offsets[i + len]];
+                if let Some(&token_id) = self.piece_to_id.get(sub) {
                     let score = self
                         .pieces
                         .get(token_id as usize)
@@ -491,6 +495,84 @@ fn parse_hex_byte(piece: &str) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn multilingual_tokenizer() -> SentencePieceTokenizer {
+        let mut tokenizer = SentencePieceTokenizer::default();
+        for (index, piece) in [
+            "</s>",
+            "<unk>",
+            "▁",
+            "▁Hello",
+            "▁你好",
+            "▁こんにちは",
+            "▁한국어",
+            "🙂",
+            "e\u{301}",
+            "▁naïve",
+            "▁transcriptionperformance",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            tokenizer.pieces.push(PieceEntry {
+                piece: piece.to_string(),
+                score: if index == 1 { -100.0 } else { -1.0 },
+                piece_type: 0,
+            });
+            tokenizer
+                .piece_to_id
+                .insert(piece.to_string(), index as u32);
+        }
+        tokenizer.eos_id = 0;
+        tokenizer.unk_id = 1;
+        tokenizer
+    }
+
+    #[test]
+    fn encoding_preserves_multibyte_boundaries_whitespace_and_unknown_characters() {
+        let mut tokenizer = multilingual_tokenizer();
+        let text = "  Hello\u{2003}你好\tこんにちは\n한국어 🙂 e\u{301} naïve 🚀  ";
+        let expected = vec![3, 4, 5, 6, 2, 7, 2, 8, 9, 2, 1, 0];
+        assert_eq!(tokenizer.encode(text), expected);
+        assert_eq!(tokenizer.encode(" \u{2003} "), vec![0]);
+
+        tokenizer.set_vocab(
+            tokenizer
+                .piece_to_id
+                .iter()
+                .map(|(piece, id)| (piece.clone(), id + 100))
+                .collect(),
+        );
+        assert_eq!(
+            tokenizer.encode(text),
+            expected.into_iter().map(|id| id + 100).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    #[ignore = "manual measurement of SentencePiece candidate lookup"]
+    fn measure_sentencepiece_encoding() {
+        use std::{hint::black_box, time::Instant};
+
+        let tokenizer = multilingual_tokenizer();
+        for (name, text) in [
+            ("latin", "Hello naïve transcriptionperformance ".repeat(32)),
+            (
+                "multilingual",
+                "Hello 你好 こんにちは 한국어 🙂 e\u{301} 🚀 ".repeat(32),
+            ),
+        ] {
+            let expected = tokenizer.encode(&text);
+            let started = Instant::now();
+            for _ in 0..100 {
+                assert_eq!(black_box(tokenizer.encode(black_box(&text))), expected);
+            }
+            println!(
+                "{name}: iterations=100 elapsed_ms={:.3}",
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+    }
 
     #[test]
     fn test_sentencepiece_synthetic_roundtrip() {
