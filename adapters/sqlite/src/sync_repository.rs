@@ -1782,14 +1782,6 @@ pub fn record_sync_operation_in_transaction(
     transaction: &Transaction<'_>,
     operation: &SyncOperation,
 ) -> Result<(), DatabaseError> {
-    record_sync_operation_with_force_publish_in_transaction(transaction, operation, false)
-}
-
-fn record_sync_operation_with_force_publish_in_transaction(
-    transaction: &Transaction<'_>,
-    operation: &SyncOperation,
-    force_publish: bool,
-) -> Result<(), DatabaseError> {
     let configured_device = transaction
         .prepare_cached("SELECT device_id FROM sync_state WHERE id = 1")?
         .query_row([], |row| row.get::<_, String>(0))
@@ -1797,6 +1789,20 @@ fn record_sync_operation_with_force_publish_in_transaction(
     let Some(configured_device) = configured_device else {
         return Ok(());
     };
+    record_sync_operation_with_force_publish_in_transaction(
+        transaction,
+        operation,
+        false,
+        &configured_device,
+    )
+}
+
+fn record_sync_operation_with_force_publish_in_transaction(
+    transaction: &Transaction<'_>,
+    operation: &SyncOperation,
+    force_publish: bool,
+    configured_device: &str,
+) -> Result<(), DatabaseError> {
     if operation.source_device_id != configured_device
         || operation.version.device_id != configured_device
     {
@@ -2062,73 +2068,119 @@ fn record_local_change_with_options_in_transaction(
     newly_enabled_from: Option<&SyncScopeConfig>,
     force_publish: bool,
 ) -> Result<bool, DatabaseError> {
-    let state = transaction
-        .prepare_cached(
-            "SELECT device_id, preset, scope_json, next_sequence, hlc_physical, hlc_logical
-             FROM sync_state WHERE id = 1",
-        )?
-        .query_row([], |row| {
-            let preset_str = row.get::<_, String>(1)?;
-            let scope_json = row.get::<_, Option<String>>(2)?;
-            Ok((
-                row.get::<_, String>(0)?,
-                preset_str,
-                scope_json,
-                i64_to_u64(row.get(3)?, "next sequence")?,
-                i64_to_u64(row.get(4)?, "HLC physical time")?,
-                u32::try_from(row.get::<_, i64>(5)?).map_err(|error| {
-                    rusqlite::Error::FromSqlConversionFailure(
-                        5,
-                        rusqlite::types::Type::Integer,
-                        Box::new(error),
-                    )
-                })?,
-            ))
-        })
-        .optional()?;
-    let Some((device_id, preset_str, scope_json, source_sequence, physical_ms, logical)) = state
-    else {
+    let Some(mut changes) = LocalChanges::load(transaction)? else {
         return Ok(false);
     };
-    let scope = parse_scope_or_preset(preset_str, scope_json)?;
-    // The outbox is read in (created_at, operation_id) order. A baseline can
-    // share one physical clock tick across thousands of edits. Ordered IDs
-    // keep those reads and publication updates close to insertion order.
-    let operation_id = uuid::Uuid::now_v7().to_string();
-    let operation = SyncOperation {
-        operation_id: operation_id.clone(),
-        source_device_id: device_id.clone(),
-        source_sequence,
-        causal_context: load_causal_context(transaction)?,
-        version: SyncVersion {
+    changes.record(
+        SyncEntityKey {
+            kind: entity_kind,
+            id: entity_id.to_owned(),
+        },
+        kind,
+        now_ms,
+        newly_enabled_from,
+        force_publish,
+    )
+}
+
+// Only reuse across consecutive local writes. Remote application, publication,
+// or a scope change would invalidate the captured cursors or source sequence.
+struct LocalChanges<'a, 'conn> {
+    transaction: &'a Transaction<'conn>,
+    device_id: String,
+    source_sequence: u64,
+    scope: SyncScopeConfig,
+    causal_context: SyncCausalContext,
+    clock: HybridLogicalClock,
+}
+
+impl<'a, 'conn> LocalChanges<'a, 'conn> {
+    fn load(transaction: &'a Transaction<'conn>) -> Result<Option<Self>, DatabaseError> {
+        let state = transaction
+            .prepare_cached(
+                "SELECT device_id, preset, scope_json, next_sequence, hlc_physical, hlc_logical
+                 FROM sync_state WHERE id = 1",
+            )?
+            .query_row([], |row| {
+                let preset_str = row.get::<_, String>(1)?;
+                let scope_json = row.get::<_, Option<String>>(2)?;
+                Ok((
+                    row.get::<_, String>(0)?,
+                    preset_str,
+                    scope_json,
+                    i64_to_u64(row.get(3)?, "next sequence")?,
+                    i64_to_u64(row.get(4)?, "HLC physical time")?,
+                    u32::try_from(row.get::<_, i64>(5)?).map_err(|error| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            5,
+                            rusqlite::types::Type::Integer,
+                            Box::new(error),
+                        )
+                    })?,
+                ))
+            })
+            .optional()?;
+        let Some((device_id, preset_str, scope_json, source_sequence, physical_ms, logical)) =
+            state
+        else {
+            return Ok(None);
+        };
+        let scope = parse_scope_or_preset(preset_str, scope_json)?;
+        Ok(Some(Self {
+            transaction,
+            device_id,
+            source_sequence,
+            scope,
+            causal_context: load_causal_context(transaction)?,
             clock: HybridLogicalClock {
                 physical_ms,
                 logical,
-            }
-            .tick(now_ms),
-            device_id,
-            operation_id,
-        },
-        entity: SyncEntityKey {
-            kind: entity_kind,
-            id: entity_id.to_string(),
-        },
-        kind,
-    };
-    if !force_publish && !operation_allowed_for_scope(&scope, &operation) {
-        return Ok(false);
+            },
+        }))
     }
-    if let Some(prev_scope) = newly_enabled_from
-        && operation_allowed_for_scope(prev_scope, &operation)
-    {
-        return Ok(false);
+
+    fn record(
+        &mut self,
+        entity: SyncEntityKey,
+        kind: SyncOperationKind,
+        now_ms: u64,
+        newly_enabled_from: Option<&SyncScopeConfig>,
+        force_publish: bool,
+    ) -> Result<bool, DatabaseError> {
+        // The outbox is read in (created_at, operation_id) order. A baseline can
+        // share one physical clock tick across thousands of edits. Ordered IDs
+        // keep those reads and publication updates close to insertion order.
+        let operation_id = uuid::Uuid::now_v7().to_string();
+        let operation = SyncOperation {
+            operation_id: operation_id.clone(),
+            source_device_id: self.device_id.clone(),
+            source_sequence: self.source_sequence,
+            causal_context: self.causal_context.clone(),
+            version: SyncVersion {
+                clock: self.clock.tick(now_ms),
+                device_id: self.device_id.clone(),
+                operation_id,
+            },
+            entity,
+            kind,
+        };
+        if !force_publish && !operation_allowed_for_scope(&self.scope, &operation) {
+            return Ok(false);
+        }
+        if let Some(prev_scope) = newly_enabled_from
+            && operation_allowed_for_scope(prev_scope, &operation)
+        {
+            return Ok(false);
+        }
+        record_sync_operation_with_force_publish_in_transaction(
+            self.transaction,
+            &operation,
+            force_publish,
+            &self.device_id,
+        )?;
+        self.clock = operation.version.clock;
+        Ok(true)
     }
-    record_sync_operation_with_force_publish_in_transaction(
-        transaction,
-        &operation,
-        force_publish,
-    )?;
-    Ok(true)
 }
 
 fn load_causal_context(transaction: &Transaction<'_>) -> Result<SyncCausalContext, DatabaseError> {
@@ -5116,6 +5168,8 @@ pub(crate) fn record_transcript_segments_sync_in_transaction(
         "SELECT field_name, operation_json, applied_to_domain FROM sync_entity_versions
          WHERE entity_kind = ?1 AND entity_id = ?2",
     )?;
+    // Load lazily: most edits only change one segment, or none at all.
+    let mut changes = None;
     for segment in segments {
         let entity_id = format!("{history_id}::{}", segment.id);
         let fields = [
@@ -5164,16 +5218,27 @@ pub(crate) fn record_transcript_segments_sync_in_transaction(
             if !publish {
                 continue;
             }
-            record_local_change_in_transaction(
-                transaction,
-                kind,
-                &entity_id,
+            let writer = match &mut changes {
+                Some(writer) => writer,
+                None => {
+                    let Some(writer) = LocalChanges::load(transaction)? else {
+                        return Ok(());
+                    };
+                    changes.insert(writer)
+                }
+            };
+            writer.record(
+                SyncEntityKey {
+                    kind,
+                    id: entity_id.clone(),
+                },
                 SyncOperationKind::SetField {
                     field: field.to_owned(),
                     value,
                 },
                 now_ms,
                 prev_scope,
+                false,
             )?;
         }
     }
@@ -5259,6 +5324,34 @@ mod tests {
             Ok(())
         })
         .unwrap();
+    }
+
+    #[test]
+    fn local_segment_batch_observes_cursors_and_advances_only_persisted_clocks() {
+        let db = Database::open_in_memory().unwrap();
+        db.with_rw_transaction(|tx| {
+            tx.execute("INSERT INTO sync_state (id, vault_id, device_id, preset, next_sequence, hlc_physical, hlc_logical) VALUES (1, 'v', 'd', ?1, 7, 40, 5)",
+                [serde_json::to_string(&SyncPresetV1::Content)?])?;
+            tx.execute("INSERT INTO sync_device_cursors (device_id, sequence, cipher_hash) VALUES ('peer', 3, 'hash')", [])?;
+            let segments: Vec<TranscriptSegment> = serde_json::from_value(serde_json::json!([
+                {"id":"a", "text":"one", "start":0, "end":1, "isFinal":true},
+                {"id":"b", "text":"two", "start":1, "end":2, "isFinal":true}
+            ]))?;
+            record_transcript_segments_sync_in_transaction(tx, "h", &segments, 30, None)?;
+            record_transcript_segments_sync_in_transaction(tx, "h", &segments, 30, None)?;
+            let mut stmt = tx.prepare("SELECT operation_json FROM sync_outbox ORDER BY created_at, operation_id")?;
+            let mut rows = stmt.query([])?;
+            for logical in 6..=10 {
+                let op: SyncOperation = serde_json::from_str(row_text(rows.next()?.unwrap(), 0)?)?;
+                assert_eq!(op.source_sequence, 7);
+                assert_eq!(op.causal_context.observed_sequences["peer"], 3);
+                assert_eq!(op.version.clock, HybridLogicalClock { physical_ms: 40, logical });
+            }
+            assert!(rows.next()?.is_none());
+            let logical: i64 = tx.query_row("SELECT hlc_logical FROM sync_state", [], |row| row.get(0))?;
+            assert_eq!(logical, 10);
+            Ok(())
+        }).unwrap();
     }
 
     #[test]
