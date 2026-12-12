@@ -36,9 +36,10 @@ Desktop batch requests flow through [transcriptionService.ts](../platforms/deskt
 | Segment timing normalization | `ensure_transcript_segment_timing` in [core/transcription/transcript.rs](../core/src/transcription/transcript.rs). |
 | Alignment and segmentation | [text_alignment.rs](../core/src/transcription/text_alignment.rs), [forced_alignment.rs](../core/src/transcription/forced_alignment.rs), [segmentation.rs](../core/src/transcription/segmentation.rs), and [pseudo_streaming/](../core/src/transcription/pseudo_streaming/). |
 | Shared transcription option planning | [core/transcription/runtime.rs](../core/src/transcription/runtime.rs). |
-| Decode, resample, and WAV processing | [core/audio/](../core/src/audio/). |
+| Decode, resample, and WAV processing | [core/audio/](../core/src/audio/). [decoder.rs](../core/src/audio/decoder.rs) routes full streams and speaker sample slices through `decode_until`. Slices retain resampler history but stop after the requested range. |
 | Provider contracts | [core/ports/asr.rs](../core/src/ports/asr.rs), [vad.rs](../core/src/ports/vad.rs), [translation.rs](../core/src/ports/translation.rs), and [aligner.rs](../core/src/ports/aligner.rs). |
 | Local and online ASR implementations | [sherpa_onnx/](../providers/asr/local/sherpa_onnx/), [llama_cpp/](../providers/asr/local/llama_cpp/), and [online/](../providers/asr/online/). |
+| Sherpa offline live snapshots | [streaming/session.rs](../providers/asr/local/sherpa_onnx/src/streaming/session.rs) queues partial, final and flush work. [offline_audio.rs](../providers/asr/local/sherpa_onnx/src/streaming/offline_audio.rs) splits PCM at VAD boundaries before [inference.rs](../providers/asr/local/sherpa_onnx/src/streaming/inference.rs) calls Sherpa. |
 | VAD feature extraction and batch tensor preparation | `FbankExtractor::fsmn_features` uses `fft_stage` and a five-frame normalized window in [vad/src/fbank.rs](../providers/asr/local/vad/src/fbank.rs), then `FsmnVadRunner::batch_feature_array` in [runners/fsmn.rs](../providers/asr/local/vad/src/runners/fsmn.rs). The batch array takes ownership of the stacked feature allocation. |
 
 For native scheduling and platform access, continue into [desktop/platform/](../platforms/desktop/src/platform/). Shared runtime composition starts in [desktop/app/setup.rs](../platforms/desktop/src/app/setup.rs).
@@ -114,6 +115,7 @@ cargo test -p sona-translation-onnx --lib decoding
 cargo test -p sona-translation-onnx --lib tokenizer
 cargo test -p sona-translation-onnx --lib projection
 cargo test -p sona-translation-onnx --lib incremental
+cargo test -p sona-sherpa-onnx --lib streaming::offline_audio
 cargo test -p sona-vad --lib runners::fsmn
 cargo test -p sona-application -p sona-sqlite
 cargo clippy -p sona-translation-onnx --all-targets -- -D warnings
@@ -130,11 +132,12 @@ Existing ignored tests cover transcript diff matching/building, SentencePiece en
 
 ```powershell
 $env:CARGO_PROFILE_TEST_OPT_LEVEL='2'
+cargo test -p sona-sherpa-onnx --lib measure_offline_snapshot -- --ignored --nocapture --test-threads=1
 cargo test -p sona-core -p sona-translation-onnx -p sona-vad --lib measure_ -- --ignored --nocapture --test-threads=1
 Remove-Item Env:CARGO_PROFILE_TEST_OPT_LEVEL
 ```
 
-These tests print timings. Neighboring unit tests cover correctness. ONNX end-to-end inference additionally needs model assets and the selected execution provider. For an individual measurement, replace `measure_` with `measure_decoder_logits_rows`, `measure_token_selection`, `measure_fbank_frames`, `measure_fsmn_features`, `measure_fsmn_batch_tensor`, `measure_sentencepiece_encoding`, `measure_transcript_diff_matching`, or `measure_transcript_diff_build`. The FSMN tensor measurement checks storage reuse and compares the resulting arrays with the copying implementation.
+These tests print timings. Neighboring unit tests cover correctness. ONNX end-to-end inference additionally needs model assets and the selected execution provider. For an individual measurement, replace `measure_` with `measure_audio_slice`, `measure_decoder_logits_rows`, `measure_token_selection`, `measure_fbank_frames`, `measure_fsmn_features`, `measure_fsmn_batch_tensor`, `measure_sentencepiece_encoding`, `measure_transcript_diff_matching`, or `measure_transcript_diff_build`. The FSMN tensor measurement checks storage reuse and compares the resulting arrays with the copying implementation.
 
 Use the extracted `opus-mt-en-zh` preset before changing the decoder allowlist. `compare_last_step_projection` checks the full-prefix fallback bit for bit. `compare_incremental_decoder` compares sampled steps of a branching beam trace against the original graph (same ranked top eight tokens, absolute logit error below `1e-4`; different matrix shapes can change FP32 rounding). `compare_incremental_translations` checks exact text against the projection fallback for both beam sizes. The [integration benchmark](../providers/translation/onnx_nmt/tests/inference.rs) prints load time, warm totals per text across three rounds, and translations for beam sizes 1 and 4. Compare both outputs and times on the same machine.
 

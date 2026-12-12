@@ -1,3 +1,4 @@
+use super::offline_audio::OfflineAudio;
 use super::telemetry::{build_live_metric, record_live_metric};
 use crate::punctuation::Punctuation;
 use crate::recognizer::{SafeOfflineRecognizer, decode_offline_samples};
@@ -137,7 +138,7 @@ fn log_text_transform_diagnostics(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_offline_inference(
-    speech_buffer: &[Vec<f32>],
+    audio: &OfflineAudio,
     observer: &dyn AsrRuntimeObserver,
     r: &SafeOfflineRecognizer,
     punctuation: Option<&Punctuation>,
@@ -156,7 +157,7 @@ pub(super) fn run_offline_inference(
         &std::sync::Mutex<crate::streaming::speaker_tracker::OnlineSpeakerTracker>,
     >,
 ) {
-    if speech_buffer.is_empty() {
+    if audio.chunks == 0 {
         if let Some(label) = diagnostics_instance_label(instance_id) {
             info!(
                 "[Sherpa] {label} offline inference skipped because the speech buffer is empty. stage={stage}"
@@ -165,19 +166,13 @@ pub(super) fn run_offline_inference(
         return;
     }
 
-    // Offline models decode one aggregated utterance at a time, so we flatten
-    // the buffered speech chunks into one continuous waveform before calling
-    // Sherpa.
-    let mut full_audio = Vec::new();
-    for chunk in speech_buffer {
-        full_audio.extend_from_slice(chunk);
-    }
+    let full_audio = audio.samples.as_slice();
     let decode_started = Instant::now();
     debug!(
         "[Offline] FFI: Calling decode_offline_samples with {} samples",
         full_audio.len()
     );
-    let decode_result = decode_offline_samples(r, &full_audio);
+    let decode_result = decode_offline_samples(r, full_audio);
     debug!("[Offline] FFI: Decode finished");
     let decode_ms = duration_to_ms(decode_started.elapsed());
 
@@ -210,7 +205,7 @@ pub(super) fn run_offline_inference(
             stage,
             segment_id,
             is_final,
-            speech_buffer.len(),
+            audio.chunks,
             full_audio.len()
         );
     }
@@ -288,7 +283,7 @@ pub(super) fn run_offline_inference(
                     tracker
                         .lock()
                         .ok()
-                        .map(|mut t| t.identify_turn(&full_audio, global_start, global_end))
+                        .map(|mut t| t.identify_turn(full_audio, global_start, global_end))
                         .unwrap_or((None, None))
                 } else {
                     (None, None)
