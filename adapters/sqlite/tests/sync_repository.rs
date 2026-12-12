@@ -2891,6 +2891,36 @@ fn unpublished_outbox_never_leaks_to_checkpoint_and_scope_shrink_prunes_outbox()
 }
 
 #[test]
+fn checkpoint_checks_payload_scope_even_when_the_stored_key_is_allowed() {
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let sync =
+        SqliteSyncRepository::initialize(Arc::clone(&db), "vault", "local", SyncPresetV1::Content)
+            .unwrap();
+    let excluded = rule_field_operation("op-rule", 100, "r", "name", json!("Watch"));
+    db.with_rw_transaction(|tx| {
+        tx.execute("INSERT INTO sync_entity_versions(entity_kind,entity_id,field_name,operation_json,published)
+            VALUES(?1,'p','name',?2,1)", rusqlite::params![serde_json::to_string(&SyncEntityKind::Project)?,serde_json::to_string(&excluded)?])?;
+        Ok(())
+    }).unwrap();
+    assert!(sync.load_checkpoint_operations().unwrap().is_empty());
+    db.with_rw_transaction(|tx| {
+        tx.execute(
+            "UPDATE sync_entity_versions SET operation_json='{' WHERE entity_id='p'",
+            [],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    assert!(sync.load_checkpoint_operations().is_err());
+    let scope = SyncScopeConfig {
+        projects_and_history: false,
+        ..SyncScopeConfig::from_preset(SyncPresetV1::Content)
+    };
+    sync.update_scope_non_destructive(&scope).unwrap();
+    assert!(sync.load_checkpoint_operations().unwrap().is_empty());
+}
+
+#[test]
 fn prune_expired_tombstones_respects_cutoff_and_active_peer_cursors() {
     let db = Arc::new(Database::open_in_memory().unwrap());
     let sync = SqliteSyncRepository::initialize(

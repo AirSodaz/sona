@@ -2500,6 +2500,24 @@ fn measure_history_library_sync() {
 }
 
 #[test]
+#[ignore = "manual scope change time and process peak memory with an unpublished library"]
+fn measure_history_library_scope() {
+    use sona_core::sync::SyncLocalRepository;
+    let (_root, sync, count) = seeded_library();
+    let mut scope = sync.load_runtime_state().unwrap().scope;
+    scope.automation_rules = true;
+    let start = std::time::Instant::now();
+    sync.update_scope_non_destructive(&scope).unwrap();
+    println!("expand={:?}", start.elapsed());
+    assert_eq!(sync.pending_operation_count().unwrap(), count);
+    scope.projects_and_history = false;
+    let start = std::time::Instant::now();
+    sync.update_scope_non_destructive(&scope).unwrap();
+    println!("shrink={:?}", start.elapsed());
+    assert_eq!(sync.pending_operation_count().unwrap(), 0);
+}
+
+#[test]
 #[ignore = "manual local sync publication and checkpoint measurement, without network I/O"]
 fn measure_history_library_publish() {
     use sona_core::sync::{SyncLocalRepository, SyncPublishedSegment};
@@ -2536,6 +2554,12 @@ fn measure_history_library_publish() {
         println!("checkpoint={:?}", start.elapsed());
         assert_eq!(operations.len() as u64, count);
     }
+    let mut scope = state.scope;
+    scope.projects_and_history = false;
+    sync.update_scope_non_destructive(&scope).unwrap();
+    let start = std::time::Instant::now();
+    assert!(sync.load_checkpoint_operations().unwrap().is_empty());
+    println!("excluded={:?}", start.elapsed());
 }
 
 #[test]

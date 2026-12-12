@@ -918,26 +918,10 @@ impl SqliteSyncRepository {
                 let mut statement = connection.prepare_cached(
                     "SELECT entity_kind, entity_id, field_name, force_publish FROM sync_outbox",
                 )?;
-                let rows = statement.query_map([], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, i64>(3)? != 0,
-                    ))
-                })?;
+                let mut rows = statement.query([])?;
                 let mut count = 0_u64;
-                for row in rows {
-                    let (kind_json, entity_id, field_name, force_publish) = row?;
-                    let kind: SyncEntityKind = serde_json::from_str(&kind_json)?;
-                    if force_publish
-                        || entity_field_allowed_for_scope(
-                            &state.scope,
-                            kind,
-                            &entity_id,
-                            &field_name,
-                        )
-                    {
+                while let Some(row) = rows.next()? {
+                    if stored_field_allowed(row, &state.scope)? || row.get::<_, i64>(3)? != 0 {
                         count = count.saturating_add(1);
                     }
                 }
@@ -1125,50 +1109,47 @@ fn prune_outbox_outside_scope_in_transaction(
     transaction: &Transaction<'_>,
     next_scope: &SyncScopeConfig,
 ) -> Result<(), DatabaseError> {
-    let rows = {
+    // Decide from the same indexed key used for pending counts. Finish the
+    // scan before deleting; never collect the library's JSON payloads here.
+    let mut excluded = Vec::new();
+    {
         let mut statement = transaction.prepare_cached(
-            "SELECT operation_id, entity_kind, entity_id, field_name, operation_json
-             FROM sync_outbox
-             WHERE force_publish = 0",
+            "SELECT entity_kind, entity_id, field_name, operation_id
+             FROM sync_outbox WHERE force_publish = 0",
         )?;
-        statement
-            .query_map([], |row| {
-                Ok((
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            if !stored_field_allowed(row, next_scope)? {
+                excluded.push((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, String>(2)?,
                     row.get::<_, String>(3)?,
-                    row.get::<_, String>(4)?,
-                ))
-            })?
-            .collect::<Result<Vec<_>, _>>()?
-    };
-    for (operation_id, entity_kind, entity_id, field_name, op_json) in rows {
-        let op: SyncOperation = serde_json::from_str(&op_json)?;
-        if !operation_allowed_for_scope(next_scope, &op) {
-            transaction.execute(
-                "DELETE FROM sync_outbox WHERE operation_id = ?1",
-                [&operation_id],
-            )?;
-            let current_op_json = transaction
-                .query_row(
-                    "SELECT operation_json
-                     FROM sync_entity_versions
-                     WHERE entity_kind = ?1 AND entity_id = ?2 AND field_name = ?3 AND published = 0",
-                    params![entity_kind, entity_id, field_name],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()?;
-            if let Some(current_json) = current_op_json
-                && serde_json::from_str::<SyncOperation>(&current_json)
-                    .is_ok_and(|current| current.operation_id == operation_id)
-            {
-                transaction.execute(
-                    "DELETE FROM sync_entity_versions
-                     WHERE entity_kind = ?1 AND entity_id = ?2 AND field_name = ?3 AND published = 0",
-                    params![entity_kind, entity_id, field_name],
-                )?;
+                ));
             }
+        }
+    }
+    let mut remove =
+        transaction.prepare_cached("DELETE FROM sync_outbox WHERE operation_id = ?1")?;
+    let mut current = transaction.prepare_cached(
+        "SELECT operation_json FROM sync_entity_versions
+         WHERE entity_kind = ?1 AND entity_id = ?2 AND field_name = ?3 AND published = 0",
+    )?;
+    let mut discard = transaction.prepare_cached(
+        "DELETE FROM sync_entity_versions
+         WHERE entity_kind = ?1 AND entity_id = ?2 AND field_name = ?3 AND published = 0",
+    )?;
+    for (kind, id, field, operation_id) in excluded {
+        remove.execute([&operation_id])?;
+        let key = params![kind, id, field];
+        let matches = current
+            .query_row(key, |row| {
+                Ok(serde_json::from_str::<SyncOperation>(row_text(row, 0)?)
+                    .is_ok_and(|op| op.operation_id == operation_id))
+            })
+            .optional()?;
+        if matches == Some(true) {
+            discard.execute(key)?;
         }
     }
     Ok(())
@@ -1252,38 +1233,18 @@ fn materialize_newly_enabled_remote_versions(
     prev_scope: &SyncScopeConfig,
     next_scope: &SyncScopeConfig,
 ) -> Result<(), DatabaseError> {
-    let mut statement = transaction.prepare_cached(
-        "SELECT operation_json
-         FROM sync_entity_versions
-         WHERE applied_to_domain = 0
-         ORDER BY entity_kind, entity_id, field_name",
+    let ops_to_apply = scoped_versions(
+        &mut transaction.prepare_cached(
+            "SELECT entity_kind, entity_id, field_name, operation_json
+             FROM sync_entity_versions WHERE applied_to_domain = 0",
+        )?,
+        next_scope,
+        |op| {
+            op.source_device_id != local_device_id
+                && op.entity.kind != SyncEntityKind::CredentialProfile
+                && !operation_allowed_for_scope(prev_scope, op)
+        },
     )?;
-    let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
-    let mut ops_to_apply = Vec::new();
-    for row in rows {
-        let json = row?;
-        let op: SyncOperation = serde_json::from_str(&json)?;
-        if op.source_device_id == local_device_id {
-            continue;
-        }
-        if op.entity.kind == SyncEntityKind::CredentialProfile {
-            continue;
-        }
-        if !operation_allowed_for_scope(prev_scope, &op)
-            && operation_allowed_for_scope(next_scope, &op)
-        {
-            ops_to_apply.push(op);
-        }
-    }
-    ops_to_apply.sort_by_key(|op| {
-        (
-            entity_dependency_rank(op.entity.kind),
-            setting_dependency_rank(op),
-            op.entity.kind,
-            op.entity.id.clone(),
-            operation_field(&op.kind).to_string(),
-        )
-    });
     let mut tracker = DictionaryReconcileTracker::default();
     let mut transcripts = TranscriptBatch::default();
     for op in ops_to_apply {
@@ -2354,32 +2315,14 @@ impl SyncLocalRepository for SqliteSyncRepository {
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )?;
                 let scope = parse_scope_or_preset(preset_str, scope_json)?;
-                let mut statement = connection.prepare(
-                    "SELECT operation_json
-                     FROM sync_entity_versions
-                     WHERE published = 1
-                     ORDER BY entity_kind, entity_id, field_name",
-                )?;
-                let mut operations: Vec<SyncOperation> = statement
-                    .query_map([], |row| row.get::<_, String>(0))?
-                    .map(|row| {
-                        let json = row?;
-                        serde_json::from_str(&json).map_err(DatabaseError::SerializationError)
-                    })
-                    .collect::<Result<Vec<_>, _>>()?
-                    .into_iter()
-                    .filter(|operation| operation_allowed_for_scope(&scope, operation))
-                    .collect();
-                operations.sort_by_key(|operation| {
-                    (
-                        entity_dependency_rank(operation.entity.kind),
-                        setting_dependency_rank(operation),
-                        operation.entity.kind,
-                        operation.entity.id.clone(),
-                        operation_field(&operation.kind).to_string(),
-                    )
-                });
-                Ok(operations)
+                scoped_versions(
+                    &mut connection.prepare_cached(
+                        "SELECT entity_kind, entity_id, field_name, operation_json
+                         FROM sync_entity_versions WHERE published = 1",
+                    )?,
+                    &scope,
+                    |_| true,
+                )
             })
             .map_err(sync_database_error)
     }
@@ -3667,6 +3610,50 @@ fn operation_allowed(preset: SyncPresetV1, operation: &SyncOperation) -> bool {
             )
         }
     }
+}
+
+// Queries using this predicate select the three version key columns first.
+fn stored_field_allowed(
+    row: &rusqlite::Row<'_>,
+    scope: &SyncScopeConfig,
+) -> Result<bool, DatabaseError> {
+    let kind = serde_json::from_str(row_text(row, 0)?)?;
+    Ok(entity_field_allowed_for_scope(
+        scope,
+        kind,
+        row_text(row, 1)?,
+        row_text(row, 2)?,
+    ))
+}
+
+fn scoped_versions(
+    statement: &mut rusqlite::CachedStatement<'_>,
+    scope: &SyncScopeConfig,
+    include: impl Fn(&SyncOperation) -> bool,
+) -> Result<Vec<SyncOperation>, DatabaseError> {
+    // Scan in table order: we sort by domain dependency below anyway. Skip
+    // excluded payloads, but check the decoded operation too before using it.
+    let mut rows = statement.query([])?;
+    let mut operations = Vec::new();
+    while let Some(row) = rows.next()? {
+        if stored_field_allowed(row, scope)? {
+            let operation = serde_json::from_str(row_text(row, 3)?)?;
+            if operation_allowed_for_scope(scope, &operation) && include(&operation) {
+                operations.push(operation);
+            }
+        }
+    }
+    fn key(op: &SyncOperation) -> (u8, u8, SyncEntityKind, &str, &str) {
+        (
+            entity_dependency_rank(op.entity.kind),
+            setting_dependency_rank(op),
+            op.entity.kind,
+            &op.entity.id,
+            operation_field(&op.kind),
+        )
+    }
+    operations.sort_by(|left, right| key(left).cmp(&key(right)));
+    Ok(operations)
 }
 
 fn entity_dependency_rank(kind: SyncEntityKind) -> u8 {
