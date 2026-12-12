@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use crate::ports::asr::BatchSegmentationMode;
 use crate::ports::vad::{SpeechSpan, VadDetectionOptions, VadEnginePort};
 
@@ -6,28 +8,68 @@ pub const BATCH_SEGMENTATION_SAMPLE_RATE: u32 = 16_000;
 const FIXED_CHUNK_DURATION_SECONDS: f32 = 30.0;
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct AudioSegment {
-    pub samples: Vec<f32>,
+pub struct AudioSegment<S = Vec<f32>> {
+    pub samples: S,
     pub start_time: f32,
     pub duration: f32,
 }
 
-impl AudioSegment {
+impl<S> AudioSegment<S> {
     pub fn end_time(&self) -> f32 {
         self.start_time + self.duration
     }
 }
 
-pub fn whole_audio_segment(samples: &[f32], sample_rate: u32) -> Vec<AudioSegment> {
-    if samples.is_empty() {
+/// A half-open range on the input timeline, with the same rounded times as
+/// owned segments. The range belongs to the detection rate, not necessarily
+/// the model rate when a provider resamples for VAD.
+pub type AudioSegmentRange = AudioSegment<Range<usize>>;
+
+impl AudioSegmentRange {
+    pub fn new(samples: Range<usize>, sample_rate: u32) -> Self {
+        let rate = sample_rate.max(1) as f32;
+        Self {
+            start_time: samples.start as f32 / rate,
+            duration: samples.len() as f32 / rate,
+            samples,
+        }
+    }
+}
+
+fn materialize(samples: &[f32], ranges: Vec<AudioSegmentRange>) -> Vec<AudioSegment> {
+    ranges
+        .into_iter()
+        .map(|range| AudioSegment {
+            samples: samples[range.samples].to_vec(),
+            start_time: range.start_time,
+            duration: range.duration,
+        })
+        .collect()
+}
+
+fn whole_range(len: usize, sample_rate: u32) -> Vec<AudioSegmentRange> {
+    if len == 0 {
         return Vec::new();
     }
+    vec![AudioSegmentRange::new(0..len, sample_rate)]
+}
 
-    vec![AudioSegment {
-        samples: samples.to_vec(),
-        start_time: 0.0,
-        duration: samples.len() as f32 / sample_rate.max(1) as f32,
-    }]
+pub fn whole_audio_segment(samples: &[f32], sample_rate: u32) -> Vec<AudioSegment> {
+    materialize(samples, whole_range(samples.len(), sample_rate))
+}
+
+fn fixed_chunk_ranges(len: usize, sample_rate: u32, chunk_duration: f32) -> Vec<AudioSegmentRange> {
+    let chunk_size = (sample_rate as f32 * chunk_duration) as usize;
+    if chunk_size == 0 {
+        return Vec::new();
+    }
+    (0..len)
+        .step_by(chunk_size)
+        .map(|start| {
+            let end = start.saturating_add(chunk_size).min(len);
+            AudioSegmentRange::new(start..end, sample_rate)
+        })
+        .collect()
 }
 
 pub fn fixed_chunk_audio(
@@ -35,23 +77,31 @@ pub fn fixed_chunk_audio(
     sample_rate: u32,
     chunk_duration: f32,
 ) -> Vec<AudioSegment> {
-    let chunk_size = (sample_rate as f32 * chunk_duration) as usize;
-    if chunk_size == 0 {
-        return Vec::new();
-    }
+    materialize(
+        samples,
+        fixed_chunk_ranges(samples.len(), sample_rate, chunk_duration),
+    )
+}
 
-    samples
-        .chunks(chunk_size)
-        .enumerate()
-        .map(|(index, chunk)| {
-            let start_sample = index * chunk_size;
-            AudioSegment {
-                samples: chunk.to_vec(),
-                start_time: start_sample as f32 / sample_rate.max(1) as f32,
-                duration: chunk.len() as f32 / sample_rate.max(1) as f32,
-            }
-        })
-        .collect()
+/// Returns owned PCM for callers that need segments independent of the input.
+/// Inference providers should prefer [`plan_batch_audio`] and borrow each slice.
+pub fn segment_batch_audio(
+    samples: &[f32],
+    sample_rate: u32,
+    batch_segmentation_mode: BatchSegmentationMode,
+    vad_engine: Option<&dyn VadEnginePort>,
+    vad_options: &VadDetectionOptions,
+) -> Vec<AudioSegment> {
+    materialize(
+        samples,
+        plan_batch_audio(
+            samples,
+            sample_rate,
+            batch_segmentation_mode,
+            vad_engine,
+            vad_options,
+        ),
+    )
 }
 
 /// Splits batch audio according to the requested segmentation mode.
@@ -60,15 +110,15 @@ pub fn fixed_chunk_audio(
 /// engine when present and otherwise falls back to fixed chunks; an engine
 /// failure also falls back to fixed chunks while an empty detection result is
 /// preserved (silent audio yields no segments).
-pub fn segment_batch_audio(
+pub fn plan_batch_audio(
     samples: &[f32],
     sample_rate: u32,
     batch_segmentation_mode: BatchSegmentationMode,
     vad_engine: Option<&dyn VadEnginePort>,
     vad_options: &VadDetectionOptions,
-) -> Vec<AudioSegment> {
+) -> Vec<AudioSegmentRange> {
     match batch_segmentation_mode {
-        BatchSegmentationMode::Whole => whole_audio_segment(samples, sample_rate),
+        BatchSegmentationMode::Whole => whole_range(samples.len(), sample_rate),
         BatchSegmentationMode::Vad => {
             match vad_engine
                 .and_then(|engine| match engine.detect(samples, sample_rate, vad_options) {
@@ -89,109 +139,81 @@ pub fn segment_batch_audio(
                         .max(1.0);
                     let split_spans =
                         split_long_spans(samples, sample_rate, spans, max_raw_seconds);
-                    pad_and_clamp_spans(
-                        samples,
+                    padded_ranges(
+                        samples.len(),
                         split_spans,
                         sample_rate,
                         vad_options.speech_pad_seconds,
                     )
                 }
-                None => fixed_chunk_audio(samples, sample_rate, FIXED_CHUNK_DURATION_SECONDS),
+                None => fixed_chunk_ranges(samples.len(), sample_rate, FIXED_CHUNK_DURATION_SECONDS),
             }
         }
     }
 }
 
-/// Recursively splits speech spans exceeding `max_span_seconds` at an RMS-detected
-/// micro-pause dip, with a fallback to hard-cut if audio energy is uniform.
+/// Split long spans at an RMS-detected micro-pause, or hard-cut if energy is
+/// uniform. Append each piece once, regardless of the number of cuts.
 pub fn split_long_spans(
     samples: &[f32],
     sample_rate: u32,
     spans: Vec<SpeechSpan>,
     max_span_seconds: f32,
 ) -> Vec<SpeechSpan> {
-    if sample_rate == 0 || max_span_seconds <= 0.0 {
+    if sample_rate == 0 || max_span_seconds <= 0.0 || !max_span_seconds.is_finite() {
         return spans;
     }
 
-    let mut result = Vec::new();
-    for span in spans {
-        if span.duration() <= max_span_seconds {
-            result.push(span);
-            continue;
+    let mut result = Vec::with_capacity(spans.len());
+    let window_size = ((sample_rate as f32 * 0.05).round() as usize).max(1);
+    let limit = (max_span_seconds * sample_rate as f32).round() as usize;
+    let search_offset = ((max_span_seconds - 10.0).max(0.0) * sample_rate as f32).round() as usize;
+    for mut span in spans {
+        while span.duration() > max_span_seconds
+            && span.end_sample.saturating_sub(span.start_sample) > 1
+        {
+            let hard_cut = span.start_sample.saturating_add(limit);
+            let start = span.start_sample.saturating_add(search_offset);
+            let end = hard_cut.min(span.end_sample).min(samples.len());
+            let cut = pause_center(samples, start, end, window_size)
+                .unwrap_or(hard_cut)
+                .clamp(span.start_sample + 1, span.end_sample - 1);
+            result.push(SpeechSpan {
+                end_sample: cut,
+                ..span
+            });
+            span.start_sample = cut;
         }
-
-        let search_end_sec = max_span_seconds.min(span.duration());
-        let search_start_sec = (search_end_sec - 10.0).max(0.0);
-
-        let search_start_sample =
-            span.start_sample + (search_start_sec * sample_rate as f32).round() as usize;
-        let search_end_sample =
-            span.start_sample + (search_end_sec * sample_rate as f32).round() as usize;
-        let search_end_sample = search_end_sample.min(span.end_sample).min(samples.len());
-
-        let window_size = ((sample_rate as f32) * 0.05).round() as usize;
-        let window_size = window_size.max(1);
-        let step = window_size;
-
-        let mut candidate_windows = Vec::new();
-        let mut curr = search_start_sample;
-        while curr + window_size <= search_end_sample {
-            let slice = &samples[curr..curr + window_size];
-            let sum_sq: f64 = slice.iter().map(|&x| (x as f64) * (x as f64)).sum();
-            let rms = (sum_sq / window_size as f64).sqrt() as f32;
-            let center = curr + window_size / 2;
-            candidate_windows.push((rms, center));
-            curr += step;
-        }
-
-        let hard_cut = span.start_sample + (max_span_seconds * sample_rate as f32).round() as usize;
-
-        let split_sample = if candidate_windows.is_empty() {
-            hard_cut
-        } else {
-            let avg_rms: f32 = candidate_windows.iter().map(|(r, _)| *r).sum::<f32>()
-                / (candidate_windows.len() as f32);
-            let mut min_rms = f32::MAX;
-            let mut best_center = hard_cut;
-            for &(rms, center) in &candidate_windows {
-                if rms < min_rms {
-                    min_rms = rms;
-                    best_center = center;
-                }
-            }
-
-            if avg_rms == 0.0 || min_rms >= avg_rms * 0.95 {
-                hard_cut
-            } else {
-                best_center
-            }
-        };
-
-        let split_sample = split_sample
-            .max(span.start_sample + 1)
-            .min(span.end_sample.saturating_sub(1).max(span.start_sample + 1));
-
-        let sub_span1 = SpeechSpan {
-            start_sample: span.start_sample,
-            end_sample: split_sample,
-            sample_rate: span.sample_rate,
-        };
-        let sub_span2 = SpeechSpan {
-            start_sample: split_sample,
-            end_sample: span.end_sample,
-            sample_rate: span.sample_rate,
-        };
-
-        result.push(sub_span1);
-        result.extend(split_long_spans(
-            samples,
-            sample_rate,
-            vec![sub_span2],
-            max_span_seconds,
-        ));
+        result.push(span);
     }
     result
+}
+
+/// Track the mean and first minimum in input order without retaining windows.
+fn pause_center(samples: &[f32], start: usize, end: usize, window_size: usize) -> Option<usize> {
+    let windows = samples.get(start..end)?.chunks_exact(window_size);
+    let count = windows.len();
+    if count == 0 {
+        return None;
+    }
+    let mut sum = 0.0_f32;
+    let mut min_rms = f32::MAX;
+    let mut best_center = None;
+    for (index, window) in windows.enumerate() {
+        let sum_sq: f64 = window.iter().map(|&x| (x as f64) * (x as f64)).sum();
+        let rms = (sum_sq / window_size as f64).sqrt() as f32;
+        sum += rms;
+        if rms < min_rms {
+            min_rms = rms;
+            best_center = Some(start + index * window_size + window_size / 2);
+        }
+    }
+    let avg_rms = sum / count as f32;
+    if avg_rms == 0.0 || min_rms >= avg_rms * 0.95 {
+        None
+    } else {
+        best_center
+    }
 }
 
 /// Applies symmetric speech padding to spans while splitting overlapping inter-span
@@ -202,11 +224,22 @@ pub fn pad_and_clamp_spans(
     sample_rate: u32,
     pad_seconds: f32,
 ) -> Vec<AudioSegment> {
+    materialize(
+        samples,
+        padded_ranges(samples.len(), spans, sample_rate, pad_seconds),
+    )
+}
+
+fn padded_ranges(
+    total_samples: usize,
+    spans: Vec<SpeechSpan>,
+    sample_rate: u32,
+    pad_seconds: f32,
+) -> Vec<AudioSegmentRange> {
     if spans.is_empty() || sample_rate == 0 {
         return Vec::new();
     }
 
-    let total_samples = samples.len();
     let pad_samples = (pad_seconds * sample_rate as f32).round() as usize;
 
     let mut starts: Vec<usize> = spans
@@ -238,14 +271,7 @@ pub fn pad_and_clamp_spans(
             if end == start {
                 return None;
             }
-            let seg_slice = &samples[start..end];
-            let duration = (end - start) as f32 / sample_rate as f32;
-            let start_time = start as f32 / sample_rate as f32;
-            Some(AudioSegment {
-                samples: seg_slice.to_vec(),
-                start_time,
-                duration,
-            })
+            Some(AudioSegmentRange::new(start..end, sample_rate))
         })
         .collect()
 }
@@ -254,7 +280,7 @@ pub fn pad_and_clamp_spans(
 mod tests {
     use super::{
         AudioSegment, BATCH_SEGMENTATION_SAMPLE_RATE, fixed_chunk_audio, pad_and_clamp_spans,
-        segment_batch_audio, split_long_spans, whole_audio_segment,
+        plan_batch_audio, segment_batch_audio, split_long_spans, whole_audio_segment,
     };
     use crate::ports::asr::{AsrPortError, BatchSegmentationMode};
     use crate::ports::vad::{SpeechSpan, VadDetectionOptions, VadEngineKind, VadEnginePort};
@@ -306,6 +332,67 @@ mod tests {
 
     fn vad_options() -> VadDetectionOptions {
         VadDetectionOptions::batch_defaults("unused")
+    }
+
+    #[test]
+    fn batch_ranges_preserve_exact_sample_offsets_and_rounding() {
+        let samples = vec![0.0; 100_031];
+        let engine = FakeVad::ok(vec![
+            SpeechSpan {
+                start_sample: 1,
+                end_sample: 11_111,
+                sample_rate: 16_000,
+            },
+            SpeechSpan {
+                start_sample: 11_118,
+                end_sample: 99_999,
+                sample_rate: 16_000,
+            },
+        ]);
+        let ranges = plan_batch_audio(
+            &samples,
+            16_000,
+            BatchSegmentationMode::Vad,
+            Some(&engine),
+            &vad_options(),
+        );
+        assert_eq!(ranges.len(), 2);
+        assert_eq!(ranges[0].samples, 0..11_114);
+        assert_eq!(ranges[1].samples, 11_114..samples.len());
+        assert_eq!(
+            ranges[1].end_time(),
+            11_114.0_f32 / 16_000.0 + 88_917.0_f32 / 16_000.0
+        );
+        assert_eq!(
+            samples[ranges[1].samples.clone()].as_ptr(),
+            samples[11_114..].as_ptr()
+        );
+    }
+
+    #[test]
+    #[ignore = "manual CPU and PCM storage measurement"]
+    fn measure_batch_segmentation() {
+        use std::{hint::black_box, time::Instant};
+        let samples = vec![0.25; 16_000 * 600];
+        let options = vad_options();
+        for mode in [BatchSegmentationMode::Whole, BatchSegmentationMode::Vad] {
+            let start = Instant::now();
+            let owned = segment_batch_audio(&samples, 16_000, mode, None, &options);
+            let owned_elapsed = start.elapsed();
+            let start = Instant::now();
+            let ranges = plan_batch_audio(&samples, 16_000, mode, None, &options);
+            let planned_elapsed = start.elapsed();
+            assert_eq!(owned.len(), ranges.len());
+            for (segment, range) in black_box(&owned).iter().zip(black_box(&ranges)) {
+                assert_eq!(segment.samples, samples[range.samples.clone()]);
+                assert_eq!(segment.end_time(), range.end_time());
+            }
+            println!(
+                "mode={mode:?} pcm_bytes={} range_bytes={} owned={owned_elapsed:?} plan={planned_elapsed:?}",
+                std::mem::size_of_val(samples.as_slice()),
+                std::mem::size_of_val(ranges.as_slice())
+            );
+        }
     }
 
     #[test]
@@ -485,6 +572,62 @@ mod tests {
             "expected split around 25.0s dip, got {split_sec}"
         );
         assert_eq!(split_spans[0].end_sample, split_spans[1].start_sample);
+    }
+
+    #[test]
+    fn long_uniform_span_uses_constant_stack_and_preserves_remainder() {
+        let samples = vec![0.75; 100_007];
+        let span = SpeechSpan {
+            start_sample: 0,
+            end_sample: samples.len(),
+            sample_rate: 10,
+        };
+        let pieces = split_long_spans(&samples, 10, vec![span], 1.0);
+        assert_eq!(pieces.len(), 10_001);
+        for (i, piece) in pieces.iter().enumerate() {
+            assert_eq!(piece.start_sample, i * 10);
+            assert_eq!(piece.end_sample, (i * 10 + 10).min(samples.len()));
+        }
+    }
+
+    #[test]
+    fn repeated_pauses_choose_first_minimum_and_restart_from_the_cut() {
+        let mut samples = vec![1.0; 3_500];
+        samples[400..410].fill(0.0);
+        samples[1_805..1_815].fill(0.0);
+        let span = SpeechSpan {
+            start_sample: 0,
+            end_sample: samples.len(),
+            sample_rate: 100,
+        };
+        let pieces = split_long_spans(&samples, 100, vec![span], 15.0);
+        // The first dip precedes the ten-second search window, so hard-cut at 15s.
+        assert_eq!(pieces[0].end_sample, 1_500);
+        assert_eq!(pieces[1].end_sample, 3_000);
+        samples[1_000..1_010].fill(0.0);
+        samples[1_802..1_812].fill(0.0);
+        let pieces = split_long_spans(&samples, 100, vec![span], 15.0);
+        assert_eq!(
+            pieces.iter().map(|s| s.end_sample).collect::<Vec<_>>(),
+            [1_002, 1_804, 3_304, 3_500]
+        );
+        assert!(
+            pieces
+                .windows(2)
+                .all(|p| p[0].end_sample == p[1].start_sample)
+        );
+    }
+
+    #[test]
+    fn sub_sample_limit_never_splits_an_indivisible_sample() {
+        let span = SpeechSpan {
+            start_sample: 0,
+            end_sample: 3,
+            sample_rate: 10,
+        };
+        let pieces = split_long_spans(&[0.0; 3], 10, vec![span], 0.01);
+        assert_eq!(pieces.len(), 3);
+        assert_eq!(pieces[2].end_sample, 3);
     }
 
     #[test]
