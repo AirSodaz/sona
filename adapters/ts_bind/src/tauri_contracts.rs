@@ -324,7 +324,7 @@ mod tests {
     #[test]
     fn tauri_command_contract_registry_is_unique_and_complete_for_the_slice() {
         let contracts = rust_owned_tauri_command_contracts();
-        assert_eq!(contracts.len(), 65);
+        assert_eq!(contracts.len(), 67);
         let names = contracts
             .iter()
             .map(|contract| contract.command)
@@ -344,6 +344,8 @@ mod tests {
             "automation_load_repository_state",
             "replace_automation_runtime_rules",
             "history_list_items",
+            "history_prepare_audio",
+            "history_discard_audio",
             "history_commit_transcript_edit",
             "history_open_folder",
             "open_third_party_notices",
