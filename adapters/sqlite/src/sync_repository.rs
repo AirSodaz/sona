@@ -5056,6 +5056,19 @@ fn segment_timing_sync_value(segment: &TranscriptSegment) -> Value {
     Value::Object(map)
 }
 
+/// Check inside the write transaction, before constructing any per-segment
+/// values. Pausing transport does not disable local change capture.
+pub(crate) fn history_sync_enabled(tx: &Transaction<'_>) -> Result<bool, DatabaseError> {
+    let state = tx
+        .prepare_cached("SELECT preset, scope_json FROM sync_state WHERE id = 1")?
+        .query_row([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .optional()?;
+    let Some((preset, scope)) = state else {
+        return Ok(false);
+    };
+    Ok(parse_scope_or_preset(preset, scope)?.projects_and_history)
+}
+
 pub(crate) fn record_transcript_segments_sync_in_transaction(
     transaction: &Transaction<'_>,
     history_id: &str,
@@ -5063,7 +5076,10 @@ pub(crate) fn record_transcript_segments_sync_in_transaction(
     now_ms: u64,
     prev_scope: Option<&SyncScopeConfig>,
 ) -> Result<(), DatabaseError> {
-    let order_ids: Vec<String> = segments.iter().map(|seg| seg.id.clone()).collect();
+    if !history_sync_enabled(transaction)? {
+        return Ok(());
+    }
+    let order_ids: Vec<_> = segments.iter().map(|seg| seg.id.as_str()).collect();
     if let Some(prev) = prev_scope {
         record_local_field_change_if_absent_for_scope_expand(
             transaction,
@@ -5171,6 +5187,9 @@ pub(crate) fn record_transcript_segments_delete_in_transaction(
     history_id: &str,
     now_ms: u64,
 ) -> Result<(), DatabaseError> {
+    if !history_sync_enabled(transaction)? {
+        return Ok(());
+    }
     let segment_kind = entity_kind_json(SyncEntityKind::TranscriptSegment)?;
     let prefix = format!("{history_id}::%");
     let existing_ids: Vec<String> = {

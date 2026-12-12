@@ -2178,3 +2178,155 @@ fn rename_failure_keeps_recognized_text_and_marks_audio_missing() {
     drop(held);
     HistoryMutationRepository::discard_audio(&store, &job.token).unwrap();
 }
+
+#[test]
+#[ignore = "manual SQLite transcript update and snapshot timings with and without history sync"]
+fn measure_history_writes() {
+    use sona_core::sync::SyncScopeConfig;
+    use std::time::Instant;
+    for mode in ["local", "excluded", "enabled"] {
+        let root = tempdir().unwrap();
+        let store = SqliteHistoryStore::with_db(
+            root.path().to_path_buf(),
+            Database::open_in_memory().unwrap(),
+        );
+        store.ensure_ready().unwrap();
+        insert_workspace_item(&store, "record", 1000, 4200., "Meeting", "recording");
+        if mode != "local" {
+            let scope = SyncScopeConfig {
+                projects_and_history: mode == "enabled",
+                ..Default::default()
+            };
+            store.get_db().unwrap().with_connection(|conn| {
+                conn.execute("INSERT INTO sync_state (id, vault_id, device_id, preset, scope_json) VALUES (1, 'vault', 'device', '\"full\"', ?1)", [serde_json::to_string(&scope)?])?;
+                Ok(())
+            }).unwrap();
+        }
+        let segments: Vec<_> = (0..2000)
+            .map(|idx| {
+                let mut seg = segment_value(
+                    &format!("seg-{idx}"),
+                    "The next meeting starts at nine.",
+                    idx as f64 * 2.,
+                    idx as f64 * 2. + 1.5,
+                );
+                seg.tokens = Some(vec!["The".into(), "next".into(), "meeting".into()]);
+                seg.timestamps = Some(vec![
+                    seg.start as f32,
+                    seg.start as f32 + 0.5,
+                    seg.start as f32 + 1.,
+                ]);
+                seg
+            })
+            .collect();
+        let start = Instant::now();
+        store.update_transcript("record", segments.clone()).unwrap();
+        let update = start.elapsed();
+        let start = Instant::now();
+        store
+            .create_transcript_snapshot("record", TranscriptSnapshotReason::Polish, segments)
+            .unwrap();
+        let snapshot = start.elapsed();
+        let start = Instant::now();
+        for _ in 0..5 {
+            assert_eq!(
+                store.load_transcript("record").unwrap().unwrap().len(),
+                2000
+            );
+        }
+        println!(
+            "history mode={mode} segments=2000 update={update:?} snapshot={snapshot:?} load_5x={:?}",
+            start.elapsed()
+        );
+    }
+}
+
+#[test]
+fn history_sync_skips_excluded_writes_and_seeds_retained_snapshots_on_expansion() {
+    use crate::sync_repository::SqliteSyncRepository;
+    use sona_core::sync::{SyncPresetV1, SyncScopeConfig};
+    let root = tempdir().unwrap();
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let store = SqliteHistoryStore::with_environment(
+        root.path().to_path_buf(),
+        Arc::clone(&db),
+        Arc::new(TestHistoryClock),
+        Arc::new(TestHistoryIds),
+    );
+    store.ensure_ready().unwrap();
+    insert_workspace_item(&store, "record", 1000, 10., "Meeting", "recording");
+    let segments = vec![segment_value("part", "First", 0., 1.)];
+    store.update_transcript("record", segments.clone()).unwrap();
+    let count = |kind: &str| {
+        db.with_connection(|conn| {
+            Ok(conn.query_row(
+                "SELECT COUNT(*) FROM sync_outbox WHERE entity_kind = ?1",
+                [serde_json::to_string(kind)?],
+                |row| row.get::<_, i64>(0),
+            )?)
+        })
+        .unwrap()
+    };
+    assert_eq!(count("transcript_segment"), 0);
+    let mut scope = SyncScopeConfig::from_preset(SyncPresetV1::Content);
+    scope.projects_and_history = false;
+    let sync = SqliteSyncRepository::initialize_with_scope(
+        Arc::clone(&db),
+        Arc::new(TestHistoryClock),
+        "vault",
+        "device",
+        SyncPresetV1::Content,
+        &scope,
+    )
+    .unwrap();
+    let edited = vec![segment_value("part", "Second", 0., 1.)];
+    store.update_transcript("record", edited.clone()).unwrap();
+    for _ in 0..=TRANSCRIPT_SNAPSHOT_RETENTION_LIMIT {
+        store
+            .create_transcript_snapshot(
+                "record",
+                TranscriptSnapshotReason::Polish,
+                segments.clone(),
+            )
+            .unwrap();
+    }
+    let retained = store.list_transcript_snapshots("record").unwrap();
+    assert_eq!(retained.len(), TRANSCRIPT_SNAPSHOT_RETENTION_LIMIT);
+    assert_eq!(sync.pending_operation_count().unwrap(), 0);
+    assert_eq!(
+        store.load_transcript("record").unwrap().unwrap()[0].text,
+        "Second"
+    );
+    scope.projects_and_history = true;
+    sync.update_scope_non_destructive(&scope).unwrap();
+    assert_eq!(count("transcript_segment"), 2);
+    assert_eq!(
+        count("transcript_snapshot"),
+        4 * TRANSCRIPT_SNAPSHOT_RETENTION_LIMIT as i64
+    );
+    sync.set_paused(true).unwrap();
+    store
+        .update_transcript("record", vec![segment_value("new", "Third", 0., 1.)])
+        .unwrap();
+    assert_eq!(count("transcript_segment"), 3); // two new fields and one tombstone
+    // Force a deterministic eviction, independent of system clock resolution.
+    db.with_connection(|conn| {
+        conn.execute(
+            "UPDATE transcript_snapshots SET created_at=0 WHERE history_id='record'",
+            [],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    store
+        .create_transcript_snapshot("record", TranscriptSnapshotReason::Polish, edited)
+        .unwrap();
+    assert_eq!(
+        count("transcript_snapshot"),
+        4 * TRANSCRIPT_SNAPSHOT_RETENTION_LIMIT as i64 + 1
+    );
+    assert_eq!(
+        store.list_transcript_snapshots("record").unwrap().len(),
+        TRANSCRIPT_SNAPSHOT_RETENTION_LIMIT
+    );
+}
