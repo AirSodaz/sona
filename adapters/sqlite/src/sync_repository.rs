@@ -1378,27 +1378,6 @@ fn has_any_entity_version(
     Ok(exists)
 }
 
-fn has_entity_field_or_delete_version(
-    transaction: &Transaction<'_>,
-    kind: SyncEntityKind,
-    entity_id: &str,
-    field_name: &str,
-) -> Result<bool, DatabaseError> {
-    let kind_json = entity_kind_json(kind)?;
-    let exists: bool = transaction
-        .prepare_cached(
-            "SELECT EXISTS(
-                SELECT 1 FROM sync_entity_versions
-                WHERE entity_kind = ?1 AND entity_id = ?2 AND field_name IN (?3, ?4)
-            )",
-        )?
-        .query_row(
-            params![kind_json, entity_id, field_name, DELETE_FIELD],
-            |row| row.get(0),
-        )?;
-    Ok(exists)
-}
-
 fn seed_history_baseline_in_transaction(
     transaction: &Transaction<'_>,
     fallback_now_ms: u64,
@@ -5172,52 +5151,74 @@ pub(crate) fn record_transcript_segments_sync_in_transaction(
         }
     }
 
+    // Read the five fields and tombstone with one primary-key lookup per
+    // segment. Finish the cursor before changing the same table, and read each
+    // segment afresh so repeated IDs see the preceding edit in this transaction.
+    let kind = SyncEntityKind::TranscriptSegment;
+    let kind_json = entity_kind_json(kind)?;
+    let mut lookup = transaction.prepare_cached(
+        "SELECT field_name, operation_json, applied_to_domain FROM sync_entity_versions
+         WHERE entity_kind = ?1 AND entity_id = ?2",
+    )?;
     for segment in segments {
         let entity_id = format!("{history_id}::{}", segment.id);
-        let translation = serde_json::to_value(&segment.translation)?;
-        let speaker = serde_json::to_value(&segment.speaker)?;
-        let speaker_attribution = serde_json::to_value(&segment.speaker_attribution)?;
-        let timing = segment_timing_sync_value(segment);
-        for (field, value) in [
+        let fields = [
             ("text", serde_json::json!(segment.text)),
-            ("translation", translation),
-            ("speaker", speaker),
-            ("speakerAttribution", speaker_attribution),
-            ("timing", timing),
-        ] {
-            let is_optional_nullable =
-                matches!(field, "translation" | "speaker" | "speakerAttribution");
-            if is_optional_nullable
-                && value.is_null()
-                && !has_entity_field_or_delete_version(
-                    transaction,
-                    SyncEntityKind::TranscriptSegment,
-                    &entity_id,
-                    field,
-                )?
-            {
+            ("translation", serde_json::to_value(&segment.translation)?),
+            ("speaker", serde_json::to_value(&segment.speaker)?),
+            (
+                "speakerAttribution",
+                serde_json::to_value(&segment.speaker_attribution)?,
+            ),
+            ("timing", segment_timing_sync_value(segment)),
+        ];
+        // Missing nullable fields are not changes. Previously populated ones
+        // must still publish explicit nulls when the user clears them.
+        let mut changed = fields.each_ref().map(|(_, value)| !value.is_null());
+        let mut deleted = false;
+        {
+            let mut rows = lookup.query(params![kind_json, entity_id])?;
+            while let Some(row) = rows.next()? {
+                let field = row.get::<_, String>(0)?;
+                if field == DELETE_FIELD {
+                    let _: SyncOperation = serde_json::from_str(&row.get::<_, String>(1)?)?;
+                    deleted = true;
+                    continue;
+                }
+                let Some(index) = fields.iter().position(|(name, _)| *name == field) else {
+                    continue;
+                };
+                let existing: SyncOperation = serde_json::from_str(&row.get::<_, String>(1)?)?;
+                let pending = prev_scope.is_some() && row.get::<_, i64>(2)? == 0;
+                let same = matches!(existing.kind,
+                    SyncOperationKind::SetField { field: name, value }
+                    if name == field && value == fields[index].1);
+                changed[index] = !pending && !same;
+            }
+        }
+        // Scope expansion must not resurrect a remotely deleted segment. On
+        // an ordinary edit, writing text first clears the tombstone.
+        if deleted {
+            if prev_scope.is_some() {
                 continue;
             }
-            if let Some(prev) = prev_scope {
-                record_local_field_change_if_absent_for_scope_expand(
-                    transaction,
-                    SyncEntityKind::TranscriptSegment,
-                    &entity_id,
-                    field,
-                    value,
-                    now_ms,
-                    prev,
-                )?;
-            } else {
-                record_local_field_change_if_changed_in_transaction(
-                    transaction,
-                    SyncEntityKind::TranscriptSegment,
-                    &entity_id,
-                    field,
-                    value,
-                    now_ms,
-                )?;
+            changed[0] = true;
+        }
+        for ((field, value), publish) in fields.into_iter().zip(changed) {
+            if !publish {
+                continue;
             }
+            record_local_change_in_transaction(
+                transaction,
+                kind,
+                &entity_id,
+                SyncOperationKind::SetField {
+                    field: field.to_owned(),
+                    value,
+                },
+                now_ms,
+                prev_scope,
+            )?;
         }
     }
     Ok(())
@@ -5268,6 +5269,46 @@ fn live_segment_entity_ids(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn segment_diff_preserves_clears_tombstones_and_pending_scope_fields() {
+        let db = Database::open_in_memory().unwrap();
+        db.with_rw_transaction(|tx| {
+            tx.execute("INSERT INTO sync_state (id, vault_id, device_id, preset) VALUES (1, 'v', 'd', ?1)",
+                [serde_json::to_string(&SyncPresetV1::Content)?])?;
+            let mut segment: TranscriptSegment = serde_json::from_value(serde_json::json!({
+                "id":"s", "text":"first", "start":0, "end":1, "isFinal":true, "translation":"old"
+            }))?;
+            let kind = entity_kind_json(SyncEntityKind::TranscriptSegment)?;
+            let write = |segment: &TranscriptSegment, prev: Option<&SyncScopeConfig>| {
+                record_transcript_segments_sync_in_transaction(tx, "h", std::slice::from_ref(segment), 10, prev)
+            };
+            let get = |field| load_entity_version(tx, &kind, "h::s", field);
+            write(&segment, None)?;
+            let text = get("text")?.unwrap();
+            let timing = get("timing")?.unwrap();
+            segment.translation = None;
+            write(&segment, None)?;
+            assert_eq!(get("text")?.unwrap(), text);
+            assert_eq!(get("timing")?.unwrap(), timing);
+            assert!(matches!(get("translation")?.unwrap().kind, SyncOperationKind::SetField { value:Value::Null, .. }));
+            assert!(get("speaker")?.is_none());
+            tx.execute("UPDATE sync_entity_versions SET applied_to_domain=0 WHERE entity_id='h::s' AND field_name='text'", [])?;
+            let prev = SyncScopeConfig { projects_and_history:false, ..Default::default() };
+            segment.text = "local".into();
+            write(&segment, Some(&prev))?;
+            assert_eq!(get("text")?.unwrap(), text);
+            record_transcript_segments_delete_in_transaction(tx, "h", 20)?;
+            write(&segment, Some(&prev))?;
+            assert!(get(DELETE_FIELD)?.is_some());
+            assert!(get("text")?.is_none());
+            write(&segment, None)?;
+            assert!(get(DELETE_FIELD)?.is_none());
+            assert!(get("translation")?.is_none());
+            assert!(matches!(get("text")?.unwrap().kind, SyncOperationKind::SetField {value,..} if value=="local"));
+            Ok(())
+        }).unwrap();
+    }
 
     #[test]
     fn segment_version_lookup_is_literal_and_uses_both_index_bounds() {
