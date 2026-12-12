@@ -2502,6 +2502,10 @@ fn measure_history_library_backup() {
     assert_eq!(backup.items.len(), 64);
     assert_eq!(backup.transcript_files.len(), 64);
     assert_eq!(backup.snapshot_files.len(), 192);
+    let start = std::time::Instant::now();
+    let prepared = crate::history_store::prepare_history_restore(&backup).unwrap();
+    println!("backup prepare restore={:?}", start.elapsed());
+    std::hint::black_box(prepared);
 }
 
 #[test]
