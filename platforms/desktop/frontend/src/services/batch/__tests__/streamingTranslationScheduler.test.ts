@@ -91,12 +91,14 @@ describe('StreamingTranslationScheduler', () => {
         expect.objectContaining({ id: 'seg-1' }),
         expect.objectContaining({ id: 'seg-6' }),
       ]),
-      undefined,
+      expect.any(Function),
       undefined,
       {
         cancelCheck: expect.any(Function),
         postProcessReplacements: undefined,
         priority: 'normal',
+        signal: expect.any(AbortSignal),
+        sourceLanguage: undefined,
       }
     );
 
@@ -104,10 +106,8 @@ describe('StreamingTranslationScheduler', () => {
     await scheduler.drain();
 
     expect(onBatchTranslated).toHaveBeenCalledTimes(1);
-    const translations = scheduler.getTranslations();
-    expect(translations.size).toBe(6);
-    expect(translations.get('seg-1')).toBe('Trans: Text 1');
-    expect(translations.get('seg-6')).toBe('Trans: Text 6');
+    expect(scheduler.getTranslation(createSegment('seg-1', 'Text 1'))).toBe('Trans: Text 1');
+    expect(scheduler.getTranslation(createSegment('seg-6', 'Text 6'))).toBe('Trans: Text 6');
   });
 
   it('flushes trailing segments on maxWaitMs timeout when queue length is below batchSize', async () => {
@@ -142,17 +142,19 @@ describe('StreamingTranslationScheduler', () => {
         expect.objectContaining({ id: 'seg-1' }),
         expect.objectContaining({ id: 'seg-2' }),
       ]),
-      undefined,
+      expect.any(Function),
       undefined,
       {
         cancelCheck: expect.any(Function),
         postProcessReplacements: undefined,
         priority: 'normal',
+        signal: expect.any(AbortSignal),
+        sourceLanguage: undefined,
       }
     );
   });
 
-  it('deduplicates segments re-pushed with identical IDs', async () => {
+  it('coalesces queued revisions and deduplicates repeated text', async () => {
     const mockTranslate = vi
       .fn()
       .mockImplementation(async (_cfg, segments: TranscriptSegment[]) => {
@@ -170,13 +172,14 @@ describe('StreamingTranslationScheduler', () => {
 
     scheduler.push(createSegment('seg-1', 'Hello'));
     scheduler.push(createSegment('seg-1', 'Hello')); // duplicate
-    scheduler.push(createSegment('seg-1', 'Hello Changed')); // duplicate id
+    scheduler.push(createSegment('seg-1', 'Hello Changed')); // revision before dispatch
 
     expect(scheduler.queueLength).toBe(1);
 
     await scheduler.drain();
     expect(mockTranslate).toHaveBeenCalledTimes(1);
-    expect(mockTranslate.mock.calls[0][1]).toHaveLength(1);
+    expect(mockTranslate.mock.calls[0][1]).toEqual([createSegment('seg-1', 'Hello Changed')]);
+    expect(scheduler.getTranslation(createSegment('seg-1', 'Hello'))).toBeUndefined();
   });
 
   it('enforces maxConcurrency (capping active in-flight requests at 2)', async () => {
@@ -222,6 +225,118 @@ describe('StreamingTranslationScheduler', () => {
 
     expect(scheduler.activeConcurrencyCount).toBe(0);
     expect(scheduler.queueLength).toBe(0);
+  });
+
+  it('ignores late results for a segment revised after dispatch', async () => {
+    const old = Promise.withResolvers<{ id: string; translation: string }[]>();
+    const onBatchTranslated = vi.fn();
+    const scheduler = new StreamingTranslationScheduler({
+      config: mockConfig,
+      targetLanguage: 'zh',
+      batchSize: 1,
+      onBatchTranslated,
+      isCancelRequested: () => false,
+      translationService: {
+        translateSegmentsWithConfig: vi
+          .fn()
+          .mockReturnValueOnce(old.promise)
+          .mockResolvedValueOnce([{ id: 'seg', translation: 'new translation' }]),
+      },
+    });
+    const revised = createSegment('seg', 'Revised');
+    scheduler.push(createSegment('seg', 'Original'));
+    scheduler.push({ ...revised, isFinal: false });
+    scheduler.push(revised);
+    await vi.advanceTimersByTimeAsync(0);
+    old.resolve([{ id: 'seg', translation: 'old translation' }]);
+    await scheduler.drain();
+
+    expect(onBatchTranslated).toHaveBeenCalledExactlyOnceWith([
+      { id: 'seg', translation: 'new translation' },
+    ]);
+    expect(scheduler.getTranslation(revised)).toBe('new translation');
+  });
+
+  it('publishes streamed translations before the request resolves and skips duplicate final results', async () => {
+    const response = Promise.withResolvers<{ id: string; translation: string }[]>();
+    const onBatchTranslated = vi.fn();
+    let onChunk:
+      | ((items: { id: string; translation: string }[]) => void | Promise<void>)
+      | undefined;
+    const scheduler = new StreamingTranslationScheduler({
+      config: mockConfig,
+      targetLanguage: 'zh',
+      batchSize: 1,
+      onBatchTranslated,
+      isCancelRequested: () => false,
+      translationService: {
+        translateSegmentsWithConfig: vi.fn((_config, _segments, callback) => {
+          onChunk = callback;
+          return response.promise;
+        }),
+      },
+    });
+    const segment = createSegment('seg', 'Hello');
+
+    scheduler.push(segment);
+    await onChunk?.([{ id: 'seg', translation: '你好' }]);
+
+    expect(scheduler.getTranslation(segment)).toBe('你好');
+    expect(onBatchTranslated).toHaveBeenCalledExactlyOnceWith([{ id: 'seg', translation: '你好' }]);
+
+    response.resolve([{ id: 'seg', translation: '你好' }]);
+    await scheduler.drain();
+
+    expect(onBatchTranslated).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a defensive snapshot when callers mutate and repush a segment', async () => {
+    const mockTranslate = vi.fn().mockImplementation(async (_config, segments) =>
+      segments.map((segment: TranscriptSegment) => ({
+        id: segment.id,
+        translation: `Translated: ${segment.text}`,
+      }))
+    );
+    const scheduler = new StreamingTranslationScheduler({
+      config: mockConfig,
+      targetLanguage: 'zh',
+      batchSize: 6,
+      onBatchTranslated: vi.fn(),
+      isCancelRequested: () => false,
+      translationService: { translateSegmentsWithConfig: mockTranslate },
+    });
+    const segment = createSegment('seg', 'Original');
+
+    scheduler.push(segment);
+    segment.text = 'Revised';
+    scheduler.push(segment);
+    await scheduler.drain();
+
+    expect(mockTranslate.mock.calls[0][1]).toEqual([createSegment('seg', 'Revised')]);
+    expect(scheduler.getTranslation(createSegment('seg', 'Original'))).toBeUndefined();
+  });
+
+  it('discards in-flight results after cancellation', async () => {
+    const result = Promise.withResolvers<{ id: string; translation: string }[]>();
+    const onBatchTranslated = vi.fn();
+    const translate = vi.fn().mockReturnValue(result.promise);
+    const scheduler = new StreamingTranslationScheduler({
+      config: mockConfig,
+      targetLanguage: 'zh',
+      batchSize: 1,
+      onBatchTranslated,
+      isCancelRequested: () => false,
+      translationService: { translateSegmentsWithConfig: translate },
+    });
+    const segment = createSegment('seg', 'Hello');
+    scheduler.push(segment);
+    scheduler.cancel();
+    result.resolve([{ id: 'seg', translation: 'late result' }]);
+    await scheduler.drain();
+
+    expect(translate.mock.calls[0][4].signal.aborted).toBe(true);
+    expect(onBatchTranslated).not.toHaveBeenCalled();
+    expect(scheduler.getTranslation(segment)).toBeUndefined();
   });
 
   it('trips circuit breaker after 3 consecutive failures without rejecting drain()', async () => {

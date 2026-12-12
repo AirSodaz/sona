@@ -111,6 +111,7 @@ describe('taskProjectContext', () => {
         projectId: 'proj-batch',
         pipelineSnapshot: batchSnapshot,
         source: 'batchQueue',
+        batchItem: expect.objectContaining({ id: 'batch-1' }),
       });
 
       expect(resolveTaskProjectContext({ sessionId: 'hist-sess' })).toEqual({
@@ -158,6 +159,7 @@ describe('taskProjectContext', () => {
         projectId: null,
         pipelineSnapshot: undefined,
         source: 'batchQueue',
+        batchItem: expect.objectContaining({ id: 'batch-inbox' }),
       });
 
       expect(resolveTaskProjectContext({ historyId: 'current', fallbackToActive: false })).toEqual({
