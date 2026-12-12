@@ -53,6 +53,7 @@ Desktop history requests flow from [historyService.ts](../platforms/desktop/fron
 
 | Concern | Source and next hop |
 | --- | --- |
+| Workspace search | [workspace_query.rs](../core/src/history/workspace_query.rs) shares per-scalar normalization between the SQLite predicate and UTF-16 highlight ranges. `measure_history_workspace_search` covers missing, rare, common and preview matches. |
 | Queries and pagination | `HistoryQueryService` in [query_service.rs](../application/src/history/query_service.rs), [Core query repository](../core/src/history/query_repository.rs), then [SQLite workspace queries](../adapters/sqlite/src/history_store/workspace.rs). |
 | Validated mutations and transcript edits | `HistoryMutationService` in [mutation_service.rs](../application/src/history/mutation_service.rs), [Core mutation repository](../core/src/history/mutation_repository.rs), then [SQLite store](../adapters/sqlite/src/history_store/store.rs). |
 | Transcript payload normalization | [row_map.rs](../adapters/sqlite/src/history_store/row_map.rs) `decode_stored_segments` reads typed rows directly, falling back to legacy field repair in [transcript_payload.rs](../core/src/history/transcript_payload.rs). Edit operations live in [transcript_edit.rs](../core/src/history/transcript_edit.rs). |

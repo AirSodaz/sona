@@ -263,61 +263,66 @@ struct WorkspaceMatchRange {
 }
 
 pub fn normalize_workspace_search_text(value: &str) -> NormalizedSearchText {
-    let mut normalized = String::new();
-    let mut raw_segments: Vec<NormalizedRawSegment> = Vec::new();
-    let mut raw_utf16_offset = 0;
+    let mut raw_segments = Vec::new();
+    let text = normalize_field(value, Some(&mut raw_segments));
+    NormalizedSearchText { text, raw_segments }
+}
 
-    for (raw_start, char) in value.char_indices() {
-        let raw_end = raw_start + char.len_utf8();
-        let raw_utf16_start = raw_utf16_offset;
-        raw_utf16_offset += char.len_utf16();
-        let raw_utf16_end = raw_utf16_offset;
-        let nfkc = char.to_string().nfkc().collect::<String>();
-        for normalized_char in nfkc
-            .chars()
+// Preserve per-scalar NFKC: composing adjacent scalars would change both
+// legacy matching and the UTF-16 offsets used by the frontend.
+fn fold_search_char(ch: char, mut emit: impl FnMut(char)) {
+    match ch {
+        ch if ch.is_ascii() => emit(ch.to_ascii_lowercase()),
+        // Unified ideographs are already normalized (unlike compatibility ideographs).
+        '\u{4e00}'..='\u{9fff}' => emit(ch),
+        _ => ch
+            .nfkc()
             .map(map_compatibility_char)
-            .flat_map(|mapped| mapped.to_lowercase())
-        {
-            if normalized_char.is_whitespace() {
+            .flat_map(char::to_lowercase)
+            .for_each(emit),
+    }
+}
+
+fn normalize_field(value: &str, mut spans: Option<&mut Vec<NormalizedRawSegment>>) -> String {
+    let mut normalized = String::with_capacity(value.len());
+    let mut utf16_start = 0;
+    for (byte_start, ch) in value.char_indices() {
+        let byte_end = byte_start + ch.len_utf8();
+        let utf16_end = utf16_start + ch.len_utf16();
+        fold_search_char(ch, |folded| {
+            if folded.is_whitespace() {
                 if normalized.is_empty() {
-                    continue;
+                    return;
                 }
                 if normalized.ends_with(' ') {
-                    if let Some(last) = raw_segments.last_mut() {
-                        last.byte_end = raw_end;
-                        last.utf16_end = raw_utf16_end;
+                    if let Some(last) = spans.as_deref_mut().and_then(|v| v.last_mut()) {
+                        last.byte_end = byte_end;
+                        last.utf16_end = utf16_end;
                     }
-                    continue;
+                    return;
                 }
                 normalized.push(' ');
-                raw_segments.push(NormalizedRawSegment {
-                    byte_start: raw_start,
-                    byte_end: raw_end,
-                    utf16_start: raw_utf16_start,
-                    utf16_end: raw_utf16_end,
-                });
-                continue;
+            } else {
+                normalized.push(folded);
             }
-
-            normalized.push(normalized_char);
-            raw_segments.push(NormalizedRawSegment {
-                byte_start: raw_start,
-                byte_end: raw_end,
-                utf16_start: raw_utf16_start,
-                utf16_end: raw_utf16_end,
-            });
-        }
+            if let Some(spans) = spans.as_deref_mut() {
+                spans.push(NormalizedRawSegment {
+                    byte_start,
+                    byte_end,
+                    utf16_start,
+                    utf16_end,
+                });
+            }
+        });
+        utf16_start = utf16_end;
     }
-
     if normalized.ends_with(' ') {
         normalized.pop();
-        raw_segments.pop();
+        if let Some(spans) = spans {
+            spans.pop();
+        }
     }
-
-    NormalizedSearchText {
-        text: normalized,
-        raw_segments,
-    }
+    normalized
 }
 
 fn map_compatibility_char(value: char) -> char {
@@ -456,9 +461,12 @@ pub fn workspace_search_fields_match(
     search_content: &str,
     normalized_query: &str,
 ) -> bool {
-    find_match_range(title, normalized_query).is_some()
-        || find_match_range(preview_text, normalized_query).is_some()
-        || find_match_range(search_content, normalized_query).is_some()
+    // The SQLite predicate runs over the whole library. Only the returned
+    // page needs raw byte and UTF-16 positions for snippets.
+    !normalized_query.is_empty()
+        && [title, preview_text, search_content]
+            .into_iter()
+            .any(|value| normalize_field(value, None).contains(normalized_query))
 }
 
 pub fn workspace_title_sort_key(value: &str) -> String {
@@ -470,29 +478,21 @@ pub fn workspace_item_search_match(
     normalized_query: &str,
 ) -> Option<HistoryWorkspaceItemSearchMatch> {
     let title_match = find_match_range(&item.title, normalized_query);
-    let preview_match = find_match_range(&item.preview_text, normalized_query);
-    let search_content_match = find_match_range(&item.search_content, normalized_query);
-
-    if title_match.is_none() && preview_match.is_none() && search_content_match.is_none() {
-        return None;
-    }
-
+    // Titles take priority for the match label, but preview text wins for
+    // the snippet. Never scan a long transcript when its preview matched.
+    let (source_text, display_range, field) =
+        if let Some(range) = find_match_range(&item.preview_text, normalized_query) {
+            (item.preview_text.as_str(), range, "previewText")
+        } else if let Some(range) = find_match_range(&item.search_content, normalized_query) {
+            (item.search_content.as_str(), range, "searchContent")
+        } else {
+            (item.title.as_str(), title_match.clone()?, "title")
+        };
     let matched_field = if title_match.is_some() {
         "title"
-    } else if preview_match.is_some() {
-        "previewText"
     } else {
-        "searchContent"
+        field
     };
-
-    let (source_text, display_range) = if let Some(range) = preview_match.clone() {
-        (item.preview_text.as_str(), range)
-    } else if let Some(range) = search_content_match.clone() {
-        (item.search_content.as_str(), range)
-    } else {
-        (item.title.as_str(), title_match.clone()?)
-    };
-
     Some(HistoryWorkspaceItemSearchMatch {
         matched_field: matched_field.to_string(),
         title_match: title_match.map(|range| range.display_range),

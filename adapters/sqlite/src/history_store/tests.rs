@@ -2603,3 +2603,57 @@ fn backup_streams_legacy_rows_in_item_and_snapshot_order_and_rejects_invalid_doc
         Ok(())
     }).unwrap();
 }
+
+#[test]
+#[ignore = "manual workspace search latency on a multi-megabyte transcript library"]
+fn measure_history_workspace_search() {
+    let root = tempdir().unwrap();
+    let store =
+        SqliteHistoryStore::with_db(root.path().to_owned(), Database::open_in_memory().unwrap());
+    store.ensure_ready().unwrap();
+    let plain = "A meeting with  multiple speakers about speech recognition. ".repeat(250);
+    let mixed = "语音识别。 Sona， speech recognition and multilingual text. ".repeat(250);
+    store
+        .get_db()
+        .unwrap()
+        .with_rw_transaction(|tx| {
+            let mut insert = tx.prepare(
+                "INSERT INTO history_items(id,timestamp,title,preview_text,search_content)
+             VALUES(?1,?2,'Meeting','Speech',?3)",
+            )?;
+            for i in 0..256 {
+                let text = if i % 2 == 0 { &plain } else { &mixed };
+                let suffix = if i % 16 == 0 { " ＡＢＣ marker" } else { "" };
+                insert.execute(rusqlite::params![
+                    format!("h{i}"),
+                    i,
+                    format!("{text}{suffix}")
+                ])?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    for (query, count) in [
+        ("not present", 0),
+        ("abc marker", 16),
+        ("recognition", 256),
+        ("speech", 256),
+    ] {
+        let start = std::time::Instant::now();
+        let result = store
+            .query_workspace(HistoryWorkspaceQueryRequest {
+                scope: HistoryWorkspaceScope::All,
+                query: query.to_string(),
+                filter_type: HistoryWorkspaceFilterType::All,
+                date_filter: HistoryWorkspaceDateFilter::All,
+                sort_order: HistoryWorkspaceSortOrder::Newest,
+                limit: 20,
+                offset: 0,
+            })
+            .unwrap();
+        println!("{query} {count} elapsed={:?}", start.elapsed());
+        assert_eq!(result.filtered_item_count, count);
+        assert_eq!(result.filtered_items.len(), count.min(20));
+        assert!(result.search_match_by_item_id.values().all(Option::is_some));
+    }
+}

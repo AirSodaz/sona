@@ -178,3 +178,49 @@ fn test_thresholds() -> HistoryWorkspaceDateFilterThresholds {
         month_start_millis: 100,
     }
 }
+
+#[test]
+fn workspace_fast_paths_preserve_scalar_nfkc_and_utf16_spans() {
+    for ch in ('\0'..='\u{7f}').chain('\u{4e00}'..='\u{9fff}') {
+        let expected: String = ch
+            .to_string()
+            .nfkc()
+            .map(map_compatibility_char)
+            .flat_map(char::to_lowercase)
+            .collect();
+        let mut actual = String::new();
+        fold_search_char(ch, |c| actual.push(c));
+        assert_eq!(actual, expected);
+    }
+    let value = "  \u{1f600}\u{fb03}\t \u{3000}\u{ff21}\u{3002}\u{0130}e\u{301} ";
+    let normalized = normalize_workspace_search_text(value);
+    assert_eq!(normalized.text, "\u{1f600}ffi a.i\u{307}e\u{301}");
+    assert_eq!(normalize_field(value, None), normalized.text);
+    assert_eq!(
+        normalized.raw_segments.len(),
+        normalized.text.chars().count()
+    );
+    let range = find_match_range(value, "fi a").unwrap();
+    assert_eq!(
+        &value[range.byte_start..range.byte_end],
+        "\u{fb03}\t \u{3000}\u{ff21}"
+    );
+    assert_eq!(
+        range.display_range,
+        HistoryWorkspaceSearchRange { start: 4, end: 9 }
+    );
+    for query in [
+        "fi a",
+        "a.",
+        "\u{1f600}",
+        "\u{e9}",
+        "e\u{301}",
+        "",
+        "absent",
+    ] {
+        assert_eq!(
+            workspace_search_fields_match("", "", value, query),
+            find_match_range(value, query).is_some()
+        );
+    }
+}
