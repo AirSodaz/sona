@@ -1,5 +1,8 @@
+mod transcript_batch;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use transcript_batch::TranscriptBatch;
 
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::Value;
@@ -1284,8 +1287,9 @@ fn materialize_newly_enabled_remote_versions(
         )
     });
     let mut tracker = DictionaryReconcileTracker::default();
+    let mut transcripts = TranscriptBatch::default();
     for op in ops_to_apply {
-        if apply_domain_operation(transaction, &op)? {
+        if transcripts.apply(transaction, &op)? {
             tracker.record(&op);
             let kind_json = entity_kind_json(op.entity.kind)?;
             let field_name = operation_field(&op.kind);
@@ -1297,6 +1301,7 @@ fn materialize_newly_enabled_remote_versions(
             )?;
         }
     }
+    transcripts.flush(transaction)?;
     reconcile_dictionary_after_remote_apply(
         transaction,
         &tracker,
@@ -2914,7 +2919,7 @@ fn apply_remote_segment_in_transaction(
         return Ok(SyncRemoteApplyResult::default());
     }
 
-    let mut ordered_operations = segment.operations.clone();
+    let mut ordered_operations = segment.operations.iter().collect::<Vec<_>>();
     ordered_operations.sort_by_key(|operation| {
         (
             entity_dependency_rank(operation.entity.kind),
@@ -2923,13 +2928,14 @@ fn apply_remote_segment_in_transaction(
     });
 
     let mut result = SyncRemoteApplyResult::default();
+    let mut transcripts = TranscriptBatch::default();
     for operation in ordered_operations {
         if operation.source_sequence == 0 {
             return Err(DatabaseError::Internal(
                 "Invalid sync operation: remote source sequence must be positive.".to_string(),
             ));
         }
-        validate_operation(&operation)
+        validate_operation(operation)
             .map_err(|error| DatabaseError::Internal(error.to_string()))?;
 
         let is_banned_local_field = matches!(
@@ -2946,7 +2952,7 @@ fn apply_remote_segment_in_transaction(
         }
 
         if explicit_scope.is_none()
-            && !operation_allowed_incoming(configured_preset, &operation)
+            && !operation_allowed_incoming(configured_preset, operation)
             && !(operation.entity.kind == SyncEntityKind::CredentialProfile
                 && operation.kind.field() == Some("envelope"))
             && !matches!(operation.kind, SyncOperationKind::DeleteEntity)
@@ -2958,7 +2964,7 @@ fn apply_remote_segment_in_transaction(
             )));
         }
 
-        let supported_known_field = operation_allowed_incoming(SyncPresetV1::Full, &operation)
+        let supported_known_field = operation_allowed_incoming(SyncPresetV1::Full, operation)
             || (operation.entity.kind == SyncEntityKind::CredentialProfile
                 && operation.kind.field() == Some("envelope"));
         if !supported_known_field && !matches!(operation.kind, SyncOperationKind::DeleteEntity) {
@@ -2972,9 +2978,9 @@ fn apply_remote_segment_in_transaction(
         }
 
         let apply_to_domain = if explicit_scope.is_some() {
-            operation_allowed_for_scope(&configured_scope, &operation)
+            operation_allowed_for_scope(&configured_scope, operation)
         } else {
-            operation_allowed_incoming(configured_preset, &operation)
+            operation_allowed_incoming(configured_preset, operation)
                 || (matches!(operation.kind, SyncOperationKind::DeleteEntity)
                     && preset_allows(configured_preset, operation.entity.kind))
         };
@@ -2982,16 +2988,18 @@ fn apply_remote_segment_in_transaction(
         let entity_kind = entity_kind_json(operation.entity.kind)?;
         let domain_changed = apply_merged_remote_operation(
             transaction,
-            &operation,
+            operation,
             &entity_kind,
             apply_to_domain,
             &mut result,
+            &mut transcripts,
         )?;
         if domain_changed {
             result.applied_operation_count += 1;
-            tracker.record(&operation);
+            tracker.record(operation);
         }
     }
+    transcripts.flush(transaction)?;
     observe_remote_clocks(transaction, &segment.operations, local_now_ms)?;
     transaction.execute(
         "INSERT INTO sync_device_cursors (device_id, sequence, cipher_hash)
@@ -3065,6 +3073,7 @@ fn apply_merged_remote_operation(
     entity_kind: &str,
     apply_to_domain: bool,
     result: &mut SyncRemoteApplyResult,
+    transcripts: &mut TranscriptBatch,
 ) -> Result<bool, DatabaseError> {
     match &operation.kind {
         SyncOperationKind::SetField { field, .. } => {
@@ -3148,7 +3157,7 @@ fn apply_merged_remote_operation(
             }
             let winner_is_incoming = resurrecting || winner == *operation;
             let applied_domain = if apply_to_domain && winner_is_incoming {
-                apply_domain_operation(transaction, &winner)?
+                transcripts.apply(transaction, &winner)?
             } else if !winner_is_incoming {
                 current_applied_to_domain.unwrap_or(apply_to_domain)
             } else {
@@ -3224,6 +3233,7 @@ fn apply_merged_remote_operation(
                         [beaten_op_id],
                     )?;
                     if apply_to_domain {
+                        transcripts.flush(transaction)?;
                         clear_beaten_domain_field(
                             transaction,
                             operation.entity.kind,
@@ -3251,7 +3261,7 @@ fn apply_merged_remote_operation(
             }
 
             if apply_to_domain {
-                let _ = apply_domain_operation(transaction, operation)?;
+                let _ = transcripts.apply(transaction, operation)?;
             }
             transaction.execute(
                 "DELETE FROM sync_entity_versions
@@ -3478,23 +3488,24 @@ fn upsert_entity_version(
     applied_to_domain: bool,
     published: bool,
 ) -> Result<(), DatabaseError> {
-    transaction.execute(
-        "INSERT INTO sync_entity_versions (
+    transaction
+        .prepare_cached(
+            "INSERT INTO sync_entity_versions (
             entity_kind, entity_id, field_name, operation_json, applied_to_domain, published
          ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT(entity_kind, entity_id, field_name) DO UPDATE SET
             operation_json = excluded.operation_json,
             applied_to_domain = excluded.applied_to_domain,
             published = excluded.published",
-        params![
+        )?
+        .execute(params![
             entity_kind,
             operation.entity.id,
             field_name,
             serde_json::to_string(operation)?,
             i64::from(applied_to_domain),
             i64::from(published),
-        ],
-    )?;
+        ])?;
     Ok(())
 }
 
@@ -4261,9 +4272,10 @@ fn materialize_pending_child_operations(
             })?
             .collect::<Result<Vec<_>, _>>()?;
         drop(stmt);
+        let mut transcripts = TranscriptBatch::default();
         for (entity_id, field_name, op_json) in rows {
             let op: SyncOperation = serde_json::from_str(&op_json)?;
-            if apply_domain_operation(transaction, &op)? {
+            if transcripts.apply(transaction, &op)? {
                 transaction.execute(
                     "UPDATE sync_entity_versions
                      SET applied_to_domain = 1
@@ -4272,6 +4284,7 @@ fn materialize_pending_child_operations(
                 )?;
             }
         }
+        transcripts.flush(transaction)?;
     }
     Ok(())
 }
@@ -5018,6 +5031,19 @@ fn apply_transcript_segment_field(
         segments.push(created);
     }
 
+    segments = order_by_stored_version(transaction, history_id, segments)?;
+    write_transcript(transaction, history_id, &serde_json::to_string(&segments)?)?;
+    if let Ok(normalized) = normalize_history_transcript_segments(Value::Array(segments)) {
+        write_search_content(transaction, history_id, &normalized.search_content)?;
+    }
+    Ok(true)
+}
+
+fn order_by_stored_version(
+    transaction: &Transaction<'_>,
+    history_id: &str,
+    mut segments: Vec<Value>,
+) -> Result<Vec<Value>, DatabaseError> {
     if let Some(order_op) = load_entity_version(
         transaction,
         &entity_kind_json(SyncEntityKind::HistoryTranscript)?,
@@ -5036,19 +5062,32 @@ fn apply_transcript_segment_field(
         segments = reorder_transcript_json_segments(segments, &order_ids);
     }
 
-    let encoded = serde_json::to_string(&segments)?;
+    Ok(segments)
+}
+
+fn write_transcript(
+    transaction: &Transaction<'_>,
+    history_id: &str,
+    encoded: &str,
+) -> Result<(), DatabaseError> {
     transaction.execute(
         "INSERT INTO history_transcripts (history_id, segments) VALUES (?1, ?2)
          ON CONFLICT(history_id) DO UPDATE SET segments = excluded.segments",
         params![history_id, encoded],
     )?;
-    if let Ok(normalized) = normalize_history_transcript_segments(Value::Array(segments)) {
-        transaction.execute(
-            "UPDATE history_items SET search_content = ?1 WHERE id = ?2",
-            params![normalized.search_content, history_id],
-        )?;
-    }
-    Ok(true)
+    Ok(())
+}
+
+fn write_search_content(
+    transaction: &Transaction<'_>,
+    history_id: &str,
+    text: &str,
+) -> Result<(), DatabaseError> {
+    transaction.execute(
+        "UPDATE history_items SET search_content = ?1 WHERE id = ?2 AND search_content != ?1",
+        params![text, history_id],
+    )?;
+    Ok(())
 }
 
 fn segment_timing_sync_value(segment: &TranscriptSegment) -> Value {
