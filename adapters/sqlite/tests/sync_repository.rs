@@ -5731,3 +5731,59 @@ fn measure_remote_late_projects() {
         .unwrap();
     }
 }
+
+#[test]
+fn late_project_retries_do_not_rewrite_unrelated_inbox_rows() {
+    let (db, sync) = remote_edit_fixture(1);
+    db.with_rw_transaction(|tx| {
+        tx.execute_batch(
+            "INSERT INTO projects (id, name, created_at, updated_at) VALUES ('old','old',0,0);
+            UPDATE history_items SET project_id = 'old' WHERE id = 'h';
+            CREATE TABLE project_writes (n INTEGER);
+            INSERT INTO project_writes VALUES (0);
+            CREATE TRIGGER count_project_writes AFTER UPDATE OF project_id ON history_items
+            BEGIN UPDATE project_writes SET n=n+1; END;",
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let link = field_operation(
+        "link",
+        "remote",
+        2,
+        SyncEntityKind::HistoryItem,
+        "h",
+        "projectId",
+        json!("late"),
+    );
+    sync.apply_remote_segment(&remote_edits(2, vec![link]))
+        .unwrap();
+    let check = |name: Option<&str>, writes: i64, applied: i64| {
+        db.with_connection(|conn| {
+            let state: (Option<String>,i64,i64) = conn.query_row(
+                "SELECT h.project_id, w.n, v.applied_to_domain FROM history_items h, project_writes w, sync_entity_versions v
+                 WHERE h.id='h' AND v.entity_id='h' AND v.field_name='projectId'", [],
+                |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)))?;
+            assert_eq!(state, (name.map(str::to_owned), writes, applied));
+            Ok(())
+        }).unwrap();
+    };
+    check(None, 1, 0);
+    for (seq, id) in [(3, "unrelated"), (4, "late")] {
+        let project = field_operation(
+            id,
+            "remote",
+            seq,
+            SyncEntityKind::Project,
+            id,
+            "name",
+            json!(id),
+        );
+        sync.apply_remote_segment(&remote_edits(seq, vec![project]))
+            .unwrap();
+        if seq == 3 {
+            check(None, 1, 0);
+        }
+    }
+    check(Some("late"), 2, 1);
+}

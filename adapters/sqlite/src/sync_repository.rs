@@ -4320,10 +4320,9 @@ fn apply_history_item_field(
     field: &str,
     value: &Value,
 ) -> Result<bool, DatabaseError> {
-    let inserted = transaction.execute(
-        "INSERT OR IGNORE INTO history_items (id, timestamp) VALUES (?1, 0)",
-        [entity_id],
-    )?;
+    let inserted = transaction
+        .prepare_cached("INSERT OR IGNORE INTO history_items (id, timestamp) VALUES (?1, 0)")?
+        .execute([entity_id])?;
     if inserted > 0 {
         for kind in [
             SyncEntityKind::HistoryTranscript,
@@ -4337,32 +4336,30 @@ fn apply_history_item_field(
     if field == "projectId" {
         let project_id = value.as_str().filter(|pid| !pid.is_empty());
         if let Some(pid) = project_id {
-            let project_exists: bool = transaction.query_row(
-                "SELECT EXISTS(SELECT 1 FROM projects WHERE id = ?1)",
-                [pid],
-                |row| row.get(0),
-            )?;
+            // A late project retries all pending links. Keep tombstone handling
+            // for other missing projects, but do not rewrite existing inbox rows.
+            let project_exists: bool = transaction
+                .prepare_cached("SELECT EXISTS(SELECT 1 FROM projects WHERE id = ?1)")?
+                .query_row([pid], |row| row.get(0))?;
             if !project_exists {
-                transaction.execute(
-                    "UPDATE history_items SET project_id = NULL WHERE id = ?1",
-                    [entity_id],
-                )?;
+                transaction.prepare_cached(
+                    "UPDATE history_items SET project_id = NULL WHERE id = ?1 AND project_id IS NOT NULL",
+                )?.execute([entity_id])?;
                 let project_kind = entity_kind_json(SyncEntityKind::Project)?;
-                let project_deleted: bool = transaction.query_row(
-                    "SELECT EXISTS(
+                let project_deleted: bool = transaction
+                    .prepare_cached(
+                        "SELECT EXISTS(
                         SELECT 1 FROM sync_entity_versions
                         WHERE entity_kind = ?1 AND entity_id = ?2 AND field_name = ?3
                     )",
-                    params![project_kind, pid, DELETE_FIELD],
-                    |row| row.get(0),
-                )?;
+                    )?
+                    .query_row(params![project_kind, pid, DELETE_FIELD], |row| row.get(0))?;
                 return Ok(project_deleted);
             }
         }
-        transaction.execute(
-            "UPDATE history_items SET project_id = ?1 WHERE id = ?2",
-            params![project_id, entity_id],
-        )?;
+        transaction
+            .prepare_cached("UPDATE history_items SET project_id = ?1 WHERE id = ?2")?
+            .execute(params![project_id, entity_id])?;
         return Ok(true);
     }
     let column = match field {
