@@ -38,7 +38,7 @@ use sona_core::history_store::{HistoryStore, HistoryStoreError};
 use sona_core::ports::fs::{FileSystemError, FileSystemOperation};
 use sona_core::ports::time::{ClockError, ClockPort};
 use sona_core::sync::SyncEntityKind;
-use sona_core::transcription::transcript::TranscriptSegment;
+use sona_core::transcription::transcript::{TranscriptSegment, normalize_transcript_segments};
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs;
@@ -51,7 +51,8 @@ use std::time::UNIX_EPOCH;
 
 use super::lock::acquire_history_file_lock;
 use super::row_map::{
-    apply_history_item_updates, history_store_mutation_error, map_row_to_item, validate_id,
+    apply_history_item_updates, decode_stored_segments, history_store_mutation_error,
+    map_row_to_item, validate_id,
 };
 use super::sql::{
     history_select_columns, insert_history_item_row, new_history_item_generated_values,
@@ -1532,10 +1533,7 @@ where
             let mut rows = stmt.query([history_id])?;
             if let Some(row) = rows.next()? {
                 let segments_str: String = row.get(0)?;
-                let parsed_val: Value = serde_json::from_str(&segments_str)?;
-                let normalized = normalize_history_transcript_segments(parsed_val)
-                    .map_err(|error| DatabaseError::Internal(error.to_string()))?;
-                Ok(Some(normalized.segments))
+                Ok(Some(decode_stored_segments(&segments_str)?))
             } else {
                 let exists: bool = conn.query_row(
                     "SELECT EXISTS(SELECT 1 FROM history_items WHERE id = ?1)",
@@ -1602,8 +1600,7 @@ where
         segments: Vec<TranscriptSegment>,
     ) -> Result<TranscriptSnapshotMetadata, HistoryMutationError> {
         validate_id(history_id, "History ID").map_err(DatabaseError::Internal)?;
-        let normalized_transcript = canonicalize_history_transcript_segments(segments);
-        let parsed_segments = normalized_transcript.segments;
+        let parsed_segments = normalize_transcript_segments(segments);
 
         let created_at = self.mutation_now_ms()?;
         let metadata = TranscriptSnapshotMetadata {
@@ -1658,7 +1655,7 @@ where
         reason: Option<TranscriptSnapshotReason>,
     ) -> Result<HistoryCommitTranscriptEditResult, HistoryMutationError> {
         validate_id(history_id, "History ID").map_err(DatabaseError::Internal)?;
-        let base_segments = canonicalize_history_transcript_segments(base_segments).segments;
+        let base_segments = normalize_transcript_segments(base_segments);
         let edited_transcript = canonicalize_history_transcript_segments(edited_segments);
         let now_ms = self.mutation_now_ms()?;
         let snapshot_reason = reason.unwrap_or(TranscriptSnapshotReason::ManualEdit);
@@ -1681,12 +1678,7 @@ where
                 let value =
                     statement.query_row([history_id], |row| row.get::<_, Option<String>>(0));
                 match value {
-                    Ok(Some(value)) => {
-                        let parsed: Value = serde_json::from_str(&value)?;
-                        normalize_history_transcript_segments(parsed)
-                            .map_err(|error| DatabaseError::Internal(error.to_string()))?
-                            .segments
-                    }
+                    Ok(Some(value)) => decode_stored_segments(&value)?,
                     Ok(None) => Vec::new(),
                     Err(rusqlite::Error::QueryReturnedNoRows) => {
                         return Err(DatabaseError::NotFoundError(format!(
@@ -1852,11 +1844,6 @@ where
                     _ => TranscriptSnapshotReason::Polish,
                 };
 
-                let parsed_val: Value = serde_json::from_str(&segments_str)?;
-
-                let normalized = normalize_history_transcript_segments(parsed_val)
-                    .map_err(|error| DatabaseError::Internal(error.to_string()))?;
-
                 let metadata = TranscriptSnapshotMetadata {
                     id: snapshot_id.to_string(),
                     history_id: history_id.to_string(),
@@ -1867,7 +1854,7 @@ where
 
                 Ok(Some(TranscriptSnapshotRecord {
                     metadata,
-                    segments: normalized.segments,
+                    segments: decode_stored_segments(&segments_str)?,
                 }))
             } else {
                 Ok(None)

@@ -2330,3 +2330,30 @@ fn history_sync_skips_excluded_writes_and_seeds_retained_snapshots_on_expansion(
         TRANSCRIPT_SNAPSHOT_RETENTION_LIMIT
     );
 }
+
+#[test]
+fn stored_segment_fast_path_matches_value_normalization_and_legacy_errors() {
+    for json in [
+        "[]",
+        r#"[{"id":"a","text":"Hi!","start":-1.0,"end":1.25,"isFinal":false,"tokens":["Hi","!"],"timestamps":[0.123456789,0.99],"durations":[0.5,0.1],"translation":"你好"}]"#,
+        r#"[{"id":"s","text":"one","start":1,"end":4,"isFinal":true,"timing":{"level":"token","source":"model","units":[{"text":"one","start":0.01,"end":5}]},"speaker":{"id":"p","label":"Pat","kind":"known","score":0.73}}]"#,
+        r#"[{"text":"legacy","start":2.0},{"id":null,"text":12,"isFinal":null}]"#,
+        r#"[{"text":"duplicate","text":"last","id":"id","start":0,"end":1,"isFinal":true}]"#,
+    ] {
+        let expected =
+            normalize_history_transcript_segments(serde_json::from_str(json).unwrap()).unwrap();
+        assert_eq!(decode_stored_segments(json).unwrap(), expected.segments);
+    }
+    assert!(matches!(
+        decode_stored_segments("["),
+        Err(DatabaseError::SerializationError(_))
+    ));
+    for json in ["{}", "[{},null]", r#"[{"timestamps":42}]"#] {
+        let expected = normalize_history_transcript_segments(serde_json::from_str(json).unwrap())
+            .err()
+            .unwrap();
+        assert!(
+            matches!(decode_stored_segments(json),Err(DatabaseError::Internal(reason)) if reason == expected.to_string())
+        );
+    }
+}
