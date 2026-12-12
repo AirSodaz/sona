@@ -4,6 +4,8 @@
 
 This guide covers local setup, development, testing, and source builds. See the [CLI guide](cli.md) for command usage and the [Android guide](../platforms/android/README.md) for Android-specific builds.
 
+For task-specific source entry points, ownership, generators, and focused validation commands, see the [agent repository map](agent-map.md).
+
 ## Prerequisites
 
 - Node.js 20 or later
