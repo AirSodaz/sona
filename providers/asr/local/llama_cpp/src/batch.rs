@@ -35,7 +35,7 @@ use sona_core::runtime::model_memory::{
 };
 use sona_core::transcription::runtime::BatchTranscribePlan;
 use sona_core::transcription::segmentation::{
-    AudioSegment, BATCH_SEGMENTATION_SAMPLE_RATE, segment_batch_audio,
+    AudioSegmentRange, BATCH_SEGMENTATION_SAMPLE_RATE, plan_batch_audio,
 };
 use sona_core::transcription::transcript::{
     TranscriptSegment, TranscriptUpdate, ensure_transcript_segment_timing,
@@ -367,7 +367,7 @@ impl LlamaBatchTranscriptionJob {
                 observer.on_progress(segment_completed_progress(segment_index, segment_total));
                 continue;
             }
-            let segment_samples = samples[start_sample..end_sample].to_vec();
+            let segment_samples = &samples[start_sample..end_sample];
             let segment_outcome = match transcribe_segment(
                 backend,
                 &model,
@@ -376,7 +376,7 @@ impl LlamaBatchTranscriptionJob {
                 add_special,
                 language_forced,
                 self.num_threads,
-                &segment_samples,
+                segment_samples,
                 &segment,
                 segment_index,
                 segment_total,
@@ -415,7 +415,7 @@ impl LlamaBatchTranscriptionJob {
                         add_special,
                         language_forced,
                         self.num_threads,
-                        &segment_samples,
+                        segment_samples,
                         &segment,
                         segment_index,
                         segment_total,
@@ -465,18 +465,14 @@ impl LlamaBatchTranscriptionJob {
         samples: &[f32],
         sample_rate: u32,
         observer: &dyn BatchTranscriptionObserver,
-    ) -> Result<Vec<AudioSegment>, AsrPortError> {
+    ) -> Result<Vec<AudioSegmentRange>, AsrPortError> {
         if self.batch_segmentation_mode == BatchSegmentationMode::Whole {
-            return Ok(vec![AudioSegment {
-                samples: Vec::new(),
-                start_time: 0.0,
-                duration: samples.len() as f32 / (sample_rate.max(1) as f32),
-            }]);
+            return Ok(vec![AudioSegmentRange::new(0..samples.len(), sample_rate)]);
         }
 
         let vad_engine = self.vad_engines.resolve(self.vad_model.as_deref());
         let Some(engine) = vad_engine else {
-            return Ok(segment_batch_audio(
+            return Ok(plan_batch_audio(
                 samples,
                 sample_rate,
                 BatchSegmentationMode::Vad,
@@ -486,7 +482,7 @@ impl LlamaBatchTranscriptionJob {
         };
 
         if sample_rate == BATCH_SEGMENTATION_SAMPLE_RATE {
-            return Ok(segment_batch_audio(
+            return Ok(plan_batch_audio(
                 samples,
                 sample_rate,
                 BatchSegmentationMode::Vad,
@@ -509,7 +505,7 @@ impl LlamaBatchTranscriptionJob {
                 format!("Failed to resample audio for VAD segmentation: {error}"),
             )
         })?;
-        Ok(segment_batch_audio(
+        Ok(plan_batch_audio(
             &detection_samples,
             BATCH_SEGMENTATION_SAMPLE_RATE,
             BatchSegmentationMode::Vad,
@@ -526,9 +522,9 @@ impl LlamaBatchTranscriptionJob {
     }
 }
 
-/// Maps a second-based [`AudioSegment`] back onto model-rate sample indices.
+/// Maps a second-based [`AudioSegmentRange`] back onto model-rate sample indices.
 fn segment_bounds(
-    segment: &AudioSegment,
+    segment: &AudioSegmentRange,
     sample_rate: u32,
     total_samples: usize,
 ) -> (usize, usize) {
@@ -548,7 +544,7 @@ fn transcribe_segment(
     language_forced: bool,
     num_threads: i32,
     samples: &[f32],
-    segment: &AudioSegment,
+    segment: &AudioSegmentRange,
     segment_index: usize,
     segment_total: usize,
     observer: &dyn BatchTranscriptionObserver,
@@ -702,7 +698,7 @@ fn emit_partial_transcript(
     observer: &dyn BatchTranscriptionObserver,
     language_forced: bool,
     segment_id: &str,
-    segment: &AudioSegment,
+    segment: &AudioSegmentRange,
     generated: &str,
 ) {
     let text = parse_qwen3_asr_partial_output(generated, language_forced);
@@ -2126,7 +2122,7 @@ mod tests {
     use sona_core::ports::punctuation::PunctuationEngineSet;
     use sona_core::ports::vad::VadEngineSet;
     use sona_core::transcription::runtime::{BatchTranscribePlan, OutputTarget};
-    use sona_core::transcription::segmentation::AudioSegment;
+    use sona_core::transcription::segmentation::AudioSegmentRange;
     use sona_core::transcription::transcript::TranscriptUpdate;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
@@ -2365,11 +2361,7 @@ mod tests {
 
     #[test]
     fn segment_bounds_map_seconds_onto_model_rate_samples() {
-        let segment = AudioSegment {
-            samples: Vec::new(),
-            start_time: 1.0,
-            duration: 2.0,
-        };
+        let segment = AudioSegmentRange::new(16_000..48_000, 16_000);
 
         assert_eq!(segment_bounds(&segment, 16_000, 100_000), (16_000, 48_000));
         // A 44.1 kHz source maps through the same seconds.

@@ -24,7 +24,7 @@ use sona_core::runtime::model_memory::{
     ModelMemoryEstimationHint, ModelMemoryRegistry, RegisteredModelSpec, path_size_mb,
 };
 use sona_core::transcription::runtime::BatchTranscribePlan;
-use sona_core::transcription::segmentation::{BATCH_SEGMENTATION_SAMPLE_RATE, segment_batch_audio};
+use sona_core::transcription::segmentation::{BATCH_SEGMENTATION_SAMPLE_RATE, plan_batch_audio};
 use sona_core::transcription::transcript::{
     TranscriptSegment, TranscriptUpdate, ensure_transcript_segment_timing,
     normalize_recognizer_text, synthesize_durations,
@@ -1077,7 +1077,7 @@ fn transcribe_samples(
     let vad_engine = vad_engines.resolve(vad_model);
     let mut vad_options = VadDetectionOptions::batch_defaults(vad_model.unwrap_or(Path::new("")));
     vad_options.buffer_seconds = vad_buffer;
-    let audio_segments = segment_batch_audio(
+    let audio_segments = plan_batch_audio(
         samples,
         BATCH_SEGMENTATION_SAMPLE_RATE,
         batch_segmentation_mode,
@@ -1106,7 +1106,8 @@ fn transcribe_samples(
         if observer.is_cancelled() {
             return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
         }
-        if let Some(result) = decode_offline_samples(recognizer, &segment.samples) {
+        if let Some(result) = decode_offline_samples(recognizer, &samples[segment.samples.clone()])
+        {
             let cleaned_text = normalize_recognizer_text(&result.text);
             if cleaned_text.is_empty() {
                 log::debug!(

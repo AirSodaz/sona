@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use crate::ports::asr::BatchSegmentationMode;
 use crate::ports::vad::{SpeechSpan, VadDetectionOptions, VadEnginePort};
 
@@ -6,28 +8,68 @@ pub const BATCH_SEGMENTATION_SAMPLE_RATE: u32 = 16_000;
 const FIXED_CHUNK_DURATION_SECONDS: f32 = 30.0;
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct AudioSegment {
-    pub samples: Vec<f32>,
+pub struct AudioSegment<S = Vec<f32>> {
+    pub samples: S,
     pub start_time: f32,
     pub duration: f32,
 }
 
-impl AudioSegment {
+impl<S> AudioSegment<S> {
     pub fn end_time(&self) -> f32 {
         self.start_time + self.duration
     }
 }
 
-pub fn whole_audio_segment(samples: &[f32], sample_rate: u32) -> Vec<AudioSegment> {
-    if samples.is_empty() {
+/// A half-open range on the input timeline, with the same rounded times as
+/// owned segments. The range belongs to the detection rate, not necessarily
+/// the model rate when a provider resamples for VAD.
+pub type AudioSegmentRange = AudioSegment<Range<usize>>;
+
+impl AudioSegmentRange {
+    pub fn new(samples: Range<usize>, sample_rate: u32) -> Self {
+        let rate = sample_rate.max(1) as f32;
+        Self {
+            start_time: samples.start as f32 / rate,
+            duration: samples.len() as f32 / rate,
+            samples,
+        }
+    }
+}
+
+fn materialize(samples: &[f32], ranges: Vec<AudioSegmentRange>) -> Vec<AudioSegment> {
+    ranges
+        .into_iter()
+        .map(|range| AudioSegment {
+            samples: samples[range.samples].to_vec(),
+            start_time: range.start_time,
+            duration: range.duration,
+        })
+        .collect()
+}
+
+fn whole_range(len: usize, sample_rate: u32) -> Vec<AudioSegmentRange> {
+    if len == 0 {
         return Vec::new();
     }
+    vec![AudioSegmentRange::new(0..len, sample_rate)]
+}
 
-    vec![AudioSegment {
-        samples: samples.to_vec(),
-        start_time: 0.0,
-        duration: samples.len() as f32 / sample_rate.max(1) as f32,
-    }]
+pub fn whole_audio_segment(samples: &[f32], sample_rate: u32) -> Vec<AudioSegment> {
+    materialize(samples, whole_range(samples.len(), sample_rate))
+}
+
+fn fixed_chunk_ranges(len: usize, sample_rate: u32, chunk_duration: f32) -> Vec<AudioSegmentRange> {
+    let chunk_size = (sample_rate as f32 * chunk_duration) as usize;
+    if chunk_size == 0 {
+        return Vec::new();
+    }
+    (0..len)
+        .step_by(chunk_size)
+        .map(|start| {
+            let end = start.saturating_add(chunk_size).min(len);
+            AudioSegmentRange::new(start..end, sample_rate)
+        })
+        .collect()
 }
 
 pub fn fixed_chunk_audio(
@@ -35,23 +77,31 @@ pub fn fixed_chunk_audio(
     sample_rate: u32,
     chunk_duration: f32,
 ) -> Vec<AudioSegment> {
-    let chunk_size = (sample_rate as f32 * chunk_duration) as usize;
-    if chunk_size == 0 {
-        return Vec::new();
-    }
+    materialize(
+        samples,
+        fixed_chunk_ranges(samples.len(), sample_rate, chunk_duration),
+    )
+}
 
-    samples
-        .chunks(chunk_size)
-        .enumerate()
-        .map(|(index, chunk)| {
-            let start_sample = index * chunk_size;
-            AudioSegment {
-                samples: chunk.to_vec(),
-                start_time: start_sample as f32 / sample_rate.max(1) as f32,
-                duration: chunk.len() as f32 / sample_rate.max(1) as f32,
-            }
-        })
-        .collect()
+/// Returns owned PCM for callers that need segments independent of the input.
+/// Inference providers should prefer [`plan_batch_audio`] and borrow each slice.
+pub fn segment_batch_audio(
+    samples: &[f32],
+    sample_rate: u32,
+    batch_segmentation_mode: BatchSegmentationMode,
+    vad_engine: Option<&dyn VadEnginePort>,
+    vad_options: &VadDetectionOptions,
+) -> Vec<AudioSegment> {
+    materialize(
+        samples,
+        plan_batch_audio(
+            samples,
+            sample_rate,
+            batch_segmentation_mode,
+            vad_engine,
+            vad_options,
+        ),
+    )
 }
 
 /// Splits batch audio according to the requested segmentation mode.
@@ -60,15 +110,15 @@ pub fn fixed_chunk_audio(
 /// engine when present and otherwise falls back to fixed chunks; an engine
 /// failure also falls back to fixed chunks while an empty detection result is
 /// preserved (silent audio yields no segments).
-pub fn segment_batch_audio(
+pub fn plan_batch_audio(
     samples: &[f32],
     sample_rate: u32,
     batch_segmentation_mode: BatchSegmentationMode,
     vad_engine: Option<&dyn VadEnginePort>,
     vad_options: &VadDetectionOptions,
-) -> Vec<AudioSegment> {
+) -> Vec<AudioSegmentRange> {
     match batch_segmentation_mode {
-        BatchSegmentationMode::Whole => whole_audio_segment(samples, sample_rate),
+        BatchSegmentationMode::Whole => whole_range(samples.len(), sample_rate),
         BatchSegmentationMode::Vad => {
             match vad_engine
                 .and_then(|engine| match engine.detect(samples, sample_rate, vad_options) {
@@ -89,14 +139,14 @@ pub fn segment_batch_audio(
                         .max(1.0);
                     let split_spans =
                         split_long_spans(samples, sample_rate, spans, max_raw_seconds);
-                    pad_and_clamp_spans(
-                        samples,
+                    padded_ranges(
+                        samples.len(),
                         split_spans,
                         sample_rate,
                         vad_options.speech_pad_seconds,
                     )
                 }
-                None => fixed_chunk_audio(samples, sample_rate, FIXED_CHUNK_DURATION_SECONDS),
+                None => fixed_chunk_ranges(samples.len(), sample_rate, FIXED_CHUNK_DURATION_SECONDS),
             }
         }
     }
@@ -202,11 +252,22 @@ pub fn pad_and_clamp_spans(
     sample_rate: u32,
     pad_seconds: f32,
 ) -> Vec<AudioSegment> {
+    materialize(
+        samples,
+        padded_ranges(samples.len(), spans, sample_rate, pad_seconds),
+    )
+}
+
+fn padded_ranges(
+    total_samples: usize,
+    spans: Vec<SpeechSpan>,
+    sample_rate: u32,
+    pad_seconds: f32,
+) -> Vec<AudioSegmentRange> {
     if spans.is_empty() || sample_rate == 0 {
         return Vec::new();
     }
 
-    let total_samples = samples.len();
     let pad_samples = (pad_seconds * sample_rate as f32).round() as usize;
 
     let mut starts: Vec<usize> = spans
@@ -238,14 +299,7 @@ pub fn pad_and_clamp_spans(
             if end == start {
                 return None;
             }
-            let seg_slice = &samples[start..end];
-            let duration = (end - start) as f32 / sample_rate as f32;
-            let start_time = start as f32 / sample_rate as f32;
-            Some(AudioSegment {
-                samples: seg_slice.to_vec(),
-                start_time,
-                duration,
-            })
+            Some(AudioSegmentRange::new(start..end, sample_rate))
         })
         .collect()
 }
@@ -254,7 +308,7 @@ pub fn pad_and_clamp_spans(
 mod tests {
     use super::{
         AudioSegment, BATCH_SEGMENTATION_SAMPLE_RATE, fixed_chunk_audio, pad_and_clamp_spans,
-        segment_batch_audio, split_long_spans, whole_audio_segment,
+        plan_batch_audio, segment_batch_audio, split_long_spans, whole_audio_segment,
     };
     use crate::ports::asr::{AsrPortError, BatchSegmentationMode};
     use crate::ports::vad::{SpeechSpan, VadDetectionOptions, VadEngineKind, VadEnginePort};
@@ -306,6 +360,67 @@ mod tests {
 
     fn vad_options() -> VadDetectionOptions {
         VadDetectionOptions::batch_defaults("unused")
+    }
+
+    #[test]
+    fn batch_ranges_preserve_exact_sample_offsets_and_rounding() {
+        let samples = vec![0.0; 100_031];
+        let engine = FakeVad::ok(vec![
+            SpeechSpan {
+                start_sample: 1,
+                end_sample: 11_111,
+                sample_rate: 16_000,
+            },
+            SpeechSpan {
+                start_sample: 11_118,
+                end_sample: 99_999,
+                sample_rate: 16_000,
+            },
+        ]);
+        let ranges = plan_batch_audio(
+            &samples,
+            16_000,
+            BatchSegmentationMode::Vad,
+            Some(&engine),
+            &vad_options(),
+        );
+        assert_eq!(ranges.len(), 2);
+        assert_eq!(ranges[0].samples, 0..11_114);
+        assert_eq!(ranges[1].samples, 11_114..samples.len());
+        assert_eq!(
+            ranges[1].end_time(),
+            11_114.0_f32 / 16_000.0 + 88_917.0_f32 / 16_000.0
+        );
+        assert_eq!(
+            samples[ranges[1].samples.clone()].as_ptr(),
+            samples[11_114..].as_ptr()
+        );
+    }
+
+    #[test]
+    #[ignore = "manual CPU and PCM storage measurement"]
+    fn measure_batch_segmentation() {
+        use std::{hint::black_box, time::Instant};
+        let samples = vec![0.25; 16_000 * 600];
+        let options = vad_options();
+        for mode in [BatchSegmentationMode::Whole, BatchSegmentationMode::Vad] {
+            let start = Instant::now();
+            let owned = segment_batch_audio(&samples, 16_000, mode, None, &options);
+            let owned_elapsed = start.elapsed();
+            let start = Instant::now();
+            let ranges = plan_batch_audio(&samples, 16_000, mode, None, &options);
+            let planned_elapsed = start.elapsed();
+            assert_eq!(owned.len(), ranges.len());
+            for (segment, range) in black_box(&owned).iter().zip(black_box(&ranges)) {
+                assert_eq!(segment.samples, samples[range.samples.clone()]);
+                assert_eq!(segment.end_time(), range.end_time());
+            }
+            println!(
+                "mode={mode:?} pcm_bytes={} range_bytes={} owned={owned_elapsed:?} plan={planned_elapsed:?}",
+                std::mem::size_of_val(samples.as_slice()),
+                std::mem::size_of_val(ranges.as_slice())
+            );
+        }
     }
 
     #[test]
