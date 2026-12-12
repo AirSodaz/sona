@@ -41,6 +41,44 @@ fn deferred_repository_implements_the_core_history_mutation_port() {
 }
 
 #[test]
+fn managed_import_routes_through_service_without_original_media() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = service(dir.path());
+    let job = service.prepare_audio().unwrap();
+    let mut writer = sona_core::audio::wav::create_pcm_wav(
+        std::path::Path::new(&job.audio_absolute_path),
+        16000,
+    )
+    .unwrap();
+    writer.write_samples(&[0.0; 16000]).unwrap();
+    writer.finish().unwrap();
+    let item = service
+        .save_imported_file(HistorySaveImportedFileRequest {
+            id: Some("managed-import".into()),
+            source_path: dir
+                .path()
+                .join("missing-movie.mkv")
+                .to_string_lossy()
+                .into_owned(),
+            segments: Vec::new(),
+            duration: 1.0,
+            project_id: None,
+            converted_source_path: None,
+            audio: Some(sona_core::history::HistoryImportedAudio::Managed {
+                token: job.token.clone(),
+            }),
+            draft: false,
+        })
+        .unwrap();
+    assert_eq!(
+        item.audio_status,
+        sona_core::history::HistoryAudioStatus::Available
+    );
+    assert!(dir.path().join("history").join(item.audio_path).is_file());
+    service.discard_audio(&job.token).unwrap();
+}
+
+#[test]
 fn core_validation_precedes_lazy_database_open() {
     let dir = tempfile::tempdir().unwrap();
     let error = service(dir.path())
@@ -90,6 +128,8 @@ fn missing_import_copy_source_is_rejected_before_database_open() {
     let missing = dir.path().join("missing-import.wav");
     let error = service(dir.path())
         .save_imported_file(HistorySaveImportedFileRequest {
+            audio: None,
+            draft: false,
             id: None,
             source_path: missing.to_string_lossy().into_owned(),
             segments: Vec::new(),

@@ -145,6 +145,8 @@ fn online_asr_request_roundtrips_through_json() {
         hotwords: None,
         speaker_processing: None,
         engine_config: AsrEngineConfig::Online {
+            ffmpeg_enabled: None,
+            ffmpeg_path: None,
             provider: OnlineAsrProviderRequest {
                 provider_id: "volcengine".to_string(),
                 profile_id: "default".to_string(),
@@ -239,6 +241,8 @@ fn asr_request_provider_id_is_derived_from_core_engine_config() {
         hotwords: None,
         speaker_processing: None,
         engine_config: AsrEngineConfig::Online {
+            ffmpeg_enabled: None,
+            ffmpeg_path: None,
             provider: OnlineAsrProviderRequest {
                 provider_id: GROQ_WHISPER_PROVIDER_ID.to_string(),
                 profile_id: "groq-whisper-default".to_string(),

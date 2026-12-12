@@ -86,6 +86,8 @@ fn local_asr_mode_validation_is_a_core_owned_contract() {
         hotwords: None,
         speaker_processing: None,
         engine_config: AsrEngineConfig::Online {
+            ffmpeg_enabled: None,
+            ffmpeg_path: None,
             provider: OnlineAsrProviderRequest {
                 provider_id: "volcengine-doubao".to_string(),
                 profile_id: "default".to_string(),
@@ -174,6 +176,8 @@ fn local_batch_request_mapping_rejects_online_engine() {
         hotwords: None,
         speaker_processing: None,
         engine_config: AsrEngineConfig::Online {
+            ffmpeg_enabled: None,
+            ffmpeg_path: None,
             provider: OnlineAsrProviderRequest {
                 provider_id: "volcengine-doubao".to_string(),
                 profile_id: "default".to_string(),

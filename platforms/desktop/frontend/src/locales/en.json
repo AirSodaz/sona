@@ -432,6 +432,7 @@
     "processing_title": "Processing Audio",
     "processing_desc": "Please wait while we transcribe your file...",
     "transcribing": "Transcribing...",
+    "audio_save_failed": "Transcript saved. Audio could not be saved.",
     "drop_title": "Select or Drop File",
     "drop_desc": "Drag and drop your audio or video file here, or click to browse from your computer.",
     "select_file": "Select File",

@@ -294,7 +294,8 @@ pub fn resolve_volcengine_config_checked(
     request: &sona_core::ports::asr::AsrTranscriptionRequest,
     mode: VolcengineMode,
 ) -> Result<VolcengineDoubaoConfigFields, VolcengineConfigError> {
-    let provider_request = if let AsrEngineConfig::Online { provider } = &request.engine_config {
+    let provider_request = if let AsrEngineConfig::Online { provider, .. } = &request.engine_config
+    {
         provider
     } else {
         return Err(VolcengineConfigError::ProviderConfigMissing);
@@ -899,6 +900,8 @@ mod tests {
             hotwords: None,
             speaker_processing: None,
             engine_config: AsrEngineConfig::Online {
+                ffmpeg_enabled: None,
+                ffmpeg_path: None,
                 provider: OnlineAsrProviderRequest {
                     provider_id: provider_id.to_string(),
                     profile_id: format!("{provider_id}-default"),
@@ -953,6 +956,7 @@ mod tests {
 
         let error = OnlineAsrAdapter
             .transcribe_batch(OnlineBatchTranscriptionRequest {
+                save_to_path: None,
                 file_path: "missing.wav".into(),
                 request,
             })
@@ -1018,6 +1022,7 @@ mod tests {
         let unsupported = OnlineBatchTranscriberPort::transcribe(
             &OnlineAsrAdapter,
             OnlineBatchTranscriptionRequest {
+                save_to_path: None,
                 file_path: "missing.wav".into(),
                 request: online_request("custom-online-provider", json!({})),
             },
@@ -1029,6 +1034,7 @@ mod tests {
         let missing_audio = OnlineBatchTranscriberPort::transcribe(
             &OnlineAsrAdapter,
             OnlineBatchTranscriptionRequest {
+                save_to_path: None,
                 file_path: "missing.wav".into(),
                 request: online_request(
                     GROQ_WHISPER_PROVIDER_ID,
@@ -1162,7 +1168,7 @@ mod tests {
         assert_eq!(body["request"]["enable_speaker_info"], true);
 
         let mut request_disabled = request.clone();
-        if let sona_core::ports::asr::AsrEngineConfig::Online { provider } =
+        if let sona_core::ports::asr::AsrEngineConfig::Online { provider, .. } =
             &mut request_disabled.engine_config
         {
             provider.config = json!({

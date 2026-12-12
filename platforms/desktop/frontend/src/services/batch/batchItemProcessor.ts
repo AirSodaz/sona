@@ -1,4 +1,4 @@
-import { v4 as uuidv4 } from 'uuid';
+import type { HistoryAudioJob, HistoryImportedAudio } from '../../bindings';
 import { useHistoryStore } from '../../stores/historyStore';
 import { useMediaServerHistoryStore } from '../../stores/mediaServerHistoryStore';
 import { useProjectStore } from '../../stores/projectStore';
@@ -14,7 +14,7 @@ import { getScenarioLanguage } from '../../utils/scenarioModels';
 import { applyTextReplacements } from '../../utils/textProcessing';
 import { normalizeTranscriptSegments } from '../../utils/transcriptTiming';
 import { resolveEffectivePipelineReplacementSets } from '../../utils/yamlDictionaryParser';
-import { asrConfigService, isLlamaCppBatchRequest } from '../asrConfigService';
+import { asrConfigService } from '../asrConfigService';
 import { exportService } from '../exportService';
 import { historyService } from '../historyService';
 import {
@@ -26,7 +26,6 @@ import { polishService } from '../polishService';
 import { resolveItemPipeline } from '../projectPipeline';
 import { summaryService } from '../summaryService';
 import { remove } from '../tauri/platform/fs';
-import { join, tempDir } from '../tauri/platform/path';
 import { transcriptionService } from '../transcriptionService';
 import { translationService } from '../translationService';
 import { registerBatchTranslation } from './batchTranslationRuntime';
@@ -44,6 +43,7 @@ export interface BatchItemProcessorCallbacks {
   isActiveItem: () => boolean;
   isCancelRequested: () => boolean;
   updateFilePath?: (filePath: string) => void;
+  updateAudioSaveError?: (error?: string) => void;
   /** Called as soon as the batch `instanceId` is known, so the store can persist it for cancellation. */
   onInstanceIdAssigned: (instanceId: string | null) => void;
 }
@@ -180,7 +180,6 @@ export class BatchItemProcessor {
       'batch',
       hotwordsOverride ? { hotwords: hotwordsOverride } : {}
     );
-    const isLlamaCpp = isLlamaCppBatchRequest(batchAsr);
 
     if (!this.ports.asrConfigService.isAsrRequestConfigured(batchAsr)) {
       logger.warn('[BatchQueue] task_failed', {
@@ -196,7 +195,12 @@ export class BatchItemProcessor {
     let currentSegments: TranscriptSegment[] = [];
     const segmentBuffer = new Map<string, TranscriptSegment>();
     let lastUpdateTime = 0;
-    let tempWavPath: string | undefined;
+    let audioJob: HistoryAudioJob | undefined;
+    let retainAudio = false;
+    const updateAudioSaveError = (error?: string): void => {
+      item.audioSaveError = error;
+      callbacks.updateAudioSaveError?.(error);
+    };
     let downloadedEmbyPath: string | undefined;
     let savedHistoryId: string | null = item.historyId || null;
 
@@ -234,34 +238,49 @@ export class BatchItemProcessor {
         (item.sourceType === 'url_stream' ||
           /^(https?|rtmp|rtsp):\/\//i.test(item.streamUrl || item.filePath));
       const isEmbyItem = Boolean(mediaContext || downloadedEmbyPath);
-      const convertedPath =
-        batchAsr.engine === 'local' && !isLlamaCpp && (!isStream || item.retainAudio)
-          ? tempWavPath
-          : undefined;
+      const audio: HistoryImportedAudio = !retainAudio
+        ? { mode: 'textOnly' }
+        : audioJob
+          ? { mode: 'managed', token: audioJob.token }
+          : { mode: 'missing' };
       const inputSource = downloadedEmbyPath || item.streamUrl || item.filePath;
-      const historyItem =
+      const saveHistory = async (audioMode: HistoryImportedAudio) =>
         typeof this.ports.historyService.saveImportedFileToProject === 'function'
           ? await this.ports.historyService.saveImportedFileToProject(
               inputSource,
               currentSegments,
               duration,
-              convertedPath,
+              undefined,
               item.projectId,
-              item.id
+              item.id,
+              audioMode
             )
           : await this.ports.historyService.saveImportedFile(
               inputSource,
               currentSegments,
               duration,
-              convertedPath,
+              undefined,
               item.projectId,
-              item.id
+              item.id,
+              audioMode
             );
+      let historyItem: HistoryItem | null;
+      try {
+        historyItem = await saveHistory(audio);
+      } catch (error) {
+        if (audio.mode !== 'managed') throw error;
+        updateAudioSaveError(extractErrorMessage(error));
+        historyItem = await saveHistory({ mode: 'missing' });
+      }
 
       if (!historyItem) {
         return;
       }
 
+      if (retainAudio && historyItem.audioStatus === 'missing') {
+        updateAudioSaveError(item.audioSaveError || 'Processed audio is missing or incomplete');
+        logger.error('[BatchQueue] Processed audio save failed', item.audioSaveError);
+      }
       savedHistoryId = historyItem.id;
       const nextTitle =
         (isStream || isEmbyItem) && item.filename && item.filename !== historyItem.title
@@ -445,11 +464,16 @@ export class BatchItemProcessor {
         !downloadedEmbyPath &&
         (item.sourceType === 'url_stream' ||
           /^(https?|rtmp|rtsp):\/\//i.test(item.streamUrl || item.filePath));
-      const shouldCreateTempWav =
-        !isLlamaCpp && batchAsr.engine !== 'online' && (!isStream || Boolean(item.retainAudio));
-      tempWavPath = shouldCreateTempWav
-        ? await join(await tempDir(), `${uuidv4()}.wav`)
-        : undefined;
+      retainAudio = !isStream || Boolean(item.retainAudio);
+      updateAudioSaveError();
+      if (retainAudio && !savedHistoryId) {
+        try {
+          audioJob = await this.ports.historyService.prepareAudio();
+        } catch (error) {
+          updateAudioSaveError(extractErrorMessage(error));
+          logger.error('[BatchQueue] Failed to prepare history audio', error);
+        }
+      }
       this.throwIfCancelRequested(callbacks);
 
       const inputSource = downloadedEmbyPath || item.streamUrl || item.filePath;
@@ -479,7 +503,7 @@ export class BatchItemProcessor {
             }
           },
           language === 'auto' ? undefined : language,
-          tempWavPath,
+          audioJob?.audioAbsolutePath,
           config,
           (instanceId) => {
             if (instanceId) {
@@ -682,7 +706,13 @@ export class BatchItemProcessor {
         callbacks.updateFilePath?.('');
         await this.removeTempFile(downloadedEmbyPath);
       }
-      await this.removeTempFile(tempWavPath);
+      if (audioJob) {
+        try {
+          await this.ports.historyService.discardAudio(audioJob.token);
+        } catch (error) {
+          logger.warn('[BatchQueue] Failed to discard history audio task', error);
+        }
+      }
     }
   };
 

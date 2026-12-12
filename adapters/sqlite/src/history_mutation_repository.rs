@@ -87,6 +87,14 @@ impl fmt::Debug for DeferredSqliteHistoryMutationRepository {
 }
 
 impl HistoryMutationRepository for DeferredSqliteHistoryMutationRepository {
+    fn prepare_audio(&self) -> Result<sona_core::history::HistoryAudioJob, HistoryMutationError> {
+        self.with_store(|store| HistoryMutationRepository::prepare_audio(store))
+    }
+
+    fn discard_audio(&self, token: &str) -> Result<(), HistoryMutationError> {
+        self.with_store(|store| HistoryMutationRepository::discard_audio(store, token))
+    }
+
     fn create_live_draft(
         &self,
         request: HistoryCreateLiveDraftRequest,
@@ -117,7 +125,7 @@ impl HistoryMutationRepository for DeferredSqliteHistoryMutationRepository {
     ) -> Result<HistoryItemRecord, HistoryMutationError> {
         let is_url_stream = sona_core::history::is_network_url(&request.source_path)
             && request.converted_source_path.is_none();
-        if !is_url_stream {
+        if request.audio.is_none() && !is_url_stream {
             let copy_source = request
                 .converted_source_path
                 .as_deref()

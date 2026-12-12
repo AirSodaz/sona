@@ -26,102 +26,129 @@ pub fn resample_mono_to_target(
     input_sample_rate: u32,
     target_sample_rate: u32,
 ) -> Result<Vec<f32>, AudioResampleError> {
-    if input_sample_rate == 0 || target_sample_rate == 0 {
-        return Err(AudioResampleError::ZeroSampleRate);
-    }
-    if input_sample_rate == target_sample_rate || samples.is_empty() {
-        return Ok(samples.to_vec());
-    }
+    let mut output = Vec::new();
+    let mut resampler = StreamingMonoResampler::new(input_sample_rate, target_sample_rate)?;
+    resampler.push(samples, &mut |chunk| output.extend_from_slice(chunk))?;
+    resampler.finish(&mut |chunk| output.extend_from_slice(chunk))?;
+    Ok(output)
+}
 
-    let chunk_size_in = 1024;
-    let mut resampler = Fft::<f32>::new(
-        input_sample_rate as usize,
-        target_sample_rate as usize,
-        chunk_size_in,
-        1,
-        FixedSync::Input,
-    )
-    .map_err(|e| AudioResampleError::CreateResampler(e.to_string()))?;
-    let delay = resampler.output_delay();
-    let expected_target_len = {
-        let calculated = ((samples.len() as f64)
-            * (target_sample_rate as f64 / input_sample_rate as f64))
-            .round() as usize;
-        if !samples.is_empty() && calculated == 0 {
-            1
+/// Keeps filter state across decoder packets and bounds PCM buffering to one FFT block.
+pub struct StreamingMonoResampler {
+    resampler: Option<Fft<f32>>,
+    input: Vec<f32>,
+    output: Vec<f32>,
+    input_rate: u32,
+    target_rate: u32,
+    input_count: usize,
+    emitted: usize,
+    delay: usize,
+}
+
+impl StreamingMonoResampler {
+    pub fn new(input_rate: u32, target_rate: u32) -> Result<Self, AudioResampleError> {
+        if input_rate == 0 || target_rate == 0 {
+            return Err(AudioResampleError::ZeroSampleRate);
+        }
+        let resampler = if input_rate == target_rate {
+            None
         } else {
-            calculated
-        }
-    };
-
-    let mut input_buffer = vec![0.0_f32; resampler.input_frames_max()];
-    let mut output_buffer = vec![0.0_f32; resampler.output_frames_max()];
-
-    let mut output = Vec::with_capacity(expected_target_len + delay);
-
-    let mut pos = 0;
-    while pos < samples.len() {
-        let needed = resampler.input_frames_next();
-        let remaining = samples.len() - pos;
-        let frames = needed.min(remaining);
-
-        input_buffer[..frames].copy_from_slice(&samples[pos..pos + frames]);
-        if frames < needed {
-            input_buffer[frames..needed].fill(0.0);
-        }
-
-        let indexing = (frames < needed).then(|| rubato::Indexing::new().partial_len(frames));
-        let in_adapter = InterleavedSlice::new(&input_buffer[..needed], 1, needed)
-            .map_err(|e| AudioResampleError::InputAdapter(e.to_string()))?;
-        let out_capacity = output_buffer.len();
-        let mut out_adapter = InterleavedSlice::new_mut(&mut output_buffer, 1, out_capacity)
-            .map_err(|e| AudioResampleError::OutputAdapter(e.to_string()))?;
-
-        let (_consumed, written) = resampler
-            .process_into_buffer(&in_adapter, &mut out_adapter, indexing.as_ref())
-            .map_err(|e| AudioResampleError::Process(e.to_string()))?;
-
-        if written > 0 {
-            output.extend_from_slice(&output_buffer[..written]);
-        }
-        pos += frames;
+            Some(
+                Fft::<f32>::new(
+                    input_rate as usize,
+                    target_rate as usize,
+                    1024,
+                    1,
+                    FixedSync::Input,
+                )
+                .map_err(|error| AudioResampleError::CreateResampler(error.to_string()))?,
+            )
+        };
+        let delay = resampler
+            .as_ref()
+            .map_or(0, |resampler| resampler.output_delay());
+        let capacity = resampler
+            .as_ref()
+            .map_or(0, |resampler| resampler.output_frames_max());
+        Ok(Self {
+            resampler,
+            input: Vec::new(),
+            output: vec![0.0; capacity],
+            input_rate,
+            target_rate,
+            input_count: 0,
+            emitted: 0,
+            delay,
+        })
     }
 
-    // Flush filter delay to capture trailing signal
-    let tail_delay = (delay as f64 / resampler.resample_ratio()).ceil() as usize + chunk_size_in;
-    let mut tail_remaining = tail_delay;
-    while tail_remaining > 0 {
-        let needed = resampler.input_frames_next();
-        let frames = needed.min(tail_remaining);
-        input_buffer[..needed].fill(0.0);
-
-        let indexing = (frames < needed).then(|| rubato::Indexing::new().partial_len(frames));
-        let in_adapter = InterleavedSlice::new(&input_buffer[..needed], 1, needed)
-            .map_err(|e| AudioResampleError::InputAdapter(e.to_string()))?;
-        let out_capacity = output_buffer.len();
-        let mut out_adapter = InterleavedSlice::new_mut(&mut output_buffer, 1, out_capacity)
-            .map_err(|e| AudioResampleError::OutputAdapter(e.to_string()))?;
-
-        let (_consumed, written) = resampler
-            .process_into_buffer(&in_adapter, &mut out_adapter, indexing.as_ref())
-            .map_err(|e| AudioResampleError::Flush(e.to_string()))?;
-
-        if written > 0 {
-            output.extend_from_slice(&output_buffer[..written]);
+    pub fn push(
+        &mut self,
+        mut samples: &[f32],
+        emit: &mut impl FnMut(&[f32]),
+    ) -> Result<(), AudioResampleError> {
+        self.input_count += samples.len();
+        if self.resampler.is_none() {
+            emit(samples);
+            self.emitted += samples.len();
+            return Ok(());
         }
-        tail_remaining = tail_remaining.saturating_sub(frames);
+        while !samples.is_empty() {
+            let needed = self.resampler.as_ref().unwrap().input_frames_next();
+            let take = samples.len().min(needed - self.input.len());
+            self.input.extend_from_slice(&samples[..take]);
+            samples = &samples[take..];
+            if self.input.len() == needed {
+                self.process(needed, usize::MAX, emit)?;
+            }
+        }
+        Ok(())
     }
 
-    // Discard the initial algorithmic filter delay so the resampled audio aligns with the original timeline
-    let aligned = if output.len() > delay {
-        &output[delay..]
-    } else {
-        &[][..]
-    };
+    fn process(
+        &mut self,
+        frames: usize,
+        limit: usize,
+        emit: &mut impl FnMut(&[f32]),
+    ) -> Result<(), AudioResampleError> {
+        let resampler = self.resampler.as_mut().unwrap();
+        let needed = resampler.input_frames_next();
+        self.input.resize(needed, 0.0);
+        let indexing = (frames < needed).then(|| rubato::Indexing::new().partial_len(frames));
+        let input = InterleavedSlice::new(&self.input, 1, needed)
+            .map_err(|error| AudioResampleError::InputAdapter(error.to_string()))?;
+        let capacity = self.output.len();
+        let mut output = InterleavedSlice::new_mut(&mut self.output, 1, capacity)
+            .map_err(|error| AudioResampleError::OutputAdapter(error.to_string()))?;
+        let (_, written) = resampler
+            .process_into_buffer(&input, &mut output, indexing.as_ref())
+            .map_err(|error| AudioResampleError::Process(error.to_string()))?;
+        let skip = self.delay.min(written);
+        self.delay -= skip;
+        let count = (written - skip).min(limit.saturating_sub(self.emitted));
+        emit(&self.output[skip..skip + count]);
+        self.emitted += count;
+        self.input.clear();
+        Ok(())
+    }
 
-    // Trim to the exact expected length (removing tail silence padding)
-    let final_len = expected_target_len.min(aligned.len());
-    Ok(aligned[..final_len].to_vec())
+    pub fn finish(mut self, emit: &mut impl FnMut(&[f32])) -> Result<(), AudioResampleError> {
+        if self.resampler.is_none() || self.input_count == 0 {
+            return Ok(());
+        }
+        let expected =
+            ((self.input_count as f64 * self.target_rate as f64 / self.input_rate as f64).round()
+                as usize)
+                .max(1);
+        if !self.input.is_empty() {
+            self.process(self.input.len(), expected, emit)?;
+        }
+        while self.emitted < expected {
+            let frames = self.resampler.as_ref().unwrap().input_frames_next();
+            self.process(frames, expected, emit)?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -170,5 +197,42 @@ mod tests {
         let input = vec![0.5_f32];
         let resampled = resample_mono_to_target(&input, 48000, 16000).unwrap();
         assert_eq!(resampled.len(), 1);
+    }
+    #[test]
+    fn packet_boundaries_preserve_samples_length_and_silence_timeline() {
+        for (input_rate, target_rate) in [(48000, 16000), (44100, 16000), (16000, 24000)] {
+            let mut input = vec![0.0; input_rate / 2];
+            input.extend(vec![0.5; input_rate / 2 + 137]);
+            let reference =
+                resample_mono_to_target(&input, input_rate as u32, target_rate as u32).unwrap();
+            for packet_size in [1, 137, 1024, 8191] {
+                let mut actual = Vec::new();
+                let mut resampler =
+                    StreamingMonoResampler::new(input_rate as u32, target_rate as u32).unwrap();
+                for packet in input.chunks(packet_size) {
+                    resampler
+                        .push(packet, &mut |chunk| actual.extend_from_slice(chunk))
+                        .unwrap();
+                    assert!(
+                        resampler.input.len()
+                            < resampler.resampler.as_ref().unwrap().input_frames_max()
+                    );
+                }
+                resampler
+                    .finish(&mut |chunk| actual.extend_from_slice(chunk))
+                    .unwrap();
+                assert_eq!(actual, reference);
+                assert_eq!(
+                    actual.len(),
+                    (input.len() as f64 * target_rate as f64 / input_rate as f64).round() as usize
+                );
+                assert!(
+                    actual[..target_rate / 2 - 1024]
+                        .iter()
+                        .all(|sample| sample.abs() < 0.001)
+                );
+                assert!((actual[target_rate / 2 + 1024] - 0.5).abs() < 0.001);
+            }
+        }
     }
 }

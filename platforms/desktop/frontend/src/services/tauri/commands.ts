@@ -63,6 +63,8 @@ export const TauriCommand = {
     completeLiveDraft: 'history_complete_live_draft',
     saveRecording: 'history_save_recording',
     saveRecordingToProject: 'history_save_recording_to_project',
+    prepareAudio: 'history_prepare_audio',
+    discardAudio: 'history_discard_audio',
     saveImportedFile: 'history_save_imported_file',
     saveImportedFileToProject: 'history_save_imported_file_to_project',
     deleteItems: 'history_delete_items',

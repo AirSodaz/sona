@@ -6669,6 +6669,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sona-core",
+ "symphonia",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",

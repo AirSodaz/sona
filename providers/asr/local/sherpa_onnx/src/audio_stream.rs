@@ -1,4 +1,4 @@
-use hound::{WavSpec, WavWriter};
+use sona_core::audio::wav::BackgroundWavWriter;
 use sona_core::ports::asr::{
     AsrPortError, AsrPortErrorKind, pcm_s16le_bytes_to_f32, resolve_ffmpeg_path,
 };
@@ -28,13 +28,13 @@ pub enum AudioStreamReader {
         child: Box<tokio::process::Child>,
         stdout: tokio::io::BufReader<tokio::process::ChildStdout>,
         stderr_task: Option<tokio::task::JoinHandle<String>>,
-        wav_writer: Option<WavWriter<std::io::BufWriter<std::fs::File>>>,
+        wav_writer: Option<BackgroundWavWriter>,
         carryover_byte: Option<u8>,
     },
     InMemory {
         samples: Vec<f32>,
         position: usize,
-        wav_writer: Option<WavWriter<std::io::BufWriter<std::fs::File>>>,
+        wav_writer: Option<BackgroundWavWriter>,
     },
 }
 
@@ -47,17 +47,17 @@ impl Drop for AudioStreamReader {
                 stderr_task,
                 ..
             } => {
+                let _ = child.start_kill();
                 if let Some(writer) = wav_writer.take() {
-                    let _ = writer.finalize();
+                    drop(writer);
                 }
                 if let Some(task) = stderr_task.take() {
                     task.abort();
                 }
-                let _ = child.start_kill();
             }
             AudioStreamReader::InMemory { wav_writer, .. } => {
                 if let Some(writer) = wav_writer.take() {
-                    let _ = writer.finalize();
+                    drop(writer);
                 }
             }
         }
@@ -122,37 +122,9 @@ pub fn is_video_or_playlist_url(url: &str) -> bool {
         || path.ends_with(".ts")
 }
 
-fn create_wav_writer(
-    path: &Path,
-    sample_rate: u32,
-) -> Result<WavWriter<std::io::BufWriter<std::fs::File>>, AsrPortError> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| {
-            AsrPortError::new(
-                AsrPortErrorKind::FileSystem,
-                format!("Failed to create audio directory {}: {e}", parent.display()),
-            )
-        })?;
-    }
-    let file = std::fs::File::create(path).map_err(|e| {
-        AsrPortError::new(
-            AsrPortErrorKind::FileSystem,
-            format!("Failed to create audio file {}: {e}", path.display()),
-        )
-    })?;
-    let buf_writer = std::io::BufWriter::new(file);
-    let spec = WavSpec {
-        channels: 1,
-        sample_rate,
-        bits_per_sample: 16,
-        sample_format: hound::SampleFormat::Int,
-    };
-    WavWriter::new(buf_writer, spec).map_err(|e| {
-        AsrPortError::new(
-            AsrPortErrorKind::FileSystem,
-            format!("Failed to initialize wav writer: {e}"),
-        )
-    })
+fn create_wav_writer(path: &Path, sample_rate: u32) -> Result<BackgroundWavWriter, AsrPortError> {
+    BackgroundWavWriter::streaming(path.to_path_buf(), sample_rate)
+        .map_err(|error| AsrPortError::new(AsrPortErrorKind::FileSystem, error.to_string()))
 }
 
 impl AudioStreamReader {
@@ -209,7 +181,9 @@ impl AudioStreamReader {
     pub async fn open(config: AudioStreamSourceConfig<'_>) -> Result<Self, AsrPortError> {
         let sample_rate = config.target_sample_rate;
         let wav_writer = if let Some(save_path) = &config.save_to_path {
-            Some(create_wav_writer(save_path, sample_rate)?)
+            create_wav_writer(save_path, sample_rate)
+                .inspect_err(|error| log::error!("Failed to start retained stream writer: {error}"))
+                .ok()
         } else {
             None
         };
@@ -493,14 +467,8 @@ impl AudioStreamReader {
                 }
 
                 let samples = pcm_s16le_bytes_to_f32(&buf[..usable_bytes]);
-                if let Some(writer) = wav_writer.as_mut() {
-                    for chunk in buf[..usable_bytes].as_chunks::<2>().0 {
-                        let sample = i16::from_le_bytes(*chunk);
-                        if let Err(e) = writer.write_sample(sample) {
-                            log::warn!("Failed to write sample to wav writer: {e}");
-                            break;
-                        }
-                    }
+                if let Some(writer) = wav_writer.as_ref() {
+                    writer.push(&samples).await;
                 }
                 Ok(Some(samples))
             }
@@ -517,11 +485,8 @@ impl AudioStreamReader {
                 let slice = samples[*position..end].to_vec();
                 *position = end;
 
-                if let Some(writer) = wav_writer.as_mut() {
-                    for &sample in &slice {
-                        let i16_sample = (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
-                        let _ = writer.write_sample(i16_sample);
-                    }
+                if let Some(writer) = wav_writer.as_ref() {
+                    writer.push(&slice).await;
                 }
 
                 Ok(Some(slice))
@@ -553,7 +518,7 @@ impl AudioStreamReader {
         }
     }
 
-    pub fn finish(&mut self) {
+    pub async fn finish(&mut self) {
         match self {
             AudioStreamReader::Ffmpeg {
                 child,
@@ -562,8 +527,11 @@ impl AudioStreamReader {
                 ..
             } => {
                 let _ = child.start_kill();
+                let _ = child.wait().await;
                 if let Some(writer) = wav_writer.take() {
-                    let _ = writer.finalize();
+                    if let Err(error) = writer.finish_async().await {
+                        log::error!("Failed to finalize retained stream audio: {error}");
+                    }
                 }
                 if let Some(task) = stderr_task.take() {
                     task.abort();
@@ -571,7 +539,9 @@ impl AudioStreamReader {
             }
             AudioStreamReader::InMemory { wav_writer, .. } => {
                 if let Some(writer) = wav_writer.take() {
-                    let _ = writer.finalize();
+                    if let Err(error) = writer.finish_async().await {
+                        log::error!("Failed to finalize retained stream audio: {error}");
+                    }
                 }
             }
         }
@@ -677,7 +647,7 @@ mod tests {
         let chunk3 = reader.next_samples(4).await.unwrap();
         assert!(chunk3.is_none());
 
-        reader.finish();
+        reader.finish().await;
         assert!(save_path.exists());
         let mut wav_reader = hound::WavReader::open(&save_path).unwrap();
         let read_samples: Vec<i16> = wav_reader.samples::<i16>().map(|s| s.unwrap()).collect();

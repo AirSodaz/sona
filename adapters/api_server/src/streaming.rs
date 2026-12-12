@@ -242,6 +242,8 @@ async fn handle_streaming_socket(
         };
         AsrTranscriptionRequest {
             engine_config: AsrEngineConfig::Online {
+                ffmpeg_enabled: None,
+                ffmpeg_path: None,
                 provider: OnlineAsrProviderRequest {
                     provider_id,
                     profile_id: model_id.clone(),
@@ -654,6 +656,8 @@ mod tests {
 
         let req = AsrTranscriptionRequest {
             engine_config: AsrEngineConfig::Online {
+                ffmpeg_enabled: None,
+                ffmpeg_path: None,
                 provider: OnlineAsrProviderRequest {
                     provider_id: "test".to_string(),
                     profile_id: "test-model".to_string(),

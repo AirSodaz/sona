@@ -441,4 +441,17 @@ describe('QueueItem', () => {
       fireEvent.blur(streamBadge);
     }
   });
+  it('shows the retained audio warning when a completed item is updated', () => {
+    const item = createItem({ status: 'complete' });
+    const props = {
+      isActive: false,
+      onActivate: vi.fn(),
+      onRemove: vi.fn(),
+      t: defaultT as TFunction,
+    };
+    const { rerender } = render(<QueueItem {...props} item={item} />);
+    expect(screen.queryByRole('status')).toBeNull();
+    rerender(<QueueItem {...props} item={{ ...item, audioSaveError: 'Disk full' }} />);
+    expect(screen.getByRole('status').textContent).toBe('batch.audio_save_failed');
+  });
 });

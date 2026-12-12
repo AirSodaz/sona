@@ -527,6 +527,8 @@ fn save_imported_file_rolls_back_db_and_cleans_staging_when_promote_fails() {
     std::fs::write(&target_path, [9, 9, 9]).unwrap();
 
     let result = store.save_imported_file(HistorySaveImportedFileRequest {
+        audio: None,
+        draft: false,
         id: Some("promote-fail".to_string()),
         source_path: source_path.to_string_lossy().to_string(),
         converted_source_path: None,
@@ -963,6 +965,8 @@ fn save_imported_file_duplicate_id_does_not_overwrite_existing_audio() {
 
     let item = store
         .save_imported_file(HistorySaveImportedFileRequest {
+            audio: None,
+            draft: false,
             id: Some("import-1".to_string()),
             source_path: first_source.to_string_lossy().to_string(),
             segments: vec![segment_value("seg-1", "Original import", 0.0, 1.0)],
@@ -975,6 +979,8 @@ fn save_imported_file_duplicate_id_does_not_overwrite_existing_audio() {
     assert_eq!(std::fs::read(&audio_path).unwrap(), vec![1, 2, 3]);
 
     let duplicate = store.save_imported_file(HistorySaveImportedFileRequest {
+        audio: None,
+        draft: false,
         id: Some("import-1".to_string()),
         source_path: second_source.to_string_lossy().to_string(),
         segments: vec![segment_value("seg-2", "Duplicate import", 0.0, 1.0)],
@@ -997,6 +1003,8 @@ fn test_save_imported_stream_url_without_audio_file() {
 
     let item = store
         .save_imported_file(HistorySaveImportedFileRequest {
+            audio: None,
+            draft: false,
             id: Some("stream-1".to_string()),
             source_path: "https://example.com/audio/podcast.mp3?token=secret".to_string(),
             segments: vec![segment_value("seg-1", "Stream transcript text", 0.0, 5.0)],
@@ -1045,6 +1053,8 @@ fn test_save_imported_stream_url_with_retained_audio_file() {
 
     let item = store
         .save_imported_file(HistorySaveImportedFileRequest {
+            audio: None,
+            draft: false,
             id: Some("stream-retained".to_string()),
             source_path: "https://example.com/audio/podcast.mp3?token=secret".to_string(),
             segments: vec![segment_value("seg-1", "Retained stream text", 0.0, 5.0)],
@@ -1314,6 +1324,8 @@ fn test_sqlite_store_workspace_query() {
     std::fs::write(&source_file, [1, 2, 3]).unwrap();
     let _beta = store
         .save_imported_file(HistorySaveImportedFileRequest {
+            audio: None,
+            draft: false,
             id: None,
             source_path: source_file.to_string_lossy().to_string(),
             segments: vec![segment_value("seg-2", "Beta notes", 0.0, 20.0)],
@@ -1884,4 +1896,285 @@ fn save_recording_records_project_id_sync_field() {
         Ok(())
     })
     .unwrap();
+}
+
+fn processed_import_request(
+    id: Option<&str>,
+    audio: sona_core::history::HistoryImportedAudio,
+) -> HistorySaveImportedFileRequest {
+    HistorySaveImportedFileRequest {
+        id: id.map(str::to_owned),
+        source_path: "D:/movies/original-long-movie.mkv".into(),
+        converted_source_path: None,
+        segments: vec![segment_value(
+            "processed-segment",
+            "Retained transcript",
+            1.0,
+            2.0,
+        )],
+        duration: 3.0,
+        project_id: None,
+        audio: Some(audio),
+        draft: false,
+    }
+}
+
+fn write_processed_audio(job: &sona_core::history::HistoryAudioJob) {
+    let mut writer = sona_core::audio::wav::create_pcm_wav(
+        std::path::Path::new(&job.audio_absolute_path),
+        24000,
+    )
+    .unwrap();
+    writer.write_samples(&vec![0.0; 24000]).unwrap();
+    writer.write_samples(&vec![0.5; 48000]).unwrap();
+    writer.finish().unwrap();
+}
+
+#[test]
+fn managed_audio_is_renamed_and_same_token_retry_is_idempotent() {
+    use sona_core::history::HistoryImportedAudio;
+    let root = tempdir().unwrap();
+    let store =
+        SqliteHistoryStore::with_db(root.path().into(), Database::open_in_memory().unwrap());
+    let job = HistoryMutationRepository::prepare_audio(&store).unwrap();
+    write_processed_audio(&job);
+    let alias = root.path().join("same-file.wav");
+    std::fs::hard_link(&job.audio_absolute_path, &alias).unwrap();
+    let request = processed_import_request(
+        None,
+        HistoryImportedAudio::Managed {
+            token: job.token.clone(),
+        },
+    );
+    let item = HistoryMutationRepository::save_imported_file(&store, request.clone()).unwrap();
+    assert_eq!(item.id, job.token);
+    assert_eq!(item.title, "Batch original-long-movie.mkv");
+    assert_eq!(item.audio_status, HistoryAudioStatus::Available);
+    assert!(!std::path::Path::new(&job.audio_absolute_path).exists());
+    let final_path = saved_audio_path(&root, &item);
+    assert_eq!(std::fs::metadata(&final_path).unwrap().len(), 144044);
+    let samples = sona_core::audio::decode_audio_file(&final_path, 24000).unwrap();
+    assert_eq!(samples.len(), 72000);
+    assert!(samples[..24000].iter().all(|sample| *sample == 0.0));
+    let retried = HistoryMutationRepository::save_imported_file(&store, request).unwrap();
+    assert_eq!(retried, item);
+    assert_eq!(store.list_items().unwrap().len(), 1);
+    // A hard-linked alias observes the adopted file, proving adoption used rename.
+    std::fs::write(&alias, b"same inode").unwrap();
+    assert_eq!(std::fs::read(final_path).unwrap(), b"same inode");
+    HistoryMutationRepository::discard_audio(&store, &job.token).unwrap();
+}
+
+#[test]
+fn managed_url_audio_is_available_and_keeps_source_title() {
+    use sona_core::history::HistoryImportedAudio;
+    let root = tempdir().unwrap();
+    let store =
+        SqliteHistoryStore::with_db(root.path().into(), Database::open_in_memory().unwrap());
+    let job = HistoryMutationRepository::prepare_audio(&store).unwrap();
+    write_processed_audio(&job);
+    let mut request =
+        processed_import_request(None, HistoryImportedAudio::Managed { token: job.token });
+    request.source_path = "https://example.com/library/movie.mkv?token=secret".into();
+    let item = HistoryMutationRepository::save_imported_file(&store, request).unwrap();
+    assert_eq!(item.title, "Batch movie.mkv");
+    assert_eq!(item.audio_status, HistoryAudioStatus::Available);
+    assert!(saved_audio_path(&root, &item).is_file());
+}
+
+#[test]
+fn managed_audio_rollback_restores_file_and_keeps_token_bound() {
+    use sona_core::history::HistoryImportedAudio;
+    let root = tempdir().unwrap();
+    let store =
+        SqliteHistoryStore::with_db(root.path().into(), Database::open_in_memory().unwrap());
+    store.ensure_ready().unwrap();
+    let job = HistoryMutationRepository::prepare_audio(&store).unwrap();
+    write_processed_audio(&job);
+    store.get_db().unwrap().with_connection(|connection| {
+        connection.execute_batch("CREATE TRIGGER fail_processed BEFORE INSERT ON history_items BEGIN SELECT RAISE(ABORT, 'injected database failure'); END;")?;
+        Ok(())
+    }).unwrap();
+    let request = processed_import_request(
+        Some("rollback-history"),
+        HistoryImportedAudio::Managed {
+            token: job.token.clone(),
+        },
+    );
+    assert!(HistoryMutationRepository::save_imported_file(&store, request.clone()).is_err());
+    assert!(std::path::Path::new(&job.audio_absolute_path).exists());
+    assert!(
+        !root
+            .path()
+            .join("history")
+            .join(format!("{}.wav", job.token))
+            .exists()
+    );
+    assert!(store.list_items().unwrap().is_empty());
+    let conflict = processed_import_request(
+        Some("different-history"),
+        HistoryImportedAudio::Managed {
+            token: job.token.clone(),
+        },
+    );
+    assert!(HistoryMutationRepository::save_imported_file(&store, conflict).is_err());
+    store
+        .get_db()
+        .unwrap()
+        .with_connection(|connection| {
+            connection.execute_batch("DROP TRIGGER fail_processed")?;
+            Ok(())
+        })
+        .unwrap();
+    let item = HistoryMutationRepository::save_imported_file(&store, request).unwrap();
+    assert_eq!(item.audio_status, HistoryAudioStatus::Available);
+}
+
+#[test]
+fn managed_conflict_preserves_existing_record_and_both_audio_files() {
+    use sona_core::history::HistoryImportedAudio;
+    let root = tempdir().unwrap();
+    let store =
+        SqliteHistoryStore::with_db(root.path().into(), Database::open_in_memory().unwrap());
+    let first = HistoryMutationRepository::prepare_audio(&store).unwrap();
+    write_processed_audio(&first);
+    let item = HistoryMutationRepository::save_imported_file(
+        &store,
+        processed_import_request(
+            Some("same-history"),
+            HistoryImportedAudio::Managed { token: first.token },
+        ),
+    )
+    .unwrap();
+    let bytes = std::fs::read(saved_audio_path(&root, &item)).unwrap();
+    let second = HistoryMutationRepository::prepare_audio(&store).unwrap();
+    write_processed_audio(&second);
+    let request = processed_import_request(
+        Some("same-history"),
+        HistoryImportedAudio::Managed {
+            token: second.token.clone(),
+        },
+    );
+    assert!(HistoryMutationRepository::save_imported_file(&store, request).is_err());
+    assert_eq!(
+        std::fs::read(saved_audio_path(&root, &item)).unwrap(),
+        bytes
+    );
+    assert!(std::path::Path::new(&second.audio_absolute_path).exists());
+    HistoryMutationRepository::discard_audio(&store, &second.token).unwrap();
+}
+
+#[test]
+fn missing_unfinished_and_text_only_audio_keep_transcript_without_source_file() {
+    use sona_core::history::HistoryImportedAudio;
+    let root = tempdir().unwrap();
+    let store =
+        SqliteHistoryStore::with_db(root.path().into(), Database::open_in_memory().unwrap());
+    let job = HistoryMutationRepository::prepare_audio(&store).unwrap();
+    std::fs::write(&job.audio_absolute_path, [0; 44]).unwrap();
+    for (index, mode) in [
+        HistoryImportedAudio::Missing,
+        HistoryImportedAudio::TextOnly,
+        HistoryImportedAudio::Managed { token: job.token },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let item = HistoryMutationRepository::save_imported_file(
+            &store,
+            processed_import_request(Some(&format!("text-{index}")), mode),
+        )
+        .unwrap();
+        assert_eq!(
+            item.audio_status,
+            if index == 1 {
+                HistoryAudioStatus::Removed
+            } else {
+                HistoryAudioStatus::Missing
+            }
+        );
+        assert_eq!(
+            store.load_transcript(&item.id).unwrap().unwrap()[0].text,
+            "Retained transcript"
+        );
+    }
+}
+
+#[test]
+fn batch_draft_is_visible_and_completes_with_processed_audio() {
+    use sona_core::history::HistoryImportedAudio;
+    let root = tempdir().unwrap();
+    let store =
+        SqliteHistoryStore::with_db(root.path().into(), Database::open_in_memory().unwrap());
+    let mut draft = processed_import_request(Some("batch-draft"), HistoryImportedAudio::TextOnly);
+    draft.draft = true;
+    draft.segments.clear();
+    let draft_item = HistoryMutationRepository::save_imported_file(&store, draft).unwrap();
+    assert_eq!(draft_item.status, HistoryItemStatus::Draft);
+    assert_eq!(draft_item.draft_source, Some(HistoryDraftSource::Batch));
+    assert_eq!(store.list_items().unwrap()[0].id, "batch-draft");
+    HistoryMutationRepository::update_item_meta(
+        &store,
+        sona_core::history::mutation_repository::HistoryUpdateItemMetaRequest {
+            history_id: "batch-draft".into(),
+            updates: sona_core::history::mutation_repository::HistoryItemMetaPatch {
+                title: Some("Renamed while processing".into()),
+                icon: Some(Some("system:emby".into())),
+                ..Default::default()
+            },
+        },
+    )
+    .unwrap();
+    let job = HistoryMutationRepository::prepare_audio(&store).unwrap();
+    write_processed_audio(&job);
+    let complete = HistoryMutationRepository::save_imported_file(
+        &store,
+        processed_import_request(
+            Some("batch-draft"),
+            HistoryImportedAudio::Managed { token: job.token },
+        ),
+    )
+    .unwrap();
+    assert_eq!(complete.timestamp, draft_item.timestamp);
+    assert_eq!(complete.status, HistoryItemStatus::Complete);
+    assert_eq!(complete.draft_source, None);
+    assert_eq!(complete.audio_status, HistoryAudioStatus::Available);
+    assert_eq!(complete.title, "Renamed while processing");
+    assert_eq!(complete.icon.as_deref(), Some("system:emby"));
+    assert_eq!(store.get_item("batch-draft").unwrap().unwrap(), complete);
+    assert_eq!(store.list_items().unwrap().len(), 1);
+}
+
+#[cfg(windows)]
+#[test]
+fn rename_failure_keeps_recognized_text_and_marks_audio_missing() {
+    use sona_core::history::HistoryImportedAudio;
+    use std::os::windows::fs::OpenOptionsExt;
+    let root = tempdir().unwrap();
+    let store =
+        SqliteHistoryStore::with_db(root.path().into(), Database::open_in_memory().unwrap());
+    let job = HistoryMutationRepository::prepare_audio(&store).unwrap();
+    write_processed_audio(&job);
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(3)
+        .open(&job.audio_absolute_path)
+        .unwrap();
+    let item = HistoryMutationRepository::save_imported_file(
+        &store,
+        processed_import_request(
+            Some("rename-failed"),
+            HistoryImportedAudio::Managed {
+                token: job.token.clone(),
+            },
+        ),
+    )
+    .unwrap();
+    assert_eq!(item.audio_status, HistoryAudioStatus::Missing);
+    assert_eq!(
+        store.load_transcript(&item.id).unwrap().unwrap()[0].text,
+        "Retained transcript"
+    );
+    drop(held);
+    HistoryMutationRepository::discard_audio(&store, &job.token).unwrap();
 }

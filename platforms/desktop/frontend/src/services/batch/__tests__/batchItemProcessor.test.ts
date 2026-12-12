@@ -49,6 +49,11 @@ describe('BatchItemProcessor', () => {
         setEnableITN: vi.fn(),
       } as unknown as BatchItemProcessorPorts['transcriptionService'],
       historyService: {
+        prepareAudio: vi.fn().mockResolvedValue({
+          token: 'audio-token',
+          audioAbsolutePath: '/history/.audio-jobs/audio-token/audio.wav',
+        }),
+        discardAudio: vi.fn().mockResolvedValue(undefined),
         saveImportedFileToProject: vi.fn().mockResolvedValue({
           id: 'hist-1',
           title: 'Imported',
@@ -196,7 +201,7 @@ describe('BatchItemProcessor', () => {
       expect.any(Function),
       expect.any(Function),
       'ja',
-      undefined,
+      '/history/.audio-jobs/audio-token/audio.wav',
       config,
       expect.any(Function),
       null
@@ -370,7 +375,7 @@ describe('BatchItemProcessor', () => {
     expect(callbacks.onInstanceIdAssigned).toHaveBeenCalledWith(null);
   });
 
-  it('passes convertedPath when retainAudio is true for stream', async () => {
+  it('passes managed processed audio when retainAudio is true for stream', async () => {
     const item: BatchQueueItem = {
       id: 'queue-stream-retain',
       filename: 'Retained Audio Stream',
@@ -410,9 +415,10 @@ describe('BatchItemProcessor', () => {
       'https://live.example.com/audio.m3u8',
       expect.any(Array),
       2,
-      expect.stringContaining('.wav'),
+      undefined,
       null,
-      'queue-stream-retain'
+      'queue-stream-retain',
+      { mode: 'managed', token: 'audio-token' }
     );
   });
 
@@ -1157,7 +1163,8 @@ describe('BatchItemProcessor', () => {
       5,
       undefined,
       null,
-      'batch-emby-save-history'
+      'batch-emby-save-history',
+      { mode: 'managed', token: 'audio-token' }
     );
   });
   it('performs concurrent streaming translation during transcribeFile and reconciles translations onto final segments', async () => {
@@ -1632,5 +1639,159 @@ describe('BatchItemProcessor', () => {
         ],
       })
     );
+  });
+  it.each(['allocation', 'missing artifact', 'commit'])(
+    'keeps text and reports an audio %s failure',
+    async (failure) => {
+      const item: BatchQueueItem = {
+        id: 'audio-failure',
+        filename: 'movie.mkv',
+        filePath: '/media/movie.mkv',
+        status: 'pending',
+        progress: 0,
+        segments: [],
+        projectId: null,
+      };
+      if (failure === 'allocation') {
+        vi.mocked(mockPorts.historyService.prepareAudio).mockRejectedValue(new Error('Disk full'));
+      }
+      vi.mocked(mockPorts.historyService.saveImportedFileToProject).mockResolvedValue({
+        id: 'hist-1',
+        title: 'Movie',
+        duration: 10,
+        audioStatus: 'missing',
+      } as HistoryItem);
+      if (failure === 'commit') {
+        vi.mocked(mockPorts.historyService.saveImportedFileToProject).mockRejectedValueOnce(
+          new Error('Audio commit failed')
+        );
+      }
+      const callbacks = {
+        updateStatus: vi.fn(),
+        updateSegments: vi.fn(),
+        onHistorySaved: vi.fn(),
+        onExportComplete: vi.fn(),
+        isActiveItem: () => true,
+        isCancelRequested: () => false,
+        onInstanceIdAssigned: vi.fn(),
+        updateAudioSaveError: vi.fn(),
+      };
+      await processor.processBatchQueueItem({ item, config: DEFAULT_CONFIG, callbacks });
+      expect(mockPorts.historyService.saveImportedFileToProject).toHaveBeenCalledWith(
+        item.filePath,
+        expect.any(Array),
+        10,
+        undefined,
+        null,
+        item.id,
+        failure === 'allocation' ? { mode: 'missing' } : { mode: 'managed', token: 'audio-token' }
+      );
+      expect(callbacks.onHistorySaved).toHaveBeenCalledWith(
+        expect.objectContaining({ audioStatus: 'missing' })
+      );
+      expect(item.audioSaveError).toBeTruthy();
+      expect(callbacks.updateAudioSaveError).toHaveBeenLastCalledWith(item.audioSaveError);
+      expect(mockPorts.pipelineExecutionEngine?.execute).toHaveBeenCalled();
+      if (failure === 'commit') {
+        expect(mockPorts.historyService.saveImportedFileToProject).toHaveBeenLastCalledWith(
+          item.filePath,
+          expect.any(Array),
+          10,
+          undefined,
+          null,
+          item.id,
+          { mode: 'missing' }
+        );
+        expect(item.audioSaveError).toBe('Audio commit failed');
+      }
+    }
+  );
+
+  it('saves URL text with retention disabled and allocates no audio task', async () => {
+    const item: BatchQueueItem = {
+      id: 'url-text',
+      filename: 'Podcast',
+      filePath: 'https://example.com/media.mp3',
+      sourceType: 'url_stream',
+      status: 'pending',
+      progress: 0,
+      segments: [],
+      projectId: null,
+    };
+    const callbacks = {
+      updateStatus: vi.fn(),
+      updateSegments: vi.fn(),
+      onHistorySaved: vi.fn(),
+      onExportComplete: vi.fn(),
+      isActiveItem: () => true,
+      isCancelRequested: () => false,
+      onInstanceIdAssigned: vi.fn(),
+    };
+    await processor.processBatchQueueItem({ item, config: DEFAULT_CONFIG, callbacks });
+    expect(mockPorts.historyService.prepareAudio).not.toHaveBeenCalled();
+    expect(mockPorts.historyService.discardAudio).not.toHaveBeenCalled();
+    expect(mockPorts.transcriptionService.transcribeFile).toHaveBeenCalledWith(
+      item.filePath,
+      expect.any(Function),
+      expect.any(Function),
+      undefined,
+      undefined,
+      DEFAULT_CONFIG,
+      expect.any(Function),
+      null
+    );
+    expect(mockPorts.historyService.saveImportedFileToProject).toHaveBeenCalledWith(
+      item.filePath,
+      expect.any(Array),
+      10,
+      undefined,
+      null,
+      item.id,
+      { mode: 'textOnly' }
+    );
+  });
+
+  it('waits for transcription and writer closure before discarding a cancelled audio task', async () => {
+    const item: BatchQueueItem = {
+      id: 'cancel-audio',
+      filename: 'movie.mkv',
+      filePath: '/media/movie.mkv',
+      status: 'pending',
+      progress: 0,
+      segments: [],
+      projectId: null,
+    };
+    let cancelRequested = false;
+    let closeWriter!: () => void;
+    const stopped = new Promise<void>((resolve) => {
+      closeWriter = resolve;
+    });
+    const events: string[] = [];
+    vi.mocked(mockPorts.transcriptionService.transcribeFile).mockImplementation(async () => {
+      await stopped;
+      events.push('writer closed');
+      throw new Error('Task cancelled.');
+    });
+    vi.mocked(mockPorts.historyService.discardAudio).mockImplementation(async () => {
+      events.push('discarded');
+    });
+    const callbacks = {
+      updateStatus: vi.fn(),
+      updateSegments: vi.fn(),
+      onHistorySaved: vi.fn(),
+      onExportComplete: vi.fn(),
+      isActiveItem: () => true,
+      isCancelRequested: () => cancelRequested,
+      onInstanceIdAssigned: vi.fn(),
+    };
+    const processing = processor.processBatchQueueItem({ item, config: DEFAULT_CONFIG, callbacks });
+    await vi.waitFor(() =>
+      expect(mockPorts.transcriptionService.transcribeFile).toHaveBeenCalled()
+    );
+    cancelRequested = true;
+    expect(mockPorts.historyService.discardAudio).not.toHaveBeenCalled();
+    closeWriter();
+    await expect(processing).rejects.toThrow('Task cancelled.');
+    expect(events).toEqual(['writer closed', 'discarded']);
   });
 });

@@ -239,6 +239,8 @@ fn recording_request() -> HistorySaveRecordingRequest {
 
 fn imported_file_request() -> HistorySaveImportedFileRequest {
     HistorySaveImportedFileRequest {
+        audio: None,
+        draft: false,
         id: Some("import-1".to_string()),
         source_path: "input.wav".to_string(),
         segments: segments(),

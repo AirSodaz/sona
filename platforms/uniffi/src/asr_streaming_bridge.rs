@@ -307,6 +307,8 @@ mod tests {
             hotwords: None,
             speaker_processing: None,
             engine_config: AsrEngineConfig::Online {
+                ffmpeg_enabled: None,
+                ffmpeg_path: None,
                 provider: OnlineAsrProviderRequest {
                     provider_id: provider_id.into(),
                     profile_id: format!("{provider_id}-default"),

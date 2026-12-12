@@ -51,7 +51,11 @@ pub(crate) async fn online_batch_transcribe(
     request: AsrTranscriptionRequest,
 ) -> Result<Vec<TranscriptSegment>, sona_core::ports::asr::AsrPortError> {
     sona_online_asr::OnlineAsrAdapter
-        .transcribe_batch(OnlineBatchTranscriptionRequest { file_path, request })
+        .transcribe_batch(OnlineBatchTranscriptionRequest {
+            file_path,
+            request,
+            save_to_path: None,
+        })
         .await
         .map(|output| output.segments)
 }
@@ -68,6 +72,8 @@ mod tests {
         let factory = streaming_transcriber();
         let request = AsrTranscriptionRequest {
             engine_config: AsrEngineConfig::Online {
+                ffmpeg_enabled: None,
+                ffmpeg_path: None,
                 provider: OnlineAsrProviderRequest {
                     provider_id: "volcengine-doubao".to_string(),
                     profile_id: "volcengine-doubao".to_string(),
@@ -94,6 +100,8 @@ mod tests {
         let factory = streaming_transcriber();
         let request = AsrTranscriptionRequest {
             engine_config: AsrEngineConfig::Online {
+                ffmpeg_enabled: None,
+                ffmpeg_path: None,
                 provider: OnlineAsrProviderRequest {
                     provider_id: "nonexistent-provider".to_string(),
                     profile_id: "nonexistent-provider".to_string(),

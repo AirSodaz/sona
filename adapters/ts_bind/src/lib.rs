@@ -62,16 +62,16 @@ pub use sona_core::history::mutation_repository::{
     HistoryUpdateTranscriptRequest,
 };
 pub use sona_core::history::{
-    HistoryAudioCleanupReport, HistoryAudioCleanupRequest, HistoryAudioStatus,
-    HistoryCreateLiveDraftRequest, HistoryDraftSource, HistoryItemKind, HistoryItemRecord,
-    HistoryItemStatus, HistorySaveImportedFileRequest, HistorySaveRecordingRequest,
-    HistorySummaryPayload, HistoryWorkspaceDateFilter, HistoryWorkspaceFilterType,
-    HistoryWorkspaceItemCounts, HistoryWorkspaceItemSearchMatch, HistoryWorkspaceQueryRequest,
-    HistoryWorkspaceQueryResult, HistoryWorkspaceScope, HistoryWorkspaceSearchRange,
-    HistoryWorkspaceSearchSnippet, HistoryWorkspaceSortOrder, HistoryWorkspaceSummary,
-    LiveRecordingDraftResult, TranscriptDiffResult, TranscriptDiffRow, TranscriptDiffStatus,
-    TranscriptSnapshotMetadata, TranscriptSnapshotReason, TranscriptSnapshotRecord,
-    TranscriptSummaryRecordPayload,
+    HistoryAudioCleanupReport, HistoryAudioCleanupRequest, HistoryAudioJob, HistoryAudioStatus,
+    HistoryCreateLiveDraftRequest, HistoryDraftSource, HistoryImportedAudio, HistoryItemKind,
+    HistoryItemRecord, HistoryItemStatus, HistorySaveImportedFileRequest,
+    HistorySaveRecordingRequest, HistorySummaryPayload, HistoryWorkspaceDateFilter,
+    HistoryWorkspaceFilterType, HistoryWorkspaceItemCounts, HistoryWorkspaceItemSearchMatch,
+    HistoryWorkspaceQueryRequest, HistoryWorkspaceQueryResult, HistoryWorkspaceScope,
+    HistoryWorkspaceSearchRange, HistoryWorkspaceSearchSnippet, HistoryWorkspaceSortOrder,
+    HistoryWorkspaceSummary, LiveRecordingDraftResult, TranscriptDiffResult, TranscriptDiffRow,
+    TranscriptDiffStatus, TranscriptSnapshotMetadata, TranscriptSnapshotReason,
+    TranscriptSnapshotRecord, TranscriptSummaryRecordPayload,
 };
 pub use sona_core::llm::provider_protocol::{
     LlmModality, LlmModelMetadataSource, LlmModelSummary, MessageRole, StandardLlmRequest,
@@ -896,6 +896,8 @@ pub fn desktop_types() -> specta::Types {
         .register::<HistoryCompleteLiveDraftRequest>()
         .register::<HistorySaveRecordingRequest>()
         .register::<HistorySaveImportedFileRequest>()
+        .register::<HistoryAudioJob>()
+        .register::<HistoryImportedAudio>()
         .register::<HistoryDeleteItemsRequest>()
         .register::<HistoryUpdateTranscriptRequest>()
         .register::<HistoryCommitTranscriptEditRequest>()
@@ -1206,6 +1208,8 @@ const EXPORTED_CORE_TYPE_NAMES: &[&str] = &[
     "HistoryCompleteLiveDraftRequest",
     "HistorySaveRecordingRequest",
     "HistorySaveImportedFileRequest",
+    "HistoryAudioJob",
+    "HistoryImportedAudio",
     "HistoryDeleteItemsRequest",
     "HistoryUpdateTranscriptRequest",
     "HistoryCommitTranscriptEditRequest",
@@ -1435,6 +1439,8 @@ mod tests {
             "HistoryCompleteLiveDraftRequest",
             "HistorySaveRecordingRequest",
             "HistorySaveImportedFileRequest",
+            "HistoryAudioJob",
+            "HistoryImportedAudio",
             "HistoryUpdateTranscriptRequest",
             "HistoryCreateTranscriptSnapshotRequest",
             "HistoryItemMetaPatch",

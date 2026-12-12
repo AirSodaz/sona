@@ -33,6 +33,8 @@ impl OnlineBatchRequest {
     pub fn to_core_request(&self) -> AsrTranscriptionRequest {
         AsrTranscriptionRequest {
             engine_config: AsrEngineConfig::Online {
+                ffmpeg_enabled: None,
+                ffmpeg_path: None,
                 provider: OnlineAsrProviderRequest {
                     provider_id: self.provider_id.clone(),
                     profile_id: self.profile_id.clone(),
@@ -51,6 +53,7 @@ impl OnlineBatchRequest {
 
     pub fn to_core_batch_request(&self) -> sona_core::ports::asr::OnlineBatchTranscriptionRequest {
         sona_core::ports::asr::OnlineBatchTranscriptionRequest {
+            save_to_path: None,
             file_path: self.file_path.clone(),
             request: self.to_core_request(),
         }

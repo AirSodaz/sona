@@ -232,7 +232,12 @@ impl StreamTranscriptionJob {
             custom_ffmpeg_path: self.ffmpeg_path.as_deref(),
             save_to_path: self.save_to_path.clone(),
         };
-        let mut reader = AudioStreamReader::open(stream_config).await?;
+        let mut reader = tokio::select! {
+            result = AudioStreamReader::open(stream_config) => result?,
+            _ = wait_for_cancellation(observer.as_ref()) => {
+                return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
+            }
+        };
         let diagnostic_id = diagnostic_label(observer.diagnostic_id());
         let started_at = std::time::Instant::now();
         log::info!(
@@ -351,91 +356,96 @@ impl StreamTranscriptionJob {
         let mut stream_error = None;
         let mut slice_count = 0_usize;
         let mut next_audio_report = 16_000 * 60;
-        loop {
-            if observer.is_cancelled() {
-                break;
-            }
-
-            let frame = match reader.next_samples(512).await {
-                Ok(Some(samples)) => samples,
-                Ok(None) => break, // EOF reached
-                Err(err) => {
-                    log::warn!(
-                        "[BatchStream] read_interrupted instance_id={diagnostic_id} detail={}",
-                        sanitize_stream_diagnostic(&err.to_string())
-                    );
-                    stream_error = Some(err);
-                    break;
-                }
-            };
-
-            total_samples_streamed += frame.len();
-            if total_samples_streamed >= next_audio_report {
-                log::info!(
-                    "[BatchStream] audio_progress instance_id={} received_s={:.3} slices={} output_segments={} elapsed_ms={}",
-                    diagnostic_id,
-                    total_samples_streamed as f64 / 16000.0,
-                    slice_count,
-                    output_segment_count.load(std::sync::atomic::Ordering::Relaxed),
-                    started_at.elapsed().as_millis(),
-                );
-                next_audio_report = total_samples_streamed + 16_000 * 60;
-            }
-            let elapsed_seconds = total_samples_streamed as f32 / 16000.0;
-            let progress = ((1.0 - (-elapsed_seconds / 300.0).exp()) * 85.0 + 5.0).clamp(5.0, 95.0);
-            if progress - last_reported_progress >= 1.0 {
-                observer.on_progress(progress);
-                last_reported_progress = progress;
-            }
-
-            if let Some(detector) = vad_detector.as_mut() {
-                detector.accept_waveform(&frame);
-                let mut channel_closed = false;
-                while !detector.is_empty() {
-                    if let Some(speech_segment) = detector.front() {
-                        let seg_samples = speech_segment.samples().to_vec();
-                        let start_sample = speech_segment.start().max(0);
-                        let start_time = start_sample as f64 / 16000.0;
-                        let duration = seg_samples.len() as f64 / 16000.0;
-                        slice_count += 1;
-                        if slice_tx
-                            .send(SpeechSliceTask {
-                                samples: seg_samples,
-                                start_time,
-                                duration,
-                            })
-                            .await
-                            .is_err()
-                        {
-                            channel_closed = true;
-                            break;
-                        }
-                    }
-                    detector.pop();
-                }
-                if channel_closed {
-                    break;
-                }
-            } else {
-                chunk_buffer.extend_from_slice(&frame);
-                if chunk_buffer.len() >= fixed_chunk_size {
-                    let chunk_duration = chunk_buffer.len() as f64 / 16000.0;
-                    let chunk_start =
-                        (total_samples_streamed - chunk_buffer.len()) as f64 / 16000.0;
-                    slice_count += 1;
-                    if slice_tx
-                        .send(SpeechSliceTask {
-                            samples: std::mem::take(&mut chunk_buffer),
-                            start_time: chunk_start,
-                            duration: chunk_duration,
-                        })
-                        .await
-                        .is_err()
-                    {
+        tokio::select! {
+            _ = wait_for_cancellation(observer.as_ref()) => {},
+            _ = async {
+                loop {
+                    if observer.is_cancelled() {
                         break;
                     }
+
+                    let frame = match reader.next_samples(512).await {
+                        Ok(Some(samples)) => samples,
+                        Ok(None) => break, // EOF reached
+                        Err(err) => {
+                            log::warn!(
+                                "[BatchStream] read_interrupted instance_id={diagnostic_id} detail={}",
+                                sanitize_stream_diagnostic(&err.to_string())
+                            );
+                            stream_error = Some(err);
+                            break;
+                        }
+                    };
+
+                    total_samples_streamed += frame.len();
+                    if total_samples_streamed >= next_audio_report {
+                        log::info!(
+                            "[BatchStream] audio_progress instance_id={} received_s={:.3} slices={} output_segments={} elapsed_ms={}",
+                            diagnostic_id,
+                            total_samples_streamed as f64 / 16000.0,
+                            slice_count,
+                            output_segment_count.load(std::sync::atomic::Ordering::Relaxed),
+                            started_at.elapsed().as_millis(),
+                        );
+                        next_audio_report = total_samples_streamed + 16_000 * 60;
+                    }
+                    let elapsed_seconds = total_samples_streamed as f32 / 16000.0;
+                    let progress = ((1.0 - (-elapsed_seconds / 300.0).exp()) * 85.0 + 5.0).clamp(5.0, 95.0);
+                    if progress - last_reported_progress >= 1.0 {
+                        observer.on_progress(progress);
+                        last_reported_progress = progress;
+                    }
+
+                    if let Some(detector) = vad_detector.as_mut() {
+                        detector.accept_waveform(&frame);
+                        let mut channel_closed = false;
+                        while !detector.is_empty() {
+                            if let Some(speech_segment) = detector.front() {
+                                let seg_samples = speech_segment.samples().to_vec();
+                                let start_sample = speech_segment.start().max(0);
+                                let start_time = start_sample as f64 / 16000.0;
+                                let duration = seg_samples.len() as f64 / 16000.0;
+                                slice_count += 1;
+                                if slice_tx
+                                    .send(SpeechSliceTask {
+                                        samples: seg_samples,
+                                        start_time,
+                                        duration,
+                                    })
+                                    .await
+                                    .is_err()
+                                {
+                                    channel_closed = true;
+                                    break;
+                                }
+                            }
+                            detector.pop();
+                        }
+                        if channel_closed {
+                            break;
+                        }
+                    } else {
+                        chunk_buffer.extend_from_slice(&frame);
+                        if chunk_buffer.len() >= fixed_chunk_size {
+                            let chunk_duration = chunk_buffer.len() as f64 / 16000.0;
+                            let chunk_start =
+                                (total_samples_streamed - chunk_buffer.len()) as f64 / 16000.0;
+                            slice_count += 1;
+                            if slice_tx
+                                .send(SpeechSliceTask {
+                                    samples: std::mem::take(&mut chunk_buffer),
+                                    start_time: chunk_start,
+                                    duration: chunk_duration,
+                                })
+                                .await
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                    }
                 }
-            }
+            } => {},
         }
 
         log::info!(
@@ -454,19 +464,19 @@ impl StreamTranscriptionJob {
 
         if observer.is_cancelled() {
             worker_handle.abort();
-            reader.finish();
+            reader.finish().await;
             return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
         }
 
         if total_samples_streamed == 0 {
             if let Some(err) = stream_error {
                 worker_handle.abort();
-                reader.finish();
+                reader.finish().await;
                 return Err(err);
             }
             worker_handle.abort();
             let err_msg = reader.take_stderr_output().await;
-            reader.finish();
+            reader.finish().await;
             let msg = err_msg
                 .map(|msg| sanitize_stream_diagnostic(&msg))
                 .unwrap_or_else(|| "No audio data received from stream".to_string());
@@ -489,7 +499,7 @@ impl StreamTranscriptionJob {
             while !detector.is_empty() {
                 if observer.is_cancelled() {
                     worker_handle.abort();
-                    reader.finish();
+                    reader.finish().await;
                     return Err(
                         AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED")
                     );
@@ -518,7 +528,7 @@ impl StreamTranscriptionJob {
         } else if !chunk_buffer.is_empty() {
             if observer.is_cancelled() {
                 worker_handle.abort();
-                reader.finish();
+                reader.finish().await;
                 return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
             }
             let chunk_duration = chunk_buffer.len() as f64 / 16000.0;
@@ -539,7 +549,7 @@ impl StreamTranscriptionJob {
         let results = match worker_handle.join().await {
             Ok(results) => results,
             Err(e) => {
-                reader.finish();
+                reader.finish().await;
                 return Err(AsrPortError::runtime(format!(
                     "Transcription worker encountered an unexpected error: {e}"
                 )));
@@ -547,7 +557,7 @@ impl StreamTranscriptionJob {
         };
 
         if observer.is_cancelled() {
-            reader.finish();
+            reader.finish().await;
             return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
         }
 
@@ -564,7 +574,7 @@ impl StreamTranscriptionJob {
                     started_at.elapsed().as_millis(),
                     sanitize_stream_diagnostic(&err.to_string()),
                 );
-                reader.finish();
+                reader.finish().await;
                 return Err(err);
             }
         };
@@ -582,9 +592,20 @@ impl StreamTranscriptionJob {
                 .fold(0.0_f64, f64::max),
             started_at.elapsed().as_millis(),
         );
-        reader.finish();
+        tokio::select! {
+            _ = reader.finish() => {},
+            _ = wait_for_cancellation(observer.as_ref()) => {
+                return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
+            }
+        }
         observer.on_progress(100.0);
         Ok(results)
+    }
+}
+
+pub(crate) async fn wait_for_cancellation(observer: &dyn BatchTranscriptionObserver) {
+    while !observer.is_cancelled() {
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
 }
 
@@ -601,6 +622,33 @@ fn finalize_stream_result(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cancellation_interrupts_pending_stream_work() {
+        struct Observer(std::sync::atomic::AtomicBool);
+        impl BatchTranscriptionObserver for Observer {
+            fn on_progress(&self, _: f32) {}
+            fn on_transcript_update(&self, _: &TranscriptUpdate) {}
+            fn is_cancelled(&self) -> bool {
+                self.0.load(std::sync::atomic::Ordering::Relaxed)
+            }
+        }
+        let observer = Arc::new(Observer(std::sync::atomic::AtomicBool::new(false)));
+        let signal = observer.clone();
+        let cancel = tokio::spawn(async move {
+            tokio::task::yield_now().await;
+            signal.0.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            tokio::select! {
+                _ = wait_for_cancellation(observer.as_ref()) => {},
+                _ = std::future::pending::<()>() => unreachable!(),
+            }
+        })
+        .await
+        .unwrap();
+        cancel.await.unwrap();
+    }
 
     #[tokio::test]
     async fn abort_on_drop_cancels_spawned_task_when_dropped() {

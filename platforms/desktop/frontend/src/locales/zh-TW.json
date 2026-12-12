@@ -432,6 +432,7 @@
     "processing_title": "正在處理音訊",
     "processing_desc": "請稍候，正在轉錄您的檔案...",
     "transcribing": "正在轉錄...",
+    "audio_save_failed": "轉錄文字已儲存，音訊儲存失敗。",
     "drop_title": "選擇或拖放檔案",
     "drop_desc": "將您的音訊或視訊檔案拖放到此處，或點擊從電腦瀏覽。",
     "select_file": "選擇檔案",

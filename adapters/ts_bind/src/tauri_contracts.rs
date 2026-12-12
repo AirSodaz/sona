@@ -156,13 +156,19 @@ const RUST_OWNED_TAURI_COMMAND_CONTRACTS: &[TauriCommandContract] = &[
         "HistoryItemRecord",
     ),
     TauriCommandContract::new(
+        "history_prepare_audio",
+        "Record<string, never>",
+        "HistoryAudioJob",
+    ),
+    TauriCommandContract::new("history_discard_audio", "{ token: string }", "void"),
+    TauriCommandContract::new(
         "history_save_imported_file",
         "HistorySaveImportedFileRequest_Deserialize",
         "HistoryItemRecord",
     ),
     TauriCommandContract::new(
         "history_save_imported_file_to_project",
-        "{ id?: string | null; sourcePath: string; segments: TranscriptSegment_Deserialize[]; duration: number; projectId: string | null; convertedSourcePath?: string | null }",
+        "HistorySaveImportedFileRequest_Deserialize",
         "HistoryItemRecord",
     ),
     TauriCommandContract::new("history_delete_items", "HistoryDeleteItemsRequest", "void"),

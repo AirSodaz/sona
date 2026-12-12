@@ -41,6 +41,7 @@ export interface BatchQueueLifecyclePorts {
   ) => void | Promise<void>;
   setItemExportPath: (itemId: string, exportPath: string) => void;
   updateItemFilePath?: (itemId: string, filePath: string) => void;
+  setItemAudioSaveError?: (itemId: string, error?: string) => void;
   /** Persists or clears the active Rust instance ID used for real-time cancellation. */
   setItemActiveInstanceId: (itemId: string, instanceId: string | null) => void;
   isActiveItem: (itemId: string) => boolean;
@@ -220,6 +221,9 @@ export class BatchQueueCoordinator {
           updateFilePath: (filePath) => {
             lifecyclePorts.updateItemFilePath?.(itemId, filePath);
           },
+          updateAudioSaveError: (error) => {
+            lifecyclePorts.setItemAudioSaveError?.(itemId, error);
+          },
           isActiveItem: () => lifecyclePorts.isActiveItem(itemId),
           isCancelRequested: () =>
             this.ports.isTaskLedgerCancelRequested(this.ports.createBatchTaskLedgerId(itemId)),
@@ -240,7 +244,7 @@ export class BatchQueueCoordinator {
           progress: 100,
           cancelable: false,
           retryable: false,
-          errorMessage: undefined,
+          errorMessage: item.audioSaveError,
         });
         await this.notifyAutomationResult(item, 'complete', lifecyclePorts.getQueueItems);
       }

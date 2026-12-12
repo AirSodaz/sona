@@ -282,7 +282,7 @@ describe('transcriptionRequest helpers', () => {
         }),
       })
     );
-    expect(request.saveToPath).toBeNull();
+    expect(request.saveToPath).toBe('C:/audio/copy.wav');
     expect(request.speakerProcessing).toBeNull();
   });
 
@@ -326,7 +326,7 @@ describe('transcriptionRequest helpers', () => {
     const untyped = asrRequest as Record<string, unknown>;
     expect(untyped.batchSegmentationMode).toBeUndefined();
     expect(untyped.vadModel).toBeUndefined();
-    expect(request.saveToPath).toBeNull();
+    expect(request.saveToPath).toBe('C:/audio/copy.wav');
     expect(request.speakerProcessing).toBeNull();
   });
 
@@ -383,7 +383,7 @@ describe('transcriptionRequest helpers', () => {
     });
 
     expect(asrRequest.engine).toBe('online');
-    expect(request.saveToPath).toBeNull();
+    expect(request.saveToPath).toBe('C:/audio/copy.wav');
     expect(request.speakerProcessing).toEqual({
       speakerSegmentationModelPath: '/models/speaker-seg',
       speakerEmbeddingModelPath: '/models/speaker-embed',

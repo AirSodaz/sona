@@ -137,7 +137,7 @@ export function buildBatchTranscriptionRequest({
     asrRequest: resolvedAsrRequest,
     request: {
       filePath,
-      saveToPath: isLlamaCpp || isOnline ? null : saveToPath || null,
+      saveToPath: saveToPath || null,
       speakerProcessing,
       asrRequest: resolvedAsrRequest,
       ...(instanceId ? { instanceId } : {}),

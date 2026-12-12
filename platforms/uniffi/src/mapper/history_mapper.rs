@@ -50,6 +50,7 @@ pub enum FfiHistoryAudioStatusV1 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiHistoryDraftSourceV1 {
     LiveRecord,
+    Batch,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -515,6 +516,8 @@ impl TryFrom<FfiHistorySaveImportedFileRequestV1> for HistorySaveImportedFileReq
 
     fn try_from(value: FfiHistorySaveImportedFileRequestV1) -> Result<Self, Self::Error> {
         Ok(Self {
+            audio: None,
+            draft: false,
             id: value.id,
             source_path: value.source_path,
             segments: history_transcript_segments_from_ffi(value.segments)?,
@@ -731,6 +734,7 @@ impl From<HistoryDraftSource> for FfiHistoryDraftSourceV1 {
     fn from(value: HistoryDraftSource) -> Self {
         match value {
             HistoryDraftSource::LiveRecord => Self::LiveRecord,
+            HistoryDraftSource::Batch => Self::Batch,
         }
     }
 }
@@ -739,6 +743,7 @@ impl From<FfiHistoryDraftSourceV1> for HistoryDraftSource {
     fn from(value: FfiHistoryDraftSourceV1) -> Self {
         match value {
             FfiHistoryDraftSourceV1::LiveRecord => Self::LiveRecord,
+            FfiHistoryDraftSourceV1::Batch => Self::Batch,
         }
     }
 }

@@ -35,6 +35,10 @@ export function createHistoryServiceMockModule(options?: {
 
   return {
     historyService: {
+      prepareAudio: vi
+        .fn()
+        .mockResolvedValue({ token: 'audio-job', audioAbsolutePath: '/tmp/audio-job.wav' }),
+      discardAudio: vi.fn().mockResolvedValue(undefined),
       saveImportedFile: vi.fn().mockResolvedValue(importedItem),
       updateTranscript: vi.fn().mockResolvedValue(undefined),
       deleteSummary: vi.fn().mockResolvedValue(undefined),

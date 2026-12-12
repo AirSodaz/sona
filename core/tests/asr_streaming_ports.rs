@@ -228,6 +228,8 @@ fn inference_spec_debug_redacts_online_configuration() {
         hotwords: None,
         speaker_processing: None,
         engine_config: AsrEngineConfig::Online {
+            ffmpeg_enabled: None,
+            ffmpeg_path: None,
             provider: OnlineAsrProviderRequest {
                 provider_id: "volcengine-doubao".into(),
                 profile_id: "private-profile".into(),

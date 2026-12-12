@@ -549,6 +549,8 @@ mod tests {
     fn online_streaming_spec() -> StreamingInferenceSpec {
         let request = sona_core::ports::asr::AsrTranscriptionRequest {
             engine_config: sona_core::ports::asr::AsrEngineConfig::Online {
+                ffmpeg_enabled: None,
+                ffmpeg_path: None,
                 provider: sona_core::ports::asr::OnlineAsrProviderRequest {
                     provider_id: "test-provider".to_string(),
                     profile_id: "test-profile".to_string(),

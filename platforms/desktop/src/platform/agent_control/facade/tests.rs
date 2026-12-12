@@ -304,6 +304,8 @@ async fn test_summary_and_trash() {
         .history
         .mutation_file(move |s| {
             s.save_imported_file(sona_core::history::HistorySaveImportedFileRequest {
+                audio: None,
+                draft: false,
                 id: Some(hid_clone),
                 source_path: dummy_path.to_string_lossy().to_string(),
                 segments: vec![],
@@ -369,6 +371,8 @@ async fn test_patch_segments() {
         .history
         .mutation_file(move |s| {
             s.save_imported_file(sona_core::history::HistorySaveImportedFileRequest {
+                audio: None,
+                draft: false,
                 id: Some(hid_clone),
                 source_path: dummy_path.to_string_lossy().to_string(),
                 segments: vec![
@@ -465,6 +469,8 @@ async fn test_update_translations() {
         .history
         .mutation_file(move |s| {
             s.save_imported_file(sona_core::history::HistorySaveImportedFileRequest {
+                audio: None,
+                draft: false,
                 id: Some(hid_clone),
                 source_path: dummy_path.to_string_lossy().to_string(),
                 segments: vec![
@@ -583,6 +589,8 @@ async fn test_summary_edit_and_delete() {
         .history
         .mutation_file(move |s| {
             s.save_imported_file(sona_core::history::HistorySaveImportedFileRequest {
+                audio: None,
+                draft: false,
                 id: Some(hid_clone),
                 source_path: dummy_path.to_string_lossy().to_string(),
                 segments: vec![],
@@ -718,6 +726,8 @@ async fn test_recording_pause_and_resume() {
         .history
         .mutation_file(move |s| {
             s.save_imported_file(sona_core::history::HistorySaveImportedFileRequest {
+                audio: None,
+                draft: false,
                 id: Some(hid_clone),
                 source_path: dummy_path.to_string_lossy().to_string(),
                 segments: vec![],
@@ -947,6 +957,8 @@ async fn test_history_meta_update() {
         .history
         .mutation_file(move |s| {
             s.save_imported_file(sona_core::history::HistorySaveImportedFileRequest {
+                audio: None,
+                draft: false,
                 id: Some(hid_clone),
                 source_path: dummy_path.to_string_lossy().to_string(),
                 segments: vec![],
@@ -1013,6 +1025,8 @@ async fn test_snapshot_revert() {
         .history
         .mutation_file(move |s| {
             s.save_imported_file(sona_core::history::HistorySaveImportedFileRequest {
+                audio: None,
+                draft: false,
                 id: Some(hid_clone),
                 source_path: dummy_path.to_string_lossy().to_string(),
                 segments: vec![TranscriptSegment {
@@ -1133,6 +1147,8 @@ async fn test_edit_transcript_preserves_speaker_and_timestamps() {
         .history
         .mutation_file(move |s| {
             s.save_imported_file(sona_core::history::HistorySaveImportedFileRequest {
+                audio: None,
+                draft: false,
                 id: Some(hid_clone),
                 source_path: dummy_path.to_string_lossy().to_string(),
                 segments: vec![TranscriptSegment {
@@ -1372,6 +1388,8 @@ async fn test_read_transcript_windowing_pagination_and_task_status() {
         .history
         .mutation_file(move |s| {
             s.save_imported_file(sona_core::history::HistorySaveImportedFileRequest {
+                audio: None,
+                draft: false,
                 id: Some(hid_clone),
                 source_path: dummy_path.to_string_lossy().to_string(),
                 segments,
