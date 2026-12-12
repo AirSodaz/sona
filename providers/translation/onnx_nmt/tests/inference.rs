@@ -163,3 +163,47 @@ async fn test_onnx_nmt_real_opus_mt_en_zh() {
     assert_eq!(r2, "非常感谢");
     assert!(r3.contains("叫什么") || r3.contains("名字"));
 }
+
+#[test]
+#[ignore = "manual CPU translation measurement using SONA_NMT_BENCH_MODEL_DIR"]
+fn measure_onnx_translation() {
+    use std::{hint::black_box, time::Instant};
+
+    let model_dir = std::env::var_os("SONA_NMT_BENCH_MODEL_DIR")
+        .map(std::path::PathBuf::from)
+        .expect("Set SONA_NMT_BENCH_MODEL_DIR to an extracted Opus-MT model directory");
+    let long_text = "The meeting will start at nine tomorrow morning. Please bring the report and share the results with the team. ".repeat(6);
+    let texts = [
+        "Good morning.",
+        "Thank you very much.",
+        "The meeting will start at nine tomorrow morning. Please bring the report and share the results with the team.",
+        long_text.as_str(),
+    ];
+    for beam_size in [1, 4] {
+        let model = OnnxNmtModel::load_with_gpu(&model_dir, 2, Some("cpu"))
+            .expect("CPU translation model should load")
+            .with_beam_size(beam_size);
+        // Exclude session setup and the first inference from the measurement.
+        black_box(model.translate(texts[0]).expect("warmup should succeed"));
+        let mut outputs = Vec::new();
+        let started = Instant::now();
+        for _ in 0..3 {
+            for text in texts {
+                outputs.push(
+                    model
+                        .translate(black_box(text))
+                        .expect("translation should succeed"),
+                );
+            }
+        }
+        let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+        assert!(outputs.iter().all(|output| !output.is_empty()));
+        for translations in outputs.chunks_exact(texts.len()) {
+            assert_eq!(translations, &outputs[..texts.len()]);
+        }
+        println!(
+            "onnx-translation beam_size={beam_size} iterations=3 elapsed_ms={elapsed_ms:.3} outputs={}",
+            serde_json::to_string(&outputs[..texts.len()]).unwrap()
+        );
+    }
+}

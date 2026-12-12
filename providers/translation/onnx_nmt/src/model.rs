@@ -1,7 +1,7 @@
-use crate::decoding::{copy_last_step_logits, log_softmax};
+use crate::decoding::{copy_last_step_logits, select_top_token_scores};
 use crate::tokenizer::SentencePieceTokenizer;
 use ort::session::{Session, builder::GraphOptimizationLevel};
-use ort::value::Value;
+use ort::value::{Tensor, Value};
 use sona_core::ports::translation::TranslationPortError;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -169,6 +169,20 @@ fn create_nmt_session(
     if use_cuda {
         append_cuda_execution_provider(&mut builder)?;
     }
+    if !use_cuda
+        && model_path.ends_with("decoder_model.onnx")
+        && let Some(bytes) = crate::projection::last_step_decoder(model_path)
+    {
+        match builder.clone().commit_from_memory(&bytes) {
+            Ok(session) => {
+                log::debug!("[onnx-nmt] Using last-step CPU vocabulary projection");
+                return Ok(session);
+            }
+            Err(err) => log::warn!(
+                "[onnx-nmt] Last-step projection unavailable, using original decoder: {err}"
+            ),
+        }
+    }
     builder
         .commit_from_file(model_path)
         .map_err(|e| e.to_string())
@@ -223,7 +237,7 @@ fn build_nmt_sessions(
 
 /// Ensures the global ONNX Runtime library and environment are initialized without retaining a
 /// static `Arc<Environment>`, allowing `ort`'s exit hook to call `ReleaseEnv` cleanly.
-fn ensure_ort_initialized() -> Result<(), TranslationPortError> {
+pub(super) fn ensure_ort_initialized() -> Result<(), TranslationPortError> {
     let dylib_path =
         ORT_DYLIB_PATH.get_or_init(sona_core::runtime::paths::resolve_bundled_onnxruntime_dylib);
     if let Some(dylib_path) = dylib_path {
@@ -242,6 +256,32 @@ fn ensure_ort_initialized() -> Result<(), TranslationPortError> {
 struct BeamHypothesis {
     tokens: Vec<i64>,
     score: f32,
+}
+
+struct EncoderInputs {
+    batch_size: usize,
+    hidden: Tensor<f32>,
+    mask: Tensor<i64>,
+}
+
+impl EncoderInputs {
+    fn new(
+        hidden: &[f32],
+        seq_len: usize,
+        hidden_dim: usize,
+        batch_size: usize,
+    ) -> Result<Self, TranslationPortError> {
+        let hidden =
+            Tensor::from_array(([batch_size, seq_len, hidden_dim], hidden.repeat(batch_size)))
+                .map_err(TranslationPortError::inference_failed)?;
+        let mask = Tensor::from_array(([batch_size, seq_len], vec![1i64; batch_size * seq_len]))
+            .map_err(TranslationPortError::inference_failed)?;
+        Ok(Self {
+            batch_size,
+            hidden,
+            mask,
+        })
+    }
 }
 
 pub struct OnnxNmtModel {
@@ -361,7 +401,7 @@ impl OnnxNmtModel {
         }
         let seq_len = input_ids.len();
 
-        let input_ids_array = ndarray::Array2::from_shape_vec((1, seq_len), input_ids.clone())
+        let input_ids_array = ndarray::Array2::from_shape_vec((1, seq_len), input_ids)
             .map_err(TranslationPortError::inference_failed)?;
 
         let attention_mask_array =
@@ -412,22 +452,9 @@ impl OnnxNmtModel {
         }];
         let mut completed_hypotheses: Vec<(Vec<i64>, f32)> = Vec::new();
 
-        let greedy_encoder_tensors = if beam_size == 1 {
-            let hidden_states_array = ndarray::Array3::from_shape_vec(
-                (1, seq_len, hidden_dim),
-                last_hidden_data.to_vec(),
-            )
-            .map_err(TranslationPortError::inference_failed)?;
-            let hidden_val = Value::from_array(hidden_states_array)
-                .map_err(TranslationPortError::inference_failed)?;
-            let enc_attn_array = ndarray::Array2::from_shape_vec((1, seq_len), vec![1i64; seq_len])
-                .map_err(TranslationPortError::inference_failed)?;
-            let enc_attn_val = Value::from_array(enc_attn_array)
-                .map_err(TranslationPortError::inference_failed)?;
-            Some((hidden_val, enc_attn_val))
-        } else {
-            None
-        };
+        // Encoder inputs are constant while the active beam count is unchanged.
+        let mut encoder_inputs = EncoderInputs::new(&last_hidden_data, seq_len, hidden_dim, 1)?;
+        let mut token_scores = Vec::new();
 
         for _ in 0..self.max_length {
             let b = active_beams.len();
@@ -442,44 +469,15 @@ impl OnnxNmtModel {
             let dec_ids_val =
                 Value::from_array(dec_ids_array).map_err(TranslationPortError::inference_failed)?;
 
-            let (hidden_session_val, enc_attn_session_val) = match &greedy_encoder_tensors {
-                Some((hidden_val, enc_attn_val)) => (
-                    ort::session::SessionInputValue::from(hidden_val.view()),
-                    ort::session::SessionInputValue::from(enc_attn_val.view()),
-                ),
-                None => {
-                    let mut b_hidden_data = Vec::with_capacity(b * seq_len * hidden_dim);
-                    for _ in 0..b {
-                        b_hidden_data.extend_from_slice(&last_hidden_data);
-                    }
-                    let hidden_states_array =
-                        ndarray::Array3::from_shape_vec((b, seq_len, hidden_dim), b_hidden_data)
-                            .map_err(TranslationPortError::inference_failed)?;
-                    let hidden_val = Value::from_array(hidden_states_array)
-                        .map_err(TranslationPortError::inference_failed)?;
-
-                    let enc_attn_array =
-                        ndarray::Array2::from_shape_vec((b, seq_len), vec![1i64; b * seq_len])
-                            .map_err(TranslationPortError::inference_failed)?;
-                    let enc_attn_val = Value::from_array(enc_attn_array)
-                        .map_err(TranslationPortError::inference_failed)?;
-
-                    (
-                        ort::session::SessionInputValue::from(hidden_val),
-                        ort::session::SessionInputValue::from(enc_attn_val),
-                    )
-                }
-            };
-
+            if encoder_inputs.batch_size != b {
+                encoder_inputs = EncoderInputs::new(&last_hidden_data, seq_len, hidden_dim, b)?;
+            }
             let mut decoder = decoder.lock().unwrap_or_else(|e| e.into_inner());
             let decoder_outputs = decoder
-                .run(vec![
-                    (
-                        "input_ids",
-                        ort::session::SessionInputValue::from(dec_ids_val),
-                    ),
-                    ("encoder_hidden_states", hidden_session_val),
-                    ("encoder_attention_mask", enc_attn_session_val),
+                .run(ort::inputs![
+                    "input_ids" => dec_ids_val,
+                    "encoder_hidden_states" => encoder_inputs.hidden.view(),
+                    "encoder_attention_mask" => encoder_inputs.mask.view(),
                 ])
                 .map_err(TranslationPortError::inference_failed)?;
 
@@ -514,25 +512,9 @@ impl OnnxNmtModel {
             for (beam_idx, beam) in active_beams.iter().enumerate() {
                 let beam_offset = beam_idx * vocab_size;
                 let beam_logits = &logits_data[beam_offset..beam_offset + vocab_size];
-                let log_probs = log_softmax(beam_logits);
+                select_top_token_scores(beam_logits, start_pad, 2 * beam_size, &mut token_scores);
 
-                let mut token_scores: Vec<(usize, f32)> = Vec::with_capacity(vocab_size);
-                for (token_id, &lp) in log_probs.iter().enumerate() {
-                    if token_id as i64 == start_pad {
-                        continue;
-                    }
-                    token_scores.push((token_id, lp));
-                }
-
-                let k = (2 * beam_size).min(token_scores.len());
-                if k > 0 {
-                    token_scores.select_nth_unstable_by(k - 1, |a, b| {
-                        b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal)
-                    });
-                    token_scores.truncate(k);
-                }
-
-                for (token_id, lp) in token_scores {
+                for &(token_id, lp) in &token_scores {
                     let total_score = beam.score + lp;
                     let token_i64 = token_id as i64;
                     if token_i64 == eos_id {
