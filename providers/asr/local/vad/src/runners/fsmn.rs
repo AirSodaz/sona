@@ -126,6 +126,19 @@ impl FsmnVadRunner {
         Self::from_session(session, Some(&onnx_path))
     }
 
+    fn batch_feature_array(features: Vec<[f32; 400]>) -> Result<ArrayD<f32>, AsrPortError> {
+        let num_frames = features.len();
+        // Transfer the contiguous frame allocation directly into the ONNX input array.
+        ArrayD::from_shape_vec(IxDyn(&[1, num_frames, 400]), features.into_flattened()).map_err(
+            |e| {
+                AsrPortError::new(
+                    AsrPortErrorKind::Runtime,
+                    format!("Failed to build batch FSMN tensor: {e}"),
+                )
+            },
+        )
+    }
+
     fn extract_prob_from_slice(slice: &[f32], is_silence_audio: bool) -> f32 {
         if is_silence_audio {
             return 0.0;
@@ -405,20 +418,10 @@ impl VadModelRunner for FsmnVadRunner {
         }
 
         let lfr_feats = apply_lfr_and_cmvn(&frames, &self.cmvn, 5, 1);
+        drop(frames);
         let num_frames = lfr_feats.len();
 
-        let mut flat_data = Vec::with_capacity(num_frames * 400);
-        for frame in &lfr_feats {
-            flat_data.extend_from_slice(frame);
-        }
-
-        let speech_arr =
-            ArrayD::from_shape_vec(IxDyn(&[1, num_frames, 400]), flat_data).map_err(|e| {
-                AsrPortError::new(
-                    AsrPortErrorKind::Runtime,
-                    format!("Failed to build batch FSMN tensor: {e}"),
-                )
-            })?;
+        let speech_arr = Self::batch_feature_array(lfr_feats)?;
         let speech_val = Value::from_array(speech_arr).map_err(|e| {
             AsrPortError::new(
                 AsrPortErrorKind::Runtime,
@@ -547,6 +550,65 @@ fn is_digital_silence(samples: &[f32]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batch_feature_array_reuses_storage_and_preserves_frame_order_and_float_bits() {
+        for num_frames in [0, 1, 2, 7] {
+            let values = [0.0, -0.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1.25];
+            let features: Vec<[f32; 400]> = (0..num_frames)
+                .map(|frame| std::array::from_fn(|bin| values[(frame * 400 + bin) % values.len()]))
+                .collect();
+            let expected_bits: Vec<u32> = features.iter().flatten().map(|v| v.to_bits()).collect();
+            let allocation = features.as_ptr().cast::<f32>();
+            let array = FsmnVadRunner::batch_feature_array(features).unwrap();
+            assert_eq!(array.shape(), &[1, num_frames, 400]);
+            assert!(array.is_standard_layout());
+            if num_frames > 0 {
+                assert_eq!(array.as_ptr(), allocation);
+            }
+            assert_eq!(
+                array.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                expected_bits
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "manual comparison of copied and owned FSMN batch feature arrays"]
+    fn measure_fsmn_batch_tensor() {
+        use std::{hint::black_box, time::Instant};
+
+        let iterations = 8;
+        for num_frames in [1_000, 6_000, 60_000] {
+            let fixture = vec![[0.5_f32; 400]; num_frames];
+            let mut copy_ms = 0.0;
+            let mut owned_ms = 0.0;
+            for _ in 0..iterations {
+                let features = fixture.clone();
+                let started = Instant::now();
+                let mut flat_data = Vec::with_capacity(num_frames * 400);
+                for frame in black_box(&features) {
+                    flat_data.extend_from_slice(frame);
+                }
+                let copied =
+                    ArrayD::from_shape_vec(IxDyn(&[1, num_frames, 400]), flat_data).unwrap();
+                copy_ms += started.elapsed().as_secs_f64() * 1000.0;
+                black_box(&copied);
+
+                let allocation = features.as_ptr().cast::<f32>();
+                let started = Instant::now();
+                let owned = FsmnVadRunner::batch_feature_array(black_box(features)).unwrap();
+                owned_ms += started.elapsed().as_secs_f64() * 1000.0;
+                assert_eq!(owned.as_ptr(), allocation);
+                assert_eq!(owned, copied);
+                black_box(owned);
+            }
+            println!(
+                "fsmn-batch-tensor frames={num_frames} iterations={iterations} copy_ms={copy_ms:.3} owned_ms={owned_ms:.3} avoided_copy_bytes={}",
+                num_frames * 400 * size_of::<f32>()
+            );
+        }
+    }
 
     #[test]
     fn extract_prob_multi_class_and_binary() {

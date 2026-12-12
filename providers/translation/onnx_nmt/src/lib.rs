@@ -3,6 +3,7 @@
 mod adapter;
 mod decoding;
 pub mod model;
+mod projection;
 pub mod tokenizer;
 
 pub use adapter::OnnxNmtAdapter;
