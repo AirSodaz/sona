@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { updateBatchPipelineSnapshot } from '../../services/task/taskProjectContext';
 import type * as RecognizerModule from '../../services/tauri/recognizer';
 import { useTranscriptStore } from '../../test-utils/transcriptStoreTestUtils';
 import type { AppConfig } from '../../types/config';
@@ -173,6 +174,66 @@ describe('batchQueueStore', () => {
     expect(useTranscriptStore.getState().segments).toEqual([
       expect.objectContaining({ id: 'seg-1', text: 'Visible immediately' }),
     ]);
+  });
+
+  it('updates a queued batch language pair across its pipeline and frozen media snapshots', () => {
+    const itemId = 'pair-update';
+    const pipelineSnapshot = {
+      enabled: true,
+      autoPolish: false,
+      autoTranslate: true,
+      targetLanguage: 'ja',
+      autoSummary: false,
+      autoExport: false,
+      isProjectPipeline: false,
+    };
+    useBatchQueueStore.setState({
+      queueItems: [
+        {
+          id: itemId,
+          filename: 'audio.wav',
+          filePath: '/audio.wav',
+          status: 'processing',
+          progress: 50,
+          segments: [],
+          projectId: null,
+          pipelineSnapshot,
+          resolvedConfigSnapshot: {
+            translationLanguage: 'ja',
+            realtimeTranslationTargetLanguage: 'ja',
+          } as AppConfig,
+          embyContext: {
+            serverId: 'server',
+            serverUrl: 'http://localhost',
+            itemId: 'video',
+            itemName: 'Video',
+            audioStreamIndex: 0,
+            subtitleMode: 'bilingual',
+            targetLanguage: 'ja',
+          },
+        },
+      ],
+    });
+
+    updateBatchPipelineSnapshot(
+      itemId,
+      { ...pipelineSnapshot, targetLanguage: 'fr' },
+      'auto',
+      'fr'
+    );
+
+    const item = useBatchQueueStore.getState().queueItems[0];
+    expect(item.pipelineSnapshot).toEqual(expect.objectContaining({ targetLanguage: 'fr' }));
+    expect(item.resolvedConfigSnapshot).toEqual(
+      expect.objectContaining({
+        translationLanguage: 'fr',
+        realtimeTranslationTargetLanguage: 'fr',
+        realtimeTranslationSourceLanguage: 'auto',
+      })
+    );
+    expect(item.embyContext).toEqual(
+      expect.objectContaining({ targetLanguage: 'fr', sourceLanguage: undefined })
+    );
   });
 
   it('records task ledger progress and failures for queue items', () => {

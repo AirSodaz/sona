@@ -11,6 +11,7 @@ import {
 export interface StreamingTranslationSchedulerOptions {
   config: AppConfig;
   targetLanguage: string;
+  sourceLanguage?: string;
   batchSize?: number;
   maxWaitMs?: number;
   maxConcurrency?: number;
@@ -22,8 +23,8 @@ export interface StreamingTranslationSchedulerOptions {
 }
 
 export class StreamingTranslationScheduler {
-  private queue: TranscriptSegment[] = [];
-  private pushedIds: Set<string> = new Set();
+  private queue = new Map<string, TranscriptSegment>();
+  private latestById = new Map<string, TranscriptSegment>();
   private translationsById: Map<string, string> = new Map();
   private activeConcurrency = 0;
   private consecutiveErrors = 0;
@@ -31,6 +32,7 @@ export class StreamingTranslationScheduler {
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private inFlightPromises: Set<Promise<void>> = new Set();
   private cancelled = false;
+  private readonly abortController = new AbortController();
 
   private readonly batchSize: number;
   private readonly maxWaitMs: number;
@@ -53,36 +55,31 @@ export class StreamingTranslationScheduler {
   }
 
   get queueLength(): number {
-    return this.queue.length;
+    return this.queue.size;
   }
 
   push(segment: TranscriptSegment): void {
-    if (this.cancelled || this.circuitBroken || this.options.isCancelRequested()) {
+    if (!segment.id || this.cancelled || this.options.isCancelRequested()) return;
+    const previous = this.latestById.get(segment.id);
+    if (
+      previous?.text === segment.text &&
+      (previous.isFinal !== false) === (segment.isFinal !== false)
+    )
+      return;
+
+    const snapshot = { ...segment };
+    this.latestById.set(segment.id, snapshot);
+    this.queue.delete(segment.id);
+    this.translationsById.delete(segment.id);
+    if (snapshot.isFinal === false || !snapshot.text.trim()) return;
+    if (snapshot.translation?.trim()) {
+      this.translationsById.set(snapshot.id, snapshot.translation);
       return;
     }
-    if (!segment.id || this.pushedIds.has(segment.id)) {
-      return;
-    }
+    if (this.circuitBroken) return;
+    this.queue.set(snapshot.id, snapshot);
 
-    if (segment.translation?.trim()) {
-      this.pushedIds.add(segment.id);
-      this.translationsById.set(segment.id, segment.translation);
-      return;
-    }
-
-    if (!segment.text?.trim()) {
-      this.pushedIds.add(segment.id);
-      return;
-    }
-
-    this.pushedIds.add(segment.id);
-    this.queue.push(segment);
-
-    if (this.circuitBroken) {
-      return;
-    }
-
-    if (this.queue.length >= this.batchSize) {
+    if (this.queue.size >= this.batchSize) {
       void this.flush();
     } else if (!this.flushTimer) {
       this.flushTimer = setTimeout(() => {
@@ -103,15 +100,19 @@ export class StreamingTranslationScheduler {
     }
 
     while (
-      this.queue.length > 0 &&
+      this.queue.size > 0 &&
       this.activeConcurrency < this.maxConcurrency &&
-      (this.queue.length >= this.batchSize || forceTrailing) &&
+      (this.queue.size >= this.batchSize || forceTrailing) &&
       !this.circuitBroken &&
       !this.cancelled &&
       !this.options.isCancelRequested()
     ) {
-      const count = Math.min(this.queue.length, this.batchSize);
-      const batch = this.queue.splice(0, count);
+      const batch: TranscriptSegment[] = [];
+      for (const segment of this.queue.values()) {
+        batch.push(segment);
+        this.queue.delete(segment.id);
+        if (batch.length === this.batchSize) break;
+      }
       this.activeConcurrency += 1;
 
       const { promise: batchPromise, resolve: resolveBatchPromise } = Promise.withResolvers<void>();
@@ -123,9 +124,9 @@ export class StreamingTranslationScheduler {
         resolveBatchPromise();
 
         if (!this.cancelled && !this.circuitBroken && !this.options.isCancelRequested()) {
-          if (this.queue.length >= this.batchSize) {
+          if (this.queue.size >= this.batchSize) {
             void this.flush();
-          } else if (this.queue.length > 0 && !this.flushTimer) {
+          } else if (this.queue.size > 0 && !this.flushTimer) {
             this.flushTimer = setTimeout(() => {
               this.flushTimer = null;
               void this.flush(true);
@@ -136,7 +137,7 @@ export class StreamingTranslationScheduler {
     }
 
     if (
-      this.queue.length > 0 &&
+      this.queue.size > 0 &&
       !this.flushTimer &&
       !this.circuitBroken &&
       !this.cancelled &&
@@ -155,13 +156,38 @@ export class StreamingTranslationScheduler {
         ...this.options.config,
         translationLanguage: this.options.targetLanguage,
       };
+      const submittedById = new Map(batch.map((segment) => [segment.id, segment]));
+      const emittedById = new Map<string, string>();
+      const publish = async (items: TranslatedSegment[]): Promise<void> => {
+        if (this.cancelled || this.options.isCancelRequested()) return;
+
+        const currentResults = items.filter(
+          (item) =>
+            item.translation?.trim() &&
+            submittedById.has(item.id) &&
+            submittedById.get(item.id) === this.latestById.get(item.id) &&
+            emittedById.get(item.id) !== item.translation
+        );
+        if (!currentResults.length) return;
+        for (const item of currentResults) {
+          emittedById.set(item.id, item.translation);
+          this.translationsById.set(item.id, item.translation);
+        }
+        try {
+          await this.options.onBatchTranslated(currentResults);
+        } catch (callbackError) {
+          this.options.onError?.(callbackError);
+        }
+      };
       const results = await this.translationService.translateSegmentsWithConfig(
         translateConfig,
         batch,
-        undefined,
+        (items) => publish(items),
         undefined,
         {
           priority: 'normal',
+          signal: this.abortController.signal,
+          sourceLanguage: this.options.sourceLanguage,
           cancelCheck: () => this.cancelled || this.options.isCancelRequested(),
           postProcessReplacements: this.options.postProcessReplacements,
         }
@@ -172,16 +198,7 @@ export class StreamingTranslationScheduler {
       }
 
       this.consecutiveErrors = 0;
-      for (const item of results) {
-        if (item.translation) {
-          this.translationsById.set(item.id, item.translation);
-        }
-      }
-      try {
-        await this.options.onBatchTranslated(results);
-      } catch (callbackError) {
-        this.options.onError?.(callbackError);
-      }
+      await publish(results);
     } catch (error) {
       if (isLlmJobCancelledError(error) || this.cancelled || this.options.isCancelRequested()) {
         return;
@@ -194,6 +211,7 @@ export class StreamingTranslationScheduler {
       }
       if (this.consecutiveErrors >= 3) {
         this.circuitBroken = true;
+        this.queue.clear();
       }
     }
   }
@@ -206,7 +224,7 @@ export class StreamingTranslationScheduler {
       }
 
       while (
-        this.queue.length > 0 &&
+        this.queue.size > 0 &&
         !this.circuitBroken &&
         !this.cancelled &&
         !this.options.isCancelRequested()
@@ -233,14 +251,17 @@ export class StreamingTranslationScheduler {
 
   cancel(): void {
     this.cancelled = true;
+    this.abortController.abort();
     if (this.flushTimer) {
       clearTimeout(this.flushTimer);
       this.flushTimer = null;
     }
-    this.queue = [];
+    this.queue.clear();
   }
 
-  getTranslations(): Map<string, string> {
-    return new Map(this.translationsById);
+  getTranslation(segment: TranscriptSegment): string | undefined {
+    return segment.isFinal !== false && this.latestById.get(segment.id)?.text === segment.text
+      ? this.translationsById.get(segment.id)
+      : undefined;
   }
 }

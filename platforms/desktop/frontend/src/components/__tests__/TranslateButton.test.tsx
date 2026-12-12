@@ -51,6 +51,8 @@ vi.mock('../../services/tauri/recognizer', async (importOriginal) => {
 
 const mockIsModelInstalled = vi.fn().mockResolvedValue(true);
 vi.mock('../../services/modelService', () => ({
+  PRESET_MODELS: [],
+  PRESET_MODELS_MAP: new Map(),
   modelService: {
     isModelInstalled: (...args: unknown[]) => mockIsModelInstalled(...args),
   },
@@ -59,9 +61,20 @@ vi.mock('../../services/modelService', () => ({
 describe('TranslateButton', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockIsModelInstalled.mockReset().mockResolvedValue(true);
     localStorage.clear();
 
     useProjectStore.setState({ activeProjectId: null, projects: [] });
+    useCanonicalTranscriptStore.setState((state) => ({
+      sessions: {
+        ...state.sessions,
+        [state.activeSessionId]: {
+          ...(state.sessions[state.activeSessionId] ?? DEFAULT_SESSION_DATA),
+          projectId: undefined,
+          pipelineSnapshot: undefined,
+        },
+      },
+    }));
     // Reset store
     useTranscriptStore
       .getState()
@@ -72,6 +85,8 @@ describe('TranslateButton', () => {
       config: {
         ...useConfigStore.getState().config,
         translationLanguage: 'zh',
+        realtimeTranslationSourceLanguage: 'en',
+        realtimeTranslationEnabled: false,
         llmSettings: {
           activeProvider: 'open_ai',
           providers: {
@@ -155,6 +170,63 @@ describe('TranslateButton', () => {
     screen.getByText('Spanish');
   });
 
+  it('uses the same search and keyboard controls for both fields and restores focus', () => {
+    render(<TranslateButton />);
+    const trigger = screen.getByRole('button', { name: 'translation.translate_all' });
+    fireEvent.click(trigger);
+    expect(screen.queryByRole('button', { name: 'English', pressed: false })).toBeNull();
+    expect(
+      screen.queryByRole('button', { name: 'translation.auto_detect', pressed: false })
+    ).toBeNull();
+
+    const source = screen.getByRole('button', { name: /translation.source_language/ });
+    fireEvent.click(source);
+    const search = screen.getByRole('textbox', { name: 'translation.search_placeholder' });
+    expect(document.activeElement).toBe(search);
+    expect(
+      screen.getByRole('button', { name: 'translation.auto_detect', pressed: false })
+    ).toBeDefined();
+    fireEvent.change(search, { target: { value: 'spanish' } });
+    fireEvent.keyDown(search, { key: 'ArrowDown' });
+    const spanish = screen.getByRole('button', { name: 'Spanish', pressed: false });
+    expect(document.activeElement).toBe(spanish);
+    fireEvent.click(spanish);
+    expect(document.activeElement).toBe(source);
+    expect(source.getAttribute('aria-expanded')).toBe('false');
+    expect(useConfigStore.getState().config.realtimeTranslationSourceLanguage).toBe('es');
+
+    const target = screen.getByRole('button', { name: /translation.target_language/ });
+    fireEvent.click(target);
+    expect(screen.queryByRole('button', { name: 'Spanish', pressed: false })).toBeNull();
+    const targetSearch = screen.getByRole('textbox', { name: 'translation.search_placeholder' });
+    expect(document.activeElement).toBe(targetSearch);
+    expect((targetSearch as HTMLInputElement).value).toBe('');
+    fireEvent.keyDown(targetSearch, { key: 'Escape' });
+    expect(document.activeElement).toBe(target);
+    fireEvent.keyDown(target, { key: 'Escape' });
+    expect(document.activeElement).toBe(trigger);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('selects auto detection from the shared source-language picker', () => {
+    render(<TranslateButton />);
+    fireEvent.click(screen.getByRole('button', { expanded: false }));
+    fireEvent.click(screen.getByRole('button', { name: /translation.source_language/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'translation.auto_detect' }));
+
+    expect(useConfigStore.getState().config.realtimeTranslationSourceLanguage).toBe('auto');
+    expect(useConfigStore.getState().config.realtimeTranslationTargetLanguage).toBe('zh');
+  });
+
+  it('stores the selected target in a session pipeline snapshot', () => {
+    render(<TranslateButton />);
+    fireEvent.click(screen.getByRole('button', { expanded: false }));
+    fireEvent.click(screen.getByText('Spanish'));
+
+    const session = useCanonicalTranscriptStore.getState().sessions.default;
+    expect(session.pipelineSnapshot?.targetLanguage).toBe('es');
+  });
+
   it('displays no results when search query has no match', () => {
     render(<TranslateButton />);
     fireEvent.click(screen.getByRole('button', { expanded: false }));
@@ -170,7 +242,7 @@ describe('TranslateButton', () => {
     fireEvent.click(screen.getByRole('button', { expanded: false }));
 
     // Find Afrikaans in all languages list and click it
-    const afrikaansBtn = screen.getByText('Afrikaans');
+    const afrikaansBtn = screen.getByRole('button', { name: 'Afrikaans', pressed: false });
     fireEvent.click(afrikaansBtn);
 
     // Wait for state updates
@@ -254,6 +326,7 @@ describe('TranslateButton', () => {
 
     expect(translationService.translateCurrentTranscript).toHaveBeenCalledWith('es', {
       sessionId: 'default',
+      sourceLanguage: 'en',
     });
   });
 
@@ -326,7 +399,12 @@ describe('TranslateButton', () => {
     fireEvent.click(screen.getByRole('button', { expanded: false }));
 
     await waitFor(() => {
-      screen.getByText('translation.not_downloaded');
+      expect(screen.getByText('translation.not_downloaded').closest('button')?.disabled).toBe(true);
+      expect(
+        (screen.getByRole('button', { name: 'English', pressed: false }) as HTMLButtonElement)
+          .disabled
+      ).toBe(false);
+      expect(screen.queryByRole('button', { name: 'French', pressed: false })).toBeNull();
     });
   });
 
@@ -337,7 +415,10 @@ describe('TranslateButton', () => {
     const searchInput = screen.getByPlaceholderText('translation.search_placeholder');
     fireEvent.keyDown(searchInput, { key: 'ArrowDown' });
 
-    const firstCandidate = document.querySelector('[data-candidate-lang="true"]');
+    const firstCandidate = screen.getByRole('button', {
+      name: 'Chinese (Simplified)',
+      pressed: true,
+    });
     expect(document.activeElement).toBe(firstCandidate);
   });
 
@@ -378,7 +459,7 @@ describe('TranslateButton', () => {
     });
   });
 
-  it('keeps target as zh when swapping languages in local ONNX mode with Japanese', () => {
+  it('keeps target as zh when swapping languages in local ONNX mode with Japanese', async () => {
     useConfigStore.setState({
       config: {
         ...useConfigStore.getState().config,
@@ -409,8 +490,13 @@ describe('TranslateButton', () => {
     render(<TranslateButton />);
     fireEvent.click(screen.getByRole('button', { expanded: false }));
 
-    const swapButton = screen.getByRole('button', { name: 'translation.swap_languages' });
-    fireEvent.click(swapButton);
+    await waitFor(() =>
+      expect(
+        (screen.getByRole('button', { name: 'translation.swap_languages' }) as HTMLButtonElement)
+          .disabled
+      ).toBe(false)
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'translation.swap_languages' }));
 
     const updatedConfig = useConfigStore.getState().config;
     expect(updatedConfig.realtimeTranslationSourceLanguage).toBe('ja');
@@ -459,6 +545,47 @@ describe('TranslateButton', () => {
     expect(screen.queryByRole('switch')).toBeNull();
     // Should render the batch translation button
     expect(screen.getByText('translation.start')).toBeDefined();
+  });
+
+  it('disables language changes while an active batch is post-processing', async () => {
+    const { useBatchQueueStore } = await import('../../stores/batchQueueStore');
+    const sessionId = useCanonicalTranscriptStore.getState().activeSessionId;
+    useBatchQueueStore.setState({
+      queueItems: [
+        {
+          id: sessionId,
+          filename: 'audio.wav',
+          filePath: '/audio.wav',
+          status: 'processing',
+          progress: 95,
+          lastKnownStage: 'translating',
+          segments: [],
+          projectId: null,
+          pipelineSnapshot: {
+            ...DEFAULT_PROJECT_PIPELINE,
+            isProjectPipeline: false,
+            targetLanguage: 'zh',
+          },
+        },
+      ],
+      activeItemId: sessionId,
+    });
+
+    render(<TranslateButton />);
+    fireEvent.click(screen.getByRole('button', { expanded: false }));
+
+    await waitFor(() => {
+      expect(
+        (screen.getByRole('button', { name: /translation.source_language/ }) as HTMLButtonElement)
+          .disabled
+      ).toBe(true);
+      expect(
+        (screen.getByRole('button', { name: /translation.target_language/ }) as HTMLButtonElement)
+          .disabled
+      ).toBe(true);
+      expect(screen.queryByPlaceholderText('translation.search_placeholder')).toBeNull();
+    });
+    useBatchQueueStore.setState({ queueItems: [], activeItemId: null });
   });
 
   it('uses recording session project and frozen pipelineSnapshot when activeProjectId switches mid-recording', async () => {
@@ -529,11 +656,8 @@ describe('TranslateButton', () => {
     );
 
     fireEvent.click(screen.getByRole('button', { expanded: false }));
-    expect(screen.getAllByRole('button', { name: 'Japanese' })[0].style.fontWeight).toBe('600');
-    const frenchCandidate = screen
-      .getAllByRole('button', { name: 'French' })
-      .find((el) => el.getAttribute('data-candidate-lang') === 'true');
-    expect(frenchCandidate?.style.fontWeight).toBe('normal');
+    expect(screen.getByRole('button', { name: 'Japanese', pressed: true })).toBeDefined();
+    expect(screen.getByRole('button', { name: 'French', pressed: false })).toBeDefined();
 
     fireEvent.click(screen.getByText('Afrikaans'));
 

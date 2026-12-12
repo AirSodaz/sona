@@ -1,20 +1,22 @@
-import type React from 'react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import type { FocusEvent, KeyboardEvent } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { LANGUAGE_OPTIONS } from '../constants/languages';
 import { useBoundSessionId } from '../contexts/TranscriptSessionContext';
+import { updateBatchTranslation } from '../services/batch/batchTranslationRuntime';
 import {
   getActiveLlmConfig,
   getFeatureLlmConfig,
   isLlmConfigComplete,
 } from '../services/llm/configUtils';
-import { modelService } from '../services/modelService';
 import { resolveItemPipeline } from '../services/projectPipeline';
 import {
   selectIsDocumentEditorLocked,
   useDocumentMutationLockStore,
 } from '../services/task/documentMutationCoordinator';
-import { useTaskProjectContext } from '../services/task/taskProjectContext';
+import {
+  updateBatchPipelineSnapshot,
+  useTaskProjectContext,
+} from '../services/task/taskProjectContext';
 import { toggleLiveTranslation } from '../services/tauri/recognizer';
 import { translationService } from '../services/translationService';
 import { useConfigStore } from '../stores/configStore';
@@ -27,9 +29,7 @@ import { DEFAULT_LLM_STATE, resolveSidecarKey } from '../stores/transcriptSideca
 import { useTranscriptSidecarStore } from '../stores/transcriptSidecarStore';
 import { useTranscriptStore } from '../stores/transcriptStore';
 import { DEFAULT_PROJECT_PIPELINE } from '../types/project';
-import { getLocalizedLanguageName } from '../utils/languageUtils';
 import {
-  CheckIcon,
   ChevronDownIcon,
   EditIcon,
   LanguagesIcon,
@@ -38,31 +38,9 @@ import {
   ViewIcon,
   ViewOffIcon,
 } from './Icons';
-import { Button, IconButton } from './ui/Button';
-import { SearchInput } from './ui/SearchInput';
-
-function SwapIcon(props?: React.SVGProps<SVGSVGElement>): React.JSX.Element {
-  return (
-    <svg
-      aria-hidden="true"
-      width="14"
-      height="14"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      {...props}
-    >
-      <path d="m8 3 4 4-4 4" />
-      <path d="M12 7H4" />
-      <path d="m16 21-4-4 4-4" />
-      <path d="M12 17h8" />
-    </svg>
-  );
-}
-const STATIC_COMMON_LANGUAGES = ['zh', 'en', 'ja', 'ko', 'fr', 'de', 'es', 'pt', 'ru', 'it'];
+import { TranslationLanguagePairSelector } from './TranslationLanguagePairSelector';
+import type { TranslationLanguagePair } from './translationLanguageOptions';
+import { Button } from './ui/Button';
 
 /** Props for TranslateButton. */
 interface TranslateButtonProps {
@@ -76,38 +54,21 @@ interface TranslateButtonProps {
  * @param props - Component props.
  * @return The translate button component.
  */
-export function TranslateButton({
-  className = '',
-}: TranslateButtonProps): React.JSX.Element | null {
-  const { t, i18n } = useTranslation();
+export function TranslateButton({ className = '' }: TranslateButtonProps) {
+  const { t } = useTranslation();
   const showError = useDialogStore((state) => state.showError);
   const [isOpen, setIsOpen] = useState(false);
-  const [position, setPosition] = useState<'bottom' | 'top'>('bottom');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [recentLanguages, setRecentLanguages] = useState<string[]>(() => {
-    try {
-      const stored = localStorage.getItem('sona_recent_translation_languages');
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        if (Array.isArray(parsed)) {
-          return parsed.filter((l): l is string => typeof l === 'string');
-        }
-      }
-    } catch {
-      // Quietly ignore storage errors
-    }
-    return [];
-  });
-
-  const closeMenu = useCallback(() => {
-    setIsOpen(false);
-    setSearchQuery('');
-  }, []);
+  const [placement, setPlacement] = useState({ top: false, maxHeight: 390 });
+  const menuId = useId();
+  const triggerId = useId();
   const dropdownRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
-
-  const segmentsLength = useTranscriptSessionStore((state) => state.segments.length);
+  const closeMenu = useCallback(() => setIsOpen(false), []);
+  const closeAndRestoreFocus = () => {
+    closeMenu();
+    triggerRef.current?.focus();
+  };
+  const segments = useTranscriptSessionStore((state) => state.segments);
   const isRecording = useTranscriptRuntimeStore((state) => state.isRecording);
   const recordingSessionId = useTranscriptStore((state) => state.recordingSessionId);
 
@@ -130,138 +91,74 @@ export function TranslateButton({
 
   const config = useEffectiveConfigStore((state) => state.config);
   const setConfig = useConfigStore((state) => state.setConfig);
-  const segments = useTranscriptSessionStore((state) => state.segments);
   const projects = useProjectStore((state) => state.projects);
-  const { projectId, pipelineSnapshot } = useTaskProjectContext(boundSessionId, sourceHistoryId);
-  const projectPipeline = pipelineSnapshot ?? resolveItemPipeline(projectId, projects, config);
-  const effectiveTargetLang = projectPipeline.targetLanguage || config.translationLanguage || 'zh';
-  const effectiveSourceLang = config.realtimeTranslationSourceLanguage || 'auto';
-  const realtimeTranslationEnabled = config.realtimeTranslationEnabled ?? false;
-
-  const [selectingMode, setSelectingMode] = useState<'source' | 'target'>('target');
-  const switchSelectingMode = (mode: 'source' | 'target') => {
-    setSelectingMode(mode);
-    setSearchQuery('');
-  };
-  const [installedModels, setInstalledModels] = useState<Record<string, boolean>>({});
-
-  const translationLlm = getFeatureLlmConfig(config, 'translation');
-  const isLocalOnnx = isLiveSession
-    ? (config.realtimeTranslationEngine ?? 'onnx') === 'onnx'
-    : translationLlm?.strategy === 'local_nmt' ||
-      (!translationLlm && config.realtimeTranslationEngine === 'onnx');
-  useEffect(() => {
-    let active = true;
-    if (isOpen && isLocalOnnx && typeof modelService?.isModelInstalled === 'function') {
-      const pairs = ['opus-mt-en-zh', 'opus-mt-zh-en', 'opus-mt-ja-zh', 'opus-mt-zh-ja'];
-      Promise.all(
-        pairs.map(async (id) => {
-          try {
-            const installed = await modelService.isModelInstalled(id);
-            return [id, installed] as const;
-          } catch {
-            return [id, false] as const;
-          }
-        })
-      ).then((results) => {
-        if (active) {
-          setInstalledModels(Object.fromEntries(results));
-        }
-      });
-    }
-    return () => {
-      active = false;
-    };
-  }, [isOpen, isLocalOnnx]);
-
-  const hasTranslation = segments.some(
-    (seg) => typeof seg.translation === 'string' && seg.translation.trim().length > 0
+  const { batchItem, projectId, pipelineSnapshot } = useTaskProjectContext(
+    boundSessionId,
+    sourceHistoryId
   );
-  // Close dropdown when clicking outside
+  const isBatchPostProcessing =
+    batchItem?.status === 'processing' && batchItem.lastKnownStage !== 'transcribing';
+  const projectPipeline = pipelineSnapshot ?? resolveItemPipeline(projectId, projects, config);
+  const batchConfig = batchItem?.resolvedConfigSnapshot;
+  const mediaContext = batchItem?.mediaServerContext ?? batchItem?.embyContext;
+  const effectiveTargetLang =
+    mediaContext?.targetLanguage ??
+    projectPipeline.targetLanguage ??
+    batchConfig?.realtimeTranslationTargetLanguage ??
+    config.translationLanguage ??
+    'zh';
+  const effectiveSourceLang =
+    mediaContext?.sourceLanguage ??
+    batchConfig?.realtimeTranslationSourceLanguage ??
+    config.realtimeTranslationSourceLanguage ??
+    'auto';
+  const effectiveConfig = batchConfig ?? config;
+  const realtimeTranslationEnabled = effectiveConfig.realtimeTranslationEnabled ?? false;
+
+  const translationLlm = getFeatureLlmConfig(effectiveConfig, 'translation');
+  const isLocalOnnx = isLiveSession
+    ? (effectiveConfig.realtimeTranslationEngine ?? 'onnx') === 'onnx'
+    : translationLlm?.strategy === 'local_nmt' ||
+      (!translationLlm && effectiveConfig.realtimeTranslationEngine === 'onnx');
+
+  const hasTranslation = segments.some((segment) => Boolean(segment.translation?.trim()));
   useEffect(() => {
-    const handleClickOutside = (event: MouseEvent) => {
-      if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
-        closeMenu();
-      }
+    if (!isOpen) return;
+    const handleOutsideClick = (event: MouseEvent) => {
+      if (!dropdownRef.current?.contains(event.target as Node)) closeMenu();
     };
-
-    if (isOpen && dropdownRef.current) {
-      const rect = dropdownRef.current.getBoundingClientRect();
-      // Estimate dropdown height
-      const estimatedHeight = 150;
-      const spaceBelow = window.innerHeight - rect.bottom;
-
-      if (spaceBelow < estimatedHeight && rect.top > estimatedHeight) {
-        setPosition('top');
-      } else {
-        setPosition('bottom');
-      }
-    }
-
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    const updatePlacement = () => {
+      const rect = triggerRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const below = window.innerHeight - rect.bottom;
+      const top = below < 390 && rect.top > below;
+      setPlacement({ top, maxHeight: Math.min(390, (top ? rect.top : below) - 8) });
+    };
+    updatePlacement();
+    document.addEventListener('mousedown', handleOutsideClick);
+    window.addEventListener('resize', updatePlacement);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      window.removeEventListener('resize', updatePlacement);
+    };
   }, [isOpen, closeMenu]);
 
-  // Focus management when opening
-  useEffect(() => {
-    if (isOpen && menuRef.current) {
-      const firstButton = menuRef.current.querySelector('button');
-      if (firstButton) {
-        requestAnimationFrame(() => firstButton.focus());
-      }
-    }
-  }, [isOpen]);
+  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (!isOpen || event.key !== 'Escape' || event.nativeEvent.isComposing) return;
+    event.preventDefault();
+    event.stopPropagation();
+    closeAndRestoreFocus();
+  };
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (!isOpen) return;
-
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      closeMenu();
-      triggerRef.current?.focus();
-      return;
-    }
-
-    const activeEl = document.activeElement;
-    const isInputActive = activeEl instanceof HTMLInputElement;
-
-    if (menuRef.current) {
-      const focusables = Array.from(menuRef.current.querySelectorAll('button, input'));
-      const currentIndex = focusables.indexOf(activeEl as HTMLElement);
-
-      if (currentIndex !== -1) {
-        switch (e.key) {
-          case 'ArrowDown':
-            e.preventDefault();
-            (focusables[(currentIndex + 1) % focusables.length] as HTMLElement).focus();
-            break;
-          case 'ArrowUp':
-            e.preventDefault();
-            (
-              focusables[(currentIndex - 1 + focusables.length) % focusables.length] as HTMLElement
-            ).focus();
-            break;
-          case 'Home':
-            if (!isInputActive) {
-              e.preventDefault();
-              (focusables[0] as HTMLElement).focus();
-            }
-            break;
-          case 'End':
-            if (!isInputActive) {
-              e.preventDefault();
-              (focusables[focusables.length - 1] as HTMLElement).focus();
-            }
-            break;
-        }
-      }
-    }
+  const handleBlur = (event: FocusEvent<HTMLDivElement>) => {
+    if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) closeMenu();
   };
 
   const handleStartTranslation = async () => {
     if (isTranslating) return;
 
-    const llm = getFeatureLlmConfig(config, 'translation') ?? getActiveLlmConfig(config);
+    const llm =
+      getFeatureLlmConfig(effectiveConfig, 'translation') ?? getActiveLlmConfig(effectiveConfig);
     if (!isLlmConfigComplete(llm)) {
       await showError({
         code: 'config.translation_model_missing',
@@ -271,12 +168,12 @@ export function TranslateButton({
       return;
     }
 
-    closeMenu();
-    triggerRef.current?.focus();
+    closeAndRestoreFocus();
 
     try {
       await translationService.translateCurrentTranscript(effectiveTargetLang, {
         sessionId: boundSessionId,
+        sourceLanguage: effectiveSourceLang,
       });
     } catch (error) {
       await showError({
@@ -289,58 +186,7 @@ export function TranslateButton({
 
   const handleToggleVisibility = () => {
     updateLlmState({ isTranslationVisible: !isTranslationVisible }, sidecarKey);
-    closeMenu();
-    triggerRef.current?.focus();
-  };
-
-  const handleSwapLanguages = () => {
-    const defaultFallback = effectiveTargetLang === 'zh' ? 'en' : 'zh';
-    const oldSrc = effectiveSourceLang === 'auto' ? defaultFallback : effectiveSourceLang;
-    const oldTgt = effectiveTargetLang;
-    const newSrc = oldTgt;
-    let newTgt = oldSrc === newSrc ? defaultFallback : oldSrc;
-    if (isLocalOnnx && (newSrc === 'en' || newSrc === 'ja')) {
-      newTgt = 'zh';
-    }
-    setConfig({
-      realtimeTranslationSourceLanguage: newSrc,
-      realtimeTranslationTargetLanguage: newTgt,
-      translationLanguage: newTgt,
-    });
-
-    if (
-      boundSessionId &&
-      useTranscriptStore.getState().sessions[boundSessionId]?.pipelineSnapshot
-    ) {
-      useTranscriptStore.getState().setSessionProjectContext(boundSessionId, projectId, {
-        ...projectPipeline,
-        targetLanguage: newTgt,
-      });
-    }
-    if (projectId && projectPipeline.isProjectPipeline) {
-      const project = useProjectStore.getState().projects.find((p) => p.id === projectId);
-      if (project) {
-        void useProjectStore.getState().updateProjectPipeline(projectId, {
-          ...(project.pipeline ?? DEFAULT_PROJECT_PIPELINE),
-          targetLanguage: newTgt,
-        });
-      }
-    }
-
-    if (isLiveSession && realtimeTranslationEnabled) {
-      void toggleLiveTranslation({
-        enabled: true,
-        sourceLang: newSrc,
-        targetLang: newTgt,
-        catchupSegments: segments.filter((s) => s.isFinal),
-      }).catch(async (error) => {
-        await showError({
-          code: 'translation.failed',
-          messageKey: 'errors.translation.failed',
-          cause: error,
-        });
-      });
-    }
+    closeAndRestoreFocus();
   };
 
   const handleToggleRealtime = async () => {
@@ -364,147 +210,68 @@ export function TranslateButton({
     }
   };
 
-  const handleSourceSelect = (langCode: string) => {
-    let nextTarget = effectiveTargetLang;
-    if (langCode === nextTarget) {
-      nextTarget = langCode === 'zh' ? 'en' : 'zh';
-    } else if (isLocalOnnx) {
-      if (langCode === 'en' || langCode === 'ja') {
-        nextTarget = 'zh';
-      } else if (langCode === 'zh' && nextTarget === 'zh') {
-        nextTarget = 'en';
-      }
-    }
+  const handlePairChange = ({ source, target }: TranslationLanguagePair) => {
     setConfig({
-      realtimeTranslationSourceLanguage: langCode,
-      realtimeTranslationTargetLanguage: nextTarget,
-      translationLanguage: nextTarget,
+      realtimeTranslationSourceLanguage: source,
+      realtimeTranslationTargetLanguage: target,
+      translationLanguage: target,
     });
-    if (
-      boundSessionId &&
-      useTranscriptStore.getState().sessions[boundSessionId]?.pipelineSnapshot
-    ) {
-      useTranscriptStore.getState().setSessionProjectContext(boundSessionId, projectId, {
-        ...projectPipeline,
-        targetLanguage: nextTarget,
-      });
+    const transcriptStore = useTranscriptStore.getState();
+    const nextPipeline = { ...projectPipeline, targetLanguage: target };
+    if (boundSessionId && transcriptStore.sessions[boundSessionId]) {
+      transcriptStore.setSessionProjectContext(boundSessionId, projectId, nextPipeline);
     }
-    if (projectId && projectPipeline.isProjectPipeline) {
-      const project = useProjectStore.getState().projects.find((p) => p.id === projectId);
+    if (batchItem) {
+      updateBatchPipelineSnapshot(batchItem.id, nextPipeline, source, target);
+      updateBatchTranslation(batchItem.id, target, source);
+    }
+    if (projectId && projectPipeline.isProjectPipeline && target !== effectiveTargetLang) {
+      const projectStore = useProjectStore.getState();
+      const project = projectStore.projects.find((entry) => entry.id === projectId);
       if (project) {
-        void useProjectStore.getState().updateProjectPipeline(projectId, {
-          ...(project.pipeline ?? DEFAULT_PROJECT_PIPELINE),
-          targetLanguage: nextTarget,
-        });
+        void projectStore
+          .updateProjectPipeline(projectId, {
+            ...(project.pipeline ?? DEFAULT_PROJECT_PIPELINE),
+            targetLanguage: target,
+          })
+          .catch((error) =>
+            showError({
+              code: 'translation.failed',
+              messageKey: 'errors.translation.failed',
+              cause: error,
+            })
+          );
       }
     }
     if (isLiveSession && realtimeTranslationEnabled) {
       void toggleLiveTranslation({
         enabled: true,
-        sourceLang: langCode,
-        targetLang: nextTarget,
-        catchupSegments: segments.filter((s) => s.isFinal),
-      }).catch(async (error) => {
-        await showError({
+        sourceLang: source,
+        targetLang: target,
+        catchupSegments: segments.filter((segment) => segment.isFinal),
+      }).catch((error) =>
+        showError({
           code: 'translation.failed',
           messageKey: 'errors.translation.failed',
           cause: error,
-        });
-      });
+        })
+      );
     }
-    switchSelectingMode('target');
   };
 
-  const handleLanguageSelect = async (langCode: string) => {
-    // Update state & localStorage for recently used languages
-    setRecentLanguages((prev) => {
-      const updated = [langCode, ...prev.filter((l) => l !== langCode)].slice(0, 3);
-      try {
-        localStorage.setItem('sona_recent_translation_languages', JSON.stringify(updated));
-      } catch {
-        // Quietly ignore storage errors
-      }
-      return updated;
-    });
-    if (
-      boundSessionId &&
-      useTranscriptStore.getState().sessions[boundSessionId]?.pipelineSnapshot
-    ) {
-      useTranscriptStore.getState().setSessionProjectContext(boundSessionId, projectId, {
-        ...projectPipeline,
-        targetLanguage: langCode,
-      });
-    }
-    if (projectId && projectPipeline.isProjectPipeline) {
-      const project = useProjectStore.getState().projects.find((p) => p.id === projectId);
-      if (project) {
-        await useProjectStore.getState().updateProjectPipeline(projectId, {
-          ...(project.pipeline ?? DEFAULT_PROJECT_PIPELINE),
-          targetLanguage: langCode,
-        });
-      }
-    }
-
-    let nextSource = effectiveSourceLang;
-    if (langCode === effectiveSourceLang && effectiveSourceLang !== 'auto') {
-      nextSource = langCode === 'zh' ? 'en' : 'zh';
-      setConfig({
-        realtimeTranslationSourceLanguage: nextSource,
-      });
-    }
-
-    setConfig({
-      translationLanguage: langCode,
-      realtimeTranslationTargetLanguage: langCode,
-    });
-
-    if (isLiveSession && realtimeTranslationEnabled) {
-      void toggleLiveTranslation({
-        enabled: true,
-        sourceLang: nextSource,
-        targetLang: langCode,
-        catchupSegments: segments.filter((s) => s.isFinal),
-      }).catch(async (error) => {
-        await showError({
-          code: 'translation.failed',
-          messageKey: 'errors.translation.failed',
-          cause: error,
-        });
-      });
-    }
-
-    closeMenu();
-    triggerRef.current?.focus();
-  };
-  const commonLanguages = Array.from(
-    new Set([...recentLanguages, ...STATIC_COMMON_LANGUAGES])
-  ).slice(0, 10);
-
-  const filteredLanguages = LANGUAGE_OPTIONS.filter((lang) => {
-    const localized = getLocalizedLanguageName(lang.code, i18n.language);
-    const search = searchQuery.toLowerCase();
-    return (
-      localized.toLowerCase().includes(search) ||
-      lang.englishName.toLowerCase().includes(search) ||
-      lang.code.toLowerCase().includes(search)
-    );
-  });
-
-  // Only show if there's transcript content
-  if (segmentsLength === 0) {
-    return null;
-  }
+  if (segments.length === 0) return null;
 
   return (
     <div
       className={`export-menu ${className}`} // Reuse export-menu styles for consistency
       ref={dropdownRef}
       onKeyDown={handleKeyDown}
+      onBlur={handleBlur}
       style={{ display: 'inline-block' }}
     >
       <Button
         ref={triggerRef}
-        id="translate-menu-button"
+        id={triggerId}
         tier="ghost"
         size="md"
         className="export-menu-trigger"
@@ -516,9 +283,9 @@ export function TranslateButton({
           }
         }}
         disabled={isRetranscribing}
-        aria-haspopup="true"
+        aria-haspopup="dialog"
         aria-expanded={isOpen}
-        aria-controls="translate-menu-dropdown"
+        aria-controls={isOpen ? menuId : undefined}
         tooltip={
           isTranslating
             ? t('translation.translating')
@@ -544,12 +311,11 @@ export function TranslateButton({
 
       {isOpen && (
         <div
-          ref={menuRef}
-          id="translate-menu-dropdown"
-          className={`export-dropdown position-${position}`} // Reuse export-dropdown styles
-          role="menu"
-          aria-labelledby="translate-menu-button"
-          style={{ minWidth: '250px' }}
+          id={menuId}
+          className={`export-dropdown translation-menu-dropdown position-${placement.top ? 'top' : 'bottom'}`}
+          role="dialog"
+          aria-labelledby={triggerId}
+          style={{ maxHeight: placement.maxHeight }}
         >
           {isLiveSession ? (
             <div
@@ -595,9 +361,9 @@ export function TranslateButton({
               type="button"
               className="export-dropdown-item"
               onClick={handleStartTranslation}
-              disabled={isTranslating || isRetranscribing || isDocumentLocked}
-              role="menuitem"
-              tabIndex={-1}
+              disabled={
+                isTranslating || isRetranscribing || isDocumentLocked || isBatchPostProcessing
+              }
             >
               {hasTranslation ? <EditIcon /> : <PlayIcon />}
               <span>
@@ -611,13 +377,7 @@ export function TranslateButton({
               </span>
             </button>
           )}
-          <button
-            type="button"
-            className="export-dropdown-item"
-            onClick={handleToggleVisibility}
-            role="menuitem"
-            tabIndex={-1}
-          >
+          <button type="button" className="export-dropdown-item" onClick={handleToggleVisibility}>
             {isTranslationVisible ? <ViewOffIcon /> : <ViewIcon />}
             <span>
               {isTranslationVisible
@@ -626,353 +386,12 @@ export function TranslateButton({
             </span>
           </button>
 
-          <div style={{ height: 1, background: 'var(--color-border)', margin: '4px 0' }} />
-          <div
-            style={{
-              padding: '6px 12px 2px 12px',
-              fontSize: '0.75rem',
-              fontWeight: 600,
-              color: 'var(--color-text-secondary)',
-            }}
-          >
-            {selectingMode === 'source'
-              ? t('translation.source_language', { defaultValue: 'Source Language' })
-              : t('translation.target_language', { defaultValue: 'Target Language' })}
-          </div>
-
-          <div
-            style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '4px 8px 6px 8px' }}
-          >
-            <Button
-              tier="secondary"
-              size="sm"
-              active={selectingMode === 'source'}
-              onClick={() => switchSelectingMode('source')}
-              style={{
-                flex: 1,
-                fontWeight: selectingMode === 'source' ? 600 : 400,
-                borderColor: selectingMode === 'source' ? 'var(--color-accent-primary)' : undefined,
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-              }}
-            >
-              {effectiveSourceLang === 'auto'
-                ? t('translation.auto_detect', { defaultValue: 'Auto Detect' })
-                : getLocalizedLanguageName(effectiveSourceLang, i18n.language)}
-            </Button>
-            <IconButton
-              tier="secondary"
-              size="sm"
-              icon={<SwapIcon />}
-              aria-label={t('translation.swap_languages', { defaultValue: 'Swap languages' })}
-              onClick={handleSwapLanguages}
-            />
-            <Button
-              tier="secondary"
-              size="sm"
-              active={selectingMode === 'target'}
-              onClick={() => switchSelectingMode('target')}
-              style={{
-                flex: 1,
-                fontWeight: selectingMode === 'target' ? 600 : 400,
-                borderColor: selectingMode === 'target' ? 'var(--color-accent-primary)' : undefined,
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-              }}
-            >
-              {getLocalizedLanguageName(effectiveTargetLang, i18n.language)}
-            </Button>
-          </div>
-          {isLocalOnnx ? (
-            <div style={{ maxHeight: '220px', overflowY: 'auto', padding: '4px 0' }}>
-              {selectingMode === 'source'
-                ? ['auto', 'zh', 'en', 'ja'].map((code) => {
-                    const isSelected = effectiveSourceLang === code;
-                    const label =
-                      code === 'auto'
-                        ? t('translation.auto_detect', { defaultValue: 'Auto Detect' })
-                        : getLocalizedLanguageName(code, i18n.language);
-                    return (
-                      <button
-                        key={code}
-                        type="button"
-                        className="export-dropdown-item"
-                        onClick={() => handleSourceSelect(code)}
-                        role="menuitem"
-                        tabIndex={-1}
-                        style={{ display: 'flex', alignItems: 'center', width: '100%', gap: '8px' }}
-                      >
-                        <span
-                          style={{
-                            width: 16,
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            flexShrink: 0,
-                          }}
-                        >
-                          {isSelected && <CheckIcon />}
-                        </span>
-                        <span>{label}</span>
-                      </button>
-                    );
-                  })
-                : (() => {
-                    const candidates =
-                      effectiveSourceLang === 'zh'
-                        ? ['en', 'ja']
-                        : effectiveSourceLang === 'en' || effectiveSourceLang === 'ja'
-                          ? ['zh']
-                          : ['zh', 'en', 'ja'];
-                    return candidates.map((code) => {
-                      const isSelected = effectiveTargetLang === code;
-                      const resolvedSrc =
-                        effectiveSourceLang === 'auto'
-                          ? code === 'zh'
-                            ? 'en'
-                            : 'zh'
-                          : effectiveSourceLang;
-                      const pairModelId = `opus-mt-${resolvedSrc}-${code}`;
-                      const isInstalled = installedModels[pairModelId] ?? true;
-                      return (
-                        <button
-                          key={code}
-                          type="button"
-                          className="export-dropdown-item"
-                          onClick={() => void handleLanguageSelect(code)}
-                          role="menuitem"
-                          tabIndex={-1}
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            width: '100%',
-                            gap: '8px',
-                          }}
-                        >
-                          <span
-                            style={{
-                              width: 16,
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              flexShrink: 0,
-                            }}
-                          >
-                            {isSelected && <CheckIcon />}
-                          </span>
-                          <span>{getLocalizedLanguageName(code, i18n.language)}</span>
-                          {!isInstalled && (
-                            <span
-                              style={{
-                                marginLeft: 'auto',
-                                fontSize: '0.65rem',
-                                padding: '1px 5px',
-                                borderRadius: 4,
-                                background: 'var(--color-bg-secondary)',
-                                color: 'var(--color-text-secondary)',
-                                border: '1px solid var(--color-border)',
-                              }}
-                            >
-                              {t('translation.not_downloaded', { defaultValue: 'Not Downloaded' })}
-                            </span>
-                          )}
-                        </button>
-                      );
-                    });
-                  })()}
-            </div>
-          ) : selectingMode === 'source' ? (
-            <div style={{ maxHeight: '220px', overflowY: 'auto', padding: '4px 0' }}>
-              <button
-                type="button"
-                className="export-dropdown-item"
-                onClick={() => handleSourceSelect('auto')}
-                role="menuitem"
-                tabIndex={-1}
-                style={{ display: 'flex', alignItems: 'center', width: '100%', gap: '8px' }}
-              >
-                <span
-                  style={{
-                    width: 16,
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    flexShrink: 0,
-                  }}
-                >
-                  {effectiveSourceLang === 'auto' && <CheckIcon />}
-                </span>
-                <span>{t('translation.auto_detect', { defaultValue: 'Auto Detect' })}</span>
-              </button>
-              {filteredLanguages.map((lang) => {
-                const isSelected = effectiveSourceLang === lang.code;
-                return (
-                  <button
-                    key={lang.code}
-                    type="button"
-                    className="export-dropdown-item"
-                    onClick={() => handleSourceSelect(lang.code)}
-                    role="menuitem"
-                    tabIndex={-1}
-                    style={{ display: 'flex', alignItems: 'center', width: '100%', gap: '8px' }}
-                  >
-                    <span
-                      style={{
-                        width: 16,
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        flexShrink: 0,
-                      }}
-                    >
-                      {isSelected && <CheckIcon />}
-                    </span>
-                    <span>{getLocalizedLanguageName(lang.code, i18n.language)}</span>
-                  </button>
-                );
-              })}
-            </div>
-          ) : (
-            <>
-              <div style={{ padding: '4px 8px 8px 8px' }}>
-                <SearchInput
-                  size="sm"
-                  placeholder={t('translation.search_placeholder', {
-                    defaultValue: 'Search languages...',
-                  })}
-                  aria-label={t('translation.search_placeholder', {
-                    defaultValue: 'Search languages...',
-                  })}
-                  clearLabel={t('common.clear_search', { defaultValue: 'Clear search' })}
-                  value={searchQuery}
-                  onValueChange={setSearchQuery}
-                  onClick={(e) => e.stopPropagation()}
-                  onKeyDown={(e) => {
-                    if (e.key === 'ArrowDown') {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      const firstCandidate = menuRef.current?.querySelector<HTMLButtonElement>(
-                        '[data-candidate-lang="true"]'
-                      );
-                      firstCandidate?.focus();
-                    } else if (e.key === 'Escape') {
-                      closeMenu();
-                      triggerRef.current?.focus();
-                    } else {
-                      e.stopPropagation();
-                    }
-                  }}
-                />
-              </div>
-
-              {!searchQuery && (
-                <div style={{ padding: '0 8px 8px 8px' }}>
-                  <div
-                    style={{
-                      fontSize: '0.7rem',
-                      fontWeight: 600,
-                      color: 'var(--color-text-secondary)',
-                      marginBottom: '6px',
-                      textTransform: 'uppercase',
-                      letterSpacing: '0.05em',
-                    }}
-                  >
-                    {t('translation.commonly_used', { defaultValue: 'Commonly Used' })}
-                  </div>
-                  <div
-                    style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '4px' }}
-                  >
-                    {commonLanguages.map((lang) => {
-                      const isSelected = effectiveTargetLang === lang;
-                      return (
-                        <Button
-                          key={`common-${lang}`}
-                          tier="secondary"
-                          size="xs"
-                          active={isSelected}
-                          data-candidate-lang="true"
-                          onClick={() => void handleLanguageSelect(lang)}
-                          style={{
-                            borderColor: isSelected ? 'var(--color-brand)' : undefined,
-                            fontWeight: isSelected ? 600 : 'normal',
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                          }}
-                        >
-                          {getLocalizedLanguageName(lang, i18n.language)}
-                        </Button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              <div style={{ borderTop: '1px solid var(--color-border)', paddingTop: '6px' }}>
-                <div
-                  style={{
-                    padding: '4px 12px 6px 12px',
-                    fontSize: '0.7rem',
-                    fontWeight: 600,
-                    color: 'var(--color-text-secondary)',
-                    textTransform: 'uppercase',
-                    letterSpacing: '0.05em',
-                  }}
-                >
-                  {searchQuery
-                    ? t('translation.search_results', { defaultValue: 'Search Results' })
-                    : t('translation.all_languages', { defaultValue: 'All Languages' })}
-                </div>
-                <div style={{ maxHeight: '180px', overflowY: 'auto', padding: '2px 0' }}>
-                  {filteredLanguages.length === 0 ? (
-                    <div
-                      style={{
-                        padding: '8px 12px',
-                        fontSize: '0.8rem',
-                        color: 'var(--color-text-muted)',
-                        textAlign: 'center',
-                      }}
-                    >
-                      {t('translation.no_results', { defaultValue: 'No languages found' })}
-                    </div>
-                  ) : (
-                    filteredLanguages.map((lang) => {
-                      const isSelected = effectiveTargetLang === lang.code;
-                      return (
-                        <button
-                          key={lang.code}
-                          type="button"
-                          className="export-dropdown-item"
-                          onClick={() => void handleLanguageSelect(lang.code)}
-                          data-candidate-lang="true"
-                          role="menuitem"
-                          tabIndex={-1}
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            width: '100%',
-                            gap: '8px',
-                          }}
-                        >
-                          <span
-                            style={{
-                              width: 16,
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              flexShrink: 0,
-                            }}
-                          >
-                            {isSelected && <CheckIcon />}
-                          </span>
-                          <span>{getLocalizedLanguageName(lang.code, i18n.language)}</span>
-                        </button>
-                      );
-                    })
-                  )}
-                </div>
-              </div>
-            </>
-          )}
+          <TranslationLanguagePairSelector
+            pair={{ source: effectiveSourceLang, target: effectiveTargetLang }}
+            localNmt={isLocalOnnx}
+            disabled={isBatchPostProcessing}
+            onChange={handlePairChange}
+          />
         </div>
       )}
     </div>

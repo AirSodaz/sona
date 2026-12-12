@@ -161,6 +161,62 @@ describe('PipelineExecutionEngine', () => {
     );
   });
 
+  it('retranslates polished source, then saves and exports the final translations', async () => {
+    const provisional = [
+      { ...mockSegments[0], translation: 'Preview' },
+      { ...mockSegments[0], id: 'seg-2', text: 'Second line', translation: 'Second preview' },
+    ];
+    vi.mocked(mockPorts.polishService.applyPolishedSegmentsInMemory).mockImplementation(
+      (segments) => segments.map((segment) => ({ ...segment, text: `Polished: ${segment.text}` }))
+    );
+    const final = [
+      { ...provisional[0], text: 'Polished: Hello world', translation: 'Final translation' },
+      { ...provisional[1], text: 'Polished: Second line', translation: undefined },
+    ];
+    vi.mocked(mockPorts.translationService.translateSegmentsWithConfig).mockImplementation(
+      async (_config, _segments, onChunk) => {
+        const translated = [{ id: 'seg-1', translation: 'Final translation' }];
+        await onChunk?.(translated);
+        return translated;
+      }
+    );
+    vi.mocked(mockPorts.translationService.applyTranslationsInMemory).mockImplementation(
+      (segments, translations) =>
+        segments.map((segment) => {
+          const translation = translations.find(({ id }) => id === segment.id)?.translation;
+          return translation ? { ...segment, translation } : segment;
+        })
+    );
+
+    const result = await engine.execute({
+      historyId: 'hist-1',
+      segments: provisional,
+      pipeline: {
+        isProjectPipeline: true,
+        enabled: true,
+        autoPolish: true,
+        autoTranslate: true,
+        autoSummary: false,
+        autoExport: true,
+        exportDirectory: '/exports',
+      },
+      globalConfig: baseConfig,
+    });
+
+    expect(mockPorts.translationService.translateSegmentsWithConfig).toHaveBeenCalledWith(
+      expect.anything(),
+      final.map((segment) => ({ ...segment, translation: undefined })),
+      expect.any(Function),
+      undefined,
+      expect.anything()
+    );
+    expect(result.segments).toEqual(final);
+    expect(mockPorts.historyService.updateTranscript).toHaveBeenLastCalledWith('hist-1', final);
+    expect(mockPorts.exportService.exportTranscriptToDirectory).toHaveBeenCalledWith(
+      expect.objectContaining({ segments: final, mode: 'bilingual' })
+    );
+  });
+
   it('still exports when the auto-summary stage rejects', async () => {
     vi.mocked(mockPorts.summaryService.retrySummaryTranscriptJob).mockRejectedValueOnce(
       new Error('Summary is disabled.')

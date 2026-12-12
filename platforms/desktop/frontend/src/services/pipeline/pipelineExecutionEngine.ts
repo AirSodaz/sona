@@ -22,6 +22,7 @@ import { translationService } from '../translationService';
 export type PipelineStage = 'polishing' | 'translating' | 'summarizing' | 'exporting';
 
 export interface ExecutePipelineOptions {
+  sourceLanguage?: string;
   historyId: string;
   sessionId?: string | null;
   projectId?: string | null;
@@ -77,6 +78,7 @@ export class PipelineExecutionEngine {
   async execute(options: ExecutePipelineOptions): Promise<PipelineExecutionResult> {
     const {
       historyId,
+      sourceLanguage,
       sessionId,
       pipeline,
       globalConfig,
@@ -153,10 +155,20 @@ export class PipelineExecutionEngine {
               polishConfig,
               currentSegments,
               async (polishedChunk) => {
+                const previousText = pipeline.autoTranslate
+                  ? new Map(currentSegments.map((segment) => [segment.id, segment.text]))
+                  : undefined;
                 currentSegments = this.ports.polishService.applyPolishedSegmentsInMemory(
                   currentSegments,
                   polishedChunk
                 );
+                if (previousText) {
+                  currentSegments = currentSegments.map((segment) =>
+                    segment.translation && segment.text !== previousText.get(segment.id)
+                      ? { ...segment, translation: undefined }
+                      : segment
+                  );
+                }
                 await onSegmentsUpdated?.(currentSegments);
               },
               undefined,
@@ -217,6 +229,7 @@ export class PipelineExecutionEngine {
                   priority: 'normal',
                   cancelCheck: isCancelRequested,
                   postProcessReplacements,
+                  ...(sourceLanguage ? { sourceLanguage } : {}),
                 }
               );
               await this.persistUpdatedSegments(historyId, currentSegments);

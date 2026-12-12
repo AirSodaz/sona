@@ -1137,4 +1137,44 @@ registerBatchActiveItemIdResolver(() => useBatchQueueStore.getState().activeItem
 registerBatchQueueReader({
   getItems: () => useBatchQueueStore.getState().queueItems,
   subscribe: (listener) => useBatchQueueStore.subscribe(listener),
+  updatePipelineSnapshot: (id, pipelineSnapshot, sourceLanguage, targetLanguage) => {
+    useBatchQueueStore.setState((state) => ({
+      queueItems: state.queueItems.map((item) => {
+        if (item.id !== id) return item;
+
+        const resolvedTargetLanguage = targetLanguage ?? pipelineSnapshot.targetLanguage;
+        const resolvedConfigSnapshot = item.resolvedConfigSnapshot
+          ? {
+              ...item.resolvedConfigSnapshot,
+              ...(resolvedTargetLanguage
+                ? {
+                    translationLanguage: resolvedTargetLanguage,
+                    realtimeTranslationTargetLanguage: resolvedTargetLanguage,
+                  }
+                : {}),
+              ...(sourceLanguage ? { realtimeTranslationSourceLanguage: sourceLanguage } : {}),
+            }
+          : item.resolvedConfigSnapshot;
+        const mediaContext = item.mediaServerContext ?? item.embyContext;
+        const nextMediaContext = mediaContext
+          ? {
+              ...mediaContext,
+              ...(resolvedTargetLanguage ? { targetLanguage: resolvedTargetLanguage } : {}),
+              ...(sourceLanguage
+                ? { sourceLanguage: sourceLanguage === 'auto' ? undefined : sourceLanguage }
+                : {}),
+            }
+          : undefined;
+
+        return {
+          ...item,
+          pipelineSnapshot,
+          resolvedConfigSnapshot,
+          ...(item.mediaServerContext ? { mediaServerContext: nextMediaContext } : {}),
+          ...(item.embyContext ? { embyContext: nextMediaContext } : {}),
+        };
+      }),
+    }));
+    scheduleRecoverySnapshotSync(useBatchQueueStore.getState().queueItems);
+  },
 });

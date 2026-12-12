@@ -14,6 +14,7 @@ import { useTranscriptSidecarStore } from '../stores/transcriptSidecarStore';
 import { useTranscriptStore } from '../stores/transcriptStore';
 import type { AppConfig } from '../types/config';
 import type { TranscriptSegment } from '../types/transcript';
+import { updateBatchTranslation } from './batch/batchTranslationRuntime';
 import { getActiveLlmConfig, getFeatureLlmConfig, isLlmConfigComplete } from './llm/configUtils';
 import { LlmJobCancelledError, type LlmJobPriority } from './llm/llmJobScheduler';
 import { runConfiguredSegmentTask, runTranscriptSegmentTaskJob } from './llm/segmentTask';
@@ -45,11 +46,13 @@ interface RetryTranslateTranscriptJobOptions {
   historyId: string | null;
   sessionId?: string | null;
   targetLanguage?: string;
+  sourceLanguage?: string;
   priority?: LlmJobPriority;
 }
 
 interface TranslateSegmentExecutionOptions {
   priority?: LlmJobPriority;
+  sourceLanguage?: string;
   signal?: AbortSignal;
   cancelCheck?: () => boolean;
   onStart?: () => void | Promise<void>;
@@ -118,13 +121,7 @@ export class TranslationService {
       cancelCheck: executionOptions?.cancelCheck,
       onStart: executionOptions?.onStart,
       buildRequest: ({ taskId, llmConfig, segments: inputSegments }) =>
-        this.buildRequest(
-          taskId,
-          llmConfig,
-          config,
-          inputSegments,
-          executionOptions?.postProcessReplacements
-        ),
+        this.buildRequest(taskId, llmConfig, config, inputSegments, executionOptions),
     });
   }
 
@@ -164,7 +161,7 @@ export class TranslationService {
 
   async translateCurrentTranscript(
     targetLanguageOverride?: string,
-    options?: { sessionId?: string | null }
+    options?: { sessionId?: string | null; sourceLanguage?: string }
   ) {
     const requestedSessionId =
       options?.sessionId ?? this.ports.getActiveSessionSnapshot?.().sessionId ?? 'default';
@@ -206,11 +203,49 @@ export class TranslationService {
       return;
     }
 
+    const batchItem = resolveTaskProjectContext({
+      sessionId: requestedSessionId,
+      historyId: sourceHistoryId,
+    }).batchItem;
+    const batchConfig =
+      batchItem?.resolvedConfigSnapshot ?? this.ports.getEffectiveConfigSnapshot();
+    const mediaContext = batchItem?.mediaServerContext ?? batchItem?.embyContext;
+    const batchTargetLanguage =
+      targetLanguageOverride ||
+      mediaContext?.targetLanguage ||
+      batchItem?.pipelineSnapshot?.targetLanguage ||
+      (batchItem ? batchConfig.realtimeTranslationTargetLanguage : undefined) ||
+      batchConfig.translationLanguage ||
+      'zh';
+    const requestedSourceLanguage =
+      options?.sourceLanguage ??
+      mediaContext?.sourceLanguage ??
+      batchConfig.realtimeTranslationSourceLanguage ??
+      'auto';
+    const sourceLanguage = requestedSourceLanguage === 'auto' ? undefined : requestedSourceLanguage;
+    if (
+      updateBatchTranslation(
+        batchItem?.id ?? requestedSessionId,
+        batchTargetLanguage,
+        sourceLanguage,
+        true
+      )
+    ) {
+      this.ports
+        .getTranscriptSidecarStore()
+        .updateLlmState(
+          { isTranslationVisible: true },
+          resolveSidecarKey(requestedSessionId, sourceHistoryId)
+        );
+      return;
+    }
+
     await this.retryTranslateTranscriptJob({
       segments,
       historyId: sourceHistoryId,
       sessionId: requestedSessionId,
       targetLanguage: targetLanguageOverride,
+      sourceLanguage,
       priority: 'high',
     });
   }
@@ -220,6 +255,7 @@ export class TranslationService {
     historyId,
     sessionId,
     targetLanguage,
+    sourceLanguage,
     priority,
   }: RetryTranslateTranscriptJobOptions): Promise<void> {
     const sidecarStore = this.ports.getTranscriptSidecarStore();
@@ -302,6 +338,7 @@ export class TranslationService {
                 segments: latestSegments,
                 targetLanguage: effectiveTargetLanguage,
                 targetLanguageName: langOpt ? langOpt.englishName : undefined,
+                ...(sourceLanguage ? { sourceLanguage } : {}),
                 keywords,
                 postProcessReplacements,
               },
@@ -378,7 +415,7 @@ export class TranslationService {
     llmConfig: NonNullable<ReturnType<typeof getFeatureLlmConfig>>,
     config: Pick<AppConfig, 'llmSettings' | 'translationLanguage'>,
     segments: TranscriptSegment[],
-    postProcessReplacements?: TranscriptTextReplacementRuleSet[]
+    options?: TranslateSegmentExecutionOptions
   ): TranslateSegmentsRequest {
     const targetCode = config.translationLanguage || 'zh';
     const langOpt = LANGUAGE_OPTIONS.find((l) => l.code === targetCode);
@@ -388,7 +425,10 @@ export class TranslationService {
       segments: segments.map(({ id, text }) => ({ id, text })),
       targetLanguage: targetCode,
       targetLanguageName: langOpt ? langOpt.englishName : undefined,
-      ...(postProcessReplacements ? { postProcessReplacements } : {}),
+      ...(options?.sourceLanguage ? { sourceLanguage: options.sourceLanguage } : {}),
+      ...(options?.postProcessReplacements
+        ? { postProcessReplacements: options.postProcessReplacements }
+        : {}),
     };
   }
 

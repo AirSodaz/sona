@@ -1,0 +1,103 @@
+.translation-menu-dropdown {
+  width: min(330px, calc(100vw - 24px));
+}
+
+.export-dropdown.translation-menu-dropdown {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.translation-menu-dropdown > .export-dropdown-item {
+  flex: 0 0 auto;
+}
+
+.translation-language-selector {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  border-top: 1px solid var(--color-border);
+  padding: var(--spacing-xs) 0;
+}
+
+.translation-language-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: end;
+  gap: var(--spacing-sm);
+  padding: var(--spacing-xs) var(--spacing-md) var(--spacing-sm);
+}
+
+.translation-language-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--spacing-xs);
+}
+
+.translation-language-field .btn > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.translation-language-caption,
+.translation-language-status {
+  color: var(--color-text-secondary);
+  font-size: 0.75rem;
+}
+
+.translation-language-search {
+  flex: 0 0 auto;
+  margin: 0 var(--spacing-md) var(--spacing-xs);
+}
+
+.sona-search-input.translation-language-search {
+  width: auto;
+}
+
+.translation-language-list {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.translation-language-options {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  max-height: 12rem;
+  overscroll-behavior: contain;
+}
+
+.translation-language-options > .translation-language-caption {
+  padding: var(--spacing-xs) var(--spacing-md);
+}
+
+.translation-language-check {
+  display: grid;
+  place-items: center;
+  flex: 0 0 1rem;
+}
+
+.translation-language-status {
+  margin-inline-start: auto;
+}
+
+.translation-language-option[aria-pressed="true"],
+.translation-language-option:focus-visible {
+  background: var(--color-bg-hover);
+}
+
+.translation-language-option:focus-visible {
+  outline: 2px solid var(--color-brand);
+  outline-offset: -2px;
+}
+
+.translation-language-option:disabled,
+.translation-menu-dropdown > button:disabled {
+  background: transparent;
+  opacity: 0.65;
+  cursor: default;
+}

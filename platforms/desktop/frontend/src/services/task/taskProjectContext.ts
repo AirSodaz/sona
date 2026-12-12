@@ -15,6 +15,12 @@ import { normalizeHistoryId } from './taskTarget';
 interface BatchQueueReader {
   getItems: () => BatchQueueItem[];
   subscribe: (listener: () => void) => () => void;
+  updatePipelineSnapshot?: (
+    itemId: string,
+    pipeline: EffectivePipelineSnapshot,
+    sourceLanguage?: string,
+    targetLanguage?: string
+  ) => void;
 }
 
 const EMPTY_BATCH_QUEUE_ITEMS: BatchQueueItem[] = [];
@@ -39,6 +45,15 @@ function getBatchQueueItems(): BatchQueueItem[] {
   return batchQueueReader?.getItems() ?? EMPTY_BATCH_QUEUE_ITEMS;
 }
 
+export function updateBatchPipelineSnapshot(
+  itemId: string,
+  pipeline: EffectivePipelineSnapshot,
+  sourceLanguage?: string,
+  targetLanguage?: string
+) {
+  batchQueueReader?.updatePipelineSnapshot?.(itemId, pipeline, sourceLanguage, targetLanguage);
+}
+
 function subscribeBatchQueueItems(listener: () => void): () => void {
   batchQueueListeners.add(listener);
   return () => {
@@ -55,6 +70,7 @@ export interface TaskProjectContextOptions {
 export interface TaskProjectContext {
   projectId: string | null;
   pipelineSnapshot?: EffectivePipelineSnapshot;
+  batchItem?: BatchQueueItem;
   source: 'batchQueue' | 'history' | 'session' | 'activeProject' | 'none';
 }
 
@@ -77,19 +93,24 @@ function computeTaskProjectContext({
   session,
   activeProjectId,
 }: ComputeTaskProjectContextParams): TaskProjectContext {
-  if (sessionId) {
-    const queueItem = queueItems.find((item) => item.id === sessionId);
-    if (queueItem) {
-      return {
-        projectId: queueItem.projectId ?? null,
-        pipelineSnapshot: queueItem.pipelineSnapshot,
-        source: 'batchQueue',
-      };
-    }
-  }
-
   const resolvedHistoryId =
     normalizeHistoryId(historyId) ?? normalizeHistoryId(session?.sourceHistoryId);
+  const queueItem =
+    queueItems.find((item) => item.id === sessionId) ??
+    (resolvedHistoryId
+      ? queueItems.find(
+          (item) => item.status === 'processing' && item.historyId === resolvedHistoryId
+        )
+      : undefined);
+  if (queueItem) {
+    return {
+      projectId: queueItem.projectId ?? null,
+      pipelineSnapshot: queueItem.pipelineSnapshot,
+      batchItem: queueItem,
+      source: 'batchQueue',
+    };
+  }
+
   if (resolvedHistoryId) {
     const historyItem = historyItems.find((item) => item.id === resolvedHistoryId);
     if (historyItem) {

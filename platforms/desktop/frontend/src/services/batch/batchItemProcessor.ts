@@ -29,6 +29,7 @@ import { remove } from '../tauri/platform/fs';
 import { join, tempDir } from '../tauri/platform/path';
 import { transcriptionService } from '../transcriptionService';
 import { translationService } from '../translationService';
+import { registerBatchTranslation } from './batchTranslationRuntime';
 import { StreamingTranslationScheduler } from './streamingTranslationScheduler';
 
 export interface BatchItemProcessorCallbacks {
@@ -97,14 +98,15 @@ export class BatchItemProcessor {
       item.pipelineSnapshot = undefined;
     }
     const language = getScenarioLanguage(config, 'batch');
-    const pipeline =
+    let pipeline =
       item.pipelineSnapshot ??
       resolveItemPipeline(
         item.projectId,
         this.ports.useProjectStore?.getState?.().projects ?? [],
         config
       );
-    const mediaContext = item.mediaServerContext ?? item.embyContext;
+    const sourceMediaContext = item.mediaServerContext ?? item.embyContext;
+    let mediaContext = sourceMediaContext ? { ...sourceMediaContext } : undefined;
     const diagnosticContext = {
       taskId: item.id,
       serverId: mediaContext?.serverId,
@@ -202,17 +204,23 @@ export class BatchItemProcessor {
       useMediaServerHistoryStore.getState().setContext(item.historyId, mediaContext);
     }
 
-    const persistHistorySnapshot = async (): Promise<void> => {
-      if (!savedHistoryId) {
-        return;
-      }
-
-      const historyStore = this.ports.useHistoryStore.getState();
-      if (typeof historyStore.commitSystemTranscriptUpdate === 'function') {
-        await historyStore.commitSystemTranscriptUpdate(savedHistoryId, currentSegments);
-      } else {
-        await historyStore.updateTranscript(savedHistoryId, currentSegments);
-      }
+    let historyCommit: Promise<void> = Promise.resolve();
+    const persistHistorySnapshot = (): Promise<void> => {
+      const historyId = savedHistoryId;
+      if (!historyId) return Promise.resolve();
+      const snapshot = currentSegments;
+      const commit = historyCommit
+        .catch(() => {})
+        .then(async () => {
+          const historyStore = this.ports.useHistoryStore.getState();
+          if (typeof historyStore.commitSystemTranscriptUpdate === 'function') {
+            await historyStore.commitSystemTranscriptUpdate(historyId, snapshot);
+          } else {
+            await historyStore.updateTranscript(historyId, snapshot);
+          }
+        });
+      historyCommit = commit;
+      return commit;
     };
 
     const ensureHistorySaved = async (): Promise<void> => {
@@ -299,25 +307,36 @@ export class BatchItemProcessor {
       callbacks.updateSegments(segments);
     };
 
-    const flushSegmentBuffer = (): void => {
-      if (segmentBuffer.size === 0) {
+    const flushSegmentBuffer = (
+      applyTranslations?: (segment: TranscriptSegment) => TranscriptSegment
+    ): void => {
+      if (!applyTranslations && segmentBuffer.size === 0) {
         return;
       }
       const merged = new Map(currentSegments.map((segment) => [segment.id, segment]));
       for (const segment of segmentBuffer.values()) {
-        merged.set(segment.id, segment);
+        const previous = merged.get(segment.id);
+        const translation =
+          segment.translation ??
+          (segment.isFinal !== false && previous?.text === segment.text
+            ? previous.translation
+            : undefined);
+        merged.set(segment.id, translation ? { ...segment, translation } : segment);
       }
       segmentBuffer.clear();
-      setCurrentSegments([...merged.values()].sort((left, right) => left.start - right.start));
+      const segments = [...merged.values()].sort((left, right) => left.start - right.start);
+      setCurrentSegments(applyTranslations ? segments.map(applyTranslations) : segments);
     };
 
-    const resolvedTargetLanguage =
+    let resolvedTargetLanguage =
       mediaContext?.targetLanguage ||
       pipeline.targetLanguage ||
       config.translationLanguage ||
       'zh-CN';
-    const shouldStreamTranslate =
-      (pipeline.autoTranslate || Boolean(mediaContext)) && !pipeline.autoPolish;
+    let sourceLanguage =
+      mediaContext?.sourceLanguage ||
+      config.realtimeTranslationSourceLanguage ||
+      (language === 'auto' ? 'auto' : language);
 
     const effectiveReplacementSets = resolveEffectiveReplacementSets(
       config,
@@ -325,35 +344,63 @@ export class BatchItemProcessor {
       item.projectId
     );
 
-    let scheduler: StreamingTranslationScheduler | null = null;
-    if (shouldStreamTranslate) {
-      scheduler = new StreamingTranslationScheduler({
+    const createScheduler = () => {
+      const next = new StreamingTranslationScheduler({
         config,
         targetLanguage: resolvedTargetLanguage,
-        onBatchTranslated: async (translatedChunk) => {
-          const transMap = new Map(translatedChunk.map((c) => [c.id, c.translation]));
-          for (const [id, translation] of transMap.entries()) {
-            const buffered = segmentBuffer.get(id);
-            if (buffered) {
-              segmentBuffer.set(id, { ...buffered, translation });
-            }
-          }
-          currentSegments = currentSegments.map((seg) => {
-            const translation = transMap.get(seg.id);
-            return translation ? { ...seg, translation } : seg;
+        sourceLanguage: sourceLanguage === 'auto' ? undefined : sourceLanguage,
+        onBatchTranslated: async () => {
+          if (scheduler !== next || callbacks.isCancelRequested()) return;
+          flushSegmentBuffer((segment) => {
+            const translation = next.getTranslation(segment);
+            return translation ? { ...segment, translation } : segment;
           });
-          callbacks.updateSegments(currentSegments);
-          if (savedHistoryId) {
-            await persistHistorySnapshot();
-          }
+          await persistHistorySnapshot();
         },
-        onError: (err) => {
-          logger.warn('[BatchQueue] Streaming translation batch error:', err);
+        onError: (error) => {
+          logger.warn('[BatchQueue] Streaming translation batch error:', error);
         },
         isCancelRequested: () => callbacks.isCancelRequested(),
         translationService: this.ports.translationService,
       });
-    }
+      return next;
+    };
+    let scheduler = pipeline.autoTranslate || mediaContext ? createScheduler() : null;
+    let transcribing = true;
+    const unregisterTranslation = registerBatchTranslation(item.id, (target, source, start) => {
+      if (callbacks.isCancelRequested()) return true;
+      if (!transcribing) return false;
+      const nextSource = source ?? 'auto';
+      const pairChanged = target !== resolvedTargetLanguage || nextSource !== sourceLanguage;
+      resolvedTargetLanguage = target;
+      sourceLanguage = nextSource;
+      if (mediaContext) {
+        mediaContext = {
+          ...mediaContext,
+          targetLanguage: target,
+          sourceLanguage: nextSource === 'auto' ? undefined : nextSource,
+        };
+        if (savedHistoryId) {
+          useMediaServerHistoryStore.getState().setContext(savedHistoryId, mediaContext);
+        }
+      }
+      pipeline = {
+        ...pipeline,
+        targetLanguage: target,
+        autoTranslate: start || pipeline.autoTranslate,
+      };
+      if (pairChanged || start) {
+        scheduler?.cancel();
+        scheduler = null;
+        flushSegmentBuffer();
+        setCurrentSegments(
+          currentSegments.map((segment) => ({ ...segment, translation: undefined }))
+        );
+      }
+      if (!scheduler && (pipeline.autoTranslate || mediaContext)) scheduler = createScheduler();
+      for (const segment of currentSegments) scheduler?.push(segment);
+      return true;
+    });
 
     item.errorStage = undefined;
     try {
@@ -421,10 +468,9 @@ export class BatchItemProcessor {
             const cleanSegment =
               cleanText === segment.text ? segment : { ...segment, text: cleanText };
 
-            if (cleanSegment.isFinal !== false) {
-              scheduler?.push(cleanSegment);
-            }
+            if (callbacks.isCancelRequested()) return;
             segmentBuffer.set(cleanSegment.id, cleanSegment);
+            scheduler?.push(cleanSegment);
             const now = Date.now();
 
             if (segmentBuffer.size >= 50 || now - lastUpdateTime > 500) {
@@ -463,6 +509,7 @@ export class BatchItemProcessor {
           throw transcribeError;
         }
       } finally {
+        transcribing = false;
         callbacks.onInstanceIdAssigned(null);
       }
 
@@ -484,13 +531,21 @@ export class BatchItemProcessor {
 
       if (scheduler) {
         callbacks.updateStatus('processing', 95, 'translating');
+        for (const segment of cleanedSegments) scheduler.push(segment);
+        setCurrentSegments(
+          cleanedSegments.map((segment) => {
+            const translation = scheduler?.getTranslation(segment);
+            return translation ? { ...segment, translation } : segment;
+          })
+        );
         await scheduler.drain();
-        const translationMap = scheduler.getTranslations();
-        const reconciled = cleanedSegments.map((seg) => ({
-          ...seg,
-          translation: translationMap.get(seg.id) ?? seg.translation,
-        }));
-        setCurrentSegments(reconciled);
+        this.throwIfCancelRequested(callbacks);
+        setCurrentSegments(
+          cleanedSegments.map((segment) => ({
+            ...segment,
+            translation: scheduler?.getTranslation(segment) ?? segment.translation,
+          }))
+        );
       } else {
         setCurrentSegments(cleanedSegments);
       }
@@ -502,6 +557,7 @@ export class BatchItemProcessor {
       const pipelineResult = await engine.execute({
         historyId: savedHistoryId || '',
         sessionId: item.id,
+        sourceLanguage: sourceLanguage === 'auto' ? undefined : sourceLanguage,
         projectId: item.projectId,
         segments: currentSegments,
         pipeline: {
@@ -536,7 +592,7 @@ export class BatchItemProcessor {
       });
 
       if (pipelineResult.segments) {
-        currentSegments = pipelineResult.segments;
+        setCurrentSegments(pipelineResult.segments);
       }
       if (savedHistoryId && callbacks.isActiveItem()) {
         await this.ports.summaryService.persistSummary(savedHistoryId);
@@ -580,8 +636,10 @@ export class BatchItemProcessor {
       });
     } catch (error) {
       // Cancel and flush first so the diagnostic snapshot covers every buffered segment.
+      transcribing = false;
       scheduler?.cancel();
       flushSegmentBuffer();
+      await historyCommit.catch(() => {});
       const isStream =
         !downloadedEmbyPath &&
         (item.sourceType === 'url_stream' ||
@@ -616,6 +674,9 @@ export class BatchItemProcessor {
 
       throw error;
     } finally {
+      unregisterTranslation();
+      scheduler?.cancel();
+      await historyCommit.catch(() => {});
       if (downloadedEmbyPath) {
         item.filePath = '';
         callbacks.updateFilePath?.('');

@@ -3,6 +3,8 @@ import { DEFAULT_CONFIG } from '../../../stores/configStore';
 import { useEmbyHistoryStore } from '../../../stores/embyHistoryStore';
 import type { BatchQueueItem } from '../../../types/batchQueue';
 import type { AppConfig } from '../../../types/config';
+import type { HistoryItem } from '../../../types/history';
+import type { TranscriptSegment } from '../../../types/transcript';
 import type { AsrTranscriptionRequest } from '../../asrConfigService';
 import {
   downloadMediaServerAudio,
@@ -14,6 +16,7 @@ const syncEmbySubtitles = syncMediaServerSubtitles;
 
 import { remove } from '../../tauri/platform/fs';
 import { BatchItemProcessor, type BatchItemProcessorPorts } from '../batchItemProcessor';
+import { updateBatchTranslation } from '../batchTranslationRuntime';
 
 vi.mock('@tauri-apps/api/path', () => ({
   tempDir: vi.fn(() => Promise.resolve('/tmp')),
@@ -58,7 +61,9 @@ describe('BatchItemProcessor', () => {
         }),
       } as unknown as BatchItemProcessorPorts['historyService'],
       polishService: {} as unknown as BatchItemProcessorPorts['polishService'],
-      translationService: {} as unknown as BatchItemProcessorPorts['translationService'],
+      translationService: {
+        translateSegmentsWithConfig: vi.fn().mockResolvedValue([]),
+      } as unknown as BatchItemProcessorPorts['translationService'],
       summaryService: {
         persistSummary: vi.fn().mockResolvedValue(undefined),
       } as unknown as BatchItemProcessorPorts['summaryService'],
@@ -1230,64 +1235,237 @@ describe('BatchItemProcessor', () => {
     );
   });
 
-  it('bypasses streaming translation when autoPolish is enabled', async () => {
-    const mockTranslate = vi.fn().mockResolvedValue([]);
-    mockPorts.translationService = {
-      translateSegmentsWithConfig: mockTranslate,
-    } as unknown as BatchItemProcessorPorts['translationService'];
-
-    const emittedSegments = [
-      { id: 'seg-1', start: 0, end: 1, text: 'Hello 1', isFinal: true },
-      { id: 'seg-2', start: 1, end: 2, text: 'Hello 2', isFinal: true },
-    ];
-
-    vi.mocked(mockPorts.transcriptionService.transcribeFile).mockImplementationOnce(
-      async (_src, _onProgress, onSegment) => {
-        for (const seg of emittedSegments) {
-          onSegment?.(seg);
+  it.each(['project', 'manual', 'jellyfin'] as const)(
+    'publishes %s translations before ASR finishes and passes final pipeline results on',
+    async (entry) => {
+      const previewReady = Promise.withResolvers<void>();
+      const emit = Promise.withResolvers<(segment: TranscriptSegment) => void>();
+      const finishAsr = Promise.withResolvers<TranscriptSegment[]>();
+      const translatedSegments = Array.from({ length: 6 }, (_, index) => ({
+        id: `seg-${index}`,
+        start: index,
+        end: index + 1,
+        text: `Raw ${index}`,
+        isFinal: true,
+      }));
+      const [first, ...rest] = translatedSegments;
+      const final = [{ ...first, text: 'Polished', translation: 'Final translation' }];
+      vi.mocked(mockPorts.transcriptionService.transcribeFile).mockImplementationOnce(
+        async (_src, _onProgress, onSegment) => {
+          if (!onSegment) throw new Error('Missing ASR event callback');
+          emit.resolve(onSegment);
+          onSegment(first);
+          return finishAsr.promise;
         }
-        return emittedSegments;
+      );
+      vi.mocked(mockPorts.translationService.translateSegmentsWithConfig).mockImplementation(
+        async (_config, segments) => segments.map(({ id }) => ({ id, translation: 'Preview' }))
+      );
+      vi.mocked(mockPorts.pipelineExecutionEngine?.execute)?.mockResolvedValue({ segments: final });
+      const commitSystemTranscriptUpdate = vi.fn().mockResolvedValue(undefined);
+      vi.mocked(mockPorts.useHistoryStore.getState).mockReturnValue({
+        ...mockPorts.useHistoryStore.getState(),
+        commitSystemTranscriptUpdate,
+      });
+      const item: BatchQueueItem = {
+        id: `queue-realtime-${entry}`,
+        filename: 'video.mp4',
+        filePath: '/path/video.mp4',
+        status: 'pending',
+        progress: 0,
+        segments: [],
+        historyId: entry === 'project' ? 'existing-history' : undefined,
+        projectId: entry === 'project' ? 'proj-1' : null,
+        pipelineSnapshot: {
+          isProjectPipeline: entry === 'project',
+          enabled: true,
+          autoPolish: true,
+          autoTranslate: entry === 'project',
+          targetLanguage: 'fr',
+          autoSummary: false,
+          autoExport: false,
+        },
+        mediaServerContext:
+          entry === 'jellyfin'
+            ? {
+                serverId: 'jellyfin',
+                serverType: 'jellyfin',
+                serverUrl: 'http://localhost:8096',
+                itemId: 'video',
+                itemName: 'Video',
+                audioStreamIndex: 0,
+                subtitleMode: 'bilingual',
+                targetLanguage: 'ja',
+              }
+            : undefined,
+      };
+      const callbacks = {
+        updateStatus: vi.fn(),
+        updateSegments: vi.fn((segments: TranscriptSegment[]) => {
+          if (segments.some((segment) => segment.translation === 'Preview')) previewReady.resolve();
+        }),
+        onHistorySaved: vi.fn(),
+        onExportComplete: vi.fn(),
+        isActiveItem: () => false,
+        isCancelRequested: () => false,
+        onInstanceIdAssigned: vi.fn(),
+      };
+
+      const processing = processor.processBatchQueueItem({
+        item,
+        config: DEFAULT_CONFIG,
+        callbacks,
+      });
+      const onSegment = await emit.promise;
+      if (entry === 'manual') {
+        expect(updateBatchTranslation(item.id, 'de', 'en', true)).toBe(true);
       }
+      if (entry === 'jellyfin') {
+        expect(updateBatchTranslation(item.id, 'fr', 'en')).toBe(true);
+      }
+      for (const segment of rest) onSegment(segment);
+      try {
+        await previewReady.promise;
+        expect(mockPorts.pipelineExecutionEngine?.execute).not.toHaveBeenCalled();
+        if (entry === 'project') {
+          await vi.waitFor(() => {
+            expect(commitSystemTranscriptUpdate).toHaveBeenCalledWith(
+              'existing-history',
+              expect.arrayContaining([expect.objectContaining({ translation: 'Preview' })])
+            );
+          });
+        } else {
+          expect(commitSystemTranscriptUpdate).not.toHaveBeenCalled();
+          expect(callbacks.onHistorySaved).not.toHaveBeenCalled();
+        }
+      } finally {
+        finishAsr.resolve(translatedSegments);
+        await processing;
+      }
+
+      expect(mockPorts.translationService.translateSegmentsWithConfig).toHaveBeenCalledTimes(1);
+      expect(mockPorts.pipelineExecutionEngine?.execute).toHaveBeenCalledWith(
+        expect.objectContaining({
+          pipeline: expect.objectContaining({
+            autoPolish: true,
+            autoTranslate: true,
+            targetLanguage: { project: 'fr', manual: 'de', jellyfin: 'fr' }[entry],
+          }),
+          segments: expect.arrayContaining([expect.objectContaining({ translation: 'Preview' })]),
+        })
+      );
+      expect(callbacks.updateSegments).toHaveBeenLastCalledWith(final);
+      if (entry === 'jellyfin') {
+        expect(syncEmbySubtitles).toHaveBeenLastCalledWith(
+          final,
+          expect.objectContaining({ serverType: 'jellyfin', targetLanguage: 'fr' }),
+          expect.anything()
+        );
+      }
+      expect(updateBatchTranslation(item.id, 'de', 'en', true)).toBe(false);
+    }
+  );
+
+  it('serializes incremental history commits from concurrent translation batches', async () => {
+    let activeCommits = 0;
+    let maximumConcurrentCommits = 0;
+    const commitGates: Array<() => void> = [];
+    const commitSystemTranscriptUpdate = vi.fn(
+      (_historyId: string, _segments: TranscriptSegment[]) =>
+        new Promise<HistoryItem>((resolve) => {
+          activeCommits += 1;
+          maximumConcurrentCommits = Math.max(maximumConcurrentCommits, activeCommits);
+          commitGates.push(() => {
+            activeCommits -= 1;
+            resolve({
+              id: 'existing-history',
+              timestamp: 0,
+              duration: 0,
+              audioPath: '',
+              transcriptPath: '',
+              title: '',
+              previewText: '',
+            });
+          });
+        })
+    );
+    vi.mocked(mockPorts.useHistoryStore.getState).mockReturnValue({
+      ...mockPorts.useHistoryStore.getState(),
+      commitSystemTranscriptUpdate,
+    });
+    vi.mocked(mockPorts.translationService.translateSegmentsWithConfig).mockImplementation(
+      async (_config, segments) =>
+        segments.map(({ id, text }) => ({ id, translation: `Translated: ${text}` }))
+    );
+    vi.mocked(mockPorts.pipelineExecutionEngine!.execute).mockImplementation(
+      async ({ segments }) => ({ segments })
     );
 
+    const segments = Array.from({ length: 12 }, (_, index) => ({
+      id: `seg-${index}`,
+      start: index,
+      end: index + 1,
+      text: `Line ${index}`,
+      isFinal: true,
+    }));
+    vi.mocked(mockPorts.transcriptionService.transcribeFile).mockImplementationOnce(
+      async (_source, _onProgress, onSegment) => {
+        for (const segment of segments) onSegment?.(segment);
+        return segments;
+      }
+    );
     const item: BatchQueueItem = {
-      id: 'queue-polish-bypass',
-      filename: 'video.mp4',
-      filePath: '/path/video.mp4',
+      id: 'queue-history-commit-order',
+      filename: 'audio.wav',
+      filePath: '/audio.wav',
       status: 'pending',
       progress: 0,
       segments: [],
+      historyId: 'existing-history',
       projectId: null,
       pipelineSnapshot: {
         isProjectPipeline: false,
         enabled: true,
-        autoPolish: true,
+        autoPolish: false,
         autoTranslate: true,
-        targetLanguage: 'zh-CN',
+        targetLanguage: 'zh',
         autoSummary: false,
         autoExport: false,
       },
     };
-
-    const config: AppConfig = {
-      language: 'auto',
-      translationLanguage: 'zh-CN',
-    } as unknown as AppConfig;
-
     const callbacks = {
       updateStatus: vi.fn(),
       updateSegments: vi.fn(),
       onHistorySaved: vi.fn(),
       onExportComplete: vi.fn(),
-      isActiveItem: vi.fn().mockReturnValue(true),
-      isCancelRequested: () => false,
+      isActiveItem: vi.fn().mockReturnValue(false),
+      isCancelRequested: vi.fn().mockReturnValue(false),
       onInstanceIdAssigned: vi.fn(),
-      updateFilePath: vi.fn(),
     };
 
-    await processor.processBatchQueueItem({ item, config, callbacks });
+    const processing = processor.processBatchQueueItem({ item, config: DEFAULT_CONFIG, callbacks });
+    await vi.waitFor(() => expect(commitSystemTranscriptUpdate).toHaveBeenCalledTimes(1));
+    expect(maximumConcurrentCommits).toBe(1);
+    commitGates[0]();
 
-    expect(mockTranslate).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(commitSystemTranscriptUpdate).toHaveBeenCalledTimes(2));
+    expect(maximumConcurrentCommits).toBe(1);
+    commitGates[1]();
+
+    await vi.waitFor(() => expect(commitSystemTranscriptUpdate).toHaveBeenCalledTimes(3));
+    expect(maximumConcurrentCommits).toBe(1);
+    commitGates[2]();
+    await processing;
+
+    expect(maximumConcurrentCommits).toBe(1);
+    expect(mockPorts.pipelineExecutionEngine!.execute).toHaveBeenCalledWith(
+      expect.objectContaining({
+        segments: expect.arrayContaining([
+          expect.objectContaining({ id: 'seg-0', translation: 'Translated: Line 0' }),
+          expect.objectContaining({ id: 'seg-11', translation: 'Translated: Line 11' }),
+        ]),
+      })
+    );
   });
 
   it('does not push non-final intermediate segments to streaming translation scheduler until finalized', async () => {
