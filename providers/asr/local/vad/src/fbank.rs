@@ -359,10 +359,17 @@ struct MelFilter {
 /// 80-dim Log-Mel Filterbank Extractor matching Kaldi and FunASR standard.
 #[derive(Clone, Debug)]
 pub struct FbankExtractor {
+    tables: &'static FbankTables,
+}
+
+#[derive(Debug)]
+struct FbankTables {
     window: [f32; FRAME_LENGTH_SAMPLES],
     filters: Vec<MelFilter>,
     bit_rev: [u16; FFT_SIZE],
-    twiddles: [(f32, f32); FFT_SIZE / 2],
+    // Stage-local tables allow contiguous loads for both butterfly operands.
+    twiddle_re: [f32; FFT_SIZE - 1],
+    twiddle_im: [f32; FFT_SIZE - 1],
 }
 
 impl Default for FbankExtractor {
@@ -371,8 +378,8 @@ impl Default for FbankExtractor {
     }
 }
 
-impl FbankExtractor {
-    pub fn new() -> Self {
+impl FbankTables {
+    fn new() -> Self {
         // 1. Precompute Hamming window
         let mut window = [0.0f32; FRAME_LENGTH_SAMPLES];
         for (n, w) in window.iter_mut().enumerate() {
@@ -431,23 +438,87 @@ impl FbankExtractor {
             }
             *slot = r;
         }
-        // 4. Precompute FFT twiddle factors: W_512^k = exp(-2*pi*i*k/512)
-        let mut twiddles = [(0.0f32, 0.0f32); FFT_SIZE / 2];
-        for (k, slot) in twiddles.iter_mut().enumerate() {
-            let angle = -2.0 * PI * k as f32 / FFT_SIZE as f32;
-            *slot = (angle.cos(), angle.sin());
+        // A stage of width 2h uses h factors starting at offset h-1.
+        let mut twiddle_re = [0.0; FFT_SIZE - 1];
+        let mut twiddle_im = [0.0; FFT_SIZE - 1];
+        let mut half = 1;
+        while half < FFT_SIZE {
+            for j in 0..half {
+                let k = j * (FFT_SIZE / (2 * half));
+                let angle = -2.0 * PI * k as f32 / FFT_SIZE as f32;
+                twiddle_re[half - 1 + j] = angle.cos();
+                twiddle_im[half - 1 + j] = angle.sin();
+            }
+            half *= 2;
         }
 
         Self {
             window,
             filters,
             bit_rev,
-            twiddles,
+            twiddle_re,
+            twiddle_im,
         }
+    }
+}
+
+impl FbankExtractor {
+    pub fn new() -> Self {
+        // Frame size, sample rate and filter definitions are fixed for FSMN.
+        static TABLES: std::sync::LazyLock<FbankTables> =
+            std::sync::LazyLock::new(FbankTables::new);
+        Self { tables: &TABLES }
+    }
+
+    // Each stage reads independent contiguous butterflies. Keeping the width
+    // constant lets LLVM vectorize without changing the per-bin arithmetic.
+    #[inline(always)]
+    fn fft_stage<const WIDTH: usize>(&self, re: &mut [f32; FFT_SIZE], im: &mut [f32; FFT_SIZE]) {
+        let half = WIDTH / 2;
+        let wr = &self.tables.twiddle_re[half - 1..WIDTH - 1];
+        let wi = &self.tables.twiddle_im[half - 1..WIDTH - 1];
+        for (r, i) in re
+            .as_chunks_mut::<WIDTH>()
+            .0
+            .iter_mut()
+            .zip(im.as_chunks_mut::<WIDTH>().0)
+        {
+            let (lo_r, hi_r) = r.split_at_mut(half);
+            let (lo_i, hi_i) = i.split_at_mut(half);
+            for j in 0..half {
+                let tr = wr[j] * hi_r[j] - wi[j] * hi_i[j];
+                let ti = wr[j] * hi_i[j] + wi[j] * hi_r[j];
+                hi_r[j] = lo_r[j] - tr;
+                hi_i[j] = lo_i[j] - ti;
+                lo_r[j] += tr;
+                lo_i[j] += ti;
+            }
+        }
+    }
+
+    fn fft(&self, re: &mut [f32; FFT_SIZE], im: &mut [f32; FFT_SIZE]) {
+        const { assert!(FFT_SIZE == 512) };
+        self.fft_stage::<2>(re, im);
+        self.fft_stage::<4>(re, im);
+        self.fft_stage::<8>(re, im);
+        self.fft_stage::<16>(re, im);
+        self.fft_stage::<32>(re, im);
+        self.fft_stage::<64>(re, im);
+        self.fft_stage::<128>(re, im);
+        self.fft_stage::<256>(re, im);
+        self.fft_stage::<512>(re, im);
     }
 
     /// Extracts 80 log-mel filterbank energies from a single 400-sample (25ms) frame.
     pub fn extract_frame(&self, window_samples: &[f32]) -> [f32; NUM_MEL_BINS] {
+        self.frame_with_fft(window_samples, |re, im| self.fft(re, im))
+    }
+
+    fn frame_with_fft(
+        &self,
+        window_samples: &[f32],
+        transform: impl FnOnce(&mut [f32; FFT_SIZE], &mut [f32; FFT_SIZE]),
+    ) -> [f32; NUM_MEL_BINS] {
         assert_eq!(
             window_samples.len(),
             FRAME_LENGTH_SAMPLES,
@@ -471,43 +542,17 @@ impl FbankExtractor {
 
         // 3. Apply Hamming window
         for (i, slot) in buf[..FRAME_LENGTH_SAMPLES].iter_mut().enumerate() {
-            *slot *= self.window[i];
+            *slot *= self.tables.window[i];
         }
 
         // 4. In-place 512-point real-to-complex FFT
         let mut re = [0.0f32; FFT_SIZE];
         let mut im = [0.0f32; FFT_SIZE];
         for i in 0..FFT_SIZE {
-            re[i] = buf[self.bit_rev[i] as usize];
+            re[i] = buf[self.tables.bit_rev[i] as usize];
         }
 
-        let mut m = 2;
-        while m <= FFT_SIZE {
-            let half_m = m / 2;
-            let step = FFT_SIZE / m;
-
-            for j in 0..half_m {
-                let (w_re, w_im) = self.twiddles[j * step];
-                let mut k = 0;
-                while k < FFT_SIZE {
-                    let u_re = re[k + j];
-                    let u_im = im[k + j];
-                    let v_re = re[k + j + half_m];
-                    let v_im = im[k + j + half_m];
-
-                    let t_re = w_re * v_re - w_im * v_im;
-                    let t_im = w_re * v_im + w_im * v_re;
-
-                    re[k + j] = u_re + t_re;
-                    im[k + j] = u_im + t_im;
-                    re[k + j + half_m] = u_re - t_re;
-                    im[k + j + half_m] = u_im - t_im;
-
-                    k += m;
-                }
-            }
-            m *= 2;
-        }
+        transform(&mut re, &mut im);
 
         // 5. Power spectrum for bins 0..=256
         let mut power = [0.0f32; FFT_SIZE / 2 + 1];
@@ -517,7 +562,7 @@ impl FbankExtractor {
 
         // 6. Mel filterbank energies
         let mut out = [0.0f32; NUM_MEL_BINS];
-        for (bin_idx, filter) in self.filters.iter().enumerate() {
+        for (bin_idx, filter) in self.tables.filters.iter().enumerate() {
             let mut energy = 0.0f32;
             for (w_idx, &weight) in filter.weights.iter().enumerate() {
                 energy += weight * power[filter.offset + w_idx];
@@ -615,11 +660,124 @@ fn mel_scale(freq: f32) -> f32 {
 mod tests {
     use super::*;
 
+    fn reference_twiddles() -> [(f32, f32); FFT_SIZE / 2] {
+        std::array::from_fn(|k| {
+            let angle = -2.0 * PI * k as f32 / FFT_SIZE as f32;
+            (angle.cos(), angle.sin())
+        })
+    }
+
+    // The original strided implementation is the numerical reference.
+    fn reference_fft(
+        re: &mut [f32; FFT_SIZE],
+        im: &mut [f32; FFT_SIZE],
+        twiddles: &[(f32, f32); FFT_SIZE / 2],
+    ) {
+        let mut m = 2;
+        while m <= FFT_SIZE {
+            let half_m = m / 2;
+            let step = FFT_SIZE / m;
+
+            for j in 0..half_m {
+                let (w_re, w_im) = twiddles[j * step];
+                let mut k = 0;
+                while k < FFT_SIZE {
+                    let u_re = re[k + j];
+                    let u_im = im[k + j];
+                    let v_re = re[k + j + half_m];
+                    let v_im = im[k + j + half_m];
+
+                    let t_re = w_re * v_re - w_im * v_im;
+                    let t_im = w_re * v_im + w_im * v_re;
+
+                    re[k + j] = u_re + t_re;
+                    im[k + j] = u_im + t_im;
+                    re[k + j + half_m] = u_re - t_re;
+                    im[k + j + half_m] = u_im - t_im;
+
+                    k += m;
+                }
+            }
+            m *= 2;
+        }
+    }
+
+    fn fixture() -> Vec<f32> {
+        let mut seed = 7u32;
+        (0..SAMPLE_RATE * 3)
+            .map(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                (seed as i32) as f32 / i32::MAX as f32
+            })
+            .collect()
+    }
+
+    #[test]
+    fn contiguous_fft_preserves_every_log_mel_bit() {
+        let extractor = FbankExtractor::new();
+        let twiddles = reference_twiddles();
+        let samples = fixture();
+        let silence = [0.0; FRAME_LENGTH_SAMPLES];
+        let mut impulse = silence;
+        impulse[231] = 1.0;
+        for window in samples
+            .windows(FRAME_LENGTH_SAMPLES)
+            .step_by(FRAME_SHIFT_SAMPLES)
+            .chain([&silence[..], &impulse[..]])
+        {
+            let original =
+                extractor.frame_with_fft(window, |re, im| reference_fft(re, im, &twiddles));
+            assert_eq!(
+                original.map(f32::to_bits),
+                extractor.extract_frame(window).map(f32::to_bits)
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "manual strided vs contiguous FFT measurement over complete log-mel frames"]
+    fn measure_fbank_frames() {
+        use std::{hint::black_box, time::Instant};
+        let extractor = FbankExtractor::new();
+        let twiddles = reference_twiddles();
+        let samples = fixture();
+        let measure = |reference: bool| {
+            let start = Instant::now();
+            for _ in 0..64 {
+                for window in samples
+                    .windows(FRAME_LENGTH_SAMPLES)
+                    .step_by(FRAME_SHIFT_SAMPLES)
+                {
+                    let feats = if reference {
+                        extractor.frame_with_fft(black_box(window), |re, im| {
+                            reference_fft(re, im, &twiddles)
+                        })
+                    } else {
+                        extractor.extract_frame(black_box(window))
+                    };
+                    black_box(feats);
+                }
+            }
+            start.elapsed()
+        };
+        println!(
+            "fbank frames={} strided={:?} contiguous={:?}",
+            samples
+                .windows(FRAME_LENGTH_SAMPLES)
+                .step_by(FRAME_SHIFT_SAMPLES)
+                .count()
+                * 64,
+            measure(true),
+            measure(false)
+        );
+    }
+
     #[test]
     fn extractor_initializes_with_valid_filters() {
         let extractor = FbankExtractor::new();
-        assert_eq!(extractor.filters.len(), NUM_MEL_BINS);
-        for filter in &extractor.filters {
+        assert!(std::ptr::eq(extractor.tables, FbankExtractor::new().tables));
+        assert_eq!(extractor.tables.filters.len(), NUM_MEL_BINS);
+        for filter in &extractor.tables.filters {
             assert!(!filter.weights.is_empty());
             assert!(filter.offset <= FFT_SIZE / 2);
         }
