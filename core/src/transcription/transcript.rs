@@ -157,7 +157,7 @@ pub fn ensure_transcript_segment_timing(segment: &mut TranscriptSegment) {
 
     let timing = segment
         .timing
-        .clone()
+        .take()
         .map(|timing| TranscriptTiming {
             level: timing.level,
             source: timing.source,
@@ -989,6 +989,56 @@ mod tests {
         assert_eq!(timing.units[0].start, 0.0);
         assert_eq!(timing.units[3].text, "界");
         assert_eq!(timing.units[3].end, 1.0);
+    }
+
+    #[test]
+    fn ensure_transcript_segment_timing_moves_existing_text_and_preserves_fallbacks() {
+        let mut segment = sample_segment("hello", 1.0, 3.0);
+        segment.timing = Some(TranscriptTiming {
+            level: TranscriptTimingLevel::Token,
+            source: TranscriptTimingSource::Model,
+            units: vec![
+                TranscriptTimingUnit {
+                    text: String::new(),
+                    start: 0.0,
+                    end: 0.0,
+                },
+                TranscriptTimingUnit {
+                    text: "hello".to_string(),
+                    start: 0.0,
+                    end: 2.0,
+                },
+            ],
+        });
+        let text_ptr = segment.timing.as_ref().unwrap().units[1].text.as_ptr();
+
+        ensure_transcript_segment_timing(&mut segment);
+
+        let timing = segment.timing.as_ref().unwrap();
+        assert_eq!(timing.level, TranscriptTimingLevel::Token);
+        assert_eq!(timing.source, TranscriptTimingSource::Model);
+        assert_eq!(timing.units.len(), 1);
+        assert_eq!(timing.units[0].text.as_ptr(), text_ptr);
+        assert_eq!(timing.units[0].start, 1.0);
+        assert_eq!(timing.units[0].end, 3.0);
+
+        segment.timing.as_mut().unwrap().units[0].text.clear();
+        segment.tokens = Some(vec!["hello".to_string()]);
+        segment.timestamps = Some(vec![1.5]);
+        ensure_transcript_segment_timing(&mut segment);
+        let timing = segment.timing.as_ref().unwrap();
+        assert_eq!(timing.source, TranscriptTimingSource::Model);
+        assert_eq!(timing.units[0].text, "hello");
+        assert_eq!(timing.units[0].start, 1.5);
+
+        segment.timing.as_mut().unwrap().units.clear();
+        segment.tokens = None;
+        ensure_transcript_segment_timing(&mut segment);
+        let timing = segment.timing.as_ref().unwrap();
+        assert_eq!(timing.level, TranscriptTimingLevel::Segment);
+        assert_eq!(timing.source, TranscriptTimingSource::Derived);
+        assert_eq!(timing.units[0].text, "hello");
+        assert_eq!(timing.units[0].start, 1.0);
     }
 
     #[test]
