@@ -968,6 +968,60 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "manual mixed-script ASR timing and timeline measurement"]
+    fn measure_transcript_timeline() {
+        use std::time::Instant;
+        for (label, text) in [
+            ("plain", "Sona 2026 今天测试 speech recognition"),
+            ("split", "Dr. Lee 说你好。 Next sentence!"),
+        ] {
+            let segments = (0..2_000)
+                .map(|i| {
+                    let start = i as f64 * 4.0;
+                    let mut segment = sample_segment(text, start, start + 4.0);
+                    segment.id = format!("s{i}");
+                    let tokens: Vec<_> = text.chars().map(|c| c.to_string()).collect();
+                    segment.timestamps = Some(
+                        (0..tokens.len())
+                            .map(|n| start as f32 + n as f32 * 0.1)
+                            .collect(),
+                    );
+                    segment.tokens = Some(tokens);
+                    segment
+                })
+                .collect::<Vec<_>>();
+            let canonical = normalize_transcript_segments(segments.clone());
+            for (mode, source, enable_timeline) in
+                [("align", &segments, false), ("timeline", &canonical, true)]
+            {
+                let mut elapsed = Vec::new();
+                let mut children = 0;
+                for _ in 0..7 {
+                    let input = source.clone();
+                    let start = Instant::now();
+                    let output = apply_timeline_normalization_with_id_generator(
+                        input,
+                        TranscriptNormalizationOptions { enable_timeline },
+                        || "child".to_string(),
+                    );
+                    elapsed.push(start.elapsed());
+                    children = std::hint::black_box(&output).len();
+                }
+                elapsed.sort();
+                println!("{label} {mode}: n={children} median={:?}", elapsed[3]);
+                assert_eq!(
+                    children,
+                    if label == "split" && enable_timeline {
+                        4_000
+                    } else {
+                        2_000
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
     fn ensure_transcript_segment_timing_builds_token_level_units_from_legacy_fields() {
         let mut segment = TranscriptSegment {
             text: "你好世界".to_string(),
