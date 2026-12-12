@@ -39,6 +39,7 @@ Desktop batch requests flow through [transcriptionService.ts](../platforms/deskt
 | Decode, resample, and WAV processing | [core/audio/](../core/src/audio/). |
 | Provider contracts | [core/ports/asr.rs](../core/src/ports/asr.rs), [vad.rs](../core/src/ports/vad.rs), [translation.rs](../core/src/ports/translation.rs), and [aligner.rs](../core/src/ports/aligner.rs). |
 | Local and online ASR implementations | [sherpa_onnx/](../providers/asr/local/sherpa_onnx/), [llama_cpp/](../providers/asr/local/llama_cpp/), and [online/](../providers/asr/online/). |
+| Sherpa offline live snapshots | [streaming/session.rs](../providers/asr/local/sherpa_onnx/src/streaming/session.rs) queues partial, final and flush work. [offline_audio.rs](../providers/asr/local/sherpa_onnx/src/streaming/offline_audio.rs) splits PCM at VAD boundaries before [inference.rs](../providers/asr/local/sherpa_onnx/src/streaming/inference.rs) calls Sherpa. |
 | VAD feature extraction and batch tensor preparation | `FbankExtractor::fsmn_features` uses `fft_stage` and a five-frame normalized window in [vad/src/fbank.rs](../providers/asr/local/vad/src/fbank.rs), then `FsmnVadRunner::batch_feature_array` in [runners/fsmn.rs](../providers/asr/local/vad/src/runners/fsmn.rs). The batch array takes ownership of the stacked feature allocation. |
 
 For native scheduling and platform access, continue into [desktop/platform/](../platforms/desktop/src/platform/). Shared runtime composition starts in [desktop/app/setup.rs](../platforms/desktop/src/app/setup.rs).
@@ -114,6 +115,7 @@ cargo test -p sona-translation-onnx --lib decoding
 cargo test -p sona-translation-onnx --lib tokenizer
 cargo test -p sona-translation-onnx --lib projection
 cargo test -p sona-translation-onnx --lib incremental
+cargo test -p sona-sherpa-onnx --lib streaming::offline_audio
 cargo test -p sona-vad --lib runners::fsmn
 cargo test -p sona-application -p sona-sqlite
 cargo clippy -p sona-translation-onnx --all-targets -- -D warnings
@@ -130,6 +132,7 @@ Existing ignored tests cover transcript diff matching/building, SentencePiece en
 
 ```powershell
 $env:CARGO_PROFILE_TEST_OPT_LEVEL='2'
+cargo test -p sona-sherpa-onnx --lib measure_offline_snapshot -- --ignored --nocapture --test-threads=1
 cargo test -p sona-core -p sona-translation-onnx -p sona-vad --lib measure_ -- --ignored --nocapture --test-threads=1
 Remove-Item Env:CARGO_PROFILE_TEST_OPT_LEVEL
 ```

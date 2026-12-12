@@ -1,4 +1,5 @@
 mod inference;
+mod offline_audio;
 pub mod speaker_tracker;
 
 mod session;

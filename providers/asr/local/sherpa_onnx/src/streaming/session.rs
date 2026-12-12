@@ -2,6 +2,7 @@ use super::inference::{
     build_transcript_update, diagnostics_instance_label, format_transcript,
     observe_streaming_transcript_update, run_offline_inference, synthesize_durations,
 };
+use super::offline_audio::OfflineAudio;
 use super::telemetry::{
     build_live_metric, current_time_millis, log_model_load_metric, record_live_metric,
 };
@@ -15,8 +16,8 @@ use crate::recognizer::{
     create_recognizer_with_gpu_plan, decode_online_ready, is_online_endpoint, online_stream_result,
 };
 use crate::runtime::{
-    ModelConfigKey, OfflineState, RecognizerPool, SherpaInstance, buffered_sample_count,
-    start_instance_runtime, stop_instance_runtime,
+    ModelConfigKey, OfflineState, RecognizerPool, SherpaInstance, start_instance_runtime,
+    stop_instance_runtime,
 };
 use async_trait::async_trait;
 use log::{debug, info};
@@ -750,7 +751,7 @@ async fn flush_session_impl_inner(
                 .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
             let global_start = instance.offline_state.utterance_start_seconds(16000.0);
 
-            let offline_copy = instance.offline_state.speech_chunks().to_vec();
+            let audio = OfflineAudio::snapshot(instance.offline_state.speech_chunks());
             let observer_copy = observer.clone();
             let recognizer_copy = recognizer.clone();
             let punct_copy = instance.punctuation_clone();
@@ -771,8 +772,8 @@ async fn flush_session_impl_inner(
                 info!(
                     "[Sherpa] {label} flush triggering offline inference. segment_id={} buffered_chunks={} buffered_samples={}",
                     seg_id,
-                    offline_copy.len(),
-                    buffered_sample_count(&offline_copy)
+                    audio.chunks,
+                    audio.samples.len()
                 );
             }
 
@@ -782,7 +783,7 @@ async fn flush_session_impl_inner(
             let task = move || {
                 if let Some(safe_r) = recognizer_copy.offline() {
                     run_offline_inference(
-                        &offline_copy,
+                        &audio,
                         observer_copy.as_ref(),
                         safe_r,
                         punct_copy.as_deref(),
@@ -1052,26 +1053,10 @@ async fn feed_audio_samples_inner(
                     }
                     instance.offline_state.finish_speech();
 
-                    let trailing_silence = stream_total
-                        .saturating_sub(end_sample)
-                        .min(instance.offline_state.buffered_speech_sample_count());
-                    let mut offline_copy = instance.offline_state.speech_chunks().to_vec();
-                    let mut remaining_to_trim = trailing_silence;
-                    let mut trailing_samples = Vec::new();
-                    while remaining_to_trim > 0 && !offline_copy.is_empty() {
-                        let mut last_chunk = offline_copy.pop().unwrap();
-                        if last_chunk.len() <= remaining_to_trim {
-                            remaining_to_trim -= last_chunk.len();
-                            trailing_samples.splice(0..0, last_chunk);
-                        } else {
-                            let keep_len = last_chunk.len() - remaining_to_trim;
-                            let trimmed = last_chunk.split_off(keep_len);
-                            trailing_samples.splice(0..0, trimmed);
-                            offline_copy.push(last_chunk);
-                            remaining_to_trim = 0;
-                        }
-                    }
-
+                    let (audio, trailing_samples) = OfflineAudio::split(
+                        instance.offline_state.speech_chunks(),
+                        stream_total.saturating_sub(end_sample),
+                    );
                     if !trailing_samples.is_empty() {
                         instance.offline_state.push_ring_chunk_with_sample_limit(
                             trailing_samples,
@@ -1104,8 +1089,8 @@ async fn feed_audio_samples_inner(
                         info!(
                             "[Sherpa] {label} triggering offline inference. stage=final segment_id={} buffered_chunks={} buffered_samples={} global_start={:.3}",
                             seg_id_copy,
-                            offline_copy.len(),
-                            buffered_sample_count(&offline_copy),
+                            audio.chunks,
+                            audio.samples.len(),
                             global_start
                         );
                     }
@@ -1114,7 +1099,7 @@ async fn feed_audio_samples_inner(
                     let task = move || {
                         if let Some(safe_r) = recognizer_copy.offline() {
                             run_offline_inference(
-                                &offline_copy,
+                                &audio,
                                 observer_copy.as_ref(),
                                 safe_r,
                                 punct_copy.as_deref(),
@@ -1194,7 +1179,8 @@ async fn feed_audio_samples_inner(
                             let global_start =
                                 instance.offline_state.utterance_start_seconds(16000.0);
 
-                            let offline_copy = instance.offline_state.speech_chunks().to_vec();
+                            let audio =
+                                OfflineAudio::snapshot(instance.offline_state.speech_chunks());
                             let observer_copy = observer.clone();
                             let punct_copy = instance.punctuation_clone();
                             let seg_id_copy = seg_id.clone();
@@ -1220,8 +1206,8 @@ async fn feed_audio_samples_inner(
                                 debug!(
                                     "[Sherpa] {label} triggering offline inference. stage=partial segment_id={} buffered_chunks={} buffered_samples={} global_start={:.3}",
                                     seg_id,
-                                    offline_copy.len(),
-                                    buffered_sample_count(&offline_copy),
+                                    audio.chunks,
+                                    audio.samples.len(),
                                     global_start
                                 );
                             }
@@ -1230,7 +1216,7 @@ async fn feed_audio_samples_inner(
                             let task = move || {
                                 if let Some(safe_r) = recognizer_copy.offline() {
                                     run_offline_inference(
-                                        &offline_copy,
+                                        &audio,
                                         observer_copy.as_ref(),
                                         safe_r,
                                         punct_copy.as_deref(),
