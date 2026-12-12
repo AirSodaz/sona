@@ -146,7 +146,7 @@ test('crate role boundaries run in PR guardrails through the script-test glob', 
   const packageJson = JSON.parse(read('package.json'));
   assert.equal(
     packageJson.scripts['test:scripts'],
-    'node --test --test-concurrency=1 scripts/*.test.js',
+    'node --test --test-concurrency=4 scripts/*.test.js',
   );
   assert.match(
     read('.github', 'workflows', 'pr-guardrails.yml'),
