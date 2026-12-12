@@ -24,7 +24,7 @@ use sona_core::history::transcript_payload::{
     canonicalize_history_transcript_segments, normalize_history_transcript_segments,
 };
 use sona_core::history::workspace_query::{
-    normalize_workspace_search_text, validate_workspace_query_request, workspace_item_search_match,
+    WorkspaceSearchPattern, normalize_workspace_search_text, validate_workspace_query_request,
 };
 use sona_core::history::{
     HistoryAudioCleanupReport, HistoryAudioCleanupRequest, HistoryAudioStatus,
@@ -941,13 +941,14 @@ where
                 (count, rows.collect::<rusqlite::Result<Vec<_>>>()?)
             };
 
+            let pattern = WorkspaceSearchPattern::from_normalized(&normalized_query);
             let search_match_by_item_id = items
                 .iter()
                 .map(|item| {
                     let search_match = if normalized_query.is_empty() {
                         None
                     } else {
-                        workspace_item_search_match(item, &normalized_query)
+                        pattern.item_match(item)
                     };
                     (item.id.clone(), search_match)
                 })

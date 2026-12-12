@@ -612,14 +612,19 @@ impl Database {
             let normalized_query = text(3)?;
             #[cfg(test)]
             run_workspace_match_test_hook(normalized_query);
-            Ok(i64::from(
-                sona_core::history::workspace_query::workspace_search_fields_match(
-                    text(0)?,
-                    text(1)?,
-                    text(2)?,
-                    normalized_query,
-                ),
-            ))
+            // SQLite invalidates auxiliary data when the bound query changes.
+            let pattern = context.get_or_create_aux(3, |_| {
+                Ok::<_, std::convert::Infallible>(
+                    sona_core::history::workspace_query::WorkspaceSearchPattern::from_normalized(
+                        normalized_query,
+                    ),
+                )
+            })?;
+            Ok(i64::from(pattern.matches_fields(
+                text(0)?,
+                text(1)?,
+                text(2)?,
+            )))
         })?;
         conn.create_scalar_function("sona_workspace_title_key", 1, flags, |context| {
             let title = context.get::<String>(0)?;

@@ -181,7 +181,10 @@ fn test_thresholds() -> HistoryWorkspaceDateFilterThresholds {
 
 #[test]
 fn workspace_fast_paths_preserve_scalar_nfkc_and_utf16_spans() {
-    for ch in ('\0'..='\u{7f}').chain('\u{4e00}'..='\u{9fff}') {
+    for ch in ('\0'..='\u{7f}')
+        .chain('\u{4e00}'..='\u{9fff}')
+        .chain(['\u{3002}', '\u{ff0c}', '\u{3001}', '\u{ff1f}', '\u{ff01}'])
+    {
         let expected: String = ch
             .to_string()
             .nfkc()
@@ -195,12 +198,11 @@ fn workspace_fast_paths_preserve_scalar_nfkc_and_utf16_spans() {
     let value = "  \u{1f600}\u{fb03}\t \u{3000}\u{ff21}\u{3002}\u{0130}e\u{301} ";
     let normalized = normalize_workspace_search_text(value);
     assert_eq!(normalized.text, "\u{1f600}ffi a.i\u{307}e\u{301}");
-    assert_eq!(normalize_field(value, None), normalized.text);
     assert_eq!(
         normalized.raw_segments.len(),
         normalized.text.chars().count()
     );
-    let range = find_match_range(value, "fi a").unwrap();
+    let range = find_match_range(value, &WorkspaceSearchPattern::from_normalized("fi a")).unwrap();
     assert_eq!(
         &value[range.byte_start..range.byte_end],
         "\u{fb03}\t \u{3000}\u{ff21}"
@@ -220,7 +222,43 @@ fn workspace_fast_paths_preserve_scalar_nfkc_and_utf16_spans() {
     ] {
         assert_eq!(
             workspace_search_fields_match("", "", value, query),
-            find_match_range(value, query).is_some()
+            find_match_range(value, &WorkspaceSearchPattern::from_normalized(query)).is_some()
         );
+    }
+}
+
+#[test]
+fn workspace_streaming_search_matches_first_normalized_span_for_every_substring() {
+    for value in [
+        "aaaaaaaaabaaaab",
+        "ababaababaca",
+        " \t\u{1f600}\u{fb03} \n \u{3000}\u{0130}e\u{301} \u{ff0c}\u{3002}  ",
+        "\u{337f}\u{3300} \u{a8} ",
+    ] {
+        let normalized = normalize_workspace_search_text(value);
+        let chars: Vec<_> = normalized.text.chars().collect();
+        for i in 0..chars.len() {
+            for j in i + 1..=chars.len() {
+                let query: String = chars[i..j].iter().collect();
+                let first = normalized.text.find(&query).unwrap();
+                let start = normalized.text[..first].chars().count();
+                let a = &normalized.raw_segments[start];
+                let b = &normalized.raw_segments[start + j - i - 1];
+                let pattern = WorkspaceSearchPattern::from_normalized(&query);
+                let hit = find_match_range(value, &pattern).unwrap();
+                assert_eq!((hit.byte_start, hit.byte_end), (a.byte_start, b.byte_end));
+                assert_eq!(
+                    (hit.display_range.start, hit.display_range.end),
+                    (a.utf16_start, b.utf16_end)
+                );
+                assert!(pattern.matches_fields("", "", value));
+                assert!(!workspace_search_fields_match(
+                    "",
+                    "",
+                    value,
+                    &format!("{query}!")
+                ));
+            }
+        }
     }
 }
