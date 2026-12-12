@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-This English-only file is the versioned third-party software inventory for Sona release 0.10.9. It covers software shipped in or loaded by the Desktop, CLI, MCP, and Android release products, plus optional external software supported by the application. It records package versions, SPDX license expressions, and upstream source or license links. It does not reproduce complete license texts.
+This English-only file is the versioned third-party software inventory for Sona release 0.10.10. It covers software shipped in or loaded by the Desktop, CLI, MCP, and Android release products, plus optional external software supported by the application. It records package versions, SPDX license expressions, and upstream source or license links. It does not reproduce complete license texts.
 
 ## Bundled desktop binaries and native runtimes
 
@@ -203,4 +203,4 @@ The following are the pinned registry packages in the non-test, non-build depend
 
 ## Maintenance
 
-Update this file when Cargo.lock, pnpm-lock.yaml, Android Gradle dependencies, bundled native runtimes, or production-loaded fonts change. FFmpeg is user-provided and is intentionally not part of the bundled runtime inventory. The release snapshot described here is version 0.10.9.
+Update this file when Cargo.lock, pnpm-lock.yaml, Android Gradle dependencies, bundled native runtimes, or production-loaded fonts change. FFmpeg is user-provided and is intentionally not part of the bundled runtime inventory. The release snapshot described here is version 0.10.10.

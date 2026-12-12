@@ -528,7 +528,7 @@ export function ToolCliPanel(): React.JSX.Element {
           >
             <div className="tool-cli-actions-row">
               <span className="badge badge-subtle">{status?.installType || '-'}</span>
-              <span className="badge badge-subtle">v{status?.version || '0.10.9'}</span>
+              <span className="badge badge-subtle">v{status?.version || '0.10.10'}</span>
             </div>
           </SettingsItem>
 
