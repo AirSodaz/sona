@@ -1,7 +1,8 @@
-use crate::decoding::{copy_last_step_logits, select_top_token_scores};
+use crate::decoder::{BeamHypothesis, Decoder};
+use crate::decoding::{last_step_rows, select_top_token_scores};
 use crate::tokenizer::SentencePieceTokenizer;
 use ort::session::{Session, builder::GraphOptimizationLevel};
-use ort::value::{Tensor, Value};
+use ort::value::Value;
 use sona_core::ports::translation::TranslationPortError;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -155,11 +156,10 @@ fn append_cuda_execution_provider(
     }
 }
 
-fn create_nmt_session(
-    model_path: &Path,
+fn nmt_builder(
     num_threads: i32,
     use_cuda: bool,
-) -> Result<Session, String> {
+) -> Result<ort::session::builder::SessionBuilder, String> {
     let mut builder = Session::builder()
         .map_err(|e| e.to_string())?
         .with_optimization_level(GraphOptimizationLevel::Level3)
@@ -169,21 +169,15 @@ fn create_nmt_session(
     if use_cuda {
         append_cuda_execution_provider(&mut builder)?;
     }
-    if !use_cuda
-        && model_path.ends_with("decoder_model.onnx")
-        && let Some(bytes) = crate::projection::last_step_decoder(model_path)
-    {
-        match builder.clone().commit_from_memory(&bytes) {
-            Ok(session) => {
-                log::debug!("[onnx-nmt] Using last-step CPU vocabulary projection");
-                return Ok(session);
-            }
-            Err(err) => log::warn!(
-                "[onnx-nmt] Last-step projection unavailable, using original decoder: {err}"
-            ),
-        }
-    }
-    builder
+    Ok(builder)
+}
+
+fn create_nmt_session(
+    model_path: &Path,
+    num_threads: i32,
+    use_cuda: bool,
+) -> Result<Session, String> {
+    nmt_builder(num_threads, use_cuda)?
         .commit_from_file(model_path)
         .map_err(|e| e.to_string())
 }
@@ -193,7 +187,7 @@ fn build_nmt_sessions(
     decoder_path: &Path,
     num_threads: i32,
     policy: OnnxCudaPolicy,
-) -> Result<(Session, Session, &'static str), TranslationPortError> {
+) -> Result<(Session, Decoder, &'static str), TranslationPortError> {
     let try_cuda = match policy {
         OnnxCudaPolicy::ExplicitCuda => true,
         OnnxCudaPolicy::Auto => {
@@ -213,7 +207,7 @@ fn build_nmt_sessions(
                     "[onnx-nmt] loaded encoder/decoder sessions in {} with CUDA execution provider",
                     encoder_path.parent().unwrap_or(encoder_path).display()
                 );
-                return Ok((enc, dec, "cuda"));
+                return Ok((enc, Decoder::full_prefix(dec), "cuda"));
             }
             (enc_res, dec_res) => {
                 let err_detail = match (enc_res, dec_res) {
@@ -230,8 +224,8 @@ fn build_nmt_sessions(
 
     let enc = create_nmt_session(encoder_path, num_threads, false)
         .map_err(TranslationPortError::engine_failed)?;
-    let dec = create_nmt_session(decoder_path, num_threads, false)
-        .map_err(TranslationPortError::engine_failed)?;
+    let builder = nmt_builder(num_threads, false).map_err(TranslationPortError::engine_failed)?;
+    let dec = Decoder::cpu(builder, decoder_path)?;
     Ok((enc, dec, "cpu"))
 }
 
@@ -252,41 +246,34 @@ pub(super) fn ensure_ort_initialized() -> Result<(), TranslationPortError> {
         .map_err(TranslationPortError::engine_failed)
 }
 
-#[derive(Clone, Debug)]
-struct BeamHypothesis {
-    tokens: Vec<i64>,
-    score: f32,
-}
-
-struct EncoderInputs {
-    batch_size: usize,
-    hidden: Tensor<f32>,
-    mask: Tensor<i64>,
-}
-
-impl EncoderInputs {
-    fn new(
-        hidden: &[f32],
-        seq_len: usize,
-        hidden_dim: usize,
-        batch_size: usize,
-    ) -> Result<Self, TranslationPortError> {
-        let hidden =
-            Tensor::from_array(([batch_size, seq_len, hidden_dim], hidden.repeat(batch_size)))
-                .map_err(TranslationPortError::inference_failed)?;
-        let mask = Tensor::from_array(([batch_size, seq_len], vec![1i64; batch_size * seq_len]))
-            .map_err(TranslationPortError::inference_failed)?;
-        Ok(Self {
-            batch_size,
-            hidden,
-            mask,
+// Keep stable tie ordering. Materialize token histories only for survivors;
+// the parent index is also the row to gather from the previous step's K/V.
+fn select_beams(
+    previous: &[BeamHypothesis],
+    mut candidates: Vec<(usize, i64, f32)>,
+    beam_size: usize,
+) -> Vec<BeamHypothesis> {
+    candidates.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+    candidates
+        .into_iter()
+        .take(beam_size)
+        .map(|(parent, token, score)| {
+            let prefix = &previous[parent].tokens;
+            let mut tokens = Vec::with_capacity(prefix.len() + 1);
+            tokens.extend_from_slice(prefix);
+            tokens.push(token);
+            BeamHypothesis {
+                tokens,
+                score,
+                parent,
+            }
         })
-    }
+        .collect()
 }
 
 pub struct OnnxNmtModel {
     encoder_session: Option<Mutex<Session>>,
-    decoder_session: Option<Mutex<Session>>,
+    decoder_session: Option<Decoder>,
     source_tokenizer: SentencePieceTokenizer,
     target_tokenizer: SentencePieceTokenizer,
     max_length: usize,
@@ -340,7 +327,7 @@ impl OnnxNmtModel {
             build_nmt_sessions(&encoder_path, &decoder_path, num_threads, policy)?;
         Ok(Self {
             encoder_session: Some(Mutex::new(encoder_session)),
-            decoder_session: Some(Mutex::new(decoder_session)),
+            decoder_session: Some(decoder_session),
             source_tokenizer,
             target_tokenizer,
             max_length: 256,
@@ -414,7 +401,7 @@ impl OnnxNmtModel {
             .map_err(TranslationPortError::inference_failed)?;
 
         let mut encoder = encoder.lock().unwrap_or_else(|e| e.into_inner());
-        let encoder_outputs = encoder
+        let mut encoder_outputs = encoder
             .run(ort::inputs![
                 "input_ids" => input_ids_val,
                 "attention_mask" => attention_mask_val,
@@ -422,23 +409,12 @@ impl OnnxNmtModel {
             .map_err(TranslationPortError::inference_failed)?;
 
         let last_hidden_state = encoder_outputs
-            .get("last_hidden_state")
-            .or_else(|| encoder_outputs.get("encoder_outputs"))
+            .remove("last_hidden_state")
+            .or_else(|| encoder_outputs.remove("encoder_outputs"))
             .ok_or_else(|| {
                 TranslationPortError::inference_failed("Encoder missing last_hidden_state output")
             })?;
 
-        let (last_hidden_shape, last_hidden_data) =
-            last_hidden_state
-                .try_extract_tensor::<f32>()
-                .map_err(TranslationPortError::inference_failed)?;
-
-        let hidden_dim = if last_hidden_shape.len() >= 3 {
-            last_hidden_shape[2] as usize
-        } else {
-            512
-        };
-        let last_hidden_data = last_hidden_data.to_vec();
         drop(encoder_outputs);
         drop(encoder);
 
@@ -448,70 +424,38 @@ impl OnnxNmtModel {
 
         let mut active_beams = vec![BeamHypothesis {
             tokens: vec![start_pad],
+            parent: 0,
             score: 0.0,
         }];
         let mut completed_hypotheses: Vec<(Vec<i64>, f32)> = Vec::new();
 
-        // Encoder inputs are constant while the active beam count is unchanged.
-        let mut encoder_inputs = EncoderInputs::new(&last_hidden_data, seq_len, hidden_dim, 1)?;
+        let mut state = decoder.start(last_hidden_state, seq_len)?;
         let mut token_scores = Vec::new();
 
         for _ in 0..self.max_length {
-            let b = active_beams.len();
-            let target_len = active_beams[0].tokens.len();
-
-            let mut flattened_ids = Vec::with_capacity(b * target_len);
-            for beam in &active_beams {
-                flattened_ids.extend_from_slice(&beam.tokens);
-            }
-            let dec_ids_array = ndarray::Array2::from_shape_vec((b, target_len), flattened_ids)
-                .map_err(TranslationPortError::inference_failed)?;
-            let dec_ids_val =
-                Value::from_array(dec_ids_array).map_err(TranslationPortError::inference_failed)?;
-
-            if encoder_inputs.batch_size != b {
-                encoder_inputs = EncoderInputs::new(&last_hidden_data, seq_len, hidden_dim, b)?;
-            }
-            let mut decoder = decoder.lock().unwrap_or_else(|e| e.into_inner());
-            let decoder_outputs = decoder
-                .run(ort::inputs![
-                    "input_ids" => dec_ids_val,
-                    "encoder_hidden_states" => encoder_inputs.hidden.view(),
-                    "encoder_attention_mask" => encoder_inputs.mask.view(),
-                ])
-                .map_err(TranslationPortError::inference_failed)?;
-
-            let logits_val = decoder_outputs.get("logits").ok_or_else(|| {
-                TranslationPortError::inference_failed("Decoder missing logits output")
-            })?;
-
+            let logits_val = state.run(&active_beams)?;
             let (logits_shape, logits_data) = logits_val
                 .try_extract_tensor::<f32>()
                 .map_err(TranslationPortError::inference_failed)?;
 
-            let vocab_size = if logits_shape.len() >= 3 {
-                logits_shape[2] as usize
-            } else {
+            let [batch, steps, vocab] = logits_shape[..] else {
                 return Err(TranslationPortError::inference_failed(
                     "Invalid logits shape",
                 ));
             };
-
-            let current_seq_len = logits_shape[1] as usize;
-            let logits_data = copy_last_step_logits(
+            if batch as usize != active_beams.len() {
+                return Err(TranslationPortError::inference_failed(
+                    "Invalid decoder batch size",
+                ));
+            }
+            let rows = last_step_rows(
                 logits_data,
-                current_seq_len,
-                vocab_size,
+                steps as usize,
+                vocab as usize,
                 active_beams.len(),
             )?;
-            drop(decoder_outputs);
-            drop(decoder);
-
-            let mut all_candidates: Vec<BeamHypothesis> = Vec::new();
-
-            for (beam_idx, beam) in active_beams.iter().enumerate() {
-                let beam_offset = beam_idx * vocab_size;
-                let beam_logits = &logits_data[beam_offset..beam_offset + vocab_size];
+            let mut all_candidates = Vec::new();
+            for (beam_idx, (beam, beam_logits)) in active_beams.iter().zip(rows).enumerate() {
                 select_top_token_scores(beam_logits, start_pad, 2 * beam_size, &mut token_scores);
 
                 for &(token_id, lp) in &token_scores {
@@ -523,12 +467,7 @@ impl OnnxNmtModel {
                         let normalized_score = total_score / length_penalty;
                         completed_hypotheses.push((beam.tokens.clone(), normalized_score));
                     } else {
-                        let mut next_tokens = beam.tokens.clone();
-                        next_tokens.push(token_i64);
-                        all_candidates.push(BeamHypothesis {
-                            tokens: next_tokens,
-                            score: total_score,
-                        });
+                        all_candidates.push((beam_idx, token_i64, total_score));
                     }
                 }
             }
@@ -537,13 +476,7 @@ impl OnnxNmtModel {
                 break;
             }
 
-            all_candidates.sort_by(|a, b| {
-                b.score
-                    .partial_cmp(&a.score)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
-            all_candidates.truncate(beam_size);
-            active_beams = all_candidates;
+            active_beams = select_beams(&active_beams, all_candidates, beam_size);
 
             if completed_hypotheses.len() >= beam_size {
                 let best_completed_score = completed_hypotheses
@@ -580,6 +513,72 @@ impl OnnxNmtModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn incremental_beams_preserve_ancestry_on_ties_splits_and_reordering() {
+        let beams = [11, 22, 33].map(|token| BeamHypothesis {
+            tokens: vec![0, token],
+            parent: 0,
+            score: 0.0,
+        });
+        let next = select_beams(
+            &beams,
+            vec![(0, 1, -1.0), (1, 2, -3.0), (2, 3, 0.0), (2, 4, -1.0)],
+            3,
+        );
+        assert_eq!(next.iter().map(|b| b.parent).collect::<Vec<_>>(), [2, 0, 2]);
+        assert_eq!(next[0].tokens, [0, 33, 3]);
+        assert_eq!(next[1].tokens, [0, 11, 1]);
+        assert_eq!(next[2].tokens, [0, 33, 4]);
+        assert_eq!(next[2].score, -1.0);
+    }
+
+    #[test]
+    #[ignore = "compare translations with the previous CPU projection using SONA_NMT_BENCH_MODEL_DIR"]
+    fn compare_incremental_translations() {
+        let dir = std::env::var_os("SONA_NMT_BENCH_MODEL_DIR").unwrap();
+        let dir = Path::new(&dir);
+        let mut model = OnnxNmtModel::load_with_gpu(dir, 2, Some("cpu")).unwrap();
+        assert!(model.decoder_session.as_ref().unwrap().is_incremental());
+        let bytes = crate::projection::verified_decoder(&dir.join("decoder_model.onnx"))
+            .and_then(|bytes| crate::projection::rewrite_projection(&bytes))
+            .unwrap();
+        let session = nmt_builder(2, false)
+            .unwrap()
+            .commit_from_memory(&bytes)
+            .unwrap();
+        drop(bytes);
+        let mut other = Some(Decoder::full_prefix(session));
+        let texts = [
+            "Hi!",
+            "No.",
+            "What is your name?",
+            "Thank you very much.",
+            "Good morning.",
+            "Can you hear me now?",
+            "I didn't say it was easy.",
+            "The total is $12.50, including a 5% discount.",
+            "Let's meet at 10:30 a.m. on Friday, March 12.",
+            "We will publish version 2.0 after the tests pass.",
+            "She said, \"I don't know.\" Then she laughed.",
+            "Press Ctrl+C to copy the selected text to the clipboard.",
+            "The train from New York to Boston was delayed by heavy rain.",
+            "In 2025, the company opened three new offices in Europe and Asia.",
+            "Wait, wait, wait. That's not what I meant. Let me start over.",
+            "The meeting will start at nine tomorrow morning. Please bring the report and share the results with the team.",
+        ];
+        for beam in [1, 4] {
+            model.beam_size = beam;
+            let translate = |model: &OnnxNmtModel| texts.map(|text| model.translate(text).unwrap());
+            let actual = translate(&model);
+            std::mem::swap(&mut other, &mut model.decoder_session);
+            let expected = translate(&model);
+            std::mem::swap(&mut other, &mut model.decoder_session);
+            for (idx, text) in texts.iter().enumerate() {
+                assert_eq!(actual[idx], expected[idx], "beam={beam}, text={text}");
+            }
+        }
+    }
 
     #[test]
     fn onnx_cuda_policy_falls_back_to_cpu_without_active_runtime() {

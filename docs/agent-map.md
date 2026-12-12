@@ -68,8 +68,9 @@ The crate is `sona-translation-onnx` at [providers/translation/onnx_nmt/](../pro
 | --- | --- |
 | Model setup, provider selection, inference, beam orchestration | [model.rs](../providers/translation/onnx_nmt/src/model.rs), `OnnxNmtModel::load`, `load_with_gpu`, and `translate`. |
 | SentencePiece encoding and decoding | [tokenizer.rs](../providers/translation/onnx_nmt/src/tokenizer.rs), `SentencePieceTokenizer::encode`. |
-| Last-step vocabulary projection | [projection.rs](../providers/translation/onnx_nmt/src/projection.rs), `last_step_decoder`. Only the verified `opus-mt-en-zh` CPU decoder is rewritten in memory. `create_nmt_session` loads the original file for other hashes, CUDA, or a failed optimized session build. |
-| Pure CPU logits processing | [decoding.rs](../providers/translation/onnx_nmt/src/decoding.rs), `copy_last_step_logits` and `select_top_token_scores`. Token scoring reuses a scratch buffer across beams and decoder steps. The last-step copy happens while ONNX output is available, before releasing the session lock. |
+| Decoder selection and state | [decoder.rs](../providers/translation/onnx_nmt/src/decoder.rs), `Decoder::cpu`, `Decoder::start`, `DecodeState::run`. Sessions are shared, but source and beam caches belong to one translation. CUDA and unrecognized CPU exports use the original full-prefix graph. |
+| Incremental graph | [incremental.rs](../providers/translation/onnx_nmt/src/incremental.rs), `split_decoder`. Only the [verified](../providers/translation/onnx_nmt/src/projection.rs) `opus-mt-en-zh` CPU decoder is split in memory. Source K/V runs once; `parents` reorders past K/V before appending one token at `position`. Keep positional inputs and outputs aligned with `DecodeState::run`. If session creation fails, try `rewrite_projection`, then the original file. |
+| CPU logits and beam scores | [decoding.rs](../providers/translation/onnx_nmt/src/decoding.rs), `last_step_rows` and `select_top_token_scores`. Borrow the final row of each beam from the owned ORT output after releasing the session lock. |
 | Public exports | [lib.rs](../providers/translation/onnx_nmt/src/lib.rs). |
 | Desktop integration | [integrations/translation/](../platforms/desktop/src/integrations/translation/). |
 
@@ -112,6 +113,7 @@ cargo test -p sona-core --lib transcription::transcript
 cargo test -p sona-translation-onnx --lib decoding
 cargo test -p sona-translation-onnx --lib tokenizer
 cargo test -p sona-translation-onnx --lib projection
+cargo test -p sona-translation-onnx --lib incremental
 cargo test -p sona-vad --lib runners::fsmn
 cargo test -p sona-application -p sona-sqlite
 cargo clippy -p sona-translation-onnx --all-targets -- -D warnings
@@ -124,7 +126,7 @@ For [VAD smoke tests](../providers/asr/local/vad/tests/smoke_onnx.rs), place `fs
 
 ### Manual CPU measurements
 
-Existing ignored tests cover transcript diff matching/building, SentencePiece encoding, logits copying, token selection, and FSMN batch tensor preparation. Run optimized measurements serially to compare changes using the same machine, profile, and inputs.
+Existing ignored tests cover transcript diff matching/building, SentencePiece encoding, logits row access, token selection, and FSMN batch tensor preparation. Run optimized measurements serially to compare changes using the same machine, profile, and inputs.
 
 ```powershell
 $env:CARGO_PROFILE_TEST_OPT_LEVEL='2'
@@ -132,14 +134,15 @@ cargo test -p sona-core -p sona-translation-onnx -p sona-vad --lib measure_ -- -
 Remove-Item Env:CARGO_PROFILE_TEST_OPT_LEVEL
 ```
 
-These tests print timings. Neighboring unit tests cover correctness. ONNX end-to-end inference additionally needs model assets and the selected execution provider. For an individual measurement, replace `measure_` with `measure_decoder_logits_copy`, `measure_token_selection`, `measure_fsmn_batch_tensor`, `measure_sentencepiece_encoding`, `measure_transcript_diff_matching`, or `measure_transcript_diff_build`. The FSMN tensor measurement checks storage reuse and compares the resulting arrays with the copying implementation.
+These tests print timings. Neighboring unit tests cover correctness. ONNX end-to-end inference additionally needs model assets and the selected execution provider. For an individual measurement, replace `measure_` with `measure_decoder_logits_rows`, `measure_token_selection`, `measure_fsmn_batch_tensor`, `measure_sentencepiece_encoding`, `measure_transcript_diff_matching`, or `measure_transcript_diff_build`. The FSMN tensor measurement checks storage reuse and compares the resulting arrays with the copying implementation.
 
-Use the extracted `opus-mt-en-zh` preset for the two NMT checks below. `compare_last_step_projection` measures decoder loading and compares the final logits bit for bit against the original CPU decoder. Run this check before allowing another export in `projection.rs`. The [integration benchmark](../providers/translation/onnx_nmt/tests/inference.rs) prints translations and warm timings for beam sizes 1 and 4. Compare runs with the same model and thread count.
+Use the extracted `opus-mt-en-zh` preset before changing the decoder allowlist. `compare_last_step_projection` checks the full-prefix fallback bit for bit. `compare_incremental_decoder` compares sampled steps of a branching beam trace against the original graph (same ranked top eight tokens, absolute logit error below `1e-4`; different matrix shapes can change FP32 rounding). `compare_incremental_translations` checks exact text against the projection fallback for both beam sizes. The [integration benchmark](../providers/translation/onnx_nmt/tests/inference.rs) prints load time, warm totals per text across three rounds, and translations for beam sizes 1 and 4. Compare both outputs and times on the same machine.
 
 ```powershell
 $env:CARGO_PROFILE_TEST_OPT_LEVEL='2'
 $env:SONA_NMT_BENCH_MODEL_DIR='D:/models/opus-mt-en-zh'
 cargo test -p sona-translation-onnx --lib compare_last_step_projection -- --ignored --nocapture --test-threads=1
+cargo test -p sona-translation-onnx --lib compare_incremental_ -- --ignored --nocapture --test-threads=1
 cargo test -p sona-translation-onnx --test inference measure_onnx_translation -- --ignored --nocapture --test-threads=1
 Remove-Item Env:SONA_NMT_BENCH_MODEL_DIR
 Remove-Item Env:CARGO_PROFILE_TEST_OPT_LEVEL
@@ -173,7 +176,7 @@ Role definitions and allowed dependency edges live in [architecture-policy.mjs](
 ```bash
 rg --files application/src/history core/src/history adapters/sqlite/src/history_store
 rg -n 'build_transcript_diff|restore_transcript_diff_rows' core/src/history
-rg -n 'copy_last_step_logits|select_top_token_scores' providers/translation/onnx_nmt/src
+rg -n 'last_step_rows|select_top_token_scores|split_decoder|DecodeState' providers/translation/onnx_nmt/src
 rg -n 'history_query_workspace' platforms/desktop/src platforms/desktop/frontend/src/services
 rg --files platforms/desktop/frontend/src/services | rg 'auxWindow|caption|voiceTyping'
 ```

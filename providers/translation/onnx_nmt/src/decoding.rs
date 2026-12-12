@@ -49,31 +49,23 @@ pub(super) fn select_top_token_scores(
     }
 }
 
-// Beam search consumes only the last decoder step. Copy those rows before
-// releasing the session so postprocessing can run without holding its lock.
-pub(super) fn copy_last_step_logits(
+// The owned ORT value outlives the session lock. Borrow the final row in each
+// beam directly, including for exports which still return the whole prefix.
+pub(super) fn last_step_rows(
     logits: &[f32],
     sequence_len: usize,
     vocab_size: usize,
     beam_count: usize,
-) -> Result<Vec<f32>, TranslationPortError> {
+) -> Result<impl Iterator<Item = &[f32]>, TranslationPortError> {
     let mismatch =
         || TranslationPortError::inference_failed("Logits tensor buffer length mismatch");
-    let beam_stride = sequence_len.checked_mul(vocab_size).ok_or_else(mismatch)?;
-    let last_step_offset = sequence_len
-        .saturating_sub(1)
-        .checked_mul(vocab_size)
-        .ok_or_else(mismatch)?;
-    let mut last_step_logits = Vec::new();
-    for beam_index in 0..beam_count {
-        let start = beam_index
-            .checked_mul(beam_stride)
-            .and_then(|offset| offset.checked_add(last_step_offset))
-            .ok_or_else(mismatch)?;
-        let end = start.checked_add(vocab_size).ok_or_else(mismatch)?;
-        last_step_logits.extend_from_slice(logits.get(start..end).ok_or_else(mismatch)?);
+    let stride = sequence_len.checked_mul(vocab_size).ok_or_else(mismatch)?;
+    if stride == 0 || stride.checked_mul(beam_count) != Some(logits.len()) {
+        return Err(mismatch());
     }
-    Ok(last_step_logits)
+    Ok(logits
+        .chunks_exact(stride)
+        .map(move |beam| &beam[stride - vocab_size..]))
 }
 
 #[cfg(test)]
@@ -214,22 +206,18 @@ mod tests {
     fn last_step_logits_preserve_beam_rows_and_float_bits() {
         for beam_count in [1, 2, 4] {
             for sequence_len in [1, 2, 17] {
-                for vocab_size in [0, 1, 31] {
+                for vocab_size in [1, 31] {
                     let values = [0.0, -0.0, f32::NAN, f32::INFINITY, -17.5, 42.0];
                     let logits = (0..beam_count * sequence_len * vocab_size)
                         .map(|index| values[index % values.len()])
                         .collect::<Vec<_>>();
-                    let copied =
-                        copy_last_step_logits(&logits, sequence_len, vocab_size, beam_count)
-                            .unwrap();
-                    assert_eq!(copied.len(), beam_count * vocab_size);
-                    for beam_index in 0..beam_count {
+                    let rows =
+                        last_step_rows(&logits, sequence_len, vocab_size, beam_count).unwrap();
+                    for (beam_index, row) in rows.enumerate() {
                         let offset = (beam_index * sequence_len + sequence_len - 1) * vocab_size;
+                        assert_eq!(row.as_ptr(), logits[offset..].as_ptr());
                         assert_eq!(
-                            copied[beam_index * vocab_size..(beam_index + 1) * vocab_size]
-                                .iter()
-                                .map(|value| value.to_bits())
-                                .collect::<Vec<_>>(),
+                            row.iter().map(|value| value.to_bits()).collect::<Vec<_>>(),
                             logits[offset..offset + vocab_size]
                                 .iter()
                                 .map(|value| value.to_bits())
@@ -239,24 +227,21 @@ mod tests {
                 }
             }
         }
-        // Preserve the existing zero-length sequence indexing behavior.
-        assert_eq!(
-            copy_last_step_logits(&[1.0, 2.0], 0, 2, 2).unwrap(),
-            vec![1.0, 2.0, 1.0, 2.0]
-        );
     }
 
     #[test]
-    fn last_step_logits_reject_truncated_buffers_and_overflowing_dimensions() {
-        assert!(copy_last_step_logits(&[1.0; 11], 3, 2, 2).is_err());
-        assert!(copy_last_step_logits(&[], usize::MAX, 2, 1).is_err());
-        assert!(copy_last_step_logits(&[], 1, 2, usize::MAX).is_err());
-        assert!(copy_last_step_logits(&[], 1, 1, 1).is_err());
+    fn last_step_logits_reject_invalid_buffers_and_dimensions() {
+        assert!(last_step_rows(&[], 0, 2, 2).is_err());
+        assert!(last_step_rows(&[], 2, 0, 2).is_err());
+        assert!(last_step_rows(&[1.0; 11], 3, 2, 2).is_err());
+        assert!(last_step_rows(&[1.0; 13], 3, 2, 2).is_err());
+        assert!(last_step_rows(&[], usize::MAX, 2, 1).is_err());
+        assert!(last_step_rows(&[], 1, 2, usize::MAX).is_err());
     }
 
     #[test]
-    #[ignore = "manual comparison of full and last-step decoder logits copies"]
-    fn measure_decoder_logits_copy() {
+    #[ignore = "manual comparison of copied and borrowed decoder logits"]
+    fn measure_decoder_logits_rows() {
         use std::{hint::black_box, time::Instant};
 
         let beam_count = 4;
@@ -266,19 +251,26 @@ mod tests {
             let logits = vec![0.5_f32; beam_count * sequence_len * vocab_size];
             let started = Instant::now();
             for _ in 0..iterations {
-                black_box(black_box(&logits).to_vec());
+                let copied: Vec<_> =
+                    last_step_rows(black_box(&logits), sequence_len, vocab_size, beam_count)
+                        .unwrap()
+                        .flatten()
+                        .copied()
+                        .collect();
+                black_box(copied);
             }
-            let full_ms = started.elapsed().as_secs_f64() * 1000.0;
+            let copied_ms = started.elapsed().as_secs_f64() * 1000.0;
             let started = Instant::now();
             for _ in 0..iterations {
-                black_box(
-                    copy_last_step_logits(black_box(&logits), sequence_len, vocab_size, beam_count)
-                        .unwrap(),
-                );
+                for row in last_step_rows(black_box(&logits), sequence_len, vocab_size, beam_count)
+                    .unwrap()
+                {
+                    black_box(row);
+                }
             }
-            let last_step_ms = started.elapsed().as_secs_f64() * 1000.0;
+            let borrowed_ms = started.elapsed().as_secs_f64() * 1000.0;
             println!(
-                "decoder-logits sequence_len={sequence_len} iterations={iterations} full_ms={full_ms:.3} last_step_ms={last_step_ms:.3}"
+                "decoder-logits sequence_len={sequence_len} iterations={iterations} copied_ms={copied_ms:.3} borrowed_ms={borrowed_ms:.3}"
             );
         }
     }

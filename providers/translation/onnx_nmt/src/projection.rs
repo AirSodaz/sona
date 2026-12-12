@@ -8,7 +8,7 @@ use std::path::Path;
 const EN_ZH_SIZE: u64 = 235_591_974;
 const EN_ZH_SHA256: &str = "aecdf193206d433ef3725ac4ce2104058f0a3550066a8747da14e7fc69d48cc2";
 
-pub(super) fn last_step_decoder(path: &Path) -> Option<Vec<u8>> {
+pub(super) fn verified_decoder(path: &Path) -> Option<Vec<u8>> {
     if path.metadata().ok()?.len() != EN_ZH_SIZE {
         return None;
     }
@@ -18,10 +18,10 @@ pub(super) fn last_step_decoder(path: &Path) -> Option<Vec<u8>> {
     if hex::encode(Sha256::digest(&bytes)) != EN_ZH_SHA256 {
         return None;
     }
-    rewrite_projection(&bytes)
+    Some(bytes)
 }
 
-fn rewrite_projection(bytes: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn rewrite_projection(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut model = onnx_rs::parse(bytes).ok()?;
     let graph = model.graph.as_mut()?;
     let index = graph
@@ -180,7 +180,9 @@ mod tests {
             .with_intra_threads(2)
             .unwrap();
         let start = Instant::now();
-        let bytes = last_step_decoder(&path).expect("expected a verified decoder");
+        let bytes = verified_decoder(&path)
+            .and_then(|bytes| rewrite_projection(&bytes))
+            .expect("expected a verified decoder");
         let rewrite = start.elapsed();
         let mut edited = builder.commit_from_memory(&bytes).unwrap();
         drop(bytes);
@@ -217,7 +219,11 @@ mod tests {
                     .unwrap();
                 let (shape, data) = out["logits"].try_extract_tensor::<f32>().unwrap();
                 assert_eq!(&shape[..], &[batch as i64, steps as i64, 65_001]);
-                crate::decoding::copy_last_step_logits(data, steps, 65_001, batch).unwrap()
+                crate::decoding::last_step_rows(data, steps, 65_001, batch)
+                    .unwrap()
+                    .flatten()
+                    .copied()
+                    .collect::<Vec<_>>()
             };
             let expected = run(&mut stock, target_len);
             let actual = run(&mut edited, 1);

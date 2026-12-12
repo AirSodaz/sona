@@ -180,20 +180,25 @@ fn measure_onnx_translation() {
         long_text.as_str(),
     ];
     for beam_size in [1, 4] {
+        let load = Instant::now();
         let model = OnnxNmtModel::load_with_gpu(&model_dir, 2, Some("cpu"))
             .expect("CPU translation model should load")
             .with_beam_size(beam_size);
+        let load_ms = load.elapsed().as_secs_f64() * 1000.0;
+        let mut totals_ms = [0.0; 4];
         // Exclude session setup and the first inference from the measurement.
         black_box(model.translate(texts[0]).expect("warmup should succeed"));
         let mut outputs = Vec::new();
         let started = Instant::now();
         for _ in 0..3 {
-            for text in texts {
+            for (index, text) in texts.iter().enumerate() {
+                let start = Instant::now();
                 outputs.push(
                     model
                         .translate(black_box(text))
                         .expect("translation should succeed"),
                 );
+                totals_ms[index] += start.elapsed().as_secs_f64() * 1000.0;
             }
         }
         let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -202,7 +207,7 @@ fn measure_onnx_translation() {
             assert_eq!(translations, &outputs[..texts.len()]);
         }
         println!(
-            "onnx-translation beam_size={beam_size} iterations=3 elapsed_ms={elapsed_ms:.3} outputs={}",
+            "onnx-translation beam_size={beam_size} iterations=3 load_ms={load_ms:.3} per_text_totals_ms={totals_ms:.3?} elapsed_ms={elapsed_ms:.3} outputs={}",
             serde_json::to_string(&outputs[..texts.len()]).unwrap()
         );
     }
