@@ -574,31 +574,33 @@ impl FbankExtractor {
         out
     }
 
+    fn frames<'a>(
+        &'a self,
+        samples: &'a [f32],
+    ) -> impl ExactSizeIterator<Item = [f32; NUM_MEL_BINS]> + 'a {
+        samples
+            .windows(FRAME_LENGTH_SAMPLES)
+            .step_by(FRAME_SHIFT_SAMPLES)
+            .map(|window| self.extract_frame(window))
+    }
+
     /// Extracts 80-dim log-mel filterbanks for all frames in a 16kHz audio slice.
     pub fn extract_all(&self, samples: &[f32]) -> Vec<[f32; NUM_MEL_BINS]> {
-        if samples.len() < FRAME_LENGTH_SAMPLES {
-            return Vec::new();
-        }
+        self.frames(samples).collect()
+    }
 
-        let num_frames = (samples.len() - FRAME_LENGTH_SAMPLES) / FRAME_SHIFT_SAMPLES + 1;
-        let mut frames = Vec::with_capacity(num_frames);
-
-        for i in 0..num_frames {
-            let start = i * FRAME_SHIFT_SAMPLES;
-            let window = &samples[start..start + FRAME_LENGTH_SAMPLES];
-            frames.push(self.extract_frame(window));
-        }
-
-        frames
+    /// Produce the ONNX input directly, without retaining a second timeline of
+    /// raw or normalized 80-bin frames.
+    pub(crate) fn fsmn_features(&self, samples: &[f32], cmvn: &CmvnParams) -> Vec<[f32; 400]> {
+        stack_normalized_frames(self.frames(samples), cmvn, 1)
     }
 }
 
-/// Applies Low Frame Rate (LFR) stacking and CMVN normalization for FSMN VAD.
-/// Stacks `lfr_m` (5) consecutive 80-dim frames with stride `lfr_n` (1) into 400-dim frames,
-/// then applies CMVN normalization.
+/// Normalize each 80-bin frame once, then stack five consecutive frames
+/// with stride `lfr_n`, repeating the edge frames for symmetric padding.
 ///
 /// # Panics
-/// Panics if `lfr_m * NUM_MEL_BINS != 400` (i.e. `lfr_m != 5`) or if `lfr_n == 0`.
+/// Panics if `lfr_m != 5` or `lfr_n == 0`.
 pub fn apply_lfr_and_cmvn(
     frames: &[[f32; NUM_MEL_BINS]],
     cmvn: &CmvnParams,
@@ -607,50 +609,46 @@ pub fn apply_lfr_and_cmvn(
 ) -> Vec<[f32; 400]> {
     assert!(lfr_n > 0, "lfr_n must be greater than 0");
     assert_eq!(
-        lfr_m * NUM_MEL_BINS,
-        400,
+        lfr_m, 5,
         "lfr_m must be 5 to produce 400-dim stacked frames"
     );
-
-    if frames.is_empty() {
-        return Vec::new();
-    }
-
-    let t = frames.len();
-    let t_lfr = t.div_ceil(lfr_n);
-    let left_pad = (lfr_m - 1) / 2;
-
-    // Pre-apply CMVN to all input frames once
-    let norm_frames: Vec<[f32; NUM_MEL_BINS]> = frames
-        .iter()
-        .map(|f| {
-            let mut norm = [0.0f32; NUM_MEL_BINS];
-            for b in 0..NUM_MEL_BINS {
-                norm[b] = (f[b] + cmvn.shifts[b]) * cmvn.rescales[b];
-            }
-            norm
-        })
-        .collect();
-
-    let mut out = Vec::with_capacity(t_lfr);
-    for i in 0..t_lfr {
-        let mut stacked = [0.0f32; 400];
-
-        for m in 0..lfr_m {
-            // Index in original frames with left/right padding
-            let idx = (i * lfr_n + m).saturating_sub(left_pad);
-            let clamped_idx = idx.min(t - 1);
-            let norm_frame = &norm_frames[clamped_idx];
-
-            let dst_start = m * NUM_MEL_BINS;
-            stacked[dst_start..dst_start + NUM_MEL_BINS].copy_from_slice(norm_frame);
-        }
-
-        out.push(stacked);
-    }
-
-    out
+    stack_normalized_frames(frames.iter().copied(), cmvn, lfr_n)
 }
+
+fn stack_normalized_frames(
+    frames: impl ExactSizeIterator<Item = [f32; NUM_MEL_BINS]>,
+    cmvn: &CmvnParams,
+    stride: usize,
+) -> Vec<[f32; 400]> {
+    let count = frames.len();
+    let mut output = Vec::with_capacity(count.div_ceil(stride));
+    let mut history = [[0.0; NUM_MEL_BINS]; 5];
+    let mut frames = frames.enumerate();
+    let mut loaded = 0;
+    for center in (0..count).step_by(stride) {
+        // Read only through the right context. Indices in the current window
+        // differ by at most four, so they never collide in the five slots.
+        let end = (center + 3).min(count);
+        for (index, mut frame) in frames.by_ref().take(end - loaded) {
+            cmvn.apply(&mut frame);
+            history[index % 5] = frame;
+        }
+        loaded = end;
+        let mut stacked = [0.0; 400];
+        for (offset, dst) in stacked
+            .as_chunks_mut::<NUM_MEL_BINS>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
+            let index = (center + offset).saturating_sub(2).min(count - 1);
+            *dst = history[index % 5];
+        }
+        output.push(stacked);
+    }
+    output
+}
+
 #[inline]
 fn mel_scale(freq: f32) -> f32 {
     1127.0 * (1.0 + freq / 700.0).ln()
@@ -770,6 +768,78 @@ mod tests {
             measure(true),
             measure(false)
         );
+    }
+
+    // Separate, materialized reference for the original batch frontend.
+    fn reference_features(
+        frames: &[[f32; NUM_MEL_BINS]],
+        cmvn: &CmvnParams,
+        stride: usize,
+    ) -> Vec<[f32; 400]> {
+        let mut normalized = frames.to_vec();
+        for frame in &mut normalized {
+            cmvn.apply(frame);
+        }
+        (0..frames.len())
+            .step_by(stride)
+            .map(|center| {
+                let mut stacked = [0.0; 400];
+                for offset in 0..5 {
+                    let index = (center + offset).saturating_sub(2).min(frames.len() - 1);
+                    stacked[offset * NUM_MEL_BINS..(offset + 1) * NUM_MEL_BINS]
+                        .copy_from_slice(&normalized[index]);
+                }
+                stacked
+            })
+            .collect()
+    }
+
+    #[test]
+    fn rolling_features_match_materialized_bits_for_short_tails_and_strides() {
+        let extractor = FbankExtractor::new();
+        let cmvn = CmvnParams::default();
+        let samples = fixture();
+        for len in [0, 399, 400, 559, 560, 720, 880, 1040, 1200, samples.len()] {
+            let samples = &samples[..len];
+            let frames = extractor.extract_all(samples);
+            for stride in [1, 2, 3, 5, 8] {
+                let expected = reference_features(&frames, &cmvn, stride);
+                let actual = if stride == 1 {
+                    extractor.fsmn_features(samples, &cmvn)
+                } else {
+                    apply_lfr_and_cmvn(&frames, &cmvn, 5, stride)
+                };
+                assert_eq!(actual.len(), expected.len());
+                for (a, b) in actual.iter().zip(&expected) {
+                    assert_eq!(a.map(f32::to_bits), b.map(f32::to_bits));
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "manual comparison of materialized vs rolling FSMN feature preparation"]
+    fn measure_fsmn_features() {
+        use std::{hint::black_box, time::Instant};
+        let extractor = FbankExtractor::new();
+        let cmvn = CmvnParams::default();
+        let samples = fixture().repeat(60);
+        let count = extractor.frames(&samples).len();
+        for rolling in [false, true, true, false] {
+            let start = Instant::now();
+            let features = if rolling {
+                extractor.fsmn_features(&samples, &cmvn)
+            } else {
+                reference_features(&extractor.extract_all(&samples), &cmvn, 1)
+            };
+            let elapsed = start.elapsed();
+            assert_eq!(black_box(&features).len(), count);
+            let context_bytes =
+                if rolling { 5 } else { 2 * count } * size_of::<[f32; NUM_MEL_BINS]>();
+            println!(
+                "rolling={rolling} frames={count} context_bytes={context_bytes} elapsed={elapsed:?}"
+            );
+        }
     }
 
     #[test]

@@ -1,7 +1,5 @@
 use super::VadModelRunner;
-use crate::fbank::{
-    CmvnParams, FRAME_LENGTH_SAMPLES, FRAME_SHIFT_SAMPLES, FbankExtractor, apply_lfr_and_cmvn,
-};
+use crate::fbank::{CmvnParams, FRAME_LENGTH_SAMPLES, FRAME_SHIFT_SAMPLES, FbankExtractor};
 use ndarray::{ArrayD, ArrayView4, ArrayViewD, IxDyn};
 use ort::session::Session;
 use ort::value::{TensorRef, Value};
@@ -28,7 +26,7 @@ pub struct FsmnVadRunner {
     out_cache3: Vec<f32>,
     // Streaming sample buffer
     sample_buffer: Vec<f32>,
-    // Streaming recent 80-dim fbank frame history with silence flags (up to 5 frames for symmetric LFR)
+    // Streaming normalized 80-dim fbank frame history with silence flags (up to 5 frames for symmetric LFR)
     fbank_history: VecDeque<([f32; 80], bool)>,
     window_size: usize,
 }
@@ -233,9 +231,10 @@ impl VadModelRunner for FsmnVadRunner {
 
         let is_silence = is_digital_silence(&self.sample_buffer[..FRAME_LENGTH_SAMPLES]);
         // 1. Extract 80-dim log-mel fbank for current 400-sample window
-        let frame_80 = self
+        let mut frame_80 = self
             .fbank
             .extract_frame(&self.sample_buffer[..FRAME_LENGTH_SAMPLES]);
+        self.cmvn.apply(&mut frame_80);
         // Shift buffer by 160 samples (10ms)
         self.sample_buffer.drain(..FRAME_SHIFT_SAMPLES);
 
@@ -256,12 +255,13 @@ impl VadModelRunner for FsmnVadRunner {
         }
         let center_is_silence = self.fbank_history[2].1;
         let mut stacked_400 = [0.0f32; 400];
-        for m in 0..5 {
-            let frame_ref = &self.fbank_history[m].0;
-            let dst = m * 80;
-            for b in 0..80 {
-                stacked_400[dst + b] = (frame_ref[b] + self.cmvn.shifts[b]) * self.cmvn.rescales[b];
-            }
+        for (dst, (frame, _)) in stacked_400
+            .as_chunks_mut::<80>()
+            .0
+            .iter_mut()
+            .zip(&self.fbank_history)
+        {
+            *dst = *frame;
         }
         // 3. Bind ONNX inputs: speech [1, 1, 400] and in_cache0..3 [1, 128, 19, 1]
         let speech_view =
@@ -412,13 +412,10 @@ impl VadModelRunner for FsmnVadRunner {
     fn predict_probs_batch(&mut self, samples: &[f32]) -> Result<Vec<f32>, AsrPortError> {
         self.reset_state();
 
-        let frames = self.fbank.extract_all(samples);
-        if frames.is_empty() {
+        let lfr_feats = self.fbank.fsmn_features(samples, &self.cmvn);
+        if lfr_feats.is_empty() {
             return Ok(Vec::new());
         }
-
-        let lfr_feats = apply_lfr_and_cmvn(&frames, &self.cmvn, 5, 1);
-        drop(frames);
         let num_frames = lfr_feats.len();
 
         let speech_arr = Self::batch_feature_array(lfr_feats)?;
