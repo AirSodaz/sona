@@ -2468,15 +2468,17 @@ fn history_library_fixture() -> (tempfile::TempDir, Arc<Database>) {
     (root, db)
 }
 
-#[test]
-#[ignore = "manual cold sync baseline time and process peak memory"]
-fn measure_history_library_sync() {
+fn seeded_library() -> (
+    tempfile::TempDir,
+    crate::sync_repository::SqliteSyncRepository,
+    u64,
+) {
     use crate::sync_repository::SqliteSyncRepository;
     use sona_core::sync::SyncPresetV1;
-    let (_root, db) = history_library_fixture();
+    let (root, db) = history_library_fixture();
     let start = std::time::Instant::now();
     let sync = SqliteSyncRepository::initialize(
-        Arc::clone(&db),
+        db,
         Arc::new(TestHistoryClock),
         "vault",
         "device",
@@ -2484,10 +2486,56 @@ fn measure_history_library_sync() {
     )
     .unwrap();
     println!("sync seed={:?}", start.elapsed());
-    assert_eq!(
-        sync.pending_operation_count().unwrap(),
-        64 * (8 + 1 + 400 + 8)
-    );
+    let start = std::time::Instant::now();
+    let count = sync.pending_operation_count().unwrap();
+    println!("pending={count} count={:?}", start.elapsed());
+    assert_eq!(count, 64 * (8 + 1 + 400 + 8));
+    (root, sync, count)
+}
+
+#[test]
+#[ignore = "manual cold sync baseline time and process peak memory"]
+fn measure_history_library_sync() {
+    let (_root, _sync, _) = seeded_library();
+}
+
+#[test]
+#[ignore = "manual local sync publication and checkpoint measurement, without network I/O"]
+fn measure_history_library_publish() {
+    use sona_core::sync::{SyncLocalRepository, SyncPublishedSegment};
+    let (_root, sync, count) = seeded_library();
+    let state = sync.load_runtime_state().unwrap();
+    let mut read = std::time::Duration::ZERO;
+    let mut write = std::time::Duration::ZERO;
+    for sequence in state.next_sequence.. {
+        let start = std::time::Instant::now();
+        let mut operations = sync
+            .load_pending_operations_for_scope(&state.scope, 256, 4 * 1024 * 1024)
+            .unwrap();
+        read += start.elapsed();
+        if operations.is_empty() {
+            break;
+        }
+        for operation in &mut operations {
+            operation.source_sequence = sequence;
+        }
+        let start = std::time::Instant::now();
+        sync.mark_segment_published(&SyncPublishedSegment {
+            sequence,
+            cipher_hash: format!("hash-{sequence}"),
+            encrypted_bytes: 512,
+            operations,
+        })
+        .unwrap();
+        write += start.elapsed();
+    }
+    println!("outbox load={read:?} publish={write:?}");
+    for _ in 0..3 {
+        let start = std::time::Instant::now();
+        let operations = sync.load_checkpoint_operations().unwrap();
+        println!("checkpoint={:?}", start.elapsed());
+        assert_eq!(operations.len() as u64, count);
+    }
 }
 
 #[test]

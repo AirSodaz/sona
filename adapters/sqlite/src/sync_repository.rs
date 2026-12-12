@@ -2135,7 +2135,10 @@ fn record_local_change_with_options_in_transaction(
         return Ok(false);
     };
     let scope = parse_scope_or_preset(preset_str, scope_json)?;
-    let operation_id = uuid::Uuid::new_v4().to_string();
+    // The outbox is read in (created_at, operation_id) order. A baseline can
+    // share one physical clock tick across thousands of edits. Ordered IDs
+    // keep those reads and publication updates close to insertion order.
+    let operation_id = uuid::Uuid::now_v7().to_string();
     let operation = SyncOperation {
         operation_id: operation_id.clone(),
         source_device_id: device_id.clone(),
@@ -5241,6 +5244,36 @@ fn live_segment_entity_ids(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn same_tick_local_edits_follow_insertion_order_in_the_outbox() {
+        let db = Database::open_in_memory().unwrap();
+        db.with_rw_transaction(|tx| {
+            tx.execute(
+                "INSERT INTO sync_state (id, vault_id, device_id, preset) VALUES (1, 'v', 'd', ?1)",
+                [serde_json::to_string(&SyncPresetV1::Content)?],
+            )?;
+            let ids = ["z", "a", "f", "b", "c"];
+            for id in ids {
+                record_local_field_change_in_transaction(
+                    tx,
+                    SyncEntityKind::HistoryItem,
+                    id,
+                    "title",
+                    Value::from(id),
+                    42,
+                )?;
+            }
+            let mut statement =
+                tx.prepare("SELECT entity_id FROM sync_outbox ORDER BY created_at, operation_id")?;
+            let queued = statement
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            assert_eq!(queued, ids);
+            Ok(())
+        })
+        .unwrap();
+    }
 
     #[test]
     fn segment_diff_preserves_clears_tombstones_and_pending_scope_fields() {
