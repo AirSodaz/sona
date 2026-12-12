@@ -12,7 +12,7 @@ import {
 import { useTaskProjectId } from '../../services/task/taskProjectContext';
 import { useConfigStore } from '../../stores/configStore';
 import { useDialogStore } from '../../stores/dialogStore';
-import { useSearchStore } from '../../stores/searchStore';
+import { getSegmentMatches, useSearchStore } from '../../stores/searchStore';
 import { useTranscriptSessionStore } from '../../stores/transcriptSessionStore';
 import { DEFAULT_LLM_STATE, resolveSidecarKey } from '../../stores/transcriptSidecarState';
 import { useTranscriptSidecarStore } from '../../stores/transcriptSidecarStore';
@@ -197,7 +197,7 @@ export function SegmentItem({
   // Search matches
   // Optimize: Select only what we need to avoid re-renders on every store change
   const matches = useSearchStore(
-    useShallow((state) => state.matches.filter((m) => m.segmentId === segment.id))
+    useShallow((state) => getSegmentMatches(state.matches, segment.id))
   );
   const setActiveMatch = useSearchStore(useCallback((state) => state.setActiveMatch, []));
 

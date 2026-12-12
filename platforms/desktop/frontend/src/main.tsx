@@ -1,52 +1,10 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
-import App from './App';
 import './i18n';
 import './styles/index.css';
-import { CaptionWindow } from './components/CaptionWindow';
 import { ContextMenuProvider } from './components/context-menu/ContextMenuProvider';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { VoiceTypingOverlay } from './components/VoiceTypingOverlay';
-import { modelService } from './services/modelService';
-import { transcriptionService } from './services/transcriptionService';
-import { voiceTypingService } from './services/voiceTypingService';
-import { useBatchQueueStore } from './stores/batchQueueStore';
-import { useDialogStore } from './stores/dialogStore';
-import { useOnboardingStore } from './stores/onboardingStore';
-import { useTranscriptPlaybackStore } from './stores/transcriptPlaybackStore';
-import { useTranscriptRuntimeStore } from './stores/transcriptRuntimeStore';
-import { useTranscriptSessionStore } from './stores/transcriptSessionStore';
-import { useTranscriptSidecarStore } from './stores/transcriptSidecarStore';
 import { logger } from './utils/logger';
-
-declare global {
-  interface Window {
-    useTranscriptSessionStore?: typeof useTranscriptSessionStore;
-    useTranscriptPlaybackStore?: typeof useTranscriptPlaybackStore;
-    useTranscriptRuntimeStore?: typeof useTranscriptRuntimeStore;
-    useTranscriptSidecarStore?: typeof useTranscriptSidecarStore;
-    useBatchQueueStore?: typeof useBatchQueueStore;
-    useDialogStore?: typeof useDialogStore;
-    useOnboardingStore?: typeof useOnboardingStore;
-    transcriptionService?: typeof transcriptionService;
-    modelService?: typeof modelService;
-    voiceTypingService?: typeof voiceTypingService;
-  }
-}
-
-// Expose stores and services for E2E testing
-if (import.meta.env.DEV) {
-  window.useTranscriptSessionStore = useTranscriptSessionStore;
-  window.useTranscriptPlaybackStore = useTranscriptPlaybackStore;
-  window.useTranscriptRuntimeStore = useTranscriptRuntimeStore;
-  window.useTranscriptSidecarStore = useTranscriptSidecarStore;
-  window.useBatchQueueStore = useBatchQueueStore;
-  window.useDialogStore = useDialogStore;
-  window.useOnboardingStore = useOnboardingStore;
-  window.transcriptionService = transcriptionService;
-  window.modelService = modelService;
-  window.voiceTypingService = voiceTypingService;
-}
 
 // Global error handlers — log unhandled errors for diagnostics
 window.addEventListener('unhandledrejection', (event) => {
@@ -58,17 +16,36 @@ window.addEventListener('error', (event) => {
 
 const isCaptionWindow = window.location.search.includes('window=caption');
 const isVoiceTypingWindow = window.location.search.includes('window=voice-typing');
-let rootComponent = <App />;
-if (isVoiceTypingWindow) {
-  rootComponent = <VoiceTypingOverlay />;
-} else if (isCaptionWindow) {
-  rootComponent = <CaptionWindow />;
+const RootComponent = isVoiceTypingWindow
+  ? React.lazy(() =>
+      import('./components/VoiceTypingOverlay').then(({ VoiceTypingOverlay }) => ({
+        default: VoiceTypingOverlay,
+      }))
+    )
+  : isCaptionWindow
+    ? React.lazy(() =>
+        import('./components/CaptionWindow').then(({ CaptionWindow }) => ({
+          default: CaptionWindow,
+        }))
+      )
+    : React.lazy(() => import('./App'));
+
+async function start() {
+  if (import.meta.env.DEV) {
+    await import('./exposeDevTools');
+  }
+
+  ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
+    <React.StrictMode>
+      <ErrorBoundary>
+        <ContextMenuProvider>
+          <React.Suspense fallback={null}>
+            <RootComponent />
+          </React.Suspense>
+        </ContextMenuProvider>
+      </ErrorBoundary>
+    </React.StrictMode>
+  );
 }
 
-ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
-  <React.StrictMode>
-    <ErrorBoundary>
-      <ContextMenuProvider>{rootComponent}</ContextMenuProvider>
-    </ErrorBoundary>
-  </React.StrictMode>
-);
+void start();

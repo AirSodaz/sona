@@ -10,6 +10,26 @@ export interface Match {
   globalIndex?: number; // Optional index in the global matches array
 }
 
+const matchesBySegmentCache = new WeakMap<Match[], Map<string, Match[]>>();
+const emptyMatches: Match[] = [];
+
+export function getSegmentMatches(matches: Match[], segmentId: string): Match[] {
+  let matchesBySegment = matchesBySegmentCache.get(matches);
+  if (!matchesBySegment) {
+    matchesBySegment = new Map();
+    for (const match of matches) {
+      const segmentMatches = matchesBySegment.get(match.segmentId);
+      if (segmentMatches) {
+        segmentMatches.push(match);
+      } else {
+        matchesBySegment.set(match.segmentId, [match]);
+      }
+    }
+    matchesBySegmentCache.set(matches, matchesBySegment);
+  }
+  return matchesBySegment.get(segmentId) ?? emptyMatches;
+}
+
 interface SearchState {
   isOpen: boolean;
   query: string;
