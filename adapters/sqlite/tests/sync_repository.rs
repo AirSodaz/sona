@@ -276,6 +276,42 @@ fn local_operation_and_outbox_publish_are_atomic() {
 }
 
 #[test]
+fn publication_keeps_a_replacement_pending_and_only_decodes_the_requested_page() {
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let repo = SqliteSyncRepository::initialize(
+        Arc::clone(&db),
+        "vault",
+        "device",
+        SyncPresetV1::Standard,
+    )
+    .unwrap();
+    let sent = operation("first", "device", "sent");
+    repo.record_local_operation(&sent).unwrap();
+    let newer = operation("second", "device", "edited during upload");
+    repo.record_local_operation(&newer).unwrap();
+    repo.mark_segment_published(&SyncPublishedSegment {
+        sequence: 1,
+        cipher_hash: "hash".into(),
+        operations: vec![SyncOperation {
+            source_sequence: 1,
+            ..sent
+        }],
+        encrypted_bytes: 64,
+    })
+    .unwrap();
+    assert!(repo.load_checkpoint_operations().unwrap().is_empty());
+    db.with_rw_transaction(|tx| {
+        tx.execute("INSERT INTO sync_outbox(operation_id,entity_kind,entity_id,field_name,operation_json,created_at)
+            VALUES('later','project','another','name','{',500)", [])?;
+        Ok(())
+    }).unwrap();
+    let load = |limit| repo.load_pending_operations(SyncPresetV1::Standard, limit, usize::MAX);
+    assert!(load(0).unwrap().is_empty());
+    assert_eq!(load(1).unwrap(), [newer]);
+    assert!(load(2).is_err());
+}
+
+#[test]
 fn rolled_back_business_transaction_leaves_no_outbox_operation() {
     let db = Arc::new(Database::open_in_memory().unwrap());
     let repository = SqliteSyncRepository::initialize(

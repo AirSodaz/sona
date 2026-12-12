@@ -2299,39 +2299,31 @@ impl SyncLocalRepository for SqliteSyncRepository {
                         "Published sync segment sequence does not match sync_state.".to_string(),
                     ));
                 }
+                let mut remove = transaction
+                    .prepare_cached("DELETE FROM sync_outbox WHERE operation_id = ?1")?;
+                let mut publish = transaction.prepare_cached(
+                    "UPDATE sync_entity_versions
+                     SET operation_json = ?1, published = 1
+                     WHERE entity_kind = ?2 AND entity_id = ?3 AND field_name = ?4",
+                )?;
                 for operation in &published.operations {
-                    transaction.execute(
-                        "DELETE FROM sync_outbox WHERE operation_id = ?1",
-                        [&operation.operation_id],
-                    )?;
+                    remove.execute([&operation.operation_id])?;
                     let entity_kind = entity_kind_json(operation.entity.kind)?;
                     let field_name = operation_field(&operation.kind);
-                    let current_json = transaction
-                        .query_row(
-                            "SELECT operation_json
-                             FROM sync_entity_versions
-                             WHERE entity_kind = ?1 AND entity_id = ?2 AND field_name = ?3",
-                            params![entity_kind, operation.entity.id, field_name],
-                            |row| row.get::<_, String>(0),
-                        )
-                        .optional()?;
-                    let should_normalize = current_json
-                        .as_deref()
-                        .map(serde_json::from_str::<SyncOperation>)
-                        .transpose()?
-                        .is_some_and(|current| current.operation_id == operation.operation_id);
-                    if should_normalize {
-                        transaction.execute(
-                            "UPDATE sync_entity_versions
-                             SET operation_json = ?1, published = 1
-                             WHERE entity_kind = ?2 AND entity_id = ?3 AND field_name = ?4",
-                            params![
-                                serde_json::to_string(operation)?,
-                                entity_kind,
-                                operation.entity.id,
-                                field_name,
-                            ],
-                        )?;
+                    // A newer edit can replace this field while the upload is in flight.
+                    let current = load_entity_version(
+                        transaction,
+                        &entity_kind,
+                        &operation.entity.id,
+                        field_name,
+                    )?;
+                    if current.is_some_and(|op| op.operation_id == operation.operation_id) {
+                        publish.execute(params![
+                            serde_json::to_string(operation)?,
+                            entity_kind,
+                            operation.entity.id,
+                            field_name,
+                        ])?;
                     }
                 }
                 transaction.execute(
@@ -2621,19 +2613,16 @@ impl SqliteSyncRepository {
                      FROM sync_outbox
                      ORDER BY created_at, operation_id",
                 )?;
-                let rows = statement.query_map([], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? != 0))
-                })?;
+                let mut rows = statement.query([])?;
                 let mut operations = Vec::new();
                 let mut encoded_bytes = 0_usize;
-                for row in rows {
-                    let (json, force_publish) = row?;
-                    let operation = serde_json::from_str(&json)?;
+                while operations.len() < maximum_operations {
+                    let Some(row) = rows.next()? else { break };
+                    let json = row_text(row, 0)?;
+                    let force_publish = row.get::<_, i64>(1)? != 0;
+                    let operation = serde_json::from_str(json)?;
                     if !allow(&operation, force_publish) {
                         continue;
-                    }
-                    if operations.len() >= maximum_operations {
-                        break;
                     }
                     let op_bytes = json.len().saturating_add(2);
                     if !operations.is_empty()
@@ -3242,6 +3231,13 @@ fn apply_merged_remote_operation(
     }
 }
 
+fn row_text<'a>(row: &'a rusqlite::Row<'_>, index: usize) -> rusqlite::Result<&'a str> {
+    let value = row.get_ref(index)?;
+    value.as_str().map_err(|err| {
+        rusqlite::Error::FromSqlConversionFailure(index, value.data_type(), Box::new(err))
+    })
+}
+
 fn load_entity_version(
     transaction: &Transaction<'_>,
     entity_kind: &str,
@@ -3271,27 +3267,20 @@ fn load_entity_version_with_state(
     entity_id: &str,
     field_name: &str,
 ) -> Result<Option<(SyncOperation, bool, bool)>, DatabaseError> {
-    let row = transaction
-        .prepare_cached(
-            "SELECT operation_json, applied_to_domain, published
-             FROM sync_entity_versions
-             WHERE entity_kind = ?1 AND entity_id = ?2 AND field_name = ?3",
-        )?
-        .query_row(params![entity_kind, entity_id, field_name], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, i64>(1)? != 0,
-                row.get::<_, i64>(2)? != 0,
-            ))
-        })
-        .optional()?;
-    match row {
-        Some((json, applied_to_domain, published)) => {
-            let op: SyncOperation = serde_json::from_str(&json)?;
-            Ok(Some((op, applied_to_domain, published)))
-        }
-        None => Ok(None),
-    }
+    let mut statement = transaction.prepare_cached(
+        "SELECT operation_json, applied_to_domain, published
+         FROM sync_entity_versions
+         WHERE entity_kind = ?1 AND entity_id = ?2 AND field_name = ?3",
+    )?;
+    let mut rows = statement.query(params![entity_kind, entity_id, field_name])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    Ok(Some((
+        serde_json::from_str(row_text(row, 0)?)?,
+        row.get::<_, i64>(1)? != 0,
+        row.get::<_, i64>(2)? != 0,
+    )))
 }
 
 fn load_entity_set_field_operations(

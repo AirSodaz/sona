@@ -1068,18 +1068,19 @@ impl<'a> SyncRuntime<'a> {
         state: &mut SyncLocalRuntimeState,
         result: &mut SyncRunResult,
     ) -> Result<(), SyncError> {
+        let operation_count = segment.operations.len() as u64;
         self.local.mark_segment_published(&SyncPublishedSegment {
             sequence: segment.sequence,
             cipher_hash: cipher_hash.clone(),
-            operations: segment.operations.clone(),
+            operations: segment.operations,
             encrypted_bytes,
         })?;
         state.next_sequence = segment.sequence + 1;
         state.previous_cipher_hash = Some(cipher_hash);
-        state.operations_since_checkpoint += segment.operations.len() as u64;
+        state.operations_since_checkpoint += operation_count;
         state.bytes_since_checkpoint += encrypted_bytes;
         result.pushed_segment_count += 1;
-        result.published_operation_count += segment.operations.len() as u64;
+        result.published_operation_count += operation_count;
         Ok(())
     }
 
