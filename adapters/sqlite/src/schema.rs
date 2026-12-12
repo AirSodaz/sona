@@ -60,6 +60,15 @@ pub fn run_migrations(db: &Database) -> Result<(), DatabaseError> {
                 tx.execute("INSERT INTO schema_version (version) VALUES (?1)", [18])?;
             }
         }
+        // This optional access path does not change the storage contract. Add it
+        // to existing databases on writable open without requiring an upgrade
+        // for read-only clients. Older partial schemas may lack the sync tables.
+        if has_table(tx, "sync_outbox")? {
+            tx.execute_batch(
+                "CREATE INDEX IF NOT EXISTS idx_sync_outbox_entity_field
+                 ON sync_outbox(entity_kind, entity_id, field_name)",
+            )?;
+        }
         Ok(())
     })
 }
@@ -2903,6 +2912,44 @@ mod tests {
 
             Ok(())
         }).unwrap();
+    }
+
+    #[test]
+    fn outbox_compaction_uses_entity_index_on_fresh_and_existing_databases() {
+        let db = Database::open_in_memory().unwrap();
+        let plan = || {
+            db.with_connection(|conn| {
+                Ok(conn.query_row(
+                    "EXPLAIN QUERY PLAN DELETE FROM sync_outbox
+                     WHERE entity_kind = ?1 AND entity_id = ?2 AND field_name IN (?3, ?4)",
+                    ["kind", "id", "text", "__entity__"],
+                    |row| row.get::<_, String>(3),
+                )?)
+            })
+            .unwrap()
+        };
+        assert!(plan().contains("idx_sync_outbox_entity_field"));
+        db.with_rw_transaction(|tx| {
+            tx.execute_batch("DROP INDEX idx_sync_outbox_entity_field;
+                INSERT INTO sync_outbox (operation_id,entity_kind,entity_id,field_name,operation_json,created_at)
+                VALUES ('one','kind','id','text','{}',1), ('two','kind','id','text','{}',2);")?;
+            Ok(())
+        }).unwrap();
+        let before = plan();
+        assert!(before.contains("SCAN sync_outbox"), "{before}");
+        run_migrations(&db).unwrap();
+        run_migrations(&db).unwrap();
+        let after = plan();
+        println!("outbox compaction: {before} -> {after}");
+        assert!(after.contains("idx_sync_outbox_entity_field"), "{after}");
+        assert_eq!(schema_versions(&db), [CURRENT_SCHEMA_VERSION]);
+        db.with_connection(|conn| {
+            let count: i64 =
+                conn.query_row("SELECT count(*) FROM sync_outbox", [], |row| row.get(0))?;
+            assert_eq!(count, 2);
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]
