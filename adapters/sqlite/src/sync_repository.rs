@@ -6,9 +6,7 @@ use transcript_batch::TranscriptBatch;
 
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::Value;
-use sona_core::history::transcript_payload::{
-    canonicalize_history_transcript_segments, normalize_history_transcript_segments,
-};
+use sona_core::history::transcript_payload::normalize_history_transcript_segments;
 use sona_core::ports::time::ClockPort;
 use sona_core::sync::{
     HybridLogicalClock, MAX_HLC_FUTURE_DRIFT_MS, StoredCredentialEnvelope,
@@ -1390,32 +1388,24 @@ fn seed_history_baseline_with_filter(
     fallback_now_ms: u64,
     prev_scope: Option<&SyncScopeConfig>,
 ) -> Result<(), DatabaseError> {
-    let items = {
-        let mut statement = transaction.prepare_cached(
-            "SELECT h.id, h.timestamp, h.duration, h.title, h.preview_text, h.icon, h.kind,
-                    h.project_id, h.deleted_at
-             FROM history_items AS h
-             WHERE status = 'complete'
-             ORDER BY id",
-        )?;
-        statement
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, f64>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, String>(4)?,
-                    row.get::<_, Option<String>>(5)?,
-                    row.get::<_, String>(6)?,
-                    row.get::<_, Option<String>>(7)?,
-                    row.get::<_, Option<i64>>(8)?,
-                ))
-            })?
-            .collect::<Result<Vec<_>, _>>()?
-    };
-    for (id, timestamp, duration, title, preview_text, icon, kind, project_id, deleted_at) in items
-    {
+    // Each cursor reads domain tables only; recording the baseline writes
+    // exclusively to sync tables. Keep at most one decoded document live.
+    let mut items = transaction.prepare_cached(
+        "SELECT h.id, h.timestamp, h.duration, h.title, h.preview_text, h.icon, h.kind,
+                h.project_id, h.deleted_at
+         FROM history_items AS h WHERE status = 'complete' ORDER BY id",
+    )?;
+    let mut rows = items.query([])?;
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        let timestamp: i64 = row.get(1)?;
+        let duration: f64 = row.get(2)?;
+        let title: String = row.get(3)?;
+        let preview_text: String = row.get(4)?;
+        let icon: Option<String> = row.get(5)?;
+        let kind: String = row.get(6)?;
+        let project_id: Option<String> = row.get(7)?;
+        let deleted_at: Option<i64> = row.get(8)?;
         let now_ms = u64::try_from(timestamp).unwrap_or(0).min(fallback_now_ms);
         for (field, value) in [
             ("timestamp", serde_json::json!(timestamp)),
@@ -1439,19 +1429,25 @@ fn seed_history_baseline_with_filter(
         }
     }
 
-    let transcripts = load_json_documents(
-        transaction,
-        "SELECT t.history_id, t.segments
-         FROM history_transcripts t
+    let mut transcripts = transaction.prepare_cached(
+        "SELECT t.history_id, t.segments FROM history_transcripts t
          JOIN history_items h ON h.id = t.history_id
-         WHERE h.status = 'complete'
-         ORDER BY t.history_id",
+         WHERE h.status = 'complete' ORDER BY t.history_id",
     )?;
-    for (history_id, document) in transcripts {
-        let normalized = normalize_history_transcript_segments(document)
-            .map(|n| n.segments)
-            .unwrap_or_default();
-        let canonical = canonicalize_history_transcript_segments(normalized).segments;
+    let mut rows = transcripts.query([])?;
+    while let Some(row) = rows.next()? {
+        let history_id: String = row.get(0)?;
+        let json: String = row.get(1)?;
+        // As before, invalid JSON fails the transaction, while a valid JSON
+        // document with unrecoverable segment fields seeds an empty order.
+        let normalized = match crate::history_store::decode_stored_segments(&json) {
+            Ok(segments) => segments,
+            Err(DatabaseError::Internal(_)) => Vec::new(),
+            Err(error) => return Err(error),
+        };
+        // Preserve the second pass for legacy timing with trailing empty units.
+        let canonical =
+            sona_core::transcription::transcript::normalize_transcript_segments(normalized);
         record_transcript_segments_sync_in_transaction(
             transaction,
             &history_id,
@@ -1460,15 +1456,15 @@ fn seed_history_baseline_with_filter(
             prev_scope,
         )?;
     }
-    let summaries = load_json_documents(
-        transaction,
-        "SELECT s.history_id, s.payload
-         FROM history_summaries s
+    let mut summaries = transaction.prepare_cached(
+        "SELECT s.history_id, s.payload FROM history_summaries s
          JOIN history_items h ON h.id = s.history_id
-         WHERE h.status = 'complete'
-         ORDER BY s.history_id",
+         WHERE h.status = 'complete' ORDER BY s.history_id",
     )?;
-    for (history_id, document) in summaries {
+    let mut rows = summaries.query([])?;
+    while let Some(row) = rows.next()? {
+        let history_id: String = row.get(0)?;
+        let document = serde_json::from_str(&row.get::<_, String>(1)?)?;
         record_history_baseline_field(
             transaction,
             SyncEntityKind::HistorySummary,
@@ -1480,28 +1476,19 @@ fn seed_history_baseline_with_filter(
         )?;
     }
 
-    let snapshots = {
-        let mut statement = transaction.prepare_cached(
-            "SELECT s.history_id, s.id, s.reason, s.created_at, s.segment_count, s.segments
-             FROM transcript_snapshots s
-             JOIN history_items h ON h.id = s.history_id
-             WHERE h.status = 'complete'
-             ORDER BY s.history_id, s.id",
-        )?;
-        statement
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, i64>(3)?,
-                    row.get::<_, i64>(4)?,
-                    row.get::<_, String>(5)?,
-                ))
-            })?
-            .collect::<Result<Vec<_>, _>>()?
-    };
-    for (history_id, snapshot_id, reason, created_at, segment_count, segments) in snapshots {
+    let mut snapshots = transaction.prepare_cached(
+        "SELECT s.history_id, s.id, s.reason, s.created_at, s.segment_count, s.segments
+         FROM transcript_snapshots s JOIN history_items h ON h.id = s.history_id
+         WHERE h.status = 'complete' ORDER BY s.history_id, s.id",
+    )?;
+    let mut rows = snapshots.query([])?;
+    while let Some(row) = rows.next()? {
+        let history_id: String = row.get(0)?;
+        let snapshot_id: String = row.get(1)?;
+        let reason: String = row.get(2)?;
+        let created_at: i64 = row.get(3)?;
+        let segment_count: i64 = row.get(4)?;
+        let segments: String = row.get(5)?;
         let entity_id = format!("{history_id}::{snapshot_id}");
         let now_ms = u64::try_from(created_at).unwrap_or(0);
         for (field, value) in [
@@ -1554,21 +1541,6 @@ fn record_history_baseline_field(
             now_ms,
         )
     }
-}
-
-fn load_json_documents(
-    transaction: &Transaction<'_>,
-    sql: &str,
-) -> Result<Vec<(String, Value)>, DatabaseError> {
-    let mut statement = transaction.prepare_cached(sql)?;
-    let rows = statement.query_map([], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-    })?;
-    rows.map(|row| {
-        let (id, json) = row?;
-        Ok((id, serde_json::from_str(&json)?))
-    })
-    .collect()
 }
 
 fn conflict_summary(

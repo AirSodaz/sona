@@ -2422,3 +2422,70 @@ fn measure_history_sync_isolation() {
     }
     println!("single edit among 2000 x5 elapsed={:?}", start.elapsed());
 }
+
+fn history_library_fixture() -> (tempfile::TempDir, Arc<Database>) {
+    let root = tempdir().unwrap();
+    let db = Arc::new(Database::open(root.path()).unwrap());
+    let mut segments: Vec<_> = (0..200)
+        .map(|i| {
+            let mut seg = segment_value(
+                &format!("seg{i}"),
+                "A sample meeting about speech recognition.",
+                i as f64,
+                i as f64 + 1.0,
+            );
+            seg.tokens = Some(
+                "A sample meeting about speech recognition."
+                    .split_whitespace()
+                    .map(str::to_owned)
+                    .collect(),
+            );
+            seg.timestamps = Some((0..6).map(|j| i as f32 + j as f32 * 0.15).collect());
+            seg
+        })
+        .collect();
+    segments = normalize_transcript_segments(segments);
+    let json = serde_json::to_string(&segments).unwrap();
+    db.with_rw_transaction(|tx| {
+        for i in 0..64 {
+            let id = format!("h{i}");
+            tx.execute("INSERT INTO history_items (id,timestamp) VALUES (?1,?2)", rusqlite::params![id,i])?;
+            tx.execute("INSERT INTO history_transcripts (history_id,segments) VALUES (?1,?2)", rusqlite::params![id,json])?;
+            for rev in 0..2 {
+                tx.execute(
+                    "INSERT INTO transcript_snapshots (history_id,id,reason,created_at,segment_count,segments)
+                     VALUES (?1,?2,'polish',?3,200,?4)",
+                    rusqlite::params![id, format!("rev{rev}"), rev, json],
+                )?;
+            }
+        }
+        Ok(())
+    }).unwrap();
+    println!(
+        "histories=64 snapshots=128 segments_per_document=200 document_bytes={}",
+        json.len()
+    );
+    (root, db)
+}
+
+#[test]
+#[ignore = "manual cold sync baseline time and process peak memory"]
+fn measure_history_library_sync() {
+    use crate::sync_repository::SqliteSyncRepository;
+    use sona_core::sync::SyncPresetV1;
+    let (_root, db) = history_library_fixture();
+    let start = std::time::Instant::now();
+    let sync = SqliteSyncRepository::initialize(
+        Arc::clone(&db),
+        Arc::new(TestHistoryClock),
+        "vault",
+        "device",
+        SyncPresetV1::Content,
+    )
+    .unwrap();
+    println!("sync seed={:?}", start.elapsed());
+    assert_eq!(
+        sync.pending_operation_count().unwrap(),
+        64 * (8 + 1 + 400 + 8)
+    );
+}
