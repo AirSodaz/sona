@@ -6,7 +6,7 @@ use sona_core::ports::aligner::{
 };
 use sona_core::transcription::forced_alignment::{
     MmsDictionary, apply_alignment_to_transcript_segment,
-    apply_fallback_timing_to_transcript_segment, slice_audio_with_padding,
+    apply_fallback_timing_to_transcript_segment, padded_audio_slice,
 };
 use sona_core::transcription::transcript::{TranscriptSegment, TranscriptTimingUnit};
 use std::path::{Path, PathBuf};
@@ -133,7 +133,7 @@ impl SegmentAlignerPort for SherpaCtcAligner {
                     }
 
                     // 1. Slice audio around segment with 200ms padding
-                    let (slice, slice_start_sec) = slice_audio_with_padding(
+                    let (slice, slice_start_sec) = padded_audio_slice(
                         audio_samples,
                         sample_rate,
                         segment.start,
@@ -148,7 +148,7 @@ impl SegmentAlignerPort for SherpaCtcAligner {
 
                     // 2. Run CTC decoding on the sliced audio
                     let stream = recognizer.create_stream();
-                    stream.accept_waveform(sample_rate as i32, &slice);
+                    stream.accept_waveform(sample_rate as i32, slice);
                     recognizer.decode(&stream);
 
                     let mut applied = false;
