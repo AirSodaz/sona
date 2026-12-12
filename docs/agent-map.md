@@ -58,7 +58,7 @@ Desktop history requests flow from [historyService.ts](../platforms/desktop/fron
 | Transcript payload normalization | [row_map.rs](../adapters/sqlite/src/history_store/row_map.rs) `decode_stored_segments` reads typed rows directly, falling back to legacy field repair in [transcript_payload.rs](../core/src/history/transcript_payload.rs). Edit operations live in [transcript_edit.rs](../core/src/history/transcript_edit.rs). |
 | Snapshot diff building and restoration | `build_transcript_diff` and `restore_transcript_diff_rows` in [transcript_diff.rs](../core/src/history/transcript_diff.rs). Inline tests cover matching and reconstruction. |
 | Snapshot retention and sync | `finish_snapshot` in [store.rs](../adapters/sqlite/src/history_store/store.rs) always applies retention. `history_sync_enabled` in [sync_repository.rs](../adapters/sqlite/src/sync_repository.rs) checks the transaction's scope before building segment and snapshot operations. Paused sync still captures changes. |
-| Backup payloads | [backup_load.rs](../adapters/sqlite/src/history_store/backup_load.rs) reads transcripts, summaries and snapshots in item order. [restore.rs](../adapters/sqlite/src/history_store/restore.rs) prepares validated rows in index order. `measure_history_library_backup` times loading and restore preparation separately on the initial sync fixture. |
+| Backup payloads | [backup_load.rs](../adapters/sqlite/src/history_store/backup_load.rs) reads transcripts, summaries and snapshots in item order. [restore.rs](../adapters/sqlite/src/history_store/restore.rs) prepares validated rows in index order. `measure_history_library_backup` times loading and restore preparation separately on the initial sync fixture. [Archive tests](../adapters/archive/tests/backup.rs) include `measure_history_archive` for compressed export, preview and load. |
 | Background audio retention | [audio_jobs.rs](../adapters/sqlite/src/history_store/audio_jobs.rs). |
 | Restore and persistence regression tests | [restore.rs](../adapters/sqlite/src/history_store/restore.rs) and [tests.rs](../adapters/sqlite/src/history_store/tests.rs). |
 | Desktop blocking database work | [db_runner.rs](../platforms/desktop/src/services/db_runner.rs) and [platform/repositories/](../platforms/desktop/src/platform/repositories/). |
@@ -142,6 +142,7 @@ Existing ignored tests cover transcript diff matching/building, SentencePiece en
 $env:CARGO_PROFILE_TEST_OPT_LEVEL='2'
 cargo test -p sona-sqlite --test sync_repository measure_remote_transcript_edits -- --ignored --nocapture --test-threads=1
 cargo test -p sona-sqlite --lib measure_history_ -- --ignored --nocapture --test-threads=1
+cargo test -p sona-archive --test backup measure_history_archive -- --ignored --nocapture --test-threads=1
 cargo test -p sona-sherpa-onnx --lib measure_offline_snapshot -- --ignored --nocapture --test-threads=1
 cargo test -p sona-core -p sona-translation-onnx -p sona-vad --lib measure_ -- --ignored --nocapture --test-threads=1
 Remove-Item Env:CARGO_PROFILE_TEST_OPT_LEVEL

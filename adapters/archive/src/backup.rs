@@ -1481,7 +1481,9 @@ fn json_bytes<T: Serialize + ?Sized>(
     path: &str,
     value: &T,
 ) -> Result<(String, Vec<u8>), BackupError> {
-    serde_json::to_vec_pretty(value)
+    // Archive entries are machine-readable. Indentation would count against
+    // the JSON byte budget and be compressed and decoded on every pass.
+    serde_json::to_vec(value)
         .map(|bytes| (path.to_string(), bytes))
         .map_err(|error| BackupError::Archive(error.to_string()))
 }

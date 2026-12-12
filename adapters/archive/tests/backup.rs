@@ -1475,3 +1475,48 @@ fn rejects_unexpected_files_outside_the_v1_layout() {
 
     assert_prepare_fails_cleanly(&FsBackupArchiveRepository::new(), &archive_path);
 }
+
+#[test]
+#[ignore = "manual end-to-end export, preview and load of a tokenized history archive"]
+fn measure_history_archive() {
+    let temp = tempfile::tempdir().unwrap();
+    let archive = temp.path().join("history.sona-backup");
+    let path = archive.to_str().unwrap();
+    let repository = FsBackupArchiveRepository::new();
+    let mut source = dataset();
+    source.history.transcript_files[0].1 = Value::Array(
+        (0..8000)
+            .map(|i| {
+                json!({
+                    "id":format!("seg{i}"), "start":i, "end":i+1, "isFinal":true,
+                    "text":format!("Meeting {i}: speech recognition and translation."),
+                    "tokens":["Meeting",i.to_string(),"speech","recognition","and","translation"],
+                    "timestamps":[i,i,i,i,i,i],
+                    "timing":{"level":"token","source":"model","units":[
+                        {"text":"Meeting", "start":i, "end":i+1},
+                        {"text":"speech", "start":i, "end":i+1}
+                    ]}
+                })
+            })
+            .collect(),
+    );
+    let start = std::time::Instant::now();
+    repository
+        .write_archive(path, &manifest(), &source, None)
+        .unwrap();
+    let write = start.elapsed();
+    let start = std::time::Instant::now();
+    let preview = repository.prepare_import(path, None).unwrap();
+    let prepare = start.elapsed();
+    let start = std::time::Instant::now();
+    let restored = repository.load_prepared(&preview.import_id).unwrap();
+    println!(
+        "archive={} write={write:?} prepare={prepare:?} load={:?}",
+        archive.metadata().unwrap().len(),
+        start.elapsed()
+    );
+    assert_eq!(
+        restored.dataset.history.transcript_files,
+        source.history.transcript_files
+    );
+}
