@@ -1,6 +1,7 @@
 //! ONNX Neural Machine Translation (NMT) provider for Sona.
 
 mod adapter;
+mod decoding;
 pub mod model;
 pub mod tokenizer;
 
