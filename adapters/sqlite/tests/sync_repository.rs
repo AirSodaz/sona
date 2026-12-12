@@ -5524,3 +5524,139 @@ fn remote_missing_parent_defers_segment_fields_and_replays_them_together() {
     })
     .unwrap();
 }
+
+#[test]
+fn late_history_replays_only_its_own_documents_and_composite_keys() {
+    use SyncEntityKind::{
+        HistoryItem, HistorySummary, HistoryTranscript, TranscriptSegment, TranscriptSnapshot,
+    };
+    let (db, sync) = remote_edit_fixture(1);
+    let mut ops = Vec::new();
+    for parent in ["a%_", "A%_", "abc", "a%_2"] {
+        for (kind, id, field, value) in [
+            (
+                HistoryTranscript,
+                parent.to_owned(),
+                "segmentOrder",
+                json!(["s"]),
+            ),
+            (
+                HistorySummary,
+                parent.to_owned(),
+                "document",
+                json!({"summary":parent}),
+            ),
+            (
+                TranscriptSegment,
+                format!("{parent}::s"),
+                "text",
+                json!(parent),
+            ),
+            (
+                TranscriptSnapshot,
+                format!("{parent}::v"),
+                "reason",
+                json!("polish"),
+            ),
+        ] {
+            ops.push(field_operation(
+                &format!("op-{}", ops.len()),
+                "remote",
+                2,
+                kind,
+                &id,
+                field,
+                value,
+            ));
+        }
+    }
+    sync.apply_remote_segment(&remote_edits(2, ops)).unwrap();
+    let parent = field_operation(
+        "late-parent",
+        "remote",
+        3,
+        HistoryItem,
+        "a%_",
+        "title",
+        json!("Late"),
+    );
+    sync.apply_remote_segment(&remote_edits(3, vec![parent]))
+        .unwrap();
+    db.with_connection(|conn| {
+        let remaining: i64 = conn.query_row("SELECT COUNT(*) FROM sync_entity_versions WHERE applied_to_domain=0",[],|r|r.get(0))?;
+        assert_eq!(remaining,12);
+        let text: String = conn.query_row("SELECT h.search_content FROM history_items h
+            JOIN history_summaries s ON s.history_id=h.id JOIN transcript_snapshots v ON v.history_id=h.id
+            WHERE h.id='a%_' AND v.id='v'",[],|r|r.get(0))?;
+        assert_eq!(text,"a%_");
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
+#[ignore = "manual replay cost when transcript fields arrive before their parents"]
+fn measure_remote_late_histories() {
+    let (db, sync) = remote_edit_fixture(1);
+    let scope = SyncScopeConfig::from_preset(SyncPresetV1::Content);
+    let pages = (0..64)
+        .map(|n| {
+            let seq = n + 2;
+            remote_edits(
+                seq,
+                (0..128)
+                    .map(|i| {
+                        let id = format!("late{n}::s{i}");
+                        field_operation(
+                            &id,
+                            "remote",
+                            seq,
+                            SyncEntityKind::TranscriptSegment,
+                            &id,
+                            "text",
+                            json!(format!("word{i}")),
+                        )
+                    })
+                    .collect(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        sync.apply_remote_segments_batch(&scope, &pages)
+            .unwrap()
+            .applied_operation_count,
+        0
+    );
+    let parents = remote_edits(
+        66,
+        (0..64)
+            .map(|n| {
+                let id = format!("late{n}");
+                field_operation(
+                    &id,
+                    "remote",
+                    66,
+                    SyncEntityKind::HistoryItem,
+                    &id,
+                    "title",
+                    json!(&id),
+                )
+            })
+            .collect(),
+    );
+    let start = std::time::Instant::now();
+    let result = sync
+        .apply_remote_segment_with_scope(&scope, &parents)
+        .unwrap();
+    println!("64 late parents x 128 fields elapsed={:?}", start.elapsed());
+    assert_eq!(result.applied_operation_count, 64);
+    db.with_connection(|conn| {
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM history_items WHERE search_content LIKE '%word127%'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(count, 64);
+        Ok(())
+    })
+    .unwrap();
+}

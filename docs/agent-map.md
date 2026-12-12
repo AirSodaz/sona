@@ -141,7 +141,7 @@ Existing ignored tests cover transcript diff matching/building, SentencePiece en
 
 ```powershell
 $env:CARGO_PROFILE_TEST_OPT_LEVEL='2'
-cargo test -p sona-sqlite --test sync_repository measure_remote_transcript_edits -- --ignored --nocapture --test-threads=1
+cargo test -p sona-sqlite --test sync_repository measure_remote_ -- --ignored --nocapture --test-threads=1
 cargo test -p sona-sqlite --lib measure_history_ -- --ignored --nocapture --test-threads=1
 cargo test -p sona-archive --test backup measure_history_archive -- --ignored --nocapture --test-threads=1
 cargo test -p sona-sherpa-onnx --lib measure_offline_snapshot -- --ignored --nocapture --test-threads=1

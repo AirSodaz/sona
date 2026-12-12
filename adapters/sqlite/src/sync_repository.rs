@@ -4165,42 +4165,64 @@ fn parent_history_item_exists(
     Ok(exists)
 }
 
-fn materialize_pending_child_operations(
+fn materialize_pending_children(
     transaction: &Transaction<'_>,
-    kinds: &[SyncEntityKind],
+    kind: SyncEntityKind,
+    parent_id: &str,
 ) -> Result<(), DatabaseError> {
-    for &kind in kinds {
-        let kind_json = entity_kind_json(kind)?;
-        let mut stmt = transaction.prepare_cached(
-            "SELECT entity_id, field_name, operation_json
-             FROM sync_entity_versions
-             WHERE entity_kind = ?1 AND applied_to_domain = 0",
-        )?;
-        let rows = stmt
-            .query_map([&kind_json], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        drop(stmt);
-        let mut transcripts = TranscriptBatch::default();
-        for (entity_id, field_name, op_json) in rows {
-            let op: SyncOperation = serde_json::from_str(&op_json)?;
-            if transcripts.apply_owned(transaction, &op)? {
-                transaction.execute(
-                    "UPDATE sync_entity_versions
-                     SET applied_to_domain = 1
-                     WHERE entity_kind = ?1 AND entity_id = ?2 AND field_name = ?3",
-                    params![kind_json, entity_id, field_name],
+    let kind_json = entity_kind_json(kind)?;
+    // History documents are keyed by the parent itself. Segment, snapshot
+    // and vocabulary rule keys contain the parent as a literal prefix. Only
+    // project links live in a field value rather than the child key.
+    let mut pending = Vec::new();
+    {
+        let mut statement;
+        let mut rows = match kind {
+            SyncEntityKind::HistoryItem => {
+                statement = transaction.prepare_cached(
+                    "SELECT entity_id, field_name, operation_json FROM sync_entity_versions
+                     WHERE entity_kind = ?1 AND applied_to_domain = 0",
                 )?;
+                statement.query([&kind_json])?
             }
+            SyncEntityKind::HistoryTranscript | SyncEntityKind::HistorySummary => {
+                statement = transaction.prepare_cached(
+                    "SELECT entity_id, field_name, operation_json FROM sync_entity_versions
+                     WHERE entity_kind = ?1 AND entity_id = ?2 AND applied_to_domain = 0",
+                )?;
+                statement.query(params![kind_json, parent_id])?
+            }
+            _ => {
+                let (start, end) = child_key_bounds(parent_id);
+                statement = transaction.prepare_cached(
+                    "SELECT entity_id, field_name, operation_json FROM sync_entity_versions
+                     WHERE entity_kind = ?1 AND entity_id >= ?2 AND entity_id < ?3 AND applied_to_domain = 0",
+                )?;
+                statement.query(params![kind_json, start, end])?
+            }
+        };
+        while let Some(row) = rows.next()? {
+            pending.push((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                serde_json::from_str::<SyncOperation>(row_text(row, 2)?)?,
+            ));
         }
-        transcripts.flush(transaction)?;
     }
-    Ok(())
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let mut mark = transaction.prepare_cached(
+        "UPDATE sync_entity_versions SET applied_to_domain = 1
+         WHERE entity_kind = ?1 AND entity_id = ?2 AND field_name = ?3",
+    )?;
+    let mut transcripts = TranscriptBatch::default();
+    for (entity_id, field_name, op) in &pending {
+        if transcripts.apply(transaction, op)? {
+            mark.execute(params![kind_json, entity_id, field_name])?;
+        }
+    }
+    transcripts.flush(transaction)
 }
 
 fn apply_project_field(
@@ -4235,7 +4257,7 @@ fn apply_project_field(
     };
     update_json_column(transaction, "projects", "id", entity_id, column, value)?;
     if inserted > 0 {
-        materialize_pending_child_operations(transaction, &[SyncEntityKind::HistoryItem])?;
+        materialize_pending_children(transaction, SyncEntityKind::HistoryItem, entity_id)?;
     }
     Ok(())
 }
@@ -4251,15 +4273,14 @@ fn apply_history_item_field(
         [entity_id],
     )?;
     if inserted > 0 {
-        materialize_pending_child_operations(
-            transaction,
-            &[
-                SyncEntityKind::HistoryTranscript,
-                SyncEntityKind::TranscriptSegment,
-                SyncEntityKind::HistorySummary,
-                SyncEntityKind::TranscriptSnapshot,
-            ],
-        )?;
+        for kind in [
+            SyncEntityKind::HistoryTranscript,
+            SyncEntityKind::TranscriptSegment,
+            SyncEntityKind::HistorySummary,
+            SyncEntityKind::TranscriptSnapshot,
+        ] {
+            materialize_pending_children(transaction, kind, entity_id)?;
+        }
     }
     if field == "projectId" {
         let project_id = value.as_str().filter(|pid| !pid.is_empty());
@@ -4553,7 +4574,7 @@ fn apply_vocabulary_set_field(
     let sql = format!("UPDATE vocabulary_sets SET {column} = ?1 WHERE kind = ?2 AND id = ?3");
     transaction.execute(&sql, params![json_to_sql_value(value)?, set_kind, set_id])?;
     if inserted > 0 {
-        materialize_pending_child_operations(transaction, &[SyncEntityKind::VocabularyRule])?;
+        materialize_pending_children(transaction, SyncEntityKind::VocabularyRule, entity_id)?;
     }
     Ok(())
 }
@@ -5179,8 +5200,12 @@ pub(crate) fn record_transcript_segments_delete_in_transaction(
 }
 
 // The composite primary key is BINARY. The byte after ':' is ';', so this
-// half-open range matches the exact "history_id::" prefix, including literal
+// half-open range matches the exact "parent_id::" prefix, including literal
 // '%' and '_' and case. LIKE both scans other histories and folds ASCII case.
+fn child_key_bounds(parent_id: &str) -> (String, String) {
+    (format!("{parent_id}::"), format!("{parent_id}:;"))
+}
+
 const LIVE_SEGMENT_IDS: &str = "SELECT DISTINCT entity_id FROM sync_entity_versions
     WHERE entity_kind = ?1 AND entity_id >= ?2 AND entity_id < ?3 AND field_name != ?4";
 
@@ -5188,12 +5213,13 @@ fn live_segment_entity_ids(
     transaction: &Transaction<'_>,
     history_id: &str,
 ) -> Result<Vec<String>, DatabaseError> {
+    let (start, end) = child_key_bounds(history_id);
     let mut stmt = transaction.prepare_cached(LIVE_SEGMENT_IDS)?;
     let rows = stmt.query_map(
         params![
             entity_kind_json(SyncEntityKind::TranscriptSegment)?,
-            format!("{history_id}::"),
-            format!("{history_id}:;"),
+            start,
+            end,
             DELETE_FIELD
         ],
         |row| row.get(0),
