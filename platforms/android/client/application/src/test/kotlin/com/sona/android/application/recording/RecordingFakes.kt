@@ -67,6 +67,7 @@ class RecordingFakes {
         val checkpointRequests = mutableListOf<List<TranscriptSegment>>()
         var checkpointFailuresRemaining: Int = 0
         var completeFailure: Throwable? = null
+        var deleteFailure: Throwable? = null
         var createFailure: Throwable? = null
         var createBarrier: Pair<CompletableDeferred<Unit>, CompletableDeferred<Unit>>? = null
         var checkpointBarrier: Pair<CompletableDeferred<Unit>, CompletableDeferred<Unit>>? = null
@@ -111,6 +112,7 @@ class RecordingFakes {
 
         override suspend fun deleteDraft(historyId: String) {
             calls += "history.delete"
+            deleteFailure?.let { throw it }
         }
     }
 

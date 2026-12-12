@@ -9,7 +9,7 @@ import { useTranscriptStore } from '../../stores/transcriptStore';
 import type { AppConfig } from '../../types/config';
 import { flushPendingAutoSave } from '../useAutoSaveTranscript';
 import { getSupportedMimeType, isTranscriptionStartupError } from './capture';
-import { getRecordedAudioExtension } from './persistence';
+import { getRecordedAudioExtension, hasNonEmptyTranscriptSegments } from './persistence';
 import type { AudioRecorderLogger, InputSource, MutableRefLike, RecordSessionPhase } from './types';
 
 interface RecordControllerCapture {
@@ -292,7 +292,7 @@ export function createRecordController({
 
       const discardRequested = () =>
         options?.discard === true || options?.isDiscardRequested?.() === true;
-      if (!liveDraft || latestSegments.length === 0 || discardRequested()) {
+      if (!liveDraft || !hasNonEmptyTranscriptSegments(latestSegments) || discardRequested()) {
         shouldEvictDiscardedSession = true;
         liveDraftRef.current = null;
         await capture.stopFileRecording();

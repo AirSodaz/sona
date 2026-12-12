@@ -169,6 +169,65 @@ describe('createRecordingPersistence', () => {
     expect(transcriptState.setAudioUrl).toHaveBeenNthCalledWith(2, 'file://native.wav');
   });
 
+  it('treats whitespace-only transcript segments as empty and discards both web and native drafts', async () => {
+    const transcriptState: RecordingPersistenceTranscriptState = {
+      config: {} as RecordingPersistenceTranscriptState['config'],
+      segments: [{ id: 'seg-blank', text: '   \n\t ', start: 0, end: 1, isFinal: true }],
+      setAudioUrl: vi.fn(),
+      setSegments: vi.fn(),
+    };
+
+    const removeHistoryItem = vi.fn();
+    const createLiveRecordingDraft = vi
+      .fn()
+      .mockResolvedValueOnce(createDraftHandle('blank-web-history', 'webm'))
+      .mockResolvedValueOnce(createDraftHandle('blank-native-history', 'wav'));
+    const completeLiveRecordingDraft = vi.fn();
+    const discardLiveRecordingDraft = vi.fn().mockResolvedValue(undefined);
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const writeFile = vi.fn().mockResolvedValue(undefined);
+
+    const persistence = createRecordingPersistence({
+      logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      history: {
+        createLiveRecordingDraft,
+        completeLiveRecordingDraft,
+        discardLiveRecordingDraft,
+        saveRecording: vi.fn(),
+        saveNativeRecording: vi.fn(),
+      },
+      getTranscriptState: () => transcriptState,
+      getActiveProjectId: () => 'project-1',
+      addHistoryItem: vi.fn(),
+      upsertHistoryItem: vi.fn(),
+      removeHistoryItem,
+      persistSummary: vi.fn().mockResolvedValue(undefined),
+      annotateSegmentsForFile: vi.fn(async (_filePath, segments) => segments),
+      syncSavedRecordingMeta: vi.fn(),
+      writeFile,
+      removeFile,
+      fileSrcFromPath: (filePath) => `file://${filePath}`,
+    });
+
+    const webDraft = await persistence.createLiveRecordingDraft('webm');
+    const nativeDraft = await persistence.createLiveRecordingDraft('wav');
+
+    await expect(
+      persistence.persistBrowserRecording(webDraft, new Blob(['web'], { type: 'audio/webm' }), 3)
+    ).resolves.toBe(false);
+    await expect(
+      persistence.persistNativeRecording(nativeDraft, 'blank-native.wav', 3)
+    ).resolves.toBe(false);
+
+    expect(discardLiveRecordingDraft).toHaveBeenNthCalledWith(1, 'blank-web-history');
+    expect(discardLiveRecordingDraft).toHaveBeenNthCalledWith(2, 'blank-native-history');
+    expect(removeHistoryItem).toHaveBeenNthCalledWith(1, 'blank-web-history');
+    expect(removeHistoryItem).toHaveBeenNthCalledWith(2, 'blank-native-history');
+    expect(completeLiveRecordingDraft).not.toHaveBeenCalled();
+    expect(writeFile).not.toHaveBeenCalled();
+    expect(removeFile).toHaveBeenCalledWith('blank-native.wav');
+  });
+
   it('purges empty live recording drafts before removing their workspace badges', async () => {
     const transcriptState: RecordingPersistenceTranscriptState = {
       config: {} as RecordingPersistenceTranscriptState['config'],
