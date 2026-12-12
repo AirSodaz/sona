@@ -112,11 +112,10 @@ pub async fn transcribe_file(
         match result {
             Ok(segments) => {
                 let duration_seconds = segments.iter().map(|s| s.end).fold(0.0f64, f64::max);
-                if let (Some(job), Some(export_path)) = (&audio_job, &save_to) {
-                    if let Err(error) = tokio::fs::copy(&job.audio_absolute_path, export_path).await
-                    {
-                        audio_error = Some(format!("Processed audio export failed: {error}"));
-                    }
+                if let (Some(job), Some(export_path)) = (&audio_job, &save_to)
+                    && let Err(error) = tokio::fs::copy(&job.audio_absolute_path, export_path).await
+                {
+                    audio_error = Some(format!("Processed audio export failed: {error}"));
                 }
                 let commit = sona_core::history::HistorySaveImportedFileRequest {
                     id: Some(task_history_id.clone()),

@@ -15,7 +15,7 @@ describe('HistoryService with MockTransport (zero native mocks)', () => {
     const service = createHistoryService({ transport, assets });
     expect(await service.prepareAudio()).toEqual(job);
     await service.discardAudio(job.token);
-    expect(transport.getInvocationsFor('history_prepare_audio')[0].args).toEqual({});
+    expect(transport.getInvocationsFor('history_prepare_audio')[0].args).toBeUndefined();
     expect(transport.getInvocationsFor('history_discard_audio')[0].args).toEqual({
       token: job.token,
     });

@@ -88,7 +88,7 @@ impl fmt::Debug for DeferredSqliteHistoryMutationRepository {
 
 impl HistoryMutationRepository for DeferredSqliteHistoryMutationRepository {
     fn prepare_audio(&self) -> Result<sona_core::history::HistoryAudioJob, HistoryMutationError> {
-        self.with_store(|store| HistoryMutationRepository::prepare_audio(store))
+        self.with_store(HistoryMutationRepository::prepare_audio)
     }
 
     fn discard_audio(&self, token: &str) -> Result<(), HistoryMutationError> {

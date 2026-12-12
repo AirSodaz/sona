@@ -40,7 +40,7 @@ impl<W: Write + Seek> PcmWavWriter<W> {
                 .checked_add(additional)
                 .filter(|size| *size <= u32::MAX - 36)
                 .ok_or_else(|| io::Error::other("Audio exceeds WAV size limit"))?;
-            for (sample, output) in chunk.iter().zip(bytes.chunks_exact_mut(2)) {
+            for (sample, output) in chunk.iter().zip(bytes.as_chunks_mut::<2>().0) {
                 let pcm = (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
                 output.copy_from_slice(&pcm.to_le_bytes());
             }

@@ -1225,10 +1225,10 @@ where
             }
             return Err(error.into());
         }
-        if let Some(token) = token {
-            if let Err(error) = super::audio_jobs::discard(&self.history_dir(), token) {
-                log::warn!("Failed to clean committed history audio task {token}: {error}");
-            }
+        if let Some(token) = token
+            && let Err(error) = super::audio_jobs::discard(&self.history_dir(), token)
+        {
+            log::warn!("Failed to clean committed history audio task {token}: {error}");
         }
         Ok(item)
     }

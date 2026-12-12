@@ -5643,7 +5643,7 @@ export type RustTauriCommandContractMap = {
 		result: HistoryItemRecord;
 	};
 	"history_prepare_audio": {
-		args: Record<string, never>;
+		args: undefined;
 		result: HistoryAudioJob;
 	};
 	"history_discard_audio": {

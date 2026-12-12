@@ -528,20 +528,20 @@ impl AudioStreamReader {
             } => {
                 let _ = child.start_kill();
                 let _ = child.wait().await;
-                if let Some(writer) = wav_writer.take() {
-                    if let Err(error) = writer.finish_async().await {
-                        log::error!("Failed to finalize retained stream audio: {error}");
-                    }
+                if let Some(writer) = wav_writer.take()
+                    && let Err(error) = writer.finish_async().await
+                {
+                    log::error!("Failed to finalize retained stream audio: {error}");
                 }
                 if let Some(task) = stderr_task.take() {
                     task.abort();
                 }
             }
             AudioStreamReader::InMemory { wav_writer, .. } => {
-                if let Some(writer) = wav_writer.take() {
-                    if let Err(error) = writer.finish_async().await {
-                        log::error!("Failed to finalize retained stream audio: {error}");
-                    }
+                if let Some(writer) = wav_writer.take()
+                    && let Err(error) = writer.finish_async().await
+                {
+                    log::error!("Failed to finalize retained stream audio: {error}");
                 }
             }
         }

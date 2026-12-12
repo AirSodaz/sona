@@ -406,7 +406,7 @@ function createOperationsFromTransport(
     },
     resolveAudioPath: (historyId) =>
       transport.invoke(TauriCommand.history.resolveAudioPath, { historyId }),
-    prepareAudio: () => transport.invoke(TauriCommand.history.prepareAudio, {}),
+    prepareAudio: () => transport.invoke(TauriCommand.history.prepareAudio),
     discardAudio: (token) => transport.invoke(TauriCommand.history.discardAudio, { token }),
     saveImportedFile: (request) => {
       const { projectId, ...rest } = request;
