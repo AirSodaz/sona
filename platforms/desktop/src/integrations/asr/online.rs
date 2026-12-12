@@ -57,7 +57,7 @@ impl AsrBatchProcessor for OnlineBatchProcessor {
         emitter: Arc<dyn crate::platform::event::EventEmitterPort>,
         state: &AsrState,
         file_path: std::path::PathBuf,
-        _save_to_path: Option<std::path::PathBuf>,
+        save_to_path: Option<std::path::PathBuf>,
         request: AsrTranscriptionRequest,
         speaker_processing: Option<sona_core::transcription::speaker::SpeakerProcessingConfig>,
         instance_id: Option<String>,
@@ -76,6 +76,7 @@ impl AsrBatchProcessor for OnlineBatchProcessor {
         );
         let transcribe_fut =
             sona_online_asr::OnlineAsrAdapter.transcribe_batch(OnlineBatchTranscriptionRequest {
+                save_to_path,
                 file_path: file_path.clone(),
                 request: request.clone(),
             });
@@ -222,6 +223,8 @@ mod tests {
             hotwords: None,
             speaker_processing: None,
             engine_config: AsrEngineConfig::Online {
+                ffmpeg_enabled: None,
+                ffmpeg_path: None,
                 provider: OnlineAsrProviderRequest {
                     provider_id: provider_id.into(),
                     profile_id: "test".into(),

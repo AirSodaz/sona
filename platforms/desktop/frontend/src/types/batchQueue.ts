@@ -61,6 +61,8 @@ export interface BatchQueueItem {
   segments: TranscriptSegment[];
   /** Error message if status is 'error'. */
   errorMessage?: string;
+  /** Audio retention failed while the transcript was saved successfully. */
+  audioSaveError?: string;
   /** Specific stage where an error occurred, used for targeted retries. */
   errorStage?: 'transcribe' | 'upload';
   /** Managed asset URL for audio playback, or null until a history copy is available. */

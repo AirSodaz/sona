@@ -63,6 +63,8 @@ pub enum HistoryAudioStatus {
 #[cfg_attr(feature = "specta", derive(Type))]
 #[serde(rename_all = "snake_case")]
 pub enum HistoryDraftSource {
+    #[strum(serialize = "batch")]
+    Batch,
     #[strum(serialize = "live_record")]
     LiveRecord,
 }
@@ -285,6 +287,28 @@ pub struct HistorySaveImportedFileRequest {
     pub project_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub converted_source_path: Option<String>,
+    /// Omitted by legacy Android/UniFFI callers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<HistoryImportedAudio>,
+    #[serde(default)]
+    pub draft: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(Type))]
+#[serde(tag = "mode", rename_all = "camelCase")]
+pub enum HistoryImportedAudio {
+    Managed { token: String },
+    TextOnly,
+    Missing,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(Type))]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryAudioJob {
+    pub token: String,
+    pub audio_absolute_path: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]

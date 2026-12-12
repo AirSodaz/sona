@@ -229,9 +229,10 @@ describe('BatchImport Integration', () => {
       '/path/to/test.wav',
       [{ id: '1', start: 0, end: 1, text: 'Test', isFinal: true }],
       1,
-      expect.stringMatching(/^\/tmp\/.+\.wav$/),
+      undefined,
       null,
-      expect.any(String)
+      expect.any(String),
+      { mode: 'managed', token: 'audio-job' }
     );
     expect(historyService.updateTranscript).toHaveBeenCalledWith('mock-history-id', [
       { id: '1', start: 0, end: 1, text: 'Test', isFinal: true },

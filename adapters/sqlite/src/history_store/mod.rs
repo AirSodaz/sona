@@ -1,3 +1,4 @@
+mod audio_jobs;
 mod backup_load;
 mod lock;
 mod restore;

@@ -55,6 +55,8 @@ export type LocalAsrRequest = AsrTranscriptionRequestBase & {
 export type OnlineAsrRequest = AsrTranscriptionRequestBase & {
   engine: 'online';
   onlineProvider: OnlineAsrProviderRequest;
+  ffmpegEnabled?: boolean | null;
+  ffmpegPath?: string | null;
 };
 
 export type AsrTranscriptionRequest = LocalAsrRequest | OnlineAsrRequest;

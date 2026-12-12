@@ -1,4 +1,4 @@
-use crate::audio::{extract_and_resample_audio_with_options, save_wav_file};
+use crate::audio::extract_and_resample_audio_with_options;
 use crate::gpu::{
     GpuAccelerationPlan, GpuFallbackNotice, is_int8_model, resolve_gpu_acceleration_plan,
 };
@@ -962,18 +962,19 @@ impl BatchTranscriptionJob {
         )
         .await?;
         observer.on_progress(5.0);
-        if let Some(path) = self.save_to_path.as_ref() {
-            save_wav_file(&raw_samples, 16000, path).map_err(|error| {
-                AsrPortError::new(
-                    AsrPortErrorKind::FileSystem,
-                    format!("Failed to save resampled audio {}: {error}", path.display()),
-                )
-            })?;
-        }
         if observer.is_cancelled() {
             return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
         }
         let samples = Arc::new(raw_samples);
+        let audio_writer = self.save_to_path.as_ref().and_then(|path| {
+            sona_core::audio::wav::BackgroundWavWriter::from_samples(
+                path.clone(),
+                16000,
+                samples.clone(),
+            )
+            .inspect_err(|error| log::error!("Failed to start retained audio writer: {error}"))
+            .ok()
+        });
         log::info!(
             "[BatchASR] audio_decoded instance_id={} samples={} sample_rate=16000 duration_s={:.3}",
             diagnostic_label(observer.diagnostic_id()),
@@ -1039,6 +1040,18 @@ impl BatchTranscriptionJob {
             remove_ids: Vec::new(),
             upsert_segments: segments.clone(),
         });
+        if let Some(writer) = audio_writer {
+            tokio::select! {
+                result = writer.finish_async() => {
+                    if let Err(error) = result {
+                        log::error!("Failed to save processed audio: {error}");
+                    }
+                }
+                _ = crate::stream_transcriber::wait_for_cancellation(observer.as_ref()) => {
+                    return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
+                }
+            }
+        }
         observer.on_progress(98.0);
         Ok(segments)
     }

@@ -67,6 +67,12 @@ vi.mock('../../services/tauri/taskLedger', () => ({
 
 vi.mock('../../services/historyService', () => ({
   historyService: {
+    prepareAudio: vi.fn().mockResolvedValue({
+      token: 'managed-audio',
+      audioAbsolutePath: '/history/.audio-jobs/managed-audio/audio.wav',
+    }),
+    discardAudio: vi.fn().mockResolvedValue(undefined),
+    commitTranscriptEdit: vi.fn().mockResolvedValue({ segments: [], snapshot: null }),
     saveImportedFile: vi.fn().mockResolvedValue({
       id: 'history-1',
       timestamp: 1,
@@ -156,22 +162,24 @@ describe('batchQueueStore History Integration', () => {
 
     await vi.waitFor(() => {
       expect(historyService.saveImportedFile).toHaveBeenCalledTimes(1);
+      expect(useBatchQueueStore.getState().queueItems[0].status).toBe('complete');
     });
 
     expect(historyService.saveImportedFile).toHaveBeenCalledWith(
       file,
       mockSegments,
       2, // Duration from last segment
-      '/tmp/test-uuid-123.wav',
+      undefined,
       null,
-      'test-uuid-123'
+      'test-uuid-123',
+      { mode: 'managed', token: 'managed-audio' }
     );
 
     const queueState = useBatchQueueStore.getState();
     expect(queueState.queueItems[0].status).toBe('complete');
   });
 
-  it('saves Volcengine batch imports from the original file path without a temp WAV copy', async () => {
+  it('commits Volcengine processed audio through the managed token', async () => {
     const file = '/path/to/volcengine.wav';
     const mockSegments = [
       { id: 'volc-seg-1', start: 0, end: 2, text: 'Online batch saved', isFinal: true },
@@ -221,7 +229,8 @@ describe('batchQueueStore History Integration', () => {
         2,
         undefined,
         null,
-        'test-uuid-123'
+        'test-uuid-123',
+        { mode: 'managed', token: 'managed-audio' }
       );
     });
     expect(useBatchQueueStore.getState().queueItems[0]).toEqual(

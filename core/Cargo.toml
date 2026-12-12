@@ -37,7 +37,7 @@ jsonschema = { workspace = true }
 schemars = { workspace = true }
 fs3 = { workspace = true }
 
-tokio = { workspace = true, features = ["sync", "rt"] }
+tokio = { workspace = true, features = ["sync", "rt", "time"] }
 uuid = { workspace = true }
 
 [dev-dependencies]

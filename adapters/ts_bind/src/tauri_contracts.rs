@@ -155,6 +155,8 @@ const RUST_OWNED_TAURI_COMMAND_CONTRACTS: &[TauriCommandContract] = &[
         "{ segments: TranscriptSegment_Deserialize[]; duration: number; projectId: string | null; audioBytes?: number[] | null; nativeAudioPath?: string | null; audioExtension?: string | null }",
         "HistoryItemRecord",
     ),
+    TauriCommandContract::new("history_prepare_audio", "undefined", "HistoryAudioJob"),
+    TauriCommandContract::new("history_discard_audio", "{ token: string }", "void"),
     TauriCommandContract::new(
         "history_save_imported_file",
         "HistorySaveImportedFileRequest_Deserialize",
@@ -162,7 +164,7 @@ const RUST_OWNED_TAURI_COMMAND_CONTRACTS: &[TauriCommandContract] = &[
     ),
     TauriCommandContract::new(
         "history_save_imported_file_to_project",
-        "{ id?: string | null; sourcePath: string; segments: TranscriptSegment_Deserialize[]; duration: number; projectId: string | null; convertedSourcePath?: string | null }",
+        "HistorySaveImportedFileRequest_Deserialize",
         "HistoryItemRecord",
     ),
     TauriCommandContract::new("history_delete_items", "HistoryDeleteItemsRequest", "void"),
@@ -322,7 +324,7 @@ mod tests {
     #[test]
     fn tauri_command_contract_registry_is_unique_and_complete_for_the_slice() {
         let contracts = rust_owned_tauri_command_contracts();
-        assert_eq!(contracts.len(), 65);
+        assert_eq!(contracts.len(), 67);
         let names = contracts
             .iter()
             .map(|contract| contract.command)
@@ -342,6 +344,8 @@ mod tests {
             "automation_load_repository_state",
             "replace_automation_runtime_rules",
             "history_list_items",
+            "history_prepare_audio",
+            "history_discard_audio",
             "history_commit_transcript_edit",
             "history_open_folder",
             "open_third_party_notices",

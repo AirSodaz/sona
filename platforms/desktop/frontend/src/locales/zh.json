@@ -432,6 +432,7 @@
     "processing_title": "正在处理音频",
     "processing_desc": "请稍候，正在转录您的文件...",
     "transcribing": "正在转录...",
+    "audio_save_failed": "转录文本已保存，音频保存失败。",
     "drop_title": "选择或拖放文件",
     "drop_desc": "将您的音频或视频文件拖放到此处，或点击从电脑浏览。",
     "select_file": "选择文件",

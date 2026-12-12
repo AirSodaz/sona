@@ -507,6 +507,8 @@ mod tests {
             hotwords: None,
             speaker_processing: None,
             engine_config: AsrEngineConfig::Online {
+                ffmpeg_enabled: None,
+                ffmpeg_path: None,
                 provider: OnlineAsrProviderRequest {
                     provider_id: VOLCENGINE_DOUBAO_PROVIDER_ID.to_string(),
                     profile_id: "volcengine-doubao-default".to_string(),

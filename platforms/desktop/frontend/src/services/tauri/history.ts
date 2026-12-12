@@ -71,6 +71,14 @@ export type HistoryWorkspaceQueryResult = Omit<
   };
 };
 
+export async function historyPrepareAudio() {
+  return invokeTauri(TauriCommand.history.prepareAudio);
+}
+
+export async function historyDiscardAudio(token: string): Promise<void> {
+  return invokeTauri(TauriCommand.history.discardAudio, { token });
+}
+
 export async function historyListItems(opts?: {
   limit?: number;
   offset?: number;

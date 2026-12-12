@@ -215,6 +215,8 @@ export class AsrConfigService {
       return {
         ...baseRequest,
         engine: 'online',
+        ffmpegEnabled: config.ffmpegEnabled ?? false,
+        ffmpegPath: config.ffmpegEnabled ? config.ffmpegPath || undefined : undefined,
         onlineProvider: this.buildOnlineProviderRequest(
           providers,
           selection

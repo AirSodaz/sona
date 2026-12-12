@@ -287,6 +287,8 @@ impl OnlineAsrArgs {
             hotwords,
             speaker_processing: None,
             engine_config: AsrEngineConfig::Online {
+                ffmpeg_enabled: None,
+                ffmpeg_path: None,
                 provider: OnlineAsrProviderRequest {
                     provider_id: provider_id.to_string(),
                     profile_id: manifest.profile_id.clone(),
@@ -568,7 +570,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(request.provider_id(), GROQ_WHISPER_PROVIDER_ID);
-        let AsrEngineConfig::Online { provider } = request.engine_config else {
+        let AsrEngineConfig::Online { provider, .. } = request.engine_config else {
             panic!("expected online request");
         };
         assert_eq!(provider.config["apiKey"], "secret-value");
@@ -607,7 +609,7 @@ mod tests {
                 Ok("secret-value".to_string())
             })
             .unwrap();
-        let AsrEngineConfig::Online { provider } = request.engine_config else {
+        let AsrEngineConfig::Online { provider, .. } = request.engine_config else {
             panic!("expected online request");
         };
         assert_eq!(provider.config["model"], "whisper-large-v3");
@@ -841,7 +843,7 @@ mod tests {
                 panic!("env reader should not be called when direct api-key is supplied");
             })
             .unwrap();
-        let AsrEngineConfig::Online { provider } = request.engine_config else {
+        let AsrEngineConfig::Online { provider, .. } = request.engine_config else {
             panic!("expected online request");
         };
         assert_eq!(provider.config["apiKey"], "direct-secret-key");
@@ -865,7 +867,7 @@ mod tests {
                 |msg| warnings.push(msg.to_string()),
             )
             .unwrap();
-        let AsrEngineConfig::Online { provider } = request.engine_config else {
+        let AsrEngineConfig::Online { provider, .. } = request.engine_config else {
             panic!("expected online request");
         };
         assert_eq!(provider.config["apiKey"], "direct-key-warning-test");
@@ -935,7 +937,7 @@ mod tests {
                 Ok("my-key".to_string())
             })
             .unwrap();
-        let AsrEngineConfig::Online { provider } = request.engine_config else {
+        let AsrEngineConfig::Online { provider, .. } = request.engine_config else {
             panic!("expected online request");
         };
         assert_eq!(provider.config["model"], "whisper-large-v3");

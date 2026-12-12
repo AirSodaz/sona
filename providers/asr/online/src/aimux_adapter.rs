@@ -52,7 +52,7 @@ pub fn resolve_online_provider_config(
     provider_id: &str,
 ) -> Result<OnlineProviderConfigFields, AsrPortError> {
     let provider_request = match &request.engine_config {
-        AsrEngineConfig::Online { provider } => provider,
+        AsrEngineConfig::Online { provider, .. } => provider,
         _ => {
             return Err(AsrPortError::invalid_request(format!(
                 "Online ASR provider request is missing for {provider_id}."
@@ -581,7 +581,8 @@ pub fn create_aimux_transcription_model(
 /// Returns whether speaker diarization is enabled for an online ASR request.
 /// Defaults to `true` if not explicitly set to `false`.
 pub fn is_cloud_speaker_diarization_enabled(request: &AsrTranscriptionRequest) -> bool {
-    if let sona_core::ports::asr::AsrEngineConfig::Online { provider } = &request.engine_config {
+    if let sona_core::ports::asr::AsrEngineConfig::Online { provider, .. } = &request.engine_config
+    {
         if let Some(b) = provider
             .config
             .get("speakerDiarization")
@@ -648,6 +649,180 @@ fn sniff_audio_mime_type(bytes: &[u8]) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+#[derive(Clone)]
+struct RetainedMedia(Arc<TranscriptionCallOptions>);
+impl AsRef<[u8]> for RetainedMedia {
+    fn as_ref(&self) -> &[u8] {
+        match &self.0.audio {
+            AudioInput::Binary(bytes) => bytes,
+            _ => unreachable!("retention starts after media acquisition"),
+        }
+    }
+}
+
+fn save_retained_media(
+    media: RetainedMedia,
+    path: &Path,
+    ffmpeg_enabled: bool,
+    custom_ffmpeg_path: Option<&str>,
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> std::io::Result<()> {
+    use sona_core::audio::decoder::{AudioDecodeError, SharedAudioSource, decode_audio_stream};
+    use sona_core::audio::wav::create_pcm_wav;
+    use std::sync::atomic::Ordering;
+    let mut writer = create_pcm_wav(path, 16000)?;
+    let source = SharedAudioSource(std::io::Cursor::new(media.clone()));
+    let mut sink_failed = false;
+    let result = decode_audio_stream(
+        symphonia::core::io::MediaSourceStream::new(Box::new(source), Default::default()),
+        symphonia::core::formats::probe::Hint::new(),
+        16000,
+        |samples| {
+            if cancelled.load(Ordering::Relaxed) {
+                sink_failed = true;
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "Audio save cancelled",
+                ));
+            }
+            writer
+                .write_samples(samples)
+                .inspect_err(|_| sink_failed = true)
+        },
+    );
+    match result {
+        Ok(()) => writer.finish(),
+        Err(AudioDecodeError::Io(error)) if sink_failed => Err(error),
+        Err(error) if !ffmpeg_enabled => Err(std::io::Error::other(error.to_string())),
+        Err(_) => {
+            drop(writer);
+            save_retained_media_ffmpeg(media, path, custom_ffmpeg_path, cancelled)
+        }
+    }
+}
+
+fn save_retained_media_ffmpeg(
+    media: RetainedMedia,
+    path: &Path,
+    custom_path: Option<&str>,
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> std::io::Result<()> {
+    use std::io::{Read, Write};
+    use std::process::Stdio;
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    };
+    let executable = sona_core::ports::asr::resolve_ffmpeg_path(custom_path.map(Path::new))
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    let mut command = std::process::Command::new(executable);
+    command
+        .args([
+            "-v", "error", "-i", "pipe:0", "-vn", "-ac", "1", "-ar", "16000", "-f", "f32le",
+            "pipe:1",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    let mut child = command.spawn()?;
+    let mut input = child.stdin.take().unwrap();
+    let mut output = child.stdout.take().unwrap();
+    let child = Mutex::new(child);
+    let done = AtomicBool::new(false);
+    // Keep the process and scoped I/O threads owned through errors and panics.
+    struct ChildCleanup<'a> {
+        child: &'a Mutex<std::process::Child>,
+        done: &'a AtomicBool,
+    }
+    impl Drop for ChildCleanup<'_> {
+        fn drop(&mut self) {
+            self.done.store(true, Ordering::Release);
+            let mut child = self.child.lock().unwrap_or_else(|error| error.into_inner());
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+    std::thread::scope(|scope| {
+        let _cleanup = ChildCleanup {
+            child: &child,
+            done: &done,
+        };
+        let feed = scope.spawn(move || input.write_all(media.as_ref()));
+        let watchdog = scope.spawn(|| {
+            while !done.load(Ordering::Acquire) {
+                if cancelled.load(Ordering::Relaxed) {
+                    let _ = child.lock().unwrap().kill();
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        });
+        let result = (|| {
+            let mut writer = sona_core::audio::wav::create_pcm_wav(path, 16000)?;
+            let mut buffer = [0u8; 32768];
+            let mut carry = 0;
+            let mut samples = Vec::with_capacity(buffer.len() / 4);
+            loop {
+                if cancelled.load(Ordering::Relaxed) {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::Interrupted,
+                        "Audio save cancelled",
+                    ));
+                }
+                let count = output.read(&mut buffer[carry..])?;
+                if count == 0 {
+                    break;
+                }
+                let count = count + carry;
+                let complete = count / 4 * 4;
+                samples.clear();
+                samples.extend(
+                    buffer[..complete]
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .copied()
+                        .map(f32::from_le_bytes),
+                );
+                writer.write_samples(&samples)?;
+                buffer.copy_within(complete..count, 0);
+                carry = count - complete;
+            }
+            if carry != 0 {
+                return Err(std::io::Error::other("Incomplete FFmpeg PCM sample"));
+            }
+            Ok(writer)
+        })();
+        if result.is_err() {
+            let _ = child.lock().unwrap().kill();
+        }
+        let status = loop {
+            let status = child.lock().unwrap().try_wait();
+            match status {
+                Ok(Some(status)) => break Ok(status),
+                Err(error) => break Err(error),
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
+            }
+        };
+        done.store(true, Ordering::Release);
+        let _ = watchdog.join();
+        let feed_result = feed
+            .join()
+            .map_err(|_| std::io::Error::other("FFmpeg input thread panicked"))?;
+        let writer = result?;
+        feed_result?;
+        if !status?.success() {
+            return Err(std::io::Error::other("FFmpeg audio conversion failed"));
+        }
+        writer.finish()
+    })
 }
 
 /// Execute batch transcription through an aimux [`TranscriptionModel`].
@@ -813,10 +988,38 @@ pub async fn execute_aimux_batch(
         call_options.provider_options = Some(po);
     }
 
+    let call_options = std::sync::Arc::new(call_options);
+    let audio_writer = input.save_to_path.map(|path| {
+        let shared = RetainedMedia(call_options.clone());
+        let (enabled, custom_path) = match &input.request.engine_config {
+            AsrEngineConfig::Online {
+                ffmpeg_enabled,
+                ffmpeg_path,
+                ..
+            } => (
+                ffmpeg_enabled
+                    .unwrap_or_else(|| ffmpeg_path.as_ref().is_some_and(|path| !path.is_empty())),
+                ffmpeg_path.clone(),
+            ),
+            _ => (false, None),
+        };
+        sona_core::audio::wav::BackgroundWavWriter::spawn(path, move |path, cancelled| {
+            save_retained_media(shared, path, enabled, custom_path.as_deref(), cancelled)
+        })
+    });
     let result = model
         .do_generate(&call_options)
         .await
         .map_err(map_aimux_asr_error)?;
+    if let Some(writer) = audio_writer {
+        let result = match writer {
+            Ok(writer) => writer.finish_async().await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = result {
+            log::error!("Processed online audio save failed: {error}");
+        }
+    }
 
     let speaker_diarization_enabled = is_cloud_speaker_diarization_enabled(&input.request);
     let segments = if speaker_diarization_enabled
@@ -1710,7 +1913,10 @@ mod tests {
         TranscriptNormalizationOptions, TranscriptPostprocessOptions,
     };
 
-    fn online_request(provider_id: &str, config: serde_json::Value) -> AsrTranscriptionRequest {
+    pub(super) fn online_request(
+        provider_id: &str,
+        config: serde_json::Value,
+    ) -> AsrTranscriptionRequest {
         AsrTranscriptionRequest {
             mode: AsrMode::Batch,
             language: "auto".to_string(),
@@ -1720,6 +1926,8 @@ mod tests {
             hotwords: None,
             speaker_processing: None,
             engine_config: AsrEngineConfig::Online {
+                ffmpeg_enabled: None,
+                ffmpeg_path: None,
                 provider: OnlineAsrProviderRequest {
                     provider_id: provider_id.to_string(),
                     profile_id: format!("{provider_id}-default"),
@@ -2738,6 +2946,7 @@ mod tests {
             let output = execute_aimux_batch(
                 model.as_ref(),
                 OnlineBatchTranscriptionRequest {
+                    save_to_path: None,
                     file_path: wav_path.clone(),
                     request,
                 },
@@ -2783,5 +2992,237 @@ mod tests {
             openai["openai"]["prompt"],
             Value::String("Sona, DeepSeek, GPUI".to_string())
         );
+    }
+}
+
+#[cfg(test)]
+mod retention_tests {
+    use super::*;
+    use aimux_provider::error::AiMuxError;
+    use aimux_provider::transcription_model::{TranscriptionResponse, TranscriptionResult};
+    use sona_core::audio::wav::create_pcm_wav;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct RecognitionStub {
+        expected: Vec<u8>,
+        pending: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl TranscriptionModel for RecognitionStub {
+        fn provider(&self) -> &str {
+            "openai"
+        }
+        fn model_id(&self) -> &str {
+            "whisper-1"
+        }
+        async fn do_generate(
+            &self,
+            options: &TranscriptionCallOptions,
+        ) -> Result<TranscriptionResult, AiMuxError> {
+            let AudioInput::Binary(bytes) = &options.audio else {
+                panic!("expected acquired bytes")
+            };
+            assert_eq!(bytes, &self.expected);
+            if self.pending {
+                std::future::pending::<()>().await;
+            }
+            Ok(TranscriptionResult {
+                text: "Recognized text".into(),
+                segments: vec![],
+                language: Some("en".into()),
+                duration_in_seconds: Some(2.0),
+                warnings: vec![],
+                request: None,
+                response: TranscriptionResponse::default(),
+                provider_metadata: None,
+            })
+        }
+    }
+
+    fn request() -> AsrTranscriptionRequest {
+        tests::online_request(
+            OPENAI_WHISPER_PROVIDER_ID,
+            serde_json::json!({ "apiKey": "test" }),
+        )
+    }
+
+    fn source_media(directory: &Path) -> Vec<u8> {
+        let path = directory.join("source.wav");
+        let mut writer = create_pcm_wav(&path, 48000).unwrap();
+        writer.write_samples(&vec![0.0; 48000]).unwrap();
+        writer.write_samples(&vec![0.5; 48000]).unwrap();
+        writer.finish().unwrap();
+        std::fs::read(path).unwrap()
+    }
+
+    #[tokio::test]
+    async fn url_downloads_once_per_call_and_retention_preserves_full_timeline() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let directory = tempfile::tempdir().unwrap();
+        let bytes = source_media(directory.path());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let downloads = Arc::new(AtomicUsize::new(0));
+        let server_downloads = downloads.clone();
+        let server_bytes = bytes.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = [0; 4096];
+                let count = stream.read(&mut request).await.unwrap();
+                assert!(String::from_utf8_lossy(&request[..count]).starts_with("GET /media.wav "));
+                server_downloads.fetch_add(1, Ordering::Relaxed);
+                let headers = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    server_bytes.len()
+                );
+                stream.write_all(headers.as_bytes()).await.unwrap();
+                stream.write_all(&server_bytes).await.unwrap();
+            }
+        });
+        let model = RecognitionStub {
+            expected: bytes,
+            pending: false,
+        };
+        for retain in [false, true] {
+            let path = directory.path().join("retained.wav");
+            let output = execute_aimux_batch(
+                &model,
+                OnlineBatchTranscriptionRequest {
+                    file_path: format!("http://{address}/media.wav").into(),
+                    save_to_path: retain.then(|| path.clone()),
+                    request: request(),
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(output.segments[0].text, "Recognized text");
+            assert_eq!(path.exists(), retain);
+            if retain {
+                let saved = std::fs::read(&path).unwrap();
+                assert_eq!(u32::from_le_bytes(saved[24..28].try_into().unwrap()), 16000);
+                assert_eq!(saved[20..24], [1, 0, 1, 0]);
+                assert_eq!(saved[34..36], [16, 0]);
+                assert_eq!(saved.len(), 44 + 32000 * 2);
+                let samples = sona_core::audio::decode_audio_file(&path, 16000).unwrap();
+                assert_eq!(samples.len(), 32000);
+                assert!(samples[..15000].iter().all(|sample| sample.abs() < 0.001));
+                assert!((samples[17000] - 0.5).abs() < 0.001);
+            }
+        }
+        assert_eq!(downloads.load(Ordering::Relaxed), 2);
+        server.abort();
+        let _ = server.await;
+    }
+
+    #[tokio::test]
+    async fn save_and_decode_failures_keep_successful_transcript() {
+        let directory = tempfile::tempdir().unwrap();
+        for invalid_media in [false, true] {
+            let bytes = if invalid_media {
+                b"unsupported media".to_vec()
+            } else {
+                source_media(directory.path())
+            };
+            let source = directory.path().join("input.wav");
+            std::fs::write(&source, &bytes).unwrap();
+            let output_path = if invalid_media {
+                directory.path().join("broken.wav")
+            } else {
+                directory.path().to_owned()
+            };
+            let model = RecognitionStub {
+                expected: bytes,
+                pending: false,
+            };
+            let output = execute_aimux_batch(
+                &model,
+                OnlineBatchTranscriptionRequest {
+                    file_path: source,
+                    save_to_path: Some(output_path.clone()),
+                    request: request(),
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(output.segments[0].text, "Recognized text");
+            assert!(!output_path.is_file());
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelled_call_joins_writer_and_removes_output() {
+        let directory = tempfile::tempdir().unwrap();
+        let bytes = source_media(directory.path());
+        let source = directory.path().join("source.wav");
+        let path = directory.path().join("cancelled.wav");
+        let output_path = path.clone();
+        let model = RecognitionStub {
+            expected: bytes,
+            pending: true,
+        };
+        let task = tokio::spawn(async move {
+            execute_aimux_batch(
+                &model,
+                OnlineBatchTranscriptionRequest {
+                    file_path: source,
+                    save_to_path: Some(output_path),
+                    request: request(),
+                },
+            )
+            .await
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !path.exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .unwrap();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    #[ignore = "requires an installed FFmpeg executable"]
+    fn configured_ffmpeg_fallback_saves_and_cancels() {
+        let directory = tempfile::tempdir().unwrap();
+        let media_path = directory.path().join("input.caf");
+        let executable = sona_core::ports::asr::resolve_ffmpeg_path(None).unwrap();
+        assert!(
+            std::process::Command::new(&executable)
+                .args([
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=frequency=440:duration=2",
+                    "-c:a",
+                    "pcm_s16le",
+                ])
+                .arg(&media_path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let media = RetainedMedia(Arc::new(TranscriptionCallOptions::new(
+            AudioInput::Binary(std::fs::read(media_path).unwrap()),
+            "audio/x-caf",
+        )));
+        let path = directory.path().join("output.wav");
+        let cancelled = std::sync::atomic::AtomicBool::new(false);
+        assert!(save_retained_media(media.clone(), &path, false, None, &cancelled).is_err());
+        save_retained_media(media.clone(), &path, true, executable.to_str(), &cancelled).unwrap();
+        assert_eq!(
+            sona_core::audio::decode_audio_file(&path, 16000)
+                .unwrap()
+                .len(),
+            32000
+        );
+        cancelled.store(true, Ordering::Relaxed);
+        assert!(save_retained_media_ffmpeg(media, &path, executable.to_str(), &cancelled).is_err());
     }
 }

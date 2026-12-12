@@ -39,6 +39,8 @@ pub async fn transcribe_file(
     };
 
     let save_req = sona_core::history::HistorySaveImportedFileRequest {
+        audio: Some(sona_core::history::HistoryImportedAudio::TextOnly),
+        draft: true,
         id: Some(history_id.clone()),
         source_path: req.file_path.clone(),
         segments: vec![],
@@ -86,11 +88,21 @@ pub async fn transcribe_file(
         let _sleep_guard = crate::platform::system::power::SleepPreventionGuard::acquire(
             "Agent Audio Batch Transcription",
         );
+        let audio_job = task_services
+            .history
+            .mutation_file(|service| service.prepare_audio())
+            .await;
+        let mut audio_error = audio_job.as_ref().err().map(ToString::to_string);
+        let audio_job = audio_job.ok();
+        let output_path = audio_job
+            .as_ref()
+            .map(|job| std::path::PathBuf::from(&job.audio_absolute_path))
+            .or_else(|| save_to.clone());
         let result = crate::integrations::asr::process_batch_file(
             task_services.emitter.clone(),
             &task_services.asr,
             path,
-            save_to,
+            output_path,
             asr_req,
             None,
             Some(task_instance_id.clone()),
@@ -100,73 +112,81 @@ pub async fn transcribe_file(
         match result {
             Ok(segments) => {
                 let duration_seconds = segments.iter().map(|s| s.end).fold(0.0f64, f64::max);
-                let hid = task_history_id.clone();
-                let segs_clone = segments.clone();
-                let update_res = task_services
-                    .history
-                    .mutation_file(move |s| {
-                        s.update_transcript(
-                            sona_core::history::mutation_repository::HistoryUpdateTranscriptRequest {
-                                history_id: hid,
-                                segments: segs_clone,
-                            },
-                        )
-                    })
-                    .await;
-                if let Err(e) = update_res {
-                    let err_str = e.to_string();
-                    let _ = task_services
-                        .task_ledger
-                        .patch_task(
-                            task_instance_id,
-                            sona_core::task_ledger::types::TaskLedgerPatch {
-                                status: Some(
-                                    sona_core::task_ledger::types::TaskLedgerStatus::Failed,
-                                ),
-                                error_message: Some(Some(err_str)),
-                                stage: Some(Some("failed".to_string())),
-                                ..Default::default()
-                            },
-                        )
-                        .await;
-                    return;
+                if let (Some(job), Some(export_path)) = (&audio_job, &save_to)
+                    && let Err(error) = tokio::fs::copy(&job.audio_absolute_path, export_path).await
+                {
+                    audio_error = Some(format!("Processed audio export failed: {error}"));
                 }
-
-                let hid_meta = task_history_id.clone();
-                let meta_res = task_services
+                let commit = sona_core::history::HistorySaveImportedFileRequest {
+                    id: Some(task_history_id.clone()),
+                    source_path: req.file_path.clone(),
+                    segments,
+                    duration: duration_seconds,
+                    project_id: req.project_id,
+                    converted_source_path: None,
+                    audio: Some(audio_job.as_ref().map_or(
+                        sona_core::history::HistoryImportedAudio::Missing,
+                        |job| sona_core::history::HistoryImportedAudio::Managed {
+                            token: job.token.clone(),
+                        },
+                    )),
+                    draft: false,
+                };
+                let text_fallback = sona_core::history::HistorySaveImportedFileRequest {
+                    audio: Some(sona_core::history::HistoryImportedAudio::Missing),
+                    ..commit.clone()
+                };
+                let committed = task_services
                     .history
-                    .mutation_file(move |s| {
-                        s.update_item_meta(
-                            sona_core::history::mutation_repository::HistoryUpdateItemMetaRequest {
-                                history_id: hid_meta,
-                                updates:
-                                    sona_core::history::mutation_repository::HistoryItemMetaPatch {
-                                        duration: Some(duration_seconds),
-                                        ..Default::default()
-                                    },
-                            },
-                        )
-                    })
+                    .mutation_file(move |service| service.save_imported_file(commit))
                     .await;
-                if let Err(e) = meta_res {
-                    let err_str = e.to_string();
-                    let _ = task_services
-                        .task_ledger
-                        .patch_task(
-                            task_instance_id,
-                            sona_core::task_ledger::types::TaskLedgerPatch {
-                                status: Some(
-                                    sona_core::task_ledger::types::TaskLedgerStatus::Failed,
-                                ),
-                                error_message: Some(Some(err_str)),
-                                stage: Some(Some("failed".to_string())),
-                                ..Default::default()
-                            },
-                        )
-                        .await;
-                    return;
+                let committed = match committed {
+                    Ok(item) => Ok(item),
+                    Err(error) => {
+                        audio_error = Some(format!("Processed audio commit failed: {error}"));
+                        task_services
+                            .history
+                            .mutation_file(move |service| service.save_imported_file(text_fallback))
+                            .await
+                    }
+                };
+                let item = match committed {
+                    Ok(item) => item,
+                    Err(error) => {
+                        if let Some(job) = audio_job {
+                            let _ = task_services
+                                .history
+                                .mutation_file(move |service| service.discard_audio(&job.token))
+                                .await;
+                        }
+                        let _ = task_services
+                            .task_ledger
+                            .patch_task(
+                                task_instance_id,
+                                sona_core::task_ledger::types::TaskLedgerPatch {
+                                    status: Some(
+                                        sona_core::task_ledger::types::TaskLedgerStatus::Failed,
+                                    ),
+                                    error_message: Some(Some(error.to_string())),
+                                    stage: Some(Some("failed".into())),
+                                    ..Default::default()
+                                },
+                            )
+                            .await;
+                        return;
+                    }
+                };
+                if item.audio_status == sona_core::history::HistoryAudioStatus::Missing {
+                    audio_error.get_or_insert_with(|| {
+                        "Transcript saved. Processed audio could not be saved.".into()
+                    });
+                    if let Some(job) = audio_job {
+                        let _ = task_services
+                            .history
+                            .mutation_file(move |service| service.discard_audio(&job.token))
+                            .await;
+                    }
                 }
-
                 let _ = task_services
                     .task_ledger
                     .patch_task(
@@ -175,6 +195,7 @@ pub async fn transcribe_file(
                             status: Some(
                                 sona_core::task_ledger::types::TaskLedgerStatus::Succeeded,
                             ),
+                            error_message: Some(audio_error),
                             progress: Some(100.0),
                             history_id: Some(Some(task_history_id.clone())),
                             stage: Some(Some("completed".to_string())),
@@ -189,6 +210,12 @@ pub async fn transcribe_file(
                 );
             }
             Err(e) => {
+                if let Some(job) = audio_job {
+                    let _ = task_services
+                        .history
+                        .mutation_file(move |service| service.discard_audio(&job.token))
+                        .await;
+                }
                 let is_cancelled =
                     e.code() == "TASK_CANCELLED" || e.message.contains("Task cancelled");
                 let status = if is_cancelled {

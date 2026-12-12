@@ -318,6 +318,7 @@ pub(crate) fn build_dynamic_core_request(
         merge_online_provider_config(provider_id, &request.config_json, &request.api_key)?;
 
     Ok(OnlineBatchTranscriptionRequest {
+        save_to_path: None,
         file_path: PathBuf::from(request.audio_path.trim()),
         request: AsrTranscriptionRequest {
             mode: AsrMode::Batch,
@@ -333,6 +334,8 @@ pub(crate) fn build_dynamic_core_request(
                 .map(str::to_string),
             speaker_processing: None,
             engine_config: AsrEngineConfig::Online {
+                ffmpeg_enabled: None,
+                ffmpeg_path: None,
                 provider: OnlineAsrProviderRequest {
                     provider_id: provider_id.to_string(),
                     profile_id,
@@ -471,7 +474,7 @@ mod tests {
             assert_eq!(core.request.mode, AsrMode::Batch);
             assert_eq!(core.request.language, "auto");
             assert!(!core.request.enable_itn);
-            let AsrEngineConfig::Online { provider } = core.request.engine_config else {
+            let AsrEngineConfig::Online { provider, .. } = core.request.engine_config else {
                 panic!("batch request should use the online engine");
             };
             assert_eq!(provider.provider_id, provider_id);
@@ -555,7 +558,7 @@ mod tests {
         let core = build_dynamic_core_request(&req).expect("dynamic batch request");
         assert!(core.request.enable_itn);
         assert_eq!(core.request.hotwords.as_deref(), Some("Sona\nDeepSeek"));
-        let AsrEngineConfig::Online { provider } = core.request.engine_config else {
+        let AsrEngineConfig::Online { provider, .. } = core.request.engine_config else {
             panic!("expected online engine");
         };
         assert_eq!(provider.provider_id, "deepgram");

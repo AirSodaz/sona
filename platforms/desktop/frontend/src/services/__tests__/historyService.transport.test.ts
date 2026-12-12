@@ -3,6 +3,24 @@ import { MockAssetPort, MockTransport } from '../../platform/drivers/mock';
 import { createHistoryService } from '../historyService';
 
 describe('HistoryService with MockTransport (zero native mocks)', () => {
+  it('allocates and releases managed audio through transport', async () => {
+    const transport = new MockTransport();
+    const assets = new MockAssetPort();
+    const job = {
+      token: 'audio-task',
+      audioAbsolutePath: '/history/.audio-jobs/audio-task/audio.wav',
+    };
+    transport.setCommandHandler('history_prepare_audio', async () => job);
+    transport.setCommandHandler('history_discard_audio', async () => undefined);
+    const service = createHistoryService({ transport, assets });
+    expect(await service.prepareAudio()).toEqual(job);
+    await service.discardAudio(job.token);
+    expect(transport.getInvocationsFor('history_prepare_audio')[0].args).toBeUndefined();
+    expect(transport.getInvocationsFor('history_discard_audio')[0].args).toEqual({
+      token: job.token,
+    });
+  });
+
   it('loads history items via transport without any @tauri-apps mocks', async () => {
     const transport = new MockTransport();
     const assets = new MockAssetPort();

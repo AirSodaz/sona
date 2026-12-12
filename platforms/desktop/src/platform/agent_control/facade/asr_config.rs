@@ -104,6 +104,13 @@ pub fn resolve_batch_asr_request_from_config(
                 hotwords: None,
                 speaker_processing: None,
                 engine_config: AsrEngineConfig::Online {
+                    ffmpeg_enabled: config
+                        .get("ffmpegEnabled")
+                        .and_then(|value| value.as_bool()),
+                    ffmpeg_path: config
+                        .get("ffmpegPath")
+                        .and_then(|value| value.as_str())
+                        .map(ToString::to_string),
                     provider: OnlineAsrProviderRequest {
                         provider_id: provider_id.to_string(),
                         profile_id: profile_id.to_string(),
@@ -309,6 +316,13 @@ pub fn resolve_live_asr_request_from_config(
                 hotwords: None,
                 speaker_processing: None,
                 engine_config: AsrEngineConfig::Online {
+                    ffmpeg_enabled: config
+                        .get("ffmpegEnabled")
+                        .and_then(|value| value.as_bool()),
+                    ffmpeg_path: config
+                        .get("ffmpegPath")
+                        .and_then(|value| value.as_str())
+                        .map(ToString::to_string),
                     provider: OnlineAsrProviderRequest {
                         provider_id: provider_id.to_string(),
                         profile_id: profile_id.to_string(),

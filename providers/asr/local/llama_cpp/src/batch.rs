@@ -206,6 +206,7 @@ impl BatchTranscriberPort for LlamaBatchAsrAdapter {
 #[derive(Debug, Clone)]
 struct LlamaBatchTranscriptionJob {
     input_path: PathBuf,
+    save_to_path: Option<PathBuf>,
     model_path: PathBuf,
     mmproj_path: PathBuf,
     num_threads: i32,
@@ -277,6 +278,7 @@ impl LlamaBatchTranscriptionJob {
 
         Ok(Self {
             input_path: plan.input_path,
+            save_to_path: plan.save_to_path,
             model_path,
             mmproj_path,
             num_threads: plan.num_threads,
@@ -325,6 +327,16 @@ impl LlamaBatchTranscriptionJob {
             self.ffmpeg_path.as_deref(),
             Some(observer.as_ref()),
         )?;
+        let samples = Arc::new(samples);
+        let audio_writer = self.save_to_path.as_ref().and_then(|path| {
+            sona_core::audio::wav::BackgroundWavWriter::from_samples(
+                path.clone(),
+                sample_rate,
+                samples.clone(),
+            )
+            .inspect_err(|error| log::error!("Failed to start retained audio writer: {error}"))
+            .ok()
+        });
         observer.on_progress(10.0);
         let diagnostic_id = diagnostic_label(observer.diagnostic_id());
         log::info!(
@@ -426,6 +438,19 @@ impl LlamaBatchTranscriptionJob {
             observer.on_progress(segment_completed_progress(segment_index, segment_total));
         }
 
+        if let Some(writer) = audio_writer {
+            while !writer.is_finished() {
+                if observer.is_cancelled() {
+                    return Err(
+                        AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED")
+                    );
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            if let Err(error) = writer.finish() {
+                log::error!("Failed to save processed audio: {error}");
+            }
+        }
         observer.on_progress(100.0);
         Ok(results)
     }
@@ -1565,9 +1590,6 @@ fn validate_supported_options(
     plan: &BatchTranscribePlan,
 ) -> Result<ValidatedOptions, AsrPortError> {
     let mut unsupported = Vec::new();
-    if plan.save_to_path.is_some() {
-        unsupported.push("save_wav");
-    }
     if plan.enable_itn {
         unsupported.push("enable_itn");
     }
@@ -2365,7 +2387,6 @@ mod tests {
         let error = validate_supported_options(&plan).unwrap_err();
 
         assert_eq!(error.kind, AsrPortErrorKind::Unsupported);
-        assert!(error.message.contains("save_wav"));
         assert!(error.message.contains("enable_itn"));
     }
 
@@ -2761,6 +2782,7 @@ mod tests {
         std::fs::write(&vad_path, b"mock-vad").unwrap();
 
         let job = LlamaBatchTranscriptionJob {
+            save_to_path: None,
             input_path: PathBuf::from("https://example.com/one-time-signed-stream.m3u8"),
             model_path: PathBuf::from("model.gguf"),
             mmproj_path: PathBuf::from("mmproj.gguf"),

@@ -1,4 +1,4 @@
-﻿use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::ports::fs::FileSystemError;
@@ -173,6 +173,18 @@ pub struct HistoryUpdateProjectAssignmentsRequest {
 }
 
 pub trait HistoryMutationRepository: Send + Sync {
+    fn prepare_audio(&self) -> Result<crate::history::HistoryAudioJob, HistoryMutationError> {
+        Err(HistoryMutationError::Internal(
+            "Managed audio is unavailable".into(),
+        ))
+    }
+
+    fn discard_audio(&self, _token: &str) -> Result<(), HistoryMutationError> {
+        Err(HistoryMutationError::Internal(
+            "Managed audio is unavailable".into(),
+        ))
+    }
+
     fn create_live_draft(
         &self,
         request: HistoryCreateLiveDraftRequest,

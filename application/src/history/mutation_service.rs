@@ -75,6 +75,16 @@ impl HistoryMutationService {
         self.repository.save_recording(request)
     }
 
+    pub fn prepare_audio(
+        &self,
+    ) -> Result<sona_core::history::HistoryAudioJob, HistoryMutationError> {
+        self.repository.prepare_audio()
+    }
+
+    pub fn discard_audio(&self, token: &str) -> Result<(), HistoryMutationError> {
+        self.repository.discard_audio(token)
+    }
+
     pub fn save_imported_file(
         &self,
         mut request: HistorySaveImportedFileRequest,
@@ -84,12 +94,14 @@ impl HistoryMutationService {
         if let Some(path) = request.converted_source_path.as_deref() {
             validate_nonempty("converted source path", path)?;
         }
-        validate_import_audio_extension(
-            request
-                .converted_source_path
-                .as_deref()
-                .unwrap_or(&request.source_path),
-        )?;
+        if request.audio.is_none() {
+            validate_import_audio_extension(
+                request
+                    .converted_source_path
+                    .as_deref()
+                    .unwrap_or(&request.source_path),
+            )?;
+        }
         validate_duration(request.duration)?;
         request.segments = canonical_transcript(request.segments)?;
         self.repository.save_imported_file(request)

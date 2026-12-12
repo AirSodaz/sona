@@ -177,8 +177,12 @@ pub async fn history_save_imported_file(
     duration: f64,
     project_id: Option<String>,
     converted_source_path: Option<String>,
+    audio: Option<sona_core::history::HistoryImportedAudio>,
+    draft: Option<bool>,
 ) -> Result<HistoryItemRecord, String> {
     let request = HistorySaveImportedFileRequest {
+        audio,
+        draft: draft.unwrap_or(false),
         id,
         source_path,
         segments,
@@ -306,8 +310,12 @@ pub async fn history_save_imported_file_to_project(
     duration: f64,
     project_id: Option<String>,
     converted_source_path: Option<String>,
+    audio: Option<sona_core::history::HistoryImportedAudio>,
+    draft: Option<bool>,
 ) -> Result<HistoryItemRecord, String> {
     let request = HistorySaveImportedFileRequest {
+        audio,
+        draft: draft.unwrap_or(false),
         id,
         source_path,
         segments,
@@ -623,5 +631,26 @@ pub async fn dispose_prepared_backup_import(
     services
         .history
         .dispose_prepared_backup_import(import_id)
+        .await
+}
+
+#[tauri::command]
+pub async fn history_prepare_audio(
+    services: State<'_, DesktopServices>,
+) -> Result<sona_core::history::HistoryAudioJob, String> {
+    services
+        .history
+        .mutation_file(|service| service.prepare_audio())
+        .await
+}
+
+#[tauri::command]
+pub async fn history_discard_audio(
+    services: State<'_, DesktopServices>,
+    token: String,
+) -> Result<(), String> {
+    services
+        .history
+        .mutation_file(move |service| service.discard_audio(&token))
         .await
 }

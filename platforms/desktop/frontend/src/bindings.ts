@@ -531,7 +531,7 @@ export type AsrEngineConfig_Deserialize =
 	sourceSpm?: string | null,
 	targetSpm?: string | null,
 	vocab?: string | null,
-} | null; gpuAcceleration?: string | null; initialRefreshRateMs?: number | null; enablePartialDecoding?: boolean | null; ffmpegEnabled?: boolean | null; ffmpegPath?: string | null } | { engine: "online"; onlineProvider: OnlineAsrProviderRequest_Deserialize };
+} | null; gpuAcceleration?: string | null; initialRefreshRateMs?: number | null; enablePartialDecoding?: boolean | null; ffmpegEnabled?: boolean | null; ffmpegPath?: string | null } | { engine: "online"; onlineProvider: OnlineAsrProviderRequest_Deserialize; ffmpegEnabled?: boolean | null; ffmpegPath?: string | null };
 
 export type AsrEngineConfig_Serialize =
 /**
@@ -559,7 +559,7 @@ export type AsrEngineConfig_Serialize =
 	sourceSpm: string | null,
 	targetSpm: string | null,
 	vocab: string | null,
-} | null; gpuAcceleration: string | null; initialRefreshRateMs: number | null; enablePartialDecoding: boolean | null; ffmpegEnabled: boolean | null; ffmpegPath: string | null } | { engine: "online"; onlineProvider: OnlineAsrProviderRequest_Serialize };
+} | null; gpuAcceleration: string | null; initialRefreshRateMs: number | null; enablePartialDecoding: boolean | null; ffmpegEnabled: boolean | null; ffmpegPath: string | null } | { engine: "online"; onlineProvider: OnlineAsrProviderRequest_Serialize; ffmpegEnabled: boolean | null; ffmpegPath: string | null };
 
 export type AsrEngine_Deserialize =
 /**  Local offline transcription. */
@@ -2084,6 +2084,11 @@ export type HistoryAudioCleanupRequest_Serialize = {
 	excludeHistoryIds?: string[],
 };
 
+export type HistoryAudioJob = {
+	token: string,
+	audioAbsolutePath: string,
+};
+
 export type HistoryAudioStatus = "available" | "missing" | "removed";
 
 export type HistoryCommitTranscriptEditRequest = HistoryCommitTranscriptEditRequest_Serialize | HistoryCommitTranscriptEditRequest_Deserialize;
@@ -2158,7 +2163,9 @@ export type HistoryDeleteItemsRequest = {
 	ids: string[],
 };
 
-export type HistoryDraftSource = "live_record";
+export type HistoryDraftSource = "batch" | "live_record";
+
+export type HistoryImportedAudio = { mode: "managed"; token: string } | { mode: "textOnly" } | { mode: "missing" };
 
 export type HistoryItemKind = "batch" | "recording";
 
@@ -2243,6 +2250,9 @@ export type HistorySaveImportedFileRequest_Deserialize = {
 	duration: number,
 	projectId?: string | null,
 	convertedSourcePath?: string | null,
+	/**  Omitted by legacy Android/UniFFI callers. */
+	audio?: HistoryImportedAudio | null,
+	draft?: boolean,
 };
 
 export type HistorySaveImportedFileRequest_Serialize = {
@@ -2252,6 +2262,9 @@ export type HistorySaveImportedFileRequest_Serialize = {
 	duration: number,
 	projectId: string | null,
 	convertedSourcePath?: string,
+	/**  Omitted by legacy Android/UniFFI callers. */
+	audio?: HistoryImportedAudio,
+	draft: boolean,
 };
 
 export type HistorySaveRecordingRequest = HistorySaveRecordingRequest_Serialize | HistorySaveRecordingRequest_Deserialize;
@@ -5629,12 +5642,20 @@ export type RustTauriCommandContractMap = {
 		args: { segments: TranscriptSegment_Deserialize[]; duration: number; projectId: string | null; audioBytes?: number[] | null; nativeAudioPath?: string | null; audioExtension?: string | null };
 		result: HistoryItemRecord;
 	};
+	"history_prepare_audio": {
+		args: undefined;
+		result: HistoryAudioJob;
+	};
+	"history_discard_audio": {
+		args: { token: string };
+		result: void;
+	};
 	"history_save_imported_file": {
 		args: HistorySaveImportedFileRequest_Deserialize;
 		result: HistoryItemRecord;
 	};
 	"history_save_imported_file_to_project": {
-		args: { id?: string | null; sourcePath: string; segments: TranscriptSegment_Deserialize[]; duration: number; projectId: string | null; convertedSourcePath?: string | null };
+		args: HistorySaveImportedFileRequest_Deserialize;
 		result: HistoryItemRecord;
 	};
 	"history_delete_items": {

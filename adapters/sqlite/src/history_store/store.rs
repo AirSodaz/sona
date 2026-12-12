@@ -1070,11 +1070,177 @@ where
         Ok(item)
     }
 
+    fn save_processed_import(
+        &self,
+        request: HistorySaveImportedFileRequest,
+    ) -> Result<HistoryItemRecord, HistoryMutationError> {
+        use sona_core::history::HistoryImportedAudio;
+        let mode = request
+            .audio
+            .as_ref()
+            .expect("processed import has an audio mode");
+        let token = match mode {
+            HistoryImportedAudio::Managed { token } => Some(token.as_str()),
+            _ => None,
+        };
+        let managed_name = token.map(|token| format!("{token}.wav"));
+        let id = request.id.clone().or_else(|| token.map(str::to_owned));
+        let existing = id
+            .as_deref()
+            .map(|id| self.get_item(id))
+            .transpose()
+            .map_err(|error| HistoryMutationError::Internal(error.to_string()))?
+            .flatten();
+        if let Some(existing) = existing.as_ref() {
+            if !request.draft
+                && existing.status == HistoryItemStatus::Complete
+                && managed_name
+                    .as_ref()
+                    .is_some_and(|name| *name == existing.audio_path)
+            {
+                return Ok(existing.clone());
+            }
+            if request.draft
+                || existing.status != HistoryItemStatus::Draft
+                || existing.kind != sona_core::history::HistoryItemKind::Batch
+            {
+                return Err(HistoryMutationError::InvalidRequest(
+                    "History record already exists".into(),
+                ));
+            }
+        }
+        let normalized = canonicalize_history_transcript_segments(request.segments);
+        let mut item = match existing.as_ref() {
+            Some(existing) => existing.clone(),
+            None => {
+                sona_core::history::item_factory::create_imported_file_item(
+                    id,
+                    request.source_path,
+                    Some("processed.wav".into()),
+                    request.duration,
+                    self.generated_values()?,
+                    request.project_id,
+                )
+                .item
+            }
+        };
+        item.duration = request.duration.max(0.0);
+        item.preview_text = normalized.preview_text;
+        item.search_content = normalized.search_content;
+        item.status = if request.draft {
+            HistoryItemStatus::Draft
+        } else {
+            HistoryItemStatus::Complete
+        };
+        item.draft_source = if request.draft {
+            Some(sona_core::history::HistoryDraftSource::Batch)
+        } else {
+            None
+        };
+        let mut source = None;
+        let mut target = None;
+        match mode {
+            HistoryImportedAudio::Managed { token } => {
+                let directory = super::audio_jobs::bind_job(&self.history_dir(), token, &item.id)?;
+                item.audio_path = managed_name.unwrap();
+                item.audio_status = HistoryAudioStatus::Available;
+                let path = directory.join("audio.wav");
+                if super::audio_jobs::completed_wav(&path) {
+                    source = Some(path);
+                    target = Some(self.audio_path(&item.audio_path)?);
+                } else {
+                    item.audio_status = HistoryAudioStatus::Missing;
+                    log::error!(
+                        "Processed history audio is missing or unfinished for {}",
+                        item.id
+                    );
+                }
+            }
+            HistoryImportedAudio::TextOnly => {
+                item.audio_path.clear();
+                item.audio_status = HistoryAudioStatus::Removed;
+            }
+            HistoryImportedAudio::Missing => {
+                item.audio_path.clear();
+                item.audio_status = HistoryAudioStatus::Missing;
+            }
+        }
+        let promoted = Cell::new(false);
+        let serialized = serde_json::to_string(&normalized.segments)?;
+        let result: Result<(), DatabaseError> = self.get_db()?.with_transaction(|tx| {
+            if let (Some(source), Some(target)) = (&source, &target) {
+                if target.exists() {
+                    return Err(DatabaseError::Internal(
+                        "Managed audio target already exists".into(),
+                    ));
+                }
+                match fs::rename(source, target) {
+                    Ok(()) => promoted.set(true),
+                    Err(error) => {
+                        log::error!(
+                            "Processed history audio adoption failed for {}: {error}",
+                            item.id
+                        );
+                        item.audio_status = HistoryAudioStatus::Missing;
+                    }
+                }
+            }
+            if existing.is_some() {
+                let updated = tx.execute(
+                    "UPDATE history_items SET duration=?2, audio_path=?3, audio_status=?4,
+                     preview_text=?5, search_content=?6, status=?7, draft_source=NULL
+                     WHERE id=?1 AND status='draft'",
+                    rusqlite::params![
+                        item.id,
+                        item.duration,
+                        item.audio_path,
+                        item.audio_status.to_string(),
+                        item.preview_text,
+                        item.search_content,
+                        item.status.to_string()
+                    ],
+                )?;
+                if updated != 1 {
+                    return Err(DatabaseError::Internal(
+                        "Batch draft changed before commit".into(),
+                    ));
+                }
+                tx.execute(
+                    "INSERT INTO history_transcripts(history_id, segments) VALUES (?1, ?2)
+                     ON CONFLICT(history_id) DO UPDATE SET segments=excluded.segments",
+                    rusqlite::params![item.id, serialized],
+                )?;
+            } else {
+                Self::insert_history_item_and_transcript(tx, &item, &serialized)?;
+            }
+            Self::record_history_item_sync(tx, &item, item.timestamp)?;
+            Self::record_transcript_sync(tx, &item.id, &normalized.segments, item.timestamp)?;
+            Ok(())
+        });
+        if let Err(error) = result {
+            if promoted.get() {
+                fs::rename(target.as_ref().unwrap(), source.as_ref().unwrap()).map_err(|e| {
+                    HistoryMutationError::Internal(format!("{error}; audio rollback failed: {e}"))
+                })?;
+            }
+            return Err(error.into());
+        }
+        if let Some(token) = token
+            && let Err(error) = super::audio_jobs::discard(&self.history_dir(), token)
+        {
+            log::warn!("Failed to clean committed history audio task {token}: {error}");
+        }
+        Ok(item)
+    }
+
     fn save_imported_file(
         &self,
         request: HistorySaveImportedFileRequest,
     ) -> Result<HistoryItemRecord, HistoryMutationError> {
         self.ensure_ready_inner()?;
+        if request.audio.is_some() {
+            return self.save_processed_import(request);
+        }
         let HistorySaveImportedFileRequest {
             id,
             source_path,
@@ -1082,6 +1248,8 @@ where
             duration,
             project_id,
             converted_source_path,
+            audio: _,
+            draft: _,
         } = request;
 
         let is_url_stream =
@@ -2068,6 +2236,17 @@ impl<D> HistoryMutationRepository for SqliteHistoryStore<D>
 where
     D: DatabasePort,
 {
+    fn prepare_audio(&self) -> Result<sona_core::history::HistoryAudioJob, HistoryMutationError> {
+        self.with_history_file_lock(|| {
+            super::audio_jobs::cleanup(&self.history_dir())?;
+            super::audio_jobs::prepare(&self.history_dir())
+        })
+    }
+
+    fn discard_audio(&self, token: &str) -> Result<(), HistoryMutationError> {
+        self.with_history_file_lock(|| super::audio_jobs::discard(&self.history_dir(), token))
+    }
+
     fn create_live_draft(
         &self,
         request: HistoryCreateLiveDraftRequest,

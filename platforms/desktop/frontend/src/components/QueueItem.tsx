@@ -210,6 +210,14 @@ export const QueueItem = memo(function QueueItem({
           </div>
         )}
 
+        {item.audioSaveError && (
+          <Tooltip content={item.audioSaveError} placement="bottom">
+            <div role="status" style={{ color: 'var(--color-warning)' }}>
+              {t('batch.audio_save_failed')}
+            </div>
+          </Tooltip>
+        )}
+
         <div className="queue-item-meta">
           {mediaContext && (
             <Tooltip content={mediaContext.itemName} placement="bottom">

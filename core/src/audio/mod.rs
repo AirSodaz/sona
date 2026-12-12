@@ -1,6 +1,7 @@
 pub mod decoder;
 pub mod extension;
 pub mod resampler;
+pub mod wav;
 
 pub use decoder::{
     AudioDecodeError, BuiltinAudioDecoder, decode_audio_bytes, decode_audio_file,

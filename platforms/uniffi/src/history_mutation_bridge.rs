@@ -163,6 +163,8 @@ pub(crate) async fn save_history_imported_file_json(
 ) -> SonaCoreBindingResult<String> {
     let request: HistorySaveImportedFileJsonRequest = parse_request(&request_json)?;
     let request = HistorySaveImportedFileRequest {
+        audio: None,
+        draft: false,
         id: request.id,
         source_path: request.source_path,
         segments: parse_legacy_segments(request.segments)?,

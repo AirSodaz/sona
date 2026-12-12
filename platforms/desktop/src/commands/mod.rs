@@ -53,6 +53,8 @@ pub fn get_handlers() -> impl Fn(tauri::ipc::Invoke) -> bool {
         crate::commands::history::history_complete_live_draft,
         crate::commands::history::history_save_recording,
         crate::commands::history::history_save_recording_to_project,
+        crate::commands::history::history_prepare_audio,
+        crate::commands::history::history_discard_audio,
         crate::commands::history::history_save_imported_file,
         crate::commands::history::history_save_imported_file_to_project,
         crate::commands::history::history_delete_items,

@@ -571,6 +571,7 @@ impl LocalSherpaStreamingRequest {
 #[derive(Clone, Debug, PartialEq)]
 pub struct OnlineBatchTranscriptionRequest {
     pub file_path: PathBuf,
+    pub save_to_path: Option<PathBuf>,
     pub request: AsrTranscriptionRequest,
 }
 
@@ -650,6 +651,10 @@ pub enum AsrEngineConfig {
     Online {
         #[serde(rename = "onlineProvider")]
         provider: OnlineAsrProviderRequest,
+        #[serde(default)]
+        ffmpeg_enabled: Option<bool>,
+        #[serde(default)]
+        ffmpeg_path: Option<String>,
     },
 }
 
@@ -742,7 +747,7 @@ impl AsrTranscriptionRequest {
     pub fn provider_id(&self) -> &str {
         match &self.engine_config {
             AsrEngineConfig::Local { local_engine, .. } => local_engine.provider_id(),
-            AsrEngineConfig::Online { provider } => provider.provider_id.as_str(),
+            AsrEngineConfig::Online { provider, .. } => provider.provider_id.as_str(),
         }
     }
 }
@@ -1390,6 +1395,8 @@ mod tests {
             hotwords: None,
             speaker_processing: None,
             engine_config: AsrEngineConfig::Online {
+                ffmpeg_enabled: None,
+                ffmpeg_path: None,
                 provider: OnlineAsrProviderRequest {
                     provider_id: "volcengine".to_string(),
                     profile_id: "default".to_string(),

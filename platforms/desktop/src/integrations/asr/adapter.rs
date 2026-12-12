@@ -158,30 +158,8 @@ impl AsrBatchProcessor for LocalAsrBatchProcessor {
         let batch_started = std::time::Instant::now();
         let transcribe_fut = transcriber.transcribe_with_observer(plan, observer.clone());
 
-        let result = if let Some((_id, mut rx, guard)) = cancel_registration {
-            let result = tokio::select! {
-                result = transcribe_fut => result,
-                _ = async {
-                    // Wait until the channel value changes to `true` (cancelled).
-                    loop {
-                        if *rx.borrow() {
-                            break;
-                        }
-                        if rx.changed().await.is_err() {
-                            // Sender was dropped — treat as cancellation.
-                            break;
-                        }
-                        if *rx.borrow() {
-                            break;
-                        }
-                    }
-                } => Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED")),
-            };
-            drop(guard);
-            result
-        } else {
-            transcribe_fut.await
-        };
+        let result = transcribe_fut.await;
+        drop(cancel_registration);
         let segments = match result {
             Ok(segments) => segments,
             Err(error) => {
@@ -277,6 +255,8 @@ mod tests {
             hotwords: None,
             speaker_processing: None,
             engine_config: AsrEngineConfig::Online {
+                ffmpeg_enabled: None,
+                ffmpeg_path: None,
                 provider: OnlineAsrProviderRequest {
                     provider_id: "test".to_string(),
                     profile_id: "test".to_string(),

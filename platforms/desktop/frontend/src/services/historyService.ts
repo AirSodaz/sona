@@ -1,4 +1,6 @@
 import type {
+  HistoryAudioJob,
+  HistoryImportedAudio,
   HistoryItemRecord,
   TranscriptDiffResult_Serialize,
   TranscriptSegment_Serialize,
@@ -56,6 +58,8 @@ interface SaveRecordingInternalRequest {
 }
 
 interface SaveImportedFileInternalRequest {
+  audio?: HistoryImportedAudio;
+  draft?: boolean;
   sourcePath: string;
   segments: TranscriptSegment[];
   duration: number;
@@ -65,6 +69,8 @@ interface SaveImportedFileInternalRequest {
 }
 
 export interface IHistoryOperations {
+  prepareAudio?: () => Promise<HistoryAudioJob>;
+  discardAudio?: (token: string) => Promise<void>;
   listItems: (opts?: { limit?: number; offset?: number }) => Promise<unknown[]>;
   createLiveDraft: (
     id: string | null,
@@ -133,6 +139,8 @@ export interface IHistoryOperations {
 }
 
 export interface HistoryServiceLegacyPorts {
+  historyPrepareAudio?: () => Promise<HistoryAudioJob>;
+  historyDiscardAudio?: (token: string) => Promise<void>;
   historyListItems: (opts?: { limit?: number; offset?: number }) => Promise<unknown[]>;
   historyCreateLiveDraft: (
     id: string | null,
@@ -267,6 +275,8 @@ function createOperationsFromLegacyPorts(ports: HistoryServiceLegacyPorts): IHis
     restoreTranscriptDiffRows: (rows, selectedRowIds) =>
       ports.historyRestoreTranscriptDiffRows(rows, selectedRowIds),
     resolveAudioPath: (historyId) => ports.historyResolveAudioPath(historyId),
+    prepareAudio: ports.historyPrepareAudio,
+    discardAudio: ports.historyDiscardAudio,
     saveImportedFile: (request) => ports.historySaveImportedFile(request),
     saveImportedFileToProject: saveImportedFileToProject
       ? (request) => saveImportedFileToProject(request)
@@ -396,6 +406,8 @@ function createOperationsFromTransport(
     },
     resolveAudioPath: (historyId) =>
       transport.invoke(TauriCommand.history.resolveAudioPath, { historyId }),
+    prepareAudio: () => transport.invoke(TauriCommand.history.prepareAudio),
+    discardAudio: (token) => transport.invoke(TauriCommand.history.discardAudio, { token }),
     saveImportedFile: (request) => {
       const { projectId, ...rest } = request;
       if (projectId !== undefined) {
@@ -590,13 +602,23 @@ export class HistoryService {
     return this.saveRecording(audioBlob, segments, duration, projectId);
   }
 
+  async prepareAudio(): Promise<HistoryAudioJob> {
+    if (!this.ops.prepareAudio) throw new Error('Managed history audio is unavailable');
+    return this.ops.prepareAudio();
+  }
+
+  async discardAudio(token: string): Promise<void> {
+    await this.ops.discardAudio?.(token);
+  }
+
   async saveImportedFile(
     filePath: string,
     segments: TranscriptSegment[],
     duration: number = 0,
     convertedFilePath?: string,
     projectId: string | null = null,
-    id?: string
+    id?: string,
+    audio?: HistoryImportedAudio
   ): Promise<HistoryItem | null> {
     logger.info('[History] Saving imported file...', { filePath, segments: segments.length });
     if (!segments || segments.length === 0) {
@@ -604,6 +626,7 @@ export class HistoryService {
       return null;
     }
     const item = await this.ops.saveImportedFile({
+      audio,
       sourcePath: filePath,
       segments,
       duration,
@@ -620,11 +643,13 @@ export class HistoryService {
     duration: number,
     convertedFilePath: string | undefined,
     projectId: string | null,
-    id?: string
+    id?: string,
+    audio?: HistoryImportedAudio
   ): Promise<HistoryItem | null> {
     if (this.ops.saveImportedFileToProject) {
       const res = await this.ops.saveImportedFileToProject({
         id,
+        audio,
         sourcePath: filePath,
         segments,
         duration,
@@ -633,7 +658,15 @@ export class HistoryService {
       });
       return normalizeHistoryItem(res as Partial<HistoryItemRecord>);
     }
-    return this.saveImportedFile(filePath, segments, duration, convertedFilePath, projectId, id);
+    return this.saveImportedFile(
+      filePath,
+      segments,
+      duration,
+      convertedFilePath,
+      projectId,
+      id,
+      audio
+    );
   }
 
   async deleteRecording(id: string): Promise<void> {

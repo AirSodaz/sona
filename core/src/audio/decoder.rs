@@ -4,11 +4,11 @@ use symphonia::core::codecs::audio::{AudioDecoderOptions, CODEC_ID_NULL_AUDIO};
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::FormatOptions;
 use symphonia::core::formats::probe::Hint;
-use symphonia::core::io::MediaSourceStream;
+use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
 use thiserror::Error;
 
-use super::resampler::{AudioResampleError, resample_mono_to_target};
+use super::resampler::{AudioResampleError, StreamingMonoResampler};
 
 #[derive(Debug, Error)]
 pub enum AudioDecodeError {
@@ -101,6 +101,19 @@ impl BuiltinAudioDecoder {
         hint: Hint,
         target_sample_rate: u32,
     ) -> Result<Vec<f32>, AudioDecodeError> {
+        let mut samples = Vec::new();
+        decode_audio_stream(mss, hint, target_sample_rate, |chunk| {
+            samples.extend_from_slice(chunk);
+            Ok(())
+        })?;
+        Ok(samples)
+    }
+
+    fn decode_chunks(
+        mss: MediaSourceStream,
+        hint: Hint,
+        mut emit: impl FnMut(&[f32], u32) -> Result<(), AudioDecodeError>,
+    ) -> Result<(), AudioDecodeError> {
         let format_opts = FormatOptions::default();
         let metadata_opts = MetadataOptions::default();
 
@@ -158,6 +171,7 @@ impl BuiltinAudioDecoder {
 
         let mut interleaved: Vec<f32> = Vec::new();
         let mut mono_samples: Vec<f32> = Vec::new();
+        let mut sample_count = 0;
 
         loop {
             let packet = match format.next_packet() {
@@ -211,6 +225,7 @@ impl BuiltinAudioDecoder {
                     } else {
                         actual_channels = Some(channels);
                     }
+                    mono_samples.clear();
                     decoded.copy_to_vec_interleaved(&mut interleaved);
                     let interleaved = interleaved.as_slice();
                     if channels == 1 {
@@ -241,6 +256,8 @@ impl BuiltinAudioDecoder {
                             mono_samples.push(sum / (channels as f32));
                         }
                     }
+                    sample_count += mono_samples.len();
+                    emit(&mono_samples, spec.rate())?;
                 }
                 Err(SymphoniaError::DecodeError(err)) => {
                     log::warn!("Recoverable audio decode error: {err}");
@@ -258,28 +275,10 @@ impl BuiltinAudioDecoder {
             }
         }
 
-        if mono_samples.is_empty() {
+        if sample_count == 0 {
             return Err(AudioDecodeError::EmptyAudio);
         }
-
-        let input_rate = actual_sample_rate.ok_or_else(|| {
-            AudioDecodeError::Decode("Decoded audio sample rate is unknown".into())
-        })?;
-
-        drop(decoder);
-        drop(format);
-        drop(interleaved);
-
-        // Resample to target_sample_rate if needed
-        if input_rate == target_sample_rate {
-            Ok(mono_samples)
-        } else {
-            Ok(resample_mono_to_target(
-                &mono_samples,
-                input_rate,
-                target_sample_rate,
-            )?)
-        }
+        Ok(())
     }
     pub fn decode_slice(
         path: &Path,
@@ -300,6 +299,63 @@ impl BuiltinAudioDecoder {
             .saturating_add(slice_samples)
             .min(all_samples.len());
         Ok(all_samples[start_sample..end_sample].to_vec())
+    }
+}
+
+/// Decode and resample incrementally. The sink can write each packet immediately.
+pub fn decode_audio_stream(
+    mss: MediaSourceStream,
+    hint: Hint,
+    target_rate: u32,
+    mut sink: impl FnMut(&[f32]) -> std::io::Result<()>,
+) -> Result<(), AudioDecodeError> {
+    let mut resampler = None;
+    let mut write_error = None;
+    BuiltinAudioDecoder::decode_chunks(mss, hint, |samples, rate| {
+        if resampler.is_none() {
+            resampler = Some(StreamingMonoResampler::new(rate, target_rate)?);
+        }
+        resampler.as_mut().unwrap().push(samples, &mut |chunk| {
+            if write_error.is_none() {
+                write_error = sink(chunk).err();
+            }
+        })?;
+        if let Some(error) = write_error.take() {
+            return Err(error.into());
+        }
+        Ok(())
+    })?;
+    if let Some(resampler) = resampler {
+        resampler.finish(&mut |chunk| {
+            if write_error.is_none() {
+                write_error = sink(chunk).err();
+            }
+        })?;
+    }
+    if let Some(error) = write_error {
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+/// A seekable shared byte source avoids duplicating downloaded media in background decoders.
+pub struct SharedAudioSource<T: AsRef<[u8]> + Send + Sync>(pub std::io::Cursor<T>);
+impl<T: AsRef<[u8]> + Send + Sync> std::io::Read for SharedAudioSource<T> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        std::io::Read::read(&mut self.0, buffer)
+    }
+}
+impl<T: AsRef<[u8]> + Send + Sync> std::io::Seek for SharedAudioSource<T> {
+    fn seek(&mut self, position: std::io::SeekFrom) -> std::io::Result<u64> {
+        std::io::Seek::seek(&mut self.0, position)
+    }
+}
+impl<T: AsRef<[u8]> + Send + Sync> MediaSource for SharedAudioSource<T> {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.0.get_ref().as_ref().len() as u64)
     }
 }
 

@@ -708,6 +708,13 @@ export const useBatchQueueStore = create<BatchQueueState>((set, get) => ({
       setItemError: (id, message, errorStage) => {
         get().setItemError(id, message, errorStage);
       },
+      setItemAudioSaveError: (id, audioSaveError) => {
+        set((state) => ({
+          queueItems: state.queueItems.map((queueItem) =>
+            queueItem.id === id ? { ...queueItem, audioSaveError } : queueItem
+          ),
+        }));
+      },
       applySavedHistory: async (id, item, historyItem) => {
         const savedMeta = await resolveSavedBatchHistoryMeta({
           historyItem,
