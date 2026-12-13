@@ -98,7 +98,7 @@ hex = "0.4"
 hkdf = "0.13"
 hmac = "0.13"
 infer = "0.22"
-jsonschema = { version = "0.65", default-features = false }
+jsonschema = { version = "0.66", default-features = false }
 log = "0.4.22"
 minisign-verify = "0.3"
 notify = "9.0"
@@ -108,8 +108,8 @@ regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["stream", "rustls", "socks", "system-proxy"] }
 ringbuf = "0.6"
 roxmltree = "0.21"
-rubato = "5"
-rusqlite = { version = "0.43.0", features = ["bundled", "backup", "functions"] }
+rubato = "5.1"
+rusqlite = { version = "0.44.0", features = ["bundled", "backup", "functions"] }
 schemars = { version = "1.2", features = ["derive"] }
 semver = "1.0"
 serde = { version = "1", features = ["derive"] }

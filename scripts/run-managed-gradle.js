@@ -9,10 +9,10 @@ import { fileURLToPath } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
 const repoRoot = path.resolve(path.dirname(__filename), '..');
-const DEFAULT_GRADLE_VERSION = '9.9.3';
+const DEFAULT_GRADLE_VERSION = '9.9.4';
 const MAX_DOWNLOAD_ATTEMPTS = 3;
 const GRADLE_DISTRIBUTION_SHA256 = {
-  '9.9.3': '4f2135b741f272acc88c168a52202a0a63fceee0cd61ee753da79694cd2b1e4b',
+  '9.9.4': 'b2e9488498a2495d12f499d55c9a16fc48b1961ef051d384e13276e333de9f9b',
 };
 
 const args = process.argv.slice(2);
