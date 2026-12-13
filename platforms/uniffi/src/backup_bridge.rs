@@ -11,7 +11,7 @@ use sona_core::backup::{
 };
 use sona_core::sync::{CredentialCategory, SyncCredentialStorePort};
 use sona_runtime_fs::SystemClock;
-use sona_sqlite::{SqliteBackupStateRepository, validate_backup_restore_dataset};
+use sona_sqlite::{SqliteBackupStateRepository, SqliteRestorePlan};
 
 use crate::application_context::ContextSource;
 use crate::mapper::prepared_backup_import_to_ffi;
@@ -279,7 +279,7 @@ impl BackupStateRepository for SharedContextBackupStateRepository {
     }
 
     fn replace_all(&self, dataset: BackupRestoreDataset) -> Result<BackupApplyResult, BackupError> {
-        validate_backup_restore_dataset(&dataset)?;
+        let plan = SqliteRestorePlan::preflight(dataset)?;
         self.require_app_data_dir()?;
         if let Some(handle) = &self.disconnect_runtime {
             handle
@@ -288,7 +288,7 @@ impl BackupStateRepository for SharedContextBackupStateRepository {
                 ))
                 .map_err(|error| BackupError::State(error.to_string()))?;
         }
-        self.repository()?.replace_all(dataset)
+        self.repository()?.apply_restore_plan(plan)
     }
 }
 

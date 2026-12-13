@@ -2602,8 +2602,8 @@ fn backup_streams_legacy_rows_in_item_and_snapshot_order_and_rejects_invalid_doc
         assert!(matches!(load_history_backup_in_transaction(tx),Err(DatabaseError::Internal(msg)) if msg.contains("history item z")));
         tx.execute("UPDATE history_transcripts SET segments=?1 WHERE history_id='z'", [json!([{"text":"legacy"}]).to_string()])?;
         let backup=load_history_backup_in_transaction(tx)?;
-        assert_eq!(backup.transcript_files[0].1[0]["id"], "segment-0");
-        let names = |files: &[(String, Value)]| files.iter().map(|(name,_)|name.clone()).collect::<Vec<_>>();
+        assert_eq!(backup.transcript_files[0].1.decode::<Value>().unwrap()[0]["id"], "segment-0");
+        let names = |files: &[(String, sona_core::history::BackupDocument)]| files.iter().map(|(name,_)|name.clone()).collect::<Vec<_>>();
         assert_eq!(names(&backup.transcript_files),["z.json","a.json","b.json"]);
         assert_eq!(names(&backup.summary_files),["z","b"]);
         assert_eq!(names(&backup.snapshot_files),["versions/z/index.json","versions/z/second.json","versions/z/first.json","versions/b/index.json","versions/b/another.json"]);

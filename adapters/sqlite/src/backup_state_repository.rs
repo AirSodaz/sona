@@ -5,7 +5,7 @@ use sona_core::backup::{
     BackupApplyResult, BackupDataset, BackupError, BackupRestoreDataset, BackupStateRepository,
 };
 
-use crate::{Database, SqliteBackupStateRepository, validate_backup_restore_dataset};
+use crate::{Database, SqliteBackupStateRepository, SqliteRestorePlan};
 
 /// Test-only backup-state repository that opens a fresh [`Database`] per call.
 ///
@@ -45,8 +45,8 @@ impl BackupStateRepository for LazySqliteBackupStateRepository {
     }
 
     fn replace_all(&self, dataset: BackupRestoreDataset) -> Result<BackupApplyResult, BackupError> {
-        validate_backup_restore_dataset(&dataset)?;
-        self.with_repository(|repository| repository.replace_all(dataset))
+        let plan = SqliteRestorePlan::preflight(dataset)?;
+        self.with_repository(|repository| repository.apply_restore_plan(plan))
     }
 }
 

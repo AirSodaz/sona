@@ -17,15 +17,15 @@ use sona_core::backup::{
     BackupDataset, BackupError, BackupRestoreDataset, BackupStateRepository, build_backup_manifest,
 };
 use sona_core::config::{AppConfigStore, AppConfigStoredState};
-use sona_core::history::{HistoryBackupSnapshot, HistoryItemStatus};
+use sona_core::history::{BackupDocument, HistoryBackupSnapshot, HistoryItemStatus};
 use sona_core::ports::time::{ClockError, ClockPort};
 use sona_core::project::ProjectRecord;
 use sona_core::project::ports::ProjectIdGenerator;
 use sona_sqlite::ports::Database as DatabasePort;
 use sona_sqlite::{
     Database, DatabaseError, LazySqliteBackupStateRepository, SqliteAutomationRepository,
-    SqliteBackupStateRepository, SqliteConfigStore, SqliteProjectAdapter, llm_usage,
-    validate_backup_restore_dataset,
+    SqliteBackupStateRepository, SqliteConfigStore, SqliteProjectAdapter, SqliteRestorePlan,
+    llm_usage, validate_backup_restore_dataset,
 };
 use tempfile::TempDir;
 
@@ -533,14 +533,20 @@ fn lazy_repository_rejects_a_valid_restore_when_the_target_directory_is_missing(
 }
 
 fn dataset_value(dataset: &BackupDataset) -> Value {
+    let files = |entries: &[(String, BackupDocument)]| {
+        entries
+            .iter()
+            .map(|(path, doc)| (path.clone(), doc.decode::<Value>().unwrap()))
+            .collect::<Vec<_>>()
+    };
     json!({
         "config": dataset.config,
         "tags": dataset.tags,
         "history": {
             "items": dataset.history.items,
-            "transcriptFiles": dataset.history.transcript_files,
-            "summaryFiles": dataset.history.summary_files,
-            "snapshotFiles": dataset.history.snapshot_files,
+            "transcriptFiles": files(&dataset.history.transcript_files),
+            "summaryFiles": files(&dataset.history.summary_files),
+            "snapshotFiles": files(&dataset.history.snapshot_files),
         },
         "automation": dataset.automation,
         "analytics": serde_json::from_str::<Value>(&dataset.analytics_content).unwrap(),
@@ -783,13 +789,20 @@ fn restore_repairs_legacy_transcripts_but_validates_snapshot_segments_in_index_o
     let fixture = Fixture::new();
     fixture.seed("before");
     let mut source = fixture.repository.snapshot().unwrap();
-    source.history.transcript_files[0].1 = json!([{"text":"legacy"}]);
+    source.history.transcript_files[0].1 =
+        BackupDocument::encode(&json!([{"text":"legacy"}])).unwrap();
     source.history.snapshot_files.reverse();
     let mut invalid = source.clone();
-    invalid.history.snapshot_files[0].1["segments"][0]["timestamps"] = json!([1e80]);
+    let mut record = invalid.history.snapshot_files[0]
+        .1
+        .decode::<Value>()
+        .unwrap();
+    record["segments"][0]["timestamps"] = json!([1e80]);
+    invalid.history.snapshot_files[0].1 = BackupDocument::encode(&record).unwrap();
     assert!(validate_backup_restore_dataset(&restore_dataset(invalid, "overflow")).is_err());
     let mut invalid = source.clone();
-    invalid.history.snapshot_files[0].1["segments"] = json!([]);
+    record["segments"] = json!([]);
+    invalid.history.snapshot_files[0].1 = BackupDocument::encode(&record).unwrap();
     assert_invalid_preflight(
         restore_dataset(invalid, "missing-segments"),
         "segment count",
@@ -799,7 +812,10 @@ fn restore_repairs_legacy_transcripts_but_validates_snapshot_segments_in_index_o
         .replace_all(restore_dataset(source, "legacy"))
         .unwrap();
     let restored = fixture.repository.snapshot().unwrap();
-    let segment = &restored.history.transcript_files[0].1[0];
+    let segment = &restored.history.transcript_files[0]
+        .1
+        .decode::<Value>()
+        .unwrap()[0];
     assert_eq!(segment["id"], "segment-0");
     assert_eq!(segment["timing"]["units"][0]["text"], "legacy");
     assert_eq!(restored.history.snapshot_files.len(), 3);
@@ -1204,14 +1220,18 @@ fn backup_v6_snapshot_excludes_device_config_and_restore_preserves_target_device
         "httpServerEnabled": false,
         "polishKeywords": "restored-portable"
     });
-    fixture
-        .repository
-        .replace_all(restore_dataset(replacement, "import-v5-compat"))
-        .unwrap();
+    let plan =
+        SqliteRestorePlan::preflight(restore_dataset(replacement, "import-v5-compat")).unwrap();
+    // A deferred target can change after preflight. Preserve the device state
+    // at commit time, not the simulated database's state or an earlier snapshot.
+    target_device.transcription.language = "it".to_string();
+    config_store.save_device(&target_device, 200).unwrap();
+    let result = fixture.repository.apply_restore_plan(plan).unwrap();
+    assert_eq!(result.import_id, "import-v5-compat");
 
     let preserved_device = config_store.load_device().unwrap().unwrap();
     assert_eq!(preserved_device.general.theme, AppTheme::Dark);
-    assert_eq!(preserved_device.transcription.language, "ja");
+    assert_eq!(preserved_device.transcription.language, "it");
     assert_eq!(preserved_device.transcription.translation_language, "en");
     assert!(preserved_device.desktop.http_server_enabled);
 
@@ -1292,3 +1312,50 @@ fn replace_all_rejects_restore_credentials_true_with_non_empty_list_and_prunes_o
 }
 
 fn _assert_history_shape_is_owned(_: HistoryBackupSnapshot) {}
+
+#[test]
+#[ignore = "manual preflight and commit for a deferred restore target"]
+fn measure_deferred_backup_restore() {
+    let fixture = Fixture::new();
+    fixture.seed("before");
+    let mut source = fixture.repository.snapshot().unwrap();
+    let segments: Vec<_> = (0..200)
+        .map(|i| {
+            json!({
+                "id":format!("s{i}"), "text":format!("Transcript {i} for restore"),
+                "start":i, "end":i+1, "isFinal":true,
+                "tokens":["Transcript",i.to_string(),"for","restore"], "timestamps":[i,i,i,i]
+            })
+        })
+        .collect();
+    for i in 0..64 {
+        let mut item = source.history.items[0].clone();
+        item.id = format!("restore-{i}");
+        item.transcript_path = format!("{}.json", item.id);
+        source.history.transcript_files.push((
+            item.transcript_path.clone(),
+            BackupDocument::encode(&segments).unwrap(),
+        ));
+        source.history.items.push(item);
+    }
+    let dataset = restore_dataset(source, "deferred");
+    let now = Instant::now();
+    let plan = SqliteRestorePlan::preflight(dataset).unwrap();
+    let validated = now.elapsed();
+    fixture.repository.apply_restore_plan(plan).unwrap();
+    println!(
+        "deferred restore: validation={validated:?} total={:?}",
+        now.elapsed()
+    );
+    fixture
+        .db
+        .with_connection(|conn| {
+            assert_eq!(
+                conn.query_row("SELECT count(*) FROM history_transcripts", [], |row| row
+                    .get::<_, i64>(0))?,
+                66
+            );
+            Ok(())
+        })
+        .unwrap();
+}

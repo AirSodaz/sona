@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read, Write};
@@ -24,8 +25,8 @@ use sona_core::backup::{
     PreparedBackupImport, PreparedBackupSession, validate_backup_manifest,
 };
 use sona_core::history::{
-    HistoryBackupSnapshot, HistoryItemRecord, HistoryItemStatus, TranscriptSnapshotMetadata,
-    TranscriptSnapshotRecord,
+    BackupDocument, HistoryBackupSnapshot, HistoryItemRecord, HistoryItemStatus,
+    TranscriptSnapshotMetadata, TranscriptSnapshotRecord,
 };
 use sona_core::ports::time::ClockPort;
 use sona_core::sync::{LocalCredentialRecord, SyncedCredentialPayload};
@@ -842,7 +843,7 @@ fn parse_history(
 
         let transcript_path = format!("history/{item_id}.json");
         expected_paths.insert(transcript_path.clone());
-        let transcript: Value = read_json(root, &transcript_path)?;
+        let transcript = read_document(root, &transcript_path)?;
         if !transcript.is_array() {
             return Err(invalid_backup(format!(
                 "Backup transcript must be an array: {item_id}"
@@ -853,7 +854,9 @@ fn parse_history(
         let summary_path = format!("history/{item_id}.summary.json");
         if archive_paths.contains(&summary_path) {
             expected_paths.insert(summary_path.clone());
-            let summary: Value = read_json(root, &summary_path)?;
+            // Normalize legacy object keys before writing summaries back to SQLite.
+            let summary = BackupDocument::encode(&read_json::<Value>(root, &summary_path)?)
+                .map_err(archive_error)?;
             if !summary.is_object() {
                 return Err(invalid_backup(format!(
                     "Backup summary must be an object: {item_id}"
@@ -871,7 +874,7 @@ fn parse_history(
     archive_snapshot_paths.sort();
     for archive_path in archive_snapshot_paths {
         expected_paths.insert(archive_path.clone());
-        let snapshot = read_json(root, &archive_path)?;
+        let snapshot = read_document(root, &archive_path)?;
         let relative_path = archive_path
             .strip_prefix("history/")
             .expect("snapshot archive path has history prefix")
@@ -890,13 +893,13 @@ fn parse_history(
 
 #[derive(Default)]
 struct SnapshotSet<'a> {
-    index: Option<&'a Value>,
-    records: HashMap<String, &'a Value>,
+    index: Option<&'a BackupDocument>,
+    records: HashMap<String, &'a BackupDocument>,
 }
 
 fn validate_snapshot_set(
     known_history_ids: &HashSet<String>,
-    snapshot_files: &[(String, Value)],
+    snapshot_files: &[(String, BackupDocument)],
 ) -> Result<(), BackupError> {
     let mut paths = HashSet::new();
     let mut sets = HashMap::<String, SnapshotSet<'_>>::new();
@@ -936,7 +939,8 @@ fn validate_snapshot_set(
                 "Backup snapshot set is missing its index: {history_id}"
             ))
         })?;
-        let metadata: Vec<TranscriptSnapshotMetadata> = Deserialize::deserialize(index)
+        let metadata: Vec<TranscriptSnapshotMetadata> = index
+            .decode()
             .map_err(|error| invalid_backup(format!("Malformed backup JSON: {error}")))?;
         let mut expected_ids = HashSet::new();
 
@@ -958,7 +962,8 @@ fn validate_snapshot_set(
                     "Backup is missing indexed snapshot record: {snapshot_id}"
                 ))
             })?;
-            let record: TranscriptSnapshotRecord = Deserialize::deserialize(*record_value)
+            let record: TranscriptSnapshotRecord = record_value
+                .decode()
                 .map_err(|error| invalid_backup(format!("Malformed backup JSON: {error}")))?;
             if record.metadata != expected_metadata {
                 return Err(invalid_backup(format!(
@@ -980,10 +985,12 @@ fn validate_snapshot_set(
     Ok(())
 }
 
-fn build_archive_entries(
+type ArchiveEntry<'a> = (String, Cow<'a, [u8]>);
+
+fn build_archive_entries<'a>(
     manifest: &BackupManifest,
-    dataset: &BackupDataset,
-) -> Result<Vec<(String, Vec<u8>)>, BackupError> {
+    dataset: &'a BackupDataset,
+) -> Result<Vec<ArchiveEntry<'a>>, BackupError> {
     validate_backup_manifest(manifest)?;
     if !dataset.config.is_object() {
         return Err(invalid_backup("Backup config must be an object."));
@@ -1003,7 +1010,7 @@ fn build_archive_entries(
         )?,
         (
             ANALYTICS_PATH.to_string(),
-            dataset.analytics_content.as_bytes().to_vec(),
+            Cow::Borrowed(dataset.analytics_content.as_bytes()),
         ),
     ];
 
@@ -1027,7 +1034,10 @@ fn build_archive_entries(
         if !transcript.is_array() {
             return Err(invalid_backup("Backup transcript must be an array."));
         }
-        entries.push(json_bytes(&format!("history/{normalized}"), transcript)?);
+        entries.push((
+            format!("history/{normalized}"),
+            Cow::Borrowed(transcript.as_str().as_bytes()),
+        ));
     }
     if transcript_names != expected_transcripts {
         return Err(invalid_backup(
@@ -1044,14 +1054,17 @@ fn build_archive_entries(
         if !summary.is_object() {
             return Err(invalid_backup("Backup summary must be an object."));
         }
-        entries.push(json_bytes(
-            &format!("history/{history_id}.summary.json"),
-            summary,
-        )?);
+        entries.push((
+            format!("history/{history_id}.summary.json"),
+            Cow::Borrowed(summary.as_str().as_bytes()),
+        ));
     }
 
     for (relative_path, snapshot) in &dataset.history.snapshot_files {
-        entries.push(json_bytes(&format!("history/{relative_path}"), snapshot)?);
+        entries.push((
+            format!("history/{relative_path}"),
+            Cow::Borrowed(snapshot.as_str().as_bytes()),
+        ));
     }
 
     if !dataset.credentials.is_empty() {
@@ -1070,7 +1083,7 @@ fn build_archive_entries(
     Ok(entries)
 }
 
-fn validate_output_entries(entries: &[(String, Vec<u8>)]) -> Result<(), BackupError> {
+fn validate_output_entries(entries: &[ArchiveEntry<'_>]) -> Result<(), BackupError> {
     if entries.len() > MAX_BACKUP_ENTRIES {
         return Err(invalid_backup("Backup contains too many entries."));
     }
@@ -1093,7 +1106,7 @@ fn validate_output_entries(entries: &[(String, Vec<u8>)]) -> Result<(), BackupEr
         }
         let _ = regular_file_header(path, size)?;
         expanded.add(size)?;
-        scan_json_stream(bytes.as_slice(), &mut json_budget)?;
+        scan_json_stream(bytes.as_ref(), &mut json_budget)?;
     }
     Ok(())
 }
@@ -1118,7 +1131,7 @@ struct EncryptedBackupHeaderV5 {
 
 fn write_archive_atomically(
     output: &Path,
-    entries: &[(String, Vec<u8>)],
+    entries: &[ArchiveEntry<'_>],
     encryption_password: Option<&str>,
 ) -> Result<(), BackupError> {
     let file_name = output
@@ -1150,7 +1163,7 @@ fn write_archive_atomically(
 
 fn write_encrypted_staging_archive(
     staging: &Path,
-    entries: &[(String, Vec<u8>)],
+    entries: &[ArchiveEntry<'_>],
     password: &str,
 ) -> Result<(), BackupError> {
     let mut compressed = Vec::new();
@@ -1160,7 +1173,7 @@ fn write_encrypted_staging_archive(
         for (path, bytes) in entries {
             let header = regular_file_header(path, bytes.len() as u64)?;
             builder
-                .append(&header, bytes.as_slice())
+                .append(&header, bytes.as_ref())
                 .map_err(archive_error)?;
         }
         let encoder = builder.into_inner().map_err(archive_error)?;
@@ -1330,7 +1343,7 @@ fn derive_backup_key(
     Ok(output)
 }
 
-fn write_staging_archive(staging: &Path, entries: &[(String, Vec<u8>)]) -> Result<(), BackupError> {
+fn write_staging_archive(staging: &Path, entries: &[ArchiveEntry<'_>]) -> Result<(), BackupError> {
     let file = File::create(staging).map_err(archive_error)?;
     let writer = BufWriter::new(file);
     let encoder = bzip2::write::BzEncoder::new(writer, bzip2::Compression::best());
@@ -1338,7 +1351,7 @@ fn write_staging_archive(staging: &Path, entries: &[(String, Vec<u8>)]) -> Resul
     for (path, bytes) in entries {
         let header = regular_file_header(path, bytes.len() as u64)?;
         builder
-            .append(&header, bytes.as_slice())
+            .append(&header, bytes.as_ref())
             .map_err(archive_error)?;
     }
     let encoder = builder.into_inner().map_err(archive_error)?;
@@ -1477,14 +1490,20 @@ fn read_json<T: DeserializeOwned>(root: &Path, relative: &str) -> Result<T, Back
         .map_err(|error| invalid_backup(format!("Malformed backup JSON: {error}")))
 }
 
+fn read_document(root: &Path, relative: &str) -> Result<BackupDocument, BackupError> {
+    let bytes = fs::read(root.join(relative)).map_err(archive_error)?;
+    BackupDocument::parse(&bytes)
+        .map_err(|error| invalid_backup(format!("Malformed backup JSON: {error}")))
+}
+
 fn json_bytes<T: Serialize + ?Sized>(
     path: &str,
     value: &T,
-) -> Result<(String, Vec<u8>), BackupError> {
+) -> Result<ArchiveEntry<'static>, BackupError> {
     // Archive entries are machine-readable. Indentation would count against
     // the JSON byte budget and be compressed and decoded on every pass.
     serde_json::to_vec(value)
-        .map(|bytes| (path.to_string(), bytes))
+        .map(|bytes| (path.to_string(), Cow::Owned(bytes)))
         .map_err(|error| BackupError::Archive(error.to_string()))
 }
 
@@ -1571,9 +1590,11 @@ mod tests {
         }
         json.push(']');
 
-        let error =
-            validate_output_entries(&[("analytics/llm-usage.json".to_string(), json.into_bytes())])
-                .unwrap_err();
+        let error = validate_output_entries(&[(
+            "analytics/llm-usage.json".to_string(),
+            json.into_bytes().into(),
+        )])
+        .unwrap_err();
 
         assert!(error.to_string().contains("structural-token budget"));
     }
@@ -1596,7 +1617,7 @@ mod tests {
         let archive_path = temp.path().join("budget.sona");
         write_archive_atomically(
             &archive_path,
-            &[("manifest.json".to_string(), b"[[[".to_vec())],
+            &[("manifest.json".to_string(), b"[[[".to_vec().into())],
             None,
         )
         .unwrap();

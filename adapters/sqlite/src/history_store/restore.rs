@@ -1,4 +1,3 @@
-use serde::Deserialize;
 use sona_core::history::transcript_payload::normalize_history_transcript_segments;
 use sona_core::history::{
     HistoryBackupSnapshot, HistoryItemRecord, HistoryItemStatus, TranscriptSnapshotMetadata,
@@ -66,15 +65,8 @@ pub(crate) fn prepare_history_restore(
             .strip_suffix(".json")
             .filter(|id| item_ids.contains(*id))
             .ok_or_else(|| format!("Backup transcript is orphaned: {file_name}"))?;
-        // Borrow canonical files. Only legacy documents need an owned tree for field repair.
-        let segments = match Vec::<TranscriptSegment>::deserialize(value) {
-            Ok(segments) => normalize_transcript_segments(segments),
-            Err(_) => {
-                normalize_history_transcript_segments(value.clone())
-                    .map_err(|error| error.to_string())?
-                    .segments
-            }
-        };
+        let segments =
+            super::decode_stored_segments(value.as_str()).map_err(|error| error.to_string())?;
         let serialized = serde_json::to_string(&segments).map_err(|error| error.to_string())?;
         if transcripts
             .insert(history_id.to_string(), serialized)
@@ -105,7 +97,7 @@ pub(crate) fn prepare_history_restore(
         if safe_id != *history_id || !item_ids.contains(history_id) || !value.is_object() {
             return Err(format!("Backup summary is invalid: {history_id}"));
         }
-        let payload = serde_json::to_string(value).map_err(|error| error.to_string())?;
+        let payload = value.as_str().to_owned();
         if summaries_by_id
             .insert(history_id.clone(), payload)
             .is_some()
@@ -142,7 +134,7 @@ pub(crate) fn prepare_history_restore(
         }
         if parts[2] == "index.json" {
             let metadata: Vec<TranscriptSnapshotMetadata> =
-                Deserialize::deserialize(value).map_err(|error| error.to_string())?;
+                value.decode().map_err(|error| error.to_string())?;
             if indexes.insert(history_id.to_string(), metadata).is_some() {
                 return Err(format!("Backup snapshot index is invalid: {relative_path}"));
             }
@@ -196,8 +188,9 @@ pub(crate) fn prepare_history_restore(
             })?;
             // Decode one record at a time, in index order, rather than holding a second
             // typed copy of every version alongside the backup and serialized output.
-            let record =
-                TranscriptSnapshotRecord::deserialize(value).map_err(|error| error.to_string())?;
+            let record = value
+                .decode::<TranscriptSnapshotRecord>()
+                .map_err(|error| error.to_string())?;
             if record.metadata != metadata {
                 return Err(format!(
                     "Backup transcript snapshot metadata does not match: {}",

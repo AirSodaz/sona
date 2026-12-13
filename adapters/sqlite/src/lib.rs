@@ -27,7 +27,9 @@ pub use application_context::SqliteApplicationContext;
 pub use automation::{
     AutomationRepositoryState, SqliteAutomationAdapter, SqliteAutomationRepository,
 };
-pub use backup_state::{SqliteBackupStateRepository, validate_backup_restore_dataset};
+pub use backup_state::{
+    SqliteBackupStateRepository, SqliteRestorePlan, validate_backup_restore_dataset,
+};
 #[cfg(any(test, feature = "test-support"))]
 pub use backup_state_repository::LazySqliteBackupStateRepository;
 pub use config_store::{SqliteAppConfigAdapter, SqliteConfigStore, SqliteUnifiedConfigAdapter};

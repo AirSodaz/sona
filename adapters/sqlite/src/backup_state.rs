@@ -7,8 +7,11 @@ use serde_json::Value;
 use sona_core::automation::repository::AutomationRepositoryState;
 use sona_core::backup::{
     BackupApplyResult, BackupDataset, BackupError, BackupRestoreDataset, BackupStateRepository,
+    LegacyBackupProjectRecord,
 };
-use sona_core::config::{compose_portable_backup_config, split_flat_app_config};
+use sona_core::config::{
+    AppConfigStoredState, compose_portable_backup_config, split_flat_app_config,
+};
 
 use crate::automation::{
     delete_automation_in_transaction, insert_automation_in_transaction,
@@ -77,21 +80,48 @@ where
     where
         F: FnOnce(&rusqlite::Transaction<'_>) -> Result<(), DatabaseError>,
     {
-        let prepared = preflight_backup_restore_dataset(&dataset)?;
+        let plan = SqliteRestorePlan::preflight(dataset)?;
+        self.apply_plan_with_tx_hook(plan, tx_hook)
+    }
 
+    /// Consume a target-independent plan. Device settings and orphan pruning
+    /// are deliberately resolved against the live database inside the commit.
+    pub fn apply_restore_plan(
+        &self,
+        plan: SqliteRestorePlan,
+    ) -> Result<BackupApplyResult, BackupError> {
+        self.apply_plan_with_tx_hook(plan, |tx| {
+            crate::local_credentials::SqliteLocalCredentialStore::<crate::Database>::apply_restore_credentials_in_tx(
+                tx,
+                &[],
+                false,
+            )
+        })
+    }
+
+    fn apply_plan_with_tx_hook<F>(
+        &self,
+        plan: SqliteRestorePlan,
+        tx_hook: F,
+    ) -> Result<BackupApplyResult, BackupError>
+    where
+        F: FnOnce(&rusqlite::Transaction<'_>) -> Result<(), DatabaseError>,
+    {
         let _history_lock =
             acquire_history_file_lock(&self.app_local_data_dir).map_err(backup_state_error)?;
         self.db
             .with_rw_transaction(|tx| {
-                apply_backup_restore(tx, &dataset, &prepared)?;
+                apply_backup_restore(
+                    tx,
+                    &plan.config_state,
+                    &plan.tags,
+                    &plan.automation,
+                    &plan.rows,
+                )?;
                 tx_hook(tx)
             })
             .map_err(backup_state_error)?;
-
-        Ok(BackupApplyResult {
-            import_id: dataset.import_id,
-            manifest: dataset.manifest,
-        })
+        Ok(plan.result)
     }
 }
 
@@ -162,17 +192,37 @@ where
     }
 
     fn replace_all(&self, dataset: BackupRestoreDataset) -> Result<BackupApplyResult, BackupError> {
+        self.apply_restore_plan(SqliteRestorePlan::preflight(dataset)?)
+    }
+}
+
+/// One-shot, target-independent restore. The checked rows and metadata cannot
+/// be swapped after validation. No source archive, handle or transaction is kept.
+pub struct SqliteRestorePlan {
+    result: BackupApplyResult,
+    config_state: AppConfigStoredState,
+    tags: Vec<LegacyBackupProjectRecord>,
+    automation: AutomationRepositoryState,
+    rows: PreparedBackupRestore,
+}
+
+impl SqliteRestorePlan {
+    pub fn preflight(dataset: BackupRestoreDataset) -> Result<Self, BackupError> {
         if dataset.restore_credentials && !dataset.credentials.is_empty() {
             return Err(BackupError::State(
                 "Refusing to restore backup credentials without a credential store.".to_string(),
             ));
         }
-        self.replace_all_with_tx_hook(dataset, |tx| {
-            crate::local_credentials::SqliteLocalCredentialStore::<crate::Database>::apply_restore_credentials_in_tx(
-                tx,
-                &[],
-                false,
-            )
+        let rows = preflight_backup_restore_dataset(&dataset)?;
+        Ok(Self {
+            result: BackupApplyResult {
+                import_id: dataset.import_id,
+                manifest: dataset.manifest,
+            },
+            config_state: dataset.config_state,
+            tags: dataset.tags,
+            automation: dataset.automation,
+            rows,
         })
     }
 }
@@ -196,7 +246,15 @@ fn preflight_backup_restore_dataset(
         BackupError::State(format!("Backup restore preflight database: {error}"))
     })?;
     database
-        .with_rw_transaction(|tx| apply_backup_restore(tx, dataset, &prepared))
+        .with_rw_transaction(|tx| {
+            apply_backup_restore(
+                tx,
+                &dataset.config_state,
+                &dataset.tags,
+                &dataset.automation,
+                &prepared,
+            )
+        })
         .map_err(|error| {
             BackupError::InvalidBackup(format!("Backup restore cannot be persisted: {error}"))
         })?;
@@ -215,7 +273,9 @@ fn prepare_backup_restore_dataset(
 
 fn apply_backup_restore(
     tx: &rusqlite::Transaction<'_>,
-    dataset: &BackupRestoreDataset,
+    config_state: &AppConfigStoredState,
+    tags: &[LegacyBackupProjectRecord],
+    automation: &AutomationRepositoryState,
     prepared: &PreparedBackupRestore,
 ) -> Result<(), DatabaseError> {
     tx.execute("DELETE FROM sync_state", [])?;
@@ -229,7 +289,7 @@ fn apply_backup_restore(
     delete_projects_in_transaction(tx)?;
 
     let preserved_device = crate::config_store::layered::load_device_or_default_in_tx(tx)?;
-    let raw_val: Value = serde_json::from_str(&dataset.config_state.base_config_json)?;
+    let raw_val: Value = serde_json::from_str(&config_state.base_config_json)?;
     let (mut restored_portable, _) = split_flat_app_config(&raw_val)
         .map_err(|error| DatabaseError::Internal(error.to_string()))?;
     restored_portable
@@ -239,15 +299,15 @@ fn apply_backup_restore(
         tx,
         &restored_portable,
         &preserved_device,
-        &dataset.config_state.library,
-        dataset.config_state.updated_at,
+        &config_state.library,
+        config_state.updated_at,
     )?;
     clear_setting_in_transaction(tx, LEGACY_ACTIVE_TAG_SETTINGS_KEY)?;
     clear_setting_in_transaction(tx, crate::project::ACTIVE_PROJECT_SETTINGS_KEY)?;
-    insert_projects_in_transaction(tx, &dataset.tags)?;
+    insert_projects_in_transaction(tx, tags)?;
     // Projects exist again, so legacy rule export targets can be carried into
     // their pipelines before the rules are written back.
-    let automation = carry_rule_export_dirs_into_pipelines(tx, &dataset.automation)?;
+    let automation = carry_rule_export_dirs_into_pipelines(tx, automation)?;
     insert_history_in_transaction(tx, &prepared.history)?;
     insert_automation_in_transaction(tx, &automation)?;
     replace_raw_in_transaction(tx, &prepared.analytics)
